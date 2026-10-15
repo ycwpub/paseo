@@ -740,6 +740,13 @@ export class LarkChannelService {
     return this.directoryService.scanRecentPrivateUsers(appId, range);
   }
 
+  async scanDirectoryGroupUsers(appId: string, chatId: string, lookbackMinutes: number) {
+    if (!this.directoryService) throw new Error("Lark directory is unavailable");
+    const result = await this.directoryService.scanGroupUsers(appId, chatId, lookbackMinutes);
+    this.emitStatusChanged();
+    return result;
+  }
+
   async addRecentDirectoryPrivateUser(
     appId: string,
     input: {

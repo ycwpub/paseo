@@ -347,23 +347,27 @@ describe("LarkReminderSection", () => {
         updatedAt: "2026-08-19T00:00:00.000Z",
       },
     ]);
-    directoryState.resolveUsers.mockResolvedValue([
-      {
-        appId: "cli_reminder",
-        email: "alice@example.com",
-        openId: "ou_alice",
-        displayName: "Alice",
-        updatedAt: "2026-08-19T00:00:00.000Z",
+    renderReminderEditor({
+      directory: {
+        users: [
+          {
+            appId: "cli_reminder",
+            email: "alice@example.com",
+            openId: "ou_alice",
+            displayName: "Alice",
+            updatedAt: "2026-08-19T00:00:00.000Z",
+          },
+          {
+            appId: "cli_reminder",
+            email: "bob@example.com",
+            openId: "ou_bob",
+            displayName: "Bob",
+            updatedAt: "2026-08-19T00:00:00.000Z",
+          },
+        ],
+        chats: [],
       },
-      {
-        appId: "cli_reminder",
-        email: "bob@example.com",
-        openId: "ou_bob",
-        displayName: "Bob",
-        updatedAt: "2026-08-19T00:00:00.000Z",
-      },
-    ]);
-    renderReminderEditor();
+    });
 
     fireEvent.change(screen.getByPlaceholderText("例如：等待方案确认"), {
       target: { value: " 等待确认 " },
@@ -375,16 +379,13 @@ describe("LarkReminderSection", () => {
     await waitFor(() =>
       expect(directoryState.resolveChats).toHaveBeenCalledWith("cli_reminder", "结算群"),
     );
-    fireEvent.change(screen.getByPlaceholderText("user1@example.com, user2@example.com"), {
-      target: { value: "alice@example.com, bob@example.com, alice@example.com" },
+    fireEvent.change(screen.getByRole("combobox", { name: "从通讯录添加" }), {
+      target: { value: "ou_alice" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "通过邮箱查询" }));
-    await waitFor(() =>
-      expect(directoryState.resolveUsers).toHaveBeenCalledWith("cli_reminder", [
-        "alice@example.com",
-        "bob@example.com",
-      ]),
-    );
+    fireEvent.change(screen.getByRole("combobox", { name: "从通讯录添加" }), {
+      target: { value: "ou_bob" },
+    });
+    expect(directoryState.resolveUsers).not.toHaveBeenCalled();
     fireEvent.change(screen.getByPlaceholderText("请确认并回复本消息"), {
       target: { value: " 请确认并回复 " },
     });
@@ -430,11 +431,12 @@ describe("LarkReminderSection", () => {
       },
     });
 
-    expect(screen.getByText("用户白名单（被提醒人）")).toBeTruthy();
+    expect(screen.getByText("被提醒人")).toBeTruthy();
     expect(
       screen.getByRole("option", { name: "张三（alice@example.com，ou_alice）" }),
     ).toBeTruthy();
     expect(screen.queryByRole("option", { name: /其他机器人联系人/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: "通过邮箱查询" })).toBeNull();
 
     fireEvent.change(screen.getByRole("combobox", { name: "从通讯录添加" }), {
       target: { value: "ou_alice" },
@@ -455,27 +457,30 @@ describe("LarkReminderSection", () => {
         updatedAt: "2026-08-19T00:00:00.000Z",
       },
     ]);
-    directoryState.resolveUsers.mockResolvedValue([
-      {
-        appId: "cli_reminder",
-        email: "alice@example.com",
-        openId: "ou_alice",
-        displayName: "Alice",
-        updatedAt: "2026-08-19T00:00:00.000Z",
+    renderReminderEditor({
+      directory: {
+        users: [
+          {
+            appId: "cli_reminder",
+            email: "alice@example.com",
+            openId: "ou_alice",
+            displayName: "Alice",
+            updatedAt: "2026-08-19T00:00:00.000Z",
+          },
+        ],
+        chats: [],
       },
-    ]);
-    renderReminderEditor();
+    });
 
     fireEvent.change(screen.getByPlaceholderText("输入群名称或 oc_xxx"), {
       target: { value: "oc_group" },
     });
     fireEvent.click(screen.getByRole("button", { name: "查询群聊" }));
     await waitFor(() => expect(directoryState.resolveChats).toHaveBeenCalled());
-    fireEvent.change(screen.getByPlaceholderText("user1@example.com, user2@example.com"), {
-      target: { value: "alice@example.com" },
+    fireEvent.change(screen.getByRole("combobox", { name: "从通讯录添加" }), {
+      target: { value: "ou_alice" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "通过邮箱查询" }));
-    await waitFor(() => expect(directoryState.resolveUsers).toHaveBeenCalled());
+    expect(directoryState.resolveUsers).not.toHaveBeenCalled();
     fireEvent.change(screen.getByPlaceholderText("请确认并回复本消息"), {
       target: { value: "请回复" },
     });

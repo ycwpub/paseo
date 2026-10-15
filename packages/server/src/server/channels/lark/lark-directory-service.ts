@@ -14,6 +14,7 @@ import {
 } from "./lark-bot-capability-requirements.js";
 import { hasCompleteLarkDirectoryUser } from "./lark-directory-identity.js";
 import { collectRecentLarkPrivateUsers } from "./lark-directory-private-user-scan.js";
+import { collectLarkGroupDirectoryUsers } from "./lark-directory-group-user-scan.js";
 import { resolveLarkDirectoryPrivateUserScanRange } from "./lark-directory-private-user-scan-range.js";
 import type { LarkDirectoryStore } from "./lark-directory-store.js";
 import { toLarkDirectoryMessageTime } from "./lark-directory-message.js";
@@ -217,6 +218,32 @@ export class LarkDirectoryService {
       directory: this.store.getState(),
       now: now.toISOString(),
     });
+  }
+
+  async scanGroupUsers(
+    appId: string,
+    chatId: string,
+    lookbackMinutes: number,
+  ): Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }> {
+    const config = this.requireConfig(appId);
+    const normalizedChatId = chatId.trim();
+    if (!normalizedChatId) {
+      throw new Error("请选择要扫描的飞书群");
+    }
+    if (!Number.isSafeInteger(lookbackMinutes) || lookbackMinutes < 1 || lookbackMinutes > 10_080) {
+      throw new Error("群用户扫描时间范围必须在 1 分钟到 7 天之间");
+    }
+    if (!this.adapter.listChatMessages) {
+      throw new Error("当前飞书连接不支持使用机器人身份读取群历史消息");
+    }
+    const now = new Date();
+    const rawMessages = await this.adapter.listChatMessages(config, normalizedChatId, {
+      startTime: Math.floor((now.getTime() - lookbackMinutes * 60_000) / 1000),
+      pageSize: 0,
+    });
+    const collected = collectLarkGroupDirectoryUsers({ appId, rawMessages });
+    const users = this.store.upsertResolvedUsers(appId, collected.identities, now.toISOString());
+    return { users, scannedMessageCount: collected.scannedMessageCount };
   }
 
   async addRecentPrivateUser(

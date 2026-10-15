@@ -32,6 +32,11 @@ export interface UseLarkChannelResult {
     appId: string,
     range: LarkDirectoryPrivateUserScanRange,
   ) => Promise<LarkDirectoryRecentPrivateUser[]>;
+  scanDirectoryGroupUsers: (
+    appId: string,
+    chatId: string,
+    lookbackMinutes: number,
+  ) => Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }>;
   addDirectoryPrivateUser: (user: LarkDirectoryRecentPrivateUser) => Promise<LarkDirectoryUser>;
   clearDirectoryFirstMessages: (appId: string) => Promise<number>;
   createDirectoryUser: (input: {
@@ -342,6 +347,30 @@ export function useLarkChannel(
     [client],
   );
 
+  const scanDirectoryGroupUsers = useCallback(
+    async (appId: string, chatId: string, lookbackMinutes: number) => {
+      if (!client) {
+        throw new Error("Host is disconnected");
+      }
+      const result = await client.scanLarkDirectoryGroupUsers({
+        appId,
+        chatId,
+        lookbackMinutes,
+      });
+      if (result.error) {
+        throw new Error(result.error);
+      }
+      if (result.status) {
+        applyStatus(result.status);
+      }
+      return {
+        users: result.users,
+        scannedMessageCount: result.scannedMessageCount,
+      };
+    },
+    [applyStatus, client],
+  );
+
   const addDirectoryPrivateUser = useCallback(
     async (candidate: LarkDirectoryRecentPrivateUser) => {
       if (!client) {
@@ -430,6 +459,7 @@ export function useLarkChannel(
     resolveDirectoryUsers,
     resolveDirectoryChats,
     scanDirectoryPrivateUsers,
+    scanDirectoryGroupUsers,
     addDirectoryPrivateUser,
     clearDirectoryFirstMessages,
     createDirectoryUser,

@@ -62,6 +62,7 @@ import type {
   ResolveLarkDirectoryUserOptions,
   ResolveLarkDirectoryUsersOptions,
   ScanLarkDirectoryPrivateUsersOptions,
+  ScanLarkDirectoryGroupUsersOptions,
   DeleteLarkDirectoryUsersOptions,
   UpdateLarkDirectoryUserOptions,
   RevokeLarkUserOptions,
@@ -979,6 +980,19 @@ export class DaemonResourceRpcClient {
         ...(options.endTime == null ? {} : { endTime: options.endTime }),
       },
       responseType: "channel.lark.directory.scan_private_users.response",
+    });
+  }
+
+  scanLarkDirectoryGroupUsers(options: ScanLarkDirectoryGroupUsersOptions) {
+    return this.request({
+      requestId: options.requestId,
+      message: {
+        type: "channel.lark.directory.scan_group_users.request",
+        appId: options.appId,
+        chatId: options.chatId,
+        lookbackMinutes: options.lookbackMinutes,
+      },
+      responseType: "channel.lark.directory.scan_group_users.response",
     });
   }
 

@@ -56,6 +56,7 @@ export type {
   ResolveLarkDirectoryUserOptions,
   ResolveLarkDirectoryUsersOptions,
   ScanLarkDirectoryPrivateUsersOptions,
+  ScanLarkDirectoryGroupUsersOptions,
   DeleteLarkBotOptions,
   DeleteLarkDirectoryUsersOptions,
   DeleteLarkReminderOptions,

@@ -58,6 +58,7 @@ const channelState = vi.hoisted(() => ({
     resolveDirectoryUser: vi.fn(),
     resolveDirectoryChats: vi.fn(),
     scanDirectoryPrivateUsers: vi.fn(),
+    scanDirectoryGroupUsers: vi.fn(),
     addDirectoryPrivateUser: vi.fn(),
     clearDirectoryFirstMessages: vi.fn(),
     createDirectoryUser: vi.fn(),
@@ -126,6 +127,7 @@ vi.mock("./use-lark-channel", () => ({
     resolveDirectoryUser: channelState.current.resolveDirectoryUser,
     resolveDirectoryChats: channelState.current.resolveDirectoryChats,
     scanDirectoryPrivateUsers: channelState.current.scanDirectoryPrivateUsers,
+    scanDirectoryGroupUsers: channelState.current.scanDirectoryGroupUsers,
     addDirectoryPrivateUser: channelState.current.addDirectoryPrivateUser,
     clearDirectoryFirstMessages: channelState.current.clearDirectoryFirstMessages,
     createDirectoryUser: channelState.current.createDirectoryUser,
@@ -780,6 +782,7 @@ describe("LarkChannelSection", () => {
     channelState.current.resolveDirectoryUser.mockReset();
     channelState.current.resolveDirectoryChats.mockReset();
     channelState.current.scanDirectoryPrivateUsers.mockReset();
+    channelState.current.scanDirectoryGroupUsers.mockReset();
     channelState.current.addDirectoryPrivateUser.mockReset();
     channelState.current.clearDirectoryFirstMessages.mockReset();
     channelState.current.createDirectoryUser.mockReset();
@@ -1260,6 +1263,68 @@ describe("LarkChannelSection", () => {
       });
     });
     expect(screen.getByTestId("host-page-channels-directory")).toBeTruthy();
+  });
+
+  test("scans a local group for speakers and writes them into the contact directory", async () => {
+    const user = {
+      appId: "cli_settle",
+      email: null,
+      openId: "ou_alice",
+      displayName: "张三",
+      updatedAt: "2026-10-15T00:00:00.000Z",
+    };
+    channelState.current.status = {
+      ...makeStatus([makeBot()]),
+      directory: {
+        users: [],
+        chats: [
+          {
+            appId: "cli_settle",
+            groupId: "oc_settlement",
+            chatId: "oc_settlement",
+            name: "结算研发群",
+            updatedAt: "2026-10-15T00:00:00.000Z",
+          },
+        ],
+      },
+    };
+    channelState.current.scanDirectoryGroupUsers.mockResolvedValue({
+      users: [user],
+      scannedMessageCount: 18,
+    });
+    channelState.current.resolveDirectoryChats.mockResolvedValue([
+      {
+        appId: "cli_settle",
+        groupId: "oc_settlement",
+        chatId: "oc_settlement",
+        name: "结算研发群",
+        updatedAt: "2026-10-15T00:00:00.000Z",
+      },
+    ]);
+
+    render(<LarkChannelSection serverId="server-1" />);
+    fireEvent.click(screen.getByTestId("host-page-lark-contacts-open"));
+    fireEvent.change(screen.getAllByPlaceholderText("输入群名称或 oc_xxx").at(-1)!, {
+      target: { value: "结算研发群" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "查询群聊" }).at(-1)!);
+    await waitFor(() =>
+      expect(channelState.current.resolveDirectoryChats).toHaveBeenCalledWith(
+        "cli_settle",
+        "结算研发群",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "扫描并写入通讯录" }));
+
+    await waitFor(() => {
+      expect(channelState.current.scanDirectoryGroupUsers).toHaveBeenCalledWith(
+        "cli_settle",
+        "oc_settlement",
+        10_080,
+      );
+    });
+    expect(screen.getByText("已扫描 18 条消息，新增或更新 1 名联系人")).toBeTruthy();
+    expect(screen.getByText("张三（ou_alice）")).toBeTruthy();
   });
 
   test("opens create and edit reminder forms as dedicated secondary pages", () => {

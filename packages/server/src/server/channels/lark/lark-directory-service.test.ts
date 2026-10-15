@@ -27,6 +27,7 @@ describe("LarkDirectoryService", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await rm(paseoHome, { recursive: true, force: true });
   });
 
@@ -213,6 +214,79 @@ describe("LarkDirectoryService", () => {
       }),
       "u-token",
     );
+  });
+
+  test("scans group speakers with the bot identity and writes deduplicated local contacts", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-15T12:00:00.000Z"));
+    directoryStore.observeUser(
+      "cli_test",
+      {
+        openId: "ou_alice",
+        email: "alice@example.com",
+        displayName: "旧名称",
+        firstMessageContent: "保留的第一条消息",
+        firstMessageAt: "2026-10-01T00:00:00.000Z",
+      },
+      "2026-10-01T00:00:00.000Z",
+    );
+    const listChatMessages = vi.fn(async () => [
+      {
+        message_id: "om_1",
+        chat_id: "oc_settlement",
+        chat_type: "group",
+        msg_type: "text",
+        create_time: "1760526000000",
+        sender_name: "张三",
+        sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+        body: { content: JSON.stringify({ text: "群消息" }) },
+      },
+      {
+        message_id: "om_2",
+        chat_id: "oc_settlement",
+        chat_type: "group",
+        msg_type: "text",
+        create_time: "1760526060000",
+        sender_name: "李四",
+        sender: { sender_type: "user", sender_id: { open_id: "ou_bob" } },
+        body: { content: JSON.stringify({ text: "另一条群消息" }) },
+      },
+    ]);
+    const listChatMessagesAsUser = vi.fn();
+    const resolveUserByOpenId = vi.fn();
+    const sendText = vi.fn();
+    const service = createService({
+      listChatMessages,
+      listChatMessagesAsUser,
+      resolveUserByOpenId,
+      sendText,
+    });
+
+    await expect(service.scanGroupUsers("cli_test", "oc_settlement", 10_080)).resolves.toEqual({
+      scannedMessageCount: 2,
+      users: [
+        expect.objectContaining({
+          openId: "ou_alice",
+          displayName: "张三",
+          email: "alice@example.com",
+          firstMessageContent: "保留的第一条消息",
+        }),
+        expect.objectContaining({
+          openId: "ou_bob",
+          displayName: "李四",
+          email: null,
+        }),
+      ],
+    });
+    expect(listChatMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: "cli_test", appSecret: "secret" }),
+      "oc_settlement",
+      { startTime: 1_791_460_800, pageSize: 0 },
+    );
+    expect(listChatMessagesAsUser).not.toHaveBeenCalled();
+    expect(resolveUserByOpenId).not.toHaveBeenCalled();
+    expect(sendText).not.toHaveBeenCalled();
+    expect(directoryStore.getState().users).toHaveLength(2);
   });
 
   test("scans private users within an explicit message time range", async () => {

@@ -1424,6 +1424,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.workflowProtocolVersion).toBe(1);
     expect(serverInfo.features?.workflowProtocolRevision).toBe(4);
     expect(serverInfo.features?.larkReminders).toBe(true);
+    expect(serverInfo.features?.larkDirectoryGroupUserScan).toBe(true);
     expect(serverInfo.features?.reasoningTranslation).toBe(true);
     expect(serverInfo.features?.plugins).toBe(true);
     expect(serverInfo.features?.pluginManagement).toBe(true);

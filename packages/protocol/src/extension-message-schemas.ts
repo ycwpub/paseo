@@ -90,6 +90,10 @@ import {
   LarkDirectoryScanPrivateUsersResponseSchema,
 } from "./channel/lark/directory-private-user-scan-rpc-schemas.js";
 import {
+  LarkDirectoryScanGroupUsersRequestSchema,
+  LarkDirectoryScanGroupUsersResponseSchema,
+} from "./channel/lark/directory-group-user-scan-rpc-schemas.js";
+import {
   LarkUserOAuthCompleteRequestSchema,
   LarkUserOAuthCompleteResponseSchema,
   LarkUserOAuthDisconnectRequestSchema,
@@ -337,6 +341,7 @@ export const ExtensionSessionInboundSchemas = [
   LarkDirectoryClearFirstMessagesRequestSchema,
   LarkDirectoryScanPrivateUsersRequestSchema,
   LarkDirectoryAddPrivateUserRequestSchema,
+  LarkDirectoryScanGroupUsersRequestSchema,
   LarkUserOAuthGetStatusRequestSchema,
   LarkUserOAuthVerifyRequestSchema,
   LarkUserOAuthStartRequestSchema,
@@ -467,6 +472,7 @@ export const ExtensionSessionOutboundSchemas = [
   LarkDirectoryClearFirstMessagesResponseSchema,
   LarkDirectoryScanPrivateUsersResponseSchema,
   LarkDirectoryAddPrivateUserResponseSchema,
+  LarkDirectoryScanGroupUsersResponseSchema,
   LarkUserOAuthGetStatusResponseSchema,
   LarkUserOAuthVerifyResponseSchema,
   LarkUserOAuthStartResponseSchema,

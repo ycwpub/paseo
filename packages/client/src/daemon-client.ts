@@ -714,6 +714,10 @@ type LarkDirectoryScanPrivateUsersPayload = Extract<
   SessionOutboundMessage,
   { type: "channel.lark.directory.scan_private_users.response" }
 >["payload"];
+type LarkDirectoryScanGroupUsersPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.scan_group_users.response" }
+>["payload"];
 type LarkDirectoryAddPrivateUserPayload = Extract<
   SessionOutboundMessage,
   { type: "channel.lark.directory.add_private_user.response" }
@@ -1200,6 +1204,12 @@ export interface ClearLarkDirectoryFirstMessagesOptions {
 }
 export interface ScanLarkDirectoryPrivateUsersOptions extends LarkDirectoryPrivateUserScanRange {
   appId: string;
+  requestId?: string;
+}
+export interface ScanLarkDirectoryGroupUsersOptions {
+  appId: string;
+  chatId: string;
+  lookbackMinutes: number;
   requestId?: string;
 }
 export interface AddLarkDirectoryPrivateUserOptions {
@@ -7047,6 +7057,12 @@ export class DaemonClient {
     options: ScanLarkDirectoryPrivateUsersOptions,
   ): Promise<LarkDirectoryScanPrivateUsersPayload> {
     return this.resourceRpc.scanLarkDirectoryPrivateUsers(options);
+  }
+
+  async scanLarkDirectoryGroupUsers(
+    options: ScanLarkDirectoryGroupUsersOptions,
+  ): Promise<LarkDirectoryScanGroupUsersPayload> {
+    return this.resourceRpc.scanLarkDirectoryGroupUsers(options);
   }
 
   async addLarkDirectoryPrivateUser(

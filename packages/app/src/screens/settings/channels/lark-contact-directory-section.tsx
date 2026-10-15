@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type {
   LarkChannelBotStatus,
   LarkDirectory,
+  LarkDirectoryChat,
   LarkDirectoryPrivateUserScanRange,
   LarkDirectoryRecentPrivateUser,
   LarkDirectoryUser,
@@ -30,6 +31,7 @@ import {
   type LarkContactDirectoryWriteInput,
 } from "./lark-contact-directory-management";
 import { OptionalLarkContactPrivateUserScan } from "./lark-contact-private-user-scan";
+import { OptionalLarkContactGroupUserScan } from "./lark-contact-group-user-scan";
 
 export type LarkContactDirectoryUpdateInput = LarkContactDirectoryWriteInput;
 
@@ -55,6 +57,55 @@ export function matchesLarkContactSearch(user: LarkDirectoryUser, query: string)
 
 function countContactsWithFirstMessage(users: readonly LarkDirectoryUser[]): number {
   return users.filter((user) => user.firstMessageContent != null).length;
+}
+
+function LarkContactScanSections({
+  appId,
+  directory,
+  connected,
+  supportsPrivateUserScan,
+  supportsGroupUserScan,
+  onScanPrivateUsers,
+  onAddPrivateUser,
+  onResolveChats,
+  onScanGroupUsers,
+}: {
+  appId: string | null;
+  directory: LarkDirectory | null;
+  connected: boolean;
+  supportsPrivateUserScan: boolean;
+  supportsGroupUserScan: boolean;
+  onScanPrivateUsers: (
+    appId: string,
+    range: LarkDirectoryPrivateUserScanRange,
+  ) => Promise<LarkDirectoryRecentPrivateUser[]>;
+  onAddPrivateUser: (user: LarkDirectoryRecentPrivateUser) => Promise<LarkDirectoryUser>;
+  onResolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
+  onScanGroupUsers: (
+    appId: string,
+    chatId: string,
+    lookbackMinutes: number,
+  ) => Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }>;
+}) {
+  return (
+    <>
+      <OptionalLarkContactPrivateUserScan
+        supported={supportsPrivateUserScan}
+        appId={appId}
+        connected={connected}
+        onScan={onScanPrivateUsers}
+        onAdd={onAddPrivateUser}
+      />
+      <OptionalLarkContactGroupUserScan
+        supported={supportsGroupUserScan}
+        appId={appId}
+        chats={directory?.chats ?? []}
+        connected={connected}
+        resolveChats={onResolveChats}
+        onScan={onScanGroupUsers}
+      />
+    </>
+  );
 }
 
 export function LarkContactDirectoryEntry({
@@ -162,14 +213,17 @@ export function LarkContactDirectoryPage({
   connected,
   supportsOpenIdLookup,
   supportsPrivateUserScan,
+  supportsGroupUserScan,
   supportsClearFirstMessages,
   onSelectBot,
   onEdit,
   onResolve,
   onResolveUsers,
+  onResolveChats,
   onCreate,
   onDeleteMany,
   onScanPrivateUsers,
+  onScanGroupUsers,
   onAddPrivateUser,
   onClearFirstMessages,
 }: {
@@ -179,17 +233,24 @@ export function LarkContactDirectoryPage({
   connected: boolean;
   supportsOpenIdLookup: boolean;
   supportsPrivateUserScan: boolean;
+  supportsGroupUserScan: boolean;
   supportsClearFirstMessages: boolean;
   onSelectBot: (botId: string) => void;
   onEdit: (user: LarkDirectoryUser) => void;
   onResolve: (appId: string, openId: string) => Promise<LarkDirectoryUser>;
   onResolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
+  onResolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   onCreate: (input: LarkContactDirectoryUpdateInput) => Promise<LarkDirectoryUser>;
   onDeleteMany: (appId: string, openIds: string[]) => Promise<string[]>;
   onScanPrivateUsers: (
     appId: string,
     range: LarkDirectoryPrivateUserScanRange,
   ) => Promise<LarkDirectoryRecentPrivateUser[]>;
+  onScanGroupUsers: (
+    appId: string,
+    chatId: string,
+    lookbackMinutes: number,
+  ) => Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }>;
   onAddPrivateUser: (user: LarkDirectoryRecentPrivateUser) => Promise<LarkDirectoryUser>;
   onClearFirstMessages: (appId: string) => Promise<number>;
 }) {
@@ -435,12 +496,16 @@ export function LarkContactDirectoryPage({
           </Field>
         </View>
       </SettingsSection>
-      <OptionalLarkContactPrivateUserScan
-        supported={supportsPrivateUserScan}
-        appId={selectedBot?.appId ?? null}
+      <LarkContactScanSections
+        appId={selectedBotAppId}
+        directory={directory}
         connected={connected}
-        onScan={onScanPrivateUsers}
-        onAdd={onAddPrivateUser}
+        supportsPrivateUserScan={supportsPrivateUserScan}
+        supportsGroupUserScan={supportsGroupUserScan}
+        onScanPrivateUsers={onScanPrivateUsers}
+        onAddPrivateUser={onAddPrivateUser}
+        onResolveChats={onResolveChats}
+        onScanGroupUsers={onScanGroupUsers}
       />
       <LarkContactDirectoryList
         appId={selectedBotAppId}

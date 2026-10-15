@@ -46,6 +46,7 @@ type LarkChannelResponse = Extract<
       | "channel.lark.directory.clear_first_messages.response"
       | "channel.lark.directory.scan_private_users.response"
       | "channel.lark.directory.add_private_user.response"
+      | "channel.lark.directory.scan_group_users.response"
       | "channel.lark.user_oauth.get_status.response"
       | "channel.lark.user_oauth.verify.response"
       | "channel.lark.user_oauth.start.response"
@@ -84,6 +85,7 @@ type LarkDirectoryOrOAuthRequest = Extract<
       | "channel.lark.directory.clear_first_messages.request"
       | "channel.lark.directory.scan_private_users.request"
       | "channel.lark.directory.add_private_user.request"
+      | "channel.lark.directory.scan_group_users.request"
       | "channel.lark.user_oauth.get_status.request"
       | "channel.lark.user_oauth.verify.request"
       | "channel.lark.user_oauth.start.request"
@@ -115,6 +117,7 @@ function isDirectoryOrOAuthRequest(
     message.type === "channel.lark.directory.clear_first_messages.request" ||
     message.type === "channel.lark.directory.scan_private_users.request" ||
     message.type === "channel.lark.directory.add_private_user.request" ||
+    message.type === "channel.lark.directory.scan_group_users.request" ||
     message.type.startsWith("channel.lark.user_oauth.")
   );
 }
@@ -516,6 +519,24 @@ export class LarkChannelSession {
         });
         return;
       }
+      case "channel.lark.directory.scan_group_users.request": {
+        const result = await this.service.scanDirectoryGroupUsers(
+          message.appId,
+          message.chatId,
+          message.lookbackMinutes,
+        );
+        this.emitResponse({
+          type: "channel.lark.directory.scan_group_users.response",
+          payload: {
+            requestId: message.requestId,
+            users: result.users,
+            scannedMessageCount: result.scannedMessageCount,
+            status: this.service.getStatus(),
+            error: null,
+          },
+        });
+        return;
+      }
       case "channel.lark.user_oauth.get_status.request":
         this.emitResponse({
           type: "channel.lark.user_oauth.get_status.response",
@@ -759,6 +780,18 @@ export class LarkChannelSession {
         this.emitResponse({
           type: "channel.lark.directory.add_private_user.response",
           payload: { requestId: message.requestId, user: null, status, error },
+        });
+        return;
+      case "channel.lark.directory.scan_group_users.request":
+        this.emitResponse({
+          type: "channel.lark.directory.scan_group_users.response",
+          payload: {
+            requestId: message.requestId,
+            users: [],
+            scannedMessageCount: 0,
+            status,
+            error,
+          },
         });
         return;
     }

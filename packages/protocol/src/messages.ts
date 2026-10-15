@@ -3695,6 +3695,8 @@ export const ServerInfoStatusPayloadSchema = z
         larkDirectoryOpenIdLookup: z.boolean().optional(),
         // COMPAT(larkDirectoryPrivateUserScan): added in v0.7.0, remove gate after 2027-09-07.
         larkDirectoryPrivateUserScan: z.boolean().optional(),
+        // COMPAT(larkDirectoryGroupUserScan): added in v0.7.0, remove gate after 2027-10-15.
+        larkDirectoryGroupUserScan: z.boolean().optional(),
         // COMPAT(larkDirectoryClearFirstMessages): added in v0.7.0, remove gate after 2027-09-07.
         larkDirectoryClearFirstMessages: z.boolean().optional(),
         // COMPAT(larkUserOAuth): added in v0.3.2, remove gate after 2027-02-28.

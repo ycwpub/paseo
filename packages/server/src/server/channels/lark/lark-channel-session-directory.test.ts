@@ -4,6 +4,58 @@ import type { LarkChannelService } from "./lark-channel-service.js";
 import { LarkChannelSession } from "./lark-channel-session.js";
 
 describe("LarkChannelSession directory RPC", () => {
+  test("scans group users, persists them through the service, and returns refreshed status", async () => {
+    const user = {
+      appId: "cli_test",
+      openId: "ou_alice",
+      displayName: "张三",
+      email: null,
+      firstMessageContent: null,
+      firstMessageAt: null,
+      updatedAt: "2026-10-15T00:00:00.000Z",
+    };
+    const status = {
+      directory: { users: [user], chats: [] },
+    };
+    const service = {
+      scanDirectoryGroupUsers: vi.fn(async () => ({
+        users: [user],
+        scannedMessageCount: 9,
+      })),
+      getStatus: vi.fn(() => status),
+    } as unknown as LarkChannelService;
+    const emit = vi.fn();
+    const session = new LarkChannelSession({
+      host: { emit },
+      service,
+      logger: pino({ level: "silent" }),
+    });
+
+    await session.handleRequest({
+      type: "channel.lark.directory.scan_group_users.request",
+      requestId: "scan-group-users",
+      appId: "cli_test",
+      chatId: "oc_settlement",
+      lookbackMinutes: 10_080,
+    });
+
+    expect(service.scanDirectoryGroupUsers).toHaveBeenCalledWith(
+      "cli_test",
+      "oc_settlement",
+      10_080,
+    );
+    expect(emit).toHaveBeenCalledWith({
+      type: "channel.lark.directory.scan_group_users.response",
+      payload: {
+        requestId: "scan-group-users",
+        users: [user],
+        scannedMessageCount: 9,
+        status,
+        error: null,
+      },
+    });
+  });
+
   test("resolves an Open ID and returns the added contact", async () => {
     const user = {
       appId: "cli_test",

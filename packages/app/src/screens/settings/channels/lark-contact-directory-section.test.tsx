@@ -175,14 +175,17 @@ function renderDirectory(
       connected={connected}
       supportsOpenIdLookup
       supportsPrivateUserScan
+      supportsGroupUserScan
       supportsClearFirstMessages
       onSelectBot={vi.fn()}
       onEdit={vi.fn()}
       onResolve={onResolve}
       onResolveUsers={onResolveUsers}
+      onResolveChats={vi.fn(async () => [])}
       onCreate={onCreate}
       onDeleteMany={onDeleteMany}
       onScanPrivateUsers={onScanPrivateUsers}
+      onScanGroupUsers={vi.fn(async () => ({ users: [], scannedMessageCount: 0 }))}
       onAddPrivateUser={onAddPrivateUser}
       onClearFirstMessages={onClearFirstMessages}
     />,

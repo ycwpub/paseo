@@ -36,6 +36,7 @@ interface LarkUserDirectoryFieldProps {
   openIds: string[];
   users: readonly LarkDirectoryUser[];
   multiple?: boolean;
+  localOnly?: boolean;
   disabled?: boolean;
   testID?: string;
   onChange: (openIds: string[]) => void;
@@ -74,6 +75,7 @@ export function LarkUserDirectoryField({
   openIds,
   users,
   multiple = false,
+  localOnly = false,
   disabled = false,
   testID,
   onChange,
@@ -155,25 +157,27 @@ export function LarkUserDirectoryField({
         disabled={disabled}
         field={false}
       />
-      <View style={styles.lookupRow}>
-        <FormTextInput
-          value={emailInput}
-          onChangeText={setEmailInput}
-          placeholder={multiple ? "user1@example.com, user2@example.com" : "user@example.com"}
-          editable={!disabled && !resolving}
-          style={styles.lookupInput}
-          onSubmitEditing={handleResolve}
-        />
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={handleResolve}
-          loading={resolving}
-          disabled={disabled || resolving}
-        >
-          通过邮箱查询
-        </Button>
-      </View>
+      {localOnly ? null : (
+        <View style={styles.lookupRow}>
+          <FormTextInput
+            value={emailInput}
+            onChangeText={setEmailInput}
+            placeholder={multiple ? "user1@example.com, user2@example.com" : "user@example.com"}
+            editable={!disabled && !resolving}
+            style={styles.lookupInput}
+            onSubmitEditing={handleResolve}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            onPress={handleResolve}
+            loading={resolving}
+            disabled={disabled || resolving}
+          >
+            通过邮箱查询
+          </Button>
+        </View>
+      )}
       {openIds.length > 0 ? (
         <View style={styles.selectionList}>
           {openIds.map((openId) => (

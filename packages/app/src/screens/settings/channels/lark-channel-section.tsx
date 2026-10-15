@@ -1451,6 +1451,7 @@ function LarkChannelLoadedContent({
     serverId,
     "larkDirectoryPrivateUserScan",
   );
+  const supportsLarkDirectoryGroupUserScan = useHostFeature(serverId, "larkDirectoryGroupUserScan");
   const supportsLarkDirectoryClearFirstMessages = useHostFeature(
     serverId,
     "larkDirectoryClearFirstMessages",
@@ -2090,14 +2091,17 @@ function LarkChannelLoadedContent({
           connected={channel.isConnected}
           supportsOpenIdLookup={supportsLarkDirectoryOpenIdLookup}
           supportsPrivateUserScan={supportsLarkDirectoryPrivateUserScan}
+          supportsGroupUserScan={supportsLarkDirectoryGroupUserScan}
           supportsClearFirstMessages={supportsLarkDirectoryClearFirstMessages}
           onSelectBot={handleSelectBot}
           onEdit={handleEditContact}
           onResolve={channel.resolveDirectoryUser}
           onResolveUsers={channel.resolveDirectoryUsers}
+          onResolveChats={channel.resolveDirectoryChats}
           onCreate={channel.createDirectoryUser}
           onDeleteMany={channel.deleteDirectoryUsers}
           onScanPrivateUsers={channel.scanDirectoryPrivateUsers}
+          onScanGroupUsers={channel.scanDirectoryGroupUsers}
           onAddPrivateUser={channel.addDirectoryPrivateUser}
           onClearFirstMessages={channel.clearDirectoryFirstMessages}
         />

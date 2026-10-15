@@ -43,6 +43,39 @@ Project 身份的后台流量不经过该代理。
 - `managed`：daemon 内 RPC/MCP、插件/Workflow 托管 HTTP 已强制执行。
 - `strict`：除托管出口外，Project 子进程的直接 Socket 也被操作系统限制，只能经过
   Project 出站网关。
+
+## 工具调用 Hook 审核
+
+`project.permissions.toolAudit` 为 Codex、Claude 和 Trae CLI 提供独立的工具调用前边界。
+该能力不依赖 RPC/MCP 或 HTTP 总开关；旧 Project 未启用时保持兼容。
+
+工具规则可按 Provider 和工具名匹配，工具名支持精确、前缀、glob 和正则表达式。判定
+固定为黑名单优先、白名单其次、最后使用 `defaultAction`。静态规则拒绝时不启动 Hook。
+
+静态规则允许后，可执行 Project 指定的 Hook 命令。Paseo 向 stdin 写入版本化 JSON，
+包含 Provider、Project、Workspace、Agent、cwd、调用 ID、工具名和工具输入。Hook 必须
+向 stdout 返回：
+
+```json
+{ "allow": true }
+```
+
+或：
+
+```json
+{ "allow": false, "reason": "拒绝原因" }
+```
+
+Hook 超时、启动失败、非零退出、输出过大或 JSON 非法均 fail-closed。Hook 输入限制为
+256 KiB，输出限制为 64 KiB，超时范围为 100～30000 毫秒。Hook 默认只继承 PATH、
+HOME、临时目录、Shell 和 Locale 等基础环境；daemon 的 Token、Cookie 和 Provider
+凭据不会传入。额外变量必须在 Hook 配置的 `env` 中显式声明。
+
+Claude 通过 Agent SDK `PreToolUse` 回调执行审核；Codex app-server 与 Trae ACP 通过原生
+`PreToolUse` command hook 调回 Paseo。禁止用工具开始/完成时间线事件替代前置边界，因为
+收到这些事件时工具可能已经执行。Project 配置在每次调用时重新读取，修改黑白名单或 Hook
+后不依赖重启已有 Agent。
+
 - `unavailable`：用户要求严格模式，但当前平台没有可用的操作系统强制能力。此状态
   必须阻止相关 Project 启动新的执行任务，不能降级为仅注入代理环境变量。
 
@@ -77,6 +110,9 @@ TLS SNI；每次重定向重新授权和解析，防止 DNS rebinding 与解析�
 
 审计记录包含 Project、Workspace、Agent 或任务、调用来源、目标、决策、命中规则和耗时。
 默认不保存 Authorization、Cookie、Token、请求正文或响应正文。
+
+工具审核记录另外保存 Provider、工具名、静态判定、Hook 状态和最终结果，但不保存工具
+输入、Hook stdout/stderr 或环境变量。
 
 拒绝统一使用 `PROJECT_PERMISSION_DENIED`，并向 Agent 会话和任务页面提供目标、命中规则
 及恢复操作。规则测试器和审计页面使用同一个权限判断器，禁止复制匹配逻辑。

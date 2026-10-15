@@ -617,6 +617,31 @@ export interface AgentLaunchContext {
   agentId?: string;
   env?: Record<string, string>;
   /**
+   * Runtime-only Project policy boundary. Providers must invoke this before
+   * executing each tool and must treat failures as denials.
+   */
+  projectToolAuditor?: {
+    audit(input: {
+      provider: string;
+      toolName: string;
+      toolInput: unknown;
+      callId?: string;
+    }): Promise<{
+      allowed: boolean;
+      reason: string;
+      message?: string;
+    }>;
+  };
+  /**
+   * Command form of the same boundary for providers whose native process owns
+   * tool execution and exposes only a PreToolUse command hook.
+   */
+  projectToolAuditHook?: {
+    command: string;
+    commandWindows?: string;
+    timeoutSec: number;
+  };
+  /**
    * Runtime-only internal Paseo tools. This must never be persisted into
    * AgentSessionConfig; providers may adapt it to their native tool surface.
    */

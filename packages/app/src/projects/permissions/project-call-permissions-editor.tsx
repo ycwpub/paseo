@@ -15,6 +15,7 @@ import {
   type ProjectHttpPermissionRuleDraft,
   type ProjectRpcPermissionRuleDraft,
 } from "./project-call-permissions-model";
+import { ProjectToolAuditEditor } from "./project-tool-audit-editor";
 
 export interface ProjectCallPermissionsEditorProps {
   value: ProjectCallPermissionsDraft;
@@ -206,7 +207,7 @@ export function ProjectCallPermissionsEditor({
   return (
     <SettingsGroup
       title="调用权限"
-      info="限制该 Project 内 Agent、Workflow 和插件可以调用的 RPC、MCP Tool 与 HTTP 目标。黑名单优先。"
+      info="限制该 Project 内 Agent、Workflow 和插件可以调用的 RPC、MCP Tool、HTTP 目标和 Provider 工具。黑名单优先。"
       testID="project-call-permissions-group"
     >
       <SettingsSection title="启用权限控制" flush>
@@ -342,6 +343,16 @@ export function ProjectCallPermissionsEditor({
           </SettingsSection>
         </>
       ) : null}
+      <ProjectToolAuditEditor
+        value={value.toolAudit}
+        onChange={(toolAudit) =>
+          onChange({
+            ...value,
+            configured: true,
+            toolAudit,
+          })
+        }
+      />
     </SettingsGroup>
   );
 }

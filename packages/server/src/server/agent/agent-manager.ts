@@ -318,6 +318,15 @@ export interface AgentManagerOptions {
   mcpAuthToken?: string;
   paseoToolsEnabled?: boolean;
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
+  projectToolAuditLaunchContextFactory?: (input: {
+    agentId: string;
+    provider: string;
+    workspaceId?: string;
+    cwd: string;
+  }) => Promise<Pick<
+    AgentLaunchContext,
+    "env" | "projectToolAuditor" | "projectToolAuditHook"
+  > | null>;
   mcpStore?: Pick<McpStore, "list"> | null;
   skillStore?: Pick<SkillStore, "list"> | null;
   skillMaterializer?: Pick<SkillMaterializer, "sync" | "syncForWorkspace"> | null;
@@ -792,6 +801,9 @@ export class AgentManager {
   private readonly selectedSkillIdsByAgent = new Map<string, readonly string[]>();
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
+  private projectToolAuditLaunchContextFactory: NonNullable<
+    AgentManagerOptions["projectToolAuditLaunchContextFactory"]
+  > | null = null;
   private appendSystemPrompt: string;
   private readonly daemonKnowledgePromptComposer:
     | (() => Promise<string | null | undefined> | string | null | undefined)
@@ -819,6 +831,7 @@ export class AgentManager {
     this.skillStore = sharedResources.skillStore;
     this.skillMaterializer = sharedResources.skillMaterializer;
     this.configurePaseoTools(options);
+    this.configureProjectToolAudit(options);
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.daemonKnowledgePromptComposer = options.daemonKnowledgePromptComposer ?? null;
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
@@ -847,6 +860,11 @@ export class AgentManager {
   private configurePaseoTools(options: AgentManagerOptions): void {
     this.paseoToolsEnabled = options.paseoToolsEnabled ?? true;
     this.paseoToolCatalogFactory = options.paseoToolCatalogFactory ?? null;
+  }
+
+  private configureProjectToolAudit(options: AgentManagerOptions): void {
+    this.projectToolAuditLaunchContextFactory =
+      options.projectToolAuditLaunchContextFactory ?? null;
   }
 
   private configureTurnGitChangeCapture(options: AgentManagerOptions): TurnGitChangeCapture {
@@ -916,6 +934,12 @@ export class AgentManager {
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
     this.paseoToolCatalogFactory = factory;
+  }
+
+  setProjectToolAuditLaunchContextFactory(
+    factory: AgentManagerOptions["projectToolAuditLaunchContextFactory"] | null,
+  ): void {
+    this.projectToolAuditLaunchContextFactory = factory ?? null;
   }
 
   /**
@@ -1346,6 +1370,7 @@ export class AgentManager {
       client,
       storedConfig.cwd,
       options?.env,
+      options.workspaceId,
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const createOptions = this.buildCreateSessionOptions(options);
@@ -1426,7 +1451,13 @@ export class AgentManager {
         `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
-    const launchContext = await this.buildLaunchContext(resolvedAgentId, client, storedConfig.cwd);
+    const launchContext = await this.buildLaunchContext(
+      resolvedAgentId,
+      client,
+      storedConfig.cwd,
+      undefined,
+      options?.workspaceId,
+    );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const session = await client.resumeSession(
       handle,
@@ -1474,7 +1505,13 @@ export class AgentManager {
       },
       resolvedAgentId,
     );
-    const launchContext = await this.buildLaunchContext(resolvedAgentId, client, storedConfig.cwd);
+    const launchContext = await this.buildLaunchContext(
+      resolvedAgentId,
+      client,
+      storedConfig.cwd,
+      undefined,
+      input.workspaceId,
+    );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const imported = await client.importSession(
       {
@@ -1555,7 +1592,13 @@ export class AgentManager {
       provider,
     } as AgentSessionConfig;
     const { storedConfig, launchConfig } = await this.prepareSessionConfig(refreshConfig, agentId);
-    const launchContext = await this.buildLaunchContext(agentId, client, storedConfig.cwd);
+    const launchContext = await this.buildLaunchContext(
+      agentId,
+      client,
+      storedConfig.cwd,
+      undefined,
+      existing.workspaceId,
+    );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
 
     const session = handle
@@ -5345,6 +5388,7 @@ export class AgentManager {
     client: AgentClient,
     cwd: string,
     env?: Record<string, string>,
+    workspaceId?: string,
   ): Promise<AgentLaunchContext> {
     const context: AgentLaunchContext = {
       agentId,
@@ -5354,6 +5398,20 @@ export class AgentManager {
         PASEO_AGENT_CWD: cwd,
       },
     };
+    const projectToolAuditContext = await this.projectToolAuditLaunchContextFactory?.({
+      agentId,
+      provider: client.provider,
+      ...(workspaceId ? { workspaceId } : {}),
+      cwd,
+    });
+    if (projectToolAuditContext) {
+      context.env = {
+        ...context.env,
+        ...projectToolAuditContext.env,
+      };
+      context.projectToolAuditor = projectToolAuditContext.projectToolAuditor;
+      context.projectToolAuditHook = projectToolAuditContext.projectToolAuditHook;
+    }
     if (
       this.paseoToolsEnabled &&
       client.capabilities.supportsNativePaseoTools &&

@@ -426,6 +426,7 @@ interface ClaudeAgentSessionOptions {
   handle?: AgentPersistenceHandle;
   agentId?: string;
   launchEnv?: Record<string, string>;
+  projectToolAuditor?: AgentLaunchContext["projectToolAuditor"];
   persistSession?: boolean;
   logger: Logger;
   queryFactory?: ClaudeQueryFactory;
@@ -1564,6 +1565,7 @@ export class ClaudeAgentClient implements AgentClient {
       runtimeSettings: this.runtimeSettings,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
+      projectToolAuditor: launchContext?.projectToolAuditor,
       persistSession: options?.persistSession,
       logger: this.logger,
       queryFactory: this.queryFactory,
@@ -1595,6 +1597,7 @@ export class ClaudeAgentClient implements AgentClient {
       handle,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
+      projectToolAuditor: launchContext?.projectToolAuditor,
       logger: this.logger,
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
@@ -2087,6 +2090,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly config: ClaudeAgentConfig;
   private readonly launchEnv?: Record<string, string>;
   private readonly agentId?: string;
+  private readonly projectToolAuditor?: AgentLaunchContext["projectToolAuditor"];
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly persistSession?: boolean;
@@ -2167,6 +2171,7 @@ class ClaudeAgentSession implements AgentSession {
     assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
     this.launchEnv = options.launchEnv;
     this.agentId = options.agentId;
+    this.projectToolAuditor = options.projectToolAuditor;
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
     this.persistSession = options.persistSession;
@@ -4850,6 +4855,41 @@ class ClaudeAgentSession implements AgentSession {
    * they can never alter tool execution or turn control.
    */
   private buildSubagentEffortHooks(): NonNullable<ClaudeOptions["hooks"]> {
+    const audit = async (
+      input: unknown,
+      toolUseId: string | undefined,
+    ): Promise<Record<string, unknown>> => {
+      if (!this.projectToolAuditor) return {};
+      const record =
+        input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
+      const toolName = typeof record?.tool_name === "string" ? record.tool_name : "unknown";
+      const toolInput = record?.tool_input ?? null;
+      try {
+        const decision = await this.projectToolAuditor.audit({
+          provider: this.customProviderId ?? "claude",
+          toolName,
+          toolInput,
+          ...(toolUseId ? { callId: toolUseId } : {}),
+        });
+        if (decision.allowed) return {};
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: decision.message ?? `Project tool audit denied ${toolName}`,
+          },
+        };
+      } catch (error) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              error instanceof Error ? error.message : "Project tool audit failed",
+          },
+        };
+      }
+    };
     const observe = async (input: unknown): Promise<Record<string, never>> => {
       try {
         for (const event of foldSubagentObservations(
@@ -4866,7 +4906,10 @@ class ClaudeAgentSession implements AgentSession {
     // SubagentStart carries no effort (documented as absent for lifecycle hooks), so the value
     // lands on the child's first tool use. SubagentStop covers a child that used no tools.
     return {
-      PreToolUse: [{ hooks: [observe] }],
+      PreToolUse: [
+        ...(this.projectToolAuditor ? [{ matcher: ".*", hooks: [audit] }] : []),
+        { hooks: [observe] },
+      ],
       PostToolUse: [{ hooks: [observe] }],
       SubagentStop: [{ hooks: [observe] }],
     };

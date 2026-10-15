@@ -45,6 +45,34 @@ export const ProjectHttpPermissionRuleSchema = z
   })
   .strict();
 
+export const ProjectToolAuditHookSchema = z
+  .object({
+    command: z.string().trim().min(1),
+    args: z.array(z.string()).max(64).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+    timeoutMs: z.number().int().min(100).max(30_000).optional(),
+  })
+  .strict();
+
+export const ProjectToolAuditRuleSchema = z
+  .object({
+    id: z.string().trim().min(1),
+    action: ProjectCallPermissionActionSchema,
+    providers: z.array(z.string().trim().min(1)).max(32).optional(),
+    tool: ProjectCallPermissionStringMatcherSchema,
+    enabled: z.boolean().optional(),
+  })
+  .strict();
+
+export const ProjectToolAuditPolicySchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    defaultAction: ProjectCallPermissionActionSchema.optional(),
+    rules: z.array(ProjectToolAuditRuleSchema).optional(),
+    hook: ProjectToolAuditHookSchema.optional(),
+  })
+  .strict();
+
 export const ProjectCallPermissionsSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -52,12 +80,16 @@ export const ProjectCallPermissionsSchema = z
     enforcement: ProjectCallPermissionEnforcementSchema.optional(),
     rpcRules: z.array(ProjectRpcPermissionRuleSchema).optional(),
     httpRules: z.array(ProjectHttpPermissionRuleSchema).optional(),
+    toolAudit: ProjectToolAuditPolicySchema.optional(),
   })
   .strict();
 
 export type ProjectCallPermissions = z.infer<typeof ProjectCallPermissionsSchema>;
 export type ProjectRpcPermissionRule = z.infer<typeof ProjectRpcPermissionRuleSchema>;
 export type ProjectHttpPermissionRule = z.infer<typeof ProjectHttpPermissionRuleSchema>;
+export type ProjectToolAuditHook = z.infer<typeof ProjectToolAuditHookSchema>;
+export type ProjectToolAuditPolicy = z.infer<typeof ProjectToolAuditPolicySchema>;
+export type ProjectToolAuditRule = z.infer<typeof ProjectToolAuditRuleSchema>;
 export type ProjectCallPermissionStringMatcher = z.infer<
   typeof ProjectCallPermissionStringMatcherSchema
 >;
@@ -85,6 +117,24 @@ export interface ProjectCallPermissionDecision {
   reason: ProjectCallPermissionDecisionReason;
   matchedRuleId: string | null;
   enforcement: "managed" | "strict";
+}
+
+export interface ProjectToolAuditRequest {
+  provider: string;
+  toolName: string;
+}
+
+export type ProjectToolAuditDecisionReason =
+  | "policy_disabled"
+  | "matched_deny"
+  | "matched_allow"
+  | "default_deny"
+  | "default_allow";
+
+export interface ProjectToolAuditDecision {
+  allowed: boolean;
+  reason: ProjectToolAuditDecisionReason;
+  matchedRuleId: string | null;
 }
 
 function globPattern(value: string): RegExp {
@@ -197,5 +247,58 @@ export function evaluateProjectCallPermission(
     reason: defaultAction === "allow" ? "default_allow" : "default_deny",
     matchedRuleId: null,
     enforcement,
+  };
+}
+
+function toolAuditRuleMatches(
+  rule: ProjectToolAuditRule,
+  request: ProjectToolAuditRequest,
+): boolean {
+  if (rule.enabled === false) return false;
+  if (
+    rule.providers?.length &&
+    !rule.providers.some(
+      (provider) => provider.trim().toLowerCase() === request.provider.trim().toLowerCase(),
+    )
+  ) {
+    return false;
+  }
+  return projectPermissionStringMatches(rule.tool, request.toolName);
+}
+
+export function evaluateProjectToolAuditPermission(
+  policy: ProjectToolAuditPolicy | null | undefined,
+  request: ProjectToolAuditRequest,
+): ProjectToolAuditDecision {
+  if (policy?.enabled !== true) {
+    return {
+      allowed: true,
+      reason: "policy_disabled",
+      matchedRuleId: null,
+    };
+  }
+
+  const matchingRules = (policy.rules ?? []).filter((rule) => toolAuditRuleMatches(rule, request));
+  const denied = matchingRules.find((rule) => rule.action === "deny");
+  if (denied) {
+    return {
+      allowed: false,
+      reason: "matched_deny",
+      matchedRuleId: denied.id,
+    };
+  }
+  const allowed = matchingRules.find((rule) => rule.action === "allow");
+  if (allowed) {
+    return {
+      allowed: true,
+      reason: "matched_allow",
+      matchedRuleId: allowed.id,
+    };
+  }
+  const defaultAction = policy.defaultAction ?? "deny";
+  return {
+    allowed: defaultAction === "allow",
+    reason: defaultAction === "allow" ? "default_allow" : "default_deny",
+    matchedRuleId: null,
   };
 }

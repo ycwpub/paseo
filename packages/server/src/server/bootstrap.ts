@@ -10,6 +10,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
 import { ProjectCallAuthorizer } from "./project-call-permissions/project-call-authorizer.js";
+import { createProjectToolAuditLaunchContext } from "./project-call-permissions/project-tool-audit-bridge.js";
 import { ProjectCallAuditStore } from "./project-call-permissions/project-call-audit-store.js";
 import { ProjectNetworkEnforcer } from "./project-call-permissions/project-network-enforcer.js";
 import { LinuxProjectNetworkIsolationAdapter } from "./project-call-permissions/linux-project-network-isolation-adapter.js";
@@ -177,6 +178,7 @@ import { setupAutoArchiveOnMerge } from "./auto-archive-on-merge/index.js";
 import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
+import { resolvePaseoCliExecutablePath } from "../terminal/terminal.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { startRelayTransport, type RelayTransportController } from "./relay-transport.js";
@@ -1626,6 +1628,25 @@ export async function createPaseoDaemon(
     isExternalProxyEnabled: () => daemonConfigStore.get().externalProxy.enabled,
     auditStore: projectCallAuditStore,
   });
+  agentManager.setProjectToolAuditLaunchContextFactory(
+    async ({ agentId, provider, workspaceId, cwd }) => {
+      if (!workspaceId) return null;
+      const workspace = await workspaceRegistry.get(workspaceId);
+      if (!workspace || workspace.archivedAt) return null;
+      const project = await projectRegistry.get(workspace.projectId);
+      if (!project || project.archivedAt) return null;
+      return createProjectToolAuditLaunchContext({
+        paseoHome: config.paseoHome,
+        projectId: project.projectId,
+        provider,
+        rootPath: project.rootPath,
+        workspaceId,
+        agentId,
+        cwd,
+        hookCliPath: resolvePaseoCliExecutablePath() ?? "paseo",
+      });
+    },
+  );
   const projectEgressProxyCredentials = new ProjectEgressProxyCredentials();
   const projectEgressProxyServer = new ProjectEgressProxyServer({
     authorizer: projectCallAuthorizer,

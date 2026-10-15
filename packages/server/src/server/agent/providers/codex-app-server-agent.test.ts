@@ -911,6 +911,46 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("injects the Project tool auditor as a native PreToolUse hook", async () => {
+    const appServer = createFakeCodexAppServer();
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig(), {
+      agentId: "agent-1",
+      projectToolAuditHook: {
+        command: "paseo hooks codex ProjectToolAudit",
+        commandWindows: "paseo hooks codex ProjectToolAudit",
+        timeoutSec: 8,
+      },
+    });
+
+    try {
+      await session.startTurn("audit tools");
+      const threadStart = await appServer.waitForRequest("thread/start");
+      expect(threadStart).toMatchObject({
+        config: {
+          features: { hooks: true },
+          hooks: {
+            PreToolUse: [
+              {
+                matcher: ".*",
+                hooks: [
+                  {
+                    type: "command",
+                    command: "paseo hooks codex ProjectToolAudit",
+                    commandWindows: "paseo hooks codex ProjectToolAudit",
+                    timeout: 8,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
   test("preapproves only granted tools on the injected Codex MCP server", async () => {
     const session = createSession({
       modeId: undefined,

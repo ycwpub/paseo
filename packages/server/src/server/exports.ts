@@ -55,6 +55,7 @@ export {
 } from "./agent/provider-launch-config.js";
 export { findExecutable } from "../executable-resolution/executable-resolution.js";
 export { execCommand, spawnProcess } from "../utils/spawn.js";
+export { auditNativeProjectToolCall } from "./project-call-permissions/project-tool-audit-bridge.js";
 
 // Provider manifest (source of truth for provider definitions)
 export {

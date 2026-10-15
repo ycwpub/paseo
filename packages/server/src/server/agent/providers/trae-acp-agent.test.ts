@@ -34,6 +34,11 @@ describe("TraeACPAgentClient", () => {
         "hide_agent_reasoning=false",
         "-c",
         "model_reasoning_summary=auto",
+        "--enable",
+        "hooks",
+        "-c",
+        expect.stringMatching(/PASEO_PROJECT_TOOL_AUDIT_CONTEXT.*ProjectToolAudit/u),
+        "--dangerously-bypass-hook-trust",
       ],
     });
   });

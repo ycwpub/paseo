@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ProjectCallPermissionsSchema,
   evaluateProjectCallPermission,
+  evaluateProjectToolAuditPermission,
 } from "./project-call-permissions.js";
 
 describe("Project call permissions", () => {
@@ -18,6 +19,112 @@ describe("Project call permissions", () => {
       matchedRuleId: null,
       enforcement: "managed",
     });
+  });
+
+  it("keeps tool calls compatible when tool auditing is not enabled", () => {
+    expect(
+      evaluateProjectToolAuditPermission(undefined, {
+        provider: "codex",
+        toolName: "exec_command",
+      }),
+    ).toEqual({
+      allowed: true,
+      reason: "policy_disabled",
+      matchedRuleId: null,
+    });
+  });
+
+  it("applies tool deny rules before matching allow rules", () => {
+    const policy = ProjectCallPermissionsSchema.parse({
+      toolAudit: {
+        enabled: true,
+        defaultAction: "deny",
+        rules: [
+          {
+            id: "allow-codex-shell",
+            action: "allow",
+            providers: ["codex"],
+            tool: { type: "glob", value: "*command*" },
+          },
+          {
+            id: "deny-rm",
+            action: "deny",
+            providers: ["codex"],
+            tool: { type: "regex", value: "^(exec_command|shell)$" },
+          },
+        ],
+      },
+    });
+
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "codex",
+        toolName: "exec_command",
+      }),
+    ).toEqual({
+      allowed: false,
+      reason: "matched_deny",
+      matchedRuleId: "deny-rm",
+    });
+  });
+
+  it("matches tool rules by provider and tool name", () => {
+    const policy = ProjectCallPermissionsSchema.parse({
+      toolAudit: {
+        enabled: true,
+        defaultAction: "deny",
+        rules: [
+          {
+            id: "allow-claude-read",
+            action: "allow",
+            providers: ["claude"],
+            tool: { type: "prefix", value: "Read" },
+          },
+        ],
+      },
+    });
+
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "claude",
+        toolName: "Read",
+      }),
+    ).toMatchObject({ allowed: true, reason: "matched_allow" });
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "traecli",
+        toolName: "Read",
+      }),
+    ).toEqual({
+      allowed: false,
+      reason: "default_deny",
+      matchedRuleId: null,
+    });
+  });
+
+  it("validates hook timeout and regular expressions", () => {
+    expect(() =>
+      ProjectCallPermissionsSchema.parse({
+        toolAudit: {
+          enabled: true,
+          hook: { command: "/usr/local/bin/review-tool", timeoutMs: 30_001 },
+        },
+      }),
+    ).toThrow();
+    expect(() =>
+      ProjectCallPermissionsSchema.parse({
+        toolAudit: {
+          enabled: true,
+          rules: [
+            {
+              id: "broken",
+              action: "deny",
+              tool: { type: "regex", value: "[" },
+            },
+          ],
+        },
+      }),
+    ).toThrow();
   });
 
   it("uses deny precedence even when an allow rule also matches", () => {

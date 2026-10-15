@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { AGENT_HOOK_PROVIDERS } from "@getpaseo/server/agent-hooks";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runHooksCommand } from "./hooks.js";
 
 const hookEnv = {
@@ -76,6 +76,62 @@ function expectPostedState(fetch: RecordingFetch, state: string) {
 }
 
 describe("runHooksCommand", () => {
+  it("bridges native PreToolUse input to Project tool auditing", async () => {
+    const auditNativeProjectToolCall = vi.fn().mockResolvedValue({
+      allowed: false,
+      reason: "matched_deny",
+      matchedRuleId: "deny-shell",
+      hookStatus: "not_run",
+      message: "blocked",
+    });
+    const stderr: string[] = [];
+    let exitCode: number | undefined;
+
+    await runHooksCommand("codex", "ProjectToolAudit", {
+      env: {
+        PASEO_AGENT_ID: "agent-1",
+        PASEO_PROJECT_TOOL_AUDIT_CONTEXT: "context-1",
+      },
+      input: inputFrom('{"tool_name":"exec_command","tool_input":{"command":"date"}}'),
+      fetch: createFetch().send,
+      auditNativeProjectToolCall,
+      setExitCode: (value) => {
+        exitCode = value;
+      },
+      writeStderr: (value) => stderr.push(value),
+    });
+
+    expect(auditNativeProjectToolCall).toHaveBeenCalledWith({
+      provider: "codex",
+      serializedContext: "context-1",
+      nativeInput: {
+        tool_name: "exec_command",
+        tool_input: { command: "date" },
+      },
+    });
+    expect(exitCode).toBe(2);
+    expect(stderr.join("")).toContain("blocked");
+  });
+
+  it("fails closed when Project tool audit context is missing", async () => {
+    let exitCode: number | undefined;
+    const stderr: string[] = [];
+
+    await runHooksCommand("traecli", "ProjectToolAudit", {
+      env: { PASEO_AGENT_ID: "agent-1" },
+      input: inputFrom('{"tool_name":"Read","tool_input":{}}'),
+      fetch: createFetch().send,
+      auditNativeProjectToolCall: vi.fn(),
+      setExitCode: (value) => {
+        exitCode = value;
+      },
+      writeStderr: (value) => stderr.push(value),
+    });
+
+    expect(exitCode).toBe(2);
+    expect(stderr.join("")).toContain("context");
+  });
+
   it("keeps provider names out of the generic command", () => {
     const source = readFileSync(new URL("./hooks.ts", import.meta.url), "utf8").toLowerCase();
 

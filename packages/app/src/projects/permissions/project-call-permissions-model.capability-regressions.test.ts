@@ -17,6 +17,56 @@ describe("Project call permissions editor model", () => {
       enforcement: "strict",
     });
     expect(projectCallPermissionsDraftToConfig(draft)).toBeUndefined();
+    expect(draft.toolAudit).toMatchObject({
+      configured: false,
+      enabled: false,
+      defaultAction: "deny",
+      hookCommand: "",
+      hookArgs: "",
+      hookTimeoutMs: "5000",
+      rules: [],
+    });
+  });
+
+  it("round-trips tool audit hook and black/white list rows", () => {
+    const draft = projectCallPermissionsToDraft({
+      toolAudit: {
+        enabled: true,
+        defaultAction: "deny",
+        hook: {
+          command: "/usr/local/bin/audit-tool",
+          args: ["--mode", "strict"],
+          timeoutMs: 8_000,
+        },
+        rules: [
+          {
+            id: "allow-read",
+            action: "allow",
+            providers: ["claude", "codex"],
+            tool: { type: "prefix", value: "Read" },
+          },
+        ],
+      },
+    });
+
+    expect(projectCallPermissionsDraftToConfig(draft)?.toolAudit).toEqual({
+      enabled: true,
+      defaultAction: "deny",
+      hook: {
+        command: "/usr/local/bin/audit-tool",
+        args: ["--mode", "strict"],
+        timeoutMs: 8_000,
+      },
+      rules: [
+        {
+          id: "allow-read",
+          action: "allow",
+          providers: ["claude", "codex"],
+          tool: { type: "prefix", value: "Read" },
+          enabled: true,
+        },
+      ],
+    });
   });
 
   it("defaults a newly enabled policy to strict default-deny", () => {

@@ -3605,6 +3605,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     private readonly autoReviewEnabled: boolean = false,
     private readonly agentId?: string,
     private readonly initialResumePurpose: "interactive" | "history" = "interactive",
+    private readonly projectToolAuditHook?: AgentLaunchContext["projectToolAuditHook"],
   ) {
     this.logger = logger.child({
       module: "agent",
@@ -5413,6 +5414,31 @@ export class CodexAppServerAgentSession implements AgentSession {
         mcpServers[name] = toCodexMcpConfig(serverConfig);
       }
       innerConfig.mcp_servers = mcpServers;
+    }
+    if (this.projectToolAuditHook) {
+      const features = toObjectRecord(innerConfig.features) ?? {};
+      innerConfig.features = { ...features, hooks: true };
+      const hooks = toObjectRecord(innerConfig.hooks) ?? {};
+      const preToolUse = Array.isArray(hooks.PreToolUse) ? hooks.PreToolUse : [];
+      innerConfig.hooks = {
+        ...hooks,
+        PreToolUse: [
+          ...preToolUse,
+          {
+            matcher: ".*",
+            hooks: [
+              {
+                type: "command",
+                command: this.projectToolAuditHook.command,
+                ...(this.projectToolAuditHook.commandWindows
+                  ? { commandWindows: this.projectToolAuditHook.commandWindows }
+                  : {}),
+                timeout: this.projectToolAuditHook.timeoutSec,
+              },
+            ],
+          },
+        ],
+      };
     }
     const configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
     return Object.keys(configured).length > 0 ? configured : null;
@@ -7565,6 +7591,8 @@ export class CodexAppServerAgentClient implements AgentClient {
       goalsEnabled,
       autoReviewEnabled,
       launchContext?.agentId,
+      "interactive",
+      launchContext?.projectToolAuditHook,
     );
     await session.connect();
     return session;
@@ -7609,6 +7637,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       autoReviewEnabled,
       launchContext?.agentId,
       options?.purpose ?? "interactive",
+      launchContext?.projectToolAuditHook,
     );
     await session.connect();
     return session;

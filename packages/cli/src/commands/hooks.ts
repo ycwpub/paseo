@@ -1,10 +1,13 @@
 import { Command } from "commander";
 import { resolveHookActivity, type AgentHookActivityState } from "@getpaseo/server/agent-hooks";
+import { auditNativeProjectToolCall } from "@getpaseo/server";
 
 interface HookEnvironment {
   PASEO_TERMINAL_ID?: string;
   PASEO_ACTIVITY_TOKEN?: string;
   PASEO_TERMINAL_ACTIVITY_URL?: string;
+  PASEO_AGENT_ID?: string;
+  PASEO_PROJECT_TOOL_AUDIT_CONTEXT?: string;
 }
 
 interface HookInput {
@@ -16,6 +19,9 @@ interface HooksRuntime {
   env: HookEnvironment;
   input: HookInput;
   fetch: typeof fetch;
+  auditNativeProjectToolCall?: typeof auditNativeProjectToolCall;
+  setExitCode?: (value: number) => void;
+  writeStderr?: (value: string) => void;
 }
 
 export function createHooksCommand(): Command {
@@ -35,6 +41,10 @@ export async function runHooksCommand(
     fetch,
   },
 ): Promise<void> {
+  if (event === "ProjectToolAudit") {
+    await runProjectToolAuditCommand(agent, runtime);
+    return;
+  }
   const target = resolveTarget(runtime.env);
   if (!target) return;
 
@@ -49,6 +59,48 @@ export async function runHooksCommand(
   if (!state) return;
 
   await postActivity(target, state, runtime.fetch);
+}
+
+async function runProjectToolAuditCommand(agent: string, runtime: HooksRuntime): Promise<void> {
+  const setExitCode = runtime.setExitCode ?? ((value: number) => (process.exitCode = value));
+  const writeStderr = runtime.writeStderr ?? ((value: string) => process.stderr.write(value));
+  const deny = (message: string) => {
+    writeStderr(`Project tool audit denied: ${message}\n`);
+    setExitCode(2);
+  };
+  try {
+    if (!runtime.env.PASEO_AGENT_ID) {
+      deny("missing Paseo Agent context");
+      return;
+    }
+    const serializedContext = runtime.env.PASEO_PROJECT_TOOL_AUDIT_CONTEXT;
+    if (!serializedContext) {
+      deny("missing Project tool audit context");
+      return;
+    }
+    const rawInput = await readInput(runtime.input);
+    if (!rawInput) {
+      deny("missing native PreToolUse input");
+      return;
+    }
+    let nativeInput: unknown;
+    try {
+      nativeInput = JSON.parse(rawInput);
+    } catch {
+      deny("invalid native PreToolUse JSON");
+      return;
+    }
+    const result = await (runtime.auditNativeProjectToolCall ?? auditNativeProjectToolCall)({
+      provider: agent,
+      serializedContext,
+      nativeInput,
+    });
+    if (!result.allowed) {
+      deny(result.message ?? result.reason);
+    }
+  } catch (error) {
+    deny(error instanceof Error ? error.message : "tool audit failed");
+  }
 }
 
 function resolveTarget(env: HookEnvironment) {

@@ -2517,6 +2517,61 @@ test("createAgent passes daemon launch env through the provider launch context",
   });
 });
 
+test("createAgent merges Project tool audit context for the owning workspace", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const audit = vi.fn();
+
+  class CaptureClient extends TestAgentClient {
+    lastLaunchContext: AgentLaunchContext | undefined;
+
+    override async createSession(
+      config: AgentSessionConfig,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      this.lastLaunchContext = launchContext;
+      return new TestAgentSession(config);
+    }
+  }
+
+  const client = new CaptureClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000109",
+    projectToolAuditLaunchContextFactory: async (input) => ({
+      env: {
+        PASEO_AGENT_PROVIDER: input.provider,
+        PASEO_PROJECT_TOOL_AUDIT_CONTEXT: `audit:${input.workspaceId}`,
+      },
+      projectToolAuditor: { audit },
+      projectToolAuditHook: {
+        command: "paseo hooks codex ProjectToolAudit",
+        timeoutSec: 35,
+      },
+    }),
+  });
+
+  await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: "workspace-1",
+  });
+
+  expect(client.lastLaunchContext).toMatchObject({
+    agentId: "00000000-0000-4000-8000-000000000109",
+    env: {
+      PASEO_AGENT_CWD: workdir,
+      PASEO_AGENT_PROVIDER: "codex",
+      PASEO_PROJECT_TOOL_AUDIT_CONTEXT: "audit:workspace-1",
+    },
+    projectToolAuditor: { audit },
+    projectToolAuditHook: {
+      command: "paseo hooks codex ProjectToolAudit",
+      timeoutSec: 35,
+    },
+  });
+});
+
 test("createAgent passes persistSession to provider create options", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");

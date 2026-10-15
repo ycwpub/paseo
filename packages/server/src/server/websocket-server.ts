@@ -117,6 +117,7 @@ import type { SkillStore } from "./skill/skill-store.js";
 import type { UnifiedPluginService } from "./plugins/unified-plugin-service.js";
 import { DirectorySyncService } from "./directory-sync/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
+import { BytedcliLarkAuthService } from "./bytedcli-lark-auth-service.js";
 import {
   CLIENT_ACCESS_HISTORY_RETENTION_DAYS,
   ClientAccessStore,
@@ -652,6 +653,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly pluginService: UnifiedPluginService | null;
   private readonly orchestrationSkills: SessionOptions["orchestrationSkills"];
   private readonly workspaceLabelService: WorkspaceLabelService | null;
+  private readonly bytedcliLarkAuthService = new BytedcliLarkAuthService();
   private readonly directorySync = new DirectorySyncService();
   private readonly clientAccessStore: ClientAccessStore;
   private readonly daemonKeyPair: KeyPair | null;
@@ -1739,6 +1741,7 @@ export class VoiceAssistantWebSocketServer {
       mcpStore: this.mcpStore,
       skillStore: this.skillStore,
       pluginService: this.pluginService,
+      bytedcliLarkAuthService: this.bytedcliLarkAuthService,
     });
   }
 
@@ -2023,6 +2026,8 @@ export class VoiceAssistantWebSocketServer {
         forgeSearch: true,
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         ...(this.advertiseDaemonStatusRpc ? { daemonStatusRpc: true } : {}),
+        // COMPAT(bytedcliLarkAuth): added in v0.7.0, remove gate after 2027-10-16.
+        bytedcliLarkAuth: true,
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.

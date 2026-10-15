@@ -396,3 +396,50 @@ describe("file explorer request compatibility", () => {
     ).toBe("not_found");
   });
 });
+
+describe("bytedcli Lark authorization RPC", () => {
+  test("parses status, start, and verify request-response pairs without secret fields", () => {
+    const requestTypes = [
+      "daemon.bytedcli_lark_auth.status.request",
+      "daemon.bytedcli_lark_auth.start.request",
+      "daemon.bytedcli_lark_auth.verify.request",
+    ] as const;
+    for (const type of requestTypes) {
+      expect(SessionInboundMessageSchema.parse({ type, requestId: type }).type).toBe(type);
+    }
+
+    const response = SessionOutboundMessageSchema.parse({
+      type: "daemon.bytedcli_lark_auth.start.response",
+      payload: {
+        requestId: "start-1",
+        status: {
+          installed: true,
+          loggedIn: false,
+          state: "needs_authorization",
+          message: "请完成授权",
+          userName: null,
+        },
+        authorizationUrl: "https://accounts.feishu.cn/device",
+        error: null,
+      },
+    });
+    expect(response.type).toBe("daemon.bytedcli_lark_auth.start.response");
+    expect(JSON.stringify(response)).not.toContain("device_code");
+  });
+
+  test("keeps the bytedcli authorization capability optional for old daemons", () => {
+    expect(
+      parseServerInfoStatusPayload({
+        status: "server_info",
+        serverId: "srv_new",
+        features: { bytedcliLarkAuth: true },
+      })?.features?.bytedcliLarkAuth,
+    ).toBe(true);
+    expect(
+      parseServerInfoStatusPayload({
+        status: "server_info",
+        serverId: "srv_old",
+      })?.features?.bytedcliLarkAuth,
+    ).toBeUndefined();
+  });
+});

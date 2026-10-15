@@ -13,6 +13,7 @@ import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type { HubRelationshipManagement } from "../../hub/relationship-controller.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
+import type { BytedcliLarkAuthService } from "../../bytedcli-lark-auth-service.js";
 const tempDirs: string[] = [];
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
@@ -32,6 +33,10 @@ function makeSubsystem(overrides: {
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   hubRelationships?: HubRelationshipManagement;
   reloadConfig?: () => DaemonConfigReloadResult;
+  bytedcliLarkAuthService?: Pick<
+    BytedcliLarkAuthService,
+    "getStatus" | "startAuthorization" | "verifyAuthorization"
+  >;
 }) {
   const emitted: SessionOutboundMessage[] = [];
   const restartIntents: Parameters<DaemonSessionHost["emitLifecycleIntent"]>[0][] = [];
@@ -60,11 +65,100 @@ function makeSubsystem(overrides: {
         restartRequiredPaths: [],
         overrideControlledPaths: [],
       })),
+    bytedcliLarkAuthService: overrides.bytedcliLarkAuthService,
     logger: pino({ level: "silent" }),
   });
   return { subsystem, emitted, paseoHome, restartIntents };
 }
 describe("DaemonSession", () => {
+  test("routes bytedcli Lark auth status, start, and verify without exposing device tokens", async () => {
+    const service = {
+      getStatus: vi.fn(async () => ({
+        installed: true,
+        loggedIn: false,
+        state: "needs_authorization" as const,
+        message: "需要飞书授权",
+        userName: null,
+      })),
+      startAuthorization: vi.fn(async () => ({
+        installed: true,
+        loggedIn: false,
+        state: "needs_authorization" as const,
+        message: "请打开授权链接",
+        userName: null,
+        authorizationUrl: "https://accounts.feishu.cn/device",
+      })),
+      verifyAuthorization: vi.fn(async () => ({
+        installed: true,
+        loggedIn: true,
+        state: "ready" as const,
+        message: "已登录",
+        userName: "袁昌旺",
+      })),
+    };
+    const { subsystem, emitted } = makeSubsystem({ bytedcliLarkAuthService: service });
+
+    await subsystem.handleBytedcliLarkAuthRequest({
+      type: "daemon.bytedcli_lark_auth.status.request",
+      requestId: "status-1",
+    });
+    await subsystem.handleBytedcliLarkAuthRequest({
+      type: "daemon.bytedcli_lark_auth.start.request",
+      requestId: "start-1",
+    });
+    await subsystem.handleBytedcliLarkAuthRequest({
+      type: "daemon.bytedcli_lark_auth.verify.request",
+      requestId: "verify-1",
+    });
+
+    expect(emitted).toEqual([
+      {
+        type: "daemon.bytedcli_lark_auth.status.response",
+        payload: {
+          requestId: "status-1",
+          status: {
+            installed: true,
+            loggedIn: false,
+            state: "needs_authorization",
+            message: "需要飞书授权",
+            userName: null,
+          },
+          error: null,
+        },
+      },
+      {
+        type: "daemon.bytedcli_lark_auth.start.response",
+        payload: {
+          requestId: "start-1",
+          status: {
+            installed: true,
+            loggedIn: false,
+            state: "needs_authorization",
+            message: "请打开授权链接",
+            userName: null,
+          },
+          authorizationUrl: "https://accounts.feishu.cn/device",
+          error: null,
+        },
+      },
+      {
+        type: "daemon.bytedcli_lark_auth.verify.response",
+        payload: {
+          requestId: "verify-1",
+          status: {
+            installed: true,
+            loggedIn: true,
+            state: "ready",
+            message: "已登录",
+            userName: "袁昌旺",
+          },
+          error: null,
+        },
+      },
+    ]);
+    expect(JSON.stringify(emitted)).not.toContain("device_code");
+  });
+
   test("status includes live LAN Relay client and server connections", async () => {
     const { subsystem, emitted } = makeSubsystem({
       serverId: "srv-1",

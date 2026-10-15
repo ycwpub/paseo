@@ -209,6 +209,14 @@ task error remains intact for diagnosis. Lark user OAuth additionally requires t
 dialog must therefore show the selectable URL, explain the required console path, and provide an
 “打开开发者后台” action before opening an OAuth link. It must not misleadingly imply that merely
 reopening the OAuth URL can fix Lark error `20029` (invalid redirect URL).
+When `bytedcli` is installed, each connected Host also checks its default Lark user identity on
+connection and once per day. Missing `bytedcli` is silent. A missing login starts
+`bytedcli lark auth login --no-wait --json` on the Host and raises the same global authorization
+dialog with a selectable, clickable URL, link regeneration, and “已授权，校验”. The daemon keeps the
+device completion token in memory and never returns, persists, or logs it. Status, start, and verify
+commands remove inherited `LARKSUITE_CLI_USER_ACCESS_TOKEN` and disable bytedcli auto-upgrade. This
+default-user login monitor is separate from the isolated bytedcli Profiles used by configured
+troubleshooting robots.
 Every saved bot's configuration page also provides a one-click live user-permission check. It must
 call the real user-token validation endpoint rather than relying on stored expiry timestamps, show
 success feedback when valid, and raise the same actionable authorization dialog when the grant is

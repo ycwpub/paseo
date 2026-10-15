@@ -44,6 +44,7 @@ export type {
   DaemonEvent,
   BrowserAutomationExecuteRequestMessage,
   BrowserAutomationExecuteResponseMessage,
+  BytedcliLarkAuthRequestOptions,
   ClearLarkDirectoryFirstMessagesOptions,
   CreateLarkDirectoryUserOptions,
   ConfigureLarkChannelOptions,

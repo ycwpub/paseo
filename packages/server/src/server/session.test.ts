@@ -333,6 +333,7 @@ interface SessionForTestOptions {
   downloadTokenStore?: SessionOptions["downloadTokenStore"];
   pushNotifications?: SessionOptions["pushNotifications"];
   larkChannelService?: SessionOptions["larkChannelService"];
+  bytedcliLarkAuthService?: SessionOptions["bytedcliLarkAuthService"];
   messages?: unknown[];
   targetedMessages?: Array<{ source: object; message: SessionOutboundMessage }>;
   binaryMessages?: Uint8Array[];
@@ -436,6 +437,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     larkChannelService: options.larkChannelService,
+    bytedcliLarkAuthService: options.bytedcliLarkAuthService,
     scopes: options.scopes ?? ["*"],
   };
   return new Session(sessionOptions);
@@ -1741,6 +1743,48 @@ describe("daemon status + pairing RPC", () => {
     tempDirs.push(home);
     return home;
   }
+
+  test("routes bytedcli Lark authorization requests through the main Session", async () => {
+    const messages: unknown[] = [];
+    const service = {
+      getStatus: vi.fn(async () => ({
+        installed: true,
+        loggedIn: false,
+        state: "needs_authorization" as const,
+        message: "需要授权",
+        userName: null,
+      })),
+      startAuthorization: vi.fn(),
+      verifyAuthorization: vi.fn(),
+    };
+    const session = createSessionForTest({
+      messages,
+      bytedcliLarkAuthService: service as SessionOptions["bytedcliLarkAuthService"],
+    });
+
+    await session.handleMessage({
+      type: "daemon.bytedcli_lark_auth.status.request",
+      requestId: "bytedcli-status-1",
+    });
+
+    expect(service.getStatus).toHaveBeenCalledTimes(1);
+    expect(messages).toEqual([
+      {
+        type: "daemon.bytedcli_lark_auth.status.response",
+        payload: {
+          requestId: "bytedcli-status-1",
+          status: {
+            installed: true,
+            loggedIn: false,
+            state: "needs_authorization",
+            message: "需要授权",
+            userName: null,
+          },
+          error: null,
+        },
+      },
+    ]);
+  });
 
   test("daemon.get_status.request reports identity, runtime config, and mapped providers", async () => {
     const messages: unknown[] = [];

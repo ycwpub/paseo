@@ -31,6 +31,7 @@ import type {
 import type {
   ApplyLarkBotOptions,
   AddLarkDirectoryPrivateUserOptions,
+  BytedcliLarkAuthRequestOptions,
   CreateLarkDirectoryUserOptions,
   ApproveLarkPairingOptions,
   AssistantRequestOptions,
@@ -105,6 +106,30 @@ export class DaemonResourceRpcClient {
     timeout?: number;
   }): Promise<ResponsePayload<TType>> {
     return this.sendRequest(params) as Promise<ResponsePayload<TType>>;
+  }
+
+  getBytedcliLarkAuthStatus(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.request({
+      requestId: options.requestId,
+      message: { type: "daemon.bytedcli_lark_auth.status.request" },
+      responseType: "daemon.bytedcli_lark_auth.status.response",
+    });
+  }
+
+  startBytedcliLarkAuthorization(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.request({
+      requestId: options.requestId,
+      message: { type: "daemon.bytedcli_lark_auth.start.request" },
+      responseType: "daemon.bytedcli_lark_auth.start.response",
+    });
+  }
+
+  verifyBytedcliLarkAuthorization(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.request({
+      requestId: options.requestId,
+      message: { type: "daemon.bytedcli_lark_auth.verify.request" },
+      responseType: "daemon.bytedcli_lark_auth.verify.response",
+    });
   }
 
   listAssistants(options?: AssistantRequestOptions) {

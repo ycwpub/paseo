@@ -2,8 +2,8 @@
  * @vitest-environment jsdom
  */
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { PermissionAuthorizationMonitor } from "./permission-authorization-monitor";
 
@@ -15,6 +15,9 @@ const runtime = vi.hoisted(() => ({
   startLarkUserOAuth: vi.fn(),
   completeLarkUserOAuth: vi.fn(),
   verifyLarkUserOAuth: vi.fn(),
+  getBytedcliLarkAuthStatus: vi.fn(),
+  startBytedcliLarkAuthorization: vi.fn(),
+  verifyBytedcliLarkAuthorization: vi.fn(),
 }));
 const openExternalUrl = vi.hoisted(() => vi.fn());
 const theme = vi.hoisted(() => ({
@@ -52,13 +55,33 @@ vi.mock("@/stores/session-store", () => ({
     selector({ sessions: {} }),
 }));
 
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: () => true,
+}));
+
 vi.mock("@/utils/open-external-url", () => ({ openExternalUrl }));
 
 describe("PermissionAuthorizationMonitor", () => {
+  beforeEach(() => {
+    runtime.getBytedcliLarkAuthStatus.mockReset().mockResolvedValue({
+      status: {
+        installed: false,
+        loggedIn: false,
+        state: "not_installed",
+        message: "未安装 bytedcli",
+        userName: null,
+      },
+      error: null,
+    });
+    runtime.startBytedcliLarkAuthorization.mockReset();
+    runtime.verifyBytedcliLarkAuthorization.mockReset();
+  });
+
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   test("opens a fresh Lark OAuth link when a configured bot needs authorization", async () => {
@@ -238,5 +261,147 @@ describe("PermissionAuthorizationMonitor", () => {
       },
       { timeout: 3_000 },
     );
+  });
+
+  test("silently skips Hosts where bytedcli is not installed", async () => {
+    runtime.getLarkChannelStatus.mockResolvedValue({ error: null, status: { bots: [] } });
+
+    render(<PermissionAuthorizationMonitor />);
+
+    await waitFor(() => {
+      expect(runtime.getBytedcliLarkAuthStatus).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText("bytedcli 飞书授权已失效")).toBeNull();
+    expect(runtime.startBytedcliLarkAuthorization).not.toHaveBeenCalled();
+  });
+
+  test("starts bytedcli login automatically and opens its returned authorization link", async () => {
+    runtime.getLarkChannelStatus.mockResolvedValue({ error: null, status: { bots: [] } });
+    runtime.getBytedcliLarkAuthStatus.mockResolvedValue({
+      status: {
+        installed: true,
+        loggedIn: false,
+        state: "needs_authorization",
+        message: "bytedcli 飞书用户身份未登录",
+        userName: null,
+      },
+      error: null,
+    });
+    runtime.startBytedcliLarkAuthorization.mockResolvedValue({
+      status: {
+        installed: true,
+        loggedIn: false,
+        state: "needs_authorization",
+        message: "请打开授权链接",
+        userName: null,
+      },
+      authorizationUrl: "https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD-EFGH",
+      error: null,
+    });
+
+    render(<PermissionAuthorizationMonitor />);
+
+    expect(await screen.findByText("bytedcli 飞书授权已失效")).toBeTruthy();
+    expect(runtime.startBytedcliLarkAuthorization).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText("https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD-EFGH"),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "打开授权链接" }));
+    await waitFor(() => {
+      expect(openExternalUrl).toHaveBeenCalledWith(
+        "https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD-EFGH",
+      );
+    });
+  });
+
+  test("regenerates a bytedcli link and dismisses the dialog after verification", async () => {
+    runtime.getLarkChannelStatus.mockResolvedValue({ error: null, status: { bots: [] } });
+    runtime.getBytedcliLarkAuthStatus.mockResolvedValue({
+      status: {
+        installed: true,
+        loggedIn: false,
+        state: "needs_authorization",
+        message: "需要授权",
+        userName: null,
+      },
+      error: null,
+    });
+    runtime.startBytedcliLarkAuthorization
+      .mockResolvedValueOnce({
+        status: null,
+        authorizationUrl: "https://accounts.feishu.cn/old",
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        status: null,
+        authorizationUrl: "https://accounts.feishu.cn/new",
+        error: null,
+      });
+    runtime.verifyBytedcliLarkAuthorization.mockResolvedValue({
+      status: {
+        installed: true,
+        loggedIn: true,
+        state: "ready",
+        message: "已登录",
+        userName: "袁昌旺",
+      },
+      error: null,
+    });
+
+    render(<PermissionAuthorizationMonitor />);
+
+    expect(await screen.findByText("https://accounts.feishu.cn/old")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "生成新的授权链接" }));
+    expect(await screen.findByText("https://accounts.feishu.cn/new")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "已授权，校验" }));
+
+    await waitFor(() => {
+      expect(runtime.verifyBytedcliLarkAuthorization).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("bytedcli 飞书授权已失效")).toBeNull();
+    });
+  });
+
+  test("rechecks bytedcli Lark login every 24 hours", async () => {
+    vi.useFakeTimers();
+    runtime.getLarkChannelStatus.mockResolvedValue({ error: null, status: { bots: [] } });
+    runtime.getBytedcliLarkAuthStatus
+      .mockResolvedValueOnce({
+        status: {
+          installed: false,
+          loggedIn: false,
+          state: "not_installed",
+          message: "未安装 bytedcli",
+          userName: null,
+        },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        status: {
+          installed: true,
+          loggedIn: false,
+          state: "needs_authorization",
+          message: "需要授权",
+          userName: null,
+        },
+        error: null,
+      });
+    runtime.startBytedcliLarkAuthorization.mockResolvedValue({
+      status: null,
+      authorizationUrl: "https://accounts.feishu.cn/daily-check",
+      error: null,
+    });
+
+    render(<PermissionAuthorizationMonitor />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(runtime.getBytedcliLarkAuthStatus).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+    });
+
+    expect(runtime.getBytedcliLarkAuthStatus).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("https://accounts.feishu.cn/daily-check")).toBeTruthy();
   });
 });

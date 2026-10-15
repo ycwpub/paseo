@@ -208,6 +208,14 @@ import {
   DaemonRelayHistoryDeleteResponseSchema,
 } from "./client-access/rpc-schemas.js";
 import {
+  BytedcliLarkAuthStartRequestSchema,
+  BytedcliLarkAuthStartResponseSchema,
+  BytedcliLarkAuthStatusRequestSchema,
+  BytedcliLarkAuthStatusResponseSchema,
+  BytedcliLarkAuthVerifyRequestSchema,
+  BytedcliLarkAuthVerifyResponseSchema,
+} from "./daemon/bytedcli-lark-auth-rpc-schemas.js";
+import {
   McpChangedMessageSchema,
   McpCreateRequestSchema,
   McpCreateResponseSchema,
@@ -379,6 +387,9 @@ export const ExtensionSessionInboundSchemas = [
   DaemonClientAccessDeleteRequestSchema,
   DaemonClientAccessHistoryDeleteRequestSchema,
   DaemonRelayHistoryDeleteRequestSchema,
+  BytedcliLarkAuthStatusRequestSchema,
+  BytedcliLarkAuthStartRequestSchema,
+  BytedcliLarkAuthVerifyRequestSchema,
   WorkflowListRequestSchema,
   WorkflowInspectRequestSchema,
   WorkflowRunRequestSchema,
@@ -513,6 +524,9 @@ export const ExtensionSessionOutboundSchemas = [
   DaemonClientAccessDeleteResponseSchema,
   DaemonClientAccessHistoryDeleteResponseSchema,
   DaemonRelayHistoryDeleteResponseSchema,
+  BytedcliLarkAuthStatusResponseSchema,
+  BytedcliLarkAuthStartResponseSchema,
+  BytedcliLarkAuthVerifyResponseSchema,
   WorkflowListResponseSchema,
   WorkflowInspectResponseSchema,
   WorkflowRunResponseSchema,

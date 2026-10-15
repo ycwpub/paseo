@@ -14,6 +14,7 @@ import type { HubRelationshipManagement } from "../../hub/relationship-controlle
 import type { LocalRelayStatus } from "@getpaseo/relay";
 import type { RelayDeviceType } from "@getpaseo/protocol/relay-endpoint-config";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
+import type { BytedcliLarkAuthService } from "../../bytedcli-lark-auth-service.js";
 
 export interface DaemonRuntimeConfig {
   listen: string | null;
@@ -73,6 +74,10 @@ export interface DaemonSessionOptions {
   logger: pino.Logger;
   hubRelationships?: HubRelationshipManagement;
   reloadConfig: () => DaemonConfigReloadResult;
+  bytedcliLarkAuthService?: Pick<
+    BytedcliLarkAuthService,
+    "getStatus" | "startAuthorization" | "verifyAuthorization"
+  >;
 }
 
 /**
@@ -98,6 +103,9 @@ export class DaemonSession {
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly reloadConfig: () => DaemonConfigReloadResult;
+  private readonly bytedcliLarkAuthService:
+    | Pick<BytedcliLarkAuthService, "getStatus" | "startAuthorization" | "verifyAuthorization">
+    | undefined;
 
   constructor(options: DaemonSessionOptions) {
     this.host = options.host;
@@ -114,6 +122,7 @@ export class DaemonSession {
     this.logger = options.logger;
     this.hubRelationships = options.hubRelationships ?? null;
     this.reloadConfig = options.reloadConfig;
+    this.bytedcliLarkAuthService = options.bytedcliLarkAuthService;
     this.selfUpdate = new DaemonSelfUpdateSessionController({
       clientId: this.clientId,
       daemonVersion: this.daemonVersion ?? null,
@@ -122,6 +131,62 @@ export class DaemonSession {
       emitLifecycleIntent: (intent) => this.host.emitLifecycleIntent(intent),
       sessionLogger: this.logger,
     });
+  }
+
+  async handleBytedcliLarkAuthRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      {
+        type:
+          | "daemon.bytedcli_lark_auth.status.request"
+          | "daemon.bytedcli_lark_auth.start.request"
+          | "daemon.bytedcli_lark_auth.verify.request";
+      }
+    >,
+  ): Promise<void> {
+    const requestId = msg.requestId;
+    try {
+      if (!this.bytedcliLarkAuthService) {
+        throw new Error("当前 Host 不支持 bytedcli 飞书授权检查");
+      }
+      if (msg.type === "daemon.bytedcli_lark_auth.start.request") {
+        const result = await this.bytedcliLarkAuthService.startAuthorization();
+        const { authorizationUrl, ...status } = result;
+        this.host.emit({
+          type: "daemon.bytedcli_lark_auth.start.response",
+          payload: { requestId, status, authorizationUrl, error: null },
+        });
+        return;
+      }
+      const status =
+        msg.type === "daemon.bytedcli_lark_auth.verify.request"
+          ? await this.bytedcliLarkAuthService.verifyAuthorization()
+          : await this.bytedcliLarkAuthService.getStatus();
+      this.host.emit({
+        type:
+          msg.type === "daemon.bytedcli_lark_auth.verify.request"
+            ? "daemon.bytedcli_lark_auth.verify.response"
+            : "daemon.bytedcli_lark_auth.status.response",
+        payload: { requestId, status, error: null },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn({ err: error }, "Failed to handle bytedcli Lark authorization request");
+      if (msg.type === "daemon.bytedcli_lark_auth.start.request") {
+        this.host.emit({
+          type: "daemon.bytedcli_lark_auth.start.response",
+          payload: { requestId, status: null, authorizationUrl: null, error: message },
+        });
+        return;
+      }
+      this.host.emit({
+        type:
+          msg.type === "daemon.bytedcli_lark_auth.verify.request"
+            ? "daemon.bytedcli_lark_auth.verify.response"
+            : "daemon.bytedcli_lark_auth.status.response",
+        payload: { requestId, status: null, error: message },
+      });
+    }
   }
 
   handleConfigReloadRequest(

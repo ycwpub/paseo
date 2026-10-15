@@ -56,6 +56,7 @@ import {
   type WorkspaceScriptsService,
 } from "./session/workspace-scripts/workspace-scripts-service.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
+import type { BytedcliLarkAuthService } from "./bytedcli-lark-auth-service.js";
 import { loadPersistedConfig } from "./persisted-config.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
@@ -592,6 +593,7 @@ export interface SessionOptions {
   mcpStore?: McpStore | null;
   skillStore?: SkillStore | null;
   pluginService?: UnifiedPluginService | null;
+  bytedcliLarkAuthService?: BytedcliLarkAuthService;
 }
 
 export type SessionLifecycleIntent =
@@ -1085,6 +1087,7 @@ export class Session {
       logger: this.sessionLogger,
       hubRelationships: options.hubRelationships,
       reloadConfig: () => daemonConfigStore.reload(),
+      bytedcliLarkAuthService: options.bytedcliLarkAuthService,
     });
     this.hubExecutionController = options.hubExecutionAgents
       ? new HubExecutionController({
@@ -2139,6 +2142,7 @@ export class Session {
       this.dispatchAgentTimelineMessage(msg, source) ??
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchAgentLifecycleMessage(msg) ??
+      this.dispatchDaemonAuthMessage(msg) ??
       this.dispatchAgentConfigMessage(msg) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceRecoveryMessage(msg) ??
@@ -2599,6 +2603,17 @@ export class Session {
         return this.projectConfigSession.handleReadProjectConfigRequest(msg);
       case "write_project_config_request":
         return this.projectConfigSession.handleWriteProjectConfigRequest(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchDaemonAuthMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "daemon.bytedcli_lark_auth.status.request":
+      case "daemon.bytedcli_lark_auth.start.request":
+      case "daemon.bytedcli_lark_auth.verify.request":
+        return this.daemonSession.handleBytedcliLarkAuthRequest(msg);
       default:
         return undefined;
     }

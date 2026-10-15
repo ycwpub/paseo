@@ -1005,6 +1005,9 @@ export interface DaemonStatusOptions {
   requestId?: string;
   timeout?: number;
 }
+export interface BytedcliLarkAuthRequestOptions {
+  requestId?: string;
+}
 export interface DaemonPairingOfferOptions {
   requestId?: string;
   timeout?: number;
@@ -6430,6 +6433,18 @@ export class DaemonClient {
 
   async applyLocalResource(options: Parameters<DaemonResourceRpcClient["applyLocalResource"]>[0]) {
     return this.resourceRpc.applyLocalResource(options);
+  }
+
+  async getBytedcliLarkAuthStatus(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.resourceRpc.getBytedcliLarkAuthStatus(options);
+  }
+
+  async startBytedcliLarkAuthorization(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.resourceRpc.startBytedcliLarkAuthorization(options);
+  }
+
+  async verifyBytedcliLarkAuthorization(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.resourceRpc.verifyBytedcliLarkAuthorization(options);
   }
 
   async translateReasoning(options: {

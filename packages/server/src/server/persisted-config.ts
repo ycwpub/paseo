@@ -11,6 +11,7 @@ import type { AgentProviderRuntimeSettingsMap } from "./agent/provider-launch-co
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "./private-files.js";
 import {
   AgentProfileSchema,
+  ConfiguredAgentHooksSchema,
   AgentSkillSelectionSchema,
   PluginIdSchema,
   PluginSourceSchema,
@@ -280,6 +281,7 @@ export const PersistedConfigSchema = z
           })
           .passthrough()
           .optional(),
+        agentHooks: ConfiguredAgentHooksSchema.optional(),
         git: z
           .object({
             maxProcessesPerSecond: z.number().int().positive().optional(),

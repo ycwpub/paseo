@@ -483,6 +483,7 @@ function resolveStaticLoadConfigSettings(
       rules: persisted.daemon?.toolAudit?.rules ?? [],
       ...(persisted.daemon?.toolAudit?.hook ? { hook: persisted.daemon.toolAudit.hook } : {}),
     },
+    agentHooks: persisted.daemon?.agentHooks ?? { enabled: false, hooks: [] },
     clientAccessRequireApproval: resolveClientAccessRequireApproval(persisted),
     projectIndexUpdateIntervalMinutes:
       persisted.daemon?.projectIndexing?.updateIntervalMinutes ?? 1440,
@@ -524,6 +525,7 @@ export function resolveConfigFromPersisted(
     browserToolsEnabled,
     externalProxy,
     toolAudit,
+    agentHooks,
     clientAccessRequireApproval,
     projectIndexUpdateIntervalMinutes,
     hostKnowledge,
@@ -573,6 +575,7 @@ export function resolveConfigFromPersisted(
     browserToolsEnabled,
     externalProxy,
     toolAudit,
+    agentHooks,
     git: resolveGitProcessConfig(env, persisted),
     clientAccessRequireApproval,
     projectIndexUpdateIntervalMinutes,

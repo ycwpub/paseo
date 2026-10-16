@@ -1975,6 +1975,7 @@ export const en = {
       projects: "Projects",
       connections: "Connections",
       security: "Security",
+      hooks: "Hooks",
       agents: "Agents",
       metadata: "Metadata",
       workspaces: "Workspaces",

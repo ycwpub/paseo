@@ -321,11 +321,12 @@ export interface AgentManagerOptions {
   projectToolAuditLaunchContextFactory?: (input: {
     agentId: string;
     provider: string;
+    providerId: string;
     workspaceId?: string;
     cwd: string;
   }) => Promise<Pick<
     AgentLaunchContext,
-    "env" | "projectToolAuditor" | "projectToolAuditHook"
+    "env" | "projectToolAuditor" | "projectToolAuditHook" | "configuredAgentHooks"
   > | null>;
   mcpStore?: Pick<McpStore, "list"> | null;
   skillStore?: Pick<SkillStore, "list"> | null;
@@ -1368,6 +1369,7 @@ export class AgentManager {
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
       client,
+      storedConfig.provider,
       storedConfig.cwd,
       options?.env,
       options.workspaceId,
@@ -1454,6 +1456,7 @@ export class AgentManager {
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
       client,
+      storedConfig.provider,
       storedConfig.cwd,
       undefined,
       options?.workspaceId,
@@ -1508,6 +1511,7 @@ export class AgentManager {
     const launchContext = await this.buildLaunchContext(
       resolvedAgentId,
       client,
+      storedConfig.provider,
       storedConfig.cwd,
       undefined,
       input.workspaceId,
@@ -1595,6 +1599,7 @@ export class AgentManager {
     const launchContext = await this.buildLaunchContext(
       agentId,
       client,
+      storedConfig.provider,
       storedConfig.cwd,
       undefined,
       existing.workspaceId,
@@ -5386,6 +5391,7 @@ export class AgentManager {
   private async buildLaunchContext(
     agentId: string,
     client: AgentClient,
+    providerId: string,
     cwd: string,
     env?: Record<string, string>,
     workspaceId?: string,
@@ -5401,6 +5407,7 @@ export class AgentManager {
     const projectToolAuditContext = await this.projectToolAuditLaunchContextFactory?.({
       agentId,
       provider: client.provider,
+      providerId,
       ...(workspaceId ? { workspaceId } : {}),
       cwd,
     });
@@ -5411,6 +5418,7 @@ export class AgentManager {
       };
       context.projectToolAuditor = projectToolAuditContext.projectToolAuditor;
       context.projectToolAuditHook = projectToolAuditContext.projectToolAuditHook;
+      context.configuredAgentHooks = projectToolAuditContext.configuredAgentHooks;
     }
     if (
       this.paseoToolsEnabled &&

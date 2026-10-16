@@ -951,6 +951,67 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("merges configured lifecycle hooks with the Project tool auditor", async () => {
+    const appServer = createFakeCodexAppServer();
+    const provider = createProviderWithFakeAppServer(appServer);
+    const session = await provider.createSession(createConfig(), {
+      agentId: "agent-1",
+      projectToolAuditHook: {
+        command: "paseo hooks codex ProjectToolAudit",
+        timeoutSec: 8,
+      },
+      configuredAgentHooks: {
+        nativeEvents: ["SessionStart", "PreToolUse", "PostCompact"],
+        commandForEvent: (event) => `paseo hooks codex ConfiguredAgentHook:${event}`,
+        commandWindowsForEvent: (event) => `paseo.exe hooks codex ConfiguredAgentHook:${event}`,
+        timeoutSecForEvent: () => 10,
+        run: async () => ({ allowed: true, failures: [] }),
+      },
+    });
+
+    try {
+      await session.startTurn("run configured hooks");
+      const threadStart = await appServer.waitForRequest("thread/start");
+      expect(threadStart.config).toMatchObject({
+        features: { hooks: true },
+        hooks: {
+          SessionStart: [
+            {
+              hooks: [
+                {
+                  command: expect.stringContaining("ConfiguredAgentHook:SessionStart"),
+                },
+              ],
+            },
+          ],
+          PreToolUse: [
+            {
+              hooks: [{ command: "paseo hooks codex ProjectToolAudit" }],
+            },
+            {
+              hooks: [
+                {
+                  command: expect.stringContaining("ConfiguredAgentHook:PreToolUse"),
+                },
+              ],
+            },
+          ],
+          PostCompact: [
+            {
+              hooks: [
+                {
+                  command: expect.stringContaining("ConfiguredAgentHook:PostCompact"),
+                },
+              ],
+            },
+          ],
+        },
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
   test("preapproves only granted tools on the injected Codex MCP server", async () => {
     const session = createSession({
       modeId: undefined,

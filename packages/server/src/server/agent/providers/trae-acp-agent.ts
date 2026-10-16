@@ -1,6 +1,8 @@
 import type { Logger } from "pino";
 
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
+import type { AgentLaunchContext } from "../agent-sdk-types.js";
+import { buildTraeConfiguredHookArgs } from "../../agent-hooks/native-agent-hook-config.js";
 
 interface TraeACPAgentClientOptions {
   logger: Logger;
@@ -22,9 +24,18 @@ const TRAE_TOOL_AUDIT_COMMAND =
   'if [ -n "$PASEO_AGENT_ID" ] && [ -n "$PASEO_PROJECT_TOOL_AUDIT_CONTEXT" ]; then "${PASEO_HOOK_CLI:-paseo}" hooks "${PASEO_AGENT_PROVIDER:-traecli}" ProjectToolAudit; fi';
 const TRAE_TOOL_AUDIT_COMMAND_WINDOWS =
   'if defined PASEO_AGENT_ID (if defined PASEO_PROJECT_TOOL_AUDIT_CONTEXT (if defined PASEO_HOOK_CLI ("%PASEO_HOOK_CLI%" hooks "%PASEO_AGENT_PROVIDER%" ProjectToolAudit) else (paseo hooks "%PASEO_AGENT_PROVIDER%" ProjectToolAudit)) else (exit /b 0)) else (exit /b 0)';
-const TRAE_TOOL_AUDIT_HOOK_CONFIG = `hooks.PreToolUse=[{ matcher = ".*", hooks = [{ type = "command", command = ${JSON.stringify(
-  TRAE_TOOL_AUDIT_COMMAND,
-)}, commandWindows = ${JSON.stringify(TRAE_TOOL_AUDIT_COMMAND_WINDOWS)}, timeout = 35 }] }]`;
+const TRAE_TOOL_AUDIT_MATCHER = {
+  matcher: ".*",
+  hooks: [
+    {
+      type: "command" as const,
+      command: TRAE_TOOL_AUDIT_COMMAND,
+      commandWindows: TRAE_TOOL_AUDIT_COMMAND_WINDOWS,
+      timeout: 35,
+    },
+  ],
+};
+const TRAE_TOOL_AUDIT_HOOK_CONFIG = `hooks.PreToolUse=${JSON.stringify([TRAE_TOOL_AUDIT_MATCHER])}`;
 const TRAE_TOOL_AUDIT_ARGS = [
   "--enable",
   "hooks",
@@ -37,10 +48,16 @@ const TRAE_TOOL_AUDIT_ARGS = [
 ] as const;
 
 export class TraeACPAgentClient extends GenericACPAgentClient {
+  private readonly traeCommand: [string, ...string[]];
+
   constructor(options: TraeACPAgentClientOptions) {
+    const command = [...options.command, ...TRAE_REASONING_ARGS, ...TRAE_TOOL_AUDIT_ARGS] as [
+      string,
+      ...string[],
+    ];
     super({
       logger: options.logger,
-      command: [...options.command, ...TRAE_REASONING_ARGS, ...TRAE_TOOL_AUDIT_ARGS],
+      command,
       env: options.env,
       providerId: options.providerId,
       label: options.label,
@@ -50,5 +67,18 @@ export class TraeACPAgentClient extends GenericACPAgentClient {
       initialCommandsWaitTimeoutMs: TRAE_INITIAL_COMMANDS_WAIT_TIMEOUT_MS,
       backgroundAppBundleMcpProcesses: true,
     });
+    this.traeCommand = command;
+  }
+
+  protected override resolveSessionCommand(
+    launchContext?: AgentLaunchContext,
+  ): [string, ...string[]] {
+    return [
+      this.traeCommand[0],
+      ...this.traeCommand.slice(1),
+      ...buildTraeConfiguredHookArgs(launchContext?.configuredAgentHooks, {
+        PreToolUse: [TRAE_TOOL_AUDIT_MATCHER],
+      }),
+    ];
   }
 }

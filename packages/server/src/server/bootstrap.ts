@@ -19,6 +19,7 @@ import { ProjectEgressProxyCredentials } from "./project-call-permissions/projec
 import { ProjectEgressProxyServer } from "./project-call-permissions/project-egress-proxy-server.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
+import { createConfiguredAgentHooksLaunchContext } from "./agent-hooks/configured-agent-hooks.js";
 
 export type ListenTarget =
   | { type: "tcp"; host: string; port: number }
@@ -465,6 +466,7 @@ export interface PaseoDaemonConfig {
   externalProxyEnabled?: boolean;
   externalProxy?: MutableDaemonConfig["externalProxy"];
   toolAudit?: MutableDaemonConfig["toolAudit"];
+  agentHooks?: MutableDaemonConfig["agentHooks"];
   git?: {
     maxProcessesPerSecond: number;
     maxProcessConcurrency: number;
@@ -658,6 +660,7 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
       rules: [],
     },
     toolAudit: config.toolAudit ?? { enabled: false, rules: [] },
+    agentHooks: config.agentHooks ?? { enabled: false, hooks: [] },
     clientAccess: {
       requireApproval: config.clientAccessRequireApproval ?? false,
     },
@@ -1647,11 +1650,11 @@ export async function createPaseoDaemon(
     auditStore: projectCallAuditStore,
   });
   agentManager.setProjectToolAuditLaunchContextFactory(
-    async ({ agentId, provider, workspaceId, cwd }) => {
+    async ({ agentId, provider, providerId, workspaceId, cwd }) => {
       const workspace = workspaceId ? await workspaceRegistry.get(workspaceId) : null;
       const project =
         workspace && !workspace.archivedAt ? await projectRegistry.get(workspace.projectId) : null;
-      return createProjectToolAuditLaunchContext({
+      const auditContext = createProjectToolAuditLaunchContext({
         paseoHome: config.paseoHome,
         projectId: project && !project.archivedAt ? project.projectId : null,
         projectName:
@@ -1665,6 +1668,21 @@ export async function createPaseoDaemon(
         cwd,
         hookCliPath: resolvePaseoCliExecutablePath() ?? "paseo",
       });
+      const configuredAgentHooks = createConfiguredAgentHooksLaunchContext({
+        config: daemonConfigStore.get().agentHooks,
+        paseoHome: config.paseoHome,
+        provider: providerId,
+        agentId,
+        cwd,
+      });
+      return {
+        ...auditContext,
+        env: {
+          ...auditContext.env,
+          ...configuredAgentHooks?.env,
+        },
+        ...(configuredAgentHooks ? { configuredAgentHooks } : {}),
+      };
     },
   );
   const projectEgressProxyCredentials = new ProjectEgressProxyCredentials();

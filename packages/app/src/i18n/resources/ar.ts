@@ -1930,6 +1930,7 @@ export const ar: TranslationResources = {
       projects: "المشاريع",
       connections: "اتصالات",
       security: "Security",
+      hooks: "Hooks",
       agents: "Agents",
       metadata: "البيانات الوصفية",
       workspaces: "Workspaces",

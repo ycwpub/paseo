@@ -132,6 +132,38 @@ describe("runHooksCommand", () => {
     expect(stderr.join("")).toContain("context");
   });
 
+  it("bridges configured native Hook input and propagates a blocking decision", async () => {
+    const runNativeConfiguredAgentHooks = vi.fn().mockResolvedValue({
+      allowed: false,
+      failures: [{ hookId: "guard", message: "blocked by guard" }],
+    });
+    let exitCode: number | undefined;
+    const stderr: string[] = [];
+
+    await runHooksCommand("codex", "ConfiguredAgentHook:PreToolUse", {
+      env: {
+        PASEO_AGENT_ID: "agent-1",
+        PASEO_CONFIGURED_AGENT_HOOKS_CONTEXT: "context-1",
+      },
+      input: inputFrom('{"tool_name":"exec_command"}'),
+      fetch: createFetch().send,
+      runNativeConfiguredAgentHooks,
+      setExitCode: (value) => {
+        exitCode = value;
+      },
+      writeStderr: (value) => stderr.push(value),
+    });
+
+    expect(runNativeConfiguredAgentHooks).toHaveBeenCalledWith({
+      provider: "codex",
+      event: "PreToolUse",
+      serializedContext: "context-1",
+      nativeInput: { tool_name: "exec_command" },
+    });
+    expect(exitCode).toBe(2);
+    expect(stderr.join("")).toContain("blocked by guard");
+  });
+
   it("keeps provider names out of the generic command", () => {
     const source = readFileSync(new URL("./hooks.ts", import.meta.url), "utf8").toLowerCase();
 

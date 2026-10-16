@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { resolveHookActivity, type AgentHookActivityState } from "@getpaseo/server/agent-hooks";
-import { auditNativeProjectToolCall } from "@getpaseo/server";
+import { auditNativeProjectToolCall, runNativeConfiguredAgentHooks } from "@getpaseo/server";
 
 interface HookEnvironment {
   PASEO_TERMINAL_ID?: string;
@@ -8,6 +8,7 @@ interface HookEnvironment {
   PASEO_TERMINAL_ACTIVITY_URL?: string;
   PASEO_AGENT_ID?: string;
   PASEO_PROJECT_TOOL_AUDIT_CONTEXT?: string;
+  PASEO_CONFIGURED_AGENT_HOOKS_CONTEXT?: string;
 }
 
 interface HookInput {
@@ -20,6 +21,7 @@ interface HooksRuntime {
   input: HookInput;
   fetch: typeof fetch;
   auditNativeProjectToolCall?: typeof auditNativeProjectToolCall;
+  runNativeConfiguredAgentHooks?: typeof runNativeConfiguredAgentHooks;
   setExitCode?: (value: number) => void;
   writeStderr?: (value: string) => void;
 }
@@ -45,6 +47,10 @@ export async function runHooksCommand(
     await runProjectToolAuditCommand(agent, runtime);
     return;
   }
+  if (event.startsWith("ConfiguredAgentHook:")) {
+    await runConfiguredAgentHookCommand(agent, event.slice("ConfiguredAgentHook:".length), runtime);
+    return;
+  }
   const target = resolveTarget(runtime.env);
   if (!target) return;
 
@@ -59,6 +65,49 @@ export async function runHooksCommand(
   if (!state) return;
 
   await postActivity(target, state, runtime.fetch);
+}
+
+async function runConfiguredAgentHookCommand(
+  agent: string,
+  event: string,
+  runtime: HooksRuntime,
+): Promise<void> {
+  const setExitCode = runtime.setExitCode ?? ((value: number) => (process.exitCode = value));
+  const writeStderr = runtime.writeStderr ?? ((value: string) => process.stderr.write(value));
+  const context = runtime.env.PASEO_CONFIGURED_AGENT_HOOKS_CONTEXT;
+  if (!context) {
+    writeStderr("Configured Agent Hook failed: missing Hook context\n");
+    setExitCode(2);
+    return;
+  }
+  const rawInput = await readInput(runtime.input);
+  let nativeInput: unknown = null;
+  if (rawInput) {
+    try {
+      nativeInput = JSON.parse(rawInput);
+    } catch {
+      writeStderr("Configured Agent Hook failed: invalid native Hook JSON\n");
+      setExitCode(2);
+      return;
+    }
+  }
+  try {
+    const result = await (runtime.runNativeConfiguredAgentHooks ?? runNativeConfiguredAgentHooks)({
+      provider: agent,
+      event,
+      serializedContext: context,
+      nativeInput,
+    });
+    if (result.failures.length > 0) {
+      writeStderr(`${result.failures.map((failure) => failure.message).join("\n")}\n`);
+    }
+    if (!result.allowed) setExitCode(2);
+  } catch (error) {
+    writeStderr(
+      `Configured Agent Hook failed: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    setExitCode(2);
+  }
 }
 
 async function runProjectToolAuditCommand(agent: string, runtime: HooksRuntime): Promise<void> {

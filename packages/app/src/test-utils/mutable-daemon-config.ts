@@ -17,6 +17,7 @@ export function createMutableDaemonConfig(
     browserTools: { enabled: false },
     externalProxy: { enabled: false, rules: [] },
     toolAudit: { enabled: false, rules: [] },
+    agentHooks: { enabled: false, hooks: [] },
     clientAccess: { requireApproval: true },
     projectIndexing: { updateIntervalMinutes: 1440 },
     providers: {},

@@ -1961,6 +1961,7 @@ export const ru: TranslationResources = {
       projects: "Проекты",
       connections: "Подключения",
       security: "Security",
+      hooks: "Hooks",
       agents: "Агенты",
       metadata: "Метаданные",
       workspaces: "Рабочие пространства",

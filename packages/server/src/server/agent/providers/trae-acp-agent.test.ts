@@ -1,12 +1,17 @@
 import { describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import type { AgentLaunchContext } from "../agent-sdk-types.js";
 import { TraeACPAgentClient } from "./trae-acp-agent.js";
 import { TraeACPModeFallbackAgentClient } from "./trae-acp-mode-fallback-agent.js";
 
 class TestTraeACPAgentClient extends TraeACPAgentClient {
   getLaunchCommand() {
     return this.resolveLaunchCommand();
+  }
+
+  getSessionCommand(launchContext?: AgentLaunchContext) {
+    return this.resolveSessionCommand(launchContext);
   }
 }
 
@@ -41,6 +46,29 @@ describe("TraeACPAgentClient", () => {
         "--dangerously-bypass-hook-trust",
       ],
     });
+  });
+
+  test("injects every configured lifecycle Hook into a managed session", () => {
+    const client = new TestTraeACPAgentClient({
+      logger: createTestLogger(),
+      command: ["traecli", "acp", "serve"],
+      providerId: "traecli",
+      label: "TRAE CLI",
+    });
+    const command = client.getSessionCommand({
+      configuredAgentHooks: {
+        nativeEvents: ["SessionStart", "PreCompact", "PostCompact", "Stop"],
+        commandForEvent: (event) => `paseo hooks trae ConfiguredAgentHook:${event}`,
+        commandWindowsForEvent: (event) => `paseo.exe hooks trae ConfiguredAgentHook:${event}`,
+        timeoutSecForEvent: () => 10,
+        run: async () => ({ allowed: true, failures: [] }),
+      },
+    });
+
+    expect(command.join(" ")).toContain("hooks.SessionStart=");
+    expect(command.join(" ")).toContain("hooks.PreCompact=");
+    expect(command.join(" ")).toContain("hooks.PostCompact=");
+    expect(command.join(" ")).toContain("hooks.Stop=");
   });
 });
 

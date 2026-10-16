@@ -6,6 +6,7 @@ import type {
   ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type { AgentHookEvent } from "@getpaseo/protocol/messages";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
 export type { AgentProviderNotice, AgentTaskItem, AgentTurnChangesSnapshot };
@@ -640,6 +641,19 @@ export interface AgentLaunchContext {
     command: string;
     commandWindows?: string;
     timeoutSec: number;
+  };
+  configuredAgentHooks?: {
+    nativeEvents: readonly AgentHookEvent[];
+    commandForEvent(event: AgentHookEvent): string;
+    commandWindowsForEvent(event: AgentHookEvent): string;
+    timeoutSecForEvent(event: AgentHookEvent): number;
+    run(
+      event: AgentHookEvent,
+      nativeInput: unknown,
+    ): Promise<{
+      allowed: boolean;
+      failures: Array<{ hookId: string; message: string }>;
+    }>;
   };
   /**
    * Runtime-only internal Paseo tools. This must never be persisted into

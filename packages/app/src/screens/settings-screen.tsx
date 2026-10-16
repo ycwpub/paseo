@@ -46,6 +46,7 @@ import {
   Sparkles,
   Blocks,
   PanelsTopLeft,
+  Webhook,
 } from "lucide-react-native";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
@@ -129,6 +130,7 @@ import {
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
 import { HostSecurityPage } from "@/screens/settings/security/host-security-page";
+import { HostHooksPage } from "@/screens/settings/hooks/host-hooks-page";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import { MEMORY_SETTINGS_PAGE_TITLES } from "@/screens/settings/memory/memory-settings-page-titles";
@@ -240,6 +242,11 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
     icon: Shield,
   },
   {
+    id: "hooks",
+    labelKey: "settings.hostSections.hooks",
+    icon: Webhook,
+  },
+  {
     id: "pair-device",
     labelKey: "openProject.tiles.pairDevice.title",
     icon: Smartphone,
@@ -275,6 +282,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
 ];
 
+// oxlint-disable-next-line complexity -- Host settings sections are an exhaustive route switch.
 function renderHostSettingsContent(
   view: Extract<SettingsView, { kind: "host" }>,
   onHostRemoved: () => void,
@@ -288,6 +296,8 @@ function renderHostSettingsContent(
       return <HostConnectionsPage serverId={view.serverId} onOpenLocalRelay={onOpenLocalRelay} />;
     case "security":
       return <HostSecurityPage serverId={view.serverId} />;
+    case "hooks":
+      return <HostHooksPage serverId={view.serverId} />;
     case "pair-device":
       return <PairDeviceSection serverId={view.serverId} />;
     case "relay":

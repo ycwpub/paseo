@@ -22,6 +22,10 @@ export function normalizeMutableDaemonConfig(config: MutableDaemonConfig): Mutab
       rules: Array.isArray(config.toolAudit?.rules) ? config.toolAudit.rules : [],
       ...(config.toolAudit?.hook ? { hook: config.toolAudit.hook } : {}),
     },
+    agentHooks: {
+      enabled: config.agentHooks?.enabled === true,
+      hooks: Array.isArray(config.agentHooks?.hooks) ? config.agentHooks.hooks : [],
+    },
     relay: {
       ...relay,
       endpoints: Array.isArray(relay.endpoints)

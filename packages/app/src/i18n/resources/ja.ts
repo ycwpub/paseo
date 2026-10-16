@@ -1948,6 +1948,7 @@ export const ja: TranslationResources = {
       projects: "プロジェクト",
       connections: "接続",
       security: "Security",
+      hooks: "Hooks",
       agents: "エージェント",
       metadata: "メタデータ",
       workspaces: "ワークスペース",

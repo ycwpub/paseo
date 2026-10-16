@@ -1981,6 +1981,7 @@ export const fr: TranslationResources = {
       projects: "Projets",
       connections: "Relations",
       security: "Security",
+      hooks: "Hooks",
       agents: "Agents",
       metadata: "Métadonnées",
       workspaces: "Workspaces",

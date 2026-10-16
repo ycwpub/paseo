@@ -81,6 +81,7 @@ import {
 import { applyClaudeProjectDirectoryAccess } from "./project-directory-access.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { claudeQuery, type ClaudeOptions, type ClaudeQueryFactory } from "./query.js";
+import { createClaudeConfiguredHooks, mergeClaudeHooks } from "./hooks.js";
 import { realClaudeRewindSdk, revertClaudeConversation, revertClaudeFiles } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeProjectDirSync } from "./project-dir.js";
@@ -427,6 +428,7 @@ interface ClaudeAgentSessionOptions {
   agentId?: string;
   launchEnv?: Record<string, string>;
   projectToolAuditor?: AgentLaunchContext["projectToolAuditor"];
+  configuredAgentHooks?: AgentLaunchContext["configuredAgentHooks"];
   persistSession?: boolean;
   logger: Logger;
   queryFactory?: ClaudeQueryFactory;
@@ -1566,6 +1568,7 @@ export class ClaudeAgentClient implements AgentClient {
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       projectToolAuditor: launchContext?.projectToolAuditor,
+      configuredAgentHooks: launchContext?.configuredAgentHooks,
       persistSession: options?.persistSession,
       logger: this.logger,
       queryFactory: this.queryFactory,
@@ -1598,6 +1601,7 @@ export class ClaudeAgentClient implements AgentClient {
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       projectToolAuditor: launchContext?.projectToolAuditor,
+      configuredAgentHooks: launchContext?.configuredAgentHooks,
       logger: this.logger,
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
@@ -2091,6 +2095,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly launchEnv?: Record<string, string>;
   private readonly agentId?: string;
   private readonly projectToolAuditor?: AgentLaunchContext["projectToolAuditor"];
+  private readonly configuredAgentHooks?: AgentLaunchContext["configuredAgentHooks"];
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly persistSession?: boolean;
@@ -2172,6 +2177,7 @@ class ClaudeAgentSession implements AgentSession {
     this.launchEnv = options.launchEnv;
     this.agentId = options.agentId;
     this.projectToolAuditor = options.projectToolAuditor;
+    this.configuredAgentHooks = options.configuredAgentHooks;
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
     this.persistSession = options.persistSession;
@@ -3376,7 +3382,12 @@ class ClaudeAgentSession implements AgentSession {
       ...settingsOptions,
       // Provider subagent panes render the child's nested transcript.
       forwardSubagentText: true,
-      hooks: this.buildSubagentEffortHooks(),
+      hooks: mergeClaudeHooks(
+        this.buildSubagentEffortHooks(),
+        createClaudeConfiguredHooks(this.configuredAgentHooks, (failures) => {
+          this.logger.warn({ failures }, "Configured Agent Hook failed");
+        }),
+      ),
       ...(this.persistSession === undefined ? {} : { persistSession: this.persistSession }),
       env: sdkEnv,
     };

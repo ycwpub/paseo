@@ -11,6 +11,7 @@ import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
+import { ConfiguredAgentHooksSchema } from "./agent-hook-config.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
   ProjectHttpPermissionRuleSchema,
@@ -165,6 +166,7 @@ export {
   type ProjectConfigRpcError,
 };
 export * from "./project-call-permissions.js";
+export * from "./agent-hook-config.js";
 export * from "./security/request-history-rpc-schemas.js";
 export * from "./agent-share-rpc-schemas.js";
 // ---------------------------------------------------------------------------
@@ -310,6 +312,7 @@ export const MutableDaemonConfigSchema = z
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     externalProxy: MutableExternalProxyConfigSchema.default({ enabled: false, rules: [] }),
     toolAudit: MutableToolAuditConfigSchema.default({ enabled: false, rules: [] }),
+    agentHooks: ConfiguredAgentHooksSchema.optional(),
     relay: MutableRelayConfigSchema.default({
       endpoints: [],
       pairingBaseUrls: [],
@@ -348,6 +351,7 @@ export const MutableDaemonConfigPatchSchema = z
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     externalProxy: MutableExternalProxyConfigSchema.partial().optional(),
     toolAudit: MutableToolAuditConfigSchema.partial().optional(),
+    agentHooks: ConfiguredAgentHooksSchema.partial().optional(),
     relay: z
       .object({
         endpoints: z.array(RelayEndpointConfigSchema).optional(),
@@ -3672,6 +3676,8 @@ export const ServerInfoStatusPayloadSchema = z
         securityRequestHistory: z.boolean().optional(),
         // COMPAT(agentConversationSharing): added in v0.7.0, remove gate after 2027-10-17.
         agentConversationSharing: z.boolean().optional(),
+        // COMPAT(configuredAgentHooks): added in v0.7.0, remove gate after 2027-10-17.
+        configuredAgentHooks: z.boolean().optional(),
         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
         projectList: z.boolean().optional(),
         // COMPAT(commitsList): added in v0.1.110, remove gate after 2027-01-16.

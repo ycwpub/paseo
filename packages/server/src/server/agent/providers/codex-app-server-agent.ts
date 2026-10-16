@@ -128,6 +128,7 @@ import {
 } from "./aiden/model-catalog.js";
 import { formatCodexProviderRetryMessage } from "./codex-provider-retry-message.js";
 import { resolveBackgroundMcpCommand } from "./macos-background-mcp-command.js";
+import { appendConfiguredHooksToNativeConfig } from "../../agent-hooks/native-agent-hook-config.js";
 
 function assertChildWithPipes(
   child: ChildProcess,
@@ -3606,6 +3607,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     private readonly agentId?: string,
     private readonly initialResumePurpose: "interactive" | "history" = "interactive",
     private readonly projectToolAuditHook?: AgentLaunchContext["projectToolAuditHook"],
+    private readonly configuredAgentHooks?: AgentLaunchContext["configuredAgentHooks"],
   ) {
     this.logger = logger.child({
       module: "agent",
@@ -5440,7 +5442,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         ],
       };
     }
-    const configured = applyCodexToolPolicy(innerConfig, this.config.toolPolicy);
+    const configured = applyCodexToolPolicy(
+      appendConfiguredHooksToNativeConfig(innerConfig, this.configuredAgentHooks),
+      this.config.toolPolicy,
+    );
     return Object.keys(configured).length > 0 ? configured : null;
   }
 
@@ -7593,6 +7598,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       launchContext?.agentId,
       "interactive",
       launchContext?.projectToolAuditHook,
+      launchContext?.configuredAgentHooks,
     );
     await session.connect();
     return session;
@@ -7638,6 +7644,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       launchContext?.agentId,
       options?.purpose ?? "interactive",
       launchContext?.projectToolAuditHook,
+      launchContext?.configuredAgentHooks,
     );
     await session.connect();
     return session;

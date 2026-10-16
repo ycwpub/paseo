@@ -76,6 +76,35 @@ describe("DaemonConfigStore", () => {
     });
   });
 
+  test("persists cross-provider Agent Hooks", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-agent-hooks-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(
+      paseoHome,
+      {
+        mcp: { injectIntoAgents: false },
+      },
+      undefined,
+    );
+    const agentHooks = {
+      enabled: true,
+      hooks: [
+        {
+          id: "review-tool",
+          event: "PreToolUse" as const,
+          enabled: true,
+          command: "/usr/local/bin/review-tool",
+          args: ["--strict"],
+          timeoutMs: 10_000,
+          failureMode: "block" as const,
+        },
+      ],
+    };
+
+    expect(store.patch({ agentHooks }).agentHooks).toEqual(agentHooks);
+    expect(loadPersistedConfig(paseoHome).daemon?.agentHooks).toEqual(agentHooks);
+  });
+
   test("forces the external proxy off and rejects enable patches outside Debian", () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);

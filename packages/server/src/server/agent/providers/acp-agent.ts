@@ -890,7 +890,7 @@ export class ACPAgentClient implements AgentClient {
         provider: this.provider,
         logger: this.logger,
         runtimeSettings: this.runtimeSettings,
-        defaultCommand: this.defaultCommand,
+        defaultCommand: this.resolveSessionCommand(launchContext),
         defaultModes: this.defaultModes,
         modelTransformer: this.modelTransformer,
         sessionResponseTransformer: this.sessionResponseTransformer,
@@ -941,7 +941,7 @@ export class ACPAgentClient implements AgentClient {
       provider: this.provider,
       logger: this.logger,
       runtimeSettings: this.runtimeSettings,
-      defaultCommand: this.defaultCommand,
+      defaultCommand: this.resolveSessionCommand(launchContext),
       defaultModes: this.defaultModes,
       modelTransformer: this.modelTransformer,
       sessionResponseTransformer: this.sessionResponseTransformer,
@@ -1394,6 +1394,10 @@ export class ACPAgentClient implements AgentClient {
       command: prefix.command,
       args: [...prefix.args, ...this.defaultCommand.slice(1)],
     };
+  }
+
+  protected resolveSessionCommand(_launchContext?: AgentLaunchContext): [string, ...string[]] {
+    return this.defaultCommand;
   }
 
   private assertProvider(config: AgentSessionConfig): void {

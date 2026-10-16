@@ -1909,6 +1909,7 @@ export const zhCN: TranslationResources = {
       projects: "项目",
       connections: "连接",
       security: "安全",
+      hooks: "Hooks（钩子）",
       agents: "Agents",
       metadata: "元数据",
       workspaces: "Workspaces",

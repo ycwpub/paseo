@@ -1431,6 +1431,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.projectExternalProxy).toBe(true);
     expect(serverInfo.features?.securityRequestHistory).toBe(true);
     expect(serverInfo.features?.agentConversationSharing).toBe(true);
+    expect(serverInfo.features?.configuredAgentHooks).toBe(true);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
     await server.close();
   });

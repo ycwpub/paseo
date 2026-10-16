@@ -1016,6 +1016,8 @@ export class DaemonResourceRpcClient {
         appId: options.appId,
         chatId: options.chatId,
         lookbackMinutes: options.lookbackMinutes,
+        ...(options.startTime == null ? {} : { startTime: options.startTime }),
+        ...(options.endTime == null ? {} : { endTime: options.endTime }),
       },
       responseType: "channel.lark.directory.scan_group_users.response",
     });

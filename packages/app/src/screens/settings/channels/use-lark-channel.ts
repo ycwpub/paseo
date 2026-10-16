@@ -4,7 +4,9 @@ import type {
   LarkBotApplication,
   LarkChannelStatus,
   LarkDirectoryChat,
+  LarkDirectoryGroupUserScanRange,
   LarkDirectoryPrivateUserScanRange,
+  LarkDirectoryRecentGroupUser,
   LarkDirectoryRecentPrivateUser,
   LarkDirectoryUser,
 } from "@getpaseo/protocol/messages";
@@ -35,8 +37,12 @@ export interface UseLarkChannelResult {
   scanDirectoryGroupUsers: (
     appId: string,
     chatId: string,
-    lookbackMinutes: number,
-  ) => Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }>;
+    range: LarkDirectoryGroupUserScanRange,
+  ) => Promise<{
+    users: LarkDirectoryUser[];
+    candidates: LarkDirectoryRecentGroupUser[];
+    scannedMessageCount: number;
+  }>;
   addDirectoryPrivateUser: (user: LarkDirectoryRecentPrivateUser) => Promise<LarkDirectoryUser>;
   clearDirectoryFirstMessages: (appId: string) => Promise<number>;
   createDirectoryUser: (input: {
@@ -348,14 +354,14 @@ export function useLarkChannel(
   );
 
   const scanDirectoryGroupUsers = useCallback(
-    async (appId: string, chatId: string, lookbackMinutes: number) => {
+    async (appId: string, chatId: string, range: LarkDirectoryGroupUserScanRange) => {
       if (!client) {
         throw new Error("Host is disconnected");
       }
       const result = await client.scanLarkDirectoryGroupUsers({
         appId,
         chatId,
-        lookbackMinutes,
+        ...range,
       });
       if (result.error) {
         throw new Error(result.error);
@@ -365,6 +371,7 @@ export function useLarkChannel(
       }
       return {
         users: result.users,
+        candidates: result.candidates ?? [],
         scannedMessageCount: result.scannedMessageCount,
       };
     },

@@ -6,7 +6,7 @@ import {
 } from "./directory-group-user-scan-rpc-schemas.js";
 
 describe("Lark directory group-user scan RPC", () => {
-  it("accepts a bot-scoped group and a seven-day lookback", () => {
+  it("accepts a bot-scoped group and an explicit message time range", () => {
     expect(
       LarkDirectoryScanGroupUsersRequestSchema.parse({
         type: "channel.lark.directory.scan_group_users.request",
@@ -14,11 +14,15 @@ describe("Lark directory group-user scan RPC", () => {
         appId: "cli_test",
         chatId: "oc_settlement",
         lookbackMinutes: 10_080,
+        startTime: 1_797_062_400,
+        endTime: 1_797_066_000,
       }),
     ).toMatchObject({
       appId: "cli_test",
       chatId: "oc_settlement",
       lookbackMinutes: 10_080,
+      startTime: 1_797_062_400,
+      endTime: 1_797_066_000,
     });
   });
 
@@ -43,26 +47,57 @@ describe("Lark directory group-user scan RPC", () => {
     ).toBe(false);
   });
 
-  it("returns saved local contacts and the scanned message count", () => {
+  it("rejects incomplete, reversed, and over-seven-day explicit ranges", () => {
+    for (const input of [
+      { startTime: 1_797_062_400 },
+      { startTime: 1_797_066_000, endTime: 1_797_062_400 },
+      { startTime: 1_797_062_400, endTime: 1_797_062_400 + 10_081 * 60 },
+    ]) {
+      expect(
+        LarkDirectoryScanGroupUsersRequestSchema.safeParse({
+          type: "channel.lark.directory.scan_group_users.request",
+          requestId: "invalid-range",
+          appId: "cli_test",
+          chatId: "oc_settlement",
+          lookbackMinutes: 10_080,
+          ...input,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("returns unsaved candidates with their latest message and the scanned message count", () => {
     expect(
       LarkDirectoryScanGroupUsersResponseSchema.parse({
         type: "channel.lark.directory.scan_group_users.response",
         payload: {
           requestId: "scan-group-users",
-          users: [
+          users: [],
+          candidates: [
             {
               appId: "cli_test",
               openId: "ou_alice",
               displayName: "张三",
-              email: null,
-              updatedAt: "2026-10-15T00:00:00.000Z",
+              latestMessageContent: "请帮忙确认账单",
+              latestMessageAt: "2026-10-15T00:00:00.000Z",
+              messageCount: 3,
+              inDirectory: false,
             },
           ],
           scannedMessageCount: 12,
           status: null,
           error: null,
         },
-      }).payload.scannedMessageCount,
-    ).toBe(12);
+      }).payload,
+    ).toMatchObject({
+      scannedMessageCount: 12,
+      candidates: [
+        {
+          openId: "ou_alice",
+          latestMessageContent: "请帮忙确认账单",
+          inDirectory: false,
+        },
+      ],
+    });
   });
 });

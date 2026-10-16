@@ -41,6 +41,7 @@ export interface LarkMessageListOptions {
 
 export interface LarkChatMessageListOptions extends LarkMessageListOptions {
   startTime?: number;
+  endTime?: number;
 }
 
 export interface LarkUserMessageSearchOptions {
@@ -877,6 +878,7 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
           sort_type: "ByCreateTimeAsc",
           with_sender_name: "true",
           ...(options.startTime !== undefined ? { start_time: options.startTime } : {}),
+          ...(options.endTime !== undefined ? { end_time: options.endTime } : {}),
           ...(pageToken ? { page_token: pageToken } : {}),
         },
         requestOptions,

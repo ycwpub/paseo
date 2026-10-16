@@ -520,16 +520,17 @@ export class LarkChannelSession {
         return;
       }
       case "channel.lark.directory.scan_group_users.request": {
-        const result = await this.service.scanDirectoryGroupUsers(
-          message.appId,
-          message.chatId,
-          message.lookbackMinutes,
-        );
+        const result = await this.service.scanDirectoryGroupUsers(message.appId, message.chatId, {
+          lookbackMinutes: message.lookbackMinutes,
+          ...(message.startTime == null ? {} : { startTime: message.startTime }),
+          ...(message.endTime == null ? {} : { endTime: message.endTime }),
+        });
         this.emitResponse({
           type: "channel.lark.directory.scan_group_users.response",
           payload: {
             requestId: message.requestId,
             users: result.users,
+            candidates: result.candidates,
             scannedMessageCount: result.scannedMessageCount,
             status: this.service.getStatus(),
             error: null,

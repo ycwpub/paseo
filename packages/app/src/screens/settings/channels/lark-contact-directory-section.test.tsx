@@ -185,7 +185,11 @@ function renderDirectory(
       onCreate={onCreate}
       onDeleteMany={onDeleteMany}
       onScanPrivateUsers={onScanPrivateUsers}
-      onScanGroupUsers={vi.fn(async () => ({ users: [], scannedMessageCount: 0 }))}
+      onScanGroupUsers={vi.fn(async () => ({
+        users: [],
+        candidates: [],
+        scannedMessageCount: 0,
+      }))}
       onAddPrivateUser={onAddPrivateUser}
       onClearFirstMessages={onClearFirstMessages}
     />,

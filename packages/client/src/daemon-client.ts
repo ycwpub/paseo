@@ -1213,6 +1213,8 @@ export interface ScanLarkDirectoryGroupUsersOptions {
   appId: string;
   chatId: string;
   lookbackMinutes: number;
+  startTime?: number;
+  endTime?: number;
   requestId?: string;
 }
 export interface AddLarkDirectoryPrivateUserOptions {

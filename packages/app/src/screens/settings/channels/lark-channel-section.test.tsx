@@ -1265,13 +1265,15 @@ describe("LarkChannelSection", () => {
     expect(screen.getByTestId("host-page-channels-directory")).toBeTruthy();
   });
 
-  test("scans a local group for speakers and writes them into the contact directory", async () => {
-    const user = {
+  test("scans group and topic speakers, then adds only selected candidates", async () => {
+    const candidate = {
       appId: "cli_settle",
-      email: null,
       openId: "ou_alice",
       displayName: "张三",
-      updatedAt: "2026-10-15T00:00:00.000Z",
+      latestMessageContent: "话题里的最新消息",
+      latestMessageAt: "2026-10-15T00:00:00.000Z",
+      messageCount: 2,
+      inDirectory: false,
     };
     channelState.current.status = {
       ...makeStatus([makeBot()]),
@@ -1289,8 +1291,16 @@ describe("LarkChannelSection", () => {
       },
     };
     channelState.current.scanDirectoryGroupUsers.mockResolvedValue({
-      users: [user],
+      users: [],
+      candidates: [candidate],
       scannedMessageCount: 18,
+    });
+    channelState.current.createDirectoryUser.mockResolvedValue({
+      appId: "cli_settle",
+      email: null,
+      openId: "ou_alice",
+      displayName: "张三",
+      updatedAt: "2026-10-15T00:00:00.000Z",
     });
     channelState.current.resolveDirectoryChats.mockResolvedValue([
       {
@@ -1314,17 +1324,41 @@ describe("LarkChannelSection", () => {
         "结算研发群",
       ),
     );
-    fireEvent.click(screen.getByRole("button", { name: "扫描并写入通讯录" }));
+    const groupRangeInputs = screen.getAllByPlaceholderText("YYYY-MM-DD HH:mm");
+    fireEvent.change(groupRangeInputs.at(-2)!, {
+      target: { value: "2026-10-15 09:30" },
+    });
+    fireEvent.change(groupRangeInputs.at(-1)!, {
+      target: { value: "2026-10-15 10:30" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "扫描群内用户" }));
 
     await waitFor(() => {
       expect(channelState.current.scanDirectoryGroupUsers).toHaveBeenCalledWith(
         "cli_settle",
         "oc_settlement",
-        10_080,
+        expect.objectContaining({
+          lookbackMinutes: 10_080,
+          startTime: expect.any(Number),
+          endTime: expect.any(Number),
+        }),
       );
     });
-    expect(screen.getByText("已扫描 18 条消息，新增或更新 1 名联系人")).toBeTruthy();
-    expect(screen.getByText("张三（ou_alice）")).toBeTruthy();
+    expect(screen.getByText("已扫描 18 条消息，发现 1 名用户")).toBeTruthy();
+    expect(screen.getByText("最新消息：话题里的最新消息")).toBeTruthy();
+    expect(screen.getByText("ou_id：ou_alice")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 张三（ou_alice）" }));
+    fireEvent.click(screen.getByRole("button", { name: "加入通讯录（1）" }));
+    await waitFor(() => {
+      expect(channelState.current.createDirectoryUser).toHaveBeenCalledWith({
+        appId: "cli_settle",
+        openId: "ou_alice",
+        displayName: "张三",
+        email: null,
+      });
+    });
+    expect(screen.getByText("已加入 1 名联系人")).toBeTruthy();
   });
 
   test("opens create and edit reminder forms as dedicated secondary pages", () => {

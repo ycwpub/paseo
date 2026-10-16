@@ -5,6 +5,7 @@ import {
   getLarkSubstituteMessageContext,
   type LarkChannelAuthorizedUser,
   type LarkChannelStatus,
+  type LarkDirectoryGroupUserScanRange,
   type LarkDirectoryPrivateUserScanRange,
   type LarkReminder,
   type LarkReminderCreateInput,
@@ -740,11 +741,13 @@ export class LarkChannelService {
     return this.directoryService.scanRecentPrivateUsers(appId, range);
   }
 
-  async scanDirectoryGroupUsers(appId: string, chatId: string, lookbackMinutes: number) {
+  async scanDirectoryGroupUsers(
+    appId: string,
+    chatId: string,
+    range: LarkDirectoryGroupUserScanRange,
+  ) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
-    const result = await this.directoryService.scanGroupUsers(appId, chatId, lookbackMinutes);
-    this.emitStatusChanged();
-    return result;
+    return this.directoryService.scanGroupUsers(appId, chatId, range);
   }
 
   async addRecentDirectoryPrivateUser(

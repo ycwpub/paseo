@@ -8,6 +8,7 @@ function groupMessage(input: {
   displayName: string;
   senderType?: "user" | "app";
   createTime: number;
+  text?: string;
 }) {
   return {
     message_id: input.messageId,
@@ -23,12 +24,12 @@ function groupMessage(input: {
         ...(input.senderType === "app" ? { app_id: "cli_peer_bot" } : {}),
       },
     },
-    body: { content: JSON.stringify({ text: "消息" }) },
+    body: { content: JSON.stringify({ text: input.text ?? "消息" }) },
   };
 }
 
 describe("collectLarkGroupDirectoryUsers", () => {
-  it("deduplicates human speakers by ou_id and keeps the newest visible name", () => {
+  it("deduplicates human speakers and keeps their newest name and message", () => {
     expect(
       collectLarkGroupDirectoryUsers({
         appId: "cli_test",
@@ -38,26 +39,41 @@ describe("collectLarkGroupDirectoryUsers", () => {
             openId: "ou_alice",
             displayName: "Alice",
             createTime: 1_760_000_000_000,
+            text: "第一条",
           }),
           groupMessage({
             messageId: "om_2",
             openId: "ou_bob",
             displayName: "李四",
             createTime: 1_760_000_030_000,
+            text: "李四的消息",
           }),
           groupMessage({
             messageId: "om_3",
             openId: "ou_alice",
             displayName: "张三",
             createTime: 1_760_000_060_000,
+            text: "最新消息",
           }),
         ],
       }),
     ).toEqual({
       scannedMessageCount: 3,
-      identities: [
-        { openId: "ou_alice", displayName: "张三" },
-        { openId: "ou_bob", displayName: "李四" },
+      candidates: [
+        {
+          openId: "ou_alice",
+          displayName: "张三",
+          latestMessageContent: "最新消息",
+          latestMessageAt: "2025-10-09T08:54:20.000Z",
+          messageCount: 2,
+        },
+        {
+          openId: "ou_bob",
+          displayName: "李四",
+          latestMessageContent: "李四的消息",
+          latestMessageAt: "2025-10-09T08:53:50.000Z",
+          messageCount: 1,
+        },
       ],
     });
   });
@@ -83,6 +99,6 @@ describe("collectLarkGroupDirectoryUsers", () => {
           { invalid: true },
         ],
       }),
-    ).toEqual({ scannedMessageCount: 2, identities: [] });
+    ).toEqual({ scannedMessageCount: 2, candidates: [] });
   });
 });

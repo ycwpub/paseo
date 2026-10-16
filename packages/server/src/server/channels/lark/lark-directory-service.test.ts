@@ -216,7 +216,7 @@ describe("LarkDirectoryService", () => {
     );
   });
 
-  test("scans group speakers with the bot identity and writes deduplicated local contacts", async () => {
+  test("scans group speakers with the bot identity without writing contacts", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-15T12:00:00.000Z"));
     directoryStore.observeUser(
@@ -262,31 +262,94 @@ describe("LarkDirectoryService", () => {
       sendText,
     });
 
-    await expect(service.scanGroupUsers("cli_test", "oc_settlement", 10_080)).resolves.toEqual({
+    await expect(
+      service.scanGroupUsers("cli_test", "oc_settlement", {
+        lookbackMinutes: 10_080,
+        startTime: 1_760_525_000,
+        endTime: 1_760_526_600,
+      }),
+    ).resolves.toEqual({
       scannedMessageCount: 2,
-      users: [
-        expect.objectContaining({
-          openId: "ou_alice",
-          displayName: "张三",
-          email: "alice@example.com",
-          firstMessageContent: "保留的第一条消息",
-        }),
+      users: [],
+      candidates: [
         expect.objectContaining({
           openId: "ou_bob",
           displayName: "李四",
-          email: null,
+          latestMessageContent: "另一条群消息",
+          inDirectory: false,
+        }),
+        expect.objectContaining({
+          openId: "ou_alice",
+          displayName: "张三",
+          latestMessageContent: "群消息",
+          inDirectory: true,
         }),
       ],
     });
     expect(listChatMessages).toHaveBeenCalledWith(
       expect.objectContaining({ appId: "cli_test", appSecret: "secret" }),
       "oc_settlement",
-      { startTime: 1_791_460_800, pageSize: 0 },
+      { startTime: 1_760_525_000, endTime: 1_760_526_600, pageSize: 0 },
     );
     expect(listChatMessagesAsUser).not.toHaveBeenCalled();
     expect(resolveUserByOpenId).not.toHaveBeenCalled();
     expect(sendText).not.toHaveBeenCalled();
-    expect(directoryStore.getState().users).toHaveLength(2);
+    expect(directoryStore.getState().users).toHaveLength(1);
+    expect(directoryStore.findUser("cli_test", "ou_bob")).toBeNull();
+  });
+
+  test("expands topic threads so replies are included in group-user candidates", async () => {
+    const rootMessage = {
+      message_id: "om_root",
+      chat_id: "oc_settlement",
+      chat_type: "group",
+      msg_type: "text",
+      thread_id: "omt_topic",
+      create_time: "1760526000000",
+      sender_name: "张三",
+      sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+      body: { content: JSON.stringify({ text: "话题根消息" }) },
+    };
+    const topicReply = {
+      message_id: "om_reply",
+      chat_id: "oc_settlement",
+      chat_type: "group",
+      msg_type: "text",
+      thread_id: "omt_topic",
+      root_id: "om_root",
+      create_time: "1760526060000",
+      sender_name: "李四",
+      sender: { sender_type: "user", sender_id: { open_id: "ou_bob" } },
+      body: { content: JSON.stringify({ text: "话题里的回复" }) },
+    };
+    const listChatMessages = vi.fn(async () => [rootMessage]);
+    const listThreadMessages = vi.fn(async () => [rootMessage, topicReply]);
+    const service = createService({ listChatMessages, listThreadMessages });
+
+    await expect(
+      service.scanGroupUsers("cli_test", "oc_settlement", {
+        lookbackMinutes: 10_080,
+        startTime: 1_760_525_000,
+        endTime: 1_760_526_600,
+      }),
+    ).resolves.toMatchObject({
+      scannedMessageCount: 2,
+      candidates: [
+        {
+          openId: "ou_bob",
+          latestMessageContent: "话题里的回复",
+        },
+        {
+          openId: "ou_alice",
+          latestMessageContent: "话题根消息",
+        },
+      ],
+    });
+    expect(listThreadMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: "cli_test" }),
+      "omt_topic",
+      { pageSize: 0 },
+    );
   });
 
   test("scans private users within an explicit message time range", async () => {

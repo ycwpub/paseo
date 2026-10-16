@@ -5,7 +5,9 @@ import type {
   LarkChannelBotStatus,
   LarkDirectory,
   LarkDirectoryChat,
+  LarkDirectoryGroupUserScanRange,
   LarkDirectoryPrivateUserScanRange,
+  LarkDirectoryRecentGroupUser,
   LarkDirectoryRecentPrivateUser,
   LarkDirectoryUser,
 } from "@getpaseo/protocol/messages";
@@ -69,6 +71,7 @@ function LarkContactScanSections({
   onAddPrivateUser,
   onResolveChats,
   onScanGroupUsers,
+  onAddGroupUser,
 }: {
   appId: string | null;
   directory: LarkDirectory | null;
@@ -84,8 +87,13 @@ function LarkContactScanSections({
   onScanGroupUsers: (
     appId: string,
     chatId: string,
-    lookbackMinutes: number,
-  ) => Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }>;
+    range: LarkDirectoryGroupUserScanRange,
+  ) => Promise<{
+    users: LarkDirectoryUser[];
+    candidates: LarkDirectoryRecentGroupUser[];
+    scannedMessageCount: number;
+  }>;
+  onAddGroupUser: (user: LarkDirectoryRecentGroupUser) => Promise<LarkDirectoryUser>;
 }) {
   return (
     <>
@@ -103,6 +111,7 @@ function LarkContactScanSections({
         connected={connected}
         resolveChats={onResolveChats}
         onScan={onScanGroupUsers}
+        onAdd={onAddGroupUser}
       />
     </>
   );
@@ -249,8 +258,12 @@ export function LarkContactDirectoryPage({
   onScanGroupUsers: (
     appId: string,
     chatId: string,
-    lookbackMinutes: number,
-  ) => Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }>;
+    range: LarkDirectoryGroupUserScanRange,
+  ) => Promise<{
+    users: LarkDirectoryUser[];
+    candidates: LarkDirectoryRecentGroupUser[];
+    scannedMessageCount: number;
+  }>;
   onAddPrivateUser: (user: LarkDirectoryRecentPrivateUser) => Promise<LarkDirectoryUser>;
   onClearFirstMessages: (appId: string) => Promise<number>;
 }) {
@@ -369,6 +382,16 @@ export function LarkContactDirectoryPage({
       setIdentitySearching(false);
     }
   }, [identityQuery, onResolveUsers, selectedBot?.appId, selectedBotContacts]);
+  const handleAddGroupUser = useCallback(
+    (candidate: LarkDirectoryRecentGroupUser) =>
+      onCreate({
+        appId: candidate.appId,
+        openId: candidate.openId,
+        displayName: candidate.displayName,
+        email: null,
+      }),
+    [onCreate],
+  );
   const handleAddByOpenId = useCallback(async () => {
     const appId = selectedBot?.appId?.trim();
     let normalizedOpenId: string;
@@ -506,6 +529,7 @@ export function LarkContactDirectoryPage({
         onAddPrivateUser={onAddPrivateUser}
         onResolveChats={onResolveChats}
         onScanGroupUsers={onScanGroupUsers}
+        onAddGroupUser={handleAddGroupUser}
       />
       <LarkContactDirectoryList
         appId={selectedBotAppId}

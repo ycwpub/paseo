@@ -1,7 +1,9 @@
 import type {
   LarkDirectory,
   LarkDirectoryChat,
+  LarkDirectoryGroupUserScanRange,
   LarkDirectoryPrivateUserScanRange,
+  LarkDirectoryRecentGroupUser,
   LarkDirectoryRecentPrivateUser,
   LarkDirectoryUser,
 } from "@getpaseo/protocol/messages";
@@ -15,6 +17,7 @@ import {
 import { hasCompleteLarkDirectoryUser } from "./lark-directory-identity.js";
 import { collectRecentLarkPrivateUsers } from "./lark-directory-private-user-scan.js";
 import { collectLarkGroupDirectoryUsers } from "./lark-directory-group-user-scan.js";
+import { normalizeLarkApiMessage } from "./lark-message-format.js";
 import { resolveLarkDirectoryPrivateUserScanRange } from "./lark-directory-private-user-scan-range.js";
 import type { LarkDirectoryStore } from "./lark-directory-store.js";
 import { toLarkDirectoryMessageTime } from "./lark-directory-message.js";
@@ -223,27 +226,83 @@ export class LarkDirectoryService {
   async scanGroupUsers(
     appId: string,
     chatId: string,
-    lookbackMinutes: number,
-  ): Promise<{ users: LarkDirectoryUser[]; scannedMessageCount: number }> {
+    range: LarkDirectoryGroupUserScanRange,
+  ): Promise<{
+    users: LarkDirectoryUser[];
+    candidates: LarkDirectoryRecentGroupUser[];
+    scannedMessageCount: number;
+  }> {
     const config = this.requireConfig(appId);
     const normalizedChatId = chatId.trim();
     if (!normalizedChatId) {
       throw new Error("请选择要扫描的飞书群");
     }
-    if (!Number.isSafeInteger(lookbackMinutes) || lookbackMinutes < 1 || lookbackMinutes > 10_080) {
+    if (
+      !Number.isSafeInteger(range.lookbackMinutes) ||
+      range.lookbackMinutes < 1 ||
+      range.lookbackMinutes > 10_080
+    ) {
       throw new Error("群用户扫描时间范围必须在 1 分钟到 7 天之间");
+    }
+    const hasStartTime = range.startTime != null;
+    const hasEndTime = range.endTime != null;
+    if (hasStartTime !== hasEndTime) {
+      throw new Error("群用户扫描开始时间和结束时间必须同时提供");
+    }
+    const now = new Date();
+    const endTime = hasEndTime ? range.endTime! : Math.floor(now.getTime() / 1_000);
+    const startTime = hasStartTime ? range.startTime! : endTime - range.lookbackMinutes * 60;
+    if (
+      !Number.isSafeInteger(startTime) ||
+      !Number.isSafeInteger(endTime) ||
+      endTime <= startTime
+    ) {
+      throw new Error("群用户扫描结束时间必须晚于开始时间");
+    }
+    if (endTime - startTime > 10_080 * 60) {
+      throw new Error("群用户扫描时间范围不能超过 7 天");
     }
     if (!this.adapter.listChatMessages) {
       throw new Error("当前飞书连接不支持使用机器人身份读取群历史消息");
     }
-    const now = new Date();
     const rawMessages = await this.adapter.listChatMessages(config, normalizedChatId, {
-      startTime: Math.floor((now.getTime() - lookbackMinutes * 60_000) / 1000),
+      startTime,
+      endTime,
       pageSize: 0,
     });
-    const collected = collectLarkGroupDirectoryUsers({ appId, rawMessages });
-    const users = this.store.upsertResolvedUsers(appId, collected.identities, now.toISOString());
-    return { users, scannedMessageCount: collected.scannedMessageCount };
+    const messagesById = new Map<string, unknown>();
+    const threadIds = new Set<string>();
+    const collectMessage = (rawMessage: unknown) => {
+      const event = normalizeLarkApiMessage(rawMessage, normalizedChatId);
+      if (!event) return;
+      if (
+        event.createTime != null &&
+        (event.createTime < startTime * 1_000 || event.createTime > endTime * 1_000)
+      ) {
+        return;
+      }
+      messagesById.set(event.messageId, rawMessage);
+      if (event.threadId) threadIds.add(event.threadId);
+    };
+    for (const rawMessage of rawMessages) collectMessage(rawMessage);
+    if (this.adapter.listThreadMessages) {
+      for (const threadId of threadIds) {
+        const threadMessages = await this.adapter.listThreadMessages(config, threadId, {
+          pageSize: 0,
+        });
+        for (const rawMessage of threadMessages) collectMessage(rawMessage);
+      }
+    }
+    const collected = collectLarkGroupDirectoryUsers({
+      appId,
+      rawMessages: [...messagesById.values()],
+    });
+    const candidates = collected.candidates.map((candidate) => ({
+      appId,
+      ...candidate,
+      inDirectory: this.store.findUser(appId, candidate.openId) !== null,
+    }));
+    return { users: [], candidates, scannedMessageCount: collected.scannedMessageCount };
   }
 
   async addRecentPrivateUser(

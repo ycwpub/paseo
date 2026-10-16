@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { DaemonResourceRpcClient } from "./daemon-resource-rpc-client.js";
 
 describe("DaemonResourceRpcClient Lark group-user scan", () => {
-  it("sends the bot-scoped group and bounded lookback", async () => {
+  it("sends the bot-scoped group and explicit time range", async () => {
     const sendRequest = vi.fn(async () => ({
       requestId: "scan-group-users",
       users: [],
@@ -17,6 +17,8 @@ describe("DaemonResourceRpcClient Lark group-user scan", () => {
       appId: "cli_test",
       chatId: "oc_settlement",
       lookbackMinutes: 10_080,
+      startTime: 1_797_062_400,
+      endTime: 1_797_066_000,
     });
 
     expect(sendRequest).toHaveBeenCalledWith({
@@ -26,6 +28,8 @@ describe("DaemonResourceRpcClient Lark group-user scan", () => {
         appId: "cli_test",
         chatId: "oc_settlement",
         lookbackMinutes: 10_080,
+        startTime: 1_797_062_400,
+        endTime: 1_797_066_000,
       },
       responseType: "channel.lark.directory.scan_group_users.response",
     });

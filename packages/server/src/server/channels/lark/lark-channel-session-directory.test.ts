@@ -4,22 +4,23 @@ import type { LarkChannelService } from "./lark-channel-service.js";
 import { LarkChannelSession } from "./lark-channel-session.js";
 
 describe("LarkChannelSession directory RPC", () => {
-  test("scans group users, persists them through the service, and returns refreshed status", async () => {
-    const user = {
+  test("scans group-user candidates without mutating directory status", async () => {
+    const candidate = {
       appId: "cli_test",
       openId: "ou_alice",
       displayName: "张三",
-      email: null,
-      firstMessageContent: null,
-      firstMessageAt: null,
-      updatedAt: "2026-10-15T00:00:00.000Z",
+      latestMessageContent: "请帮忙确认",
+      latestMessageAt: "2026-10-15T00:00:00.000Z",
+      messageCount: 2,
+      inDirectory: false,
     };
     const status = {
-      directory: { users: [user], chats: [] },
+      directory: { users: [], chats: [] },
     };
     const service = {
       scanDirectoryGroupUsers: vi.fn(async () => ({
-        users: [user],
+        users: [],
+        candidates: [candidate],
         scannedMessageCount: 9,
       })),
       getStatus: vi.fn(() => status),
@@ -37,18 +38,21 @@ describe("LarkChannelSession directory RPC", () => {
       appId: "cli_test",
       chatId: "oc_settlement",
       lookbackMinutes: 10_080,
+      startTime: 1_797_062_400,
+      endTime: 1_797_066_000,
     });
 
-    expect(service.scanDirectoryGroupUsers).toHaveBeenCalledWith(
-      "cli_test",
-      "oc_settlement",
-      10_080,
-    );
+    expect(service.scanDirectoryGroupUsers).toHaveBeenCalledWith("cli_test", "oc_settlement", {
+      lookbackMinutes: 10_080,
+      startTime: 1_797_062_400,
+      endTime: 1_797_066_000,
+    });
     expect(emit).toHaveBeenCalledWith({
       type: "channel.lark.directory.scan_group_users.response",
       payload: {
         requestId: "scan-group-users",
-        users: [user],
+        users: [],
+        candidates: [candidate],
         scannedMessageCount: 9,
         status,
         error: null,

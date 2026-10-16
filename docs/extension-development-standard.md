@@ -249,6 +249,10 @@ configuration, workspace records, and process artifacts. It is distinct from
 `projectSourceDirectory`: for a single-directory Project, the selected source directory must be
 the editable project-directory value and the base for relative project resources, while the managed
 artifact path remains visible only as the project artifact path.
+The Workspace file panel must apply the same Project directory defaults as the settings editor:
+“项目目录” shows the default single source directory even when it is not explicitly serialized,
+and relative Agent/index knowledge directories resolve under that single source directory rather
+than under the managed project artifact path.
 
 Project-scoped plugin management reuses the Workspace sidebar Host filter. An empty filter includes
 all Hosts; a non-empty filter includes the selected Hosts. The project list keeps Host identity in

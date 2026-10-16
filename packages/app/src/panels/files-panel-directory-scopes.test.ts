@@ -26,6 +26,17 @@ function workspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescr
 }
 
 describe("resolveFilesPanelDirectoryScopes", () => {
+  it("shows the default single project directory from Project configuration semantics", () => {
+    const scopes = resolveFilesPanelDirectoryScopes({
+      workspace: workspace(),
+      projectConfig: undefined,
+    });
+
+    expect(scopes.find((scope) => scope.id === "projectDirectories")?.roots).toEqual([
+      "/Users/test/code/paseo",
+    ]);
+  });
+
   it("splits the explorer into the five Project-aware directory scopes", () => {
     expect(
       resolveFilesPanelDirectoryScopes({

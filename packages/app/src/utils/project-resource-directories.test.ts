@@ -63,6 +63,24 @@ describe("resolveProjectResourceDirectories", () => {
       workspaceData: ["/tmp/paseo/wks_test"],
     });
   });
+
+  it("resolves relative Agent knowledge under the configured single project directory", () => {
+    expect(
+      resolveProjectResourceDirectories({
+        context,
+        projectConfig: {
+          directoryMode: "single",
+          directories: {
+            project: ["/srv/paseo"],
+            indexSkill: ["agents"],
+          },
+        },
+      }),
+    ).toMatchObject({
+      project: ["/srv/paseo"],
+      indexSkill: ["/srv/paseo/agents"],
+    });
+  });
 });
 
 describe("formatProjectResourceDirectoryPath", () => {

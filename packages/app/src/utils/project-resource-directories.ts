@@ -77,6 +77,7 @@ function resolveProjectResourceDirectoryList(
     context: ProjectResourceDirectoryContext;
   },
   values: readonly string[],
+  projectRoot = input.context.projectRoot,
 ): string[] {
   const variables = {
     ...input.projectConfig?.variables,
@@ -85,7 +86,7 @@ function resolveProjectResourceDirectoryList(
   return Array.from(
     new Set(
       values.flatMap((entry) => {
-        const path = resolveHostPath(input.context.projectRoot, replaceVariables(entry, variables));
+        const path = resolveHostPath(projectRoot, replaceVariables(entry, variables));
         return path ? [path] : [];
       }),
     ),
@@ -96,10 +97,7 @@ export function resolveConfiguredProjectDirectories(input: {
   projectConfig: PaseoProjectConfig | null | undefined;
   context: ProjectResourceDirectoryContext;
 }): string[] {
-  const configuredEntries = input.projectConfig?.directories?.project ?? [];
-  const configuredPaths = resolvePaseoProjectDirectoryEntries({
-    project: configuredEntries,
-  })
+  const configuredPaths = resolvePaseoProjectDirectoryEntries(input.projectConfig?.directories)
     .project.filter((entry) => entry.enabled)
     .map((entry) => entry.path);
   return resolveProjectResourceDirectoryList(input, configuredPaths);
@@ -114,11 +112,15 @@ export function resolveProjectResourceDirectories(input: {
     ...input.projectConfig?.variables,
     ...input.context,
   };
-  const resolveList = (values: readonly string[]) =>
-    resolveProjectResourceDirectoryList(input, values);
-  const project = resolveList(configured.project);
-  const configuredKnowledge = resolveList(configured.knowledge);
-  const configuredGeneralKnowledge = resolveList(
+  const project = resolveProjectResourceDirectoryList(input, configured.project);
+  const resourceRoot =
+    (input.projectConfig?.directoryMode ?? "single") === "single" && project[0]
+      ? project[0]
+      : input.context.projectRoot;
+  const resolveResourceList = (values: readonly string[]) =>
+    resolveProjectResourceDirectoryList(input, values, resourceRoot);
+  const configuredKnowledge = resolveResourceList(configured.knowledge);
+  const configuredGeneralKnowledge = resolveResourceList(
     (input.projectConfig?.knowledge?.general ?? [])
       .filter(
         (resource) =>
@@ -158,7 +160,7 @@ export function resolveProjectResourceDirectories(input: {
     knowledge: Array.from(
       new Set([...configuredKnowledge, ...configuredGeneralKnowledge, ...automaticKnowledge]),
     ),
-    indexSkill: resolveList(configured.indexSkill),
+    indexSkill: resolveResourceList(configured.indexSkill),
     workspaceData,
   };
 }

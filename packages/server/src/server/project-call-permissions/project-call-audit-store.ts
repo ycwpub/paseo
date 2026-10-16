@@ -4,10 +4,12 @@ import type {
   ProjectCallPermissionDecision,
   ProjectCallRequest,
 } from "@getpaseo/protocol/messages";
+import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
 export interface ProjectCallAuditRecord {
   timestamp: string;
   projectId: string;
+  projectName?: string;
   workspaceId?: string;
   agentId?: string;
   taskId?: string;
@@ -25,6 +27,7 @@ export interface ProjectCallAuditRecord {
 
 export interface AppendProjectCallAuditInput {
   projectId: string;
+  projectName?: string;
   workspaceId?: string;
   agentId?: string;
   taskId?: string;
@@ -34,38 +37,51 @@ export interface AppendProjectCallAuditInput {
   durationMs: number;
 }
 
-function auditTarget(request: ProjectCallRequest): string {
-  if (request.kind === "rpc") return request.target;
-  const url = new URL(request.url);
-  url.search = "";
-  url.hash = "";
-  return url.toString();
-}
-
 export class ProjectCallAuditStore {
   public readonly filePath: string;
   private readonly maxEntries: number;
+  private readonly securityHistory: SecurityRequestHistoryStore;
 
   public constructor(input: { directory: string; maxEntries?: number }) {
     mkdirSync(input.directory, { recursive: true });
     this.filePath = path.join(input.directory, "project-call-audit.jsonl");
     this.maxEntries = input.maxEntries ?? 2_000;
+    this.securityHistory = new SecurityRequestHistoryStore({
+      directory: input.directory,
+      ...(input.maxEntries !== undefined ? { maxEntries: input.maxEntries } : {}),
+    });
   }
 
   public async append(input: AppendProjectCallAuditInput): Promise<void> {
+    if (input.request.kind === "http") {
+      await this.securityHistory.appendExternalProxy({
+        projectId: input.projectId,
+        projectName: input.projectName ?? null,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.agentId ? { agentId: input.agentId } : {}),
+        source: input.source,
+        url: input.request.url,
+        method: input.request.method,
+        allowed: input.decision.allowed,
+        reason: input.decision.reason,
+        matchedRuleId: input.decision.matchedRuleId,
+        deniedLayer: input.decision.deniedLayer ?? null,
+        enforcement: input.decision.enforcement,
+        durationMs: input.durationMs,
+      });
+      return;
+    }
     const records = this.readAll();
     const record: ProjectCallAuditRecord = {
       timestamp: new Date().toISOString(),
       projectId: input.projectId,
+      ...(input.projectName ? { projectName: input.projectName } : {}),
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.taskId ? { taskId: input.taskId } : {}),
       source: input.source,
-      kind: input.request.kind,
-      target: auditTarget(input.request),
-      ...(input.request.kind === "http"
-        ? { method: input.request.method.trim().toUpperCase() }
-        : {}),
+      kind: "rpc",
+      target: input.request.target,
       allowed: input.decision.allowed,
       reason: input.decision.reason,
       matchedRuleId: input.decision.matchedRuleId,
@@ -100,7 +116,66 @@ export class ProjectCallAuditStore {
       .filter(Boolean)
       .flatMap((line) => {
         try {
-          return [JSON.parse(line) as ProjectCallAuditRecord];
+          const parsed = JSON.parse(line) as Record<string, unknown>;
+          const requestType = parsed.requestType as
+            | {
+                kind?: string;
+                method?: string;
+                protocol?: string;
+                host?: string;
+                port?: number;
+                path?: string;
+              }
+            | undefined;
+          if (parsed.kind !== "external_proxy" || requestType?.kind !== "http") {
+            return [parsed as unknown as ProjectCallAuditRecord];
+          }
+          const history = parsed as unknown as {
+            timestamp: string;
+            projectId: string;
+            projectName?: string;
+            workspaceId?: string;
+            agentId?: string;
+            source?: string;
+            requestType: {
+              kind?: string;
+              method?: string;
+              protocol?: string;
+              host?: string;
+              port?: number;
+              path?: string;
+            };
+            allowed: boolean;
+            reason: ProjectCallPermissionDecision["reason"];
+            matchedRuleId: string | null;
+            deniedLayer?: ProjectCallPermissionDecision["deniedLayer"];
+            enforcement?: ProjectCallPermissionDecision["enforcement"];
+            durationMs: number;
+          };
+          const defaultPort =
+            (requestType.protocol === "https" && requestType.port === 443) ||
+            (requestType.protocol === "http" && requestType.port === 80);
+          return [
+            {
+              timestamp: history.timestamp,
+              projectId: history.projectId,
+              ...(history.projectName ? { projectName: history.projectName } : {}),
+              ...(history.workspaceId ? { workspaceId: history.workspaceId } : {}),
+              ...(history.agentId ? { agentId: history.agentId } : {}),
+              source: history.source ?? "external_proxy",
+              kind: "http" as const,
+              target: `${requestType.protocol}://${requestType.host}${
+                defaultPort ? "" : `:${requestType.port}`
+              }${requestType.path}`,
+              method: requestType.method,
+              allowed: history.allowed,
+              reason: history.reason,
+              matchedRuleId: history.matchedRuleId,
+              ...(history.deniedLayer ? { deniedLayer: history.deniedLayer } : {}),
+              enforcement: history.enforcement ?? "managed",
+              durationMs: history.durationMs,
+            },
+          ];
         } catch {
           return [];
         }

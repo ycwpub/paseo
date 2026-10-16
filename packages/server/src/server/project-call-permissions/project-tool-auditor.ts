@@ -74,6 +74,7 @@ export interface ProjectToolAuditRecord {
   allowed: boolean;
   reason: ProjectToolAuditResult["reason"];
   matchedRuleId: string | null;
+  deniedLayer: PermissionLayerId | null;
   hookStatus: ProjectToolAuditResult["hookStatus"];
   durationMs: number;
 }
@@ -244,6 +245,7 @@ export async function auditProjectToolCall(
     allowed: result.allowed,
     reason: result.reason,
     matchedRuleId: result.matchedRuleId,
+    deniedLayer: result.deniedLayer ?? null,
     hookStatus: result.hookStatus,
     durationMs: Math.max(0, Date.now() - startedAt),
   });

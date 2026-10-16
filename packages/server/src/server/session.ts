@@ -211,6 +211,8 @@ import {
   type ReasoningTranslationService,
 } from "./reasoning-translation/reasoning-translation-service.js";
 import { ReasoningTranslationSession } from "./reasoning-translation/reasoning-translation-session.js";
+import { SecurityRequestHistorySession } from "./project-call-permissions/security-request-history-session.js";
+import { SecurityRequestHistoryStore } from "./project-call-permissions/security-request-history-store.js";
 import { importProviderResources } from "./shared-resource-importer.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import type { PushNotifications } from "./push/index.js";
@@ -812,6 +814,7 @@ export class Session {
   private readonly workspaceFilesSession: WorkspaceFilesSession;
   private readonly agentConfigSession: AgentConfigSession;
   private readonly projectConfigSession: ProjectConfigSession;
+  private readonly securityRequestHistorySession: SecurityRequestHistorySession;
   private readonly daemonSession: DaemonSession;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly larkChannelSession: LarkChannelSession | null;
@@ -1068,6 +1071,13 @@ export class Session {
       projectRegistry: this.projectRegistry,
       paseoHome: this.paseoHome,
       logger: this.sessionLogger,
+    });
+    this.securityRequestHistorySession = new SecurityRequestHistorySession({
+      historyStore: new SecurityRequestHistoryStore({
+        directory: resolve(this.paseoHome, "audit"),
+      }),
+      projectRegistry: this.projectRegistry,
+      emit: (msg) => this.emit(msg),
     });
     this.daemonSession = new DaemonSession({
       host: {
@@ -2144,6 +2154,7 @@ export class Session {
       this.dispatchAgentLifecycleMessage(msg) ??
       this.dispatchDaemonAuthMessage(msg) ??
       this.dispatchAgentConfigMessage(msg) ??
+      this.dispatchSecurityRequestHistoryMessage(msg) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceRecoveryMessage(msg) ??
       this.dispatchWorkspaceLabelMessage(msg) ??
@@ -2603,6 +2614,19 @@ export class Session {
         return this.projectConfigSession.handleReadProjectConfigRequest(msg);
       case "write_project_config_request":
         return this.projectConfigSession.handleWriteProjectConfigRequest(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchSecurityRequestHistoryMessage(
+    msg: SessionInboundMessage,
+  ): Promise<void> | undefined {
+    switch (msg.type) {
+      case "security.request_history.list.request":
+        return this.securityRequestHistorySession.handleList(msg);
+      case "security.request_history.delete.request":
+        return this.securityRequestHistorySession.handleDelete(msg);
       default:
         return undefined;
     }

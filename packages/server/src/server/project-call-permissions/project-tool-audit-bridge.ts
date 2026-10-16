@@ -1,4 +1,3 @@
-import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import type { AgentLaunchContext } from "../agent/agent-sdk-types.js";
 import { loadPersistedConfig } from "../persisted-config.js";
@@ -9,6 +8,7 @@ import {
   type ProjectToolAuditRecord,
   type ProjectToolAuditResult,
 } from "./project-tool-auditor.js";
+import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
 const TOOL_AUDIT_CONTEXT_ENV = "PASEO_PROJECT_TOOL_AUDIT_CONTEXT";
 const CODEX_TOOL_AUDIT_COMMAND =
@@ -20,6 +20,7 @@ interface SerializedProjectToolAuditContext {
   version: 1;
   paseoHome: string;
   projectId: string | null;
+  projectName: string | null;
   rootPath: string | null;
   workspaceId?: string;
   agentId: string;
@@ -29,6 +30,7 @@ interface SerializedProjectToolAuditContext {
 export interface CreateProjectToolAuditLaunchContextInput {
   paseoHome: string;
   projectId: string | null;
+  projectName?: string | null;
   provider: string;
   rootPath: string | null;
   workspaceId?: string;
@@ -57,24 +59,46 @@ function parseContext(value: string): SerializedProjectToolAuditContext {
       parsed.version !== 1 ||
       typeof parsed.paseoHome !== "string" ||
       !(typeof parsed.projectId === "string" || parsed.projectId === null) ||
+      !(
+        typeof parsed.projectName === "string" ||
+        parsed.projectName === null ||
+        parsed.projectName === undefined
+      ) ||
       !(typeof parsed.rootPath === "string" || parsed.rootPath === null) ||
       typeof parsed.agentId !== "string" ||
       typeof parsed.cwd !== "string"
     ) {
       throw new Error("invalid fields");
     }
-    return parsed as unknown as SerializedProjectToolAuditContext;
+    return {
+      ...(parsed as unknown as SerializedProjectToolAuditContext),
+      projectName: typeof parsed.projectName === "string" ? parsed.projectName : null,
+    };
   } catch {
     throw new Error("Invalid Project tool audit context");
   }
 }
 
-function appendAuditRecord(paseoHome: string, record: ProjectToolAuditRecord): void {
-  const directory = path.join(paseoHome, "audit");
-  mkdirSync(directory, { recursive: true });
-  appendFileSync(path.join(directory, "project-tool-audit.jsonl"), `${JSON.stringify(record)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
+function appendAuditRecord(
+  paseoHome: string,
+  projectName: string | null,
+  record: ProjectToolAuditRecord,
+): Promise<void> {
+  return new SecurityRequestHistoryStore({
+    directory: path.join(paseoHome, "audit"),
+  }).appendToolAudit({
+    projectId: record.projectId ?? null,
+    projectName,
+    ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
+    agentId: record.agentId,
+    provider: record.provider,
+    toolName: record.toolName,
+    allowed: record.allowed,
+    reason: record.reason,
+    matchedRuleId: record.matchedRuleId,
+    deniedLayer: record.deniedLayer,
+    hookStatus: record.hookStatus,
+    durationMs: record.durationMs,
   });
 }
 
@@ -123,7 +147,7 @@ async function auditWithContext(
     ...(globalPolicy?.enabled === true || projectPolicy?.enabled === true
       ? {
           appendAudit: (record: ProjectToolAuditRecord) =>
-            appendAuditRecord(context.paseoHome, record),
+            appendAuditRecord(context.paseoHome, context.projectName, record),
         }
       : {}),
   });
@@ -136,6 +160,7 @@ export function createProjectToolAuditLaunchContext(
     version: 1,
     paseoHome: input.paseoHome,
     projectId: input.projectId,
+    projectName: input.projectName ?? null,
     rootPath: input.rootPath,
     ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
     agentId: input.agentId,

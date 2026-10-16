@@ -834,6 +834,8 @@ function ProjectConfigForm({
   return (
     <View>
       <ProjectCallPermissionsEditor
+        serverId={serverId}
+        projectId={projectId}
         value={draft.projectCallPermissions}
         onChange={handleProjectCallPermissionsChange}
         httpRulesEditable={httpPermissionAvailability.editable}

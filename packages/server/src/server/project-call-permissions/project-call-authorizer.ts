@@ -18,6 +18,8 @@ interface ProjectCallWorkspace {
 interface ProjectCallProject {
   projectId: string;
   rootPath: string | null;
+  displayName?: string;
+  customName?: string | null;
 }
 
 export interface ProjectCallAuthorizerDependencies {
@@ -143,6 +145,7 @@ export class ProjectCallAuthorizer {
     const decision = this.resolveDecision(input.request, projectPolicy);
     await this.dependencies.auditStore?.append({
       projectId: project.projectId,
+      projectName: project.customName?.trim() || project.displayName?.trim() || project.projectId,
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.taskId ? { taskId: input.taskId } : {}),

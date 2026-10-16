@@ -1,0 +1,276 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
+
+function createStore(input?: { now?: string; maxEntries?: number }) {
+  const directory = mkdtempSync(path.join(tmpdir(), "paseo-security-history-"));
+  let nextId = 0;
+  return {
+    directory,
+    store: new SecurityRequestHistoryStore({
+      directory,
+      now: () => new Date(input?.now ?? "2026-10-16T12:00:00.000Z"),
+      idFactory: () => `history-${++nextId}`,
+      maxEntries: input?.maxEntries,
+    }),
+  };
+}
+
+describe("SecurityRequestHistoryStore", () => {
+  it("normalizes HTTP requests without persisting credentials, query, or hash", async () => {
+    const { directory, store } = createStore();
+    await store.appendExternalProxy({
+      projectId: "prj_1",
+      projectName: "支付项目",
+      workspaceId: "workspace-1",
+      source: "workflow",
+      url: "https://user:password@API.Example.com:443/v1/orders?token=secret#result",
+      method: "post",
+      allowed: false,
+      reason: "matched_deny",
+      matchedRuleId: "deny-orders",
+      deniedLayer: "global_external_proxy",
+      durationMs: 2.4,
+    });
+
+    expect(store.list({ scope: "global", kind: "external_proxy" }).records).toEqual([
+      {
+        id: "history-1",
+        timestamp: "2026-10-16T12:00:00.000Z",
+        projectId: "prj_1",
+        projectName: "支付项目",
+        workspaceId: "workspace-1",
+        kind: "external_proxy",
+        requestType: {
+          kind: "http",
+          method: "POST",
+          protocol: "https",
+          host: "api.example.com",
+          port: 443,
+          path: "/v1/orders",
+        },
+        source: "workflow",
+        allowed: false,
+        reason: "matched_deny",
+        matchedRuleId: "deny-orders",
+        deniedLayer: "global_external_proxy",
+        durationMs: 2,
+      },
+    ]);
+    const persisted = readFileSync(path.join(directory, "project-call-audit.jsonl"), "utf8");
+    expect(persisted).not.toContain("password");
+    expect(persisted).not.toContain("secret");
+    expect(persisted).not.toContain("user:");
+  });
+
+  it("records tool request types and aggregates summaries", async () => {
+    const { store } = createStore();
+    await store.appendToolAudit({
+      projectId: null,
+      projectName: null,
+      agentId: "agent-1",
+      provider: "codex",
+      toolName: "exec_command",
+      allowed: true,
+      reason: "all_layers_allowed",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 1,
+    });
+    await store.appendToolAudit({
+      projectId: "prj_1",
+      projectName: "支付项目",
+      agentId: "agent-2",
+      provider: "codex",
+      toolName: "exec_command",
+      allowed: false,
+      reason: "matched_deny",
+      matchedRuleId: "deny-shell",
+      deniedLayer: "project_tool_audit",
+      durationMs: 3,
+    });
+
+    const page = store.list({ scope: "global", kind: "tool_audit" });
+    expect(page.records).toHaveLength(2);
+    expect(page.summaries).toEqual([
+      {
+        requestType: { kind: "tool", provider: "codex", toolName: "exec_command" },
+        count: 2,
+        latestTimestamp: "2026-10-16T12:00:00.000Z",
+        latestProjectId: "prj_1",
+        latestProjectName: "支付项目",
+        latestAllowed: false,
+      },
+    ]);
+  });
+
+  it("purges records older than 30 days and enforces the hard cap", async () => {
+    const { directory, store } = createStore({ maxEntries: 2 });
+    writeFileSync(
+      path.join(directory, "project-tool-audit.jsonl"),
+      [
+        JSON.stringify({
+          timestamp: "2026-09-15T11:59:59.000Z",
+          projectId: "old",
+          agentId: "agent-old",
+          provider: "codex",
+          toolName: "old",
+          allowed: true,
+          reason: "policy_disabled",
+          matchedRuleId: null,
+          hookStatus: "not_run",
+          durationMs: 1,
+        }),
+        JSON.stringify({
+          timestamp: "2026-10-15T12:00:00.000Z",
+          projectId: "prj_1",
+          agentId: "agent-1",
+          provider: "codex",
+          toolName: "first",
+          allowed: true,
+          reason: "policy_disabled",
+          matchedRuleId: null,
+          hookStatus: "not_run",
+          durationMs: 1,
+        }),
+      ].join("\n"),
+    );
+
+    await store.appendToolAudit({
+      projectId: "prj_1",
+      projectName: "支付项目",
+      agentId: "agent-2",
+      provider: "codex",
+      toolName: "second",
+      allowed: true,
+      reason: "no_allow_rules",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 1,
+    });
+    await store.appendToolAudit({
+      projectId: "prj_1",
+      projectName: "支付项目",
+      agentId: "agent-3",
+      provider: "codex",
+      toolName: "third",
+      allowed: true,
+      reason: "no_allow_rules",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 1,
+    });
+
+    expect(
+      store
+        .list({ scope: "global", kind: "tool_audit" })
+        .records.map((record) =>
+          record.requestType.kind === "tool" ? record.requestType.toolName : "",
+        ),
+    ).toEqual(["third", "second"]);
+    expect(readFileSync(path.join(directory, "project-tool-audit.jsonl"), "utf8")).not.toContain(
+      "agent-old",
+    );
+  });
+
+  it("filters and paginates Project history newest first", async () => {
+    const { store } = createStore();
+    for (const [projectId, pathName] of [
+      ["prj_1", "/one"],
+      ["prj_2", "/two"],
+      ["prj_1", "/three"],
+    ] as const) {
+      await store.appendExternalProxy({
+        projectId,
+        projectName: projectId,
+        source: "test",
+        url: `https://api.example.com${pathName}`,
+        method: "GET",
+        allowed: true,
+        reason: "all_layers_allowed",
+        matchedRuleId: null,
+        deniedLayer: null,
+        durationMs: 1,
+      });
+    }
+
+    const first = store.list({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "external_proxy",
+      limit: 1,
+    });
+    expect(first.records[0]?.requestType).toMatchObject({ path: "/three" });
+    expect(first.nextCursor).toBe("history-3");
+
+    const second = store.list({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "external_proxy",
+      cursor: first.nextCursor ?? undefined,
+      limit: 1,
+    });
+    expect(second.records[0]?.requestType).toMatchObject({ path: "/one" });
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it("batch deletion cannot cross the requested Project scope", async () => {
+    const { store } = createStore();
+    for (const projectId of ["prj_1", "prj_2"] as const) {
+      await store.appendToolAudit({
+        projectId,
+        projectName: projectId,
+        agentId: projectId,
+        provider: "codex",
+        toolName: projectId,
+        allowed: true,
+        reason: "no_allow_rules",
+        matchedRuleId: null,
+        deniedLayer: null,
+        durationMs: 1,
+      });
+    }
+
+    expect(
+      store.delete({
+        scope: "project",
+        projectId: "prj_1",
+        kind: "tool_audit",
+        recordIds: ["history-1", "history-2"],
+      }),
+    ).toEqual({ deletedCount: 1 });
+    expect(
+      store.list({ scope: "global", kind: "tool_audit" }).records.map((record) => record.projectId),
+    ).toEqual(["prj_2"]);
+  });
+
+  it("drops malformed external-proxy rows while preserving legacy RPC audit rows", () => {
+    const { directory, store } = createStore();
+    const filePath = path.join(directory, "project-call-audit.jsonl");
+    writeFileSync(
+      filePath,
+      [
+        JSON.stringify({ kind: "external_proxy", malformed: "drop-me" }),
+        JSON.stringify({
+          timestamp: "2026-10-16T10:00:00.000Z",
+          projectId: "prj_1",
+          source: "agent_mcp",
+          kind: "rpc",
+          target: "mcp:paseo/list_agents",
+          allowed: true,
+          reason: "matched_allow",
+          matchedRuleId: "allow-list",
+          enforcement: "managed",
+          durationMs: 1,
+        }),
+      ].join("\n"),
+    );
+
+    expect(store.list({ scope: "global", kind: "external_proxy" }).records).toEqual([]);
+    const persisted = readFileSync(filePath, "utf8");
+    expect(persisted).not.toContain("drop-me");
+    expect(persisted).toContain("mcp:paseo/list_agents");
+  });
+});

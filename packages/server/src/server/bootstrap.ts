@@ -1643,6 +1643,10 @@ export async function createPaseoDaemon(
       return createProjectToolAuditLaunchContext({
         paseoHome: config.paseoHome,
         projectId: project && !project.archivedAt ? project.projectId : null,
+        projectName:
+          project && !project.archivedAt
+            ? project.customName?.trim() || project.displayName.trim() || project.projectId
+            : null,
         provider,
         rootPath: project && !project.archivedAt ? project.rootPath : null,
         ...(workspaceId ? { workspaceId } : {}),

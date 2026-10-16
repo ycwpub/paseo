@@ -1,0 +1,166 @@
+import { describe, expect, it } from "vitest";
+import { ServerInfoStatusPayloadSchema, SessionInboundMessageSchema } from "../messages.js";
+import {
+  SecurityRequestHistoryDeleteRequestSchema,
+  SecurityRequestHistoryListRequestSchema,
+  SecurityRequestHistoryListResponseSchema,
+} from "./request-history-rpc-schemas.js";
+
+describe("security request history RPC schemas", () => {
+  it("accepts global and Project-scoped list requests", () => {
+    expect(
+      SecurityRequestHistoryListRequestSchema.parse({
+        type: "security.request_history.list.request",
+        requestId: "req-global",
+        scope: "global",
+        kind: "external_proxy",
+        limit: 50,
+      }),
+    ).toMatchObject({
+      scope: "global",
+      kind: "external_proxy",
+      limit: 50,
+    });
+
+    expect(
+      SecurityRequestHistoryListRequestSchema.parse({
+        type: "security.request_history.list.request",
+        requestId: "req-project",
+        scope: "project",
+        projectId: "prj_1",
+        kind: "tool_audit",
+      }),
+    ).toMatchObject({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "tool_audit",
+    });
+  });
+
+  it("keeps Project id optional on the pure wire schema for compatibility", () => {
+    expect(
+      SecurityRequestHistoryListRequestSchema.safeParse({
+        type: "security.request_history.list.request",
+        requestId: "req-project",
+        scope: "project",
+        kind: "tool_audit",
+      }).success,
+    ).toBe(true);
+    expect(
+      SecurityRequestHistoryListRequestSchema.safeParse({
+        type: "security.request_history.list.request",
+        requestId: "req-global",
+        scope: "global",
+        projectId: "prj_1",
+        kind: "tool_audit",
+      }).success,
+    ).toBe(true);
+  });
+
+  it("accepts batch deletion with explicit literal request type", () => {
+    const request = {
+      type: "security.request_history.delete.request" as const,
+      requestId: "req-delete",
+      scope: "project" as const,
+      projectId: "prj_1",
+      kind: "external_proxy" as const,
+      recordIds: ["history-1", "history-2"],
+    };
+    expect(SecurityRequestHistoryDeleteRequestSchema.parse(request)).toMatchObject({
+      recordIds: ["history-1", "history-2"],
+    });
+    expect(SessionInboundMessageSchema.parse(request)).toMatchObject({
+      type: "security.request_history.delete.request",
+      recordIds: ["history-1", "history-2"],
+    });
+  });
+
+  it("keeps the capability optional for older daemon payloads", () => {
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "server-old",
+        features: {},
+      }).features?.securityRequestHistory,
+    ).toBeUndefined();
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "server-new",
+        features: { securityRequestHistory: true },
+      }).features?.securityRequestHistory,
+    ).toBe(true);
+  });
+
+  it("parses normalized HTTP and tool records and summaries", () => {
+    const response = SecurityRequestHistoryListResponseSchema.parse({
+      type: "security.request_history.list.response",
+      payload: {
+        requestId: "req-list",
+        records: [
+          {
+            id: "http-1",
+            timestamp: "2026-10-16T10:00:00.000Z",
+            projectId: "prj_1",
+            projectName: "支付项目",
+            kind: "external_proxy",
+            requestType: {
+              kind: "http",
+              method: "GET",
+              protocol: "https",
+              host: "api.example.com",
+              port: 443,
+              path: "/v1/orders",
+            },
+            allowed: true,
+            reason: "all_layers_allowed",
+            matchedRuleId: null,
+            deniedLayer: null,
+            durationMs: 4,
+          },
+          {
+            id: "tool-1",
+            timestamp: "2026-10-16T09:00:00.000Z",
+            projectId: null,
+            projectName: null,
+            agentId: "agent-1",
+            kind: "tool_audit",
+            requestType: {
+              kind: "tool",
+              provider: "codex",
+              toolName: "exec_command",
+            },
+            allowed: false,
+            reason: "matched_deny",
+            matchedRuleId: "deny-shell",
+            deniedLayer: "global_tool_audit",
+            durationMs: 2,
+          },
+        ],
+        summaries: [
+          {
+            requestType: {
+              kind: "http",
+              method: "GET",
+              protocol: "https",
+              host: "api.example.com",
+              port: 443,
+              path: "/v1/orders",
+            },
+            count: 3,
+            latestTimestamp: "2026-10-16T10:00:00.000Z",
+            latestProjectId: "prj_1",
+            latestProjectName: "支付项目",
+            latestAllowed: true,
+          },
+        ],
+        nextCursor: null,
+        retentionDays: 30,
+        error: null,
+      },
+    });
+
+    expect(response.payload.records).toHaveLength(2);
+    expect(response.payload.summaries[0]?.count).toBe(3);
+  });
+});

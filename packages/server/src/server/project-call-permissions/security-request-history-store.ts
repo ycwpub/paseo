@@ -1,0 +1,465 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import {
+  PERMISSION_LAYER_IDS,
+  SecurityRequestHistoryRecordSchema,
+  type PermissionLayerId,
+  type SecurityHttpRequestType,
+  type SecurityRequestHistoryKind,
+  type SecurityRequestHistoryRecord,
+  type SecurityRequestType,
+  type SecurityRequestTypeSummary,
+} from "@getpaseo/protocol/messages";
+
+const DEFAULT_RETENTION_DAYS = 30;
+const DEFAULT_MAX_ENTRIES = 20_000;
+const DEFAULT_PAGE_SIZE = 50;
+
+interface StoredEntry {
+  raw: unknown;
+  record: SecurityRequestHistoryRecord | null;
+  requiresRewrite: boolean;
+  discard: boolean;
+}
+
+interface SecurityRequestHistoryScope {
+  scope: "global" | "project";
+  projectId?: string;
+}
+
+export interface SecurityRequestHistoryQuery extends SecurityRequestHistoryScope {
+  kind: SecurityRequestHistoryKind;
+  cursor?: string;
+  limit?: number;
+}
+
+export interface SecurityRequestHistoryPage {
+  records: SecurityRequestHistoryRecord[];
+  summaries: SecurityRequestTypeSummary[];
+  nextCursor: string | null;
+  retentionDays: number;
+}
+
+export interface SecurityRequestHistoryDeleteInput extends SecurityRequestHistoryScope {
+  kind: SecurityRequestHistoryKind;
+  recordIds: readonly string[];
+}
+
+interface AppendBaseInput {
+  projectId: string | null;
+  projectName: string | null;
+  workspaceId?: string;
+  agentId?: string;
+  allowed: boolean;
+  reason: string;
+  matchedRuleId: string | null;
+  deniedLayer: PermissionLayerId | null;
+  durationMs: number;
+}
+
+export interface AppendExternalProxyHistoryInput extends AppendBaseInput {
+  source: string;
+  url: string;
+  method: string;
+  enforcement?: "managed" | "strict";
+}
+
+export interface AppendToolAuditHistoryInput extends AppendBaseInput {
+  provider: string;
+  toolName: string;
+  hookStatus?: "not_run" | "allowed" | "denied" | "failed";
+}
+
+interface SecurityRequestHistoryStoreOptions {
+  directory: string;
+  retentionDays?: number;
+  maxEntries?: number;
+  now?: () => Date;
+  idFactory?: () => string;
+}
+
+function normalizedHttpRequestType(urlValue: string, method: string): SecurityHttpRequestType {
+  const url = new URL(urlValue);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error(`Unsupported external proxy protocol: ${url.protocol}`);
+  }
+  let port = 80;
+  if (url.port) port = Number(url.port);
+  else if (url.protocol === "https:") port = 443;
+  return {
+    kind: "http",
+    method: method.trim().toUpperCase(),
+    protocol: url.protocol === "https:" ? "https" : "http",
+    host: url.hostname.toLowerCase(),
+    port,
+    path: url.pathname || "/",
+  };
+}
+
+function requestTypeKey(requestType: SecurityRequestType): string {
+  return requestType.kind === "tool"
+    ? `tool\u0000${requestType.provider}\u0000${requestType.toolName}`
+    : `http\u0000${requestType.method}\u0000${requestType.protocol}\u0000${requestType.host}\u0000${requestType.port}\u0000${requestType.path}`;
+}
+
+function isPermissionLayerId(value: unknown): value is PermissionLayerId {
+  return typeof value === "string" && PERMISSION_LAYER_IDS.includes(value as PermissionLayerId);
+}
+
+function optionalString(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function nullableString(record: Record<string, unknown>, key: string): string | null {
+  return optionalString(record, key) ?? null;
+}
+
+function optionalEnforcement(value: unknown): "managed" | "strict" | undefined {
+  return value === "managed" || value === "strict" ? value : undefined;
+}
+
+function optionalHookStatus(
+  value: unknown,
+): "not_run" | "allowed" | "denied" | "failed" | undefined {
+  if (value === "not_run" || value === "allowed" || value === "denied" || value === "failed") {
+    return value;
+  }
+  return undefined;
+}
+
+function deterministicLegacyId(
+  kind: SecurityRequestHistoryKind,
+  line: string,
+  index: number,
+): string {
+  return `legacy-${createHash("sha256").update(`${kind}\u0000${index}\u0000${line}`).digest("hex").slice(0, 24)}`;
+}
+
+function parseStoredHttpRequestType(value: unknown): SecurityHttpRequestType | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  if (
+    candidate.kind !== "http" ||
+    typeof candidate.method !== "string" ||
+    (candidate.protocol !== "http" && candidate.protocol !== "https") ||
+    typeof candidate.host !== "string" ||
+    typeof candidate.port !== "number" ||
+    typeof candidate.path !== "string"
+  ) {
+    return null;
+  }
+  return {
+    kind: "http",
+    method: candidate.method,
+    protocol: candidate.protocol,
+    host: candidate.host,
+    port: candidate.port,
+    path: candidate.path,
+  };
+}
+
+function parseStoredToolRequestType(value: unknown): SecurityRequestType | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  if (
+    candidate.kind !== "tool" ||
+    typeof candidate.provider !== "string" ||
+    typeof candidate.toolName !== "string"
+  ) {
+    return null;
+  }
+  return {
+    kind: "tool",
+    provider: candidate.provider,
+    toolName: candidate.toolName,
+  };
+}
+
+function parseLegacyRequestType(
+  raw: Record<string, unknown>,
+  kind: SecurityRequestHistoryKind,
+): SecurityRequestType | null {
+  if (kind === "external_proxy") {
+    if (raw.kind !== "http") return null;
+    const target = optionalString(raw, "target");
+    const method = optionalString(raw, "method");
+    if (!target || !method) return null;
+    try {
+      return normalizedHttpRequestType(target, method);
+    } catch {
+      return null;
+    }
+  }
+  const provider = optionalString(raw, "provider");
+  const toolName = optionalString(raw, "toolName");
+  return provider && toolName ? { kind: "tool", provider, toolName } : null;
+}
+
+function requestTypeForRecord(
+  raw: Record<string, unknown>,
+  kind: SecurityRequestHistoryKind,
+): SecurityRequestType | null {
+  const stored =
+    kind === "external_proxy"
+      ? parseStoredHttpRequestType(raw.requestType)
+      : parseStoredToolRequestType(raw.requestType);
+  return stored ?? parseLegacyRequestType(raw, kind);
+}
+
+function normalizePersistedRecord(input: {
+  raw: Record<string, unknown>;
+  line: string;
+  index: number;
+  kind: SecurityRequestHistoryKind;
+}): SecurityRequestHistoryRecord | null {
+  const { raw, line, index, kind } = input;
+  const timestamp = optionalString(raw, "timestamp");
+  if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return null;
+  const requestType = requestTypeForRecord(raw, kind);
+  if (!requestType) return null;
+  if (
+    (kind === "external_proxy" && requestType.kind !== "http") ||
+    (kind === "tool_audit" && requestType.kind !== "tool") ||
+    typeof raw.allowed !== "boolean" ||
+    typeof raw.reason !== "string"
+  ) {
+    return null;
+  }
+  const workspaceId = optionalString(raw, "workspaceId");
+  const agentId = optionalString(raw, "agentId");
+  const source = optionalString(raw, "source");
+  const enforcement = optionalEnforcement(raw.enforcement);
+  const hookStatus = optionalHookStatus(raw.hookStatus);
+  const candidate = {
+    id: optionalString(raw, "id") ?? deterministicLegacyId(kind, line, index),
+    timestamp,
+    projectId: nullableString(raw, "projectId"),
+    projectName: nullableString(raw, "projectName"),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(agentId ? { agentId } : {}),
+    kind,
+    requestType,
+    ...(source ? { source } : {}),
+    allowed: raw.allowed,
+    reason: raw.reason,
+    matchedRuleId: nullableString(raw, "matchedRuleId"),
+    deniedLayer: isPermissionLayerId(raw.deniedLayer) ? raw.deniedLayer : null,
+    ...(enforcement ? { enforcement } : {}),
+    ...(hookStatus ? { hookStatus } : {}),
+    durationMs:
+      typeof raw.durationMs === "number" && Number.isFinite(raw.durationMs)
+        ? Math.max(0, Math.round(raw.durationMs))
+        : 0,
+  };
+  const parsed = SecurityRequestHistoryRecordSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
+}
+
+export class SecurityRequestHistoryStore {
+  private readonly directory: string;
+  private readonly retentionDays: number;
+  private readonly maxEntries: number;
+  private readonly now: () => Date;
+  private readonly idFactory: () => string;
+
+  public constructor(options: SecurityRequestHistoryStoreOptions) {
+    this.directory = options.directory;
+    this.retentionDays = options.retentionDays ?? DEFAULT_RETENTION_DAYS;
+    this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    this.now = options.now ?? (() => new Date());
+    this.idFactory = options.idFactory ?? randomUUID;
+    mkdirSync(this.directory, { recursive: true });
+  }
+
+  public async appendExternalProxy(input: AppendExternalProxyHistoryInput): Promise<void> {
+    this.append("external_proxy", {
+      id: this.idFactory(),
+      timestamp: this.now().toISOString(),
+      projectId: input.projectId,
+      projectName: input.projectName?.trim() || null,
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      kind: "external_proxy",
+      requestType: normalizedHttpRequestType(input.url, input.method),
+      source: input.source,
+      allowed: input.allowed,
+      reason: input.reason,
+      matchedRuleId: input.matchedRuleId,
+      deniedLayer: input.deniedLayer,
+      ...(input.enforcement ? { enforcement: input.enforcement } : {}),
+      durationMs: Math.max(0, Math.round(input.durationMs)),
+    });
+  }
+
+  public async appendToolAudit(input: AppendToolAuditHistoryInput): Promise<void> {
+    this.append("tool_audit", {
+      id: this.idFactory(),
+      timestamp: this.now().toISOString(),
+      projectId: input.projectId,
+      projectName: input.projectName?.trim() || null,
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      ...(input.agentId ? { agentId: input.agentId } : {}),
+      kind: "tool_audit",
+      requestType: {
+        kind: "tool",
+        provider: input.provider.trim(),
+        toolName: input.toolName.trim(),
+      },
+      ...(input.hookStatus ? { hookStatus: input.hookStatus } : {}),
+      allowed: input.allowed,
+      reason: input.reason,
+      matchedRuleId: input.matchedRuleId,
+      deniedLayer: input.deniedLayer,
+      durationMs: Math.max(0, Math.round(input.durationMs)),
+    });
+  }
+
+  public list(input: SecurityRequestHistoryQuery): SecurityRequestHistoryPage {
+    const entries = this.loadAndMaintain(input.kind);
+    const filtered = entries
+      .flatMap((entry) => (entry.record ? [entry.record] : []))
+      .filter((record) => input.scope === "global" || record.projectId === input.projectId)
+      .toReversed();
+    const cursorIndex = input.cursor
+      ? filtered.findIndex((record) => record.id === input.cursor)
+      : -1;
+    const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
+    const limit = Math.min(200, Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE));
+    const records = filtered.slice(start, start + limit);
+    const hasMore = start + limit < filtered.length;
+    return {
+      records,
+      summaries: this.summarize(filtered),
+      nextCursor: hasMore ? (records.at(-1)?.id ?? null) : null,
+      retentionDays: this.retentionDays,
+    };
+  }
+
+  public delete(input: SecurityRequestHistoryDeleteInput): { deletedCount: number } {
+    const entries = this.loadAndMaintain(input.kind);
+    const ids = new Set(input.recordIds);
+    let deletedCount = 0;
+    const retained = entries.filter((entry) => {
+      if (!entry.record || !ids.has(entry.record.id)) return true;
+      if (input.scope === "project" && entry.record.projectId !== input.projectId) return true;
+      deletedCount += 1;
+      return false;
+    });
+    if (deletedCount > 0) this.write(input.kind, retained);
+    return { deletedCount };
+  }
+
+  private append(kind: SecurityRequestHistoryKind, record: SecurityRequestHistoryRecord): void {
+    const entries = this.load(kind);
+    entries.push({ raw: record, record, requiresRewrite: false, discard: false });
+    this.write(kind, this.retain(entries));
+  }
+
+  private summarize(
+    records: readonly SecurityRequestHistoryRecord[],
+  ): SecurityRequestTypeSummary[] {
+    const summaries = new Map<string, SecurityRequestTypeSummary>();
+    for (const record of records) {
+      const key = requestTypeKey(record.requestType);
+      const existing = summaries.get(key);
+      if (existing) {
+        existing.count += 1;
+        continue;
+      }
+      summaries.set(key, {
+        requestType: record.requestType,
+        count: 1,
+        latestTimestamp: record.timestamp,
+        latestProjectId: record.projectId,
+        latestProjectName: record.projectName,
+        latestAllowed: record.allowed,
+      });
+    }
+    return [...summaries.values()];
+  }
+
+  private filePath(kind: SecurityRequestHistoryKind): string {
+    return path.join(
+      this.directory,
+      kind === "external_proxy" ? "project-call-audit.jsonl" : "project-tool-audit.jsonl",
+    );
+  }
+
+  private load(kind: SecurityRequestHistoryKind): StoredEntry[] {
+    const filePath = this.filePath(kind);
+    if (!existsSync(filePath)) return [];
+    return readFileSync(filePath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .flatMap((line, index): StoredEntry[] => {
+        try {
+          const raw = JSON.parse(line) as unknown;
+          if (!raw || typeof raw !== "object") return [];
+          const rawRecord = raw as Record<string, unknown>;
+          const record = normalizePersistedRecord({
+            raw: rawRecord,
+            line,
+            index,
+            kind,
+          });
+          if (!record && (kind === "tool_audit" || rawRecord.kind !== "rpc")) {
+            return [{ raw, record: null, requiresRewrite: true, discard: true }];
+          }
+          const requestTypeKind =
+            rawRecord.requestType && typeof rawRecord.requestType === "object"
+              ? (rawRecord.requestType as { kind?: unknown }).kind
+              : null;
+          const normalized =
+            rawRecord.kind === kind &&
+            typeof rawRecord.id === "string" &&
+            (kind === "external_proxy" ? requestTypeKind === "http" : requestTypeKind === "tool");
+          return [
+            {
+              raw,
+              record,
+              requiresRewrite: Boolean(record) && !normalized,
+              discard: false,
+            },
+          ];
+        } catch {
+          return [];
+        }
+      });
+  }
+
+  private loadAndMaintain(kind: SecurityRequestHistoryKind): StoredEntry[] {
+    const entries = this.load(kind);
+    const retained = this.retain(entries);
+    const needsRewrite =
+      retained.length !== entries.length || retained.some((entry) => entry.requiresRewrite);
+    if (needsRewrite && existsSync(this.filePath(kind))) this.write(kind, retained);
+    return retained;
+  }
+
+  private retain(entries: readonly StoredEntry[]): StoredEntry[] {
+    const cutoff = this.now().getTime() - this.retentionDays * 24 * 60 * 60 * 1_000;
+    const retained = entries.filter(
+      (entry) => !entry.discard && (!entry.record || Date.parse(entry.record.timestamp) >= cutoff),
+    );
+    let historyCount = retained.reduce((count, entry) => count + (entry.record ? 1 : 0), 0);
+    if (historyCount <= this.maxEntries) return [...retained];
+    return retained.filter((entry) => {
+      if (!entry.record || historyCount <= this.maxEntries) return true;
+      historyCount -= 1;
+      return false;
+    });
+  }
+
+  private write(kind: SecurityRequestHistoryKind, entries: readonly StoredEntry[]): void {
+    const filePath = this.filePath(kind);
+    const temporaryPath = `${filePath}.tmp`;
+    const lines = entries.map((entry) => JSON.stringify(entry.record ?? entry.raw));
+    writeFileSync(temporaryPath, lines.join("\n") + (lines.length > 0 ? "\n" : ""), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    renameSync(temporaryPath, filePath);
+  }
+}

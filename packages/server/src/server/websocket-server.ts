@@ -2033,6 +2033,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
         ...(this.advertiseProjectExternalProxy ? { projectExternalProxy: true } : {}),
+        // COMPAT(securityRequestHistory): added in v0.7.0, remove gate after 2027-10-16.
+        securityRequestHistory: true,
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: true,
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.

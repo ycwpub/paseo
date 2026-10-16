@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-jsx-as-prop -- Dynamic permission rule rows bind edits and actions to their current draft values. */
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import type { SecurityRequestType } from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -13,9 +14,18 @@ import {
   type ProjectHttpPermissionRuleDraft,
 } from "./project-call-permissions-model";
 import { ProjectToolAuditEditor } from "./project-tool-audit-editor";
+import {
+  createHttpRuleFromHistory,
+  createToolRuleFromHistory,
+  hasEquivalentHttpHistoryRule,
+  hasEquivalentToolHistoryRule,
+} from "@/screens/settings/security/security-request-history-model";
+import { SecurityRequestHistorySection } from "@/screens/settings/security/security-request-history-section";
 
 export interface ProjectCallPermissionsEditorProps {
   value: ProjectCallPermissionsDraft;
+  serverId: string;
+  projectId: string;
   onChange(value: ProjectCallPermissionsDraft): void;
   httpRulesEditable: boolean;
   httpRulesDisabledReason: string | null;
@@ -148,6 +158,8 @@ export function HttpRuleRow({
 
 export function ProjectCallPermissionsEditor({
   value,
+  serverId,
+  projectId,
   onChange,
   httpRulesEditable,
   httpRulesDisabledReason,
@@ -157,6 +169,36 @@ export function ProjectCallPermissionsEditor({
       ...value,
       configured: true,
       externalProxy: { ...value.externalProxy, configured: true, enabled },
+    });
+  };
+  const addHistoryRule = (action: "allow" | "deny", requestType: SecurityRequestType) => {
+    const id = `history-${requestType.kind}-${action}-${Date.now().toString(36)}`;
+    if (requestType.kind === "http") {
+      if (hasEquivalentHttpHistoryRule(value.externalProxy.rules, requestType, action)) {
+        throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+      }
+      onChange({
+        ...value,
+        configured: true,
+        externalProxy: {
+          ...value.externalProxy,
+          configured: true,
+          rules: [...value.externalProxy.rules, createHttpRuleFromHistory(requestType, action, id)],
+        },
+      });
+      return;
+    }
+    if (hasEquivalentToolHistoryRule(value.toolAudit.rules, requestType, action)) {
+      throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+    }
+    onChange({
+      ...value,
+      configured: true,
+      toolAudit: {
+        ...value.toolAudit,
+        configured: true,
+        rules: [...value.toolAudit.rules, createToolRuleFromHistory(requestType, action, id)],
+      },
     });
   };
 
@@ -253,6 +295,13 @@ export function ProjectCallPermissionsEditor({
           </View>
         </SettingsSection>
       ) : null}
+      <SecurityRequestHistorySection
+        serverId={serverId}
+        projectId={projectId}
+        scope="project"
+        kind="external_proxy"
+        onAddRule={addHistoryRule}
+      />
       <ProjectToolAuditEditor
         value={value.toolAudit}
         onChange={(toolAudit) =>
@@ -262,6 +311,13 @@ export function ProjectCallPermissionsEditor({
             toolAudit,
           })
         }
+      />
+      <SecurityRequestHistorySection
+        serverId={serverId}
+        projectId={projectId}
+        scope="project"
+        kind="tool_audit"
+        onAddRule={addHistoryRule}
       />
     </SettingsGroup>
   );

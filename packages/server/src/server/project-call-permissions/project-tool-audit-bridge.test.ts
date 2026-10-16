@@ -7,6 +7,7 @@ import {
   auditNativeProjectToolCall,
   createProjectToolAuditLaunchContext,
 } from "./project-tool-audit-bridge.js";
+import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
 const tempDirs: string[] = [];
 
@@ -200,5 +201,26 @@ describe("Project tool audit bridge", () => {
       deniedLayer: "global_tool_audit",
       matchedRuleId: "global-deny-shell",
     });
+
+    const history = new SecurityRequestHistoryStore({
+      directory: path.join(paseoHome, "audit"),
+    }).list({
+      scope: "global",
+      kind: "tool_audit",
+    });
+    expect(history.records).toEqual([
+      expect.objectContaining({
+        projectId: null,
+        deniedLayer: "global_tool_audit",
+        requestType: {
+          kind: "tool",
+          provider: "codex",
+          toolName: "exec_command",
+        },
+      }),
+    ]);
+    expect(
+      readFileSync(path.join(paseoHome, "audit", "project-tool-audit.jsonl"), "utf8"),
+    ).not.toContain("date");
   });
 });

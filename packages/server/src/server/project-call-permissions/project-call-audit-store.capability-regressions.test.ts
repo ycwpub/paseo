@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { ProjectCallAuditStore } from "./project-call-audit-store.js";
+import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
 describe("ProjectCallAuditStore", () => {
   it("persists bounded metadata without query secrets, headers, or bodies", async () => {
@@ -61,5 +62,43 @@ describe("ProjectCallAuditStore", () => {
       "mcp:paseo/list_agents",
     ]);
     expect(readFileSync(store.filePath, "utf8")).not.toContain("secret");
+  });
+
+  it("makes HTTP decisions available through normalized security history", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "paseo-project-audit-history-"));
+    const store = new ProjectCallAuditStore({ directory });
+
+    await store.append({
+      projectId: "project-a",
+      projectName: "支付项目",
+      source: "workflow",
+      request: {
+        kind: "http",
+        url: "https://api.example.com/v1/orders?token=secret",
+        method: "GET",
+      },
+      decision: {
+        allowed: true,
+        reason: "all_layers_allowed",
+        matchedRuleId: null,
+        deniedLayer: null,
+        enforcement: "managed",
+      },
+      durationMs: 2,
+    });
+
+    const history = new SecurityRequestHistoryStore({ directory }).list({
+      scope: "project",
+      projectId: "project-a",
+      kind: "external_proxy",
+    });
+    expect(history.records[0]).toMatchObject({
+      projectName: "支付项目",
+      requestType: {
+        kind: "http",
+        host: "api.example.com",
+        path: "/v1/orders",
+      },
+    });
   });
 });

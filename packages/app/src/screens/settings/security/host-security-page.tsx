@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import type { SecurityRequestType } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -18,6 +19,17 @@ import {
   globalSecurityDraftToPatch,
   type GlobalSecurityPolicyDraft,
 } from "./global-security-policy-model";
+import {
+  createHttpRuleFromHistory,
+  createToolRuleFromHistory,
+  hasEquivalentHttpHistoryRule,
+  hasEquivalentToolHistoryRule,
+} from "./security-request-history-model";
+import { SecurityRequestHistorySection } from "./security-request-history-section";
+
+function historyRuleId(kind: "http" | "tool", action: "allow" | "deny"): string {
+  return `history-${kind}-${action}-${Date.now().toString(36)}`;
+}
 
 export function HostSecurityPage({ serverId }: { serverId: string }) {
   const connected = useHostRuntimeIsConnected(serverId);
@@ -46,6 +58,43 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
       setSaving(false);
     }
   }, [draft, patchConfig]);
+
+  const addHistoryRule = useCallback(
+    (action: "allow" | "deny", requestType: SecurityRequestType) => {
+      if (!draft) return;
+      if (requestType.kind === "http") {
+        if (hasEquivalentHttpHistoryRule(draft.externalProxy.rules, requestType, action)) {
+          throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+        }
+        setDraft({
+          ...draft,
+          externalProxy: {
+            ...draft.externalProxy,
+            rules: [
+              ...draft.externalProxy.rules,
+              createHttpRuleFromHistory(requestType, action, historyRuleId("http", action)),
+            ],
+          },
+        });
+        return;
+      }
+      if (hasEquivalentToolHistoryRule(draft.toolAudit.rules, requestType, action)) {
+        throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+      }
+      setDraft({
+        ...draft,
+        toolAudit: {
+          ...draft.toolAudit,
+          configured: true,
+          rules: [
+            ...draft.toolAudit.rules,
+            createToolRuleFromHistory(requestType, action, historyRuleId("tool", action)),
+          ],
+        },
+      });
+    },
+    [draft],
+  );
 
   if (!draft) {
     return (
@@ -140,10 +189,22 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
             )}
           </SettingsSection>
         ) : null}
+        <SecurityRequestHistorySection
+          serverId={serverId}
+          scope="global"
+          kind="external_proxy"
+          onAddRule={addHistoryRule}
+        />
         <ProjectToolAuditEditor
           title="全局工具调用审核"
           value={draft.toolAudit}
           onChange={(toolAudit) => setDraft({ ...draft, toolAudit })}
+        />
+        <SecurityRequestHistorySection
+          serverId={serverId}
+          scope="global"
+          kind="tool_audit"
+          onAddRule={addHistoryRule}
         />
         <SettingsSection title="保存">
           <View style={styles.saveRow}>

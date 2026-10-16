@@ -4,7 +4,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { writeProjectConfigForProject } from "../project/project-config-storage.js";
+import { ProjectCallAuditStore } from "./project-call-audit-store.js";
 import { ProjectCallAuthorizer, ProjectPermissionDeniedError } from "./project-call-authorizer.js";
+import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
 describe("ProjectCallAuthorizer", () => {
   it("resolves Workspace Project identity and rejects a denied RPC with its rule", async () => {
@@ -248,6 +250,74 @@ describe("ProjectCallAuthorizer", () => {
     ).rejects.toMatchObject({
       deniedLayer: "global_external_proxy",
       matchedRuleId: "global-deny-api",
+    });
+  });
+
+  it("records the Project display name and denied layer for an HTTP decision", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-layered-http-history-"));
+    const project = {
+      projectId: "project-history",
+      rootPath: "/repo/project-history",
+      displayName: "支付项目",
+      customName: "支付排查",
+    };
+    expect(
+      writeProjectConfigForProject({
+        paseoHome,
+        project,
+        config: {
+          project: {
+            permissions: {
+              externalProxy: {
+                enabled: true,
+                rules: [
+                  {
+                    id: "deny-api",
+                    action: "deny",
+                    hosts: [{ type: "exact", value: "api.example.com" }],
+                  },
+                ],
+              },
+            },
+          },
+        },
+        expectedRevision: null,
+      }).ok,
+    ).toBe(true);
+    const auditStore = new ProjectCallAuditStore({ directory: path.join(paseoHome, "audit") });
+    const authorizer = new ProjectCallAuthorizer({
+      paseoHome,
+      isExternalProxyEnabled: () => true,
+      getGlobalExternalProxyPolicy: () => ({ enabled: true, rules: [] }),
+      workspaceRegistry: { get: async () => null },
+      projectRegistry: {
+        get: async (projectId) => (projectId === project.projectId ? project : null),
+      },
+      auditStore,
+    });
+
+    await expect(
+      authorizer.authorize({
+        projectId: project.projectId,
+        source: "managed_http",
+        request: {
+          kind: "http",
+          url: "https://api.example.com/v1/orders?token=secret",
+          method: "GET",
+        },
+      }),
+    ).rejects.toMatchObject({ deniedLayer: "project_external_proxy" });
+
+    expect(
+      new SecurityRequestHistoryStore({ directory: path.join(paseoHome, "audit") }).list({
+        scope: "project",
+        projectId: project.projectId,
+        kind: "external_proxy",
+      }).records[0],
+    ).toMatchObject({
+      projectName: "支付排查",
+      deniedLayer: "project_external_proxy",
+      requestType: { kind: "http", path: "/v1/orders" },
     });
   });
 });

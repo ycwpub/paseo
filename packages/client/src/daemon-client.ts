@@ -46,6 +46,8 @@ import {
   type LarkGroupMessageProcessorCreateInput,
   type LarkGroupMessageProcessorTaskScanRange,
   type LarkGroupMessageProcessorUpdateInput,
+  type SecurityRequestHistoryDeleteRequest,
+  type SecurityRequestHistoryListRequest,
 } from "@getpaseo/protocol/messages";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import { DaemonResourceRpcClient } from "./daemon-resource-rpc-client.js";
@@ -566,6 +568,22 @@ type DaemonRelayHistoryDeletePayload = Extract<
   SessionOutboundMessage,
   { type: "daemon.relay_history.delete.response" }
 >["payload"];
+export type SecurityRequestHistoryListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "security.request_history.list.response" }
+>["payload"];
+export type SecurityRequestHistoryDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "security.request_history.delete.response" }
+>["payload"];
+export type ListSecurityRequestHistoryOptions = Omit<
+  SecurityRequestHistoryListRequest,
+  "type" | "requestId"
+> & { requestId?: string };
+export type DeleteSecurityRequestHistoryOptions = Omit<
+  SecurityRequestHistoryDeleteRequest,
+  "type" | "requestId"
+> & { requestId?: string };
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
   SessionOutboundMessage,
@@ -5631,6 +5649,37 @@ export class DaemonClient {
         type: "get_daemon_config_request",
       },
       responseType: "get_daemon_config_response",
+    });
+  }
+
+  async listSecurityRequestHistory(
+    options: ListSecurityRequestHistoryOptions,
+  ): Promise<SecurityRequestHistoryListPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "security.request_history.list.request",
+        scope: options.scope,
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+        kind: options.kind,
+        ...(options.cursor ? { cursor: options.cursor } : {}),
+        ...(options.limit ? { limit: options.limit } : {}),
+      },
+    });
+  }
+
+  async deleteSecurityRequestHistory(
+    options: DeleteSecurityRequestHistoryOptions,
+  ): Promise<SecurityRequestHistoryDeletePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "security.request_history.delete.request",
+        scope: options.scope,
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+        kind: options.kind,
+        recordIds: options.recordIds,
+      },
     });
   }
 

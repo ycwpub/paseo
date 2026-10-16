@@ -17,6 +17,8 @@ import { LinuxProjectNetworkIsolationAdapter } from "./project-call-permissions/
 import { detectDebianExternalProxyCapability } from "./project-call-permissions/debian-external-proxy-platform.js";
 import { ProjectEgressProxyCredentials } from "./project-call-permissions/project-egress-proxy-credentials.js";
 import { ProjectEgressProxyServer } from "./project-call-permissions/project-egress-proxy-server.js";
+import { AgentShareStore } from "./agent-share/agent-share-store.js";
+import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
 
 export type ListenTarget =
   | { type: "tcp"; host: string; port: number }
@@ -1131,6 +1133,15 @@ export async function createPaseoDaemon(
     }
     next();
   });
+
+  // Share ids are high-entropy capability tokens. These read-only routes remain
+  // reachable without the daemon bearer password.
+  mountAgentShareRoutes(
+    app,
+    new AgentShareStore({
+      directory: path.join(config.paseoHome, "shares"),
+    }),
+  );
 
   // Local, harmless, and token-gated; deliberately skips daemon auth.
   app.post(

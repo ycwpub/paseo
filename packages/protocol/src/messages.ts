@@ -24,6 +24,12 @@ import {
   SecurityRequestHistoryListResponseSchema,
 } from "./security/request-history-rpc-schemas.js";
 import {
+  AgentShareCreateRequestSchema,
+  AgentShareCreateResponseSchema,
+  AgentShareDeleteRequestSchema,
+  AgentShareDeleteResponseSchema,
+} from "./agent-share-rpc-schemas.js";
+import {
   ChatCreateRequestSchema,
   ChatListRequestSchema,
   ChatInspectRequestSchema,
@@ -160,6 +166,7 @@ export {
 };
 export * from "./project-call-permissions.js";
 export * from "./security/request-history-rpc-schemas.js";
+export * from "./agent-share-rpc-schemas.js";
 // ---------------------------------------------------------------------------
 // Mutable daemon config schemas (shared between server store and client)
 // ---------------------------------------------------------------------------
@@ -3168,6 +3175,8 @@ export const HubExecutionControlRequestSchema = z.object({
 export type HubExecutionControlRequest = z.infer<typeof HubExecutionControlRequestSchema>;
 
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
+  AgentShareCreateRequestSchema,
+  AgentShareDeleteRequestSchema,
   SecurityRequestHistoryListRequestSchema,
   SecurityRequestHistoryDeleteRequestSchema,
   HubExecutionAgentCreateRequestSchema,
@@ -3661,6 +3670,8 @@ export const ServerInfoStatusPayloadSchema = z
         projectExternalProxy: z.boolean().optional(),
         // COMPAT(securityRequestHistory): added in v0.7.0, remove gate after 2027-10-16.
         securityRequestHistory: z.boolean().optional(),
+        // COMPAT(agentConversationSharing): added in v0.7.0, remove gate after 2027-10-17.
+        agentConversationSharing: z.boolean().optional(),
         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
         projectList: z.boolean().optional(),
         // COMPAT(commitsList): added in v0.1.110, remove gate after 2027-01-16.
@@ -6666,6 +6677,8 @@ export const AgentSkillsImportLegacySelectionResponseSchema = z.object({
 });
 
 export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
+  AgentShareCreateResponseSchema,
+  AgentShareDeleteResponseSchema,
   SecurityRequestHistoryListResponseSchema,
   SecurityRequestHistoryDeleteResponseSchema,
   HubExecutionAgentCreateResponseSchema,

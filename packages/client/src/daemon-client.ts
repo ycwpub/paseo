@@ -48,6 +48,8 @@ import {
   type LarkGroupMessageProcessorUpdateInput,
   type SecurityRequestHistoryDeleteRequest,
   type SecurityRequestHistoryListRequest,
+  type AgentShareCreateRequest,
+  type AgentShareDeleteRequest,
 } from "@getpaseo/protocol/messages";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import { DaemonResourceRpcClient } from "./daemon-resource-rpc-client.js";
@@ -584,6 +586,20 @@ export type DeleteSecurityRequestHistoryOptions = Omit<
   SecurityRequestHistoryDeleteRequest,
   "type" | "requestId"
 > & { requestId?: string };
+export type CreateAgentShareOptions = Omit<AgentShareCreateRequest, "type" | "requestId"> & {
+  requestId?: string;
+};
+export type DeleteAgentShareOptions = Omit<AgentShareDeleteRequest, "type" | "requestId"> & {
+  requestId?: string;
+};
+export type AgentShareCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.share.create.response" }
+>["payload"];
+export type AgentShareDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.share.delete.response" }
+>["payload"];
 type DiagnosticsPayload = DiagnosticsResponse["payload"];
 type ReadProjectConfigPayload = Extract<
   SessionOutboundMessage,
@@ -5664,6 +5680,26 @@ export class DaemonClient {
         kind: options.kind,
         ...(options.cursor ? { cursor: options.cursor } : {}),
         ...(options.limit ? { limit: options.limit } : {}),
+      },
+    });
+  }
+
+  async createAgentShare(options: CreateAgentShareOptions): Promise<AgentShareCreatePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "agent.share.create.request",
+        agentId: options.agentId,
+      },
+    });
+  }
+
+  async deleteAgentShare(options: DeleteAgentShareOptions): Promise<AgentShareDeletePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "agent.share.delete.request",
+        shareId: options.shareId,
       },
     });
   }

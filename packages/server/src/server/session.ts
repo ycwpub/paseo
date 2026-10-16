@@ -213,6 +213,9 @@ import {
 import { ReasoningTranslationSession } from "./reasoning-translation/reasoning-translation-session.js";
 import { SecurityRequestHistorySession } from "./project-call-permissions/security-request-history-session.js";
 import { SecurityRequestHistoryStore } from "./project-call-permissions/security-request-history-store.js";
+import { AgentShareSession } from "./agent-share/agent-share-session.js";
+import { AgentShareService, resolveAgentShareBaseUrl } from "./agent-share/agent-share-service.js";
+import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { importProviderResources } from "./shared-resource-importer.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import type { PushNotifications } from "./push/index.js";
@@ -815,6 +818,7 @@ export class Session {
   private readonly agentConfigSession: AgentConfigSession;
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly securityRequestHistorySession: SecurityRequestHistorySession;
+  private readonly agentShareSession: AgentShareSession;
   private readonly daemonSession: DaemonSession;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly larkChannelSession: LarkChannelSession | null;
@@ -1266,6 +1270,23 @@ export class Session {
     this.workspaceSetupRuntime = resolveWorkspaceSetupRuntime(workspaceSetupRuntime);
     this.getDaemonTcpPort = getDaemonTcpPort ?? null;
     this.getDaemonTcpHost = getDaemonTcpHost ?? null;
+    this.agentShareSession = new AgentShareSession({
+      service: new AgentShareService({
+        store: new AgentShareStore({
+          directory: resolve(this.paseoHome, "shares"),
+        }),
+        agentSource: {
+          getAgent: (agentId) => this.agentManager.getAgent(agentId),
+          getTimelineRows: (agentId) => this.agentManager.getTimelineRows(agentId),
+        },
+        getBaseUrl: () =>
+          resolveAgentShareBaseUrl(
+            this.getDaemonTcpHost?.() ?? null,
+            this.getDaemonTcpPort?.() ?? null,
+          ),
+      }),
+      emit: (message) => this.emit(message),
+    });
     this.serviceProxyPublicBaseUrl = serviceProxyPublicBaseUrl ?? null;
     this.resolveScriptHealth = resolveScriptHealth ?? null;
     this.workspaceScripts = createWorkspaceScriptsService({
@@ -2154,6 +2175,7 @@ export class Session {
       this.dispatchAgentLifecycleMessage(msg) ??
       this.dispatchDaemonAuthMessage(msg) ??
       this.dispatchAgentConfigMessage(msg) ??
+      this.dispatchAgentShareMessage(msg) ??
       this.dispatchSecurityRequestHistoryMessage(msg) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceRecoveryMessage(msg) ??
@@ -2627,6 +2649,17 @@ export class Session {
         return this.securityRequestHistorySession.handleList(msg);
       case "security.request_history.delete.request":
         return this.securityRequestHistorySession.handleDelete(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchAgentShareMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "agent.share.create.request":
+        return this.agentShareSession.handleCreate(msg);
+      case "agent.share.delete.request":
+        return this.agentShareSession.handleDelete(msg);
       default:
         return undefined;
     }

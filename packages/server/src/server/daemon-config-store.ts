@@ -24,7 +24,8 @@ interface SupportedMutableConfigPatch {
   relay?: MutableDaemonConfigPatch["relay"];
   mcp?: { injectIntoAgents?: boolean };
   browserTools?: { enabled?: boolean };
-  externalProxy?: { enabled?: boolean };
+  externalProxy?: MutableDaemonConfigPatch["externalProxy"];
+  toolAudit?: MutableDaemonConfigPatch["toolAudit"];
   clientAccess?: MutableDaemonConfigPatch["clientAccess"];
   projectIndexing?: MutableDaemonConfigPatch["projectIndexing"];
   knowledge?: MutableDaemonConfig["knowledge"];
@@ -213,6 +214,8 @@ const RELOADABLE_PATHS = [
   "daemon.mcp.injectIntoAgents",
   "daemon.browserTools.enabled",
   "daemon.externalProxy.enabled",
+  "daemon.externalProxy.rules",
+  "daemon.toolAudit",
   "daemon.clientAccess.requireApproval",
   "daemon.projectIndexing.updateIntervalMinutes",
   "daemon.knowledge",
@@ -241,6 +244,8 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"],
   ["daemon.browserTools.enabled", "browserTools.enabled"],
   ["daemon.externalProxy.enabled", "externalProxy.enabled"],
+  ["daemon.externalProxy.rules", "externalProxy.rules"],
+  ["daemon.toolAudit", "toolAudit"],
   ["daemon.clientAccess.requireApproval", "clientAccess.requireApproval"],
   ["daemon.projectIndexing.updateIntervalMinutes", "projectIndexing.updateIntervalMinutes"],
   ["daemon.knowledge", "knowledge"],
@@ -310,9 +315,8 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.browserTools?.enabled !== undefined
       ? { browserTools: { enabled: patch.browserTools.enabled } }
       : {}),
-    ...(patch.externalProxy?.enabled !== undefined
-      ? { externalProxy: { enabled: patch.externalProxy.enabled } }
-      : {}),
+    ...(patch.externalProxy !== undefined ? { externalProxy: patch.externalProxy } : {}),
+    ...(patch.toolAudit !== undefined ? { toolAudit: patch.toolAudit } : {}),
     ...(patch.clientAccess !== undefined ? { clientAccess: patch.clientAccess } : {}),
     ...(patch.projectIndexing !== undefined ? { projectIndexing: patch.projectIndexing } : {}),
     ...(patch.knowledge !== undefined ? { knowledge: patch.knowledge } : {}),
@@ -750,12 +754,13 @@ function mergeMutableDaemonPatch(
   if (patch.browserTools?.enabled !== undefined) {
     next.browserTools = { ...next.browserTools, enabled: patch.browserTools.enabled };
   }
-  if (patch.externalProxy?.enabled !== undefined) {
+  if (patch.externalProxy !== undefined) {
     next.externalProxy = {
       ...next.externalProxy,
-      enabled: patch.externalProxy.enabled,
+      ...patch.externalProxy,
     };
   }
+  if (patch.toolAudit !== undefined) next.toolAudit = { ...next.toolAudit, ...patch.toolAudit };
   if (patch.clientAccess?.requireApproval !== undefined) {
     next.clientAccess = {
       ...next.clientAccess,

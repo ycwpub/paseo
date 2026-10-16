@@ -474,6 +474,15 @@ function resolveStaticLoadConfigSettings(
       cli?.mcpInjectIntoAgents ?? persisted.daemon?.mcp?.injectIntoAgents ?? false,
     browserToolsEnabled: resolveBrowserToolsEnabled(persisted),
     externalProxyEnabled: resolveExternalProxyEnabled(persisted),
+    externalProxy: {
+      enabled: resolveExternalProxyEnabled(persisted),
+      rules: persisted.daemon?.externalProxy?.rules ?? [],
+    },
+    toolAudit: {
+      enabled: persisted.daemon?.toolAudit?.enabled ?? false,
+      rules: persisted.daemon?.toolAudit?.rules ?? [],
+      ...(persisted.daemon?.toolAudit?.hook ? { hook: persisted.daemon.toolAudit.hook } : {}),
+    },
     clientAccessRequireApproval: resolveClientAccessRequireApproval(persisted),
     projectIndexUpdateIntervalMinutes:
       persisted.daemon?.projectIndexing?.updateIntervalMinutes ?? 1440,
@@ -513,6 +522,8 @@ export function resolveConfigFromPersisted(
     mcpEnabled,
     mcpInjectIntoAgents,
     browserToolsEnabled,
+    externalProxy,
+    toolAudit,
     clientAccessRequireApproval,
     projectIndexUpdateIntervalMinutes,
     hostKnowledge,
@@ -560,6 +571,8 @@ export function resolveConfigFromPersisted(
     mcpEnabled,
     mcpInjectIntoAgents,
     browserToolsEnabled,
+    externalProxy,
+    toolAudit,
     git: resolveGitProcessConfig(env, persisted),
     clientAccessRequireApproval,
     projectIndexUpdateIntervalMinutes,

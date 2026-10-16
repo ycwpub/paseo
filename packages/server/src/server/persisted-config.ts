@@ -14,6 +14,9 @@ import {
   AgentSkillSelectionSchema,
   PluginIdSchema,
   PluginSourceSchema,
+  ProjectHttpPermissionRuleSchema,
+  ProjectToolAuditHookSchema,
+  ProjectToolAuditRuleSchema,
   TerminalProfileSchema,
 } from "@getpaseo/protocol/messages";
 import { PaseoHostKnowledgeSchema } from "@getpaseo/protocol/project-knowledge-schema";
@@ -265,6 +268,15 @@ export const PersistedConfigSchema = z
         externalProxy: z
           .object({
             enabled: z.boolean().optional(),
+            rules: z.array(ProjectHttpPermissionRuleSchema).optional(),
+          })
+          .passthrough()
+          .optional(),
+        toolAudit: z
+          .object({
+            enabled: z.boolean().optional(),
+            rules: z.array(ProjectToolAuditRuleSchema).optional(),
+            hook: ProjectToolAuditHookSchema.optional(),
           })
           .passthrough()
           .optional(),

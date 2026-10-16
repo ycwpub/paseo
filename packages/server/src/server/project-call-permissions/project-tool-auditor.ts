@@ -1,9 +1,12 @@
 import { spawn } from "node:child_process";
 import {
+  combinePermissionLayers,
+  evaluateToolPermissionLayer,
   evaluateProjectToolAuditPermission,
   type ProjectToolAuditDecisionReason,
   type ProjectToolAuditHook,
   type ProjectToolAuditPolicy,
+  type PermissionLayerId,
 } from "@getpaseo/protocol/messages";
 
 const DEFAULT_HOOK_TIMEOUT_MS = 5_000;
@@ -28,7 +31,7 @@ const SAFE_HOOK_ENV_KEYS = [
 export interface ProjectToolAuditInvocation {
   version: 1;
   provider: string;
-  projectId: string;
+  projectId?: string;
   workspaceId?: string;
   agentId: string;
   cwd: string;
@@ -47,15 +50,23 @@ export interface ProjectToolAuditHookProcessResult {
 
 export interface ProjectToolAuditResult {
   allowed: boolean;
-  reason: ProjectToolAuditDecisionReason | "hook_allowed" | "hook_denied" | "hook_failed";
+  reason:
+    | ProjectToolAuditDecisionReason
+    | "allowlist_miss"
+    | "all_layers_allowed"
+    | "no_allow_rules"
+    | "hook_allowed"
+    | "hook_denied"
+    | "hook_failed";
   matchedRuleId: string | null;
   hookStatus: "not_run" | "allowed" | "denied" | "failed";
+  deniedLayer?: PermissionLayerId | null;
   message?: string;
 }
 
 export interface ProjectToolAuditRecord {
   timestamp: string;
-  projectId: string;
+  projectId?: string;
   workspaceId?: string;
   agentId: string;
   provider: string;
@@ -73,7 +84,11 @@ export type ProjectToolAuditHookRunner = (input: {
 }) => Promise<ProjectToolAuditHookProcessResult>;
 
 interface AuditProjectToolCallInput {
-  policy: ProjectToolAuditPolicy | null | undefined;
+  policy?: ProjectToolAuditPolicy | null;
+  policies?: {
+    global?: ProjectToolAuditPolicy | null;
+    project?: ProjectToolAuditPolicy | null;
+  };
   invocation: ProjectToolAuditInvocation;
   runHook?: ProjectToolAuditHookRunner;
   appendAudit?: (record: ProjectToolAuditRecord) => Promise<void> | void;
@@ -84,12 +99,17 @@ interface HookDecisionOutput {
   reason?: string;
 }
 
-function hookFailure(message: string, matchedRuleId: string | null): ProjectToolAuditResult {
+function hookFailure(
+  message: string,
+  matchedRuleId: string | null,
+  deniedLayer?: PermissionLayerId,
+): ProjectToolAuditResult {
   return {
     allowed: false,
     reason: "hook_failed",
     matchedRuleId,
     hookStatus: "failed",
+    ...(deniedLayer ? { deniedLayer } : {}),
     message,
   };
 }
@@ -97,22 +117,27 @@ function hookFailure(message: string, matchedRuleId: string | null): ProjectTool
 function parseHookDecision(
   result: ProjectToolAuditHookProcessResult,
   matchedRuleId: string | null,
+  layer?: PermissionLayerId,
 ): ProjectToolAuditResult {
   if (result.exitCode !== 0) {
-    return hookFailure(`Hook exited with code ${result.exitCode ?? "unknown"}`, matchedRuleId);
+    return hookFailure(
+      `Hook exited with code ${result.exitCode ?? "unknown"}`,
+      matchedRuleId,
+      layer,
+    );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.stdout);
   } catch {
-    return hookFailure("Hook returned invalid JSON", matchedRuleId);
+    return hookFailure("Hook returned invalid JSON", matchedRuleId, layer);
   }
   if (
     !parsed ||
     typeof parsed !== "object" ||
     typeof (parsed as { allow?: unknown }).allow !== "boolean"
   ) {
-    return hookFailure("Hook returned invalid JSON decision", matchedRuleId);
+    return hookFailure("Hook returned invalid JSON decision", matchedRuleId, layer);
   }
   const decision = parsed as HookDecisionOutput;
   const message = typeof decision.reason === "string" ? decision.reason.trim() : "";
@@ -121,6 +146,7 @@ function parseHookDecision(
     reason: decision.allow ? "hook_allowed" : "hook_denied",
     matchedRuleId,
     hookStatus: decision.allow ? "allowed" : "denied",
+    ...(!decision.allow && layer ? { deniedLayer: layer } : {}),
     ...(message ? { message } : {}),
   };
 }
@@ -129,33 +155,88 @@ export async function auditProjectToolCall(
   input: AuditProjectToolCallInput,
 ): Promise<ProjectToolAuditResult> {
   const startedAt = Date.now();
-  const staticDecision = evaluateProjectToolAuditPermission(input.policy, {
+  const request = {
     provider: input.invocation.provider,
     toolName: input.invocation.tool.name,
-  });
+  };
+  const layeredPolicies = input.policies;
+  const staticDecision = layeredPolicies
+    ? combinePermissionLayers([
+        evaluateToolPermissionLayer(layeredPolicies.global, request, "global_tool_audit"),
+        evaluateToolPermissionLayer(layeredPolicies.project, request, "project_tool_audit"),
+      ])
+    : evaluateProjectToolAuditPermission(input.policy, request);
   let result: ProjectToolAuditResult;
-  if (!staticDecision.allowed || input.policy?.enabled !== true || !input.policy.hook) {
+  if (!staticDecision.allowed) {
     result = {
-      ...staticDecision,
+      allowed: false,
+      reason: staticDecision.reason,
+      matchedRuleId: staticDecision.matchedRuleId,
+      hookStatus: "not_run",
+      ...("deniedLayer" in staticDecision ? { deniedLayer: staticDecision.deniedLayer } : {}),
+    };
+  } else if (layeredPolicies) {
+    const hooks = [
+      {
+        layer: "global_tool_audit" as const,
+        policy: layeredPolicies.global,
+      },
+      {
+        layer: "project_tool_audit" as const,
+        policy: layeredPolicies.project,
+      },
+    ].filter(
+      (
+        entry,
+      ): entry is {
+        layer: "global_tool_audit" | "project_tool_audit";
+        policy: ProjectToolAuditPolicy & { hook: ProjectToolAuditHook };
+      } => entry.policy?.enabled === true && entry.policy.hook !== undefined,
+    );
+    result = {
+      allowed: true,
+      reason: staticDecision.reason,
+      matchedRuleId: staticDecision.matchedRuleId,
       hookStatus: "not_run",
     };
+    for (const entry of hooks) {
+      try {
+        const hookResult = await (input.runHook ?? runProjectToolAuditHook)({
+          hook: entry.policy.hook,
+          invocation: input.invocation,
+        });
+        result = parseHookDecision(hookResult, staticDecision.matchedRuleId, entry.layer);
+      } catch (error) {
+        result = hookFailure(
+          error instanceof Error ? error.message : "Tool audit hook failed",
+          staticDecision.matchedRuleId,
+          entry.layer,
+        );
+      }
+      if (!result.allowed) break;
+    }
   } else {
-    try {
-      const hookResult = await (input.runHook ?? runProjectToolAuditHook)({
-        hook: input.policy.hook,
-        invocation: input.invocation,
-      });
-      result = parseHookDecision(hookResult, staticDecision.matchedRuleId);
-    } catch (error) {
-      result = hookFailure(
-        error instanceof Error ? error.message : "Tool audit hook failed",
-        staticDecision.matchedRuleId,
-      );
+    const policy = input.policy;
+    if (policy?.enabled !== true || !policy.hook) {
+      result = { ...staticDecision, hookStatus: "not_run" };
+    } else {
+      try {
+        const hookResult = await (input.runHook ?? runProjectToolAuditHook)({
+          hook: policy.hook,
+          invocation: input.invocation,
+        });
+        result = parseHookDecision(hookResult, staticDecision.matchedRuleId);
+      } catch (error) {
+        result = hookFailure(
+          error instanceof Error ? error.message : "Tool audit hook failed",
+          staticDecision.matchedRuleId,
+        );
+      }
     }
   }
   await input.appendAudit?.({
     timestamp: new Date().toISOString(),
-    projectId: input.invocation.projectId,
+    ...(input.invocation.projectId ? { projectId: input.invocation.projectId } : {}),
     ...(input.invocation.workspaceId ? { workspaceId: input.invocation.workspaceId } : {}),
     agentId: input.invocation.agentId,
     provider: input.invocation.provider,

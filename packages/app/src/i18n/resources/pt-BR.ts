@@ -1961,6 +1961,7 @@ export const ptBR: TranslationResources = {
     hostSections: {
       projects: "Projetos",
       connections: "Conexões",
+      security: "Security",
       agents: "Agentes",
       metadata: "Metadados",
       workspaces: "Workspaces",

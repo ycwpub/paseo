@@ -18,6 +18,7 @@ export interface ProjectCallAuditRecord {
   allowed: boolean;
   reason: ProjectCallPermissionDecision["reason"];
   matchedRuleId: string | null;
+  deniedLayer?: ProjectCallPermissionDecision["deniedLayer"];
   enforcement: ProjectCallPermissionDecision["enforcement"];
   durationMs: number;
 }
@@ -68,6 +69,9 @@ export class ProjectCallAuditStore {
       allowed: input.decision.allowed,
       reason: input.decision.reason,
       matchedRuleId: input.decision.matchedRuleId,
+      ...(input.decision.deniedLayer !== undefined
+        ? { deniedLayer: input.decision.deniedLayer }
+        : {}),
       enforcement: input.decision.enforcement,
       durationMs: Math.max(0, Math.round(input.durationMs)),
     };

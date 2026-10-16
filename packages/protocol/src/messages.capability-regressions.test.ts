@@ -15,12 +15,49 @@ describe("Debian Project external proxy configuration", () => {
       MutableDaemonConfigSchema.parse({
         mcp: { injectIntoAgents: false },
       }).externalProxy,
-    ).toEqual({ enabled: false });
+    ).toEqual({ enabled: false, rules: [] });
     expect(
       MutableDaemonConfigPatchSchema.parse({
-        externalProxy: { enabled: true },
+        externalProxy: {
+          enabled: true,
+          rules: [
+            {
+              id: "allow-api",
+              action: "allow",
+              hosts: [{ type: "exact", value: "api.example.com" }],
+            },
+          ],
+        },
       }).externalProxy,
-    ).toEqual({ enabled: true });
+    ).toMatchObject({ enabled: true, rules: [{ id: "allow-api" }] });
+  });
+
+  test("defaults global tool auditing off and accepts hook policies", () => {
+    expect(
+      MutableDaemonConfigSchema.parse({
+        mcp: { injectIntoAgents: false },
+      }).toolAudit,
+    ).toEqual({ enabled: false, rules: [] });
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        toolAudit: {
+          enabled: true,
+          rules: [
+            {
+              id: "deny-shell",
+              action: "deny",
+              providers: ["codex"],
+              tool: { type: "exact", value: "exec_command" },
+            },
+          ],
+          hook: { command: "/usr/local/bin/review", timeoutMs: 5_000 },
+        },
+      }).toolAudit,
+    ).toMatchObject({
+      enabled: true,
+      rules: [{ id: "deny-shell" }],
+      hook: { command: "/usr/local/bin/review" },
+    });
   });
 
   test("keeps the Debian capability optional for old daemon server info", () => {

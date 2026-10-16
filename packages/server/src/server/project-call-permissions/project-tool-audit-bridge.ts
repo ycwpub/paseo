@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import type { AgentLaunchContext } from "../agent/agent-sdk-types.js";
+import { loadPersistedConfig } from "../persisted-config.js";
 import { readProjectConfigForProject } from "../project/project-config-storage.js";
 import {
   auditProjectToolCall,
@@ -18,7 +19,7 @@ const CODEX_TOOL_AUDIT_COMMAND_WINDOWS =
 interface SerializedProjectToolAuditContext {
   version: 1;
   paseoHome: string;
-  projectId: string;
+  projectId: string | null;
   rootPath: string | null;
   workspaceId?: string;
   agentId: string;
@@ -27,7 +28,7 @@ interface SerializedProjectToolAuditContext {
 
 export interface CreateProjectToolAuditLaunchContextInput {
   paseoHome: string;
-  projectId: string;
+  projectId: string | null;
   provider: string;
   rootPath: string | null;
   workspaceId?: string;
@@ -55,7 +56,7 @@ function parseContext(value: string): SerializedProjectToolAuditContext {
     if (
       parsed.version !== 1 ||
       typeof parsed.paseoHome !== "string" ||
-      typeof parsed.projectId !== "string" ||
+      !(typeof parsed.projectId === "string" || parsed.projectId === null) ||
       !(typeof parsed.rootPath === "string" || parsed.rootPath === null) ||
       typeof parsed.agentId !== "string" ||
       typeof parsed.cwd !== "string"
@@ -86,20 +87,22 @@ async function auditWithContext(
     callId?: string;
   },
 ): Promise<ProjectToolAuditResult> {
-  const config = readProjectConfigForProject({
-    paseoHome: context.paseoHome,
-    project: {
-      projectId: context.projectId,
-      rootPath: context.rootPath,
-    },
-  });
-  if (!config.ok) {
+  const config = context.projectId
+    ? readProjectConfigForProject({
+        paseoHome: context.paseoHome,
+        project: {
+          projectId: context.projectId,
+          rootPath: context.rootPath,
+        },
+      })
+    : null;
+  if (config && !config.ok) {
     throw new Error(`Unable to read Project tool audit policy: ${config.error.code}`);
   }
   const invocation: ProjectToolAuditInvocation = {
     version: 1,
     provider: input.provider,
-    projectId: context.projectId,
+    ...(context.projectId ? { projectId: context.projectId } : {}),
     ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}),
     agentId: context.agentId,
     cwd: context.cwd,
@@ -109,11 +112,15 @@ async function auditWithContext(
       input: input.toolInput,
     },
   };
-  const policy = config.config?.project?.permissions?.toolAudit;
+  const globalPolicy = loadPersistedConfig(context.paseoHome).daemon?.toolAudit;
+  const projectPolicy = config?.ok ? config.config?.project?.permissions?.toolAudit : undefined;
   return await auditProjectToolCall({
-    policy,
+    policies: {
+      global: globalPolicy,
+      project: projectPolicy,
+    },
     invocation,
-    ...(policy?.enabled === true
+    ...(globalPolicy?.enabled === true || projectPolicy?.enabled === true
       ? {
           appendAudit: (record: ProjectToolAuditRecord) =>
             appendAuditRecord(context.paseoHome, record),

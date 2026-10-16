@@ -1929,6 +1929,7 @@ export const ar: TranslationResources = {
     hostSections: {
       projects: "المشاريع",
       connections: "اتصالات",
+      security: "Security",
       agents: "Agents",
       metadata: "البيانات الوصفية",
       workspaces: "Workspaces",

@@ -13,6 +13,11 @@ import { AgentProviderSchema } from "./provider-manifest.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
+  ProjectHttpPermissionRuleSchema,
+  ProjectToolAuditHookSchema,
+  ProjectToolAuditRuleSchema,
+} from "./project-call-permissions.js";
+import {
   ChatCreateRequestSchema,
   ChatListRequestSchema,
   ChatInspectRequestSchema,
@@ -232,6 +237,15 @@ const MutableBrowserToolsConfigSchema = z
 const MutableExternalProxyConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
+    rules: z.array(ProjectHttpPermissionRuleSchema).default([]),
+  })
+  .passthrough();
+
+const MutableToolAuditConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    rules: z.array(ProjectToolAuditRuleSchema).default([]),
+    hook: ProjectToolAuditHookSchema.optional(),
   })
   .passthrough();
 
@@ -280,7 +294,8 @@ export const MutableDaemonConfigSchema = z
     app: z.object({ baseUrl: z.string() }).optional(),
     catalogRefreshTimeoutMs: z.number().int().positive().optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
-    externalProxy: MutableExternalProxyConfigSchema.default({ enabled: false }),
+    externalProxy: MutableExternalProxyConfigSchema.default({ enabled: false, rules: [] }),
+    toolAudit: MutableToolAuditConfigSchema.default({ enabled: false, rules: [] }),
     relay: MutableRelayConfigSchema.default({
       endpoints: [],
       pairingBaseUrls: [],
@@ -318,6 +333,7 @@ export const MutableDaemonConfigPatchSchema = z
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
     externalProxy: MutableExternalProxyConfigSchema.partial().optional(),
+    toolAudit: MutableToolAuditConfigSchema.partial().optional(),
     relay: z
       .object({
         endpoints: z.array(RelayEndpointConfigSchema).optional(),

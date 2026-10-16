@@ -5,14 +5,18 @@ Project 调用权限控制 Project 内 Agent、Workflow 和插件可以调用的
 
 ## 策略
 
-未配置 `project.permissions` 的旧 Project 保持规则兼容放行。用户启用权限后，新策略默认
-拒绝。
+Host 安全页提供全局外部代理和全局工具调用审核，Project 安全页提供对应的 Project 层。
+关闭的层不参与判定，因此不会拦截。
 
-每条规则的动作是 `allow` 或 `deny`。一次调用的判断顺序固定为：
+每条规则的动作是 `allow` 或 `deny`。每一层的判断顺序固定为：
 
 1. 任意匹配的 `deny` 规则拒绝调用。
 2. 否则，任意匹配的 `allow` 规则允许调用。
-3. 否则，使用策略的 `defaultAction`。
+3. 存在白名单但没有命中时拒绝。
+4. 没有白名单时只应用黑名单，不额外限制。
+
+全局层和 Project 层分别判断。任意层黑名单命中即拒绝；每个配置了白名单的层都必须命中
+一条白名单。
 
 RPC 目标使用稳定命名：
 
@@ -27,7 +31,7 @@ HTTP 规则分别匹配协议、主机、端口、方法和路径。主机匹配
 
 ## 强制执行层
 
-Debian 服务器提供全局 `externalProxy.enabled` 开关，默认关闭。关闭时 Project 子进程
+Debian 服务器在 Host“安全”页提供全局 `externalProxy.enabled` 开关，默认关闭。关闭时 Project 子进程
 直接访问网络，不注入代理或 namespace 隔离环境，HTTP 白名单和黑名单不执行；RPC/MCP
 仍可使用 Project 规则授权。开启时，所有 Project 的 Agent、Workflow 和插件子进程都必须
 经过 Project 出站代理，无论该 Project 是否配置了规则。Paseo 更新、飞书连接等不带
@@ -46,13 +50,12 @@ Project 身份的后台流量不经过该代理。
 
 ## 工具调用 Hook 审核
 
-`project.permissions.toolAudit` 为 Codex、Claude 和 Trae CLI 提供独立的工具调用前边界。
-该能力不依赖 RPC/MCP 或 HTTP 总开关；旧 Project 未启用时保持兼容。
+`daemon.toolAudit` 和 `project.permissions.toolAudit` 为 Codex、Claude 和 Trae CLI 提供
+全局与 Project 两层工具调用前边界。工具规则可按 Provider 和工具名匹配，支持精确、前缀、
+glob 和正则表达式。任意黑名单命中即拒绝；每个非空白名单层都必须命中。两层静态规则
+都通过后依次执行全局 Hook、Project Hook。关闭的层不拦截。
 
-工具规则可按 Provider 和工具名匹配，工具名支持精确、前缀、glob 和正则表达式。判定
-固定为黑名单优先、白名单其次、最后使用 `defaultAction`。静态规则拒绝时不启动 Hook。
-
-静态规则允许后，可执行 Project 指定的 Hook 命令。Paseo 向 stdin 写入版本化 JSON，
+静态规则允许后，可执行对应层指定的 Hook 命令。Paseo 向 stdin 写入版本化 JSON，
 包含 Provider、Project、Workspace、Agent、cwd、调用 ID、工具名和工具输入。Hook 必须
 向 stdout 返回：
 
@@ -93,9 +96,9 @@ helper，转换为标准 HTTP 代理 URL 后删除原始变量；relay 不接收
 只有 helper、受控代理、所有 Project 进程入口和允许/拒绝/DNS rebinding/逃逸测试同时在
 Debian 12 验收通过时，helper 才报告 `project_proxy` 和 `strict_ready=true`。
 
-Project 配置页始终保留 RPC/MCP 规则编辑。只有远端服务器发布 Debian 外部代理能力且全局
-开关已开启时，HTTP 白名单和黑名单才可编辑；否则保留并展示已保存规则，但所有编辑控件
-置灰并说明恢复操作。
+Project 安全页只有在远端服务器发布 Debian 外部代理能力且全局开关已开启时，才允许启用
+Project 外部代理和编辑 HTTP 白名单、黑名单；否则保留已保存规则但不执行。历史 RPC/MCP
+配置继续读取和执行，但不在新的外部代理界面中编辑。
 
 deb/rpm 安装脚本把 helper 设置为 `root:root`、模式 `4755`。AppImage 挂载内容不能安全地
 获得 setuid 权限，因此 AppImage 在单独安装受信任 helper 前保持 `unavailable`。

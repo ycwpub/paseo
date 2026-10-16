@@ -1,7 +1,11 @@
 import {
+  combinePermissionLayers,
   evaluateProjectCallPermission,
+  evaluateHttpPermissionLayer,
   type ProjectCallPermissionDecision,
   type ProjectCallRequest,
+  type ProjectExternalProxyPolicy,
+  type PermissionLayerDecision,
 } from "@getpaseo/protocol/messages";
 import { readProjectConfigForProject } from "../project/project-config-storage.js";
 import type { ProjectCallAuditStore } from "./project-call-audit-store.js";
@@ -25,6 +29,7 @@ export interface ProjectCallAuthorizerDependencies {
     get(projectId: string): Promise<ProjectCallProject | null>;
   };
   isExternalProxyEnabled?: () => boolean;
+  getGlobalExternalProxyPolicy?: () => ProjectExternalProxyPolicy | null | undefined;
   auditStore?: Pick<ProjectCallAuditStore, "append">;
 }
 
@@ -49,6 +54,7 @@ export class ProjectPermissionDeniedError extends Error {
     public readonly projectId: string,
     public readonly target: string,
     public readonly matchedRuleId: string | null,
+    public readonly deniedLayer: string | null = null,
   ) {
     super(
       matchedRuleId
@@ -58,8 +64,56 @@ export class ProjectPermissionDeniedError extends Error {
   }
 }
 
+function legacyHttpLayer(
+  policy: Parameters<typeof evaluateProjectCallPermission>[0],
+  request: Extract<ProjectCallRequest, { kind: "http" }>,
+): PermissionLayerDecision {
+  const decision = evaluateProjectCallPermission(policy, request);
+  let status: PermissionLayerDecision["status"] = "denied";
+  if (decision.reason === "policy_disabled") status = "neutral";
+  else if (decision.allowed) status = "allowed";
+  let reason: PermissionLayerDecision["reason"];
+  if (decision.reason === "default_deny") reason = "allowlist_miss";
+  else if (decision.reason === "default_allow") reason = "no_allow_rules";
+  else if (decision.reason === "all_layers_allowed") reason = "matched_allow";
+  else reason = decision.reason;
+  return {
+    layer: "project_external_proxy",
+    status,
+    reason,
+    matchedRuleId: decision.matchedRuleId,
+  };
+}
+
 export class ProjectCallAuthorizer {
   public constructor(private readonly dependencies: ProjectCallAuthorizerDependencies) {}
+
+  private resolveDecision(
+    request: ProjectCallRequest,
+    projectPolicy: Parameters<typeof evaluateProjectCallPermission>[0],
+  ): ProjectCallPermissionDecision {
+    const httpPolicyEnabled =
+      request.kind !== "http" || this.dependencies.isExternalProxyEnabled?.() !== false;
+    if (request.kind !== "http" || !httpPolicyEnabled) {
+      return evaluateProjectCallPermission(httpPolicyEnabled ? projectPolicy : undefined, request);
+    }
+    const globalLayer = evaluateHttpPermissionLayer(
+      this.dependencies.getGlobalExternalProxyPolicy?.() ?? { enabled: true, rules: [] },
+      request,
+      "global_external_proxy",
+    );
+    const projectLayer = projectPolicy?.externalProxy
+      ? evaluateHttpPermissionLayer(projectPolicy.externalProxy, request, "project_external_proxy")
+      : legacyHttpLayer(projectPolicy, request);
+    const layered = combinePermissionLayers([globalLayer, projectLayer]);
+    return {
+      allowed: layered.allowed,
+      reason: layered.reason,
+      matchedRuleId: layered.matchedRuleId,
+      enforcement: projectPolicy?.enforcement ?? "managed",
+      deniedLayer: layered.deniedLayer,
+    };
+  }
 
   public async authorize(input: AuthorizeProjectCallInput): Promise<ProjectCallPermissionDecision> {
     const startedAt = Date.now();
@@ -85,12 +139,8 @@ export class ProjectCallAuthorizer {
     if (!config.ok) {
       throw new Error(`无法读取 Project 权限配置：${config.error.code}`);
     }
-    const httpPolicyEnabled =
-      input.request.kind !== "http" || this.dependencies.isExternalProxyEnabled?.() !== false;
-    const decision = evaluateProjectCallPermission(
-      httpPolicyEnabled ? config.config?.project?.permissions : undefined,
-      input.request,
-    );
+    const projectPolicy = config.config?.project?.permissions;
+    const decision = this.resolveDecision(input.request, projectPolicy);
     await this.dependencies.auditStore?.append({
       projectId: project.projectId,
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
@@ -106,6 +156,7 @@ export class ProjectCallAuthorizer {
         project.projectId,
         projectCallTarget(input.request),
         decision.matchedRuleId,
+        decision.deniedLayer ?? null,
       );
     }
     return decision;

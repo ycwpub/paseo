@@ -1939,6 +1939,7 @@ export const ko: TranslationResources = {
     hostSections: {
       projects: "프로젝트",
       connections: "연결",
+      security: "Security",
       agents: "에이전트",
       metadata: "메타데이터",
       workspaces: "워크스페이스",

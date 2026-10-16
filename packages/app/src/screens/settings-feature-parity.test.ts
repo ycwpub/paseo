@@ -57,6 +57,7 @@ describe("feature_paseo integration parity", () => {
 
     for (const component of [
       "HostConnectionsPage",
+      "HostSecurityPage",
       "PairDeviceSection",
       "HostAssistantsPage",
       "HostMemoryPage",
@@ -83,6 +84,7 @@ describe("feature_paseo integration parity", () => {
     expect(hostPage).toContain("<HostAppearanceSection");
     expect(hostPage).not.toContain("<HostKnowledgeSection");
     expect(hostPage).toContain("<RelayConfigurationSection");
+    expect(hostPage).not.toContain("<ExternalProxyCard");
     expect(hostPage).toContain("<InstructionTemplatesEntrySection");
     expect(instructionTemplates).toContain("InstructionTemplatesListPage");
     expect(instructionTemplates).toContain("InstructionTemplateEditorPage");

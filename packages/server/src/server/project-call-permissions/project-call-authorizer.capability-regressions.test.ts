@@ -170,4 +170,84 @@ describe("ProjectCallAuthorizer", () => {
       matchedRuleId: null,
     });
   });
+
+  it("requires both global and Project HTTP allowlists and rejects either blacklist", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-layered-http-policy-"));
+    const project = { projectId: "project-layered", rootPath: "/repo/project-layered" };
+    expect(
+      writeProjectConfigForProject({
+        paseoHome,
+        project,
+        config: {
+          project: {
+            permissions: {
+              externalProxy: {
+                enabled: true,
+                rules: [
+                  {
+                    id: "project-allow-api",
+                    action: "allow",
+                    hosts: [{ type: "exact", value: "api.example.com" }],
+                    path: { type: "prefix", value: "/v1/" },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        expectedRevision: null,
+      }).ok,
+    ).toBe(true);
+    let globalRules = [
+      {
+        id: "global-allow-api",
+        action: "allow" as const,
+        hosts: [{ type: "exact" as const, value: "api.example.com" }],
+      },
+    ];
+    const authorizer = new ProjectCallAuthorizer({
+      paseoHome,
+      isExternalProxyEnabled: () => true,
+      getGlobalExternalProxyPolicy: () => ({ enabled: true, rules: globalRules }),
+      workspaceRegistry: { get: async () => null },
+      projectRegistry: {
+        get: async (projectId) => (projectId === project.projectId ? project : null),
+      },
+    });
+
+    await expect(
+      authorizer.authorize({
+        projectId: project.projectId,
+        source: "managed_http",
+        request: { kind: "http", url: "https://api.example.com/v1/jobs", method: "GET" },
+      }),
+    ).resolves.toMatchObject({ allowed: true });
+
+    await expect(
+      authorizer.authorize({
+        projectId: project.projectId,
+        source: "managed_http",
+        request: { kind: "http", url: "https://api.example.com/v2/jobs", method: "GET" },
+      }),
+    ).rejects.toMatchObject({ deniedLayer: "project_external_proxy" });
+
+    globalRules = [
+      ...globalRules,
+      {
+        id: "global-deny-api",
+        action: "deny" as const,
+        hosts: [{ type: "exact" as const, value: "api.example.com" }],
+      },
+    ];
+    await expect(
+      authorizer.authorize({
+        projectId: project.projectId,
+        source: "managed_http",
+        request: { kind: "http", url: "https://api.example.com/v1/jobs", method: "GET" },
+      }),
+    ).rejects.toMatchObject({
+      deniedLayer: "global_external_proxy",
+      matchedRuleId: "global-deny-api",
+    });
+  });
 });

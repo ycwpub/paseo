@@ -71,7 +71,17 @@ describe("Project tool audit bridge", () => {
       JSON.stringify({
         project: {
           permissions: {
-            toolAudit: { enabled: true, defaultAction: "deny" },
+            toolAudit: {
+              enabled: true,
+              rules: [
+                {
+                  id: "deny-read",
+                  action: "deny",
+                  providers: ["claude"],
+                  tool: { type: "exact", value: "Read" },
+                },
+              ],
+            },
           },
         },
       }),
@@ -84,7 +94,11 @@ describe("Project tool audit bridge", () => {
         toolName: "Read",
         toolInput: { file_path: "README.md" },
       }),
-    ).resolves.toMatchObject({ allowed: false, reason: "default_deny" });
+    ).resolves.toMatchObject({
+      allowed: false,
+      reason: "matched_deny",
+      deniedLayer: "project_tool_audit",
+    });
     expect(context.projectToolAuditHook.command).toContain("ProjectToolAudit");
     expect(context.env.PASEO_PROJECT_TOOL_AUDIT_CONTEXT).toBeTruthy();
   });
@@ -141,5 +155,50 @@ describe("Project tool audit bridge", () => {
         nativeInput: { tool_name: "Read", tool_input: {} },
       }),
     ).rejects.toThrow("Invalid Project tool audit context");
+  });
+
+  it("applies global tool audit without a Project binding", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-global-tool-audit-"));
+    tempDirs.push(paseoHome);
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        daemon: {
+          toolAudit: {
+            enabled: true,
+            rules: [
+              {
+                id: "global-deny-shell",
+                action: "deny",
+                providers: ["codex"],
+                tool: { type: "exact", value: "exec_command" },
+              },
+            ],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const context = createProjectToolAuditLaunchContext({
+      paseoHome,
+      projectId: null,
+      provider: "codex",
+      rootPath: null,
+      agentId: "agent-global",
+      cwd: paseoHome,
+      hookCliPath: "paseo",
+    });
+
+    await expect(
+      context.projectToolAuditor.audit({
+        provider: "codex",
+        toolName: "exec_command",
+        toolInput: { command: "date" },
+      }),
+    ).resolves.toMatchObject({
+      allowed: false,
+      deniedLayer: "global_tool_audit",
+      matchedRuleId: "global-deny-shell",
+    });
   });
 });

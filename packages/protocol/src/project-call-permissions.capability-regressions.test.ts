@@ -2,11 +2,133 @@ import { describe, expect, it } from "vitest";
 
 import {
   ProjectCallPermissionsSchema,
+  combinePermissionLayers,
+  evaluateHttpPermissionLayer,
   evaluateProjectCallPermission,
   evaluateProjectToolAuditPermission,
+  evaluateToolPermissionLayer,
 } from "./project-call-permissions.js";
 
 describe("Project call permissions", () => {
+  it("treats disabled and empty-allowlist layers as non-blocking", () => {
+    expect(
+      evaluateHttpPermissionLayer(
+        { enabled: false, rules: [{ id: "deny", action: "deny", hosts: [] }] },
+        { url: "https://example.com/", method: "GET" },
+        "global_external_proxy",
+      ),
+    ).toMatchObject({ status: "neutral" });
+    expect(
+      evaluateToolPermissionLayer(
+        { enabled: true, rules: [] },
+        { provider: "codex", toolName: "exec_command" },
+        "global_tool_audit",
+      ),
+    ).toMatchObject({ status: "allowed", reason: "no_allow_rules" });
+  });
+
+  it("rejects when any layer denylist matches", () => {
+    const result = combinePermissionLayers([
+      evaluateHttpPermissionLayer(
+        {
+          enabled: true,
+          rules: [
+            {
+              id: "global-deny",
+              action: "deny",
+              hosts: [{ type: "exact", value: "blocked.example.com" }],
+            },
+          ],
+        },
+        { url: "https://blocked.example.com/", method: "GET" },
+        "global_external_proxy",
+      ),
+      evaluateHttpPermissionLayer(
+        { enabled: true, rules: [] },
+        { url: "https://blocked.example.com/", method: "GET" },
+        "project_external_proxy",
+      ),
+    ]);
+
+    expect(result).toMatchObject({
+      allowed: false,
+      reason: "matched_deny",
+      deniedLayer: "global_external_proxy",
+      matchedRuleId: "global-deny",
+    });
+  });
+
+  it("requires every non-empty allowlist layer to match", () => {
+    const request = { provider: "codex", toolName: "exec_command" };
+    const result = combinePermissionLayers([
+      evaluateToolPermissionLayer(
+        {
+          enabled: true,
+          rules: [
+            {
+              id: "global-allow",
+              action: "allow",
+              providers: ["codex"],
+              tool: { type: "exact", value: "exec_command" },
+            },
+          ],
+        },
+        request,
+        "global_tool_audit",
+      ),
+      evaluateToolPermissionLayer(
+        {
+          enabled: true,
+          rules: [
+            {
+              id: "project-allow-read",
+              action: "allow",
+              providers: ["codex"],
+              tool: { type: "exact", value: "read_file" },
+            },
+          ],
+        },
+        request,
+        "project_tool_audit",
+      ),
+    ]);
+
+    expect(result).toMatchObject({
+      allowed: false,
+      reason: "allowlist_miss",
+      deniedLayer: "project_tool_audit",
+    });
+  });
+
+  it("accepts the new Project external proxy policy while preserving legacy fields", () => {
+    expect(
+      ProjectCallPermissionsSchema.parse({
+        enabled: true,
+        rpcRules: [
+          {
+            id: "legacy-rpc",
+            action: "deny",
+            target: { type: "exact", value: "mcp:paseo/delete_agent" },
+          },
+        ],
+        externalProxy: {
+          enabled: true,
+          rules: [
+            {
+              id: "allow-api",
+              action: "allow",
+              hosts: [{ type: "exact", value: "api.example.com" }],
+            },
+          ],
+        },
+      }),
+    ).toMatchObject({
+      enabled: true,
+      externalProxy: { enabled: true },
+      rpcRules: [{ id: "legacy-rpc" }],
+    });
+  });
+
   it("keeps Projects without a policy compatible", () => {
     expect(
       evaluateProjectCallPermission(undefined, {

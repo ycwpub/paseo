@@ -461,6 +461,8 @@ export interface PaseoDaemonConfig {
   mcpInjectIntoAgents?: boolean;
   browserToolsEnabled?: boolean;
   externalProxyEnabled?: boolean;
+  externalProxy?: MutableDaemonConfig["externalProxy"];
+  toolAudit?: MutableDaemonConfig["toolAudit"];
   git?: {
     maxProcessesPerSecond: number;
     maxProcessConcurrency: number;
@@ -649,7 +651,11 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
       ? { catalogRefreshTimeoutMs: config.providerCatalogRefreshTimeoutMs }
       : {}),
     browserTools: { enabled: config.browserToolsEnabled ?? false },
-    externalProxy: { enabled: config.externalProxyEnabled ?? false },
+    externalProxy: config.externalProxy ?? {
+      enabled: config.externalProxyEnabled ?? false,
+      rules: [],
+    },
+    toolAudit: config.toolAudit ?? { enabled: false, rules: [] },
     clientAccess: {
       requireApproval: config.clientAccessRequireApproval ?? false,
     },
@@ -1626,21 +1632,20 @@ export async function createPaseoDaemon(
     workspaceRegistry,
     projectRegistry,
     isExternalProxyEnabled: () => daemonConfigStore.get().externalProxy.enabled,
+    getGlobalExternalProxyPolicy: () => daemonConfigStore.get().externalProxy,
     auditStore: projectCallAuditStore,
   });
   agentManager.setProjectToolAuditLaunchContextFactory(
     async ({ agentId, provider, workspaceId, cwd }) => {
-      if (!workspaceId) return null;
-      const workspace = await workspaceRegistry.get(workspaceId);
-      if (!workspace || workspace.archivedAt) return null;
-      const project = await projectRegistry.get(workspace.projectId);
-      if (!project || project.archivedAt) return null;
+      const workspace = workspaceId ? await workspaceRegistry.get(workspaceId) : null;
+      const project =
+        workspace && !workspace.archivedAt ? await projectRegistry.get(workspace.projectId) : null;
       return createProjectToolAuditLaunchContext({
         paseoHome: config.paseoHome,
-        projectId: project.projectId,
+        projectId: project && !project.archivedAt ? project.projectId : null,
         provider,
-        rootPath: project.rootPath,
-        workspaceId,
+        rootPath: project && !project.archivedAt ? project.rootPath : null,
+        ...(workspaceId ? { workspaceId } : {}),
         agentId,
         cwd,
         hookCliPath: resolvePaseoCliExecutablePath() ?? "paseo",

@@ -1975,6 +1975,7 @@ export const es: TranslationResources = {
     hostSections: {
       projects: "Proyectos",
       connections: "Conexiones",
+      security: "Security",
       agents: "Agents",
       metadata: "Metadatos",
       workspaces: "Workspaces",

@@ -187,4 +187,56 @@ describe("Project tool auditor", () => {
     expect(serialized).not.toContain("secret-value");
     expect(serialized).not.toContain("access_token");
   });
+
+  it("requires both global and Project tool allowlists", async () => {
+    const result = await auditProjectToolCall({
+      policies: {
+        global: policy({
+          rules: [
+            {
+              id: "global-allow-shell",
+              action: "allow",
+              providers: ["codex"],
+              tool: { type: "exact", value: "exec_command" },
+            },
+          ],
+        }),
+        project: policy({
+          rules: [
+            {
+              id: "project-allow-read",
+              action: "allow",
+              providers: ["codex"],
+              tool: { type: "exact", value: "read_file" },
+            },
+          ],
+        }),
+      },
+      invocation,
+    });
+
+    expect(result).toMatchObject({
+      allowed: false,
+      reason: "allowlist_miss",
+      deniedLayer: "project_tool_audit",
+    });
+  });
+
+  it("runs global and Project hooks in order after static policies pass", async () => {
+    const order: string[] = [];
+    const result = await auditProjectToolCall({
+      policies: {
+        global: policy({ hook: { command: "global" } }),
+        project: policy({ hook: { command: "project" } }),
+      },
+      invocation,
+      runHook: vi.fn(async ({ hook }) => {
+        order.push(hook.command);
+        return { stdout: '{"allow":true}', stderr: "", exitCode: 0 };
+      }),
+    });
+
+    expect(order).toEqual(["global", "project"]);
+    expect(result).toMatchObject({ allowed: true, hookStatus: "allowed" });
+  });
 });

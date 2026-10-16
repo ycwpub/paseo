@@ -29,6 +29,12 @@ export interface ProjectToolAuditDraft {
   rules: ProjectToolAuditRuleDraft[];
 }
 
+export interface ProjectExternalProxyDraft {
+  configured: boolean;
+  enabled: boolean;
+  rules: ProjectHttpPermissionRuleDraft[];
+}
+
 export interface ProjectCallPermissionsDraft {
   configured: boolean;
   enabled: boolean;
@@ -36,6 +42,7 @@ export interface ProjectCallPermissionsDraft {
   enforcement: "managed" | "strict";
   rpcRules: ProjectRpcPermissionRuleDraft[];
   httpRules: ProjectHttpPermissionRuleDraft[];
+  externalProxy: ProjectExternalProxyDraft;
   toolAudit: ProjectToolAuditDraft;
 }
 
@@ -46,7 +53,7 @@ function nextPermissionDraftId(prefix: string): string {
   return `${prefix}-${permissionDraftCounter}`;
 }
 
-function projectToolAuditToDraft(
+export function projectToolAuditToDraft(
   toolAudit: ProjectCallPermissions["toolAudit"],
 ): ProjectToolAuditDraft {
   return {
@@ -64,6 +71,43 @@ function projectToolAuditToDraft(
         rowId: nextPermissionDraftId("tool-audit-rule"),
       }),
     ),
+  };
+}
+
+export function projectToolAuditDraftToConfig(draft: ProjectToolAuditDraft) {
+  if (!draft.configured) return undefined;
+  return {
+    enabled: draft.enabled,
+    defaultAction: draft.defaultAction,
+    rules: draft.rules.map(({ rowId: _rowId, providersText, ...rule }) => ({
+      ...rule,
+      ...(providersText.trim()
+        ? {
+            providers: providersText
+              .split(",")
+              .map((provider) => provider.trim())
+              .filter(Boolean),
+          }
+        : { providers: undefined }),
+      enabled: rule.enabled !== false,
+    })),
+    ...(draft.hookCommand.trim()
+      ? {
+          hook: {
+            command: draft.hookCommand.trim(),
+            ...(draft.hookArgs.trim()
+              ? {
+                  args: draft.hookArgs
+                    .split("\n")
+                    .map((argument) => argument.trim())
+                    .filter(Boolean),
+                }
+              : {}),
+            ...(Object.keys(draft.hookEnv).length ? { env: draft.hookEnv } : {}),
+            timeoutMs: parseHookTimeout(draft.hookTimeoutMs),
+          },
+        }
+      : {}),
   };
 }
 
@@ -87,6 +131,16 @@ export function projectCallPermissionsToDraft(
         rowId: nextPermissionDraftId("http-rule"),
       }),
     ),
+    externalProxy: {
+      configured: permissions?.externalProxy !== undefined,
+      enabled: permissions?.externalProxy?.enabled === true,
+      rules: (permissions?.externalProxy?.rules ?? []).map((rule) =>
+        Object.assign({}, rule, {
+          enabled: rule.enabled !== false,
+          rowId: nextPermissionDraftId("external-proxy-rule"),
+        }),
+      ),
+    },
     toolAudit: projectToolAuditToDraft(permissions?.toolAudit),
   };
 }
@@ -99,6 +153,11 @@ export function createEnabledProjectCallPermissionsDraft(): ProjectCallPermissio
     enforcement: "strict",
     rpcRules: [],
     httpRules: [],
+    externalProxy: {
+      configured: false,
+      enabled: false,
+      rules: [],
+    },
     toolAudit: {
       configured: false,
       enabled: false,
@@ -116,41 +175,14 @@ export function projectCallPermissionsDraftToConfig(
   draft: ProjectCallPermissionsDraft,
 ): ProjectCallPermissions | undefined {
   if (!draft.configured) return undefined;
-  const toolAudit = draft.toolAudit.configured
+  const toolAudit = projectToolAuditDraftToConfig(draft.toolAudit);
+  const externalProxy = draft.externalProxy.configured
     ? {
-        enabled: draft.toolAudit.enabled,
-        defaultAction: draft.toolAudit.defaultAction,
-        rules: draft.toolAudit.rules.map(({ rowId: _rowId, providersText, ...rule }) => ({
+        enabled: draft.externalProxy.enabled,
+        rules: draft.externalProxy.rules.map(({ rowId: _rowId, ...rule }) => ({
           ...rule,
-          ...(providersText.trim()
-            ? {
-                providers: providersText
-                  .split(",")
-                  .map((provider) => provider.trim())
-                  .filter(Boolean),
-              }
-            : { providers: undefined }),
           enabled: rule.enabled !== false,
         })),
-        ...(draft.toolAudit.hookCommand.trim()
-          ? {
-              hook: {
-                command: draft.toolAudit.hookCommand.trim(),
-                ...(draft.toolAudit.hookArgs.trim()
-                  ? {
-                      args: draft.toolAudit.hookArgs
-                        .split("\n")
-                        .map((argument) => argument.trim())
-                        .filter(Boolean),
-                    }
-                  : {}),
-                ...(Object.keys(draft.toolAudit.hookEnv).length
-                  ? { env: draft.toolAudit.hookEnv }
-                  : {}),
-                timeoutMs: parseHookTimeout(draft.toolAudit.hookTimeoutMs),
-              },
-            }
-          : {}),
       }
     : undefined;
   return {
@@ -165,6 +197,7 @@ export function projectCallPermissionsDraftToConfig(
       ...rule,
       enabled: rule.enabled !== false,
     })),
+    ...(externalProxy ? { externalProxy } : {}),
     ...(toolAudit ? { toolAudit } : {}),
   };
 }

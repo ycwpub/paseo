@@ -128,6 +128,7 @@ import {
   HostWorkspacesPage,
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
+import { HostSecurityPage } from "@/screens/settings/security/host-security-page";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import { MEMORY_SETTINGS_PAGE_TITLES } from "@/screens/settings/memory/memory-settings-page-titles";
@@ -234,6 +235,11 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
     icon: Network,
   },
   {
+    id: "security",
+    labelKey: "settings.hostSections.security",
+    icon: Shield,
+  },
+  {
     id: "pair-device",
     labelKey: "openProject.tiles.pairDevice.title",
     icon: Smartphone,
@@ -280,6 +286,8 @@ function renderHostSettingsContent(
       return <ProjectsScreen serverId={view.serverId} />;
     case "connections":
       return <HostConnectionsPage serverId={view.serverId} onOpenLocalRelay={onOpenLocalRelay} />;
+    case "security":
+      return <HostSecurityPage serverId={view.serverId} />;
     case "pair-device":
       return <PairDeviceSection serverId={view.serverId} />;
     case "relay":

@@ -8,12 +8,9 @@ import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { SettingsGroup } from "@/screens/settings/settings-group";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import {
-  createEnabledProjectCallPermissionsDraft,
   createProjectHttpPermissionRuleDraft,
-  createProjectRpcPermissionRuleDraft,
   type ProjectCallPermissionsDraft,
   type ProjectHttpPermissionRuleDraft,
-  type ProjectRpcPermissionRuleDraft,
 } from "./project-call-permissions-model";
 import { ProjectToolAuditEditor } from "./project-tool-audit-editor";
 
@@ -93,48 +90,7 @@ function RuleHeader({
   );
 }
 
-function RpcRuleRow({
-  rule,
-  onChange,
-  onRemove,
-  disabled = false,
-}: {
-  rule: ProjectRpcPermissionRuleDraft;
-  onChange(rule: ProjectRpcPermissionRuleDraft): void;
-  onRemove(): void;
-  disabled?: boolean;
-}) {
-  return (
-    <View style={styles.ruleCard}>
-      <RuleHeader
-        id={rule.id}
-        action={rule.action}
-        onIdChange={(id) => onChange({ ...rule, id })}
-        onActionChange={(action) => onChange({ ...rule, action })}
-        onRemove={onRemove}
-        disabled={disabled}
-      />
-      <ChoiceButtons
-        value={rule.target.type}
-        choices={[
-          { value: "exact", label: "精确" },
-          { value: "prefix", label: "前缀" },
-          { value: "glob", label: "Glob" },
-          { value: "regex", label: "正则" },
-        ]}
-        onChange={(type) => onChange({ ...rule, target: { ...rule.target, type } })}
-      />
-      <TextInput
-        value={rule.target.value}
-        onChangeText={(target) => onChange({ ...rule, target: { ...rule.target, value: target } })}
-        placeholder="例如 mcp:paseo/read_agent"
-        accessibilityLabel="RPC 目标"
-      />
-    </View>
-  );
-}
-
-function HttpRuleRow({
+export function HttpRuleRow({
   rule,
   onChange,
   onRemove,
@@ -197,151 +153,105 @@ export function ProjectCallPermissionsEditor({
   httpRulesDisabledReason,
 }: ProjectCallPermissionsEditorProps) {
   const setEnabled = (enabled: boolean) => {
-    if (enabled && !value.configured) {
-      onChange(createEnabledProjectCallPermissionsDraft());
-      return;
-    }
-    onChange({ ...value, configured: true, enabled });
+    onChange({
+      ...value,
+      configured: true,
+      externalProxy: { ...value.externalProxy, configured: true, enabled },
+    });
   };
 
   return (
     <SettingsGroup
-      title="调用权限"
-      info="限制该 Project 内 Agent、Workflow 和插件可以调用的 RPC、MCP Tool、HTTP 目标和 Provider 工具。黑名单优先。"
+      title="安全"
+      info="配置该 Project 的外部代理和工具调用审核。关闭任一功能时，对应层不拦截。"
       testID="project-call-permissions-group"
     >
-      <SettingsSection title="启用权限控制" flush>
+      <SettingsSection title="外部代理" flush>
         <View style={styles.switchRow}>
           <View style={styles.switchCopy}>
-            <Text style={styles.label}>Project 调用权限</Text>
-            <Text style={styles.hint}>旧 Project 默认不启用；启用后未命中规则的请求默认拒绝。</Text>
+            <Text style={styles.label}>Project 外部代理</Text>
+            <Text style={styles.hint}>
+              仅 Debian Host 生效。关闭时该 Project 层不拦截；黑名单优先，存在白名单时必须命中。
+            </Text>
           </View>
           <Switch
-            value={value.enabled}
+            value={value.externalProxy.enabled}
             onValueChange={setEnabled}
-            accessibilityLabel="启用 Project 调用权限"
+            disabled={!httpRulesEditable}
+            accessibilityLabel="启用 Project 外部代理"
             testID="project-call-permissions-enabled"
           />
         </View>
       </SettingsSection>
 
-      {value.enabled ? (
-        <>
-          <SettingsSection title="默认动作">
-            <ChoiceButtons
-              value={value.defaultAction}
-              choices={[
-                { value: "deny", label: "默认拒绝" },
-                { value: "allow", label: "默认允许" },
-              ]}
-              onChange={(defaultAction) => onChange({ ...value, configured: true, defaultAction })}
-            />
-          </SettingsSection>
-          <SettingsSection title="外部代理状态">
-            {httpRulesEditable ? (
-              <Alert
-                variant="warning"
-                title="服务器外部代理已开启"
-                description="该 Project 的 Agent、Workflow 和插件请求会经过外部代理，并应用下面的 HTTP 白名单和黑名单。"
-              />
+      {!httpRulesEditable ? (
+        <SettingsSection title="外部代理状态">
+          <Alert
+            variant="warning"
+            title="Project 外部代理当前不可用"
+            description={httpRulesDisabledReason ?? "Host 未开启全局外部代理。"}
+          />
+        </SettingsSection>
+      ) : null}
+
+      {value.externalProxy.enabled ? (
+        <SettingsSection
+          title="Project 外部代理黑白名单"
+          trailing={
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={() =>
+                onChange({
+                  ...value,
+                  externalProxy: {
+                    ...value.externalProxy,
+                    rules: [...value.externalProxy.rules, createProjectHttpPermissionRuleDraft()],
+                  },
+                })
+              }
+            >
+              添加规则
+            </Button>
+          }
+          flush
+        >
+          <View style={!httpRulesEditable ? styles.disabledRules : undefined}>
+            {value.externalProxy.rules.length === 0 ? (
+              <Text style={styles.empty}>暂无 HTTP 规则</Text>
             ) : (
-              <Alert
-                variant="warning"
-                title="HTTP 规则当前未生效"
-                description={httpRulesDisabledReason ?? "服务器未开启外部代理。"}
-              />
-            )}
-          </SettingsSection>
-          <SettingsSection
-            title="RPC / MCP 规则"
-            trailing={
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!httpRulesEditable}
-                onPress={() =>
-                  onChange({
-                    ...value,
-                    rpcRules: [...value.rpcRules, createProjectRpcPermissionRuleDraft()],
-                  })
-                }
-              >
-                添加规则
-              </Button>
-            }
-          >
-            {value.rpcRules.length === 0 ? (
-              <Text style={styles.empty}>暂无 RPC / MCP 规则</Text>
-            ) : (
-              value.rpcRules.map((rule) => (
-                <RpcRuleRow
+              value.externalProxy.rules.map((rule) => (
+                <HttpRuleRow
                   key={rule.rowId}
                   rule={rule}
+                  disabled={!httpRulesEditable}
                   onChange={(next) =>
                     onChange({
                       ...value,
-                      rpcRules: value.rpcRules.map((entry) =>
-                        entry.rowId === rule.rowId ? next : entry,
-                      ),
+                      externalProxy: {
+                        ...value.externalProxy,
+                        rules: value.externalProxy.rules.map((entry) =>
+                          entry.rowId === rule.rowId ? next : entry,
+                        ),
+                      },
                     })
                   }
                   onRemove={() =>
                     onChange({
                       ...value,
-                      rpcRules: value.rpcRules.filter((entry) => entry.rowId !== rule.rowId),
+                      externalProxy: {
+                        ...value.externalProxy,
+                        rules: value.externalProxy.rules.filter(
+                          (entry) => entry.rowId !== rule.rowId,
+                        ),
+                      },
                     })
                   }
                 />
               ))
             )}
-          </SettingsSection>
-          <SettingsSection
-            title="HTTP 规则"
-            trailing={
-              <Button
-                size="sm"
-                variant="ghost"
-                onPress={() =>
-                  onChange({
-                    ...value,
-                    httpRules: [...value.httpRules, createProjectHttpPermissionRuleDraft()],
-                  })
-                }
-              >
-                添加规则
-              </Button>
-            }
-            flush
-          >
-            <View style={!httpRulesEditable ? styles.disabledRules : undefined}>
-              {value.httpRules.length === 0 ? (
-                <Text style={styles.empty}>暂无 HTTP 规则</Text>
-              ) : (
-                value.httpRules.map((rule) => (
-                  <HttpRuleRow
-                    key={rule.rowId}
-                    rule={rule}
-                    disabled={!httpRulesEditable}
-                    onChange={(next) =>
-                      onChange({
-                        ...value,
-                        httpRules: value.httpRules.map((entry) =>
-                          entry.rowId === rule.rowId ? next : entry,
-                        ),
-                      })
-                    }
-                    onRemove={() =>
-                      onChange({
-                        ...value,
-                        httpRules: value.httpRules.filter((entry) => entry.rowId !== rule.rowId),
-                      })
-                    }
-                  />
-                ))
-              )}
-            </View>
-          </SettingsSection>
-        </>
+          </View>
+        </SettingsSection>
       ) : null}
       <ProjectToolAuditEditor
         value={value.toolAudit}

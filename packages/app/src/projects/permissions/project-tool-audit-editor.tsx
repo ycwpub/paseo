@@ -15,6 +15,7 @@ import {
 interface ProjectToolAuditEditorProps {
   value: ProjectToolAuditDraft;
   onChange(value: ProjectToolAuditDraft): void;
+  title?: string;
 }
 
 function ChoiceButtons<T extends string>(props: {
@@ -92,10 +93,14 @@ function ToolAuditRuleRow(props: {
   );
 }
 
-export function ProjectToolAuditEditor({ value, onChange }: ProjectToolAuditEditorProps) {
+export function ProjectToolAuditEditor({
+  value,
+  onChange,
+  title = "工具调用审核",
+}: ProjectToolAuditEditorProps) {
   return (
     <>
-      <SettingsSection title="工具调用审核" flush>
+      <SettingsSection title={title} flush>
         <View style={styles.switchRow}>
           <View style={styles.copy}>
             <Text style={styles.label}>调用工具前审核</Text>
@@ -113,16 +118,6 @@ export function ProjectToolAuditEditor({ value, onChange }: ProjectToolAuditEdit
       </SettingsSection>
       {value.enabled ? (
         <>
-          <SettingsSection title="未命中规则时">
-            <ChoiceButtons
-              value={value.defaultAction}
-              choices={[
-                { value: "deny", label: "默认拒绝" },
-                { value: "allow", label: "默认允许" },
-              ]}
-              onChange={(defaultAction) => onChange({ ...value, configured: true, defaultAction })}
-            />
-          </SettingsSection>
           <SettingsSection title="审核 Hook">
             <View style={styles.fields}>
               <TextInput

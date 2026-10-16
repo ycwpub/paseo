@@ -29,7 +29,7 @@ describe("DaemonConfigStore", () => {
       requireApproval: false,
     });
   });
-  test("persists the Debian external proxy switch and notifies live runtimes", () => {
+  test("persists global external-proxy and tool-audit policies", () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
     const store = new DaemonConfigStore(
@@ -43,12 +43,36 @@ describe("DaemonConfigStore", () => {
     const onChange = vi.fn();
     store.onFieldChange("externalProxy.enabled", onChange);
 
-    expect(store.patch({ externalProxy: { enabled: true } }).externalProxy).toEqual({
+    const externalProxy = {
       enabled: true,
+      rules: [
+        {
+          id: "allow-api",
+          action: "allow" as const,
+          hosts: [{ type: "exact" as const, value: "api.example.com" }],
+        },
+      ],
+    };
+    const toolAudit = {
+      enabled: true,
+      rules: [
+        {
+          id: "deny-shell",
+          action: "deny" as const,
+          providers: ["codex"],
+          tool: { type: "exact" as const, value: "exec_command" },
+        },
+      ],
+      hook: { command: "/usr/local/bin/review", timeoutMs: 5_000 },
+    };
+    expect(store.patch({ externalProxy, toolAudit })).toMatchObject({
+      externalProxy,
+      toolAudit,
     });
     expect(onChange).toHaveBeenCalledWith(true);
-    expect(loadPersistedConfig(paseoHome).daemon?.externalProxy).toEqual({
-      enabled: true,
+    expect(loadPersistedConfig(paseoHome).daemon).toMatchObject({
+      externalProxy,
+      toolAudit,
     });
   });
 
@@ -65,11 +89,31 @@ describe("DaemonConfigStore", () => {
       { externalProxyAvailable: false },
     );
 
-    expect(store.get().externalProxy).toEqual({ enabled: false });
+    expect(store.get().externalProxy).toEqual({ enabled: false, rules: [] });
+    expect(
+      store.patch({
+        externalProxy: {
+          rules: [
+            {
+              id: "deny-api",
+              action: "deny",
+              hosts: [{ type: "exact", value: "api.example.com" }],
+            },
+          ],
+        },
+        toolAudit: { enabled: true, rules: [] },
+      }),
+    ).toMatchObject({
+      externalProxy: { enabled: false, rules: [{ id: "deny-api" }] },
+      toolAudit: { enabled: true, rules: [] },
+    });
     expect(() => store.patch({ externalProxy: { enabled: true } })).toThrow(
       "外部代理仅支持 Debian 服务器",
     );
-    expect(loadPersistedConfig(paseoHome).daemon?.externalProxy).toBeUndefined();
+    expect(loadPersistedConfig(paseoHome).daemon).toMatchObject({
+      externalProxy: { enabled: false, rules: [{ id: "deny-api" }] },
+      toolAudit: { enabled: true, rules: [] },
+    });
   });
 
   test("persists daemon-global instruction templates", () => {

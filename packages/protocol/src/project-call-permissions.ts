@@ -73,6 +73,13 @@ export const ProjectToolAuditPolicySchema = z
   })
   .strict();
 
+export const ProjectExternalProxyPolicySchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    rules: z.array(ProjectHttpPermissionRuleSchema).optional(),
+  })
+  .strict();
+
 export const ProjectCallPermissionsSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -80,6 +87,7 @@ export const ProjectCallPermissionsSchema = z
     enforcement: ProjectCallPermissionEnforcementSchema.optional(),
     rpcRules: z.array(ProjectRpcPermissionRuleSchema).optional(),
     httpRules: z.array(ProjectHttpPermissionRuleSchema).optional(),
+    externalProxy: ProjectExternalProxyPolicySchema.optional(),
     toolAudit: ProjectToolAuditPolicySchema.optional(),
   })
   .strict();
@@ -90,6 +98,7 @@ export type ProjectHttpPermissionRule = z.infer<typeof ProjectHttpPermissionRule
 export type ProjectToolAuditHook = z.infer<typeof ProjectToolAuditHookSchema>;
 export type ProjectToolAuditPolicy = z.infer<typeof ProjectToolAuditPolicySchema>;
 export type ProjectToolAuditRule = z.infer<typeof ProjectToolAuditRuleSchema>;
+export type ProjectExternalProxyPolicy = z.infer<typeof ProjectExternalProxyPolicySchema>;
 export type ProjectCallPermissionStringMatcher = z.infer<
   typeof ProjectCallPermissionStringMatcherSchema
 >;
@@ -109,6 +118,9 @@ export type ProjectCallPermissionDecisionReason =
   | "policy_disabled"
   | "matched_deny"
   | "matched_allow"
+  | "allowlist_miss"
+  | "all_layers_allowed"
+  | "no_allow_rules"
   | "default_deny"
   | "default_allow";
 
@@ -117,6 +129,7 @@ export interface ProjectCallPermissionDecision {
   reason: ProjectCallPermissionDecisionReason;
   matchedRuleId: string | null;
   enforcement: "managed" | "strict";
+  deniedLayer?: PermissionLayerId | null;
 }
 
 export interface ProjectToolAuditRequest {
@@ -135,6 +148,34 @@ export interface ProjectToolAuditDecision {
   allowed: boolean;
   reason: ProjectToolAuditDecisionReason;
   matchedRuleId: string | null;
+}
+
+export const PERMISSION_LAYER_IDS = [
+  "global_external_proxy",
+  "project_external_proxy",
+  "global_tool_audit",
+  "project_tool_audit",
+] as const;
+export type PermissionLayerId = (typeof PERMISSION_LAYER_IDS)[number];
+
+export interface PermissionLayerDecision {
+  layer: PermissionLayerId;
+  status: "neutral" | "allowed" | "denied";
+  reason:
+    | "policy_disabled"
+    | "matched_deny"
+    | "matched_allow"
+    | "allowlist_miss"
+    | "no_allow_rules";
+  matchedRuleId: string | null;
+}
+
+export interface LayeredPermissionDecision {
+  allowed: boolean;
+  reason: PermissionLayerDecision["reason"] | "all_layers_allowed";
+  deniedLayer: PermissionLayerId | null;
+  matchedRuleId: string | null;
+  layers: PermissionLayerDecision[];
 }
 
 function globPattern(value: string): RegExp {
@@ -203,6 +244,73 @@ function httpRuleMatches(
     return false;
   }
   return rule.path ? projectPermissionStringMatches(rule.path, url.pathname) : true;
+}
+
+function layeredDecision(
+  layer: PermissionLayerId,
+  enabled: boolean,
+  matchingRules: ReadonlyArray<{ id: string; action: "allow" | "deny" }>,
+  allRules: ReadonlyArray<{ id: string; action: "allow" | "deny"; enabled?: boolean }>,
+): PermissionLayerDecision {
+  if (!enabled) {
+    return { layer, status: "neutral", reason: "policy_disabled", matchedRuleId: null };
+  }
+  const denied = matchingRules.find((rule) => rule.action === "deny");
+  if (denied) {
+    return { layer, status: "denied", reason: "matched_deny", matchedRuleId: denied.id };
+  }
+  const allowRules = allRules.filter((rule) => rule.enabled !== false && rule.action === "allow");
+  if (allowRules.length === 0) {
+    return { layer, status: "allowed", reason: "no_allow_rules", matchedRuleId: null };
+  }
+  const allowed = matchingRules.find((rule) => rule.action === "allow");
+  return allowed
+    ? { layer, status: "allowed", reason: "matched_allow", matchedRuleId: allowed.id }
+    : { layer, status: "denied", reason: "allowlist_miss", matchedRuleId: null };
+}
+
+export function evaluateHttpPermissionLayer(
+  policy: ProjectExternalProxyPolicy | null | undefined,
+  request: { url: string; method: string },
+  layer: Extract<PermissionLayerId, "global_external_proxy" | "project_external_proxy">,
+): PermissionLayerDecision {
+  const rules = policy?.rules ?? [];
+  const matching = rules.filter((rule) => httpRuleMatches(rule, { kind: "http", ...request }));
+  return layeredDecision(layer, policy?.enabled === true, matching, rules);
+}
+
+export function evaluateToolPermissionLayer(
+  policy: ProjectToolAuditPolicy | null | undefined,
+  request: ProjectToolAuditRequest,
+  layer: Extract<PermissionLayerId, "global_tool_audit" | "project_tool_audit">,
+): PermissionLayerDecision {
+  const rules = policy?.rules ?? [];
+  const matching = rules.filter((rule) => toolAuditRuleMatches(rule, request));
+  return layeredDecision(layer, policy?.enabled === true, matching, rules);
+}
+
+export function combinePermissionLayers(
+  layers: readonly PermissionLayerDecision[],
+): LayeredPermissionDecision {
+  const denied =
+    layers.find((layer) => layer.status === "denied" && layer.reason === "matched_deny") ??
+    layers.find((layer) => layer.status === "denied");
+  return denied
+    ? {
+        allowed: false,
+        reason: denied.reason,
+        deniedLayer: denied.layer,
+        matchedRuleId: denied.matchedRuleId,
+        layers: [...layers],
+      }
+    : {
+        allowed: true,
+        reason: "all_layers_allowed",
+        deniedLayer: null,
+        matchedRuleId:
+          layers.toReversed().find((layer) => layer.matchedRuleId)?.matchedRuleId ?? null,
+        layers: [...layers],
+      };
 }
 
 export function evaluateProjectCallPermission(

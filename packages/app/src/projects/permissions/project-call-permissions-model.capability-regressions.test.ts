@@ -26,6 +26,60 @@ describe("Project call permissions editor model", () => {
       hookTimeoutMs: "5000",
       rules: [],
     });
+    expect(draft.externalProxy).toMatchObject({
+      configured: false,
+      enabled: false,
+      rules: [],
+    });
+  });
+
+  it("round-trips the independent Project external proxy policy", () => {
+    const draft = projectCallPermissionsToDraft({
+      externalProxy: {
+        enabled: true,
+        rules: [
+          {
+            id: "allow-api",
+            action: "allow",
+            hosts: [{ type: "exact", value: "api.example.com" }],
+          },
+        ],
+      },
+    });
+
+    expect(projectCallPermissionsDraftToConfig(draft)?.externalProxy).toEqual({
+      enabled: true,
+      rules: [
+        {
+          id: "allow-api",
+          action: "allow",
+          hosts: [{ type: "exact", value: "api.example.com" }],
+          enabled: true,
+        },
+      ],
+    });
+  });
+
+  it("preserves legacy RPC fields while editing new security sections", () => {
+    const draft = projectCallPermissionsToDraft({
+      enabled: true,
+      defaultAction: "deny",
+      rpcRules: [
+        {
+          id: "legacy-rpc",
+          action: "deny",
+          target: { type: "exact", value: "mcp:paseo/delete_agent" },
+        },
+      ],
+    });
+    draft.externalProxy = { configured: true, enabled: false, rules: [] };
+
+    expect(projectCallPermissionsDraftToConfig(draft)).toMatchObject({
+      enabled: true,
+      defaultAction: "deny",
+      rpcRules: [{ id: "legacy-rpc" }],
+      externalProxy: { enabled: false, rules: [] },
+    });
   });
 
   it("round-trips tool audit hook and black/white list rows", () => {

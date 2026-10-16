@@ -1974,6 +1974,7 @@ export const en = {
     hostSections: {
       projects: "Projects",
       connections: "Connections",
+      security: "Security",
       agents: "Agents",
       metadata: "Metadata",
       workspaces: "Workspaces",

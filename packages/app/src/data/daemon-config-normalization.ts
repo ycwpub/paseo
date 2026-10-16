@@ -13,6 +13,15 @@ export function normalizeMutableDaemonConfig(config: MutableDaemonConfig): Mutab
 
   return {
     ...config,
+    externalProxy: {
+      enabled: config.externalProxy?.enabled === true,
+      rules: Array.isArray(config.externalProxy?.rules) ? config.externalProxy.rules : [],
+    },
+    toolAudit: {
+      enabled: config.toolAudit?.enabled === true,
+      rules: Array.isArray(config.toolAudit?.rules) ? config.toolAudit.rules : [],
+      ...(config.toolAudit?.hook ? { hook: config.toolAudit.hook } : {}),
+    },
     relay: {
       ...relay,
       endpoints: Array.isArray(relay.endpoints)

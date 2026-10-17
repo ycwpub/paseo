@@ -1334,7 +1334,16 @@ export class HostRuntimeController {
     this.unsubscribeClientTransport =
       client.subscribeConnectionTransport?.((transport) => {
         if (!this.isCurrentSwitchRequest(requestVersion) || this.activeClient !== client) return;
-        this.updateSnapshot({ transport });
+        const previousTransport = this.snapshot.transport ?? null;
+        if (
+          this.snapshot.connectionStatus === "online" &&
+          previousTransport !== null &&
+          transport !== null &&
+          !equal(previousTransport, transport)
+        ) {
+          this.connectionEpoch += 1;
+        }
+        this.updateSnapshot({ transport, connectionEpoch: this.connectionEpoch });
       }) ?? null;
 
     try {

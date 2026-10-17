@@ -244,6 +244,11 @@ running regular Paseo App must attach rather than restarting or stopping it with
 Server; test builds retain priority so their channel RPCs and OAuth state implementation cannot be
 replaced during verification.
 
+A connected client may upgrade its physical transport from Relay to direct without leaving the
+logical `online` state. Host runtime must advance the connection epoch for that transport change so
+directory hydration interrupted on the closing Relay socket is superseded and retried on the direct
+socket. A green Host indicator alone must not leave Project and Workspace replicas permanently empty.
+
 For Project settings, the managed `projectRootPath` is the **Project 产物目录** used for Paseo-owned
 configuration, workspace records, and process artifacts. It is distinct from
 `projectSourceDirectory`: for a single-directory Project, the selected source directory must be

@@ -262,6 +262,11 @@ each row, and create, edit, delete, navigation, Provider loading, and plugin RPC
 project's owning Host. New plugin projects require an explicit Host selection derived from that
 filtered set.
 
+TRAE CLI Hook overrides passed through `-c` must serialize matcher arrays as TOML arrays of inline
+tables. JSON object syntax is parsed as a string by current TRAE CLI versions, which prevents ACP
+initialization and leaves model discovery loading until its deadline. Static Project tool-audit
+Hooks and configurable lifecycle Hooks must use the same serializer.
+
 ### Lark group message processors
 
 The Channels page provides independent group-message processors. They use the selected bot's

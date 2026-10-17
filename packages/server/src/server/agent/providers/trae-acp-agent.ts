@@ -2,7 +2,11 @@ import type { Logger } from "pino";
 
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
 import type { AgentLaunchContext } from "../agent-sdk-types.js";
-import { buildTraeConfiguredHookArgs } from "../../agent-hooks/native-agent-hook-config.js";
+import {
+  buildTraeConfiguredHookArgs,
+  buildTraeHookOverride,
+  type NativeHookMatcher,
+} from "../../agent-hooks/native-agent-hook-config.js";
 
 interface TraeACPAgentClientOptions {
   logger: Logger;
@@ -24,7 +28,7 @@ const TRAE_TOOL_AUDIT_COMMAND =
   'if [ -n "$PASEO_AGENT_ID" ] && [ -n "$PASEO_PROJECT_TOOL_AUDIT_CONTEXT" ]; then "${PASEO_HOOK_CLI:-paseo}" hooks "${PASEO_AGENT_PROVIDER:-traecli}" ProjectToolAudit; fi';
 const TRAE_TOOL_AUDIT_COMMAND_WINDOWS =
   'if defined PASEO_AGENT_ID (if defined PASEO_PROJECT_TOOL_AUDIT_CONTEXT (if defined PASEO_HOOK_CLI ("%PASEO_HOOK_CLI%" hooks "%PASEO_AGENT_PROVIDER%" ProjectToolAudit) else (paseo hooks "%PASEO_AGENT_PROVIDER%" ProjectToolAudit)) else (exit /b 0)) else (exit /b 0)';
-const TRAE_TOOL_AUDIT_MATCHER = {
+const TRAE_TOOL_AUDIT_MATCHER: NativeHookMatcher = {
   matcher: ".*",
   hooks: [
     {
@@ -35,7 +39,7 @@ const TRAE_TOOL_AUDIT_MATCHER = {
     },
   ],
 };
-const TRAE_TOOL_AUDIT_HOOK_CONFIG = `hooks.PreToolUse=${JSON.stringify([TRAE_TOOL_AUDIT_MATCHER])}`;
+const TRAE_TOOL_AUDIT_HOOK_CONFIG = buildTraeHookOverride("PreToolUse", [TRAE_TOOL_AUDIT_MATCHER]);
 const TRAE_TOOL_AUDIT_ARGS = [
   "--enable",
   "hooks",

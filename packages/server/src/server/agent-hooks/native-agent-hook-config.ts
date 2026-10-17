@@ -7,14 +7,14 @@ interface NativeAgentHookContext {
   timeoutSecForEvent(event: AgentHookEvent): number;
 }
 
-interface NativeCommandHook {
+export interface NativeCommandHook {
   type: "command";
   command: string;
   commandWindows: string;
   timeout: number;
 }
 
-interface NativeHookMatcher {
+export interface NativeHookMatcher {
   matcher: string;
   hooks: NativeCommandHook[];
 }
@@ -43,6 +43,13 @@ function nativeHookMatcherToToml(matcher: NativeHookMatcher): string {
     )
     .join(", ");
   return `{ matcher = ${JSON.stringify(matcher.matcher)}, hooks = [${hooks}] }`;
+}
+
+export function buildTraeHookOverride(
+  event: AgentHookEvent,
+  matchers: readonly NativeHookMatcher[],
+): string {
+  return `hooks.${event}=[${matchers.map(nativeHookMatcherToToml).join(", ")}]`;
 }
 
 function objectRecord(value: unknown): Record<string, unknown> {
@@ -77,7 +84,7 @@ export function buildTraeConfiguredHookArgs(
   const args = ["--enable", "hooks"];
   for (const event of context.nativeEvents) {
     const matchers = [...(existingByEvent[event] ?? []), hookMatcher(context, event)];
-    args.push("-c", `hooks.${event}=[${matchers.map(nativeHookMatcherToToml).join(", ")}]`);
+    args.push("-c", buildTraeHookOverride(event, matchers));
   }
   args.push("--dangerously-bypass-hook-trust");
   return args;

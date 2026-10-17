@@ -30,7 +30,9 @@ describe("TraeACPAgentClient", () => {
       label: "TRAE CLI",
     });
 
-    await expect(client.getLaunchCommand()).resolves.toEqual({
+    const launchCommand = await client.getLaunchCommand();
+
+    expect(launchCommand).toEqual({
       command: "traecli",
       args: [
         "acp",
@@ -46,6 +48,11 @@ describe("TraeACPAgentClient", () => {
         "--dangerously-bypass-hook-trust",
       ],
     });
+    const hookOverride = launchCommand.args.find((arg) => arg.startsWith("hooks.PreToolUse="));
+    expect(hookOverride).toContain(
+      'hooks.PreToolUse=[{ matcher = ".*", hooks = [{ type = "command"',
+    );
+    expect(hookOverride).not.toContain('{"matcher"');
   });
 
   test("injects every configured lifecycle Hook into a managed session", () => {

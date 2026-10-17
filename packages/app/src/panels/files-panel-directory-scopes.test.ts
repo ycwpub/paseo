@@ -26,6 +26,34 @@ function workspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescr
 }
 
 describe("resolveFilesPanelDirectoryScopes", () => {
+  it("uses the single project directory for project-directory and Agent knowledge scopes", () => {
+    const scopes = resolveFilesPanelDirectoryScopes({
+      workspace: workspace(),
+      projectConfig: {
+        directoryMode: "single",
+        directories: {
+          project: ["～/python/code.byted.org/life_service/com4settle_python"],
+          indexSkill: ["agents"],
+        },
+      },
+    });
+
+    expect(scopes.find((scope) => scope.id === "project")?.roots).toEqual([
+      "/Users/test/.paseo/projects/prj_test",
+    ]);
+    expect(scopes.find((scope) => scope.id === "projectDirectories")?.roots).toEqual([
+      "~/python/code.byted.org/life_service/com4settle_python",
+    ]);
+    expect(scopes.find((scope) => scope.id === "agentKnowledge")?.roots).toEqual([
+      "~/python/code.byted.org/life_service/com4settle_python/agents",
+      "~/python/code.byted.org/life_service/com4settle_python/.agents",
+      "~/python/code.byted.org/life_service/com4settle_python/.agent",
+      "~/python/code.byted.org/life_service/com4settle_python/.claude",
+      "~/python/code.byted.org/life_service/com4settle_python/.codex",
+      "~/python/code.byted.org/life_service/com4settle_python/.trae",
+    ]);
+  });
+
   it("shows the default single project directory from Project configuration semantics", () => {
     const scopes = resolveFilesPanelDirectoryScopes({
       workspace: workspace(),
@@ -59,7 +87,7 @@ describe("resolveFilesPanelDirectoryScopes", () => {
     ).toEqual([
       {
         id: "project",
-        label: "Project 目录",
+        label: "Project 产物目录",
         roots: ["/Users/test/.paseo/projects/prj_test"],
       },
       {

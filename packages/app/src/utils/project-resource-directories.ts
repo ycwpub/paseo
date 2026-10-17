@@ -37,18 +37,29 @@ function replaceVariables(value: string, variables: Readonly<Record<string, stri
   });
 }
 
+function normalizeHomePrefix(value: string): string {
+  return value === "～" || value.startsWith("～/") || value.startsWith("～\\")
+    ? `~${value.slice(1)}`
+    : value;
+}
+
 function normalizeHostPath(value: string): string {
-  const slashPath = value.replace(/\\/gu, "/");
+  const slashPath = normalizeHomePrefix(value).replace(/\\/gu, "/");
+  if (slashPath === "~") return "~";
+  const homeRelative = slashPath.startsWith("~/");
   const driveMatch = /^([A-Za-z]:)(\/.*)?$/u.exec(slashPath);
-  let prefix = "/";
-  if (driveMatch) {
+  let prefix = homeRelative ? "~/" : "/";
+  if (!homeRelative && driveMatch) {
     prefix = `${driveMatch[1]}/`;
-  } else if (slashPath.startsWith("//")) {
+  } else if (!homeRelative && slashPath.startsWith("//")) {
     prefix = "//";
   }
-  const body = driveMatch
-    ? (driveMatch[2] ?? "").replace(/^\/+/u, "")
-    : slashPath.replace(/^\/+/u, "");
+  let body = slashPath.replace(/^\/+/u, "");
+  if (homeRelative) {
+    body = slashPath.slice(2);
+  } else if (driveMatch) {
+    body = (driveMatch[2] ?? "").replace(/^\/+/u, "");
+  }
   const segments: string[] = [];
   for (const segment of body.split("/")) {
     if (!segment || segment === ".") continue;
@@ -62,7 +73,7 @@ function normalizeHostPath(value: string): string {
 }
 
 function resolveHostPath(projectRoot: string, value: string): string | null {
-  const trimmed = value.trim();
+  const trimmed = normalizeHomePrefix(value.trim());
   if (!trimmed) return null;
   if (trimmed === "~" || trimmed.startsWith("~/")) {
     return trimmed.replace(/\\/gu, "/").replace(/\/+$/u, "");

@@ -353,7 +353,7 @@ export const featureTranslationAdditions = {
         switchHost: "Switch host",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "No Project directory",
           description:
@@ -804,7 +804,7 @@ export const featureTranslationAdditions = {
         switchHost: "تبديل المضيف",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "لا يوجد مجلد للمشروع",
           description:
@@ -1257,7 +1257,7 @@ export const featureTranslationAdditions = {
         switchHost: "Cambiar de anfitrión",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "El proyecto no tiene directorio",
           description:
@@ -1710,7 +1710,7 @@ export const featureTranslationAdditions = {
         switchHost: "Changer d'hôte",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "Aucun dossier de projet",
           description:
@@ -2161,7 +2161,7 @@ export const featureTranslationAdditions = {
         switchHost: "ホストを切り替え",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "プロジェクトディレクトリがありません",
           description:
@@ -2613,7 +2613,7 @@ export const featureTranslationAdditions = {
         switchHost: "Switch host",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "프로젝트 디렉터리가 없습니다",
           description:
@@ -3064,7 +3064,7 @@ export const featureTranslationAdditions = {
         switchHost: "Trocar host",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "O projeto não tem diretório",
           description:
@@ -3518,7 +3518,7 @@ export const featureTranslationAdditions = {
         switchHost: "Switch host",
         projectId: "Project ID",
         parentProjectId: "Parent Project ID",
-        projectPath: "Project artifact path",
+        projectPath: "Project artifact directory",
         directoryless: {
           title: "No Project directory",
           description:
@@ -3975,7 +3975,7 @@ export const featureTranslationAdditions = {
         switchHost: "切换主机",
         projectId: "项目 ID",
         parentProjectId: "父项目 ID",
-        projectPath: "项目产物路径",
+        projectPath: "Project 产物目录",
         directoryless: {
           title: "项目尚未关联目录",
           description:
@@ -4028,7 +4028,7 @@ export const featureTranslationAdditions = {
         },
         resources: {
           title: "项目资源目录",
-          info: "可分别配置多个可写项目目录、索引技能目录和工作区审查数据目录。存在单项目目录时，相对路径基于该目录解析；否则基于 Paseo 管理的项目路径解析。项目知识在下方独立管理。",
+          info: "可分别配置多个可写项目目录、索引技能目录和工作区审查数据目录。存在单项目目录时，相对路径基于该目录解析；否则基于 Paseo 管理的 Project 产物目录解析。项目知识在下方独立管理。",
           emptyDirectories: "尚未配置目录。",
           removeDirectory: "移除“{{title}}”条目",
           project: {

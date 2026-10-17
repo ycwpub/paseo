@@ -30,7 +30,7 @@ const AGENT_KNOWLEDGE_DIRECTORY_NAMES = [
 ] as const;
 
 const FILES_PANEL_DIRECTORY_SCOPE_LABELS: Record<FilesPanelDirectoryScopeId, string> = {
-  project: "Project 目录",
+  project: "Project 产物目录",
   workspace: "Workspace 目录",
   projectDirectories: "项目目录",
   projectKnowledge: "Project 知识",
@@ -117,10 +117,13 @@ export function resolveFilesPanelDirectoryScopes(input: {
     projectRoot ? joinPath(projectRoot, "knowledge") : "",
     ...configuredProjectKnowledge,
   ]);
+  const isSingleDirectoryProject = (input.projectConfig?.directoryMode ?? "single") === "single";
   const agentKnowledgeRoots = uniquePaths([
     ...resourceDirectories.indexSkill,
     ...automaticAgentKnowledge,
-    ...AGENT_KNOWLEDGE_DIRECTORY_NAMES.map((name) => joinPath(projectRoot, name)),
+    ...(isSingleDirectoryProject
+      ? []
+      : AGENT_KNOWLEDGE_DIRECTORY_NAMES.map((name) => joinPath(projectRoot, name))),
   ]);
 
   const rootsByScope: Record<FilesPanelDirectoryScopeId, string[]> = {

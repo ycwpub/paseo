@@ -244,15 +244,17 @@ running regular Paseo App must attach rather than restarting or stopping it with
 Server; test builds retain priority so their channel RPCs and OAuth state implementation cannot be
 replaced during verification.
 
-For Project settings, the managed `projectRootPath` is the **项目产物路径** used for Paseo-owned
+For Project settings, the managed `projectRootPath` is the **Project 产物目录** used for Paseo-owned
 configuration, workspace records, and process artifacts. It is distinct from
 `projectSourceDirectory`: for a single-directory Project, the selected source directory must be
 the editable project-directory value and the base for relative project resources, while the managed
-artifact path remains visible only as the project artifact path.
+artifact directory remains visible as “Project 产物目录”.
 The Workspace file panel must apply the same Project directory defaults as the settings editor:
 “项目目录” shows the default single source directory even when it is not explicitly serialized,
-and relative Agent/index knowledge directories resolve under that single source directory rather
-than under the managed project artifact path.
+and relative Agent/index knowledge directories resolve under that single source directory. A
+single-directory Project must not append managed artifact roots to “项目目录” or “Agent 知识”;
+multi-directory Projects may still use the managed root. “Project 产物目录” always shows the
+managed artifact directory.
 
 Project-scoped plugin management reuses the Workspace sidebar Host filter. An empty filter includes
 all Hosts; a non-empty filter includes the selected Hosts. The project list keeps Host identity in

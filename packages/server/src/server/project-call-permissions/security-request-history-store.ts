@@ -68,6 +68,7 @@ export interface AppendExternalProxyHistoryInput extends AppendBaseInput {
 export interface AppendToolAuditHistoryInput extends AppendBaseInput {
   provider: string;
   toolName: string;
+  parameters?: string;
   hookStatus?: "not_run" | "allowed" | "denied" | "failed";
 }
 
@@ -99,7 +100,7 @@ function normalizedHttpRequestType(urlValue: string, method: string): SecurityHt
 
 function requestTypeKey(requestType: SecurityRequestType): string {
   return requestType.kind === "tool"
-    ? `tool\u0000${requestType.provider}\u0000${requestType.toolName}`
+    ? `tool\u0000${requestType.provider}\u0000${requestType.toolName}\u0000${requestType.parameters ?? ""}`
     : `http\u0000${requestType.method}\u0000${requestType.protocol}\u0000${requestType.host}\u0000${requestType.port}\u0000${requestType.path}`;
 }
 
@@ -174,6 +175,7 @@ function parseStoredToolRequestType(value: unknown): SecurityRequestType | null 
     kind: "tool",
     provider: candidate.provider,
     toolName: candidate.toolName,
+    ...(typeof candidate.parameters === "string" ? { parameters: candidate.parameters } : {}),
   };
 }
 
@@ -306,6 +308,7 @@ export class SecurityRequestHistoryStore {
         kind: "tool",
         provider: input.provider.trim(),
         toolName: input.toolName.trim(),
+        ...(input.parameters ? { parameters: input.parameters } : {}),
       },
       ...(input.hookStatus ? { hookStatus: input.hookStatus } : {}),
       allowed: input.allowed,

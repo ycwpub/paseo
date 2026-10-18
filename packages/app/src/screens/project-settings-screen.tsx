@@ -840,6 +840,7 @@ function ProjectConfigForm({
         onChange={handleProjectCallPermissionsChange}
         httpRulesEditable={httpPermissionAvailability.editable}
         httpRulesDisabledReason={httpPermissionAvailability.reason}
+        httpHistoryVisible={externalProxyFeature}
       />
       <ProjectLarkGroupsList
         serverId={serverId}

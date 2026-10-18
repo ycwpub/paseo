@@ -93,6 +93,7 @@ function appendAuditRecord(
     agentId: record.agentId,
     provider: record.provider,
     toolName: record.toolName,
+    ...(record.parameters ? { parameters: record.parameters } : {}),
     allowed: record.allowed,
     reason: record.reason,
     matchedRuleId: record.matchedRuleId,

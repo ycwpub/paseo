@@ -6,6 +6,7 @@ import type { AgentShareDescriptor } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { openExternalUrl } from "@/utils/open-external-url";
@@ -18,6 +19,7 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
   const [pending, setPending] = useState<"create" | "delete" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [includeDetails, setIncludeDetails] = useState(false);
   const header = useMemo<SheetHeader>(() => ({ title: "分享会话" }), []);
   const open = useCallback(() => setVisible(true), []);
   const close = useCallback(() => setVisible(false), []);
@@ -31,7 +33,7 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
     setError(null);
     setNotice(null);
     try {
-      const result = await client.createAgentShare({ agentId });
+      const result = await client.createAgentShare({ agentId, includeDetails });
       if (result.error || !result.share) throw new Error(result.error ?? "生成分享失败");
       const previous = share;
       setShare(result.share);
@@ -43,7 +45,7 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
     } finally {
       setPending(null);
     }
-  }, [agentId, client, share]);
+  }, [agentId, client, includeDetails, share]);
 
   const copyLink = useCallback(async () => {
     if (!share) return;
@@ -150,6 +152,14 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
               </View>
             </View>
           ) : null}
+          <View style={styles.detailOption}>
+            <Switch
+              value={includeDetails}
+              onValueChange={setIncludeDetails}
+              accessibilityLabel="包含思考和工具调用"
+            />
+            <Text style={styles.detailOptionText}>包含思考和工具调用</Text>
+          </View>
           <Button
             onPress={createShare}
             loading={pending === "create"}
@@ -208,5 +218,14 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: theme.spacing[2],
+  },
+  detailOption: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  detailOptionText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));

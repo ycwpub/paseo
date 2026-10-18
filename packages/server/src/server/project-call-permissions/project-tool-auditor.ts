@@ -71,6 +71,7 @@ export interface ProjectToolAuditRecord {
   agentId: string;
   provider: string;
   toolName: string;
+  parameters?: string;
   allowed: boolean;
   reason: ProjectToolAuditResult["reason"];
   matchedRuleId: string | null;
@@ -83,6 +84,20 @@ export type ProjectToolAuditHookRunner = (input: {
   hook: ProjectToolAuditHook;
   invocation: ProjectToolAuditInvocation;
 }) => Promise<ProjectToolAuditHookProcessResult>;
+
+export function normalizeToolParameters(input: unknown): string {
+  if (typeof input === "string") return input.trim();
+  if (input && typeof input === "object" && "command" in input) {
+    const command = (input as { command?: unknown }).command;
+    if (typeof command === "string" && command.trim()) return command.trim();
+  }
+  if (input === null || input === undefined) return "";
+  try {
+    return JSON.stringify(input);
+  } catch {
+    return String(input);
+  }
+}
 
 interface AuditProjectToolCallInput {
   policy?: ProjectToolAuditPolicy | null;
@@ -152,6 +167,7 @@ function parseHookDecision(
   };
 }
 
+// oxlint-disable-next-line complexity
 export async function auditProjectToolCall(
   input: AuditProjectToolCallInput,
 ): Promise<ProjectToolAuditResult> {
@@ -159,6 +175,7 @@ export async function auditProjectToolCall(
   const request = {
     provider: input.invocation.provider,
     toolName: input.invocation.tool.name,
+    parameters: normalizeToolParameters(input.invocation.tool.input),
   };
   const layeredPolicies = input.policies;
   const staticDecision = layeredPolicies
@@ -242,6 +259,7 @@ export async function auditProjectToolCall(
     agentId: input.invocation.agentId,
     provider: input.invocation.provider,
     toolName: input.invocation.tool.name,
+    ...(request.parameters ? { parameters: request.parameters } : {}),
     allowed: result.allowed,
     reason: result.reason,
     matchedRuleId: result.matchedRuleId,

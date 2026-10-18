@@ -1,11 +1,11 @@
 import type express from "express";
-import { renderAgentShareHtml, renderAgentShareSvg } from "./agent-share-renderer.js";
+import { renderAgentShareHtml, renderAgentSharePng } from "./agent-share-renderer.js";
 import type { AgentShareStore } from "./agent-share-store.js";
 
 interface AgentShareHttpResponse {
   status: number;
   headers: Record<string, string>;
-  body: string;
+  body: string | Buffer;
 }
 
 const SECURITY_HEADERS = {
@@ -18,11 +18,11 @@ const SECURITY_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow, noarchive",
 } as const;
 
-export function createAgentShareHttpResponse(
+export async function createAgentShareHttpResponse(
   store: AgentShareStore,
   shareId: string,
   format: "html" | "image",
-): AgentShareHttpResponse {
+): Promise<AgentShareHttpResponse> {
   const snapshot = store.get(shareId);
   if (!snapshot) {
     return {
@@ -39,10 +39,10 @@ export function createAgentShareHttpResponse(
       status: 200,
       headers: {
         ...SECURITY_HEADERS,
-        "Content-Type": "image/svg+xml; charset=utf-8",
-        "Content-Disposition": `inline; filename="paseo-conversation-${snapshot.id}.svg"`,
+        "Content-Type": "image/png",
+        "Content-Disposition": `inline; filename="paseo-conversation-${snapshot.id}.png"`,
       },
-      body: renderAgentShareSvg(snapshot),
+      body: await renderAgentSharePng(snapshot),
     };
   }
   return {
@@ -62,10 +62,19 @@ function sendResponse(response: express.Response, result: AgentShareHttpResponse
 }
 
 export function mountAgentShareRoutes(app: express.Express, store: AgentShareStore): void {
-  app.get("/share/:shareId", (request, response) => {
-    sendResponse(response, createAgentShareHttpResponse(store, request.params.shareId, "html"));
+  app.get("/share/:shareId", (request, response, next) => {
+    void createAgentShareHttpResponse(store, request.params.shareId, "html").then(
+      (result) => sendResponse(response, result),
+      next,
+    );
+  });
+  app.get("/share/:shareId/image.png", (request, response, next) => {
+    void createAgentShareHttpResponse(store, request.params.shareId, "image").then(
+      (result) => sendResponse(response, result),
+      next,
+    );
   });
   app.get("/share/:shareId/image.svg", (request, response) => {
-    sendResponse(response, createAgentShareHttpResponse(store, request.params.shareId, "image"));
+    response.redirect(308, `/share/${encodeURIComponent(request.params.shareId)}/image.png`);
   });
 }

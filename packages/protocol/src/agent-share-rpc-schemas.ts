@@ -14,6 +14,7 @@ export const AgentShareCreateRequestSchema = z.object({
   type: z.literal("agent.share.create.request"),
   requestId: z.string(),
   agentId: z.string().trim().min(1),
+  includeDetails: z.boolean().optional(),
 });
 
 export const AgentShareCreateResponseSchema = z.object({

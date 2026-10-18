@@ -12,7 +12,9 @@ import type {
 export function securityRequestTypeLabel(requestType: SecurityRequestType): string {
   return requestType.kind === "http"
     ? `${requestType.method} ${requestType.protocol}://${requestType.host}:${requestType.port}${requestType.path}`
-    : `${requestType.provider} / ${requestType.toolName}`;
+    : `${requestType.provider} / ${requestType.toolName}${
+        requestType.parameters ? `\n参数：${requestType.parameters}` : ""
+      }`;
 }
 
 export function createHttpRuleFromHistory(
@@ -45,6 +47,9 @@ export function createToolRuleFromHistory(
     providers: [requestType.provider],
     providersText: requestType.provider,
     tool: { type: "exact", value: requestType.toolName },
+    ...(requestType.parameters
+      ? { parameters: { type: "exact" as const, value: requestType.parameters } }
+      : {}),
     enabled: true,
   };
 }
@@ -84,7 +89,11 @@ export function hasEquivalentToolHistoryRule(
       rule.providers?.length === 1 &&
       rule.providers[0] === requestType.provider &&
       rule.tool.type === "exact" &&
-      rule.tool.value === requestType.toolName,
+      rule.tool.value === requestType.toolName &&
+      ((!requestType.parameters && !rule.parameters) ||
+        (requestType.parameters &&
+          rule.parameters?.type === "exact" &&
+          rule.parameters.value === requestType.parameters)),
   );
 }
 

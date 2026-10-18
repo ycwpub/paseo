@@ -26,8 +26,9 @@ describe("security request history model", () => {
         kind: "tool",
         provider: "codex",
         toolName: "exec_command",
+        parameters: "git status",
       }),
-    ).toBe("codex / exec_command");
+    ).toBe("codex / exec_command\n参数：git status");
   });
 
   it("creates exact HTTP allow and deny rules", () => {
@@ -73,6 +74,18 @@ describe("security request history model", () => {
     });
     expect(hasEquivalentToolHistoryRule([rule], requestType, "allow")).toBe(true);
     expect(hasEquivalentToolHistoryRule([rule], requestType, "deny")).toBe(false);
+  });
+
+  it("creates parameter-scoped tool rules from history", () => {
+    const requestType = {
+      kind: "tool" as const,
+      provider: "codex",
+      toolName: "exec_command",
+      parameters: "git status",
+    };
+    const rule = createToolRuleFromHistory(requestType, "allow", "history-tool-parameters");
+    expect(rule.parameters).toEqual({ type: "exact", value: "git status" });
+    expect(hasEquivalentToolHistoryRule([rule], requestType, "allow")).toBe(true);
   });
 
   it("prefers the current Project name and falls back to the snapshot then id", () => {

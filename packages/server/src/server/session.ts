@@ -214,7 +214,11 @@ import { ReasoningTranslationSession } from "./reasoning-translation/reasoning-t
 import { SecurityRequestHistorySession } from "./project-call-permissions/security-request-history-session.js";
 import { SecurityRequestHistoryStore } from "./project-call-permissions/security-request-history-store.js";
 import { AgentShareSession } from "./agent-share/agent-share-session.js";
-import { AgentShareService, resolveAgentShareBaseUrl } from "./agent-share/agent-share-service.js";
+import {
+  AgentShareService,
+  resolveAgentShareBaseUrl,
+  resolveAgentShareRelayBaseUrl,
+} from "./agent-share/agent-share-service.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { importProviderResources } from "./shared-resource-importer.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
@@ -798,6 +802,7 @@ export class Session {
   private readonly scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   private readonly getDaemonTcpPort: (() => number | null) | null;
   private readonly getDaemonTcpHost: (() => string | null) | null;
+  private readonly daemonRuntimeConfig: SessionOptions["daemonRuntimeConfig"] | null;
   private readonly serviceProxyPublicBaseUrl: string | null;
   private readonly resolveScriptHealth: ((hostname: string) => ScriptHealthState | null) | null;
   private readonly terminalController: TerminalSessionController;
@@ -1270,6 +1275,7 @@ export class Session {
     this.workspaceSetupRuntime = resolveWorkspaceSetupRuntime(workspaceSetupRuntime);
     this.getDaemonTcpPort = getDaemonTcpPort ?? null;
     this.getDaemonTcpHost = getDaemonTcpHost ?? null;
+    this.daemonRuntimeConfig = daemonRuntimeConfig ?? null;
     this.agentShareSession = new AgentShareSession({
       service: new AgentShareService({
         store: new AgentShareStore({
@@ -1280,6 +1286,7 @@ export class Session {
           getTimelineRows: (agentId) => this.agentManager.getTimelineRows(agentId),
         },
         getBaseUrl: () =>
+          resolveAgentShareRelayBaseUrl(this.daemonRuntimeConfig?.getRelayConfig()) ??
           resolveAgentShareBaseUrl(
             this.getDaemonTcpHost?.() ?? null,
             this.getDaemonTcpPort?.() ?? null,

@@ -89,6 +89,17 @@ function ToolAuditRuleRow(props: {
         placeholder="工具名，例如 exec_command、Bash、Read"
         accessibilityLabel="工具名匹配值"
       />
+      <TextInput
+        value={rule.parameters?.value ?? ""}
+        onChangeText={(value) =>
+          onChange({
+            ...rule,
+            parameters: value ? { type: rule.parameters?.type ?? "exact", value } : undefined,
+          })
+        }
+        placeholder="参数匹配值，例如 git status；留空表示全部参数"
+        accessibilityLabel="工具参数匹配值"
+      />
     </View>
   );
 }
@@ -171,7 +182,7 @@ export function ProjectToolAuditEditor({
             flush
           >
             {value.rules.length === 0 ? (
-              <Text style={styles.empty}>暂无工具规则</Text>
+              <Text style={styles.empty}>暂无工具白名单，当前所有工具调用都会被拒绝</Text>
             ) : (
               value.rules.map((rule) => (
                 <ToolAuditRuleRow

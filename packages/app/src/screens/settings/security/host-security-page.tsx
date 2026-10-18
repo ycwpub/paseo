@@ -156,7 +156,7 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
             }
           >
             {draft.externalProxy.rules.length === 0 ? (
-              <Text style={styles.empty}>暂无 HTTP 规则；当前仅启用代理，不限制目标。</Text>
+              <Text style={styles.empty}>暂无 HTTP 白名单，当前所有外部代理请求都会被拒绝。</Text>
             ) : (
               draft.externalProxy.rules.map((rule) => (
                 <HttpRuleRow
@@ -189,12 +189,14 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
             )}
           </SettingsSection>
         ) : null}
-        <SecurityRequestHistorySection
-          serverId={serverId}
-          scope="global"
-          kind="external_proxy"
-          onAddRule={addHistoryRule}
-        />
+        {externalProxyAvailable ? (
+          <SecurityRequestHistorySection
+            serverId={serverId}
+            scope="global"
+            kind="external_proxy"
+            onAddRule={addHistoryRule}
+          />
+        ) : null}
         <ProjectToolAuditEditor
           title="全局工具调用审核"
           value={draft.toolAudit}

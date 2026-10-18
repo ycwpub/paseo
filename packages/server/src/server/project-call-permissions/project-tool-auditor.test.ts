@@ -24,11 +24,36 @@ function policy(overrides: Partial<ProjectToolAuditPolicy> = {}): ProjectToolAud
   return {
     enabled: true,
     defaultAction: "allow",
+    rules: [{ id: "allow-all", action: "allow", tool: { type: "exact", value: "*" } }],
     ...overrides,
   };
 }
 
 describe("Project tool auditor", () => {
+  it("passes normalized command parameters into static policy matching and audit history", async () => {
+    const appendAudit = vi.fn();
+    const result = await auditProjectToolCall({
+      policy: policy({
+        defaultAction: "deny",
+        rules: [
+          {
+            id: "allow-status",
+            action: "allow",
+            tool: { type: "exact", value: "exec_command" },
+            parameters: { type: "exact", value: "printf hello" },
+          },
+        ],
+      }),
+      invocation,
+      appendAudit,
+    });
+
+    expect(result).toMatchObject({ allowed: true, reason: "matched_allow" });
+    expect(appendAudit).toHaveBeenCalledWith(
+      expect.objectContaining({ parameters: "printf hello" }),
+    );
+  });
+
   it("rejects a blacklisted tool without invoking the hook", async () => {
     const runHook = vi.fn();
 

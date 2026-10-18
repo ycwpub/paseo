@@ -8,8 +8,10 @@ import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
+  LARK_CONTACTS_PAGE_SIZE,
   needsLarkContactResolution,
   normalizeLarkContactOpenId,
+  paginateLarkContacts,
 } from "./lark-contact-directory-model";
 import { LarkContactFirstMessageCleanup } from "./lark-contact-first-message-cleanup";
 
@@ -254,7 +256,14 @@ export function LarkContactDirectoryList({
   const [selectedOpenIds, setSelectedOpenIds] = useState<Set<string>>(() => new Set());
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const visibleOpenIds = useMemo(() => contacts.map((user) => user.openId), [contacts]);
+  const [currentPage, setCurrentPage] = useState(0);
+  const contactsKey = useMemo(() => contacts.map((user) => user.openId).join("\u0000"), [contacts]);
+  const pageCount = Math.max(1, Math.ceil(contacts.length / LARK_CONTACTS_PAGE_SIZE));
+  const pageContacts = useMemo(
+    () => paginateLarkContacts(contacts, currentPage),
+    [contacts, currentPage],
+  );
+  const visibleOpenIds = useMemo(() => pageContacts.map((user) => user.openId), [pageContacts]);
   const allVisibleSelected =
     visibleOpenIds.length > 0 &&
     visibleOpenIds.every((candidate) => selectedOpenIds.has(candidate));
@@ -273,6 +282,12 @@ export function LarkContactDirectoryList({
     setSelectedOpenIds(new Set());
     setDeleteError(null);
   }, [appId]);
+  useEffect(() => {
+    setCurrentPage(0);
+  }, [appId, contactsKey]);
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, pageCount - 1));
+  }, [pageCount]);
 
   const handleToggleSelected = useCallback((candidate: string) => {
     setSelectedOpenIds((current) => {
@@ -319,6 +334,12 @@ export function LarkContactDirectoryList({
       setDeleting(false);
     }
   }, [appId, onDeleteMany, selectedOpenIds]);
+  const handlePreviousPage = useCallback(() => {
+    setCurrentPage((page) => Math.max(0, page - 1));
+  }, []);
+  const handleNextPage = useCallback(() => {
+    setCurrentPage((page) => Math.min(pageCount - 1, page + 1));
+  }, [pageCount]);
 
   return (
     <SettingsSection title={`联系人（${contacts.length}）`}>
@@ -360,7 +381,7 @@ export function LarkContactDirectoryList({
               </Button>
             </View>
             {deleteError ? <Text style={settingsStyles.rowError}>{deleteError}</Text> : null}
-            {contacts.map((user, index) => (
+            {pageContacts.map((user, index) => (
               <ContactRow
                 key={`${user.appId}:${user.openId}`}
                 user={user}
@@ -372,6 +393,31 @@ export function LarkContactDirectoryList({
                 onResolve={supportsOpenIdLookup ? onResolve : undefined}
               />
             ))}
+            {pageCount > 1 ? (
+              <View style={styles.pagination} testID="host-page-lark-contacts-pagination">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={currentPage === 0}
+                  onPress={handlePreviousPage}
+                  testID="host-page-lark-contacts-previous"
+                >
+                  上一页
+                </Button>
+                <Text style={settingsStyles.rowHint}>
+                  第 {currentPage + 1} / {pageCount} 页
+                </Text>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={currentPage >= pageCount - 1}
+                  onPress={handleNextPage}
+                  testID="host-page-lark-contacts-next"
+                >
+                  下一页
+                </Button>
+              </View>
+            ) : null}
           </>
         ) : (
           <View style={settingsStyles.row}>
@@ -399,6 +445,13 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     justifyContent: "space-between",
     padding: theme.spacing[4],
+  },
+  pagination: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: theme.spacing[3],
+    justifyContent: "center",
+    padding: theme.spacing[3],
   },
   selectAll: {
     alignItems: "center",

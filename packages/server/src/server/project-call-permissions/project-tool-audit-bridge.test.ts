@@ -45,7 +45,11 @@ describe("Project tool audit bridge", () => {
     const project = createProjectConfig({
       project: {
         permissions: {
-          toolAudit: { enabled: true, defaultAction: "allow" },
+          toolAudit: {
+            enabled: true,
+            defaultAction: "allow",
+            rules: [{ id: "allow-all", action: "allow", tool: { type: "exact", value: "*" } }],
+          },
         },
       },
     });
@@ -216,11 +220,12 @@ describe("Project tool audit bridge", () => {
           kind: "tool",
           provider: "codex",
           toolName: "exec_command",
+          parameters: "date",
         },
       }),
     ]);
     expect(
       readFileSync(path.join(paseoHome, "audit", "project-tool-audit.jsonl"), "utf8"),
-    ).not.toContain("date");
+    ).toContain('"parameters":"date"');
   });
 });

@@ -11,6 +11,7 @@ describe("Agent conversation sharing UI", () => {
     expect(dialogSource).toContain("复制链接");
     expect(dialogSource).toContain("查看静态页面");
     expect(dialogSource).toContain("打开长图");
+    expect(dialogSource).toContain("包含思考和工具调用");
     expect(dialogSource).toContain("撤销分享");
   });
 

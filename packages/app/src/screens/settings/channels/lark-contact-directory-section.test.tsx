@@ -212,6 +212,32 @@ afterEach(() => {
 });
 
 describe("Lark contact directory", () => {
+  test("shows ten contacts per page and navigates between pages", () => {
+    const users = Array.from({ length: 21 }, (_, index) =>
+      createUser({
+        openId: `ou_page_${index + 1}`,
+        displayName: `联系人${index + 1}`,
+      }),
+    );
+    renderDirectory({ users, chats: [] });
+
+    expect(screen.getByText("联系人1")).toBeTruthy();
+    expect(screen.getByText("联系人10")).toBeTruthy();
+    expect(screen.getByText("联系人18")).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "选择联系人 联系人19" })).toBeNull();
+    expect(screen.getByText("第 1 / 3 页")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("host-page-lark-contacts-next"));
+    expect(screen.queryByRole("checkbox", { name: "选择联系人 联系人18" })).toBeNull();
+    expect(screen.getByText("联系人19")).toBeTruthy();
+    expect(screen.getByText("联系人2")).toBeTruthy();
+    expect(screen.getByText("第 2 / 3 页")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("host-page-lark-contacts-next"));
+    expect(screen.getByText("联系人9")).toBeTruthy();
+    expect(screen.getByText("第 3 / 3 页")).toBeTruthy();
+  });
+
   test("creates a local contact for the selected bot", async () => {
     const onCreate = vi.fn(async (input) => createUser(input));
     renderDirectory(

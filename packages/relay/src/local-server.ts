@@ -419,6 +419,7 @@ export async function startLocalRelayServer(input: {
   listen: string;
   publicEndpoint?: string;
   pairingBaseUrl?: string;
+  shareBaseUrl?: string;
   webApp?: LocalRelayWebAppConfig;
   historyFilePath?: string;
   logger?: LocalRelayLogger;
@@ -521,6 +522,30 @@ export async function startLocalRelayServer(input: {
   };
   const httpServer = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://relay.local");
+    if (input.shareBaseUrl && url.pathname.startsWith("/share/")) {
+      void (async () => {
+        try {
+          const upstream = new URL(url.pathname + url.search, input.shareBaseUrl);
+          const upstreamResponse = await fetch(upstream);
+          const body = Buffer.from(await upstreamResponse.arrayBuffer());
+          const contentType = upstreamResponse.headers.get("content-type");
+          const contentDisposition = upstreamResponse.headers.get("content-disposition");
+          response.writeHead(upstreamResponse.status, {
+            ...(contentType ? { "content-type": contentType } : {}),
+            ...(contentDisposition ? { "content-disposition": contentDisposition } : {}),
+            "cache-control": "no-store",
+          });
+          response.end(body);
+        } catch {
+          response.writeHead(502, {
+            "content-type": "text/plain; charset=utf-8",
+            "cache-control": "no-store",
+          });
+          response.end("Paseo share is temporarily unavailable\n");
+        }
+      })();
+      return;
+    }
     if (
       input.webApp &&
       normalizedWebAppPath &&

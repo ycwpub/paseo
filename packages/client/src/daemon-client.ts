@@ -588,6 +588,7 @@ export type DeleteSecurityRequestHistoryOptions = Omit<
 > & { requestId?: string };
 export type CreateAgentShareOptions = Omit<AgentShareCreateRequest, "type" | "requestId"> & {
   requestId?: string;
+  includeDetails?: boolean;
 };
 export type DeleteAgentShareOptions = Omit<AgentShareDeleteRequest, "type" | "requestId"> & {
   requestId?: string;
@@ -5690,6 +5691,7 @@ export class DaemonClient {
       message: {
         type: "agent.share.create.request",
         agentId: options.agentId,
+        ...(options.includeDetails === true ? { includeDetails: true } : {}),
       },
     });
   }

@@ -14,7 +14,9 @@ export class AgentShareSession {
 
   public async handleCreate(request: CreateRequest): Promise<void> {
     try {
-      const share = await this.options.service.create(request.agentId);
+      const share = await this.options.service.create(request.agentId, {
+        includeDetails: request.includeDetails === true,
+      });
       this.options.emit({
         type: "agent.share.create.response",
         payload: { requestId: request.requestId, share, error: null },

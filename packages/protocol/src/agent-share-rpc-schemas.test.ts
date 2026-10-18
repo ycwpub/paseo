@@ -13,11 +13,13 @@ describe("Agent share RPC schemas", () => {
         type: "agent.share.create.request",
         requestId: "request-create",
         agentId: "agent-1",
+        includeDetails: true,
       }),
     ).toEqual({
       type: "agent.share.create.request",
       requestId: "request-create",
       agentId: "agent-1",
+      includeDetails: true,
     });
     expect(
       AgentShareDeleteRequestSchema.parse({
@@ -40,7 +42,7 @@ describe("Agent share RPC schemas", () => {
             createdAt: "2026-10-17T00:00:00.000Z",
             url: "http://127.0.0.1:6767/share/shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890",
             imageUrl:
-              "http://127.0.0.1:6767/share/shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890/image.svg",
+              "http://127.0.0.1:6767/share/shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890/image.png",
           },
           error: null,
         },

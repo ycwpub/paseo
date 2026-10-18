@@ -43,42 +43,45 @@ describe("Agent conversation shares", () => {
   });
 
   it("projects visible conversation content without tool input or hidden control data", () => {
-    const messages = buildAgentShareMessages([
-      {
-        seq: 1,
-        timestamp: "2026-10-16T23:50:00.000Z",
-        item: {
-          type: "user_message",
-          text: "请检查 <script>alert(1)</script> token=private-value",
-        },
-      },
-      {
-        seq: 2,
-        timestamp: "2026-10-16T23:51:00.000Z",
-        item: { type: "reasoning", text: "先读取日志" },
-      },
-      {
-        seq: 3,
-        timestamp: "2026-10-16T23:52:00.000Z",
-        item: {
-          type: "tool_call",
-          callId: "call-1",
-          name: "exec_command",
-          status: "completed",
-          error: null,
-          detail: {
-            type: "unknown",
-            input: { token: "do-not-share" },
-            output: "secret-output",
+    const messages = buildAgentShareMessages(
+      [
+        {
+          seq: 1,
+          timestamp: "2026-10-16T23:50:00.000Z",
+          item: {
+            type: "user_message",
+            text: "请检查 <script>alert(1)</script> token=private-value",
           },
         },
-      },
-      {
-        seq: 4,
-        timestamp: "2026-10-16T23:53:00.000Z",
-        item: { type: "assistant_message", text: "问题已修复。" },
-      },
-    ]);
+        {
+          seq: 2,
+          timestamp: "2026-10-16T23:51:00.000Z",
+          item: { type: "reasoning", text: "先读取日志" },
+        },
+        {
+          seq: 3,
+          timestamp: "2026-10-16T23:52:00.000Z",
+          item: {
+            type: "tool_call",
+            callId: "call-1",
+            name: "exec_command",
+            status: "completed",
+            error: null,
+            detail: {
+              type: "unknown",
+              input: { token: "do-not-share" },
+              output: "secret-output",
+            },
+          },
+        },
+        {
+          seq: 4,
+          timestamp: "2026-10-16T23:53:00.000Z",
+          item: { type: "assistant_message", text: "问题已修复。" },
+        },
+      ],
+      { includeDetails: true },
+    );
 
     expect(messages.map((message) => [message.role, message.text])).toEqual([
       ["user", "请检查 <script>alert(1)</script> token=[REDACTED]"],
@@ -89,6 +92,40 @@ describe("Agent conversation shares", () => {
     expect(JSON.stringify(messages)).not.toContain("do-not-share");
     expect(JSON.stringify(messages)).not.toContain("secret-output");
     expect(JSON.stringify(messages)).not.toContain("private-value");
+  });
+
+  it("shares only questions and answers by default", () => {
+    const messages = buildAgentShareMessages([
+      {
+        seq: 1,
+        timestamp: "2026-10-16T23:50:00.000Z",
+        item: { type: "user_message", text: "问题" },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-10-16T23:51:00.000Z",
+        item: { type: "reasoning", text: "思考" },
+      },
+      {
+        seq: 3,
+        timestamp: "2026-10-16T23:52:00.000Z",
+        item: {
+          type: "tool_call",
+          callId: "call-1",
+          name: "exec_command",
+          status: "completed",
+          error: null,
+          detail: null,
+        },
+      },
+      {
+        seq: 4,
+        timestamp: "2026-10-16T23:53:00.000Z",
+        item: { type: "assistant_message", text: "答案" },
+      },
+    ]);
+
+    expect(messages.map((message) => message.text)).toEqual(["问题", "答案"]);
   });
 
   it("renders escaped static HTML with no script or mutation surface", () => {
@@ -115,7 +152,7 @@ describe("Agent conversation shares", () => {
     expect(html).toContain("仅供阅读");
   });
 
-  it("renders one tall script-free SVG image with escaped text", () => {
+  it("renders one tall script-free SVG source with escaped text", () => {
     const svg = renderAgentShareSvg({
       version: 1,
       id: "shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890",

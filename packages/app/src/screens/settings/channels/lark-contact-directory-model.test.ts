@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, it, test } from "vitest";
 import type { LarkDirectoryUser } from "@getpaseo/protocol/messages";
 import {
   isLarkContactEmailQuery,
   needsLarkContactResolution,
   normalizeLarkContactIdentityQuery,
   normalizeLarkContactOpenId,
+  paginateLarkContacts,
 } from "./lark-contact-directory-model";
 
 function createUser(input: Partial<LarkDirectoryUser> = {}): LarkDirectoryUser {
@@ -21,6 +22,16 @@ function createUser(input: Partial<LarkDirectoryUser> = {}): LarkDirectoryUser {
 }
 
 describe("Lark contact directory model", () => {
+  it("paginates contacts in stable pages of ten", () => {
+    const contacts = Array.from({ length: 21 }, (_, index) => ({
+      openId: `ou_${index}`,
+    })) as LarkDirectoryUser[];
+
+    expect(paginateLarkContacts(contacts, 0)).toEqual(contacts.slice(0, 10));
+    expect(paginateLarkContacts(contacts, 1)).toEqual(contacts.slice(10, 20));
+    expect(paginateLarkContacts(contacts, 2)).toEqual(contacts.slice(20));
+    expect(paginateLarkContacts(contacts, 99)).toEqual([]);
+  });
   test("normalizes a valid ou_id", () => {
     expect(normalizeLarkContactOpenId(" ou_alice ")).toBe("ou_alice");
   });

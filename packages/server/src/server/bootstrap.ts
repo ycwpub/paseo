@@ -979,6 +979,10 @@ export async function createPaseoDaemon(
                 listen: relayConfig.local.listen,
                 publicEndpoint: relayConfig.local.publicEndpoint,
                 pairingBaseUrl: relayConfig.local.pairingBaseUrl,
+                shareBaseUrl:
+                  boundListenTarget?.type === "tcp"
+                    ? `http://127.0.0.1:${boundListenTarget.port}`
+                    : undefined,
                 webApp: {
                   ...webApp,
                   distDir: config.webUi?.distDir ?? null,

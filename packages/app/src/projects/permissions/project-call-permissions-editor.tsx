@@ -29,6 +29,7 @@ export interface ProjectCallPermissionsEditorProps {
   onChange(value: ProjectCallPermissionsDraft): void;
   httpRulesEditable: boolean;
   httpRulesDisabledReason: string | null;
+  httpHistoryVisible?: boolean;
 }
 
 function ChoiceButtons<T extends string>({
@@ -163,6 +164,7 @@ export function ProjectCallPermissionsEditor({
   onChange,
   httpRulesEditable,
   httpRulesDisabledReason,
+  httpHistoryVisible = httpRulesEditable,
 }: ProjectCallPermissionsEditorProps) {
   const setEnabled = (enabled: boolean) => {
     onChange({
@@ -260,7 +262,7 @@ export function ProjectCallPermissionsEditor({
         >
           <View style={!httpRulesEditable ? styles.disabledRules : undefined}>
             {value.externalProxy.rules.length === 0 ? (
-              <Text style={styles.empty}>暂无 HTTP 规则</Text>
+              <Text style={styles.empty}>暂无 HTTP 白名单，当前所有请求都会被拒绝</Text>
             ) : (
               value.externalProxy.rules.map((rule) => (
                 <HttpRuleRow
@@ -295,13 +297,15 @@ export function ProjectCallPermissionsEditor({
           </View>
         </SettingsSection>
       ) : null}
-      <SecurityRequestHistorySection
-        serverId={serverId}
-        projectId={projectId}
-        scope="project"
-        kind="external_proxy"
-        onAddRule={addHistoryRule}
-      />
+      {httpHistoryVisible ? (
+        <SecurityRequestHistorySection
+          serverId={serverId}
+          projectId={projectId}
+          scope="project"
+          kind="external_proxy"
+          onAddRule={addHistoryRule}
+        />
+      ) : null}
       <ProjectToolAuditEditor
         value={value.toolAudit}
         onChange={(toolAudit) =>

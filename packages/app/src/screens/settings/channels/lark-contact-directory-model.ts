@@ -23,3 +23,16 @@ export function isLarkContactEmailQuery(value: string): boolean {
 export function needsLarkContactResolution(user: LarkDirectoryUser): boolean {
   return !user.displayName?.trim() || !user.email?.trim();
 }
+
+export const LARK_CONTACTS_PAGE_SIZE = 10;
+
+export function paginateLarkContacts(
+  contacts: readonly LarkDirectoryUser[],
+  page: number,
+  pageSize = LARK_CONTACTS_PAGE_SIZE,
+): LarkDirectoryUser[] {
+  const normalizedPage = Math.max(0, Math.floor(page));
+  const normalizedPageSize = Math.max(1, Math.floor(pageSize));
+  const start = normalizedPage * normalizedPageSize;
+  return contacts.slice(start, start + normalizedPageSize);
+}

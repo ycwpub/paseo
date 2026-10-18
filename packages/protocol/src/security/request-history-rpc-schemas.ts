@@ -19,6 +19,7 @@ export const SecurityToolRequestTypeSchema = z
     kind: z.literal("tool"),
     provider: z.string().trim().min(1),
     toolName: z.string().trim().min(1),
+    parameters: z.string().optional(),
   })
   .strict();
 

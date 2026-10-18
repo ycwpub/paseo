@@ -25,9 +25,9 @@ function createStore() {
 }
 
 describe("Agent share HTTP routes", () => {
-  it("returns a read-only HTML document with restrictive headers", () => {
+  it("returns a read-only HTML document with restrictive headers", async () => {
     const { snapshot, store } = createStore();
-    const response = createAgentShareHttpResponse(store, snapshot.id, "html");
+    const response = await createAgentShareHttpResponse(store, snapshot.id, "html");
     expect(response.status).toBe(200);
     expect(response.headers["Content-Type"]).toContain("text/html");
     expect(response.headers["Content-Security-Policy"]).toContain("default-src 'none'");
@@ -35,18 +35,19 @@ describe("Agent share HTTP routes", () => {
     expect(response.body).toContain("完成 &lt;检查&gt;");
   });
 
-  it("returns a downloadable SVG long image", () => {
+  it("returns a real PNG long image", async () => {
     const { snapshot, store } = createStore();
-    const response = createAgentShareHttpResponse(store, snapshot.id, "image");
+    const response = await createAgentShareHttpResponse(store, snapshot.id, "image");
     expect(response.status).toBe(200);
-    expect(response.headers["Content-Type"]).toContain("image/svg+xml");
-    expect(response.headers["Content-Disposition"]).toContain(".svg");
-    expect(response.body).toMatch(/^<svg /);
+    expect(response.headers["Content-Type"]).toBe("image/png");
+    expect(response.headers["Content-Disposition"]).toContain(".png");
+    expect(Buffer.isBuffer(response.body)).toBe(true);
+    expect((response.body as Buffer).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   });
 
-  it("returns 404 for missing and invalid share IDs", () => {
+  it("returns 404 for missing and invalid share IDs", async () => {
     const { store } = createStore();
-    expect(createAgentShareHttpResponse(store, "shr_missing", "html").status).toBe(404);
-    expect(createAgentShareHttpResponse(store, "../config", "image").status).toBe(404);
+    expect((await createAgentShareHttpResponse(store, "shr_missing", "html")).status).toBe(404);
+    expect((await createAgentShareHttpResponse(store, "../config", "image")).status).toBe(404);
   });
 });

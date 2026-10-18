@@ -1,5 +1,6 @@
 import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import type { AgentShareMessage, AgentShareSnapshot } from "./agent-share-store.js";
+import sharp from "sharp";
 
 const SVG_WIDTH = 1080;
 const SVG_PADDING = 56;
@@ -42,7 +43,14 @@ export interface AgentShareTimelineEntry {
   item: AgentTimelineItem;
 }
 
-function rowToShareMessage(row: AgentShareTimelineEntry): AgentShareMessage | null {
+export interface AgentShareRenderOptions {
+  includeDetails?: boolean;
+}
+
+function rowToShareMessage(
+  row: AgentShareTimelineEntry,
+  options: AgentShareRenderOptions,
+): AgentShareMessage | null {
   const { item } = row;
   switch (item.type) {
     case "user_message":
@@ -50,16 +58,20 @@ function rowToShareMessage(row: AgentShareTimelineEntry): AgentShareMessage | nu
     case "assistant_message":
       return { role: "assistant", text: item.text, timestamp: row.timestamp };
     case "reasoning":
+      if (!options.includeDetails) return null;
       return { role: "reasoning", text: item.text, timestamp: row.timestamp };
     case "tool_call":
+      if (!options.includeDetails) return null;
       return {
         role: "tool",
         text: `工具：${item.name}\n状态：${toolStatusLabel(item.status)}`,
         timestamp: row.timestamp,
       };
     case "error":
+      if (!options.includeDetails) return null;
       return { role: "error", text: item.message, timestamp: row.timestamp };
     case "todo":
+      if (!options.includeDetails) return null;
       return {
         role: "tool",
         text: `任务列表\n${item.items.map((task) => `${task.completed ? "✓" : "○"} ${task.text}`).join("\n")}`,
@@ -72,9 +84,10 @@ function rowToShareMessage(row: AgentShareTimelineEntry): AgentShareMessage | nu
 
 export function buildAgentShareMessages(
   rows: readonly AgentShareTimelineEntry[],
+  options: AgentShareRenderOptions = {},
 ): AgentShareMessage[] {
   return rows.flatMap((row) => {
-    const message = rowToShareMessage(row);
+    const message = rowToShareMessage(row, options);
     return message && message.text.trim()
       ? [{ ...message, text: redactShareText(message.text) }]
       : [];
@@ -195,4 +208,10 @@ export function renderAgentShareSvg(snapshot: AgentShareSnapshot): string {
 <text x="${SVG_PADDING}" y="102" font-size="15" fill="#667085">Paseo 会话分享 · 仅供阅读 · ${escapeMarkup(snapshot.createdAt)}</text>
 ${cards.join("\n")}
 </svg>`;
+}
+
+export async function renderAgentSharePng(snapshot: AgentShareSnapshot): Promise<Buffer> {
+  return sharp(Buffer.from(renderAgentShareSvg(snapshot), "utf8"))
+    .png()
+    .toBuffer();
 }

@@ -45,6 +45,18 @@ function getHttpBody(url: string): Promise<string> {
   });
 }
 
+function getHttpBuffer(url: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    http
+      .get(url, (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        response.on("end", () => resolve(Buffer.concat(chunks)));
+      })
+      .once("error", reject);
+  });
+}
+
 async function createWebAppDist(): Promise<string> {
   const distDir = await mkdtemp(path.join(os.tmpdir(), "paseo-relay-web-app-"));
   tempDirs.push(distDir);
@@ -345,4 +357,25 @@ test("hosts the Paseo pairing web app at the configured path", async () => {
     "Paseo browser app",
   );
   expect(await getHttpBody(`http://${relay.connectEndpoint}/app.js`)).toContain("PASEO_WEB_APP");
+});
+
+test("proxies read-only share routes to the daemon HTTP server", async () => {
+  const upstream = http.createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "image/png" });
+    response.end(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  if (!address || typeof address === "string") throw new Error("upstream did not bind");
+  try {
+    const relay = await startLocalRelayServer({
+      listen: "127.0.0.1:0",
+      shareBaseUrl: `http://127.0.0.1:${address.port}`,
+    });
+    controllers.push(relay);
+    const body = await getHttpBuffer(`http://${relay.connectEndpoint}/share/shr_test/image.png`);
+    expect(body.subarray(0, 2)).toEqual(Buffer.from([0x89, 0x50]));
+  } finally {
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
 });

@@ -11,6 +11,16 @@ interface ShareableAgent {
   config: Pick<AgentSessionConfig, "title">;
 }
 
+export interface AgentShareRelayConfig {
+  enabled: boolean;
+  publicEndpoint?: string;
+  publicUseTls?: boolean;
+  local?: {
+    enabled: boolean;
+    publicEndpoint?: string;
+  };
+}
+
 interface AgentShareServiceOptions {
   store: AgentShareStore;
   agentSource: {
@@ -29,10 +39,32 @@ export function resolveAgentShareBaseUrl(host: string | null, port: number | nul
   return `http://${authority}:${port}`;
 }
 
+export function resolveAgentShareRelayBaseUrl(
+  relay:
+    | {
+        enabled: boolean;
+        publicEndpoint?: string;
+        publicUseTls?: boolean;
+        local?: { enabled: boolean; publicEndpoint?: string };
+      }
+    | null
+    | undefined,
+): string | null {
+  if (!relay?.enabled) return null;
+  const localEndpoint = relay.local?.enabled ? relay.local.publicEndpoint : undefined;
+  const endpoint = localEndpoint ?? relay.publicEndpoint;
+  if (!endpoint) return null;
+  const useTls = localEndpoint ? false : relay.publicUseTls === true;
+  return `${useTls ? "https" : "http"}://${endpoint}`;
+}
+
 export class AgentShareService {
   public constructor(private readonly options: AgentShareServiceOptions) {}
 
-  public async create(agentId: string): Promise<AgentShareDescriptor> {
+  public async create(
+    agentId: string,
+    options: { includeDetails?: boolean } = {},
+  ): Promise<AgentShareDescriptor> {
     const agent = this.options.agentSource.getAgent(agentId);
     if (!agent || agent.internal) throw new Error(`Agent ${agentId} 不存在`);
     const baseUrl = this.options.getBaseUrl();
@@ -42,7 +74,7 @@ export class AgentShareService {
     const snapshot = this.options.store.create({
       agentId,
       title: agent.config.title?.trim() || "Paseo 会话",
-      messages: buildAgentShareMessages(projected),
+      messages: buildAgentShareMessages(projected, options),
     });
     const root = `${baseUrl.replace(/\/+$/u, "")}/share/${encodeURIComponent(snapshot.id)}`;
     return {
@@ -50,7 +82,7 @@ export class AgentShareService {
       title: snapshot.title,
       createdAt: snapshot.createdAt,
       url: root,
-      imageUrl: `${root}/image.svg`,
+      imageUrl: `${root}/image.png`,
     };
   }
 

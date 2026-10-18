@@ -240,6 +240,7 @@ export function createProjectToolAuditRuleDraft(): ProjectToolAuditRuleDraft {
     action: "allow",
     providersText: "",
     tool: { type: "exact", value: "" },
+    parameters: undefined,
     enabled: true,
   };
 }

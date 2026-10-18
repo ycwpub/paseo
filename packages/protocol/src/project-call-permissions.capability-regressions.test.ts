@@ -10,7 +10,7 @@ import {
 } from "./project-call-permissions.js";
 
 describe("Project call permissions", () => {
-  it("treats disabled and empty-allowlist layers as non-blocking", () => {
+  it("treats disabled layers as neutral and empty allowlists as deny-all", () => {
     expect(
       evaluateHttpPermissionLayer(
         { enabled: false, rules: [{ id: "deny", action: "deny", hosts: [] }] },
@@ -24,7 +24,7 @@ describe("Project call permissions", () => {
         { provider: "codex", toolName: "exec_command" },
         "global_tool_audit",
       ),
-    ).toMatchObject({ status: "allowed", reason: "no_allow_rules" });
+    ).toMatchObject({ status: "denied", reason: "allowlist_miss" });
   });
 
   it("rejects when any layer denylist matches", () => {
@@ -222,6 +222,67 @@ describe("Project call permissions", () => {
       reason: "default_deny",
       matchedRuleId: null,
     });
+  });
+
+  it("treats an empty allowlist as deny-all and * as allow-all", () => {
+    expect(
+      evaluateHttpPermissionLayer(
+        { enabled: true, rules: [] },
+        { url: "https://example.com/api", method: "GET" },
+        "global_external_proxy",
+      ),
+    ).toMatchObject({ status: "denied", reason: "allowlist_miss" });
+    expect(
+      evaluateToolPermissionLayer(
+        {
+          enabled: true,
+          rules: [{ id: "all", action: "allow", tool: { type: "exact", value: "*" } }],
+        },
+        { provider: "codex", toolName: "exec_command" },
+        "global_tool_audit",
+      ),
+    ).toMatchObject({ status: "allowed", reason: "matched_allow" });
+    expect(
+      evaluateToolPermissionLayer(
+        {
+          enabled: true,
+          rules: [{ id: "all", action: "deny", tool: { type: "exact", value: "*" } }],
+        },
+        { provider: "codex", toolName: "exec_command" },
+        "global_tool_audit",
+      ),
+    ).toMatchObject({ status: "denied", reason: "matched_deny" });
+  });
+
+  it("matches tool parameters independently from the tool name", () => {
+    const policy = ProjectCallPermissionsSchema.parse({
+      toolAudit: {
+        enabled: true,
+        rules: [
+          {
+            id: "allow-status",
+            action: "allow",
+            tool: { type: "exact", value: "exec_command" },
+            parameters: { type: "exact", value: "git status" },
+          },
+        ],
+      },
+    });
+
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "codex",
+        toolName: "exec_command",
+        parameters: "git status",
+      }),
+    ).toMatchObject({ allowed: true, reason: "matched_allow" });
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "codex",
+        toolName: "exec_command",
+        parameters: "git diff",
+      }),
+    ).toMatchObject({ allowed: false, reason: "default_deny" });
   });
 
   it("validates hook timeout and regular expressions", () => {

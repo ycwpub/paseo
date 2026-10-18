@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { AgentShareService, resolveAgentShareBaseUrl } from "./agent-share-service.js";
+import {
+  AgentShareService,
+  resolveAgentShareBaseUrl,
+  resolveAgentShareRelayBaseUrl,
+} from "./agent-share-service.js";
 import { AgentShareSession } from "./agent-share-session.js";
 import { AgentShareStore } from "./agent-share-store.js";
 
@@ -58,6 +62,24 @@ describe("AgentShareSession", () => {
     expect(resolveAgentShareBaseUrl(null, null)).toBeNull();
   });
 
+  it("prefers the LAN Relay public endpoint for share URLs", () => {
+    expect(
+      resolveAgentShareRelayBaseUrl({
+        enabled: true,
+        publicEndpoint: "relay.example.test:8787",
+        publicUseTls: true,
+        local: { enabled: true, publicEndpoint: "192.168.1.20:8787" },
+      }),
+    ).toBe("http://192.168.1.20:8787");
+    expect(
+      resolveAgentShareRelayBaseUrl({
+        enabled: true,
+        publicEndpoint: "relay.example.test:443",
+        publicUseTls: true,
+      }),
+    ).toBe("https://relay.example.test:443");
+  });
+
   it("creates a snapshot and returns static page and image URLs", async () => {
     const { messages, session, store } = createFixture();
     await session.handleCreate({
@@ -77,7 +99,7 @@ describe("AgentShareSession", () => {
             createdAt: "2026-10-17T00:00:00.000Z",
             url: "http://127.0.0.1:6767/share/shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890",
             imageUrl:
-              "http://127.0.0.1:6767/share/shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890/image.svg",
+              "http://127.0.0.1:6767/share/shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890/image.png",
           },
           error: null,
         },

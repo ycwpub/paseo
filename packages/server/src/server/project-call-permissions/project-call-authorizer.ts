@@ -100,7 +100,7 @@ export class ProjectCallAuthorizer {
       return evaluateProjectCallPermission(httpPolicyEnabled ? projectPolicy : undefined, request);
     }
     const globalLayer = evaluateHttpPermissionLayer(
-      this.dependencies.getGlobalExternalProxyPolicy?.() ?? { enabled: true, rules: [] },
+      this.dependencies.getGlobalExternalProxyPolicy?.() ?? { enabled: false, rules: [] },
       request,
       "global_external_proxy",
     );

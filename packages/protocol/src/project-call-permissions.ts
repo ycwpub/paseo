@@ -60,6 +60,7 @@ export const ProjectToolAuditRuleSchema = z
     action: ProjectCallPermissionActionSchema,
     providers: z.array(z.string().trim().min(1)).max(32).optional(),
     tool: ProjectCallPermissionStringMatcherSchema,
+    parameters: ProjectCallPermissionStringMatcherSchema.optional(),
     enabled: z.boolean().optional(),
   })
   .strict();
@@ -135,6 +136,7 @@ export interface ProjectCallPermissionDecision {
 export interface ProjectToolAuditRequest {
   provider: string;
   toolName: string;
+  parameters?: string;
 }
 
 export type ProjectToolAuditDecisionReason =
@@ -190,6 +192,7 @@ export function projectPermissionStringMatches(
   matcher: ProjectCallPermissionStringMatcher,
   value: string,
 ): boolean {
+  if (matcher.value === "*") return true;
   switch (matcher.type) {
     case "exact":
       return value === matcher.value;
@@ -261,7 +264,7 @@ function layeredDecision(
   }
   const allowRules = allRules.filter((rule) => rule.enabled !== false && rule.action === "allow");
   if (allowRules.length === 0) {
-    return { layer, status: "allowed", reason: "no_allow_rules", matchedRuleId: null };
+    return { layer, status: "denied", reason: "allowlist_miss", matchedRuleId: null };
   }
   const allowed = matchingRules.find((rule) => rule.action === "allow");
   return allowed
@@ -371,7 +374,10 @@ function toolAuditRuleMatches(
   ) {
     return false;
   }
-  return projectPermissionStringMatches(rule.tool, request.toolName);
+  if (!projectPermissionStringMatches(rule.tool, request.toolName)) return false;
+  return (
+    !rule.parameters || projectPermissionStringMatches(rule.parameters, request.parameters ?? "")
+  );
 }
 
 export function evaluateProjectToolAuditPermission(
@@ -403,10 +409,9 @@ export function evaluateProjectToolAuditPermission(
       matchedRuleId: allowed.id,
     };
   }
-  const defaultAction = policy.defaultAction ?? "deny";
   return {
-    allowed: defaultAction === "allow",
-    reason: defaultAction === "allow" ? "default_allow" : "default_deny",
+    allowed: false,
+    reason: "default_deny",
     matchedRuleId: null,
   };
 }

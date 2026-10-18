@@ -16,10 +16,31 @@ const BOT_PERMISSION_ERROR_MARKERS = [
   "当前飞书机器人无法写入",
 ];
 
+const USER_OAUTH_TEMPORARY_ERROR_MARKERS = [
+  "飞书用户授权校验暂时失败",
+  "ENETUNREACH",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "status code 500",
+  "status code 502",
+  "status code 503",
+  "status code 504",
+];
+
 export function isLarkUserOAuthRequiredError(message: string): boolean {
   return (
     (message.includes("OAuth") || message.includes("用户身份权限")) &&
     USER_OAUTH_REQUIRED_ERROR_MARKERS.some((marker) => message.includes(marker))
+  );
+}
+
+export function isLarkUserOAuthTemporaryError(message: string): boolean {
+  return (
+    USER_OAUTH_TEMPORARY_ERROR_MARKERS.some((marker) => message.includes(marker)) ||
+    /(?:timeout|timed out|network|fetch failed|暂时无法连接|网络不可达)/iu.test(message)
   );
 }
 

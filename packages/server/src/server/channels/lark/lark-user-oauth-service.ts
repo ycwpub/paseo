@@ -11,6 +11,7 @@ import {
   type StoredLarkPendingAuthorization,
   type StoredLarkUserOAuthCredential,
 } from "./lark-user-oauth-store.js";
+import { describeLarkApiError } from "./lark-api-request.js";
 
 const ACCESS_TOKEN_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 const AUTHORIZATION_STATE_TTL_MS = 15 * 60 * 1000;
@@ -32,6 +33,44 @@ interface OAuthTokenResult {
   refreshToken?: string;
   refreshTokenExpiresIn?: number;
   scope?: string;
+}
+
+const DEFINITIVE_USER_OAUTH_ERROR_CODES = new Set([99991663, 99991668, 99991672, 99991679]);
+
+export class LarkUserOAuthTemporaryError extends Error {
+  readonly code = "lark_user_oauth_temporary_error";
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(`飞书用户授权校验暂时失败：${message}`, options);
+  }
+}
+
+function rawErrorCode(error: unknown): number | string | null {
+  if (!error || typeof error !== "object") return null;
+  const value = (error as { code?: unknown }).code;
+  return typeof value === "number" || typeof value === "string" ? value : null;
+}
+
+function isDefinitiveUserOAuthFailure(error: unknown): boolean {
+  const described = describeLarkApiError(error);
+  const code = described.code ?? rawErrorCode(error);
+  if (
+    (typeof code === "number" && DEFINITIVE_USER_OAUTH_ERROR_CODES.has(code)) ||
+    (typeof code === "string" && DEFINITIVE_USER_OAUTH_ERROR_CODES.has(Number(code)))
+  ) {
+    return true;
+  }
+  return /(?:invalid|expired|revoked|rejected).*(?:token|authorization|grant)|(?:token|authorization|grant).*(?:invalid|expired|revoked|rejected)|(?:refresh|authorization|token|user).*(?:denied|forbidden)|no user authority|missing scope|required one of.*privilege|status code 401|unauthorized/iu.test(
+    described.message,
+  );
+}
+
+function toUserOAuthFailureMessage(error: unknown): string {
+  const described = describeLarkApiError(error);
+  const code = rawErrorCode(error);
+  return code && !described.message.includes(String(code))
+    ? `${described.message} (${code})`
+    : described.message;
 }
 
 export interface LarkUserOAuthGateway {
@@ -371,6 +410,9 @@ export class LarkUserOAuthService {
       if (error instanceof LarkUserAuthorizationRequiredError) {
         throw error;
       }
+      if (!isDefinitiveUserOAuthFailure(error)) {
+        throw new LarkUserOAuthTemporaryError(toUserOAuthFailureMessage(error), { cause: error });
+      }
       this.store.delete(normalizedAppId);
       throw new LarkUserAuthorizationRequiredError(normalizedAppId, { cause: error });
     }
@@ -414,6 +456,9 @@ export class LarkUserOAuthService {
       });
       return token.accessToken;
     } catch (error) {
+      if (!isDefinitiveUserOAuthFailure(error)) {
+        throw new LarkUserOAuthTemporaryError(toUserOAuthFailureMessage(error), { cause: error });
+      }
       this.store.delete(credential.appId);
       throw new LarkUserAuthorizationRequiredError(credential.appId, { cause: error });
     }

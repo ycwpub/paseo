@@ -200,6 +200,24 @@ describe("PermissionAuthorizationMonitor", () => {
     expect(runtime.verifyLarkUserOAuth).toHaveBeenCalledWith({ appId: "cli_test" });
   });
 
+  test("shows a temporary verification failure without asking for reauthorization", async () => {
+    runtime.getLarkChannelStatus.mockResolvedValue({
+      error: null,
+      status: { bots: [{ id: "bot-1", name: "结算机器人", appId: "cli_test" }] },
+    });
+    runtime.getLarkUserOAuthStatus.mockResolvedValue({
+      error: "飞书用户授权校验暂时失败：Lark API error: fetch failed (ENETUNREACH)",
+      status: null,
+    });
+
+    render(<PermissionAuthorizationMonitor />);
+
+    expect(await screen.findByText("飞书授权校验暂时失败")).toBeTruthy();
+    expect(screen.queryByText("飞书用户授权已失效")).toBeNull();
+    expect(screen.queryByRole("button", { name: "生成新的授权链接" })).toBeNull();
+    expect(screen.getByRole("button", { name: "重新校验" })).toBeTruthy();
+  });
+
   test("guides the user to configure the required redirect URL before authorizing", async () => {
     runtime.getLarkChannelStatus.mockResolvedValue({
       error: null,

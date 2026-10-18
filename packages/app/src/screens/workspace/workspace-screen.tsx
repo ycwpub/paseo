@@ -102,7 +102,7 @@ import {
   shouldShowWorkspaceSetup,
   useWorkspaceSetupStore,
 } from "@/stores/workspace-setup-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useHasHydratedWorkspaces, useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceTerminalSessionRetention } from "@/terminal/hooks/use-workspace-terminal-session-retention";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -149,6 +149,7 @@ import {
 } from "@/screens/workspace/workspace-header-source";
 import {
   resolveWorkspaceRouteState,
+  shouldMountWorkspaceContent,
   type WorkspaceRouteState,
 } from "@/screens/workspace/workspace-route-state";
 import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
@@ -854,6 +855,74 @@ function useStableTabDescriptorMap(tabDescriptors: WorkspaceTabDescriptor[]) {
   return tabDescriptorMap;
 }
 
+function WorkspaceScreenRouteBoundary({
+  serverId,
+  workspaceId,
+  isRouteFocused,
+  recoveryRequested,
+  recoveryAgentId,
+}: WorkspaceScreenContentProps) {
+  const normalizedServerId = useMemo(() => trimNonEmpty(decodeSegment(serverId)) ?? "", [serverId]);
+  const normalizedWorkspaceId = useMemo(
+    () => resolveWorkspaceRouteId({ routeWorkspaceId: workspaceId }) ?? "",
+    [workspaceId],
+  );
+  const workspace = useWorkspace(normalizedServerId, normalizedWorkspaceId);
+  const hasHydratedWorkspaces = useHasHydratedWorkspaces(normalizedServerId);
+  useEffect(() => {
+    if (!normalizedServerId || !normalizedWorkspaceId || workspace) {
+      return;
+    }
+    void getHostRuntimeStore()
+      .prepareWorkspaceRoute(normalizedServerId, normalizedWorkspaceId)
+      .catch(() => undefined);
+  }, [normalizedServerId, normalizedWorkspaceId, workspace]);
+  const workspaceRecovery = useWorkspaceRecovery({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    agentId: recoveryAgentId,
+    enabled: shouldInspectWorkspaceRecovery(hasHydratedWorkspaces, workspace, recoveryRequested),
+  });
+  const workspaceRouteState = useResolvedWorkspaceRouteState({
+    serverId: normalizedServerId,
+    workspace,
+    hasHydratedWorkspaces,
+    recovery: workspaceRecovery.state,
+  });
+  const { handleRetryHost, handleManageHost, handleDismissMissingWorkspace } =
+    useWorkspaceRouteActions(normalizedServerId);
+
+  if (shouldMountWorkspaceContent({ workspace, state: workspaceRouteState })) {
+    return (
+      <WorkspaceScreenContent
+        serverId={serverId}
+        workspaceId={workspaceId}
+        isRouteFocused={isRouteFocused}
+        recoveryRequested={recoveryRequested}
+        recoveryAgentId={recoveryAgentId}
+      />
+    );
+  }
+
+  const workspaceScreenGate = renderWorkspaceRouteGate({
+    state: workspaceRouteState,
+    actions: {
+      onRetryHost: handleRetryHost,
+      onManageHost: handleManageHost,
+      onDismissMissingWorkspace: handleDismissMissingWorkspace,
+      onRecoverWorkspace: workspaceRecovery.restore,
+      onRetryRecoveryInspection: workspaceRecovery.retryInspection,
+    },
+  });
+  return renderWorkspaceScreenGateShell({
+    gate: workspaceScreenGate,
+    workspaceKey: buildWorkspaceTabPersistenceKey({
+      serverId: normalizedServerId,
+      workspaceId: normalizedWorkspaceId,
+    }),
+  });
+}
+
 export const WorkspaceScreen = memo(function WorkspaceScreen({
   serverId,
   workspaceId,
@@ -869,7 +938,7 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
     };
   }, [serverId, workspaceId]);
   return (
-    <WorkspaceScreenContent
+    <WorkspaceScreenRouteBoundary
       serverId={serverId}
       workspaceId={workspaceId}
       isRouteFocused={isRouteFocused ?? navigationFocused}
@@ -1555,12 +1624,6 @@ function WorkspaceScreenContent({
     [workspaceId],
   );
   const workspaceDescriptor = useWorkspace(normalizedServerId, normalizedWorkspaceId);
-  useEffect(() => {
-    if (!normalizedServerId || !normalizedWorkspaceId || workspaceDescriptor) return;
-    void getHostRuntimeStore()
-      .prepareWorkspaceRoute(normalizedServerId, normalizedWorkspaceId)
-      .catch(() => undefined);
-  }, [normalizedServerId, normalizedWorkspaceId, workspaceDescriptor]);
   const workspaceScripts = getWorkspaceScripts(workspaceDescriptor);
   const { handleRetryHost, handleManageHost, handleDismissMissingWorkspace } =
     useWorkspaceRouteActions(normalizedServerId);

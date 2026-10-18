@@ -27,6 +27,18 @@ export type WorkspaceRouteState =
   | { kind: "recoveryUnavailable"; hostName: string; message: string }
   | { kind: "recoveryInspectionFailed"; hostName: string; error: string };
 
+/**
+ * Keep workspace-dependent hooks and native renderers out of the route while
+ * its descriptor is still being restored. The route gate is deliberately the
+ * only mounted surface until the state is ready.
+ */
+export function shouldMountWorkspaceContent(input: {
+  workspace: WorkspaceDescriptor | null;
+  state: WorkspaceRouteState;
+}): boolean {
+  return input.workspace !== null && input.state.kind === "ready";
+}
+
 export function resolveWorkspaceRouteState(input: {
   hostName: string;
   connectionStatus: HostRuntimeConnectionStatus;

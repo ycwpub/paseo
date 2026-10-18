@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
-import { resolveWorkspaceRouteState } from "./workspace-route-state";
+import {
+  resolveWorkspaceRouteState,
+  shouldMountWorkspaceContent,
+  type WorkspaceRouteState,
+} from "./workspace-route-state";
 
 function createWorkspaceDescriptor(): WorkspaceDescriptor {
   return {
@@ -169,5 +173,26 @@ describe("resolveWorkspaceRouteState", () => {
         recovery: recoverable,
       }),
     ).toEqual({ kind: "ready" });
+  });
+});
+
+describe("shouldMountWorkspaceContent", () => {
+  it("only mounts the workspace-dependent tree after the route is ready", () => {
+    const ready: WorkspaceRouteState = { kind: "ready" };
+    const reconnecting: WorkspaceRouteState = {
+      kind: "reconnecting",
+      hostName: "Laptop",
+      connectionStatus: "offline",
+      lastError: "transport closed",
+    };
+    const loading: WorkspaceRouteState = { kind: "loading", hostName: "Laptop" };
+
+    expect(
+      shouldMountWorkspaceContent({ workspace: createWorkspaceDescriptor(), state: ready }),
+    ).toBe(true);
+    expect(
+      shouldMountWorkspaceContent({ workspace: createWorkspaceDescriptor(), state: reconnecting }),
+    ).toBe(false);
+    expect(shouldMountWorkspaceContent({ workspace: null, state: loading })).toBe(false);
   });
 });

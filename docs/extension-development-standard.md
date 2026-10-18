@@ -224,6 +224,10 @@ expired, revoked, or missing required scopes.
 The global authorization dialog must clear itself after any subsequent live check reports that all
 configured bot grants are valid; it must never leave a stale “已失效” dialog that leads users to
 reuse an old browser authorization URL.
+OAuth health checks and refreshes must distinguish definitive authorization failures from transport
+failures. `ENETUNREACH`, DNS errors, timeouts, connection resets, and Lark 5xx responses preserve
+the stored credential and surface “校验暂时失败”; only explicit invalid, revoked, expired, or
+missing-scope responses may delete the credential and request authorization again.
 OAuth authorization state is a one-time capability with a 15-minute TTL. It must be stored in the
 same private Lark OAuth store as the credentials so a desktop-managed daemon restart, including a
 test/production desktop build handoff, does not invalidate an in-progress browser authorization.
@@ -255,6 +259,13 @@ TRAE sessions must not inherit shared MCP entries whose stdio command, arguments
 points into Codex desktop bundles; those entries can invoke Codex LaunchServices from a TRAE
 conversation. Explicit per-agent MCP configuration remains available, while shared Codex-only
 resources stay provider-scoped.
+The native App entrypoint must install the React Native `navigator` shape before importing Expo
+Router. Android route evaluation can load `@xterm/headless` before `_layout` runs, and its platform
+probe calls `navigator.userAgent.includes`; a late polyfill crashes the release App at startup.
+Workspace routes must also keep the workspace-dependent terminal, timeline, and tab renderer tree
+unmounted until the workspace descriptor and route state are ready. Loading, reconnecting, and
+recovery states must render only the lightweight route gate so native workspace hooks cannot run
+against an incomplete descriptor during Android startup.
 
 For Project settings, the managed `projectRootPath` is the **Project 产物目录** used for Paseo-owned
 configuration, workspace records, and process artifacts. It is distinct from
@@ -385,6 +396,9 @@ parallel plugin lifecycle.
      compatibility and diagnostics surface.
 5. One plugin ID has one visible row and one user-facing enable/uninstall lifecycle. Runtime status,
    source, logs, and declarative resources are displayed on that row.
+   Plugin catalogs are untrusted runtime data: malformed or null entries are discarded before
+   sidebar key extraction, and native sortable plugin lists tolerate a transient missing row during
+   Android workspace hydration.
 6. New plugin capabilities must be added to the unified manifest, summary, service, and page instead
    of adding a new top-level plugin service, store, list RPC, or settings section.
 

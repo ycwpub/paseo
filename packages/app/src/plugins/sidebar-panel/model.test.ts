@@ -4,6 +4,7 @@ import {
   installedPluginEntryKey,
   resolveInstalledPluginEntries,
   resolvePluginAppSelection,
+  type InstalledPluginEntry,
 } from "@/plugins/sidebar-panel/model";
 import { usePluginAppPanelStore } from "@/plugins/sidebar-panel/selection-store";
 
@@ -78,6 +79,18 @@ describe("plugin sidebar panel model", () => {
     expect(resolveInstalledPluginEntries([legacyPlugin])).toEqual([
       { plugin: legacyPlugin, app: null },
     ]);
+  });
+
+  it("drops malformed plugin entries before the sidebar key extractor sees them", () => {
+    const malformed = undefined as unknown as PluginSummary;
+
+    expect(resolveInstalledPluginEntries([malformed, plugin("Valid")])).toEqual([
+      { plugin: plugin("Valid"), app: plugin("Valid").enabled ? plugin("Valid").apps?.[0] : null },
+    ]);
+  });
+
+  it("returns an empty key for a malformed runtime entry", () => {
+    expect(installedPluginEntryKey({} as InstalledPluginEntry)).toBe("");
   });
 
   it("applies the persisted plugin order and appends newly installed plugins", () => {

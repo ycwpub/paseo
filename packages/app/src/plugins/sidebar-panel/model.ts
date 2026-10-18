@@ -14,7 +14,7 @@ export interface InstalledPluginEntry {
 }
 
 export function installedPluginEntryKey(entry: InstalledPluginEntry): string {
-  return entry.plugin.pluginId ?? entry.plugin.id;
+  return entry?.plugin?.pluginId ?? entry?.plugin?.id ?? "";
 }
 
 export function isSamePluginAppSelection(
@@ -36,7 +36,7 @@ export function resolveInstalledPluginEntries(
 ): InstalledPluginEntry[] {
   const entries = (plugins ?? [])
     .flatMap((plugin) => {
-      if (!plugin.installed || !plugin.pluginId) return [];
+      if (!plugin || !plugin.installed || !plugin.pluginId) return [];
       const apps = plugin.apps ?? [];
       return [{ plugin, app: plugin.enabled ? (apps[0] ?? null) : null }];
     })

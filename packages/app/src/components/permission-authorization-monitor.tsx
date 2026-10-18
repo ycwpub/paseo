@@ -3,6 +3,7 @@ import { DEFAULT_LARK_USER_OAUTH_REDIRECT_URI } from "@getpaseo/protocol/message
 import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { isLarkUserOAuthTemporaryError } from "@/screens/settings/channels/lark-permission-error";
 import { AuthorizationNoticeDialog, type AuthorizationNotice } from "./authorization-notice-dialog";
 import { BytedcliLarkAuthMonitor } from "./bytedcli-lark-auth-monitor";
 
@@ -66,11 +67,46 @@ function LarkUserOAuthMonitor({ serverId }: { serverId: string }) {
       const appId = bot.appId?.trim();
       if (!appId) continue;
       const oauth = await client.getLarkUserOAuthStatus({ appId });
-      const requiresAuthorization =
-        Boolean(oauth.error) ||
-        !oauth.status ||
-        oauth.status.needsAuthorization ||
-        !(await client.verifyLarkUserOAuth({ appId })).status?.authorized;
+      if (oauth.error && isLarkUserOAuthTemporaryError(oauth.error)) {
+        setNotice({
+          key: `lark-user-oauth-temporary:${serverId}:${appId}`,
+          title: "飞书授权校验暂时失败",
+          message: `${oauth.error}\n\n本地授权凭证已保留，网络恢复后可重新校验。`,
+          actionLabel: "重新校验",
+          openAuthorization: async () => {
+            const retry = await client.verifyLarkUserOAuth({ appId });
+            if (retry.error) throw new Error(retry.error);
+            if (!retry.status?.authorized) {
+              throw new Error("飞书用户授权仍未校验通过");
+            }
+            setNotice(null);
+          },
+        });
+        return;
+      }
+      let requiresAuthorization =
+        Boolean(oauth.error) || !oauth.status || oauth.status.needsAuthorization;
+      if (!requiresAuthorization) {
+        const verified = await client.verifyLarkUserOAuth({ appId });
+        if (verified.error && isLarkUserOAuthTemporaryError(verified.error)) {
+          setNotice({
+            key: `lark-user-oauth-temporary:${serverId}:${appId}`,
+            title: "飞书授权校验暂时失败",
+            message: `${verified.error}\n\n本地授权凭证已保留，网络恢复后可重新校验。`,
+            actionLabel: "重新校验",
+            openAuthorization: async () => {
+              const retry = await client.verifyLarkUserOAuth({ appId });
+              if (retry.error) throw new Error(retry.error);
+              if (!retry.status?.authorized) {
+                throw new Error("飞书用户授权仍未校验通过");
+              }
+              setNotice(null);
+            },
+          });
+          return;
+        }
+        requiresAuthorization = Boolean(verified.error) || !verified.status?.authorized;
+      }
       if (!requiresAuthorization) continue;
       setNotice({
         key: `lark-user-oauth:${serverId}:${appId}`,

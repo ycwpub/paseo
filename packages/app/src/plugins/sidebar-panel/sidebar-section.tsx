@@ -159,7 +159,8 @@ export function InstalledPluginSidebarSection({
     [serverId, setOrder],
   );
   const keyExtractor = useCallback(
-    (entry: InstalledPluginEntry) => installedPluginEntryKey(entry),
+    (entry: InstalledPluginEntry, index: number) =>
+      installedPluginEntryKey(entry) || `missing-plugin-entry-${index}`,
     [],
   );
   const renderPlugin = useCallback(
@@ -172,6 +173,9 @@ export function InstalledPluginSidebarSection({
       drag: () => void;
       isActive: boolean;
     }) => {
+      if (!entry?.plugin?.pluginId) {
+        return <View />;
+      }
       const selection = resolvePluginAppSelection(serverId, entry);
       const isSelected = isSamePluginAppSelection(selected, selection);
       return (

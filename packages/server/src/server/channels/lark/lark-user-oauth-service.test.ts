@@ -394,6 +394,30 @@ describe("LarkUserOAuthService", () => {
     });
   });
 
+  it("keeps credentials when verification fails because the network is unreachable", async () => {
+    const { service, store } = createHarness({
+      getUserInfo: vi.fn(async () => {
+        throw Object.assign(new Error("fetch failed"), { code: "ENETUNREACH" });
+      }),
+    });
+    store.set({
+      appId: "cli_test",
+      userAccessToken: "u-token-current",
+      refreshToken: "r-token-current",
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      scope: completeScopeGrant,
+      openId: "ou_test",
+      email: "test@example.com",
+      displayName: "张三",
+      authorizedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    await expect(service.verifyAuthorization("cli_test")).rejects.toThrow("暂时失败");
+    expect(store.get("cli_test")).not.toBeNull();
+  });
+
   it("removes invalid credentials and requires a new authorization when refresh fails", async () => {
     const { service, store } = createHarness({
       refreshAccessToken: vi.fn(async () => {
@@ -418,6 +442,30 @@ describe("LarkUserOAuthService", () => {
       LarkUserAuthorizationRequiredError,
     );
     expect(store.get("cli_test")).toBeNull();
+  });
+
+  it("keeps credentials when refresh fails because the network is unreachable", async () => {
+    const { service, store } = createHarness({
+      refreshAccessToken: vi.fn(async () => {
+        throw Object.assign(new Error("fetch failed"), { code: "ENETUNREACH" });
+      }),
+    });
+    store.set({
+      appId: "cli_test",
+      userAccessToken: "u-token-old",
+      refreshToken: "r-token-old",
+      expiresAt: new Date(Date.now() - 1).toISOString(),
+      refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      scope: completeScopeGrant,
+      openId: null,
+      email: null,
+      displayName: null,
+      authorizedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    await expect(service.getValidUserAccessToken("cli_test")).rejects.toThrow("暂时失败");
+    expect(store.get("cli_test")).not.toBeNull();
   });
 
   it("rejects a callback with a mismatched state", async () => {

@@ -17,6 +17,25 @@ function canonicalName(name: string): string {
   return name.trim().toLowerCase();
 }
 
+function isCodexAppPath(value: string): boolean {
+  const normalized = value.toLowerCase().replaceAll("\\", "/");
+  return (
+    normalized.includes("/codex.app/") ||
+    normalized.includes("/codex computer use.app/") ||
+    normalized.includes("/codex desktop.app/")
+  );
+}
+
+function isCodexAppMcpServer(server: McpServer): boolean {
+  if (server.transport.type !== "stdio") return false;
+  return [
+    server.transport.command,
+    ...(server.transport.args ?? []),
+    ...Object.keys(server.transport.env ?? {}),
+    ...Object.values(server.transport.env ?? {}),
+  ].some(isCodexAppPath);
+}
+
 function isValidSlashCommandName(name: string): boolean {
   const trimmed = name.trim();
   return trimmed.length > 0 && !/[\s/]/u.test(trimmed);
@@ -68,6 +87,7 @@ export function withSharedMcpServers(
 
   for (const server of servers) {
     if (!server.enabled || (selected && !selected.has(server.id))) continue;
+    if (config.provider === "traecli" && isCodexAppMcpServer(server)) continue;
     const name = server.name.trim();
     const canonical = canonicalName(name);
     if (!name || RESERVED_RUNTIME_MCP_SERVER_NAMES.has(canonical) || occupiedNames.has(canonical)) {

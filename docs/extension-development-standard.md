@@ -248,6 +248,13 @@ A connected client may upgrade its physical transport from Relay to direct witho
 logical `online` state. Host runtime must advance the connection epoch for that transport change so
 directory hydration interrupted on the closing Relay socket is superseded and retried on the direct
 socket. A green Host indicator alone must not leave Project and Workspace replicas permanently empty.
+Project-scoped configuration readers in the App must only issue requests while the Host is online and
+must include that connection epoch in their query identity, so a transient transport failure cannot
+freeze a fallback view such as the first configured Project directory.
+TRAE sessions must not inherit shared MCP entries whose stdio command, arguments, or environment
+points into Codex desktop bundles; those entries can invoke Codex LaunchServices from a TRAE
+conversation. Explicit per-agent MCP configuration remains available, while shared Codex-only
+resources stay provider-scoped.
 
 For Project settings, the managed `projectRootPath` is the **Project 产物目录** used for Paseo-owned
 configuration, workspace records, and process artifacts. It is distinct from

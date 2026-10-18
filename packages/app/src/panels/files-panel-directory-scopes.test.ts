@@ -124,6 +124,25 @@ describe("resolveFilesPanelDirectoryScopes", () => {
     ]);
   });
 
+  it("keeps every configured multiple-project directory with a full-width home prefix", () => {
+    const scopes = resolveFilesPanelDirectoryScopes({
+      workspace: workspace({
+        workspaceDirectory: "/Users/test/go/src",
+      }),
+      projectConfig: {
+        directoryMode: "multiple",
+        directories: {
+          project: ["～/go/src", "～/python"],
+        },
+      },
+    });
+
+    expect(scopes.find((scope) => scope.id === "projectDirectories")?.roots).toEqual([
+      "~/go/src",
+      "~/python",
+    ]);
+  });
+
   it("uses the absolute managed Workspace path for the default directory", () => {
     const scopes = resolveFilesPanelDirectoryScopes({
       workspace: workspace(),

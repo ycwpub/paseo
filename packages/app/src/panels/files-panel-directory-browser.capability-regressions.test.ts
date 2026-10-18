@@ -7,6 +7,14 @@ const source = readFileSync(
 );
 
 describe("files panel directory root selector", () => {
+  it("refetches Project configuration after the Host connection epoch changes", () => {
+    expect(source).toContain("useHostRuntimeSnapshot");
+    expect(source).toContain("runtimeSnapshot?.connectionEpoch");
+    expect(source).toMatch(
+      /queryKey:\s*\[[\s\S]*"files-panel-project-config"[\s\S]*runtimeSnapshot\?\.connectionEpoch/u,
+    );
+  });
+
   it("uses a dropdown when the selected directory type has multiple roots", () => {
     expect(source).toContain("<SelectField<number>");
     expect(source).toContain('testID="files-panel-directory-root-select"');

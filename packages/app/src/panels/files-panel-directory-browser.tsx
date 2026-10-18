@@ -12,7 +12,7 @@ import { useFetchQuery } from "@/data/query";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelPresentation } from "@/panels/panel-registry";
 import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatProjectResourceDirectoryPath } from "@/utils/project-resource-directories";
@@ -49,6 +49,7 @@ export function FilesPanelDirectoryBrowser({
 }: FilesPanelDirectoryBrowserProps) {
   const workspace = useWorkspace(serverId, workspaceId);
   const client = useHostRuntimeClient(serverId);
+  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
   const [selectedScopeId, setSelectedScopeId] = useState<FilesPanelDirectoryScopeId>("project");
   const [selectedRootIndex, setSelectedRootIndex] = useState(0);
 
@@ -58,8 +59,9 @@ export function FilesPanelDirectoryBrowser({
       serverId,
       workspace?.projectId,
       workspace?.projectRootPath,
+      runtimeSnapshot?.connectionEpoch,
     ],
-    enabled: Boolean(client && workspace),
+    enabled: Boolean(client && workspace && runtimeSnapshot?.connectionStatus === "online"),
     dataShape: "value",
     queryFn: async () => {
       if (!client || !workspace) return null;

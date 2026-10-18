@@ -19,6 +19,25 @@ function makeMcpServer(id: string, name: string): McpServer {
   };
 }
 
+function makeCodexAppMcpServer(): McpServer {
+  const timestamp = Date.now();
+  return {
+    id: "mcp-codex-node-repl",
+    name: "node_repl",
+    enabled: true,
+    transport: {
+      type: "stdio",
+      command: "/Applications/Codex.app/Contents/Resources/cua_node/bin/node_repl",
+      env: {
+        NODE_REPL_NODE_PATH: "/Applications/Codex.app/Contents/Resources/cua_node/bin/node",
+      },
+    },
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    originalJson: '{"__paseoImported":true}',
+  };
+}
+
 function makeSkill(id: string, name: string): Skill {
   const timestamp = Date.now();
   return {
@@ -35,6 +54,30 @@ function makeSkill(id: string, name: string): Skill {
 }
 
 describe("shared agent resources", () => {
+  test("does not merge Codex App MCP resources into TRAE sessions", () => {
+    const codexAppMcp = makeCodexAppMcpServer();
+
+    expect(
+      withSharedMcpServers({ provider: "traecli", cwd: "/tmp/repo" }, [
+        codexAppMcp,
+        makeMcpServer("mcp-db", "db"),
+      ]).mcpServers,
+    ).toEqual({
+      db: { type: "http", url: "http://127.0.0.1/mcp-db" },
+    });
+    expect(
+      withSharedMcpServers({ provider: "codex", cwd: "/tmp/repo" }, [codexAppMcp]).mcpServers,
+    ).toEqual({
+      node_repl: {
+        type: "stdio",
+        command: "/Applications/Codex.app/Contents/Resources/cua_node/bin/node_repl",
+        env: {
+          NODE_REPL_NODE_PATH: "/Applications/Codex.app/Contents/Resources/cua_node/bin/node",
+        },
+      },
+    });
+  });
+
   test("filters shared MCP servers by session selection", () => {
     const config = withSharedMcpServers(
       { provider: "codex", cwd: "/tmp/repo" },

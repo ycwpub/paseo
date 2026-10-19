@@ -533,6 +533,7 @@ export async function startLocalRelayServer(input: {
           response.writeHead(upstreamResponse.status, {
             ...(contentType ? { "content-type": contentType } : {}),
             ...(contentDisposition ? { "content-disposition": contentDisposition } : {}),
+            "access-control-allow-origin": "*",
             "cache-control": "no-store",
           });
           response.end(body);

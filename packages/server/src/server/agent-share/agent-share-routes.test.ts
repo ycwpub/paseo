@@ -46,6 +46,30 @@ describe("Agent share HTTP routes", () => {
     expect((response.body as Buffer).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   });
 
+  it("scales oversized PNG long images below Sharp's dimension limit", async () => {
+    const store = new AgentShareStore({
+      directory: mkdtempSync(path.join(tmpdir(), "paseo-agent-share-large-route-")),
+      idFactory: () => "shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890",
+    });
+    const snapshot = store.create({
+      agentId: "agent-large",
+      title: "超长会话",
+      messages: Array.from({ length: 2_000 }, (_, index) => ({
+        role: index % 2 === 0 ? "user" : "assistant",
+        text: `消息 ${index + 1}`,
+        timestamp: "2026-10-17T00:00:00.000Z",
+      })) as Array<{
+        role: "user" | "assistant";
+        text: string;
+        timestamp: string;
+      }>,
+    });
+    const response = await createAgentShareHttpResponse(store, snapshot.id, "image");
+    expect(response.status).toBe(200);
+    expect(Buffer.isBuffer(response.body)).toBe(true);
+    expect((response.body as Buffer).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  });
+
   it("returns 404 for missing and invalid share IDs", async () => {
     const { store } = createStore();
     const html = await createAgentShareHttpResponse(store, "shr_missing", "html");

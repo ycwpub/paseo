@@ -375,6 +375,15 @@ test("proxies read-only share routes to the daemon HTTP server", async () => {
     controllers.push(relay);
     const body = await getHttpBuffer(`http://${relay.connectEndpoint}/share/shr_test/image.png`);
     expect(body.subarray(0, 2)).toEqual(Buffer.from([0x89, 0x50]));
+    const headers = await new Promise<http.IncomingHttpHeaders>((resolve, reject) => {
+      http
+        .get(`http://${relay.connectEndpoint}/share/shr_test/image.png`, (response) => {
+          response.resume();
+          response.once("end", () => resolve(response.headers));
+        })
+        .once("error", reject);
+    });
+    expect(headers["access-control-allow-origin"]).toBe("*");
   } finally {
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }

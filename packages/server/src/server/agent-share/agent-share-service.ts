@@ -52,10 +52,7 @@ export function resolveAgentShareRelayBaseUrl(
 ): string | null {
   if (!relay?.enabled) return null;
   const localEndpoint = relay.local?.enabled ? relay.local.publicEndpoint : undefined;
-  const endpoint = localEndpoint ?? relay.publicEndpoint;
-  if (!endpoint) return null;
-  const useTls = localEndpoint ? false : relay.publicUseTls === true;
-  return `${useTls ? "https" : "http"}://${endpoint}`;
+  return localEndpoint ? `http://${localEndpoint}` : null;
 }
 
 export class AgentShareService {

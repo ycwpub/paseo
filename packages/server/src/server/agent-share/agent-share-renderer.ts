@@ -6,6 +6,7 @@ const SVG_WIDTH = 1080;
 const SVG_PADDING = 56;
 const SVG_LINE_HEIGHT = 30;
 const SVG_TEXT_WIDTH = 58;
+const MAX_PNG_DIMENSION = 32_767;
 
 function escapeMarkup(value: string): string {
   return value
@@ -211,7 +212,12 @@ ${cards.join("\n")}
 }
 
 export async function renderAgentSharePng(snapshot: AgentShareSnapshot): Promise<Buffer> {
-  return sharp(Buffer.from(renderAgentShareSvg(snapshot), "utf8"))
-    .png()
-    .toBuffer();
+  const svg = renderAgentShareSvg(snapshot);
+  const heightMatch = svg.match(/<svg[^>]*\sheight="(\d+)"/u);
+  const height = heightMatch ? Number(heightMatch[1]) : 0;
+  const boundedSvg =
+    height > MAX_PNG_DIMENSION
+      ? svg.replace(`height="${height}"`, `height="${MAX_PNG_DIMENSION}"`)
+      : svg;
+  return sharp(Buffer.from(boundedSvg, "utf8")).png().toBuffer();
 }

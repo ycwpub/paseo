@@ -77,7 +77,7 @@ describe("AgentShareSession", () => {
         publicEndpoint: "relay.example.test:443",
         publicUseTls: true,
       }),
-    ).toBe("https://relay.example.test:443");
+    ).toBeNull();
   });
 
   it("creates a snapshot and returns static page and image URLs", async () => {

@@ -18,6 +18,20 @@ const SECURITY_HEADERS = {
   "X-Robots-Tag": "noindex, nofollow, noarchive",
 } as const;
 
+function renderRevokedShareHtml(): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <title>分享已被撤销</title>
+  <style>body{margin:0;padding:48px 24px;background:#f4f5f7;color:#172033;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}main{max-width:720px;margin:0 auto;padding:32px;border:1px solid #d9dee8;border-radius:16px;background:#fff}h1{margin:0 0 12px;font-size:24px}p{margin:0;color:#667085}</style>
+</head>
+<body><main><h1>分享已被撤销</h1><p>该分享链接已失效，无法继续查看。</p></main></body>
+</html>`;
+}
+
 export async function createAgentShareHttpResponse(
   store: AgentShareStore,
   shareId: string,
@@ -25,13 +39,23 @@ export async function createAgentShareHttpResponse(
 ): Promise<AgentShareHttpResponse> {
   const snapshot = store.get(shareId);
   if (!snapshot) {
+    if (format === "html") {
+      return {
+        status: 404,
+        headers: {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/html; charset=utf-8",
+        },
+        body: renderRevokedShareHtml(),
+      };
+    }
     return {
       status: 404,
       headers: {
         ...SECURITY_HEADERS,
         "Content-Type": "text/plain; charset=utf-8",
       },
-      body: "分享不存在或已撤销",
+      body: "分享已被撤销",
     };
   }
   if (format === "image") {
@@ -40,6 +64,7 @@ export async function createAgentShareHttpResponse(
       headers: {
         ...SECURITY_HEADERS,
         "Content-Type": "image/png",
+        "Access-Control-Allow-Origin": "*",
         "Content-Disposition": `inline; filename="paseo-conversation-${snapshot.id}.png"`,
       },
       body: await renderAgentSharePng(snapshot),

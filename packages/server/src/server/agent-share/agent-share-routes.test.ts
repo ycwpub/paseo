@@ -40,6 +40,7 @@ describe("Agent share HTTP routes", () => {
     const response = await createAgentShareHttpResponse(store, snapshot.id, "image");
     expect(response.status).toBe(200);
     expect(response.headers["Content-Type"]).toBe("image/png");
+    expect(response.headers["Access-Control-Allow-Origin"]).toBe("*");
     expect(response.headers["Content-Disposition"]).toContain(".png");
     expect(Buffer.isBuffer(response.body)).toBe(true);
     expect((response.body as Buffer).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
@@ -47,7 +48,14 @@ describe("Agent share HTTP routes", () => {
 
   it("returns 404 for missing and invalid share IDs", async () => {
     const { store } = createStore();
-    expect((await createAgentShareHttpResponse(store, "shr_missing", "html")).status).toBe(404);
-    expect((await createAgentShareHttpResponse(store, "../config", "image")).status).toBe(404);
+    const html = await createAgentShareHttpResponse(store, "shr_missing", "html");
+    expect(html.status).toBe(404);
+    expect(html.headers["Content-Type"]).toContain("text/html");
+    expect(html.body).toContain("分享已被撤销");
+
+    const image = await createAgentShareHttpResponse(store, "../config", "image");
+    expect(image.status).toBe(404);
+    expect(image.headers["Content-Type"]).toContain("text/plain");
+    expect(image.body).toBe("分享已被撤销");
   });
 });

@@ -8,6 +8,10 @@ describe("Agent conversation sharing UI", () => {
   it("gates the share entry and exposes all read-only share actions", () => {
     expect(dialogSource).toContain('"agentConversationSharing"');
     expect(dialogSource).toContain("生成分享");
+    expect(dialogSource).toContain("生成图片");
+    expect(dialogSource).toContain("复制图片到剪切板");
+    expect(dialogSource).toContain('shareMode === "link"');
+    expect(dialogSource).toContain("copyImageToClipboard");
     expect(dialogSource).toContain("复制链接");
     expect(dialogSource).toContain("查看静态页面");
     expect(dialogSource).toContain("打开长图");

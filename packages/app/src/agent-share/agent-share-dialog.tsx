@@ -7,9 +7,48 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { getDesktopHost } from "@/desktop/host";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { openExternalUrl } from "@/utils/open-external-url";
+
+type ShareMode = "link" | "image";
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("无法读取图片数据"));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("无法读取图片数据"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function copyImageToClipboard(imageUrl: string): Promise<void> {
+  const response = await fetch(imageUrl);
+  if (!response.ok) {
+    throw new Error(`图片下载失败（HTTP ${response.status}）`);
+  }
+  const blob = await response.blob();
+  const imageDataUrl = await blobToDataUrl(blob);
+  const copyElement = getDesktopHost()?.browser?.copyElement;
+  if (typeof copyElement === "function" && (await copyElement({ imageDataUrl }))) {
+    return;
+  }
+
+  if (
+    typeof navigator !== "undefined" &&
+    typeof navigator.clipboard?.write === "function" &&
+    typeof ClipboardItem !== "undefined"
+  ) {
+    await navigator.clipboard.write([new ClipboardItem({ [blob.type || "image/png"]: blob })]);
+    return;
+  }
+
+  throw new Error("当前平台不支持复制图片到剪切板");
+}
 
 export function AgentShareControl({ serverId, agentId }: { serverId: string; agentId: string }) {
   const supported = useHostFeature(serverId, "agentConversationSharing");
@@ -20,6 +59,7 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [includeDetails, setIncludeDetails] = useState(false);
+  const [shareMode, setShareMode] = useState<ShareMode>("link");
   const header = useMemo<SheetHeader>(() => ({ title: "分享会话" }), []);
   const open = useCallback(() => setVisible(true), []);
   const close = useCallback(() => setVisible(false), []);
@@ -76,6 +116,17 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
     }
   }, [share]);
 
+  const copyImage = useCallback(async () => {
+    if (!share) return;
+    try {
+      await copyImageToClipboard(share.imageUrl);
+      setNotice("图片已复制到剪切板");
+      setError(null);
+    } catch (copyError) {
+      setError(copyError instanceof Error ? copyError.message : String(copyError));
+    }
+  }, [share]);
+
   const revoke = useCallback(async () => {
     if (!client || !share) return;
     setPending("delete");
@@ -115,28 +166,56 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
           </Text>
           {error ? <Alert variant="error" title="分享操作失败" description={error} /> : null}
           {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+          <View style={styles.modeOptions}>
+            <Button
+              size="sm"
+              variant={shareMode === "link" ? "secondary" : "outline"}
+              onPress={() => setShareMode("link")}
+            >
+              分享链接
+            </Button>
+            <Button
+              size="sm"
+              variant={shareMode === "image" ? "secondary" : "outline"}
+              onPress={() => setShareMode("image")}
+            >
+              生成图片
+            </Button>
+          </View>
           {share ? (
             <View style={styles.shareCard}>
               <Text style={styles.title}>{share.title}</Text>
-              <Text
-                selectable
-                accessibilityRole="link"
-                onPress={openPage}
-                style={styles.link}
-                testID="agent-share-link"
-              >
-                {share.url}
-              </Text>
+              {shareMode === "link" ? (
+                <Text
+                  selectable
+                  accessibilityRole="link"
+                  onPress={openPage}
+                  style={styles.link}
+                  testID="agent-share-link"
+                >
+                  {share.url}
+                </Text>
+              ) : (
+                <Text style={styles.hint}>图片已生成，可直接复制到剪切板后粘贴。</Text>
+              )}
               <Text style={styles.hint}>
                 创建时间：{new Date(share.createdAt).toLocaleString()}
               </Text>
               <View style={styles.actions}>
-                <Button size="sm" variant="outline" onPress={copyLink}>
-                  复制链接
-                </Button>
-                <Button size="sm" variant="outline" onPress={openPage}>
-                  查看静态页面
-                </Button>
+                {shareMode === "link" ? (
+                  <>
+                    <Button size="sm" variant="outline" onPress={copyLink}>
+                      复制链接
+                    </Button>
+                    <Button size="sm" variant="outline" onPress={openPage}>
+                      查看静态页面
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="outline" onPress={copyImage}>
+                    复制图片到剪切板
+                  </Button>
+                )}
                 <Button size="sm" variant="outline" onPress={openImage}>
                   打开长图
                 </Button>
@@ -222,6 +301,10 @@ const styles = StyleSheet.create((theme) => ({
   detailOption: {
     flexDirection: "row",
     alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  modeOptions: {
+    flexDirection: "row",
     gap: theme.spacing[2],
   },
   detailOptionText: {

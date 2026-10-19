@@ -108,7 +108,7 @@ describe("AgentShareSession", () => {
     expect(store.get("shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890")?.messages).toHaveLength(2);
   });
 
-  it("returns a visible error for a missing Agent", async () => {
+  it("creates a share from persisted timeline rows when the live Agent is gone", async () => {
     const { messages, session } = createFixture();
     await session.handleCreate({
       type: "agent.share.create.request",
@@ -119,8 +119,10 @@ describe("AgentShareSession", () => {
       type: "agent.share.create.response",
       payload: {
         requestId: "create-missing",
-        share: null,
-        error: "Agent missing 不存在",
+        share: {
+          title: "Paseo 会话",
+        },
+        error: null,
       },
     });
   });

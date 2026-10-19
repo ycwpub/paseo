@@ -1283,7 +1283,7 @@ export class Session {
         }),
         agentSource: {
           getAgent: (agentId) => this.agentManager.getAgent(agentId),
-          getTimelineRows: (agentId) => this.agentManager.getTimelineRows(agentId),
+          getTimelineRows: (agentId) => this.agentManager.getTimelineRowsForShare(agentId),
         },
         getBaseUrl: () =>
           resolveAgentShareRelayBaseUrl(this.daemonRuntimeConfig?.getRelayConfig()) ??

@@ -66,14 +66,14 @@ export class AgentShareService {
     options: { includeDetails?: boolean } = {},
   ): Promise<AgentShareDescriptor> {
     const agent = this.options.agentSource.getAgent(agentId);
-    if (!agent || agent.internal) throw new Error(`Agent ${agentId} 不存在`);
+    if (agent?.internal) throw new Error(`Agent ${agentId} 不存在`);
     const baseUrl = this.options.getBaseUrl();
     if (!baseUrl) throw new Error("当前 Host 未监听 TCP 地址，无法生成 HTTP 分享链接");
     const rows = await this.options.agentSource.getTimelineRows(agentId);
     const projected = projectTimelineRows({ rows, mode: "projected" });
     const snapshot = this.options.store.create({
       agentId,
-      title: agent.config.title?.trim() || "Paseo 会话",
+      title: agent?.config.title?.trim() || "Paseo 会话",
       messages: buildAgentShareMessages(projected, options),
     });
     const root = `${baseUrl.replace(/\/+$/u, "")}/share/${encodeURIComponent(snapshot.id)}`;

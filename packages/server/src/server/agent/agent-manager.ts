@@ -1303,6 +1303,19 @@ export class AgentManager {
     return this.timelineStore.getRows(id);
   }
 
+  /**
+   * Reads committed conversation history for immutable shares without requiring
+   * the live Agent session to still be registered.
+   */
+  async getTimelineRowsForShare(id: string): Promise<AgentTimelineRow[]> {
+    const normalizedId = validateAgentId(id, "getTimelineRowsForShare");
+    if (this.durableTimelineStore) {
+      return await this.durableTimelineStore.getCommittedRows(normalizedId);
+    }
+    const agent = this.agents.get(normalizedId);
+    return agent ? this.timelineStore.getRows(normalizedId) : [];
+  }
+
   fetchTimeline(id: string, options?: AgentTimelineFetchOptions): AgentTimelineFetchResult {
     this.requireAgent(id);
     return this.timelineStore.fetch(id, options);

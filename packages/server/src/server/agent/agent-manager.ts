@@ -1310,7 +1310,10 @@ export class AgentManager {
   async getTimelineRowsForShare(id: string): Promise<AgentTimelineRow[]> {
     const normalizedId = validateAgentId(id, "getTimelineRowsForShare");
     if (this.durableTimelineStore) {
-      return await this.durableTimelineStore.getCommittedRows(normalizedId);
+      const durableRows = await this.durableTimelineStore.getCommittedRows(normalizedId);
+      if (durableRows.length > 0) {
+        return durableRows;
+      }
     }
     const agent = this.agents.get(normalizedId);
     return agent ? this.timelineStore.getRows(normalizedId) : [];

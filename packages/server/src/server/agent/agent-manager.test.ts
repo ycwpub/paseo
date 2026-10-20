@@ -653,6 +653,17 @@ test("uses an injected timeline store without making it a production requirement
     await expect(manager.getTimelineRows(agent.id)).resolves.toContainEqual(
       expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),
     );
+    await store.deleteAgent(agent.id);
+    await expect(manager.getTimelineRowsForShare(agent.id)).resolves.toContainEqual(
+      expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),
+    );
+    await store.bulkInsert(agent.id, [
+      {
+        seq: 1,
+        timestamp: new Date().toISOString(),
+        item: { type: "assistant_message", text: "stored" },
+      },
+    ]);
     await manager.closeAgent(agent.id);
     await expect(manager.getTimelineRowsForShare(agent.id)).resolves.toContainEqual(
       expect.objectContaining({ item: { type: "assistant_message", text: "stored" } }),

@@ -128,6 +128,47 @@ describe("Agent conversation shares", () => {
     expect(messages.map((message) => message.text)).toEqual(["问题", "答案"]);
   });
 
+  it("hides intermediate assistant progress by default and separates it when enabled", () => {
+    const rows = [
+      {
+        seq: 1,
+        timestamp: "2026-10-16T23:50:00.000Z",
+        item: { type: "user_message" as const, text: "问题" },
+      },
+      {
+        seq: 2,
+        timestamp: "2026-10-16T23:51:00.000Z",
+        item: { type: "assistant_message" as const, text: "正在分析问题" },
+      },
+      {
+        seq: 3,
+        timestamp: "2026-10-16T23:52:00.000Z",
+        item: { type: "reasoning" as const, text: "分析过程" },
+      },
+      {
+        seq: 4,
+        timestamp: "2026-10-16T23:53:00.000Z",
+        item: { type: "assistant_message" as const, text: "最终答案" },
+      },
+    ];
+
+    expect(buildAgentShareMessages(rows).map((message) => [message.role, message.text])).toEqual([
+      ["user", "问题"],
+      ["assistant", "最终答案"],
+    ]);
+    expect(
+      buildAgentShareMessages(rows, { includeDetails: true }).map((message) => [
+        message.role,
+        message.text,
+      ]),
+    ).toEqual([
+      ["user", "问题"],
+      ["reasoning", "正在分析问题"],
+      ["reasoning", "分析过程"],
+      ["assistant", "最终答案"],
+    ]);
+  });
+
   it("renders escaped static HTML with no script or mutation surface", () => {
     const snapshot = {
       version: 1 as const,
@@ -137,7 +178,7 @@ describe("Agent conversation shares", () => {
       createdAt: "2026-10-17T00:00:00.000Z",
       messages: [
         {
-          role: "user" as const,
+          role: "assistant" as const,
           text: "<script>alert('x')</script>",
           timestamp: "2026-10-16T23:58:00.000Z",
         },
@@ -150,6 +191,7 @@ describe("Agent conversation shares", () => {
     expect(html).not.toContain("<form");
     expect(html).not.toContain("WebSocket");
     expect(html).toContain("仅供阅读");
+    expect(html).toContain("最终结果");
   });
 
   it("renders one tall script-free SVG source with escaped text", () => {

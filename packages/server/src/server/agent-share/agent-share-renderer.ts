@@ -51,12 +51,17 @@ export interface AgentShareRenderOptions {
 function rowToShareMessage(
   row: AgentShareTimelineEntry,
   options: AgentShareRenderOptions,
+  isFinalAssistant: boolean,
 ): AgentShareMessage | null {
   const { item } = row;
   switch (item.type) {
     case "user_message":
       return { role: "user", text: item.text, timestamp: row.timestamp };
     case "assistant_message":
+      if (!isFinalAssistant) {
+        if (!options.includeDetails) return null;
+        return { role: "reasoning", text: item.text, timestamp: row.timestamp };
+      }
       return { role: "assistant", text: item.text, timestamp: row.timestamp };
     case "reasoning":
       if (!options.includeDetails) return null;
@@ -87,8 +92,25 @@ export function buildAgentShareMessages(
   rows: readonly AgentShareTimelineEntry[],
   options: AgentShareRenderOptions = {},
 ): AgentShareMessage[] {
-  return rows.flatMap((row) => {
-    const message = rowToShareMessage(row, options);
+  const finalAssistantIndexes = new Set<number>();
+  let lastAssistantIndex: number | null = null;
+  const markLastAssistant = () => {
+    if (lastAssistantIndex !== null) {
+      finalAssistantIndexes.add(lastAssistantIndex);
+    }
+    lastAssistantIndex = null;
+  };
+  rows.forEach((row, index) => {
+    if (row.item.type === "user_message") {
+      markLastAssistant();
+    } else if (row.item.type === "assistant_message") {
+      lastAssistantIndex = index;
+    }
+  });
+  markLastAssistant();
+
+  return rows.flatMap((row, index) => {
+    const message = rowToShareMessage(row, options, finalAssistantIndexes.has(index));
     return message && message.text.trim()
       ? [{ ...message, text: redactShareText(message.text) }]
       : [];
@@ -100,7 +122,7 @@ function roleLabel(role: AgentShareMessage["role"]): string {
     case "user":
       return "用户";
     case "assistant":
-      return "助手";
+      return "最终结果";
     case "reasoning":
       return "思考";
     case "tool":

@@ -65,6 +65,20 @@ describe("resolveFilesPanelDirectoryScopes", () => {
     ]);
   });
 
+  it("uses the registered single project directory when the workspace path is empty", () => {
+    const scopes = resolveFilesPanelDirectoryScopes({
+      workspace: workspace({
+        workspaceDirectory: "",
+        projectSourceDirectory: "/Users/test/code/single-project",
+      }),
+      projectConfig: undefined,
+    });
+
+    expect(scopes.find((scope) => scope.id === "projectDirectories")?.roots).toEqual([
+      "/Users/test/code/single-project",
+    ]);
+  });
+
   it("splits the explorer into the five Project-aware directory scopes", () => {
     expect(
       resolveFilesPanelDirectoryScopes({

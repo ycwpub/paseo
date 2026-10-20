@@ -4075,6 +4075,10 @@ export const WorkspaceDescriptorPayloadSchema = z
     // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
     projectCustomIconRevision: z.string().nullable().optional(),
     projectRootPath: z.string(),
+    // COMPAT(projectSourceDirectory): added on 2026-10-21. This is the
+    // registered single-directory Project path, or the managed Project path
+    // for multi-directory Projects.
+    projectSourceDirectory: z.string().optional(),
     workspaceDirectory: z.string().optional(),
     // COMPAT(worktreeSlug): added in v0.2.6, remove optional after 2027-01-31.
     // Present only for Paseo-owned worktrees; this is the basename of their root directory.

@@ -162,7 +162,8 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
       >
         <View style={styles.content}>
           <Text style={styles.description}>
-            生成当前会话的只读静态快照。快照不会随后续对话更新，拥有链接的人可以查看内容。
+            生成当前会话的只读静态快照。默认只包含问题和最终结果；开启下方选项后，额外包含思考过程和工具调用。
+            快照不会随后续对话更新，拥有链接的人可以查看内容。
           </Text>
           {error ? <Alert variant="error" title="分享操作失败" description={error} /> : null}
           {notice ? <Text style={styles.notice}>{notice}</Text> : null}

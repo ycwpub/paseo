@@ -111,7 +111,11 @@ export function resolveConfiguredProjectDirectories(input: {
   const configuredPaths = resolvePaseoProjectDirectoryEntries(input.projectConfig?.directories)
     .project.filter((entry) => entry.enabled)
     .map((entry) => entry.path);
-  return resolveProjectResourceDirectoryList(input, configuredPaths);
+  const projectRoot =
+    (input.projectConfig?.directoryMode ?? "single") === "single"
+      ? input.context.workspaceDirectory || input.context.projectRoot
+      : input.context.projectRoot;
+  return resolveProjectResourceDirectoryList(input, configuredPaths, projectRoot);
 }
 
 export function resolveProjectResourceDirectories(input: {

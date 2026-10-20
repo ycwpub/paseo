@@ -5499,6 +5499,14 @@ export class Session {
       projectRootPath: resolvedProjectRecord
         ? resolveProjectPath({ paseoHome: this.paseoHome, project: resolvedProjectRecord })
         : workspace.cwd,
+      ...(resolvedProjectRecord
+        ? {
+            projectSourceDirectory: resolveProjectSourceDirectory({
+              paseoHome: this.paseoHome,
+              project: resolvedProjectRecord,
+            }).path,
+          }
+        : {}),
       workspaceDirectory: workspace.cwd,
       worktreeSlug,
       projectKind: (resolvedProjectRecord?.kind ?? "directory") === "git" ? "git" : "non_git",
@@ -5597,6 +5605,14 @@ export class Session {
       projectRootPath: projectRecord
         ? resolveProjectPath({ paseoHome: this.paseoHome, project: projectRecord })
         : result.repoRoot,
+      ...(projectRecord
+        ? {
+            projectSourceDirectory: resolveProjectSourceDirectory({
+              paseoHome: this.paseoHome,
+              project: projectRecord,
+            }).path,
+          }
+        : {}),
       workspaceDirectory: result.workspace.cwd,
       worktreeSlug: basename(result.worktree.worktreePath),
       projectKind: projectRecord?.kind ?? "git",

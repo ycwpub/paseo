@@ -7,6 +7,7 @@ const panelSource = readFileSync(new URL("../panels/agent-panel.tsx", import.met
 describe("Agent conversation sharing UI", () => {
   it("gates the share entry and exposes all read-only share actions", () => {
     expect(dialogSource).toContain('"agentConversationSharing"');
+    expect(dialogSource).toContain("useState(false)");
     expect(dialogSource).toContain("生成分享");
     expect(dialogSource).toContain("生成图片");
     expect(dialogSource).toContain("复制图片到剪切板");

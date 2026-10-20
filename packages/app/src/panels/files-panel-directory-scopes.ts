@@ -77,7 +77,9 @@ export function resolveFilesPanelDirectoryScopes(input: {
 }): FilesPanelDirectoryScope[] {
   const { workspace } = input;
   const projectRoot = normalizePath(workspace.projectRootPath);
-  const workspaceDirectory = normalizePath(workspace.workspaceDirectory);
+  const workspaceDirectory = normalizePath(
+    workspace.projectSourceDirectory ?? workspace.workspaceDirectory,
+  );
   const resourceDirectories = resolveProjectResourceDirectories({
     projectConfig: input.projectConfig,
     context: {
@@ -100,6 +102,12 @@ export function resolveFilesPanelDirectoryScopes(input: {
       workspaceDirectory,
     },
   });
+  const isSingleDirectoryProject = (input.projectConfig?.directoryMode ?? "single") === "single";
+  const projectDirectoryRoots = uniquePaths(
+    isSingleDirectoryProject && configuredProjectDirectories.length === 0
+      ? [workspaceDirectory]
+      : configuredProjectDirectories,
+  );
 
   const automaticAgentKnowledge = resourceDirectories.knowledge.filter(isAgentKnowledgeDirectory);
   const configuredProjectKnowledge = resourceDirectories.knowledge.filter(
@@ -117,7 +125,6 @@ export function resolveFilesPanelDirectoryScopes(input: {
     projectRoot ? joinPath(projectRoot, "knowledge") : "",
     ...configuredProjectKnowledge,
   ]);
-  const isSingleDirectoryProject = (input.projectConfig?.directoryMode ?? "single") === "single";
   const agentKnowledgeRoots = uniquePaths([
     ...resourceDirectories.indexSkill,
     ...automaticAgentKnowledge,
@@ -129,7 +136,7 @@ export function resolveFilesPanelDirectoryScopes(input: {
   const rootsByScope: Record<FilesPanelDirectoryScopeId, string[]> = {
     project: uniquePaths([projectRoot]),
     workspace: workspaceRoots,
-    projectDirectories: uniquePaths(configuredProjectDirectories),
+    projectDirectories: projectDirectoryRoots,
     projectKnowledge: projectKnowledgeRoots,
     agentKnowledge: agentKnowledgeRoots,
   };

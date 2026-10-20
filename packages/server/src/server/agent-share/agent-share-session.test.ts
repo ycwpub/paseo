@@ -11,7 +11,7 @@ import {
 import { AgentShareSession } from "./agent-share-session.js";
 import { AgentShareStore } from "./agent-share-store.js";
 
-function createFixture() {
+function createFixture(options?: { ensureAgentLoaded?: (agentId: string) => Promise<unknown> }) {
   const directory = mkdtempSync(path.join(tmpdir(), "paseo-agent-share-session-"));
   const store = new AgentShareStore({
     directory,
@@ -29,6 +29,13 @@ function createFixture() {
               config: { title: "排查会话" },
             }
           : null,
+      ensureAgentLoaded: options?.ensureAgentLoaded as
+        | ((agentId: string) => Promise<{
+            id: string;
+            internal?: boolean;
+            config: { title?: string | null };
+          } | null>)
+        | undefined,
       getTimelineRows: async () => [
         {
           seq: 1,
@@ -122,6 +129,29 @@ describe("AgentShareSession", () => {
         share: {
           title: "Paseo 会话",
         },
+        error: null,
+      },
+    });
+  });
+
+  it("loads a stored Agent before creating a share when it is not live", async () => {
+    const { messages, session } = createFixture({
+      ensureAgentLoaded: async (agentId) => ({
+        id: agentId,
+        internal: false,
+        config: { title: "已恢复会话" },
+      }),
+    });
+    await session.handleCreate({
+      type: "agent.share.create.request",
+      requestId: "create-loads-agent",
+      agentId: "missing",
+    });
+    expect(messages[0]).toMatchObject({
+      type: "agent.share.create.response",
+      payload: {
+        requestId: "create-loads-agent",
+        share: { title: "已恢复会话" },
         error: null,
       },
     });

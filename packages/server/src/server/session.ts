@@ -1284,6 +1284,12 @@ export class Session {
         agentSource: {
           getAgent: (agentId) => this.agentManager.getAgent(agentId),
           getTimelineRows: (agentId) => this.agentManager.getTimelineRowsForShare(agentId),
+          ensureAgentLoaded: async (agentId) =>
+            ensureAgentLoaded(agentId, {
+              agentManager: this.agentManager,
+              agentStorage: this.agentStorage,
+              logger: this.sessionLogger,
+            }),
         },
         getBaseUrl: () =>
           resolveAgentShareRelayBaseUrl(this.daemonRuntimeConfig?.getRelayConfig()) ??

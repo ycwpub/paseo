@@ -26,6 +26,7 @@ interface AgentShareServiceOptions {
   agentSource: {
     getAgent(agentId: string): ShareableAgent | null;
     getTimelineRows(agentId: string): Promise<AgentTimelineRow[]>;
+    ensureAgentLoaded?(agentId: string): Promise<ShareableAgent | null>;
   };
   getBaseUrl(): string | null;
 }
@@ -62,7 +63,10 @@ export class AgentShareService {
     agentId: string,
     options: { includeDetails?: boolean } = {},
   ): Promise<AgentShareDescriptor> {
-    const agent = this.options.agentSource.getAgent(agentId);
+    const agent =
+      this.options.agentSource.getAgent(agentId) ??
+      (await this.options.agentSource.ensureAgentLoaded?.(agentId)) ??
+      null;
     if (agent?.internal) throw new Error(`Agent ${agentId} 不存在`);
     const baseUrl = this.options.getBaseUrl();
     if (!baseUrl) throw new Error("当前 Host 未监听 TCP 地址，无法生成 HTTP 分享链接");

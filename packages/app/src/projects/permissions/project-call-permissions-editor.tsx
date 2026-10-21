@@ -215,7 +215,8 @@ export function ProjectCallPermissionsEditor({
           <View style={styles.switchCopy}>
             <Text style={styles.label}>Project 外部代理</Text>
             <Text style={styles.hint}>
-              仅 Debian Host 生效。关闭时该 Project 层不拦截；黑名单优先，存在白名单时必须命中。
+              仅 Debian 或 VE Linux Host 生效。关闭时该 Project
+              层不拦截；黑名单优先，存在白名单时必须命中。
             </Text>
           </View>
           <Switch

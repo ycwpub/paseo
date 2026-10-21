@@ -12,6 +12,15 @@ describe("detectDebianExternalProxyCapability", () => {
     ).toEqual({ available: true, reason: "" });
   });
 
+  it("allows VE Linux by its os-release id", () => {
+    expect(
+      detectDebianExternalProxyCapability({
+        platform: "linux",
+        readOsRelease: () => 'NAME="VE Linux"\nID=velinux\n',
+      }),
+    ).toEqual({ available: true, reason: "" });
+  });
+
   it("rejects Ubuntu and other Linux distributions", () => {
     expect(
       detectDebianExternalProxyCapability({
@@ -20,7 +29,7 @@ describe("detectDebianExternalProxyCapability", () => {
       }),
     ).toEqual({
       available: false,
-      reason: "外部代理仅支持 Debian 服务器",
+      reason: "外部代理仅支持 Debian 或 VE Linux 服务器",
     });
   });
 
@@ -36,7 +45,7 @@ describe("detectDebianExternalProxyCapability", () => {
       }),
     ).toEqual({
       available: false,
-      reason: "外部代理仅支持 Debian 服务器",
+      reason: "外部代理仅支持 Debian 或 VE Linux 服务器",
     });
     expect(reads).toBe(0);
   });
@@ -51,7 +60,7 @@ describe("detectDebianExternalProxyCapability", () => {
       }),
     ).toEqual({
       available: false,
-      reason: "无法确认服务器是否为 Debian，外部代理保持关闭",
+      reason: "无法确认服务器是否为 Debian 或 VE Linux，外部代理保持关闭",
     });
     expect(
       detectDebianExternalProxyCapability({
@@ -60,7 +69,7 @@ describe("detectDebianExternalProxyCapability", () => {
       }),
     ).toEqual({
       available: false,
-      reason: "无法确认服务器是否为 Debian，外部代理保持关闭",
+      reason: "无法确认服务器是否为 Debian 或 VE Linux，外部代理保持关闭",
     });
   });
 });

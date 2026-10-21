@@ -147,6 +147,7 @@ describe("ProjectCallAuthorizer", () => {
         expectedRevision: null,
       }).ok,
     ).toBe(true);
+    const auditStore = new ProjectCallAuditStore({ directory: path.join(paseoHome, "audit") });
     const authorizer = new ProjectCallAuthorizer({
       paseoHome,
       isExternalProxyEnabled: () => false,
@@ -154,6 +155,7 @@ describe("ProjectCallAuthorizer", () => {
       projectRegistry: {
         get: async (projectId) => (projectId === project.projectId ? project : null),
       },
+      auditStore,
     });
 
     await expect(
@@ -171,6 +173,14 @@ describe("ProjectCallAuthorizer", () => {
       reason: "policy_disabled",
       matchedRuleId: null,
     });
+
+    expect(
+      new SecurityRequestHistoryStore({ directory: path.join(paseoHome, "audit") }).list({
+        scope: "project",
+        projectId: project.projectId,
+        kind: "external_proxy",
+      }).records,
+    ).toHaveLength(1);
   });
 
   it("requires both global and Project HTTP allowlists and rejects either blacklist", async () => {

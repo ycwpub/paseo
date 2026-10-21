@@ -145,12 +145,8 @@ async function auditWithContext(
       project: projectPolicy,
     },
     invocation,
-    ...(globalPolicy?.enabled === true || projectPolicy?.enabled === true
-      ? {
-          appendAudit: (record: ProjectToolAuditRecord) =>
-            appendAuditRecord(context.paseoHome, context.projectName, record),
-        }
-      : {}),
+    appendAudit: (record: ProjectToolAuditRecord) =>
+      appendAuditRecord(context.paseoHome, context.projectName, record),
   });
 }
 

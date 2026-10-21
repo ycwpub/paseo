@@ -228,4 +228,40 @@ describe("Project tool audit bridge", () => {
       readFileSync(path.join(paseoHome, "audit", "project-tool-audit.jsonl"), "utf8"),
     ).toContain('"parameters":"date"');
   });
+
+  it("records tool history while auditing is disabled without intercepting the call", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-disabled-tool-audit-"));
+    tempDirs.push(paseoHome);
+    const context = createProjectToolAuditLaunchContext({
+      paseoHome,
+      projectId: null,
+      provider: "codex",
+      rootPath: null,
+      agentId: "agent-observed",
+      cwd: paseoHome,
+      hookCliPath: "paseo",
+    });
+
+    await expect(
+      context.projectToolAuditor.audit({
+        provider: "codex",
+        toolName: "exec_command",
+        toolInput: { command: "git status" },
+      }),
+    ).resolves.toMatchObject({
+      allowed: true,
+      hookStatus: "not_run",
+    });
+
+    const history = new SecurityRequestHistoryStore({
+      directory: path.join(paseoHome, "audit"),
+    }).list({ scope: "global", kind: "tool_audit" });
+    expect(history.records).toHaveLength(1);
+    expect(history.records[0]?.requestType).toMatchObject({
+      kind: "tool",
+      provider: "codex",
+      toolName: "exec_command",
+      parameters: "git status",
+    });
+  });
 });

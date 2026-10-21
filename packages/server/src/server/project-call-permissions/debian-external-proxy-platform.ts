@@ -34,7 +34,7 @@ export function detectDebianExternalProxyCapability(
   if (platform !== "linux") {
     return {
       available: false,
-      reason: "外部代理仅支持 Debian 服务器",
+      reason: "外部代理仅支持 Debian 或 VE Linux 服务器",
     };
   }
 
@@ -44,22 +44,22 @@ export function detectDebianExternalProxyCapability(
   } catch {
     return {
       available: false,
-      reason: "无法确认服务器是否为 Debian，外部代理保持关闭",
+      reason: "无法确认服务器是否为 Debian 或 VE Linux，外部代理保持关闭",
     };
   }
 
   const id = parseOsReleaseId(osRelease);
-  if (id === "debian") {
+  if (id === "debian" || id === "velinux") {
     return { available: true, reason: "" };
   }
   if (id) {
     return {
       available: false,
-      reason: "外部代理仅支持 Debian 服务器",
+      reason: "外部代理仅支持 Debian 或 VE Linux 服务器",
     };
   }
   return {
     available: false,
-    reason: "无法确认服务器是否为 Debian，外部代理保持关闭",
+    reason: "无法确认服务器是否为 Debian 或 VE Linux，外部代理保持关闭",
   };
 }

@@ -32,7 +32,7 @@ describe("resolveProjectHttpPermissionAvailability", () => {
       }),
     ).toEqual({
       editable: false,
-      reason: "当前服务器不支持 Debian 外部代理。",
+      reason: "当前服务器不支持 Debian 或 VE Linux 外部代理。",
     });
   });
 });

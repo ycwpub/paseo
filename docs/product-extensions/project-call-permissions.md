@@ -31,14 +31,14 @@ HTTP 规则分别匹配协议、主机、端口、方法和路径。主机匹配
 
 ## 强制执行层
 
-Debian 服务器在 Host“安全”页提供全局 `externalProxy.enabled` 开关，默认关闭。关闭时 Project 子进程
+Debian 或 VE Linux 服务器在 Host“安全”页提供全局 `externalProxy.enabled` 开关，默认关闭。关闭时 Project 子进程
 直接访问网络，不注入代理或 namespace 隔离环境，HTTP 白名单和黑名单不执行；RPC/MCP
 仍可使用 Project 规则授权。开启时，所有 Project 的 Agent、Workflow 和插件子进程都必须
 经过 Project 出站代理，无论该 Project 是否配置了规则。Paseo 更新、飞书连接等不带
 Project 身份的后台流量不经过该代理。
 
-服务器从 `/etc/os-release` 判断 `ID=debian`，并通过
-`server_info.features.projectExternalProxy` 向远端客户端发布能力。非 Debian 服务器强制
+服务器从 `/etc/os-release` 判断 `ID=debian` 或 `ID=velinux`，并通过
+`server_info.features.projectExternalProxy` 向远端客户端发布能力。其他服务器强制
 关闭且拒绝开启配置；不能根据客户端系统推断。全局开关开启但 helper 不可用时，任务启动
 必须 fail-closed。
 
@@ -82,7 +82,7 @@ Claude 通过 Agent SDK `PreToolUse` 回调执行审核；Codex app-server 与 T
 - `unavailable`：用户要求严格模式，但当前平台没有可用的操作系统强制能力。此状态
   必须阻止相关 Project 启动新的执行任务，不能降级为仅注入代理环境变量。
 
-Debian 外部代理使用独立 network namespace。`HTTP_PROXY`、`HTTPS_PROXY` 和 Provider
+Debian/VE Linux 外部代理使用独立 network namespace。`HTTP_PROXY`、`HTTPS_PROXY` 和 Provider
 工具白名单只能作为兼容配置，不能把执行状态提升为 `strict`。Project 配置中的历史
 `enforcement` 字段继续兼容读取，但是否包装子进程由服务器全局外部代理开关决定。
 
@@ -96,7 +96,7 @@ helper，转换为标准 HTTP 代理 URL 后删除原始变量；relay 不接收
 只有 helper、受控代理、所有 Project 进程入口和允许/拒绝/DNS rebinding/逃逸测试同时在
 Debian 12 验收通过时，helper 才报告 `project_proxy` 和 `strict_ready=true`。
 
-Project 安全页只有在远端服务器发布 Debian 外部代理能力且全局开关已开启时，才允许启用
+Project 安全页只有在远端服务器发布 Debian/VE Linux 外部代理能力且全局开关已开启时，才允许启用
 Project 外部代理和编辑 HTTP 白名单、黑名单；否则保留已保存规则但不执行。历史 RPC/MCP
 配置继续读取和执行，但不在新的外部代理界面中编辑。
 

@@ -418,7 +418,7 @@ export class DaemonConfigStore {
   public patch(partial: MutableDaemonConfigPatch): MutableDaemonConfig {
     const parsedPatch = pickSupportedPatchFields(MutableDaemonConfigPatchSchema.parse(partial));
     if (parsedPatch.externalProxy?.enabled === true && !this.externalProxyAvailable) {
-      throw new Error("外部代理仅支持 Debian 服务器");
+      throw new Error("外部代理仅支持 Debian 或 VE Linux 服务器");
     }
     if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
       throw new Error(

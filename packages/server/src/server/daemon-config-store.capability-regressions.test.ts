@@ -137,7 +137,7 @@ describe("DaemonConfigStore", () => {
       toolAudit: { enabled: true, rules: [] },
     });
     expect(() => store.patch({ externalProxy: { enabled: true } })).toThrow(
-      "外部代理仅支持 Debian 服务器",
+      "外部代理仅支持 Debian 或 VE Linux 服务器",
     );
     expect(loadPersistedConfig(paseoHome).daemon).toMatchObject({
       externalProxy: { enabled: false, rules: [{ id: "deny-api" }] },

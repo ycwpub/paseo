@@ -116,8 +116,8 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
               <Text style={settingsStyles.rowTitle}>外部代理</Text>
               <Text style={settingsStyles.rowHint}>
                 {externalProxyAvailable
-                  ? "所有 Project 网络请求经过 Debian 隔离代理。黑名单优先，存在白名单时必须命中。"
-                  : "外部代理仅支持 Debian 服务器。"}
+                  ? "所有 Project 网络请求经过 Debian 或 VE Linux 隔离代理。黑名单优先，存在白名单时必须命中。"
+                  : "外部代理仅支持 Debian 或 VE Linux 服务器。"}
               </Text>
             </View>
             <Switch

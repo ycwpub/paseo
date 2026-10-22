@@ -73,6 +73,23 @@ Only set feature IDs returned by `inspect_provider`. For Codex fast mode, look f
 
 Schedules have the full list/inspect/update/pause/resume/run-once/log/delete surface. Heartbeats deliberately do not.
 
+For deterministic shell maintenance, use `paseo schedule create --type bash`; no Agent provider is needed.
+Paseo ships `paseo tool pull-master <directory> [--remote origin] [--json]`. Use it when asked to
+recursively update repositories' master branches instead of copying a host-specific Python script.
+The tool switches repositories to master and uses `git pull --ff-only`. It requires Python 3 and Git,
+reports each repository, continues after failures, and returns 0 for success, 1 for repository
+failures, or 2 for input/environment errors.
+
+```bash
+paseo schedule create --type bash --cron "0 9 * * *" --timezone Asia/Shanghai \
+  --name pull-master --cwd /path/on/target/host \
+  'paseo tool pull-master /path/on/target/host --json'
+```
+
+The tool runs on the machine executing the CLI. For a remote schedule, add `--host <host:port>` and
+use that daemon host's paths for both `--cwd` and the scan directory. The scheduled shell must find
+`paseo`, `python3`, and `git` on PATH; use the target host's absolute CLI path when needed.
+
 ## Orchestration preferences
 
 User-specific configuration at `~/.paseo/orchestration-preferences.json`. **Before any Paseo skill chooses a provider or creates an agent, it must read this file.** Reading means an actual file read, not relying on these examples or defaults. Never hardcode a provider string in another skill — resolve through this file.

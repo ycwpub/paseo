@@ -11,6 +11,7 @@
 
 - [Agent 生命周期](./agent-lifecycle.md)
 - [系统架构](./architecture.md)
+- [内置工具与 Bash 定时任务](./builtin-tools.md)
 - [Argos 排查流程对齐规范](./argos-troubleshooting-alignment.md)
 - [Bamboo 排查流程对齐规范](./bamboo-troubleshooting-alignment.md)
 - [数据模型](./data-model.md)

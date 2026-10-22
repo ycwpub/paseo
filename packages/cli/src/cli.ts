@@ -11,6 +11,7 @@ import { createWorkflowCommand } from "./commands/workflow/index.js";
 import { createSpeechCommand } from "./commands/speech/index.js";
 import { createScriptCommand } from "./commands/script/index.js";
 import { createTerminalCommand } from "./commands/terminal/index.js";
+import { createToolCommand } from "./commands/tool/index.js";
 import { createWorktreeCommand } from "./commands/worktree/index.js";
 import { createWorkspaceCommand } from "./commands/workspace/index.js";
 import { createHeartbeatCommand } from "./commands/heartbeat/index.js";
@@ -183,6 +184,7 @@ export function createCli(): Command {
 
   // Workspace script commands
   program.addCommand(createScriptCommand());
+  program.addCommand(createToolCommand());
 
   // Schedule commands
   program.addCommand(createScheduleCommand());

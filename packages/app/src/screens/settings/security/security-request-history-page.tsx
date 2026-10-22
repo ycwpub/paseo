@@ -17,6 +17,7 @@ import {
   securityRequestTypeLabel,
 } from "./security-request-history-model";
 import { SecurityRequestPaginationControls } from "./security-request-pagination-controls";
+import { SecurityRequestPageHeader } from "./security-request-page-navigation";
 import { useSecurityRequestHistoryPage } from "./use-security-request-history-page";
 
 export interface SecurityRequestHistoryPageProps {
@@ -177,126 +178,124 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
   );
 
   return (
-    <SettingsGroup
-      title="工具调用请求历史"
-      info={`保留最近 ${history.retentionDays} 天记录，可按时间范围和请求类型查询。`}
-    >
-      <SettingsSection title="导航">
-        <Button size="sm" variant="outline" onPress={props.onBack}>
-          返回安全设置
-        </Button>
-      </SettingsSection>
-      {!supported ? (
-        <SettingsSection title="功能不可用">
-          <Alert
-            variant="warning"
-            title="当前 Host 不支持安全请求历史"
-            description="请升级 Host 后再查看和管理请求历史。"
-          />
-        </SettingsSection>
-      ) : (
-        <>
-          <SettingsSection title="查询条件">
-            <View style={styles.filters}>
-              <View style={styles.filterField}>
-                <Text style={settingsStyles.rowHint}>请求类型</Text>
-                <TextInput
-                  value={queryText}
-                  onChangeText={setQueryText}
-                  placeholder="工具名或指令参数"
-                  accessibilityLabel="请求类型"
-                />
-              </View>
-              <View style={styles.filterField}>
-                <Text style={settingsStyles.rowHint}>开始时间</Text>
-                <TextInput
-                  value={fromText}
-                  onChangeText={setFromText}
-                  placeholder="YYYY-MM-DD HH:mm"
-                  accessibilityLabel="开始时间"
-                />
-              </View>
-              <View style={styles.filterField}>
-                <Text style={settingsStyles.rowHint}>结束时间</Text>
-                <TextInput
-                  value={toText}
-                  onChangeText={setToText}
-                  placeholder="YYYY-MM-DD HH:mm"
-                  accessibilityLabel="结束时间"
-                />
-              </View>
-              <Button size="sm" onPress={applyFilters}>
-                查询
-              </Button>
-            </View>
-            {filterError ? (
-              <Alert variant="error" title="查询条件无效" description={filterError} />
-            ) : null}
-          </SettingsSection>
-          <SettingsSection title="请求历史" trailing={historyActions} flush>
-            {history.error ? (
-              <Alert variant="error" title="请求历史操作失败" description={history.error} />
-            ) : null}
-            {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-            {history.records.length > 0 ? (
-              <View style={styles.selectAllRow}>
-                <HistoryCheckbox
-                  selected={allSelected}
-                  disabled={history.isDeleting}
-                  label="全选当前页"
-                  onPress={toggleAll}
-                />
-                <Text style={settingsStyles.rowHint}>全选当前页</Text>
-              </View>
-            ) : null}
-            {history.records.length === 0 ? (
-              <Text style={styles.empty}>
-                {history.isLoading ? "正在加载请求历史…" : "当前查询条件下暂无请求历史"}
-              </Text>
-            ) : (
-              history.records.map((record: SecurityRequestHistoryRecord) => (
-                <View key={record.id} style={styles.row}>
-                  <HistoryCheckbox
-                    selected={selectedIds.has(record.id)}
-                    disabled={history.isDeleting}
-                    label={`选择 ${securityRequestTypeLabel(record.requestType)}`}
-                    onPress={() => toggle(record.id)}
-                  />
-                  <View style={styles.copy}>
-                    <Text selectable style={settingsStyles.rowTitle}>
-                      {securityRequestTypeLabel(record.requestType)}
-                    </Text>
-                    <Text style={settingsStyles.rowHint}>
-                      {formatTimestamp(record.timestamp)}
-                      {props.scope === "global"
-                        ? ` · ${securityRequestProjectLabel(record, projectNames)}`
-                        : ""}
-                    </Text>
-                    <Text selectable style={settingsStyles.rowHint}>
-                      {record.reason}
-                      {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
-                      {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
-                    </Text>
-                  </View>
-                  <Text style={record.allowed ? styles.allowed : styles.denied}>
-                    {record.allowed ? "已允许" : "已拦截"}
-                  </Text>
-                </View>
-              ))
-            )}
-            <SecurityRequestPaginationControls
-              page={cursorStack.length}
-              pageSize={pageSize}
-              hasNext={history.nextCursor !== null}
-              disabled={history.isRefreshing}
-              onPrevious={goPrevious}
-              onNext={goNext}
-              onPageSizeChange={changePageSize}
+    <>
+      <SecurityRequestPageHeader title="工具调用请求历史" onBack={props.onBack} />
+      <SettingsGroup
+        title="工具调用请求历史"
+        info={`保留最近 ${history.retentionDays} 天记录，可按时间范围和请求类型查询。`}
+      >
+        {!supported ? (
+          <SettingsSection title="功能不可用">
+            <Alert
+              variant="warning"
+              title="当前 Host 不支持安全请求历史"
+              description="请升级 Host 后再查看和管理请求历史。"
             />
           </SettingsSection>
-        </>
-      )}
-    </SettingsGroup>
+        ) : (
+          <>
+            <SettingsSection title="查询条件">
+              <View style={styles.filters}>
+                <View style={styles.filterField}>
+                  <Text style={settingsStyles.rowHint}>请求类型</Text>
+                  <TextInput
+                    value={queryText}
+                    onChangeText={setQueryText}
+                    placeholder="工具名或指令参数"
+                    accessibilityLabel="请求类型"
+                  />
+                </View>
+                <View style={styles.filterField}>
+                  <Text style={settingsStyles.rowHint}>开始时间</Text>
+                  <TextInput
+                    value={fromText}
+                    onChangeText={setFromText}
+                    placeholder="YYYY-MM-DD HH:mm"
+                    accessibilityLabel="开始时间"
+                  />
+                </View>
+                <View style={styles.filterField}>
+                  <Text style={settingsStyles.rowHint}>结束时间</Text>
+                  <TextInput
+                    value={toText}
+                    onChangeText={setToText}
+                    placeholder="YYYY-MM-DD HH:mm"
+                    accessibilityLabel="结束时间"
+                  />
+                </View>
+                <Button size="sm" onPress={applyFilters}>
+                  查询
+                </Button>
+              </View>
+              {filterError ? (
+                <Alert variant="error" title="查询条件无效" description={filterError} />
+              ) : null}
+            </SettingsSection>
+            <SettingsSection title="请求历史" trailing={historyActions} flush>
+              {history.error ? (
+                <Alert variant="error" title="请求历史操作失败" description={history.error} />
+              ) : null}
+              {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+              {history.records.length > 0 ? (
+                <View style={styles.selectAllRow}>
+                  <HistoryCheckbox
+                    selected={allSelected}
+                    disabled={history.isDeleting}
+                    label="全选当前页"
+                    onPress={toggleAll}
+                  />
+                  <Text style={settingsStyles.rowHint}>全选当前页</Text>
+                </View>
+              ) : null}
+              {history.records.length === 0 ? (
+                <Text style={styles.empty}>
+                  {history.isLoading ? "正在加载请求历史…" : "当前查询条件下暂无请求历史"}
+                </Text>
+              ) : (
+                history.records.map((record: SecurityRequestHistoryRecord) => (
+                  <View key={record.id} style={styles.row}>
+                    <HistoryCheckbox
+                      selected={selectedIds.has(record.id)}
+                      disabled={history.isDeleting}
+                      label={`选择 ${securityRequestTypeLabel(record.requestType)}`}
+                      onPress={() => toggle(record.id)}
+                    />
+                    <View style={styles.copy}>
+                      <Text selectable style={settingsStyles.rowTitle}>
+                        {securityRequestTypeLabel(record.requestType)}
+                      </Text>
+                      <Text style={settingsStyles.rowHint}>
+                        {formatTimestamp(record.timestamp)}
+                        {props.scope === "global"
+                          ? ` · ${securityRequestProjectLabel(record, projectNames)}`
+                          : ""}
+                      </Text>
+                      <Text selectable style={settingsStyles.rowHint}>
+                        {record.reason}
+                        {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
+                        {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
+                      </Text>
+                    </View>
+                    <Text style={record.allowed ? styles.allowed : styles.denied}>
+                      {record.allowed ? "已允许" : "已拦截"}
+                    </Text>
+                  </View>
+                ))
+              )}
+              <SecurityRequestPaginationControls
+                page={cursorStack.length}
+                pageSize={pageSize}
+                hasNext={history.nextCursor !== null}
+                disabled={history.isRefreshing}
+                onPrevious={goPrevious}
+                onNext={goNext}
+                onPageSizeChange={changePageSize}
+              />
+            </SettingsSection>
+          </>
+        )}
+      </SettingsGroup>
+    </>
   );
 }
 

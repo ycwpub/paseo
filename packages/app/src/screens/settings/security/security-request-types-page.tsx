@@ -22,6 +22,7 @@ import { serializeSecurityRequestTypeExport } from "./security-request-type-expo
 import { paginateSecurityRequestTypeTree } from "./security-request-type-pagination";
 import { applyIgnoredChildNodes, buildSecurityRequestTypeTree } from "./security-request-type-tree";
 import { SecurityRequestTypeTreeList } from "./security-request-type-tree-list";
+import { SecurityRequestPageHeader } from "./security-request-page-navigation";
 import { SecurityToolRuleDialog } from "./security-tool-rule-dialog";
 import { useSecurityRequestTypePreferences } from "./use-security-request-type-preferences";
 import { useSecurityRequestTypes } from "./use-security-request-types";
@@ -218,15 +219,11 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
 
   return (
     <>
+      <SecurityRequestPageHeader title="工具调用请求类型" onBack={props.onBack} />
       <SettingsGroup
         title="工具调用请求类型"
         info={`汇总最近 ${requestTypes.retentionDays} 天的工具调用请求类型。`}
       >
-        <SettingsSection title="导航">
-          <Button size="sm" variant="outline" onPress={props.onBack}>
-            返回安全设置
-          </Button>
-        </SettingsSection>
         {!supported ? (
           <SettingsSection title="功能不可用">
             <Alert

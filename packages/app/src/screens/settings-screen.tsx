@@ -130,6 +130,10 @@ import {
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
 import { HostSecurityPage } from "@/screens/settings/security/host-security-page";
+import {
+  SecurityRequestPageNavigationProvider,
+  useSecurityRequestPageNavigation,
+} from "@/screens/settings/security/security-request-page-navigation";
 import { HostHooksPage } from "@/screens/settings/hooks/host-hooks-page";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import ProjectsScreen from "@/screens/projects-screen";
@@ -1496,8 +1500,17 @@ function SettingsMobileDetailHeader({
 }
 /* oxlint-enable react-perf/jsx-no-jsx-as-prop */
 
-export default function SettingsScreen({ view, openAddHostIntent = null }: SettingsScreenProps) {
+export default function SettingsScreen(props: SettingsScreenProps) {
+  return (
+    <SecurityRequestPageNavigationProvider>
+      <SettingsScreenContent {...props} />
+    </SecurityRequestPageNavigationProvider>
+  );
+}
+
+function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScreenProps) {
   const router = useRouter();
+  const securityRequestHeader = useSecurityRequestPageNavigation();
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -1757,15 +1770,17 @@ export default function SettingsScreen({ view, openAddHostIntent = null }: Setti
     returnFromSettings({ kind: "root" });
   }, []);
 
-  const detailHeader = resolveSettingsDetailHeader({
-    view,
-    channelDetailNavigation,
-    callbacks: {
-      closeLocalRelay: handleCloseLocalRelay,
-      backFromDetail: handleBackFromDetail,
-    },
-    t,
-  });
+  const detailHeader =
+    securityRequestHeader ??
+    resolveSettingsDetailHeader({
+      view,
+      channelDetailNavigation,
+      callbacks: {
+        closeLocalRelay: handleCloseLocalRelay,
+        backFromDetail: handleBackFromDetail,
+      },
+      t,
+    });
 
   let content: ReactNode;
   if (view.kind === "section" && view.section === "layout") {

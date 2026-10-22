@@ -169,7 +169,15 @@ function CommandNodeRow(props: {
           </Button>
         ) : null}
       </View>
-      {!isCollapsed ? (
+      {ignoresChildren ? (
+        <View style={styles.originalRequest}>
+          <Text style={settingsStyles.rowHint}>原始指令（最近一次）</Text>
+          <Text selectable style={styles.originalInstruction}>
+            {securityRequestTypeLabel(props.node.latestSummary.requestType)}
+          </Text>
+        </View>
+      ) : null}
+      {!isCollapsed && !ignoresChildren ? (
         <View style={styles.childGroup}>
           {props.node.children.map((child) => (
             <CommandNodeRow
@@ -274,6 +282,20 @@ const styles = StyleSheet.create((theme) => ({
     borderLeftWidth: 2,
     marginLeft: theme.spacing[3],
     paddingLeft: theme.spacing[3],
+  },
+  originalRequest: {
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.md,
+    gap: theme.spacing[2],
+    marginHorizontal: theme.spacing[3],
+    marginBottom: theme.spacing[3],
+    padding: theme.spacing[3],
+  },
+  originalInstruction: {
+    color: theme.colors.foreground,
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
   },
   allowed: {
     color: theme.colors.success,

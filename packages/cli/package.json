@@ -16,7 +16,7 @@
   },
   "scripts": {
     "clean": "node scripts/stage-bundled-workspaces.mjs --clean && node ../../scripts/clean-package-dist.mjs",
-    "build": "tsc -p tsconfig.json --incremental false",
+    "build": "tsc -p tsconfig.json --incremental false && node scripts/stage-builtin-tools.mjs",
     "build:clean": "npm run clean && npm run build",
     "prepack": "npm --prefix ../.. run build:server:clean && node scripts/stage-bundled-workspaces.mjs",
     "postpack": "node scripts/stage-bundled-workspaces.mjs --clean",

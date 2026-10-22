@@ -17,11 +17,11 @@ type ShareMode = "link" | "image";
 async function blobToDataUrl(blob: Blob): Promise<string> {
   return await new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.addEventListener("load", () => {
       if (typeof reader.result === "string") resolve(reader.result);
       else reject(new Error("无法读取图片数据"));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error("无法读取图片数据"));
+    });
+    reader.addEventListener("error", () => reject(reader.error ?? new Error("无法读取图片数据")));
     reader.readAsDataURL(blob);
   });
 }
@@ -63,6 +63,8 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
   const header = useMemo<SheetHeader>(() => ({ title: "分享会话" }), []);
   const open = useCallback(() => setVisible(true), []);
   const close = useCallback(() => setVisible(false), []);
+  const selectLinkMode = useCallback(() => setShareMode("link"), []);
+  const selectImageMode = useCallback(() => setShareMode("image"), []);
 
   const createShare = useCallback(async () => {
     if (!client) {
@@ -171,14 +173,14 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
             <Button
               size="sm"
               variant={shareMode === "link" ? "secondary" : "outline"}
-              onPress={() => setShareMode("link")}
+              onPress={selectLinkMode}
             >
               分享链接
             </Button>
             <Button
               size="sm"
               variant={shareMode === "image" ? "secondary" : "outline"}
-              onPress={() => setShareMode("image")}
+              onPress={selectImageMode}
             >
               生成图片
             </Button>

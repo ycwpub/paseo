@@ -483,6 +483,9 @@ const logger = createTestLogger();
 beforeEach(() => {
   mockState.reset();
 });
+test("does not register the removed traex provider by default", () => {
+  expect(buildProviderRegistry(logger).traex).toBeUndefined();
+});
 test("new provider extending claude appears in registry", () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: {

@@ -35,6 +35,7 @@ import type {
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 import type { WorkflowRun, WorkflowTargetInputMode } from "@getpaseo/protocol/workflow/types";
 import { parseScheduledWorkflowCommand } from "./workflow-command.js";
+import { buildBashScheduleEnvironment } from "./bash-process-env.js";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
 const DEFAULT_BASH_SCHEDULE_SHELL = "/bin/bash";
@@ -1265,7 +1266,7 @@ function executeBashCommand(input: {
   return new Promise((resolve, reject) => {
     const child = spawn(input.shell, ["-c", input.command], {
       cwd: input.cwd,
-      env: process.env,
+      env: buildBashScheduleEnvironment(process.env),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";

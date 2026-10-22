@@ -1,6 +1,6 @@
 ---
 name: paseo
-description: Paseo reference for discovering and running reusable workflows, managing workspaces and workspace scripts, creating and controlling agents, and managing schedules and heartbeats. Use when an agent should check whether Paseo already has an installed workflow for a repeatable or multi-step task, invoke or inspect a workflow, delegate work to another agent, or operate any Paseo resource.
+description: Paseo reference for discovering and running reusable workflows and deterministic CLI tools, managing workspaces and workspace scripts, creating and controlling agents, and managing schedules and heartbeats. Use when an agent should check whether Paseo already has an installed workflow or CLI tool, invoke or inspect a workflow, delegate work to another agent, or operate any Paseo resource.
 ---
 
 Paseo is a daemon that supervises AI coding agents on your machine. Control it through tools or a CLI.
@@ -72,6 +72,30 @@ Only set feature IDs returned by `inspect_provider`. For Codex fast mode, look f
 **`delete_heartbeat`** stops it. MCP intentionally exposes no heartbeat update tool; delete and recreate when its task or cadence changes.
 
 Schedules have the full list/inspect/update/pause/resume/run-once/log/delete surface. Heartbeats deliberately do not.
+
+## CLI tools
+
+Discover available deterministic CLI tools before choosing a built-in or registered custom command:
+
+```bash
+paseo tool ls --json
+paseo tool --home /path/to/paseo-home list --json
+paseo tool <custom-id> -- "argument with spaces" --json
+```
+
+Read each entry's `description`, `usage`, and `requirements`; do not infer behavior from its ID.
+Listing returns `{tools, configPath, configError}` without executing anything. Resolve custom
+configuration errors before custom execution; built-in tools remain available.
+
+Listing and execution use the local CLI host, not a remote daemon. `--home` overrides `PASEO_HOME`
+or the default `~/.paseo`. Custom registrations live in that home's `tools.json`; inspect the
+registered command and script before running an unfamiliar tool because it runs as the current user.
+See [CLI tool registration](../../docs/product-extensions/builtin-tools.md) for the file format.
+
+Custom commands launch direct argv with inherited stdio and return the child exit code. Put every
+custom named option after `--`: without the separator, Paseo's root parser can consume global
+options such as `--json`. After `--`, that flag belongs to the custom tool and does not request
+Paseo JSON formatting.
 
 For deterministic shell maintenance, use `paseo schedule create --type bash`; no Agent provider is needed.
 Paseo ships `paseo tool pull-master <directory> [--remote origin] [--json]`. Use it when asked to

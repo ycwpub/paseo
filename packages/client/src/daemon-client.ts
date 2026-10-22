@@ -3058,6 +3058,13 @@ export class DaemonClient {
     });
   }
 
+  listCliTools(options: { requestId?: string } = {}) {
+    return this.sendNamespacedCorrelatedSessionRequest<"cli_tools.list.response">({
+      requestId: options.requestId,
+      message: { type: "cli_tools.list.request" },
+    });
+  }
+
   listWorkspaceLabels(options: {
     subscriptionId: string;
     sync?: { generation: string; afterSeq: number };

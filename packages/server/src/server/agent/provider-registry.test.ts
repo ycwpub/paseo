@@ -545,7 +545,6 @@ test("builds registry with no overrides — same as built-in count", () => {
   const registry = buildProviderRegistry(logger);
 
   expect(Object.keys(registry)).toHaveLength(AGENT_PROVIDER_DEFINITIONS.length);
-  expect(registry.traex).toBeUndefined();
 });
 
 test("includes mock provider only for development builds", () => {

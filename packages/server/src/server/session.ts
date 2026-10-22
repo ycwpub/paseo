@@ -1,4 +1,5 @@
 import equal from "fast-deep-equal";
+import { dispatchCliToolCatalogMessage } from "./tools/cli-tool-catalog-store.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, resolve, sep } from "path";
@@ -2180,6 +2181,7 @@ export class Session {
   // oxlint-disable-next-line complexity
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
+      dispatchCliToolCatalogMessage(msg, this.paseoHome, (message) => this.emit(message)) ??
       this.dispatchVoiceAndControlMessage(msg) ??
       this.dispatchAgentRewindMessage(msg, source) ??
       this.dispatchAgentRelationshipMessage(msg) ??

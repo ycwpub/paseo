@@ -135,6 +135,7 @@ import {
   useSecurityRequestPageNavigation,
 } from "@/screens/settings/security/security-request-page-navigation";
 import { HostHooksPage } from "@/screens/settings/hooks/host-hooks-page";
+import { ToolCatalogPage } from "@/screens/settings/tools/tool-catalog-page";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import { MEMORY_SETTINGS_PAGE_TITLES } from "@/screens/settings/memory/memory-settings-page-titles";
@@ -265,6 +266,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "memory", labelKey: "settings.hostSections.memory", icon: Brain },
   { id: "knowledge", labelKey: "settings.hostSections.knowledge", icon: BookOpen },
   { id: "mcp", labelKey: "settings.hostSections.mcp", icon: Wrench },
+  { id: "tools", labelKey: "settings.hostSections.tools", icon: SquareTerminal },
   { id: "skills", labelKey: "settings.hostSections.skills", icon: Sparkles },
   {
     id: "workspaces",
@@ -318,6 +320,8 @@ function renderHostSettingsContent(
       return <KnowledgeManagementSection serverId={view.serverId} />;
     case "mcp":
       return <HostMcpPage serverId={view.serverId} />;
+    case "tools":
+      return <ToolCatalogPage serverId={view.serverId} />;
     case "skills":
       return <HostSkillsPage serverId={view.serverId} />;
     case "workspaces":

@@ -348,14 +348,26 @@ regression tests are changed together.
 
 | Lark group directory scan | The contact directory can scan one selected group for one to seven days, or an explicit local start/end time range, using only the configured bot identity. It expands every discovered `thread_id`, reads topic replies, deduplicates messages, and filters replies to the requested window before extracting human `ou_` senders, visible names, and each sender's latest message. Scanning returns candidates without mutating the local directory; the user selects which candidates to add. Existing contacts are marked and cannot be selected again. The flow never expands application contact visibility, requests new scopes, resolves users through Contact APIs, or sends messages. Reminder recipients are selected only from this local directory; the reminder form does not perform email lookup. | Optional protocol feature/RPC, bot chat-and-thread history directory service and pure sender collector, main Lark Session routing, client RPC, contact-directory candidate/selection form, local-only reminder picker, and focused security/regression tests. |
 
-### Built-in Git maintenance tool
+### CLI tool catalog and Git maintenance
 
 `paseo tool pull-master <directory> [--remote origin] [--json]` bundles the development host's
 Python repository-maintenance script for reuse by Bash schedules on different hosts. It retains
 master checkout/tracking and ff-only pull behavior, per-repository results, and failure exit codes.
+Bash schedules prioritize the running daemon's companion CLI and sanitize external-process
+runtime controls through `schedule/bash-process-env.ts`; the shared schedule runner only wires
+that environment into shell spawning. Preserve the canonical terminal CLI resolver and the real
+shell regression that exercises `tool pull-master` with an older CLI first on the inherited PATH.
 Critical integration points are `packages/cli/src/cli.ts`, the CLI build asset staging step,
 `packages/cli/src/commands/tool/`, and `skills/paseo/SKILL.md`. Usage and host-path conventions live in
 [`product-extensions/builtin-tools.md`](./product-extensions/builtin-tools.md).
+
+Settings → Host → Tools lists the Host's built-in and custom CLI tools with search, source
+filters, refresh, and copyable invocation commands. The shared protocol catalog owns built-in
+metadata and validates `$PASEO_HOME/tools.json`; `paseo tool ls` and custom execution use the same
+Host-local reader. Critical integration points are the `cli_tools.list` protocol and optional
+`cliToolCatalog` capability, Session dispatch, `DaemonClient.listCliTools`, the Host `tools` route,
+and the settings entry. Implementation lives in protocol/server `tools/` and app
+`screens/settings/tools/`; malformed custom config retains built-in tools and displays its error.
 
 ### Agent provider lifecycle
 

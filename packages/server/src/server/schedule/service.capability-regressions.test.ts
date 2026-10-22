@@ -1,6 +1,7 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
@@ -318,6 +319,61 @@ describe("ScheduleService", () => {
       error: null,
     });
   });
+  test.skipIf(process.platform === "win32")(
+    "bash schedules use the daemon CLI ahead of an older CLI on PATH",
+    async () => {
+      const staleBin = join(tempDir, "stale-bin");
+      const daemonBin = join(tempDir, "daemon bin");
+      const scanDir = join(tempDir, "empty-repositories");
+      await mkdir(staleBin);
+      await mkdir(daemonBin);
+      await mkdir(scanDir);
+      await writeFile(
+        join(staleBin, "paseo"),
+        "#!/bin/sh\nprintf \"error: unknown command 'tool'\\n\" >&2\nexit 1\n",
+        { mode: 0o755 },
+      );
+      // Run the real CLI from source, without requiring server/CLI dist or staged assets.
+      await writeFile(
+        join(daemonBin, "paseo"),
+        '#!/bin/sh\nexec "$PASEO_TEST_NODE" --conditions=source --import "$PASEO_TEST_TSX" "$PASEO_TEST_CLI" "$@"\n',
+        { mode: 0o755 },
+      );
+      vi.stubEnv("PASEO_TEST_NODE", process.execPath);
+      vi.stubEnv("PASEO_TEST_TSX", import.meta.resolve("tsx"));
+      vi.stubEnv(
+        "PASEO_TEST_CLI",
+        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
+      );
+      vi.stubEnv("PATH", [staleBin, process.env.PATH ?? ""].join(delimiter));
+      vi.stubEnv("PASEO_CLI", join(daemonBin, "paseo"));
+      try {
+        const service = createScheduleService({
+          paseoHome: tempDir,
+          logger: createTestLogger(),
+          agentManager: new AgentManager({ logger: createTestLogger() }),
+          agentStorage,
+          providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+          now: () => now,
+        });
+        const created = await service.create({
+          prompt: `paseo tool pull-master '${scanDir}' --json`,
+          cadence: { type: "every", everyMs: 60000 },
+          target: { type: "bash", config: { cwd: tempDir, shell: "/bin/bash" } },
+          runOnCreate: false,
+        });
+        const after = await service.runOnce(created.id);
+        expect(after.runs[0]).toMatchObject({ status: "succeeded", error: null });
+        expect(JSON.parse(after.runs[0]!.output!.replace(/^stdout:\n/, ""))).toMatchObject({
+          total: 0,
+          succeeded: 0,
+          failed: 0,
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
   test("executes scheduled workflow CLI commands directly without depending on an installed CLI", async () => {
     const runScriptAndWait = vi.fn(
       async (): Promise<WorkflowRun> => ({

@@ -23,6 +23,7 @@ export const FEATURE_HOST_SECTION_SLUGS = [
   "memory",
   "knowledge",
   "mcp",
+  "tools",
   "skills",
   "channels",
 ] as const;
@@ -38,7 +39,6 @@ export const HOST_SECTION_SLUGS: readonly HostSectionSlug[] = [
 const LEGACY_FEATURE_HOST_SECTION_SLUGS: Record<string, HostSectionSlug> = {
   orchestration: "agents",
   daemon: "host",
-  tools: "mcp",
 };
 
 export function isHostSectionSlug(value: string): value is HostSectionSlug {

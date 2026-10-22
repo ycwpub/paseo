@@ -190,7 +190,7 @@ describe("Project call permissions", () => {
     });
   });
 
-  it("matches tool rules by provider and tool name", () => {
+  it("matches tool rules by tool name without restricting Provider", () => {
     const policy = ProjectCallPermissionsSchema.parse({
       toolAudit: {
         enabled: true,
@@ -217,11 +217,7 @@ describe("Project call permissions", () => {
         provider: "traecli",
         toolName: "Read",
       }),
-    ).toEqual({
-      allowed: false,
-      reason: "default_deny",
-      matchedRuleId: null,
-    });
+    ).toMatchObject({ allowed: true, reason: "matched_allow" });
   });
 
   it("treats an empty allowlist as deny-all and * as allow-all", () => {

@@ -10,29 +10,19 @@ import {
 } from "./project-tool-audit-tester";
 
 export function ProjectToolAuditRuleTester({ value }: { value: ProjectToolAuditDraft }) {
-  const [provider, setProvider] = useState("traecli");
   const [toolName, setToolName] = useState("Bash");
   const [command, setCommand] = useState("");
   const [result, setResult] = useState<ProjectToolAuditTestResult | null>(null);
   const runTest = useCallback(() => {
-    setResult(testProjectToolAuditRules(value, { provider, toolName, command }));
-  }, [command, provider, toolName, value]);
+    setResult(testProjectToolAuditRules(value, { toolName, command }));
+  }, [command, toolName, value]);
 
   return (
     <View style={styles.container}>
       <Text style={styles.hint}>
-        使用当前未保存的黑白名单测试指令。默认按 Trae CLI 的 Bash 工具进行匹配。
+        使用当前未保存的黑白名单测试指令。规则忽略 Provider，默认按 Bash 工具进行匹配。
       </Text>
       <View style={styles.identityRow}>
-        <View style={styles.identityField}>
-          <Text style={styles.label}>Provider</Text>
-          <TextInput
-            value={provider}
-            onChangeText={setProvider}
-            accessibilityLabel="测试 Provider"
-            placeholder="traecli"
-          />
-        </View>
         <View style={styles.identityField}>
           <Text style={styles.label}>工具名称</Text>
           <TextInput
@@ -54,11 +44,7 @@ export function ProjectToolAuditRuleTester({ value }: { value: ProjectToolAuditD
             multiline
           />
         </View>
-        <Button
-          size="sm"
-          disabled={!provider.trim() || !toolName.trim() || !command.trim()}
-          onPress={runTest}
-        >
+        <Button size="sm" disabled={!toolName.trim() || !command.trim()} onPress={runTest}>
           测试是否命中
         </Button>
       </View>

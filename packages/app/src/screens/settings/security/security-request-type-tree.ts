@@ -9,6 +9,7 @@ const COMMAND_TOOL_NAMES = new Set(["bash", "exec_command", "shell", "shell_comm
 export interface SecurityRequestTypeTreeNode {
   id: string;
   label: string;
+  ruleEligible: boolean;
   count: number;
   latestSummary: SecurityRequestTypeSummary;
   requestType: SecurityToolRequestType;
@@ -21,33 +22,59 @@ export interface SecurityRequestTypeTree {
   flatSummaries: SecurityRequestTypeSummary[];
 }
 
-function commandHierarchy(summary: SecurityRequestTypeSummary): string[] {
-  const requestType = summary.requestType;
-  if (
-    requestType.kind !== "tool" ||
-    !requestType.parameters ||
-    !COMMAND_TOOL_NAMES.has(requestType.toolName.toLowerCase())
-  ) {
-    return [];
-  }
-  return extractToolCommandHierarchy(requestType.parameters);
+interface RequestTypeHierarchyLevel {
+  id: string;
+  label: string;
+  ruleEligible: boolean;
+  requestType: SecurityToolRequestType;
 }
 
-function nodeId(requestType: SecurityToolRequestType, command: string): string {
-  return ["command", requestType.provider, requestType.toolName, command].join("\u0000");
+function requestTypeHierarchy(summary: SecurityRequestTypeSummary): RequestTypeHierarchyLevel[] {
+  const requestType = summary.requestType;
+  if (requestType.kind !== "tool" || !requestType.parameters) return [];
+  if (COMMAND_TOOL_NAMES.has(requestType.toolName.toLowerCase())) {
+    return extractToolCommandHierarchy(requestType.parameters).map((command) => ({
+      id: ["command", requestType.provider, requestType.toolName, command].join("\u0000"),
+      label: command,
+      ruleEligible: true,
+      requestType: { ...requestType, parameters: command },
+    }));
+  }
+  return [
+    {
+      id: ["provider", requestType.provider].join("\u0000"),
+      label: requestType.provider,
+      ruleEligible: false,
+      requestType: {
+        kind: "tool",
+        provider: requestType.provider,
+        toolName: "*",
+      },
+    },
+    {
+      id: ["tool", requestType.provider, requestType.toolName].join("\u0000"),
+      label: `${requestType.provider} ${requestType.toolName}`,
+      ruleEligible: true,
+      requestType: {
+        kind: "tool",
+        provider: requestType.provider,
+        toolName: requestType.toolName,
+      },
+    },
+  ];
 }
 
 function createNode(
   summary: SecurityRequestTypeSummary,
-  requestType: SecurityToolRequestType,
-  command: string,
+  level: RequestTypeHierarchyLevel,
 ): SecurityRequestTypeTreeNode {
   return {
-    id: nodeId(requestType, command),
-    label: command,
+    id: level.id,
+    label: level.label,
+    ruleEligible: level.ruleEligible,
     count: 0,
     latestSummary: summary,
-    requestType: { ...requestType, parameters: command },
+    requestType: level.requestType,
     children: [],
     summaries: [],
   };
@@ -75,7 +102,7 @@ export function buildSecurityRequestTypeTree(
   const flatSummaries: SecurityRequestTypeSummary[] = [];
 
   for (const summary of summaries) {
-    const hierarchy = commandHierarchy(summary);
+    const hierarchy = requestTypeHierarchy(summary);
     if (hierarchy.length === 0 || summary.requestType.kind !== "tool") {
       flatSummaries.push(summary);
       continue;
@@ -83,11 +110,10 @@ export function buildSecurityRequestTypeTree(
 
     let siblings = commandNodes;
     let current: SecurityRequestTypeTreeNode | null = null;
-    for (const command of hierarchy) {
-      const id = nodeId(summary.requestType, command);
-      let node = siblings.find((candidate) => candidate.id === id);
+    for (const level of hierarchy) {
+      let node = siblings.find((candidate) => candidate.id === level.id);
       if (!node) {
-        node = createNode(summary, summary.requestType, command);
+        node = createNode(summary, level);
         siblings.push(node);
       }
       addSummaryToNode(node, summary);
@@ -99,4 +125,30 @@ export function buildSecurityRequestTypeTree(
 
   sortNodes(commandNodes);
   return { commandNodes, flatSummaries };
+}
+
+function applyIgnoredChildNodesToNode(
+  node: SecurityRequestTypeTreeNode,
+  ignoredNodeIds: ReadonlySet<string>,
+): SecurityRequestTypeTreeNode {
+  if (ignoredNodeIds.has(node.id)) {
+    return { ...node, children: [], summaries: [] };
+  }
+  return {
+    ...node,
+    children: node.children.map((child) => applyIgnoredChildNodesToNode(child, ignoredNodeIds)),
+    summaries: [...node.summaries],
+  };
+}
+
+export function applyIgnoredChildNodes(
+  tree: SecurityRequestTypeTree,
+  ignoredNodeIds: ReadonlySet<string>,
+): SecurityRequestTypeTree {
+  return {
+    commandNodes: tree.commandNodes.map((node) =>
+      applyIgnoredChildNodesToNode(node, ignoredNodeIds),
+    ),
+    flatSummaries: [...tree.flatSummaries],
+  };
 }

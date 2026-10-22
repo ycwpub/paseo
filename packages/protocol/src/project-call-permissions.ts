@@ -369,14 +369,6 @@ function toolAuditRuleMatches(
   request: ProjectToolAuditRequest,
 ): boolean {
   if (rule.enabled === false) return false;
-  if (
-    rule.providers?.length &&
-    !rule.providers.some(
-      (provider) => provider.trim().toLowerCase() === request.provider.trim().toLowerCase(),
-    )
-  ) {
-    return false;
-  }
   if (!projectPermissionStringMatches(rule.tool, request.toolName)) return false;
   if (!rule.parameters) return true;
   if (rule.parameters.type === "exact" || rule.parameters.type === "prefix") {

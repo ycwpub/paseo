@@ -85,7 +85,8 @@ export function projectToolAuditToDraft(
     rules: (toolAudit?.rules ?? []).map((rule) =>
       Object.assign({}, rule, {
         enabled: rule.enabled !== false,
-        providersText: rule.providers?.join(", ") ?? "",
+        providers: undefined,
+        providersText: "",
         commandMatchMode: commandMatchModeFromMatcher(rule.parameters),
         rowId: nextPermissionDraftId("tool-audit-rule"),
       }),
@@ -98,26 +99,21 @@ export function projectToolAuditDraftToConfig(draft: ProjectToolAuditDraft) {
   return {
     enabled: draft.enabled,
     defaultAction: draft.defaultAction,
-    rules: draft.rules.map(({ rowId: _rowId, providersText, commandMatchMode, ...rule }) => ({
-      ...rule,
-      ...(providersText.trim()
-        ? {
-            providers: providersText
-              .split(",")
-              .map((provider) => provider.trim())
-              .filter(Boolean),
-          }
-        : { providers: undefined }),
-      ...(rule.parameters
-        ? {
-            parameters: {
-              ...rule.parameters,
-              type: matcherTypeFromCommandMode(commandMatchMode, rule.parameters),
-            },
-          }
-        : {}),
-      enabled: rule.enabled !== false,
-    })),
+    rules: draft.rules.map(
+      ({ rowId: _rowId, providersText: _providersText, commandMatchMode, ...rule }) => ({
+        ...rule,
+        providers: undefined,
+        ...(rule.parameters
+          ? {
+              parameters: {
+                ...rule.parameters,
+                type: matcherTypeFromCommandMode(commandMatchMode, rule.parameters),
+              },
+            }
+          : {}),
+        enabled: rule.enabled !== false,
+      }),
+    ),
     ...(draft.hookCommand.trim()
       ? {
           hook: {

@@ -101,8 +101,7 @@ export function createToolRuleFromHistory(
     rowId: id,
     id,
     action,
-    providers: [requestType.provider],
-    providersText: requestType.provider,
+    providersText: "",
     tool: { type: "exact", value: requestType.toolName },
     ...(requestType.parameters
       ? {
@@ -154,8 +153,6 @@ export function hasEquivalentToolRule(
     (rule) =>
       rule.action === candidate.action &&
       rule.enabled !== false &&
-      (rule.providers ?? []).map((provider) => provider.toLowerCase()).join("\u0000") ===
-        (candidate.providers ?? []).map((provider) => provider.toLowerCase()).join("\u0000") &&
       rule.tool.type === candidate.tool.type &&
       rule.tool.value === candidate.tool.value &&
       rule.commandMatchMode === candidate.commandMatchMode &&

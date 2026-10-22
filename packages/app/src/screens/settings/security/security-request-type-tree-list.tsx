@@ -14,8 +14,11 @@ import type {
 export interface SecurityRequestTypeTreeListProps {
   tree: SecurityRequestTypeTree;
   actionDisabled: boolean;
+  ignoredNodeIds: ReadonlySet<string>;
+  ignoreChildrenDisabled: boolean;
   projectLabel(summary: SecurityRequestTypeSummary): string | null;
   onAddRule(action: "allow" | "deny", requestType: SecurityRequestType): void;
+  onSetIgnoreChildren(nodeId: string, ignored: boolean): void;
 }
 
 function formatTimestamp(value: string): string {
@@ -106,11 +109,15 @@ function CommandNodeRow(props: {
   node: SecurityRequestTypeTreeNode;
   collapsed: ReadonlySet<string>;
   actionDisabled: boolean;
+  ignoredNodeIds: ReadonlySet<string>;
+  ignoreChildrenDisabled: boolean;
   projectLabel(summary: SecurityRequestTypeSummary): string | null;
   onToggle(nodeId: string): void;
   onAddRule(action: "allow" | "deny", requestType: SecurityRequestType): void;
+  onSetIgnoreChildren(nodeId: string, ignored: boolean): void;
 }) {
   const hasDescendants = props.node.children.length > 0 || props.node.summaries.length > 0;
+  const ignoresChildren = props.ignoredNodeIds.has(props.node.id);
   const isCollapsed = props.collapsed.has(props.node.id);
   const leafSummaries = props.node.summaries.filter(
     (summary) =>
@@ -121,7 +128,7 @@ function CommandNodeRow(props: {
     <View>
       <View style={styles.row}>
         <View style={styles.treeToggle}>
-          {hasDescendants ? (
+          {hasDescendants && !ignoresChildren ? (
             <Button
               size="sm"
               variant="ghost"
@@ -143,12 +150,24 @@ function CommandNodeRow(props: {
           />
         </View>
         <RequestResult allowed={props.node.latestSummary.latestAllowed} />
-        <RuleActions
-          label={props.node.label}
-          requestType={props.node.requestType}
-          disabled={props.actionDisabled}
-          onAddRule={props.onAddRule}
-        />
+        {props.node.ruleEligible ? (
+          <RuleActions
+            label={props.node.label}
+            requestType={props.node.requestType}
+            disabled={props.actionDisabled}
+            onAddRule={props.onAddRule}
+          />
+        ) : null}
+        {hasDescendants || ignoresChildren ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={props.ignoreChildrenDisabled}
+            onPress={() => props.onSetIgnoreChildren(props.node.id, !ignoresChildren)}
+          >
+            {ignoresChildren ? "恢复子节点" : "删除并忽略子节点"}
+          </Button>
+        ) : null}
       </View>
       {!isCollapsed ? (
         <View style={styles.childGroup}>
@@ -158,9 +177,12 @@ function CommandNodeRow(props: {
               node={child}
               collapsed={props.collapsed}
               actionDisabled={props.actionDisabled}
+              ignoredNodeIds={props.ignoredNodeIds}
+              ignoreChildrenDisabled={props.ignoreChildrenDisabled}
               projectLabel={props.projectLabel}
               onToggle={props.onToggle}
               onAddRule={props.onAddRule}
+              onSetIgnoreChildren={props.onSetIgnoreChildren}
             />
           ))}
           {leafSummaries.map((summary) => (
@@ -197,9 +219,12 @@ export function SecurityRequestTypeTreeList(props: SecurityRequestTypeTreeListPr
           node={node}
           collapsed={collapsed}
           actionDisabled={props.actionDisabled}
+          ignoredNodeIds={props.ignoredNodeIds}
+          ignoreChildrenDisabled={props.ignoreChildrenDisabled}
           projectLabel={props.projectLabel}
           onToggle={toggle}
           onAddRule={props.onAddRule}
+          onSetIgnoreChildren={props.onSetIgnoreChildren}
         />
       ))}
       {props.tree.flatSummaries.map((summary) => (

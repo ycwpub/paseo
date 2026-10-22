@@ -136,8 +136,7 @@ describe("security request history model", () => {
       rowId: "history-tool-1",
       id: "history-tool-1",
       action: "allow",
-      providers: ["claude"],
-      providersText: "claude",
+      providersText: "",
       tool: { type: "exact", value: "Read" },
       enabled: true,
     });

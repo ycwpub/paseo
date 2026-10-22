@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SecurityRequestTypeSummary } from "@getpaseo/protocol/messages";
-import { buildSecurityRequestTypeTree } from "./security-request-type-tree";
+import { applyIgnoredChildNodes, buildSecurityRequestTypeTree } from "./security-request-type-tree";
 
 function toolSummary(
   parameters: string,
@@ -80,6 +80,72 @@ describe("security request type tree", () => {
     expect(buildSecurityRequestTypeTree([summary])).toEqual({
       commandNodes: [],
       flatSummaries: [summary],
+    });
+  });
+
+  it("groups non-command tools by Provider and tool name", () => {
+    const summaries: SecurityRequestTypeSummary[] = [
+      {
+        requestType: {
+          kind: "tool",
+          provider: "traecli",
+          toolName: "update_plan",
+          parameters: '{"plan":[{"step":"读取样本","status":"completed"}]}',
+        },
+        count: 1,
+        latestTimestamp: "2026-10-22T12:07:01.000Z",
+        latestProjectId: null,
+        latestProjectName: null,
+        latestAllowed: true,
+      },
+      {
+        requestType: {
+          kind: "tool",
+          provider: "traecli",
+          toolName: "update_plan",
+          parameters: '{"plan":[{"step":"汇总结论","status":"in_progress"}]}',
+        },
+        count: 1,
+        latestTimestamp: "2026-10-22T12:06:21.000Z",
+        latestProjectId: null,
+        latestProjectName: null,
+        latestAllowed: true,
+      },
+    ];
+
+    const tree = buildSecurityRequestTypeTree(summaries);
+    expect(tree.flatSummaries).toEqual([]);
+    expect(tree.commandNodes).toHaveLength(1);
+    expect(tree.commandNodes[0]).toMatchObject({
+      label: "traecli",
+      count: 2,
+      ruleEligible: false,
+    });
+    expect(tree.commandNodes[0]?.children[0]).toMatchObject({
+      label: "traecli update_plan",
+      count: 2,
+      ruleEligible: true,
+    });
+    expect(tree.commandNodes[0]?.children[0]?.summaries).toHaveLength(2);
+  });
+
+  it("removes descendants for nodes configured to ignore children", () => {
+    const tree = buildSecurityRequestTypeTree([
+      toolSummary(
+        "bytedcli api-test gen-request --psm life.settle.ledger_center",
+        2,
+        "2026-10-22T12:05:24.000Z",
+      ),
+    ]);
+    const root = tree.commandNodes[0]!;
+
+    const filtered = applyIgnoredChildNodes(tree, new Set([root.id]));
+    expect(filtered.commandNodes[0]).toMatchObject({
+      id: root.id,
+      label: "bytedcli",
+      count: 2,
+      children: [],
+      summaries: [],
     });
   });
 });

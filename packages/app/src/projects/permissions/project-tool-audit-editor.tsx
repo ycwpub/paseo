@@ -70,12 +70,6 @@ function ToolAuditRuleRow(props: {
           删除
         </Button>
       </View>
-      <TextInput
-        value={rule.providersText}
-        onChangeText={(providersText) => onChange({ ...rule, providersText })}
-        placeholder="Provider，逗号分隔；留空表示全部（codex、claude、traecli）"
-        accessibilityLabel="工具审核 Provider"
-      />
       <ChoiceButtons
         value={rule.tool.type}
         choices={[

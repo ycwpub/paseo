@@ -16,14 +16,6 @@ export interface SecurityToolRuleDialogProps {
   onConfirm(rule: ProjectToolAuditRuleDraft): Promise<void> | void;
 }
 
-function normalizeProviders(value: string): string[] | undefined {
-  const providers = value
-    .split(",")
-    .map((provider) => provider.trim())
-    .filter(Boolean);
-  return providers.length > 0 ? providers : undefined;
-}
-
 export function SecurityToolRuleDialog(props: SecurityToolRuleDialogProps) {
   const [draft, setDraft] = useState<ProjectToolAuditRuleDraft | null>(props.rule);
   const sourceCommand = props.rule?.parameters?.value ?? "";
@@ -45,7 +37,7 @@ export function SecurityToolRuleDialog(props: SecurityToolRuleDialogProps) {
     void props.onConfirm({
       ...draft,
       id: draft.id.trim(),
-      providers: normalizeProviders(draft.providersText),
+      providers: undefined,
       tool: { type: "exact", value: draft.tool.value.trim() },
       parameters: command ? { type: "exact", value: command } : undefined,
       commandMatchMode: command ? (draft.commandMatchMode ?? "strict") : undefined,
@@ -74,15 +66,6 @@ export function SecurityToolRuleDialog(props: SecurityToolRuleDialogProps) {
             onChangeText={(id) => setDraft({ ...draft, id })}
             accessibilityLabel="规则 ID"
             placeholder="规则 ID"
-          />
-        </View>
-        <View style={styles.field}>
-          <Text style={styles.label}>Provider</Text>
-          <TextInput
-            value={draft.providersText}
-            onChangeText={(providersText) => setDraft({ ...draft, providersText })}
-            accessibilityLabel="Provider"
-            placeholder="traecli"
           />
         </View>
         <View style={styles.field}>

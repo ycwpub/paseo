@@ -23,7 +23,6 @@ describe("project tool audit rule tester", () => {
 
     expect(
       testProjectToolAuditRules(draft, {
-        provider: "traecli",
         toolName: "Bash",
         command:
           "bytedcli api-test gen-request --function-name MGetLedgerByLedgerId --psm life.settle.ledger_center",
@@ -57,7 +56,6 @@ describe("project tool audit rule tester", () => {
 
     expect(
       testProjectToolAuditRules(draft, {
-        provider: "traecli",
         toolName: "Bash",
         command: "bytedcli resource delete",
       }),
@@ -68,7 +66,6 @@ describe("project tool audit rule tester", () => {
     });
     expect(
       testProjectToolAuditRules(draft, {
-        provider: "traecli",
         toolName: "Read",
         command: "cat README.md",
       }),

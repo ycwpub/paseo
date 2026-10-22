@@ -116,7 +116,6 @@ describe("Project call permissions editor model", () => {
         {
           id: "allow-read",
           action: "allow",
-          providers: ["claude", "codex"],
           tool: { type: "prefix", value: "Read" },
           enabled: true,
         },

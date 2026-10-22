@@ -1,5 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Type rows bind rule actions to request identities. */
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { SecurityRequestType, SecurityRequestTypeSummary } from "@getpaseo/protocol/messages";
@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 import { useProjects } from "@/hooks/use-projects";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { SettingsGroup } from "@/screens/settings/settings-group";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
@@ -19,14 +18,13 @@ import {
   securityRequestProjectLabel,
 } from "./security-request-history-model";
 import { SecurityRequestPaginationControls } from "./security-request-pagination-controls";
-import {
-  collectSecurityRequestTypeSummaries,
-  serializeSecurityRequestTypeExport,
-} from "./security-request-type-export";
-import { buildSecurityRequestTypeTree } from "./security-request-type-tree";
+import { serializeSecurityRequestTypeExport } from "./security-request-type-export";
+import { paginateSecurityRequestTypeTree } from "./security-request-type-pagination";
+import { applyIgnoredChildNodes, buildSecurityRequestTypeTree } from "./security-request-type-tree";
 import { SecurityRequestTypeTreeList } from "./security-request-type-tree-list";
 import { SecurityToolRuleDialog } from "./security-tool-rule-dialog";
-import { useSecurityRequestHistoryPage } from "./use-security-request-history-page";
+import { useSecurityRequestTypePreferences } from "./use-security-request-type-preferences";
+import { useSecurityRequestTypes } from "./use-security-request-types";
 
 export interface SecurityRequestTypesPageProps {
   serverId: string;
@@ -39,7 +37,11 @@ export interface SecurityRequestTypesPageProps {
 export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
   const supported = useHostFeature(props.serverId, "securityRequestHistory");
   const commandModesSupported = useHostFeature(props.serverId, "toolCommandMatchModes");
-  const client = useHostRuntimeClient(props.serverId);
+  const preferences = useSecurityRequestTypePreferences({
+    serverId: props.serverId,
+    scope: props.scope,
+    ...(props.projectId ? { projectId: props.projectId } : {}),
+  });
   const { projects } = useProjects({ enabled: props.scope === "global" && supported });
   const projectNames = useMemo(() => {
     const result = new Map<string, string>();
@@ -54,29 +56,35 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
   }, [projects, props.serverId]);
   const [queryText, setQueryText] = useState("");
   const [query, setQuery] = useState<string | undefined>();
+  const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
   const [actionPending, setActionPending] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [downloadPending, setDownloadPending] = useState(false);
   const [pendingRule, setPendingRule] = useState<ProjectToolAuditRuleDraft | null>(null);
-  const cursor = cursorStack.at(-1);
-  const history = useSecurityRequestHistoryPage({
+  const requestTypes = useSecurityRequestTypes({
     serverId: props.serverId,
     scope: props.scope,
     ...(props.projectId ? { projectId: props.projectId } : {}),
-    kind: "tool_audit",
-    view: "types",
     ...(query ? { query } : {}),
-    ...(cursor ? { cursor } : {}),
-    limit: pageSize,
     enabled: supported,
   });
-  const requestTypeTree = useMemo(
-    () => buildSecurityRequestTypeTree(history.summaries),
-    [history.summaries],
+  const completeRequestTypeTree = useMemo(
+    () => buildSecurityRequestTypeTree(requestTypes.summaries),
+    [requestTypes.summaries],
   );
+  const requestTypeTree = useMemo(
+    () => applyIgnoredChildNodes(completeRequestTypeTree, preferences.ignoredNodeIds),
+    [completeRequestTypeTree, preferences.ignoredNodeIds],
+  );
+  const pagination = useMemo(
+    () => paginateSecurityRequestTypeTree(requestTypeTree, page, pageSize),
+    [page, pageSize, requestTypeTree],
+  );
+  useEffect(() => {
+    if (page !== pagination.page) setPage(pagination.page);
+  }, [page, pagination.page]);
   const projectLabel = useCallback(
     (summary: SecurityRequestTypeSummary) =>
       props.scope === "global"
@@ -92,19 +100,24 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
   );
   const applyFilter = useCallback(() => {
     setQuery(queryText.trim() || undefined);
-    setCursorStack([undefined]);
+    setPage(1);
   }, [queryText]);
   const changePageSize = useCallback((nextPageSize: number) => {
     setPageSize(nextPageSize);
-    setCursorStack([undefined]);
+    setPage(1);
   }, []);
   const goPrevious = useCallback(() => {
-    setCursorStack((current) => (current.length > 1 ? current.slice(0, -1) : current));
+    setPage((current) => Math.max(1, current - 1));
   }, []);
   const goNext = useCallback(() => {
-    if (!history.nextCursor) return;
-    setCursorStack((current) => [...current, history.nextCursor ?? undefined]);
-  }, [history.nextCursor]);
+    setPage((current) => Math.min(pagination.totalPages, current + 1));
+  }, [pagination.totalPages]);
+  const setIgnoreChildren = useCallback(
+    (nodeId: string, ignored: boolean) => {
+      void preferences.setIgnoreChildren(nodeId, ignored).catch(() => undefined);
+    },
+    [preferences],
+  );
   const openRuleDialog = useCallback(
     (action: "allow" | "deny", requestType: SecurityRequestType) => {
       setActionError(null);
@@ -148,25 +161,10 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
     [props],
   );
   const downloadRequestTypes = useCallback(async () => {
-    if (!client) {
-      setActionError("主机未连接");
-      return;
-    }
     setDownloadPending(true);
     setActionError(null);
     setNotice(null);
     try {
-      const collected = await collectSecurityRequestTypeSummaries(async (pageCursor) => {
-        return await client.listSecurityRequestHistory({
-          scope: props.scope,
-          ...(props.projectId ? { projectId: props.projectId } : {}),
-          kind: "tool_audit",
-          view: "types",
-          ...(query ? { query } : {}),
-          ...(pageCursor ? { cursor: pageCursor } : {}),
-          limit: 200,
-        });
-      });
       const exportedAt = new Date().toISOString();
       await downloadTextFile({
         fileName: `paseo-tool-request-types-${exportedAt.slice(0, 10)}.json`,
@@ -176,41 +174,53 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
           scope: props.scope,
           ...(props.projectId ? { projectId: props.projectId } : {}),
           ...(query ? { query } : {}),
-          ...collected,
+          retentionDays: requestTypes.retentionDays,
+          summaries: requestTypes.summaries,
         }),
       });
-      setNotice(`已导出 ${collected.summaries.length} 个工具调用请求类型`);
+      setNotice(`已导出 ${requestTypes.summaries.length} 个工具调用请求类型`);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     } finally {
       setDownloadPending(false);
     }
-  }, [client, props.projectId, props.scope, query]);
+  }, [props.projectId, props.scope, query, requestTypes.retentionDays, requestTypes.summaries]);
   const refreshAction = useMemo(
     () => (
       <View style={styles.headerActions}>
-        <Button size="sm" variant="ghost" disabled={history.isRefreshing} onPress={history.refresh}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={requestTypes.isRefreshing}
+          onPress={requestTypes.refresh}
+        >
           刷新
         </Button>
         <Button
           size="sm"
           variant="ghost"
           loading={downloadPending}
-          disabled={downloadPending || !client}
+          disabled={downloadPending || requestTypes.isLoading}
           onPress={downloadRequestTypes}
         >
           下载
         </Button>
       </View>
     ),
-    [client, downloadPending, downloadRequestTypes, history.isRefreshing, history.refresh],
+    [
+      downloadPending,
+      downloadRequestTypes,
+      requestTypes.isLoading,
+      requestTypes.isRefreshing,
+      requestTypes.refresh,
+    ],
   );
 
   return (
     <>
       <SettingsGroup
         title="工具调用请求类型"
-        info={`汇总最近 ${history.retentionDays} 天的工具调用请求类型。`}
+        info={`汇总最近 ${requestTypes.retentionDays} 天的工具调用请求类型。`}
       >
         <SettingsSection title="导航">
           <Button size="sm" variant="outline" onPress={props.onBack}>
@@ -244,11 +254,11 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
               </View>
             </SettingsSection>
             <SettingsSection title="请求类型" trailing={refreshAction} flush>
-              {actionError || history.error ? (
+              {actionError || requestTypes.error || preferences.error ? (
                 <Alert
                   variant="error"
                   title="请求类型操作失败"
-                  description={actionError ?? history.error ?? "未知错误"}
+                  description={actionError ?? requestTypes.error ?? preferences.error ?? "未知错误"}
                 />
               ) : null}
               {!commandModesSupported ? (
@@ -259,23 +269,26 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
                 />
               ) : null}
               {notice ? <Text style={styles.notice}>{notice}</Text> : null}
-              {history.summaries.length === 0 ? (
+              {requestTypes.summaries.length === 0 ? (
                 <Text style={styles.empty}>
-                  {history.isLoading ? "正在加载请求类型…" : "当前查询条件下暂无请求类型"}
+                  {requestTypes.isLoading ? "正在加载请求类型…" : "当前查询条件下暂无请求类型"}
                 </Text>
               ) : (
                 <SecurityRequestTypeTreeList
-                  tree={requestTypeTree}
+                  tree={pagination.tree}
                   actionDisabled={actionPending || !commandModesSupported}
+                  ignoredNodeIds={preferences.ignoredNodeIds}
+                  ignoreChildrenDisabled={!preferences.isLoaded || preferences.isSaving}
                   projectLabel={projectLabel}
                   onAddRule={openRuleDialog}
+                  onSetIgnoreChildren={setIgnoreChildren}
                 />
               )}
               <SecurityRequestPaginationControls
-                page={cursorStack.length}
+                page={pagination.page}
                 pageSize={pageSize}
-                hasNext={history.nextCursor !== null}
-                disabled={history.isRefreshing}
+                hasNext={pagination.page < pagination.totalPages}
+                disabled={requestTypes.isRefreshing}
                 onPrevious={goPrevious}
                 onNext={goNext}
                 onPageSizeChange={changePageSize}

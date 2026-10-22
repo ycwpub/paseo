@@ -5,7 +5,6 @@ import {
 } from "./project-call-permissions-model";
 
 export interface ProjectToolAuditTestInput {
-  provider: string;
   toolName: string;
   command: string;
 }
@@ -25,7 +24,7 @@ export function testProjectToolAuditRules(
   const decision = evaluateToolPermissionLayer(
     config,
     {
-      provider: input.provider.trim(),
+      provider: "",
       toolName: input.toolName.trim(),
       parameters: input.command.trim(),
     },

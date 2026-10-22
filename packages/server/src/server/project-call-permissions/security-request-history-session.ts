@@ -28,10 +28,14 @@ export class SecurityRequestHistorySession {
 
   public async handleList(request: ListRequest): Promise<void> {
     try {
-      const projectId = await this.resolveProjectId(request.scope, request.projectId);
+      const projectId =
+        request.scope === "global"
+          ? request.projectId
+          : await this.resolveProjectId(request.scope, request.projectId);
       const page = this.dependencies.historyStore.list({
         scope: request.scope,
         ...(projectId ? { projectId } : {}),
+        ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}),
         kind: request.kind,
         ...(request.view ? { view: request.view } : {}),
         ...(request.query ? { query: request.query } : {}),

@@ -122,6 +122,14 @@ node whose children are ignored. It shows the latest request, preserves full par
 selection, remains visible when that node was collapsed, and returns to the child tree on restore.
 Tool request history and request-type pages use the shared top-left settings back arrow instead of
 an in-content navigation section. Back returns to the owning Host or Project security draft.
+Tool request history supports exact Project and Workspace filters, alone or combined with request
+text and time ranges. Searchable pickers use the current Host directory and accept historical IDs.
+Project pages fix the current Project; changing a global Project clears the Workspace draft.
+Queries reset pagination and selection, while refresh, paging, and page-size changes retain the
+submitted filters. The server filters before pagination and type summaries; history rows show
+Workspace names with an ID fallback for removed Workspaces.
+The optional `securityRequestHistoryContextFilters` Host capability gates the new pickers; older
+Hosts retain text/time history queries and show an upgrade hint instead of ignoring context filters.
 
 Automated alert troubleshooting prompt variables must use lowercase underscore-separated names.
 Saved camelCase placeholders are normalized during configuration parsing, including Project-defined

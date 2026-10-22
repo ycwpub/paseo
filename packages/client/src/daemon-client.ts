@@ -5678,6 +5678,7 @@ export class DaemonClient {
         type: "security.request_history.list.request",
         scope: options.scope,
         ...(options.projectId ? { projectId: options.projectId } : {}),
+        ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
         kind: options.kind,
         ...(options.view ? { view: options.view } : {}),
         ...(options.query ? { query: options.query } : {}),

@@ -14,6 +14,7 @@ export interface SecurityRequestHistoryPageQuery {
   serverId: string;
   scope: "global" | "project";
   projectId?: string;
+  workspaceId?: string;
   kind: SecurityRequestHistoryKind;
   view: "history" | "types";
   query?: string;
@@ -29,6 +30,7 @@ export function securityRequestHistoryPageQueryKey(input: SecurityRequestHistory
     input.serverId,
     input.scope,
     input.projectId ?? null,
+    input.workspaceId ?? null,
     input.kind,
     input.view,
     input.query ?? null,

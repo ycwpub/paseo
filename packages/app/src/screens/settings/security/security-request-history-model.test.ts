@@ -58,6 +58,7 @@ describe("security request history model", () => {
         serverId: "server-1",
         scope: "project",
         projectId: "project-1",
+        workspaceId: "workspace-1",
         kind: "tool_audit",
         view: "history",
         query: "git status",
@@ -71,6 +72,7 @@ describe("security request history model", () => {
       "server-1",
       "project",
       "project-1",
+      "workspace-1",
       "tool_audit",
       "history",
       "git status",
@@ -79,6 +81,25 @@ describe("security request history model", () => {
       "history-20",
       20,
     ]);
+  });
+
+  it("isolates cache entries for Project and Workspace combinations", () => {
+    const query = {
+      serverId: "host",
+      scope: "global" as const,
+      kind: "tool_audit" as const,
+      view: "history" as const,
+      limit: 10,
+    };
+    const keys = [
+      query,
+      { ...query, projectId: "prj_1" },
+      { ...query, projectId: "prj_2" },
+      { ...query, workspaceId: "ws_1" },
+      { ...query, workspaceId: "ws_2" },
+      { ...query, projectId: "prj_1", workspaceId: "ws_1" },
+    ].map((input) => JSON.stringify(securityRequestHistoryPageQueryKey(input)));
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it("normalizes an optional history time range and rejects invalid order", () => {

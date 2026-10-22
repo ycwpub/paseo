@@ -3674,6 +3674,8 @@ export const ServerInfoStatusPayloadSchema = z
         projectExternalProxy: z.boolean().optional(),
         // COMPAT(securityRequestHistory): added in v0.7.0, remove gate after 2027-10-16.
         securityRequestHistory: z.boolean().optional(),
+        // COMPAT(securityRequestHistoryContextFilters): added on 2026-10-22.
+        securityRequestHistoryContextFilters: z.boolean().optional(),
         // COMPAT(toolCommandMatchModes): added in v0.7.0, remove gate after 2027-10-22.
         toolCommandMatchModes: z.boolean().optional(),
         // COMPAT(agentConversationSharing): added in v0.7.0, remove gate after 2027-10-17.

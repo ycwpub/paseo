@@ -65,6 +65,7 @@ export const SecurityRequestHistoryListRequestSchema = z.object({
   requestId: z.string(),
   scope: z.enum(["global", "project"]),
   projectId: z.string().trim().min(1).optional(),
+  workspaceId: z.string().trim().min(1).optional(),
   kind: SecurityRequestHistoryKindSchema,
   view: z.enum(["history", "types"]).optional(),
   query: z.string().trim().min(1).optional(),

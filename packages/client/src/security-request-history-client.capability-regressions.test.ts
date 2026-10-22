@@ -89,6 +89,8 @@ test("sends independent security history page filters", async () => {
   const listPromise = client.listSecurityRequestHistory({
     requestId: "req-security-history",
     scope: "global",
+    projectId: "prj_1",
+    workspaceId: "ws_1",
     kind: "tool_audit",
     view: "history",
     query: "git status",
@@ -100,6 +102,8 @@ test("sends independent security history page filters", async () => {
     type: "security.request_history.list.request",
     requestId: "req-security-history",
     scope: "global",
+    projectId: "prj_1",
+    workspaceId: "ws_1",
     kind: "tool_audit",
     view: "history",
     query: "git status",

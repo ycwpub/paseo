@@ -17,6 +17,7 @@ async function createFixture() {
   await historyStore.appendToolAudit({
     projectId: "prj_1",
     projectName: "项目一",
+    workspaceId: "ws_1",
     agentId: "agent-1",
     provider: "codex",
     toolName: "exec_command",
@@ -29,6 +30,7 @@ async function createFixture() {
   await historyStore.appendToolAudit({
     projectId: "prj_2",
     projectName: "项目二",
+    workspaceId: "ws_2",
     agentId: "agent-2",
     provider: "claude",
     toolName: "Read",
@@ -51,6 +53,66 @@ async function createFixture() {
 }
 
 describe("SecurityRequestHistorySession", () => {
+  it.each([
+    { scope: "global", projectId: "prj_1" },
+    { scope: "global", workspaceId: "ws_1" },
+    { scope: "global", projectId: "prj_1", workspaceId: "ws_1" },
+    { scope: "project", projectId: "prj_1", workspaceId: "ws_1" },
+  ] as const)("honors context filters %j", async (filters) => {
+    const { messages, session } = await createFixture();
+    await session.handleList({
+      type: "security.request_history.list.request",
+      requestId: "list-context",
+      kind: "tool_audit",
+      view: "history",
+      ...filters,
+    });
+    expect(messages[0]).toMatchObject({
+      payload: { records: [{ projectId: "prj_1", workspaceId: "ws_1" }], error: null },
+    });
+  });
+
+  it("permits global queries for removed Projects but keeps Project scope validation", async () => {
+    const { historyStore, messages, session } = await createFixture();
+    await historyStore.appendToolAudit({
+      projectId: "removed",
+      projectName: "历史项目",
+      workspaceId: "ws_1",
+      provider: "traecli",
+      toolName: "Bash",
+      allowed: true,
+      reason: "all_layers_allowed",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 1,
+    });
+    for (const scope of ["global", "project"] as const) {
+      await session.handleList({
+        type: "security.request_history.list.request",
+        requestId: scope,
+        scope,
+        projectId: "removed",
+        workspaceId: "ws_1",
+        kind: "tool_audit",
+      });
+    }
+    expect(messages[0]).toMatchObject({
+      payload: { records: [{ projectId: "removed", workspaceId: "ws_1" }], error: null },
+    });
+    expect(messages[1]).toMatchObject({
+      payload: { records: [], error: "Project removed 不存在" },
+    });
+    await session.handleList({
+      type: "security.request_history.list.request",
+      requestId: "cross-project",
+      scope: "project",
+      projectId: "prj_1",
+      workspaceId: "ws_2",
+      kind: "tool_audit",
+    });
+    expect(messages[2]).toMatchObject({ payload: { records: [], error: null } });
+  });
+
   it("lists only the requested Project and returns retention metadata", async () => {
     const { messages, session } = await createFixture();
     await session.handleList({

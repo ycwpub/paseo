@@ -11,6 +11,11 @@ import { useHostFeature } from "@/runtime/host-features";
 import { SettingsGroup } from "@/screens/settings/settings-group";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
+import { SecurityRequestHistoryContextFilters } from "./security-request-history-context-filters";
+import {
+  buildSecurityHistoryContextDirectory,
+  securityHistoryContextLabel,
+} from "./security-request-history-context-model";
 import {
   parseSecurityHistoryTimeRange,
   securityRequestProjectLabel,
@@ -62,22 +67,33 @@ function HistoryCheckbox(props: {
 
 export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProps) {
   const supported = useHostFeature(props.serverId, "securityRequestHistory");
-  const { projects } = useProjects({ enabled: props.scope === "global" && supported });
-  const projectNames = useMemo(() => {
-    const result = new Map<string, string>();
-    for (const project of projects) {
-      for (const host of project.hosts) {
-        if (host.serverId === props.serverId) {
-          result.set(host.projectId, host.projectCustomName ?? host.projectName);
-        }
-      }
-    }
-    return result;
-  }, [projects, props.serverId]);
+  const contextSupported = useHostFeature(props.serverId, "securityRequestHistoryContextFilters");
+  const { projects } = useProjects({ enabled: supported });
+  const contextDirectory = useMemo(
+    () => buildSecurityHistoryContextDirectory(projects, props.serverId),
+    [projects, props.serverId],
+  );
+  const projectNames = useMemo(
+    () => new Map(contextDirectory.projects.map((project) => [project.id, project.label])),
+    [contextDirectory.projects],
+  );
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [selectedWorkspaceId, setSelectedWorkspaceId] = useState("");
+  const projectFilterId = props.scope === "project" ? (props.projectId ?? "") : selectedProjectId;
+  const changeProject = useCallback(
+    (projectId: string) => {
+      if (projectId === selectedProjectId) return;
+      setSelectedProjectId(projectId);
+      setSelectedWorkspaceId("");
+    },
+    [selectedProjectId],
+  );
   const [queryText, setQueryText] = useState("");
   const [fromText, setFromText] = useState("");
   const [toText, setToText] = useState("");
   const [filters, setFilters] = useState<{
+    projectId?: string;
+    workspaceId?: string;
     query?: string;
     fromTimestamp?: string;
     toTimestamp?: string;
@@ -88,13 +104,16 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
   const [filterError, setFilterError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const cursor = cursorStack.at(-1);
+  let queryProjectId = contextSupported ? filters.projectId : undefined;
+  if (props.scope === "project") queryProjectId = props.projectId;
   const history = useSecurityRequestHistoryPage({
     serverId: props.serverId,
     scope: props.scope,
-    ...(props.projectId ? { projectId: props.projectId } : {}),
     kind: "tool_audit",
     view: "history",
     ...filters,
+    projectId: queryProjectId,
+    workspaceId: contextSupported ? filters.workspaceId : undefined,
     ...(cursor ? { cursor } : {}),
     limit: pageSize,
     enabled: supported,
@@ -113,12 +132,27 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
     try {
       const range = parseSecurityHistoryTimeRange({ from: fromText, to: toText });
       const query = queryText.trim();
-      setFilters({ ...(query ? { query } : {}), ...range });
+      setFilters({
+        ...(contextSupported && props.scope === "global" && selectedProjectId
+          ? { projectId: selectedProjectId }
+          : {}),
+        ...(contextSupported && selectedWorkspaceId ? { workspaceId: selectedWorkspaceId } : {}),
+        ...(query ? { query } : {}),
+        ...range,
+      });
       setCursorStack([undefined]);
     } catch (error) {
       setFilterError(error instanceof Error ? error.message : String(error));
     }
-  }, [fromText, queryText, toText]);
+  }, [
+    contextSupported,
+    fromText,
+    props.scope,
+    queryText,
+    selectedProjectId,
+    selectedWorkspaceId,
+    toText,
+  ]);
   const changePageSize = useCallback((nextPageSize: number) => {
     setPageSize(nextPageSize);
     setCursorStack([undefined]);
@@ -182,7 +216,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
       <SecurityRequestPageHeader title="工具调用请求历史" onBack={props.onBack} />
       <SettingsGroup
         title="工具调用请求历史"
-        info={`保留最近 ${history.retentionDays} 天记录，可按时间范围和请求类型查询。`}
+        info={`保留最近 ${history.retentionDays} 天记录，可按 Project、Workspace、时间范围和请求类型查询。`}
       >
         {!supported ? (
           <SettingsSection title="功能不可用">
@@ -195,7 +229,24 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
         ) : (
           <>
             <SettingsSection title="查询条件">
+              {!contextSupported ? (
+                <Alert
+                  variant="warning"
+                  title="当前 Host 不支持 Project / Workspace 筛选"
+                  description="请升级 Host 后使用归属筛选；仍可按请求类型和时间查询历史。"
+                />
+              ) : null}
               <View style={styles.filters}>
+                {contextSupported ? (
+                  <SecurityRequestHistoryContextFilters
+                    directory={contextDirectory}
+                    scope={props.scope}
+                    projectId={projectFilterId}
+                    workspaceId={selectedWorkspaceId}
+                    onProjectChange={changeProject}
+                    onWorkspaceChange={setSelectedWorkspaceId}
+                  />
+                ) : null}
                 <View style={styles.filterField}>
                   <Text style={settingsStyles.rowHint}>请求类型</Text>
                   <TextInput
@@ -269,6 +320,11 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                         {props.scope === "global"
                           ? ` · ${securityRequestProjectLabel(record, projectNames)}`
                           : ""}
+                        {` · Workspace：${securityHistoryContextLabel(
+                          record.workspaceId,
+                          contextDirectory.workspaces,
+                          "未关联 Workspace",
+                        )}`}
                       </Text>
                       <Text selectable style={settingsStyles.rowHint}>
                         {record.reason}

@@ -7,6 +7,24 @@ import {
 } from "./request-history-rpc-schemas.js";
 
 describe("security request history RPC schemas", () => {
+  it("preserves Project and Workspace filters through the session schema", () => {
+    const request = {
+      type: "security.request_history.list.request",
+      requestId: "context-query",
+      scope: "global",
+      projectId: "prj_1",
+      workspaceId: " ws_1 ",
+      kind: "tool_audit",
+    };
+    expect(SessionInboundMessageSchema.parse(request)).toMatchObject({
+      projectId: "prj_1",
+      workspaceId: "ws_1",
+    });
+    expect(
+      SecurityRequestHistoryListRequestSchema.safeParse({ ...request, workspaceId: " " }).success,
+    ).toBe(false);
+  });
+
   it("accepts global and Project-scoped list requests", () => {
     expect(
       SecurityRequestHistoryListRequestSchema.parse({
@@ -115,6 +133,19 @@ describe("security request history RPC schemas", () => {
   });
 
   it("keeps the capability optional for older daemon payloads", () => {
+    const oldHost = ServerInfoStatusPayloadSchema.parse({
+      status: "server_info",
+      serverId: "server-old",
+      features: { securityRequestHistory: true },
+    });
+    expect(oldHost.features?.securityRequestHistoryContextFilters).toBeUndefined();
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "server-new",
+        features: { securityRequestHistory: true, securityRequestHistoryContextFilters: true },
+      }).features?.securityRequestHistoryContextFilters,
+    ).toBe(true);
     expect(
       ServerInfoStatusPayloadSchema.parse({
         status: "server_info",

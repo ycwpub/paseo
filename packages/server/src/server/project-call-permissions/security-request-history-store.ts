@@ -29,6 +29,7 @@ interface SecurityRequestHistoryScope {
 }
 
 export interface SecurityRequestHistoryQuery extends SecurityRequestHistoryScope {
+  workspaceId?: string;
   kind: SecurityRequestHistoryKind;
   view?: "history" | "types";
   query?: string;
@@ -349,6 +350,8 @@ export class SecurityRequestHistoryStore {
     const filtered = entries
       .flatMap((entry) => (entry.record ? [entry.record] : []))
       .filter((record) => input.scope === "global" || record.projectId === input.projectId)
+      .filter((record) => !input.projectId || record.projectId === input.projectId)
+      .filter((record) => !input.workspaceId || record.workspaceId === input.workspaceId)
       .filter((record) => fromTime === null || Date.parse(record.timestamp) >= fromTime)
       .filter((record) => toTime === null || Date.parse(record.timestamp) <= toTime)
       .filter(

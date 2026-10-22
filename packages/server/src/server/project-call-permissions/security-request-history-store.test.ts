@@ -19,6 +19,67 @@ function createStore(input?: { now?: string; maxEntries?: number }) {
 }
 
 describe("SecurityRequestHistoryStore", () => {
+  it("filters Project and Workspace before pagination and summaries, including persisted history", async () => {
+    const { directory, store } = createStore();
+    for (const [projectId, workspaceId] of [
+      ["prj_1", "ws_1"],
+      ["prj_2", "ws_2"],
+      ["prj_1", "ws_3"],
+      ["prj_1", "ws_1"],
+      [null, undefined],
+    ] as const) {
+      await store.appendToolAudit({
+        projectId,
+        projectName: projectId,
+        workspaceId,
+        provider: "traecli",
+        toolName: "Bash",
+        parameters: "git status",
+        allowed: true,
+        reason: "all_layers_allowed",
+        matchedRuleId: null,
+        deniedLayer: null,
+        durationMs: 1,
+      });
+    }
+    const persisted = new SecurityRequestHistoryStore({
+      directory,
+      now: () => new Date("2026-10-16T12:00:00.000Z"),
+    });
+    expect(persisted.list({ scope: "global", kind: "tool_audit" }).records).toHaveLength(5);
+    expect(
+      persisted
+        .list({ scope: "global", kind: "tool_audit", projectId: "prj_1" })
+        .records.map((r) => r.id),
+    ).toEqual(["history-4", "history-3", "history-1"]);
+    expect(
+      persisted
+        .list({ scope: "global", kind: "tool_audit", workspaceId: "ws_2" })
+        .records.map((r) => r.id),
+    ).toEqual(["history-2"]);
+    const query = {
+      scope: "global" as const,
+      kind: "tool_audit" as const,
+      projectId: "prj_1",
+      workspaceId: "ws_1",
+      query: "git status",
+      fromTimestamp: "2026-10-16T00:00:00.000Z",
+      toTimestamp: "2026-10-17T00:00:00.000Z",
+      limit: 1,
+    };
+    const first = persisted.list(query);
+    expect(first.records.map((r) => r.id)).toEqual(["history-4"]);
+    expect(first.summaries[0]?.count).toBe(2);
+    expect(first.nextCursor).toBe("history-4");
+    const second = persisted.list({ ...query, cursor: first.nextCursor! });
+    expect(second.records.map((r) => r.id)).toEqual(["history-1"]);
+    expect(second.nextCursor).toBeNull();
+    expect(persisted.list({ ...query, view: "types" }).summaries[0]?.count).toBe(2);
+    expect(persisted.list({ ...query, scope: "project", workspaceId: "ws_2" }).records).toEqual([]);
+    expect(persisted.list({ ...query, projectId: "deleted-project" }).records).toEqual([]);
+    expect(persisted.list({ ...query, workspaceId: "deleted-workspace" }).records).toEqual([]);
+  });
+
   it("normalizes HTTP requests without persisting credentials, query, or hash", async () => {
     const { directory, store } = createStore();
     await store.appendExternalProxy({

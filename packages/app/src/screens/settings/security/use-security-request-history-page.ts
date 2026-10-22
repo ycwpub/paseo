@@ -26,6 +26,7 @@ export function useSecurityRequestHistoryPage(input: UseSecurityRequestHistoryPa
       const payload = await client.listSecurityRequestHistory({
         scope: input.scope,
         ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         kind: input.kind,
         view: input.view,
         ...(input.query ? { query: input.query } : {}),

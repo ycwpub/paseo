@@ -33,6 +33,10 @@ export class SecurityRequestHistorySession {
         scope: request.scope,
         ...(projectId ? { projectId } : {}),
         kind: request.kind,
+        ...(request.view ? { view: request.view } : {}),
+        ...(request.query ? { query: request.query } : {}),
+        ...(request.fromTimestamp ? { fromTimestamp: request.fromTimestamp } : {}),
+        ...(request.toTimestamp ? { toTimestamp: request.toTimestamp } : {}),
         ...(request.cursor ? { cursor: request.cursor } : {}),
         ...(request.limit ? { limit: request.limit } : {}),
       });

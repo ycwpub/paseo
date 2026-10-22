@@ -12,6 +12,7 @@ import type {
   PaseoConfigRaw,
   PaseoConfigRevision,
   ProjectConfigRpcError,
+  SecurityRequestType,
 } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { Button } from "@/components/ui/button";
@@ -68,7 +69,17 @@ import {
   type ProjectSummary,
 } from "@/utils/projects";
 import { ProjectCallPermissionsEditor } from "@/projects/permissions/project-call-permissions-editor";
+import type { ProjectToolAuditRuleDraft } from "@/projects/permissions/project-call-permissions-model";
 import { resolveProjectHttpPermissionAvailability } from "@/projects/permissions/project-call-permissions-availability";
+import {
+  createHttpRuleFromHistory,
+  createToolRuleFromHistory,
+  hasEquivalentHttpHistoryRule,
+  hasEquivalentToolRule,
+  hasEquivalentToolHistoryRule,
+} from "@/screens/settings/security/security-request-history-model";
+import { SecurityRequestHistoryPage } from "@/screens/settings/security/security-request-history-page";
+import { SecurityRequestTypesPage } from "@/screens/settings/security/security-request-types-page";
 
 const SCRIPT_SERVICE_TYPE = "service";
 
@@ -222,6 +233,7 @@ function ProjectSettingsBody({
   const { t } = useTranslation();
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
   const [editSessionId, setEditSessionId] = useState(0);
+  const [securityRequestDetailVisible, setSecurityRequestDetailVisible] = useState(false);
   const openEditSheet = useCallback(() => {
     setEditSessionId((id) => id + 1);
     setIsEditSheetOpen(true);
@@ -281,63 +293,68 @@ function ProjectSettingsBody({
   const handleReload = useCallback(() => {
     void readQuery.refetch();
   }, [readQuery]);
+  const handleSecurityRequestPageChange = useCallback((page: "history" | "types" | null) => {
+    setSecurityRequestDetailVisible(page !== null);
+  }, []);
 
   return (
     <View role="main" style={styles.body}>
-      {showBackToProjects ? <BackToProjectsButton onPress={onBackToProjects} /> : null}
+      <View style={securityRequestDetailVisible ? styles.hidden : undefined}>
+        {showBackToProjects ? <BackToProjectsButton onPress={onBackToProjects} /> : null}
 
-      <View style={styles.headerBlock}>
-        <View style={styles.titleRow}>
-          <ProjectTitleIcon
-            iconDataUri={projectIconDataUri}
-            projectName={selectedHost.projectName}
-            projectViewKey={project.viewKey}
-          />
-          <Text style={styles.projectTitle} numberOfLines={1}>
-            {selectedHost.projectName}
+        <View style={styles.headerBlock}>
+          <View style={styles.titleRow}>
+            <ProjectTitleIcon
+              iconDataUri={projectIconDataUri}
+              projectName={selectedHost.projectName}
+              projectViewKey={project.viewKey}
+            />
+            <Text style={styles.projectTitle} numberOfLines={1}>
+              {selectedHost.projectName}
+            </Text>
+            <Pressable
+              testID="project-edit-button"
+              accessibilityRole="button"
+              accessibilityLabel={t("settings.project.edit.title")}
+              onPress={openEditSheet}
+              hitSlop={8}
+              style={styles.editButton}
+            >
+              <Pencil size={ICON_SIZE} color={styles.iconColor.color} />
+            </Pressable>
+          </View>
+          <Text style={styles.projectId} selectable>
+            {t("settings.project.projectId")}: {selectedHost.projectId}
           </Text>
-          <Pressable
-            testID="project-edit-button"
-            accessibilityRole="button"
-            accessibilityLabel={t("settings.project.edit.title")}
-            onPress={openEditSheet}
-            hitSlop={8}
-            style={styles.editButton}
-          >
-            <Pencil size={ICON_SIZE} color={styles.iconColor.color} />
-          </Pressable>
+          <ProjectParentLink
+            serverId={selectedHost.serverId}
+            parentProjectId={selectedHost.parentProjectId ?? null}
+          />
+          <Text style={styles.projectPath} selectable>
+            {t("settings.project.projectPath")}: {selectedHost.projectPath ?? selectedHost.repoRoot}
+          </Text>
         </View>
-        <Text style={styles.projectId} selectable>
-          {t("settings.project.projectId")}: {selectedHost.projectId}
-        </Text>
-        <ProjectParentLink
+
+        <ProjectEditSheet
+          // A new instance per open seeds the form from the project as it stands now.
+          key={`${selectedHost.serverId}:${selectedHost.projectId}:${editSessionId}`}
+          visible={isEditSheetOpen}
+          onClose={closeEditSheet}
           serverId={selectedHost.serverId}
-          parentProjectId={selectedHost.parentProjectId ?? null}
+          projectId={selectedHost.projectId}
+          projectViewKey={project.viewKey}
+          client={client}
+          supportsCustomIcon={supportsCustomIcon}
+          snapshot={editSnapshot}
         />
-        <Text style={styles.projectPath} selectable>
-          {t("settings.project.projectPath")}: {selectedHost.projectPath ?? selectedHost.repoRoot}
-        </Text>
+
+        <ProjectKnowledgeCard serverId={selectedHost.serverId} projectId={selectedHost.projectId} />
+        <ProjectMemoryCard serverId={selectedHost.serverId} projectId={selectedHost.projectId} />
+        <ProjectLinkedPluginProjects
+          serverId={selectedHost.serverId}
+          projectId={selectedHost.projectId}
+        />
       </View>
-
-      <ProjectEditSheet
-        // A new instance per open seeds the form from the project as it stands now.
-        key={`${selectedHost.serverId}:${selectedHost.projectId}:${editSessionId}`}
-        visible={isEditSheetOpen}
-        onClose={closeEditSheet}
-        serverId={selectedHost.serverId}
-        projectId={selectedHost.projectId}
-        projectViewKey={project.viewKey}
-        client={client}
-        supportsCustomIcon={supportsCustomIcon}
-        snapshot={editSnapshot}
-      />
-
-      <ProjectKnowledgeCard serverId={selectedHost.serverId} projectId={selectedHost.projectId} />
-      <ProjectMemoryCard serverId={selectedHost.serverId} projectId={selectedHost.projectId} />
-      <ProjectLinkedPluginProjects
-        serverId={selectedHost.serverId}
-        projectId={selectedHost.projectId}
-      />
 
       {canEditProjectConfig ? (
         renderContent({
@@ -353,6 +370,7 @@ function ProjectSettingsBody({
           isHostGone,
           onBackToProjects,
           showBackToProjects,
+          onSecurityRequestPageChange: handleSecurityRequestPageChange,
         })
       ) : (
         <DirectorylessProjectNotice />
@@ -388,6 +406,7 @@ interface RenderContentInput {
   isHostGone: boolean;
   onBackToProjects: () => void;
   showBackToProjects: boolean;
+  onSecurityRequestPageChange(page: "history" | "types" | null): void;
 }
 
 function renderContent({
@@ -403,6 +422,7 @@ function renderContent({
   isHostGone,
   onBackToProjects,
   showBackToProjects,
+  onSecurityRequestPageChange,
 }: RenderContentInput) {
   if (readQuery.isLoading) {
     return (
@@ -452,6 +472,7 @@ function renderContent({
       queryKey={queryKey}
       client={client}
       onReload={onReload}
+      onSecurityRequestPageChange={onSecurityRequestPageChange}
     />
   );
 }
@@ -535,6 +556,7 @@ interface ProjectConfigFormProps {
   queryKey: readonly [string, string, string];
   client: DaemonClient;
   onReload: () => void;
+  onSecurityRequestPageChange(page: "history" | "types" | null): void;
 }
 
 function ProjectConfigForm({
@@ -547,12 +569,14 @@ function ProjectConfigForm({
   queryKey,
   client,
   onReload,
+  onSecurityRequestPageChange,
 }: ProjectConfigFormProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const toast = useToast();
   const { config: daemonConfig, patchConfig } = useDaemonConfig(serverId);
   const externalProxyFeature = useHostFeature(serverId, "projectExternalProxy");
+  const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
   const httpPermissionAvailability = useMemo(
     () =>
       resolveProjectHttpPermissionAvailability({
@@ -565,6 +589,7 @@ function ProjectConfigForm({
   const [draft, setDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
   const [writeError, setWriteError] = useState<ProjectConfigRpcError | null>(null);
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
+  const [securityRequestPage, setSecurityRequestPage] = useState<"history" | "types" | null>(null);
   const globalIndexInterval = daemonConfig?.projectIndexing.updateIntervalMinutes ?? 1440;
   const [globalIndexIntervalText, setGlobalIndexIntervalText] = useState(
     String(globalIndexInterval),
@@ -573,6 +598,12 @@ function ProjectConfigForm({
   useEffect(() => {
     setGlobalIndexIntervalText(String(globalIndexInterval));
   }, [globalIndexInterval]);
+  useEffect(
+    () => () => {
+      onSecurityRequestPageChange(null);
+    },
+    [onSecurityRequestPageChange],
+  );
 
   const saveMutation = useMutation({
     mutationFn: async (input: {
@@ -688,6 +719,75 @@ function ProjectConfigForm({
       updateDraft((d) => ({ ...d, projectCallPermissions })),
     [updateDraft],
   );
+  const handleAddSecurityHistoryRule = useCallback(
+    (action: "allow" | "deny", requestType: SecurityRequestType) => {
+      const current = draft.projectCallPermissions;
+      const id = `history-${requestType.kind}-${action}-${Date.now().toString(36)}`;
+      if (requestType.kind === "http") {
+        if (hasEquivalentHttpHistoryRule(current.externalProxy.rules, requestType, action)) {
+          throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+        }
+        handleProjectCallPermissionsChange({
+          ...current,
+          configured: true,
+          externalProxy: {
+            ...current.externalProxy,
+            configured: true,
+            rules: [
+              ...current.externalProxy.rules,
+              createHttpRuleFromHistory(requestType, action, id),
+            ],
+          },
+        });
+        return;
+      }
+      if (hasEquivalentToolHistoryRule(current.toolAudit.rules, requestType, action)) {
+        throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+      }
+      handleProjectCallPermissionsChange({
+        ...current,
+        configured: true,
+        toolAudit: {
+          ...current.toolAudit,
+          configured: true,
+          rules: [...current.toolAudit.rules, createToolRuleFromHistory(requestType, action, id)],
+        },
+      });
+    },
+    [draft.projectCallPermissions, handleProjectCallPermissionsChange],
+  );
+  const handleAddEditedToolRule = useCallback(
+    (rule: ProjectToolAuditRuleDraft) => {
+      const current = draft.projectCallPermissions;
+      if (hasEquivalentToolRule(current.toolAudit.rules, rule)) {
+        throw new Error(
+          rule.action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中",
+        );
+      }
+      handleProjectCallPermissionsChange({
+        ...current,
+        configured: true,
+        toolAudit: {
+          ...current.toolAudit,
+          configured: true,
+          rules: [...current.toolAudit.rules, rule],
+        },
+      });
+    },
+    [draft.projectCallPermissions, handleProjectCallPermissionsChange],
+  );
+  const openToolHistory = useCallback(() => {
+    setSecurityRequestPage("history");
+    onSecurityRequestPageChange("history");
+  }, [onSecurityRequestPageChange]);
+  const openToolTypes = useCallback(() => {
+    setSecurityRequestPage("types");
+    onSecurityRequestPageChange("types");
+  }, [onSecurityRequestPageChange]);
+  const closeSecurityRequestPage = useCallback(() => {
+    setSecurityRequestPage(null);
+    onSecurityRequestPageChange(null);
+  }, [onSecurityRequestPageChange]);
   const handleSaveGlobalIndexInterval = useCallback(() => {
     const parsed = Number(globalIndexIntervalText.trim());
     if (!Number.isSafeInteger(parsed) || parsed <= 0) return;
@@ -831,6 +931,28 @@ function ProjectConfigForm({
   const saveDisabled =
     saveMutation.isPending || isStale || hasInvalidScripts || projectValidation.hasErrors;
 
+  if (securityRequestPage === "history") {
+    return (
+      <SecurityRequestHistoryPage
+        serverId={serverId}
+        projectId={projectId}
+        scope="project"
+        onBack={closeSecurityRequestPage}
+      />
+    );
+  }
+  if (securityRequestPage === "types") {
+    return (
+      <SecurityRequestTypesPage
+        serverId={serverId}
+        projectId={projectId}
+        scope="project"
+        onBack={closeSecurityRequestPage}
+        onAddRule={handleAddEditedToolRule}
+      />
+    );
+  }
+
   return (
     <View>
       <ProjectCallPermissionsEditor
@@ -841,6 +963,10 @@ function ProjectConfigForm({
         httpRulesEditable={httpPermissionAvailability.editable}
         httpRulesDisabledReason={httpPermissionAvailability.reason}
         httpHistoryVisible={externalProxyFeature}
+        commandMatchModesSupported={commandMatchModesSupported}
+        onAddHistoryRule={handleAddSecurityHistoryRule}
+        onOpenToolHistory={openToolHistory}
+        onOpenToolTypes={openToolTypes}
       />
       <ProjectLarkGroupsList
         serverId={serverId}
@@ -1589,6 +1715,9 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     padding: theme.spacing[4],
     gap: theme.spacing[2],
+  },
+  hidden: {
+    display: "none",
   },
   backButton: {
     alignSelf: "flex-start",

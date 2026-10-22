@@ -14,13 +14,8 @@ import {
   type ProjectHttpPermissionRuleDraft,
 } from "./project-call-permissions-model";
 import { ProjectToolAuditEditor } from "./project-tool-audit-editor";
-import {
-  createHttpRuleFromHistory,
-  createToolRuleFromHistory,
-  hasEquivalentHttpHistoryRule,
-  hasEquivalentToolHistoryRule,
-} from "@/screens/settings/security/security-request-history-model";
 import { SecurityRequestHistorySection } from "@/screens/settings/security/security-request-history-section";
+import { SecurityRequestHistoryLinks } from "@/screens/settings/security/security-request-history-links";
 
 export interface ProjectCallPermissionsEditorProps {
   value: ProjectCallPermissionsDraft;
@@ -30,6 +25,10 @@ export interface ProjectCallPermissionsEditorProps {
   httpRulesEditable: boolean;
   httpRulesDisabledReason: string | null;
   httpHistoryVisible?: boolean;
+  commandMatchModesSupported?: boolean;
+  onAddHistoryRule(action: "allow" | "deny", requestType: SecurityRequestType): void;
+  onOpenToolHistory(): void;
+  onOpenToolTypes(): void;
 }
 
 function ChoiceButtons<T extends string>({
@@ -165,6 +164,10 @@ export function ProjectCallPermissionsEditor({
   httpRulesEditable,
   httpRulesDisabledReason,
   httpHistoryVisible = httpRulesEditable,
+  commandMatchModesSupported = false,
+  onAddHistoryRule,
+  onOpenToolHistory,
+  onOpenToolTypes,
 }: ProjectCallPermissionsEditorProps) {
   const setEnabled = (enabled: boolean) => {
     onChange({
@@ -173,37 +176,6 @@ export function ProjectCallPermissionsEditor({
       externalProxy: { ...value.externalProxy, configured: true, enabled },
     });
   };
-  const addHistoryRule = (action: "allow" | "deny", requestType: SecurityRequestType) => {
-    const id = `history-${requestType.kind}-${action}-${Date.now().toString(36)}`;
-    if (requestType.kind === "http") {
-      if (hasEquivalentHttpHistoryRule(value.externalProxy.rules, requestType, action)) {
-        throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
-      }
-      onChange({
-        ...value,
-        configured: true,
-        externalProxy: {
-          ...value.externalProxy,
-          configured: true,
-          rules: [...value.externalProxy.rules, createHttpRuleFromHistory(requestType, action, id)],
-        },
-      });
-      return;
-    }
-    if (hasEquivalentToolHistoryRule(value.toolAudit.rules, requestType, action)) {
-      throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
-    }
-    onChange({
-      ...value,
-      configured: true,
-      toolAudit: {
-        ...value.toolAudit,
-        configured: true,
-        rules: [...value.toolAudit.rules, createToolRuleFromHistory(requestType, action, id)],
-      },
-    });
-  };
-
   return (
     <SettingsGroup
       title="安全"
@@ -304,11 +276,12 @@ export function ProjectCallPermissionsEditor({
           projectId={projectId}
           scope="project"
           kind="external_proxy"
-          onAddRule={addHistoryRule}
+          onAddRule={onAddHistoryRule}
         />
       ) : null}
       <ProjectToolAuditEditor
         value={value.toolAudit}
+        commandMatchModesSupported={commandMatchModesSupported}
         onChange={(toolAudit) =>
           onChange({
             ...value,
@@ -317,12 +290,9 @@ export function ProjectCallPermissionsEditor({
           })
         }
       />
-      <SecurityRequestHistorySection
-        serverId={serverId}
-        projectId={projectId}
-        scope="project"
-        kind="tool_audit"
-        onAddRule={addHistoryRule}
+      <SecurityRequestHistoryLinks
+        onOpenHistory={onOpenToolHistory}
+        onOpenTypes={onOpenToolTypes}
       />
     </SettingsGroup>
   );

@@ -2035,6 +2035,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.advertiseProjectExternalProxy ? { projectExternalProxy: true } : {}),
         // COMPAT(securityRequestHistory): added in v0.7.0, remove gate after 2027-10-16.
         securityRequestHistory: true,
+        // COMPAT(toolCommandMatchModes): added in v0.7.0, remove gate after 2027-10-22.
+        toolCommandMatchModes: true,
         // COMPAT(agentConversationSharing): added in v0.7.0, remove gate after 2027-10-17.
         agentConversationSharing: true,
         // COMPAT(configuredAgentHooks): added in v0.7.0, remove gate after 2027-10-17.

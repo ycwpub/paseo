@@ -1,5 +1,6 @@
 import type {
   SecurityHttpRequestType,
+  SecurityRequestHistoryKind,
   SecurityRequestHistoryRecord,
   SecurityRequestType,
   SecurityToolRequestType,
@@ -9,12 +10,68 @@ import type {
   ProjectToolAuditRuleDraft,
 } from "@/projects/permissions/project-call-permissions-model";
 
+export interface SecurityRequestHistoryPageQuery {
+  serverId: string;
+  scope: "global" | "project";
+  projectId?: string;
+  kind: SecurityRequestHistoryKind;
+  view: "history" | "types";
+  query?: string;
+  fromTimestamp?: string;
+  toTimestamp?: string;
+  cursor?: string;
+  limit: number;
+}
+
+export function securityRequestHistoryPageQueryKey(input: SecurityRequestHistoryPageQuery) {
+  return [
+    "security-request-history-page",
+    input.serverId,
+    input.scope,
+    input.projectId ?? null,
+    input.kind,
+    input.view,
+    input.query ?? null,
+    input.fromTimestamp ?? null,
+    input.toTimestamp ?? null,
+    input.cursor ?? null,
+    input.limit,
+  ] as const;
+}
+
+export function parseSecurityHistoryTimeRange(input: { from: string; to: string }): {
+  fromTimestamp?: string;
+  toTimestamp?: string;
+} {
+  const fromText = input.from.trim();
+  const toText = input.to.trim();
+  const fromTime = fromText ? Date.parse(fromText.replace(" ", "T")) : null;
+  const toTime = toText ? Date.parse(toText.replace(" ", "T")) : null;
+  if (fromText && !Number.isFinite(fromTime)) throw new Error("开始时间格式无效");
+  if (toText && !Number.isFinite(toTime)) throw new Error("结束时间格式无效");
+  if (fromTime !== null && toTime !== null && toTime <= fromTime) {
+    throw new Error("结束时间必须晚于开始时间");
+  }
+  return {
+    ...(fromTime === null ? {} : { fromTimestamp: new Date(fromTime).toISOString() }),
+    ...(toTime === null ? {} : { toTimestamp: new Date(toTime).toISOString() }),
+  };
+}
+
 export function securityRequestTypeLabel(requestType: SecurityRequestType): string {
-  return requestType.kind === "http"
-    ? `${requestType.method} ${requestType.protocol}://${requestType.host}:${requestType.port}${requestType.path}`
-    : `${requestType.provider} / ${requestType.toolName}${
-        requestType.parameters ? `\n参数：${requestType.parameters}` : ""
-      }`;
+  if (requestType.kind === "http") {
+    return `${requestType.method} ${requestType.protocol}://${requestType.host}:${requestType.port}${requestType.path}`;
+  }
+  if (
+    requestType.provider.toLowerCase() === "traecli" &&
+    requestType.toolName.toLowerCase() === "bash" &&
+    requestType.parameters?.trim()
+  ) {
+    return requestType.parameters;
+  }
+  return `${requestType.provider} / ${requestType.toolName}${
+    requestType.parameters ? `\n参数：${requestType.parameters}` : ""
+  }`;
 }
 
 export function createHttpRuleFromHistory(
@@ -48,7 +105,10 @@ export function createToolRuleFromHistory(
     providersText: requestType.provider,
     tool: { type: "exact", value: requestType.toolName },
     ...(requestType.parameters
-      ? { parameters: { type: "exact" as const, value: requestType.parameters } }
+      ? {
+          parameters: { type: "exact" as const, value: requestType.parameters },
+          commandMatchMode: "strict" as const,
+        }
       : {}),
     enabled: true,
   };
@@ -82,18 +142,27 @@ export function hasEquivalentToolHistoryRule(
   requestType: SecurityToolRequestType,
   action: "allow" | "deny",
 ): boolean {
+  const candidate = createToolRuleFromHistory(requestType, action, "candidate");
+  return hasEquivalentToolRule(rules, candidate);
+}
+
+export function hasEquivalentToolRule(
+  rules: readonly ProjectToolAuditRuleDraft[],
+  candidate: ProjectToolAuditRuleDraft,
+): boolean {
   return rules.some(
     (rule) =>
-      rule.action === action &&
+      rule.action === candidate.action &&
       rule.enabled !== false &&
-      rule.providers?.length === 1 &&
-      rule.providers[0] === requestType.provider &&
-      rule.tool.type === "exact" &&
-      rule.tool.value === requestType.toolName &&
-      ((!requestType.parameters && !rule.parameters) ||
-        (requestType.parameters &&
-          rule.parameters?.type === "exact" &&
-          rule.parameters.value === requestType.parameters)),
+      (rule.providers ?? []).map((provider) => provider.toLowerCase()).join("\u0000") ===
+        (candidate.providers ?? []).map((provider) => provider.toLowerCase()).join("\u0000") &&
+      rule.tool.type === candidate.tool.type &&
+      rule.tool.value === candidate.tool.value &&
+      rule.commandMatchMode === candidate.commandMatchMode &&
+      ((!candidate.parameters && !rule.parameters) ||
+        (candidate.parameters &&
+          rule.parameters?.type === candidate.parameters.type &&
+          rule.parameters.value === candidate.parameters.value)),
   );
 }
 

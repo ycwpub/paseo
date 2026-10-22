@@ -30,6 +30,10 @@ interface SecurityRequestHistoryScope {
 
 export interface SecurityRequestHistoryQuery extends SecurityRequestHistoryScope {
   kind: SecurityRequestHistoryKind;
+  view?: "history" | "types";
+  query?: string;
+  fromTimestamp?: string;
+  toTimestamp?: string;
   cursor?: string;
   limit?: number;
 }
@@ -102,6 +106,24 @@ function requestTypeKey(requestType: SecurityRequestType): string {
   return requestType.kind === "tool"
     ? `tool\u0000${requestType.provider}\u0000${requestType.toolName}\u0000${requestType.parameters ?? ""}`
     : `http\u0000${requestType.method}\u0000${requestType.protocol}\u0000${requestType.host}\u0000${requestType.port}\u0000${requestType.path}`;
+}
+
+function requestTypeCursor(requestType: SecurityRequestType): string {
+  return `type-${createHash("sha256").update(requestTypeKey(requestType)).digest("hex").slice(0, 24)}`;
+}
+
+function requestTypeSearchText(requestType: SecurityRequestType): string {
+  if (requestType.kind === "http") {
+    return `${requestType.method} ${requestType.protocol}://${requestType.host}:${requestType.port}${requestType.path}`;
+  }
+  if (
+    requestType.provider.toLowerCase() === "traecli" &&
+    requestType.toolName.toLowerCase() === "bash" &&
+    requestType.parameters?.trim()
+  ) {
+    return requestType.parameters;
+  }
+  return `${requestType.provider} ${requestType.toolName} ${requestType.parameters ?? ""}`;
 }
 
 function isPermissionLayerId(value: unknown): value is PermissionLayerId {
@@ -321,20 +343,46 @@ export class SecurityRequestHistoryStore {
 
   public list(input: SecurityRequestHistoryQuery): SecurityRequestHistoryPage {
     const entries = this.loadAndMaintain(input.kind);
+    const fromTime = input.fromTimestamp ? Date.parse(input.fromTimestamp) : null;
+    const toTime = input.toTimestamp ? Date.parse(input.toTimestamp) : null;
+    const normalizedQuery = input.query?.trim().toLowerCase() ?? "";
     const filtered = entries
       .flatMap((entry) => (entry.record ? [entry.record] : []))
       .filter((record) => input.scope === "global" || record.projectId === input.projectId)
+      .filter((record) => fromTime === null || Date.parse(record.timestamp) >= fromTime)
+      .filter((record) => toTime === null || Date.parse(record.timestamp) <= toTime)
+      .filter(
+        (record) =>
+          normalizedQuery.length === 0 ||
+          requestTypeSearchText(record.requestType).toLowerCase().includes(normalizedQuery),
+      )
       .toReversed();
+    const limit = Math.min(200, Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE));
+    if (input.view === "types") {
+      const summaries = this.summarize(filtered);
+      const cursorIndex = input.cursor
+        ? summaries.findIndex((summary) => requestTypeCursor(summary.requestType) === input.cursor)
+        : -1;
+      const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
+      const pageSummaries = summaries.slice(start, start + limit);
+      const hasMore = start + limit < summaries.length;
+      const lastSummary = pageSummaries.at(-1);
+      return {
+        records: [],
+        summaries: pageSummaries,
+        nextCursor: hasMore && lastSummary ? requestTypeCursor(lastSummary.requestType) : null,
+        retentionDays: this.retentionDays,
+      };
+    }
     const cursorIndex = input.cursor
       ? filtered.findIndex((record) => record.id === input.cursor)
       : -1;
     const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
-    const limit = Math.min(200, Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE));
     const records = filtered.slice(start, start + limit);
     const hasMore = start + limit < filtered.length;
     return {
       records,
-      summaries: this.summarize(filtered),
+      summaries: input.view === "history" ? [] : this.summarize(filtered),
       nextCursor: hasMore ? (records.at(-1)?.id ?? null) : null,
       retentionDays: this.retentionDays,
     };

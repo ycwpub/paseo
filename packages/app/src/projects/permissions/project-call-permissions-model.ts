@@ -16,6 +16,7 @@ export interface ProjectHttpPermissionRuleDraft extends ProjectHttpPermissionRul
 export interface ProjectToolAuditRuleDraft extends ProjectToolAuditRule {
   rowId: string;
   providersText: string;
+  commandMatchMode?: "strict" | "loose";
 }
 
 export interface ProjectToolAuditDraft {
@@ -53,6 +54,23 @@ function nextPermissionDraftId(prefix: string): string {
   return `${prefix}-${permissionDraftCounter}`;
 }
 
+function commandMatchModeFromMatcher(
+  matcher: ProjectToolAuditRule["parameters"],
+): "strict" | "loose" | undefined {
+  if (matcher?.type === "exact") return "strict";
+  if (matcher?.type === "prefix") return "loose";
+  return undefined;
+}
+
+function matcherTypeFromCommandMode(
+  mode: "strict" | "loose" | undefined,
+  fallback: ProjectToolAuditRule["parameters"],
+): "exact" | "prefix" | "glob" | "regex" {
+  if (mode === "strict") return "exact";
+  if (mode === "loose") return "prefix";
+  return fallback?.type ?? "exact";
+}
+
 export function projectToolAuditToDraft(
   toolAudit: ProjectCallPermissions["toolAudit"],
 ): ProjectToolAuditDraft {
@@ -68,6 +86,7 @@ export function projectToolAuditToDraft(
       Object.assign({}, rule, {
         enabled: rule.enabled !== false,
         providersText: rule.providers?.join(", ") ?? "",
+        commandMatchMode: commandMatchModeFromMatcher(rule.parameters),
         rowId: nextPermissionDraftId("tool-audit-rule"),
       }),
     ),
@@ -79,7 +98,7 @@ export function projectToolAuditDraftToConfig(draft: ProjectToolAuditDraft) {
   return {
     enabled: draft.enabled,
     defaultAction: draft.defaultAction,
-    rules: draft.rules.map(({ rowId: _rowId, providersText, ...rule }) => ({
+    rules: draft.rules.map(({ rowId: _rowId, providersText, commandMatchMode, ...rule }) => ({
       ...rule,
       ...(providersText.trim()
         ? {
@@ -89,6 +108,14 @@ export function projectToolAuditDraftToConfig(draft: ProjectToolAuditDraft) {
               .filter(Boolean),
           }
         : { providers: undefined }),
+      ...(rule.parameters
+        ? {
+            parameters: {
+              ...rule.parameters,
+              type: matcherTypeFromCommandMode(commandMatchMode, rule.parameters),
+            },
+          }
+        : {}),
       enabled: rule.enabled !== false,
     })),
     ...(draft.hookCommand.trim()

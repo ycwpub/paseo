@@ -216,6 +216,210 @@ describe("SecurityRequestHistoryStore", () => {
     expect(second.nextCursor).toBeNull();
   });
 
+  it("filters the history view by time range and visible request type text", () => {
+    const { directory, store } = createStore();
+    writeFileSync(
+      path.join(directory, "project-tool-audit.jsonl"),
+      [
+        {
+          id: "history-old",
+          timestamp: "2026-10-10T12:00:00.000Z",
+          projectId: "prj_1",
+          projectName: "支付项目",
+          kind: "tool_audit",
+          requestType: {
+            kind: "tool",
+            provider: "traecli",
+            toolName: "Bash",
+            parameters: "git status",
+          },
+          allowed: true,
+          reason: "all_layers_allowed",
+          matchedRuleId: null,
+          deniedLayer: null,
+          durationMs: 1,
+        },
+        {
+          id: "history-match",
+          timestamp: "2026-10-16T10:00:00.000Z",
+          projectId: "prj_1",
+          projectName: "支付项目",
+          kind: "tool_audit",
+          requestType: {
+            kind: "tool",
+            provider: "traecli",
+            toolName: "Bash",
+            parameters: "git status --short",
+          },
+          allowed: true,
+          reason: "all_layers_allowed",
+          matchedRuleId: null,
+          deniedLayer: null,
+          durationMs: 1,
+        },
+        {
+          id: "history-other",
+          timestamp: "2026-10-16T11:00:00.000Z",
+          projectId: "prj_1",
+          projectName: "支付项目",
+          kind: "tool_audit",
+          requestType: {
+            kind: "tool",
+            provider: "claude",
+            toolName: "Read",
+          },
+          allowed: true,
+          reason: "all_layers_allowed",
+          matchedRuleId: null,
+          deniedLayer: null,
+          durationMs: 1,
+        },
+      ]
+        .map((record) => JSON.stringify(record))
+        .join("\n"),
+    );
+
+    const page = store.list({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "tool_audit",
+      view: "history",
+      query: "STATUS --SHORT",
+      fromTimestamp: "2026-10-15T00:00:00.000Z",
+      toTimestamp: "2026-10-17T00:00:00.000Z",
+      limit: 10,
+    });
+
+    expect(page.records.map((record) => record.id)).toEqual(["history-match"]);
+    expect(page.summaries).toEqual([]);
+    expect(page.nextCursor).toBeNull();
+  });
+
+  it("filters and paginates request-type summaries independently from history", () => {
+    const { directory, store } = createStore();
+    writeFileSync(
+      path.join(directory, "project-tool-audit.jsonl"),
+      [
+        {
+          id: "history-status-old",
+          timestamp: "2026-10-15T09:00:00.000Z",
+          projectId: "prj_1",
+          projectName: "支付项目",
+          kind: "tool_audit",
+          requestType: {
+            kind: "tool",
+            provider: "traecli",
+            toolName: "Bash",
+            parameters: "git status",
+          },
+          allowed: true,
+          reason: "all_layers_allowed",
+          matchedRuleId: null,
+          deniedLayer: null,
+          durationMs: 1,
+        },
+        {
+          id: "history-status-new",
+          timestamp: "2026-10-16T10:00:00.000Z",
+          projectId: "prj_1",
+          projectName: "支付项目",
+          kind: "tool_audit",
+          requestType: {
+            kind: "tool",
+            provider: "traecli",
+            toolName: "Bash",
+            parameters: "git status",
+          },
+          allowed: false,
+          reason: "matched_deny",
+          matchedRuleId: "deny-git-status",
+          deniedLayer: "project_tool_audit",
+          durationMs: 1,
+        },
+        {
+          id: "history-log",
+          timestamp: "2026-10-16T11:00:00.000Z",
+          projectId: "prj_1",
+          projectName: "支付项目",
+          kind: "tool_audit",
+          requestType: {
+            kind: "tool",
+            provider: "traecli",
+            toolName: "Bash",
+            parameters: "git log -1",
+          },
+          allowed: true,
+          reason: "all_layers_allowed",
+          matchedRuleId: null,
+          deniedLayer: null,
+          durationMs: 1,
+        },
+        {
+          id: "history-read",
+          timestamp: "2026-10-16T12:00:00.000Z",
+          projectId: "prj_1",
+          projectName: "支付项目",
+          kind: "tool_audit",
+          requestType: {
+            kind: "tool",
+            provider: "claude",
+            toolName: "Read",
+          },
+          allowed: true,
+          reason: "all_layers_allowed",
+          matchedRuleId: null,
+          deniedLayer: null,
+          durationMs: 1,
+        },
+      ]
+        .map((record) => JSON.stringify(record))
+        .join("\n"),
+    );
+
+    const first = store.list({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "tool_audit",
+      view: "types",
+      query: "git",
+      limit: 1,
+    });
+    expect(first.records).toEqual([]);
+    expect(first.summaries).toEqual([
+      {
+        requestType: {
+          kind: "tool",
+          provider: "traecli",
+          toolName: "Bash",
+          parameters: "git log -1",
+        },
+        count: 1,
+        latestTimestamp: "2026-10-16T11:00:00.000Z",
+        latestProjectId: "prj_1",
+        latestProjectName: "支付项目",
+        latestAllowed: true,
+      },
+    ]);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = store.list({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "tool_audit",
+      view: "types",
+      query: "git",
+      cursor: first.nextCursor ?? undefined,
+      limit: 1,
+    });
+    expect(second.records).toEqual([]);
+    expect(second.summaries[0]).toMatchObject({
+      requestType: { parameters: "git status" },
+      count: 2,
+      latestAllowed: false,
+    });
+    expect(second.nextCursor).toBeNull();
+  });
+
   it("batch deletion cannot cross the requested Project scope", async () => {
     const { store } = createStore();
     for (const projectId of ["prj_1", "prj_2"] as const) {

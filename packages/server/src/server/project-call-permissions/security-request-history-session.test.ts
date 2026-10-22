@@ -97,6 +97,39 @@ describe("SecurityRequestHistorySession", () => {
     });
   });
 
+  it("forwards independent-page filters to the history store", async () => {
+    const { messages, session } = await createFixture();
+    await session.handleList({
+      type: "security.request_history.list.request",
+      requestId: "list-filtered",
+      scope: "global",
+      kind: "tool_audit",
+      view: "history",
+      query: "Read",
+      fromTimestamp: "2026-10-16T00:00:00.000Z",
+      toTimestamp: "2026-10-16T23:59:59.999Z",
+      limit: 10,
+    });
+
+    expect(messages[0]).toMatchObject({
+      type: "security.request_history.list.response",
+      payload: {
+        requestId: "list-filtered",
+        records: [
+          {
+            requestType: {
+              provider: "claude",
+              toolName: "Read",
+            },
+          },
+        ],
+        summaries: [],
+        nextCursor: null,
+        error: null,
+      },
+    });
+  });
+
   it("batch deletion remains constrained to the requested Project", async () => {
     const { historyStore, messages, session } = await createFixture();
     await session.handleDelete({

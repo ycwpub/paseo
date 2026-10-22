@@ -11,6 +11,7 @@ import { HttpRuleRow } from "@/projects/permissions/project-call-permissions-edi
 import { ProjectToolAuditEditor } from "@/projects/permissions/project-tool-audit-editor";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import type { ProjectToolAuditRuleDraft } from "@/projects/permissions/project-call-permissions-model";
 import { SettingsGroup } from "@/screens/settings/settings-group";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
@@ -23,9 +24,13 @@ import {
   createHttpRuleFromHistory,
   createToolRuleFromHistory,
   hasEquivalentHttpHistoryRule,
+  hasEquivalentToolRule,
   hasEquivalentToolHistoryRule,
 } from "./security-request-history-model";
 import { SecurityRequestHistorySection } from "./security-request-history-section";
+import { SecurityRequestHistoryLinks } from "./security-request-history-links";
+import { SecurityRequestHistoryPage } from "./security-request-history-page";
+import { SecurityRequestTypesPage } from "./security-request-types-page";
 
 function historyRuleId(kind: "http" | "tool", action: "allow" | "deny"): string {
   return `history-${kind}-${action}-${Date.now().toString(36)}`;
@@ -34,11 +39,13 @@ function historyRuleId(kind: "http" | "tool", action: "allow" | "deny"): string 
 export function HostSecurityPage({ serverId }: { serverId: string }) {
   const connected = useHostRuntimeIsConnected(serverId);
   const externalProxyAvailable = useHostFeature(serverId, "projectExternalProxy");
+  const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
   const { config, isLoading, patchConfig } = useDaemonConfig(serverId);
   const [draft, setDraft] = useState<GlobalSecurityPolicyDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [securityRequestPage, setSecurityRequestPage] = useState<"history" | "types" | null>(null);
 
   useEffect(() => {
     if (config) setDraft(globalSecurityConfigToDraft(config));
@@ -95,12 +102,53 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
     },
     [draft],
   );
+  const addEditedToolRule = useCallback(
+    (rule: ProjectToolAuditRuleDraft) => {
+      if (!draft) return;
+      if (hasEquivalentToolRule(draft.toolAudit.rules, rule)) {
+        throw new Error(
+          rule.action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中",
+        );
+      }
+      setDraft({
+        ...draft,
+        toolAudit: {
+          ...draft.toolAudit,
+          configured: true,
+          rules: [...draft.toolAudit.rules, rule],
+        },
+      });
+    },
+    [draft],
+  );
+  const openToolHistory = useCallback(() => setSecurityRequestPage("history"), []);
+  const openToolTypes = useCallback(() => setSecurityRequestPage("types"), []);
+  const closeSecurityRequestPage = useCallback(() => setSecurityRequestPage(null), []);
 
   if (!draft) {
     return (
       <Text style={settingsStyles.rowHint}>
         {isLoading ? "正在加载安全策略…" : "无法读取安全策略"}
       </Text>
+    );
+  }
+  if (securityRequestPage === "history") {
+    return (
+      <SecurityRequestHistoryPage
+        serverId={serverId}
+        scope="global"
+        onBack={closeSecurityRequestPage}
+      />
+    );
+  }
+  if (securityRequestPage === "types") {
+    return (
+      <SecurityRequestTypesPage
+        serverId={serverId}
+        scope="global"
+        onBack={closeSecurityRequestPage}
+        onAddRule={addEditedToolRule}
+      />
     );
   }
 
@@ -200,14 +248,10 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
         <ProjectToolAuditEditor
           title="全局工具调用审核"
           value={draft.toolAudit}
+          commandMatchModesSupported={commandMatchModesSupported}
           onChange={(toolAudit) => setDraft({ ...draft, toolAudit })}
         />
-        <SecurityRequestHistorySection
-          serverId={serverId}
-          scope="global"
-          kind="tool_audit"
-          onAddRule={addHistoryRule}
-        />
+        <SecurityRequestHistoryLinks onOpenHistory={openToolHistory} onOpenTypes={openToolTypes} />
         <SettingsSection title="保存">
           <View style={styles.saveRow}>
             <View style={styles.copy}>

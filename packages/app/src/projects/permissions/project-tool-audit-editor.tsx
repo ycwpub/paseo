@@ -11,11 +11,13 @@ import {
   type ProjectToolAuditDraft,
   type ProjectToolAuditRuleDraft,
 } from "./project-call-permissions-model";
+import { ProjectToolAuditRuleTester } from "./project-tool-audit-rule-tester";
 
 interface ProjectToolAuditEditorProps {
   value: ProjectToolAuditDraft;
   onChange(value: ProjectToolAuditDraft): void;
   title?: string;
+  commandMatchModesSupported?: boolean;
 }
 
 function ChoiceButtons<T extends string>(props: {
@@ -43,6 +45,7 @@ function ToolAuditRuleRow(props: {
   rule: ProjectToolAuditRuleDraft;
   onChange(rule: ProjectToolAuditRuleDraft): void;
   onRemove(): void;
+  commandMatchModesSupported: boolean;
 }) {
   const { rule, onChange } = props;
   return (
@@ -95,11 +98,36 @@ function ToolAuditRuleRow(props: {
           onChange({
             ...rule,
             parameters: value ? { type: rule.parameters?.type ?? "exact", value } : undefined,
+            commandMatchMode:
+              value &&
+              props.commandMatchModesSupported &&
+              (rule.parameters?.type === undefined ||
+                rule.parameters.type === "exact" ||
+                rule.parameters.type === "prefix")
+                ? (rule.commandMatchMode ?? "strict")
+                : undefined,
           })
         }
         placeholder="参数匹配值，例如 git status；留空表示全部参数"
         accessibilityLabel="工具参数匹配值"
       />
+      {props.commandMatchModesSupported &&
+      rule.parameters?.value &&
+      (rule.parameters.type === "exact" || rule.parameters.type === "prefix") ? (
+        <>
+          <ChoiceButtons
+            value={rule.commandMatchMode ?? "strict"}
+            choices={[
+              { value: "strict", label: "严格模式" },
+              { value: "loose", label: "宽松模式" },
+            ]}
+            onChange={(commandMatchMode) => onChange({ ...rule, commandMatchMode })}
+          />
+          <Text style={styles.hint}>
+            严格模式要求参数完全一致但允许调整选项位置；宽松模式允许实际指令包含额外参数。
+          </Text>
+        </>
+      ) : null}
     </View>
   );
 }
@@ -108,6 +136,7 @@ export function ProjectToolAuditEditor({
   value,
   onChange,
   title = "工具调用审核",
+  commandMatchModesSupported = false,
 }: ProjectToolAuditEditorProps) {
   return (
     <>
@@ -188,6 +217,7 @@ export function ProjectToolAuditEditor({
                 <ToolAuditRuleRow
                   key={rule.rowId}
                   rule={rule}
+                  commandMatchModesSupported={commandMatchModesSupported}
                   onChange={(next) =>
                     onChange({
                       ...value,
@@ -206,6 +236,17 @@ export function ProjectToolAuditEditor({
                   }
                 />
               ))
+            )}
+          </SettingsSection>
+          <SettingsSection title="测试工具黑白名单">
+            {commandMatchModesSupported ? (
+              <ProjectToolAuditRuleTester value={value} />
+            ) : (
+              <Alert
+                variant="warning"
+                title="当前 Host 不支持规则测试"
+                description="请升级 Host 后再测试严格/宽松工具指令规则。"
+              />
             )}
           </SettingsSection>
         </>

@@ -1,0 +1,381 @@
+/* oxlint-disable react-perf/jsx-no-new-function-as-prop -- History rows bind selection to record identities. */
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import type { SecurityRequestHistoryRecord } from "@getpaseo/protocol/messages";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { useProjects } from "@/hooks/use-projects";
+import { useHostFeature } from "@/runtime/host-features";
+import { SettingsGroup } from "@/screens/settings/settings-group";
+import { SettingsSection } from "@/screens/settings/settings-section";
+import { settingsStyles } from "@/styles/settings";
+import {
+  parseSecurityHistoryTimeRange,
+  securityRequestProjectLabel,
+  securityRequestTypeLabel,
+} from "./security-request-history-model";
+import { SecurityRequestPaginationControls } from "./security-request-pagination-controls";
+import { useSecurityRequestHistoryPage } from "./use-security-request-history-page";
+
+export interface SecurityRequestHistoryPageProps {
+  serverId: string;
+  scope: "global" | "project";
+  projectId?: string;
+  onBack(): void;
+}
+
+function formatTimestamp(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+function HistoryCheckbox(props: {
+  selected: boolean;
+  label: string;
+  onPress(): void;
+  disabled?: boolean;
+}) {
+  const accessibilityState = useMemo(
+    () => ({ checked: props.selected, disabled: props.disabled === true }),
+    [props.disabled, props.selected],
+  );
+  return (
+    <Pressable
+      accessibilityRole="checkbox"
+      accessibilityLabel={props.label}
+      accessibilityState={accessibilityState}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      style={[
+        styles.checkbox,
+        props.selected && styles.checkboxSelected,
+        props.disabled && styles.disabled,
+      ]}
+    >
+      {props.selected ? <Text style={styles.checkmark}>✓</Text> : null}
+    </Pressable>
+  );
+}
+
+export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProps) {
+  const supported = useHostFeature(props.serverId, "securityRequestHistory");
+  const { projects } = useProjects({ enabled: props.scope === "global" && supported });
+  const projectNames = useMemo(() => {
+    const result = new Map<string, string>();
+    for (const project of projects) {
+      for (const host of project.hosts) {
+        if (host.serverId === props.serverId) {
+          result.set(host.projectId, host.projectCustomName ?? host.projectName);
+        }
+      }
+    }
+    return result;
+  }, [projects, props.serverId]);
+  const [queryText, setQueryText] = useState("");
+  const [fromText, setFromText] = useState("");
+  const [toText, setToText] = useState("");
+  const [filters, setFilters] = useState<{
+    query?: string;
+    fromTimestamp?: string;
+    toTimestamp?: string;
+  }>({});
+  const [pageSize, setPageSize] = useState(10);
+  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([undefined]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [filterError, setFilterError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const cursor = cursorStack.at(-1);
+  const history = useSecurityRequestHistoryPage({
+    serverId: props.serverId,
+    scope: props.scope,
+    ...(props.projectId ? { projectId: props.projectId } : {}),
+    kind: "tool_audit",
+    view: "history",
+    ...filters,
+    ...(cursor ? { cursor } : {}),
+    limit: pageSize,
+    enabled: supported,
+  });
+  const visibleIds = useMemo(() => history.records.map((record) => record.id), [history.records]);
+  const allSelected =
+    visibleIds.length > 0 && visibleIds.every((recordId) => selectedIds.has(recordId));
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [cursor, filters, pageSize]);
+
+  const applyFilters = useCallback(() => {
+    setFilterError(null);
+    setNotice(null);
+    try {
+      const range = parseSecurityHistoryTimeRange({ from: fromText, to: toText });
+      const query = queryText.trim();
+      setFilters({ ...(query ? { query } : {}), ...range });
+      setCursorStack([undefined]);
+    } catch (error) {
+      setFilterError(error instanceof Error ? error.message : String(error));
+    }
+  }, [fromText, queryText, toText]);
+  const changePageSize = useCallback((nextPageSize: number) => {
+    setPageSize(nextPageSize);
+    setCursorStack([undefined]);
+  }, []);
+  const goPrevious = useCallback(() => {
+    setCursorStack((current) => (current.length > 1 ? current.slice(0, -1) : current));
+  }, []);
+  const goNext = useCallback(() => {
+    if (!history.nextCursor) return;
+    setCursorStack((current) => [...current, history.nextCursor ?? undefined]);
+  }, [history.nextCursor]);
+  const toggle = useCallback((recordId: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(recordId)) next.delete(recordId);
+      else next.add(recordId);
+      return next;
+    });
+  }, []);
+  const toggleAll = useCallback(() => {
+    setSelectedIds((current) => {
+      if (visibleIds.length > 0 && visibleIds.every((recordId) => current.has(recordId))) {
+        return new Set();
+      }
+      return new Set(visibleIds);
+    });
+  }, [visibleIds]);
+  const deleteSelected = useCallback(async () => {
+    if (selectedIds.size === 0) return;
+    setNotice(null);
+    try {
+      const deletedCount = await history.deleteRecords([...selectedIds]);
+      setSelectedIds(new Set());
+      setNotice(`已删除 ${deletedCount} 条请求历史`);
+    } catch {
+      // The mutation error remains visible through history.error for retry.
+    }
+  }, [history, selectedIds]);
+  const historyActions = useMemo(
+    () => (
+      <View style={styles.actions}>
+        <Button size="sm" variant="ghost" disabled={history.isRefreshing} onPress={history.refresh}>
+          刷新
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={selectedIds.size === 0 || history.isDeleting}
+          loading={history.isDeleting}
+          onPress={deleteSelected}
+        >
+          删除已选（{selectedIds.size}）
+        </Button>
+      </View>
+    ),
+    [deleteSelected, history.isDeleting, history.isRefreshing, history.refresh, selectedIds.size],
+  );
+
+  return (
+    <SettingsGroup
+      title="工具调用请求历史"
+      info={`保留最近 ${history.retentionDays} 天记录，可按时间范围和请求类型查询。`}
+    >
+      <SettingsSection title="导航">
+        <Button size="sm" variant="outline" onPress={props.onBack}>
+          返回安全设置
+        </Button>
+      </SettingsSection>
+      {!supported ? (
+        <SettingsSection title="功能不可用">
+          <Alert
+            variant="warning"
+            title="当前 Host 不支持安全请求历史"
+            description="请升级 Host 后再查看和管理请求历史。"
+          />
+        </SettingsSection>
+      ) : (
+        <>
+          <SettingsSection title="查询条件">
+            <View style={styles.filters}>
+              <View style={styles.filterField}>
+                <Text style={settingsStyles.rowHint}>请求类型</Text>
+                <TextInput
+                  value={queryText}
+                  onChangeText={setQueryText}
+                  placeholder="工具名或指令参数"
+                  accessibilityLabel="请求类型"
+                />
+              </View>
+              <View style={styles.filterField}>
+                <Text style={settingsStyles.rowHint}>开始时间</Text>
+                <TextInput
+                  value={fromText}
+                  onChangeText={setFromText}
+                  placeholder="YYYY-MM-DD HH:mm"
+                  accessibilityLabel="开始时间"
+                />
+              </View>
+              <View style={styles.filterField}>
+                <Text style={settingsStyles.rowHint}>结束时间</Text>
+                <TextInput
+                  value={toText}
+                  onChangeText={setToText}
+                  placeholder="YYYY-MM-DD HH:mm"
+                  accessibilityLabel="结束时间"
+                />
+              </View>
+              <Button size="sm" onPress={applyFilters}>
+                查询
+              </Button>
+            </View>
+            {filterError ? (
+              <Alert variant="error" title="查询条件无效" description={filterError} />
+            ) : null}
+          </SettingsSection>
+          <SettingsSection title="请求历史" trailing={historyActions} flush>
+            {history.error ? (
+              <Alert variant="error" title="请求历史操作失败" description={history.error} />
+            ) : null}
+            {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+            {history.records.length > 0 ? (
+              <View style={styles.selectAllRow}>
+                <HistoryCheckbox
+                  selected={allSelected}
+                  disabled={history.isDeleting}
+                  label="全选当前页"
+                  onPress={toggleAll}
+                />
+                <Text style={settingsStyles.rowHint}>全选当前页</Text>
+              </View>
+            ) : null}
+            {history.records.length === 0 ? (
+              <Text style={styles.empty}>
+                {history.isLoading ? "正在加载请求历史…" : "当前查询条件下暂无请求历史"}
+              </Text>
+            ) : (
+              history.records.map((record: SecurityRequestHistoryRecord) => (
+                <View key={record.id} style={styles.row}>
+                  <HistoryCheckbox
+                    selected={selectedIds.has(record.id)}
+                    disabled={history.isDeleting}
+                    label={`选择 ${securityRequestTypeLabel(record.requestType)}`}
+                    onPress={() => toggle(record.id)}
+                  />
+                  <View style={styles.copy}>
+                    <Text selectable style={settingsStyles.rowTitle}>
+                      {securityRequestTypeLabel(record.requestType)}
+                    </Text>
+                    <Text style={settingsStyles.rowHint}>
+                      {formatTimestamp(record.timestamp)}
+                      {props.scope === "global"
+                        ? ` · ${securityRequestProjectLabel(record, projectNames)}`
+                        : ""}
+                    </Text>
+                    <Text selectable style={settingsStyles.rowHint}>
+                      {record.reason}
+                      {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
+                      {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
+                    </Text>
+                  </View>
+                  <Text style={record.allowed ? styles.allowed : styles.denied}>
+                    {record.allowed ? "已允许" : "已拦截"}
+                  </Text>
+                </View>
+              ))
+            )}
+            <SecurityRequestPaginationControls
+              page={cursorStack.length}
+              pageSize={pageSize}
+              hasNext={history.nextCursor !== null}
+              disabled={history.isRefreshing}
+              onPrevious={goPrevious}
+              onNext={goNext}
+              onPageSizeChange={changePageSize}
+            />
+          </SettingsSection>
+        </>
+      )}
+    </SettingsGroup>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  filters: {
+    alignItems: "flex-end",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[3],
+    padding: theme.spacing[3],
+  },
+  filterField: {
+    flex: 1,
+    gap: theme.spacing[1],
+    minWidth: 190,
+  },
+  row: {
+    alignItems: "center",
+    borderTopColor: theme.colors.border,
+    borderTopWidth: 1,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[3],
+    padding: theme.spacing[3],
+  },
+  copy: {
+    flex: 1,
+    gap: theme.spacing[1],
+    minWidth: 220,
+  },
+  actions: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+  },
+  empty: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    padding: theme.spacing[4],
+  },
+  notice: {
+    color: theme.colors.success,
+    fontSize: theme.fontSize.sm,
+    padding: theme.spacing[3],
+  },
+  selectAllRow: {
+    alignItems: "center",
+    flexDirection: "row",
+    gap: theme.spacing[2],
+    padding: theme.spacing[3],
+  },
+  checkbox: {
+    alignItems: "center",
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.sm,
+    borderWidth: 1,
+    height: 22,
+    justifyContent: "center",
+    width: 22,
+  },
+  checkboxSelected: {
+    backgroundColor: theme.colors.primary,
+    borderColor: theme.colors.primary,
+  },
+  checkmark: {
+    color: theme.colors.primaryForeground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: "700",
+  },
+  disabled: {
+    opacity: theme.opacity[50],
+  },
+  allowed: {
+    color: theme.colors.success,
+    fontSize: theme.fontSize.sm,
+  },
+  denied: {
+    color: theme.colors.destructive,
+    fontSize: theme.fontSize.sm,
+  },
+}));

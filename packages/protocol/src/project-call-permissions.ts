@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { toolCommandMatches } from "./security/tool-command-match.js";
+
+export { extractToolCommandHierarchy, tokenizeToolCommand } from "./security/tool-command-match.js";
 
 export const ProjectCallPermissionActionSchema = z.enum(["allow", "deny"]);
 export const ProjectCallPermissionEnforcementSchema = z.enum(["managed", "strict"]);
@@ -375,9 +378,15 @@ function toolAuditRuleMatches(
     return false;
   }
   if (!projectPermissionStringMatches(rule.tool, request.toolName)) return false;
-  return (
-    !rule.parameters || projectPermissionStringMatches(rule.parameters, request.parameters ?? "")
-  );
+  if (!rule.parameters) return true;
+  if (rule.parameters.type === "exact" || rule.parameters.type === "prefix") {
+    return toolCommandMatches(
+      rule.parameters.value,
+      request.parameters ?? "",
+      rule.parameters.type === "exact" ? "strict" : "loose",
+    );
+  }
+  return projectPermissionStringMatches(rule.parameters, request.parameters ?? "");
 }
 
 export function evaluateProjectToolAuditPermission(

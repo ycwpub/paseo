@@ -4,8 +4,11 @@ import {
   createHttpRuleFromHistory,
   createToolRuleFromHistory,
   hasEquivalentHttpHistoryRule,
+  hasEquivalentToolRule,
   hasEquivalentToolHistoryRule,
+  parseSecurityHistoryTimeRange,
   securityRequestProjectLabel,
+  securityRequestHistoryPageQueryKey,
   securityRequestTypeLabel,
 } from "./security-request-history-model";
 
@@ -29,6 +32,72 @@ describe("security request history model", () => {
         parameters: "git status",
       }),
     ).toBe("codex / exec_command\n参数：git status");
+  });
+
+  it("uses Trae Bash parameters as the real command label", () => {
+    expect(
+      securityRequestTypeLabel({
+        kind: "tool",
+        provider: "traecli",
+        toolName: "Bash",
+        parameters: "git status --short",
+      }),
+    ).toBe("git status --short");
+    expect(
+      securityRequestTypeLabel({
+        kind: "tool",
+        provider: "TRAECLI",
+        toolName: "bash",
+      }),
+    ).toBe("TRAECLI / bash");
+  });
+
+  it("separates independent pages by filters, cursor, and page size", () => {
+    expect(
+      securityRequestHistoryPageQueryKey({
+        serverId: "server-1",
+        scope: "project",
+        projectId: "project-1",
+        kind: "tool_audit",
+        view: "history",
+        query: "git status",
+        fromTimestamp: "2026-10-01T00:00:00.000Z",
+        toTimestamp: "2026-10-22T23:59:59.999Z",
+        cursor: "history-20",
+        limit: 20,
+      }),
+    ).toEqual([
+      "security-request-history-page",
+      "server-1",
+      "project",
+      "project-1",
+      "tool_audit",
+      "history",
+      "git status",
+      "2026-10-01T00:00:00.000Z",
+      "2026-10-22T23:59:59.999Z",
+      "history-20",
+      20,
+    ]);
+  });
+
+  it("normalizes an optional history time range and rejects invalid order", () => {
+    expect(
+      parseSecurityHistoryTimeRange({
+        from: "2026-10-01T00:00:00.000Z",
+        to: "2026-10-22T23:59:59.999Z",
+      }),
+    ).toEqual({
+      fromTimestamp: "2026-10-01T00:00:00.000Z",
+      toTimestamp: "2026-10-22T23:59:59.999Z",
+    });
+    expect(parseSecurityHistoryTimeRange({ from: "", to: "" })).toEqual({});
+    expect(() =>
+      parseSecurityHistoryTimeRange({
+        from: "2026-10-23T00:00:00.000Z",
+        to: "2026-10-22T00:00:00.000Z",
+      }),
+    ).toThrow("结束时间必须晚于开始时间");
   });
 
   it("creates exact HTTP allow and deny rules", () => {
@@ -85,7 +154,30 @@ describe("security request history model", () => {
     };
     const rule = createToolRuleFromHistory(requestType, "allow", "history-tool-parameters");
     expect(rule.parameters).toEqual({ type: "exact", value: "git status" });
+    expect(rule.commandMatchMode).toBe("strict");
     expect(hasEquivalentToolHistoryRule([rule], requestType, "allow")).toBe(true);
+  });
+
+  it("treats strict and loose command rules as different list entries", () => {
+    const strictRule = createToolRuleFromHistory(
+      {
+        kind: "tool",
+        provider: "traecli",
+        toolName: "Bash",
+        parameters: "bytedcli api-test",
+      },
+      "allow",
+      "strict-rule",
+    );
+    const looseRule = {
+      ...strictRule,
+      rowId: "loose-rule",
+      id: "loose-rule",
+      commandMatchMode: "loose" as const,
+    };
+
+    expect(hasEquivalentToolRule([strictRule], strictRule)).toBe(true);
+    expect(hasEquivalentToolRule([strictRule], looseRule)).toBe(false);
   });
 
   it("prefers the current Project name and falls back to the snapshot then id", () => {

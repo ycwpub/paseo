@@ -37,6 +37,45 @@ describe("security request history RPC schemas", () => {
     });
   });
 
+  it("accepts independent history and request-type page filters", () => {
+    expect(
+      SecurityRequestHistoryListRequestSchema.parse({
+        type: "security.request_history.list.request",
+        requestId: "req-history-filtered",
+        scope: "global",
+        kind: "tool_audit",
+        view: "history",
+        query: "git status",
+        fromTimestamp: "2026-10-01T00:00:00.000Z",
+        toTimestamp: "2026-10-22T23:59:59.999Z",
+        limit: 20,
+      }),
+    ).toMatchObject({
+      view: "history",
+      query: "git status",
+      fromTimestamp: "2026-10-01T00:00:00.000Z",
+      toTimestamp: "2026-10-22T23:59:59.999Z",
+      limit: 20,
+    });
+
+    expect(
+      SecurityRequestHistoryListRequestSchema.parse({
+        type: "security.request_history.list.request",
+        requestId: "req-types-filtered",
+        scope: "project",
+        projectId: "prj_1",
+        kind: "tool_audit",
+        view: "types",
+        query: "Read",
+        limit: 10,
+      }),
+    ).toMatchObject({
+      view: "types",
+      query: "Read",
+      limit: 10,
+    });
+  });
+
   it("keeps Project id optional on the pure wire schema for compatibility", () => {
     expect(
       SecurityRequestHistoryListRequestSchema.safeParse({
@@ -87,8 +126,15 @@ describe("security request history RPC schemas", () => {
       ServerInfoStatusPayloadSchema.parse({
         status: "server_info",
         serverId: "server-new",
-        features: { securityRequestHistory: true },
+        features: { securityRequestHistory: true, toolCommandMatchModes: true },
       }).features?.securityRequestHistory,
+    ).toBe(true);
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "server-new",
+        features: { securityRequestHistory: true, toolCommandMatchModes: true },
+      }).features?.toolCommandMatchModes,
     ).toBe(true);
   });
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   createEnabledProjectCallPermissionsDraft,
+  createProjectToolAuditRuleDraft,
   projectCallPermissionsDraftToConfig,
   projectCallPermissionsToDraft,
 } from "./project-call-permissions-model";
@@ -121,6 +122,28 @@ describe("Project call permissions editor model", () => {
         },
       ],
     });
+  });
+
+  it("round-trips strict and loose command matching modes", () => {
+    const draft = projectCallPermissionsToDraft({
+      toolAudit: {
+        enabled: true,
+        rules: [
+          {
+            id: "allow-ledger",
+            action: "allow",
+            tool: { type: "exact", value: "Bash" },
+            parameters: { type: "prefix", value: "bytedcli api-test" },
+          },
+        ],
+      },
+    });
+
+    expect(draft.toolAudit.rules[0]?.commandMatchMode).toBe("loose");
+    expect(projectCallPermissionsDraftToConfig(draft)?.toolAudit?.rules?.[0]).toMatchObject({
+      parameters: { type: "prefix", value: "bytedcli api-test" },
+    });
+    expect(createProjectToolAuditRuleDraft().commandMatchMode).toBeUndefined();
   });
 
   it("defaults a newly enabled policy to strict default-deny", () => {

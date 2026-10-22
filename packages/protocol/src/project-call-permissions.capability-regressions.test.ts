@@ -285,6 +285,132 @@ describe("Project call permissions", () => {
     ).toMatchObject({ allowed: false, reason: "default_deny" });
   });
 
+  it("strict command matching ignores option order but rejects extra arguments", () => {
+    const policy = ProjectCallPermissionsSchema.parse({
+      toolAudit: {
+        enabled: true,
+        rules: [
+          {
+            id: "allow-ledger-query",
+            action: "allow",
+            tool: { type: "exact", value: "Bash" },
+            parameters: {
+              type: "exact",
+              value:
+                "bytedcli api-test gen-request --psm life.settle.ledger_center --function-name MGetLedgerByLedgerId",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "traecli",
+        toolName: "Bash",
+        parameters:
+          "bytedcli api-test gen-request --function-name MGetLedgerByLedgerId --psm life.settle.ledger_center",
+      }),
+    ).toMatchObject({ allowed: true, reason: "matched_allow" });
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "traecli",
+        toolName: "Bash",
+        parameters:
+          "bytedcli -no-auto-upgrade api-test gen-request --psm life.settle.ledger_center --function-name MGetLedgerByLedgerId",
+      }),
+    ).toMatchObject({ allowed: false, reason: "default_deny" });
+  });
+
+  it("strict command matching keeps option names bound to their values", () => {
+    const policy = ProjectCallPermissionsSchema.parse({
+      toolAudit: {
+        enabled: true,
+        rules: [
+          {
+            id: "allow-ledger-query",
+            action: "allow",
+            tool: { type: "exact", value: "Bash" },
+            parameters: {
+              type: "exact",
+              value:
+                "bytedcli api-test gen-request --psm life.settle.ledger_center --function-name MGetLedgerByLedgerId",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "traecli",
+        toolName: "Bash",
+        parameters:
+          "bytedcli api-test gen-request --psm MGetLedgerByLedgerId --function-name life.settle.ledger_center",
+      }),
+    ).toMatchObject({ allowed: false, reason: "default_deny" });
+  });
+
+  it("loose command matching allows additional arguments", () => {
+    const policy = ProjectCallPermissionsSchema.parse({
+      toolAudit: {
+        enabled: true,
+        rules: [
+          {
+            id: "allow-ledger-query",
+            action: "allow",
+            tool: { type: "exact", value: "Bash" },
+            parameters: {
+              type: "prefix",
+              value:
+                "bytedcli api-test gen-request --psm life.settle.ledger_center --function-name MGetLedgerByLedgerId",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "traecli",
+        toolName: "Bash",
+        parameters:
+          "bytedcli -no-auto-upgrade api-test gen-request --function-name MGetLedgerByLedgerId --psm life.settle.ledger_center",
+      }),
+    ).toMatchObject({ allowed: true, reason: "matched_allow" });
+  });
+
+  it("loose executable-level rules match every command from that executable only", () => {
+    const policy = ProjectCallPermissionsSchema.parse({
+      toolAudit: {
+        enabled: true,
+        rules: [
+          {
+            id: "allow-bytedcli",
+            action: "allow",
+            tool: { type: "exact", value: "Bash" },
+            parameters: { type: "prefix", value: "bytedcli" },
+          },
+        ],
+      },
+    });
+
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "traecli",
+        toolName: "Bash",
+        parameters: "bytedcli api-test gen-request --psm life.settle.ledger_center",
+      }),
+    ).toMatchObject({ allowed: true, reason: "matched_allow" });
+    expect(
+      evaluateProjectToolAuditPermission(policy.toolAudit, {
+        provider: "traecli",
+        toolName: "Bash",
+        parameters: "bytedcli-internal api-test gen-request",
+      }),
+    ).toMatchObject({ allowed: false, reason: "default_deny" });
+  });
+
   it("validates hook timeout and regular expressions", () => {
     expect(() =>
       ProjectCallPermissionsSchema.parse({

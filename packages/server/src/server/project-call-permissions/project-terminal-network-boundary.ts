@@ -10,7 +10,6 @@ export function installProjectTerminalNetworkBoundary<T>(input: {
   manager: { createTerminal: (options: TerminalLaunchOptions) => Promise<T> };
   enforcer: Pick<ProjectNetworkEnforcer, "prepareExecutionEnvironment">;
 }): void {
-  if ((input.platform ?? process.platform) !== "darwin") return;
   const launch = input.manager.createTerminal.bind(input.manager);
   input.manager.createTerminal = async (options) => {
     const networkEnv = await input.enforcer.prepareExecutionEnvironment(
@@ -20,19 +19,21 @@ export function installProjectTerminalNetworkBoundary<T>(input: {
     const env = { ...options.env, ...networkEnv };
     if (networkEnv.PASEO_PROJECT_NETWORK_ISOLATION !== "1") return launch({ ...options, env });
     const command = options.command ?? resolveDefaultTerminalShell();
+    const environment = buildTerminalEnvironment({
+      shell: command,
+      env: { ...env, PASEO_WORKSPACE_ID: options.workspaceId },
+    });
     const networkProcess = resolveProjectNetworkProcess({
+      platform: input.platform,
       command,
       args: options.args ?? [],
-      env: buildTerminalEnvironment({
-        shell: command,
-        env: { ...env, PASEO_WORKSPACE_ID: options.workspaceId },
-      }),
+      env: environment,
     });
     return launch({
       ...options,
       command: networkProcess.command,
       args: networkProcess.args,
-      env: networkProcess.env as Record<string, string>,
+      env: (networkProcess.env ?? environment) as Record<string, string>,
     });
   };
 }

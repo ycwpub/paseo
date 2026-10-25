@@ -185,10 +185,10 @@ export function ProjectCallPermissionsEditor({
       <SettingsSection title="外部代理" flush>
         <View style={styles.switchRow}>
           <View style={styles.switchCopy}>
-            <Text style={styles.label}>Project 外部代理</Text>
+            <Text style={styles.label}>启用 Project 外部代理黑白名单</Text>
             <Text style={styles.hint}>
-              仅 Debian 或 VE Linux Host 生效。关闭时该 Project
-              层不拦截；黑名单优先，存在白名单时必须命中。
+              关闭时仍可查看请求历史并编辑规则，该 Project 层不拦截。
+              开启后黑名单优先，存在白名单时必须命中。
             </Text>
           </View>
           <Switch
@@ -205,13 +205,15 @@ export function ProjectCallPermissionsEditor({
         <SettingsSection title="外部代理状态">
           <Alert
             variant="warning"
-            title="Project 外部代理当前不可用"
-            description={httpRulesDisabledReason ?? "Host 未开启全局外部代理。"}
+            title="Project 黑白名单尚未执行"
+            description={
+              httpRulesDisabledReason ?? "Host 未开启全局外部代理，可先基于历史配置规则。"
+            }
           />
         </SettingsSection>
       ) : null}
 
-      {value.externalProxy.enabled ? (
+      {
         <SettingsSection
           title="Project 外部代理黑白名单"
           trailing={
@@ -221,8 +223,10 @@ export function ProjectCallPermissionsEditor({
               onPress={() =>
                 onChange({
                   ...value,
+                  configured: true,
                   externalProxy: {
                     ...value.externalProxy,
+                    configured: true,
                     rules: [...value.externalProxy.rules, createProjectHttpPermissionRuleDraft()],
                   },
                 })
@@ -233,15 +237,14 @@ export function ProjectCallPermissionsEditor({
           }
           flush
         >
-          <View style={!httpRulesEditable ? styles.disabledRules : undefined}>
+          <View>
             {value.externalProxy.rules.length === 0 ? (
-              <Text style={styles.empty}>暂无 HTTP 白名单，当前所有请求都会被拒绝</Text>
+              <Text style={styles.empty}>暂无规则。可从请求历史加入黑白名单，保存后开启拦截。</Text>
             ) : (
               value.externalProxy.rules.map((rule) => (
                 <HttpRuleRow
                   key={rule.rowId}
                   rule={rule}
-                  disabled={!httpRulesEditable}
                   onChange={(next) =>
                     onChange({
                       ...value,
@@ -269,7 +272,7 @@ export function ProjectCallPermissionsEditor({
             )}
           </View>
         </SettingsSection>
-      ) : null}
+      }
       {httpHistoryVisible ? (
         <SecurityRequestHistorySection
           serverId={serverId}

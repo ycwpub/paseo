@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { ProjectProcessProxyCredentials } from "./project-process-proxy-credentials.js";
 
 export interface ProjectEgressProxyCredentialContext {
   workspaceId?: string;
@@ -28,6 +29,7 @@ function createOpaqueToken(): string {
 
 export class ProjectEgressProxyCredentials {
   private readonly entries = new Map<string, StoredProjectEgressProxyCredential>();
+  private readonly processCredentials = new ProjectProcessProxyCredentials();
   private readonly now: () => number;
   private readonly createToken: () => string;
   private readonly ttlMs: number;
@@ -60,6 +62,7 @@ export class ProjectEgressProxyCredentials {
   }
 
   public resolve(token: string): ProjectEgressProxyCredentialContext | null {
+    if (token.startsWith("process_")) return this.processCredentials.resolve(token);
     const entry = this.entries.get(token);
     if (!entry) return null;
     if (entry.expiresAt <= this.now()) {
@@ -76,6 +79,10 @@ export class ProjectEgressProxyCredentials {
 
   public revoke(token: string): void {
     this.entries.delete(token);
+  }
+
+  public issueForProcess(context: ProjectEgressProxyCredentialContext): { token: string } {
+    return { token: this.processCredentials.issue(context) };
   }
 
   private pruneExpired(): void {

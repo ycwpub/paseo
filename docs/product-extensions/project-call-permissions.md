@@ -31,9 +31,14 @@ HTTP 规则分别匹配协议、主机、端口、方法和路径。主机匹配
 
 ## 强制执行层
 
-Debian、VE Linux 和通过 Seatbelt 自检的 macOS 服务器在 Host“安全”页提供全局 `externalProxy.enabled` 开关，默认关闭。关闭时 Project 子进程
-直接访问网络，不注入代理或 namespace 隔离环境，HTTP 白名单和黑名单不执行；RPC/MCP
-仍可使用 Project 规则授权。开启时，所有 Project 的 Agent、Workflow 和插件子进程都必须
+Debian、VE Linux 和通过 Seatbelt 自检的 macOS 服务器在 Host“安全”页提供全局 `externalProxy.enabled` 开关，默认关闭。
+关闭时，新启动的 Project Agent、终端和 Workflow 注入带 Project 身份的 HTTP 代理配置，
+经过代理的请求放行并保存请求历史、聚合请求类型，HTTP 黑白名单不执行，也不启用操作系统
+隔离。采集模式允许原有内网连接，回环地址默认直连以保留 daemon 控制和本地开发服务。
+只采集遵循代理配置的 HTTP 请求和 HTTPS CONNECT 目标；忽略代理配置的客户端不能保证采集，
+CONNECT 只记录主机和端口，不能读取加密后的路径和请求内容。已有进程需重新启动才能获得采集配置。
+Host 和 Project 安全页可在关闭时编辑、保存规则，或从历史中加入黑白名单草稿。
+RPC/MCP 仍可使用 Project 规则授权。开启时，所有 Project 的 Agent、Workflow 和插件子进程都必须
 经过 Project 出站代理，无论该 Project 是否配置了规则。Paseo 更新、飞书连接等不带
 Project 身份的后台流量不经过该代理。
 
@@ -100,7 +105,8 @@ helper，转换为标准 HTTP 代理 URL 后删除原始变量；relay 不接收
 Debian 12 验收通过时，helper 才报告 `project_proxy` 和 `strict_ready=true`。
 
 Project 安全页只有在远端服务器发布外部代理能力且全局开关已开启时，才允许启用
-Project 外部代理和编辑 HTTP 白名单、黑名单；否则保留已保存规则但不执行。历史 RPC/MCP
+Project 外部代理拦截。HTTP 白名单和黑名单始终可编辑、保存，关闭时保留规则而不执行。
+请求历史和请求类型展示不依赖拦截开关。历史 RPC/MCP
 配置继续读取和执行，但不在新的外部代理界面中编辑。
 
 普通 npm/CLI 和桌面安装不设置 helper 的特权，也不为 helper 请求 sudo；deb/rpm 包管理器安装

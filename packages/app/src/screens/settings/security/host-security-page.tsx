@@ -164,11 +164,11 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
         <SettingsSection title="全局外部代理" flush>
           <View style={styles.switchRow}>
             <View style={styles.copy}>
-              <Text style={settingsStyles.rowTitle}>外部代理</Text>
+              <Text style={settingsStyles.rowTitle}>启用外部代理黑白名单</Text>
               <Text style={settingsStyles.rowHint}>
                 {externalProxyAvailable
-                  ? "新启动的 Project 任务通过隔离代理联网。黑名单优先，存在白名单时必须命中。"
-                  : "外部代理需要 Debian、VE Linux 或通过网络隔离自检的 macOS Host。"}
+                  ? "关闭时仍记录新启动任务中遵循代理配置的请求，不拦截。开启后通过隔离代理联网，黑名单优先，存在白名单时必须命中。"
+                  : "关闭时仍可采集遵循代理配置的请求。开启黑白名单需要支持网络隔离的 Host。"}
               </Text>
             </View>
             <Switch
@@ -184,13 +184,13 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
                   externalProxy: { ...draft.externalProxy, enabled },
                 })
               }
-              accessibilityLabel="启用全局外部代理"
+              accessibilityLabel="启用全局外部代理黑白名单"
               testID="host-security-external-proxy-enabled"
             />
           </View>
           <NetworkIsolationCard serverId={serverId} controller={helperInstall} />
         </SettingsSection>
-        {draft.externalProxy.enabled ? (
+        {
           <SettingsSection
             title="全局外部代理黑白名单"
             trailing={
@@ -212,7 +212,7 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
             }
           >
             {draft.externalProxy.rules.length === 0 ? (
-              <Text style={styles.empty}>暂无 HTTP 白名单，当前所有外部代理请求都会被拒绝。</Text>
+              <Text style={styles.empty}>暂无规则。可从请求历史加入黑白名单，保存后开启拦截。</Text>
             ) : (
               draft.externalProxy.rules.map((rule) => (
                 <HttpRuleRow
@@ -244,15 +244,15 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
               ))
             )}
           </SettingsSection>
-        ) : null}
-        {externalProxyAvailable ? (
+        }
+        {
           <SecurityRequestHistorySection
             serverId={serverId}
             scope="global"
             kind="external_proxy"
             onAddRule={addHistoryRule}
           />
-        ) : null}
+        }
         <ProjectToolAuditEditor
           title="全局工具调用审核"
           value={draft.toolAudit}

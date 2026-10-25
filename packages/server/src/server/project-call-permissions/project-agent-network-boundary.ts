@@ -6,7 +6,6 @@ export async function prepareProjectAgentNetworkEnvironment(input: {
   workspaceId?: string;
   enforcer: Pick<ProjectNetworkEnforcer, "prepareScopedExecutionEnvironment">;
 }): Promise<Record<string, string>> {
-  if ((input.platform ?? process.platform) !== "darwin") return {};
   const env = await input.enforcer.prepareScopedExecutionEnvironment({
     workspaceId: input.workspaceId,
     source: "agent_process",

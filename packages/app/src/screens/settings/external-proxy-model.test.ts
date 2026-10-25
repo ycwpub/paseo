@@ -27,7 +27,7 @@ describe("resolveExternalProxyUiState", () => {
       available: true,
       enabled: false,
       switchDisabled: false,
-      hint: "关闭时 Project 请求直接访问网络，不经过外部代理。",
+      hint: "关闭时记录遵循代理配置的 Project 请求，不拦截；可基于请求历史配置黑白名单。",
     });
   });
 

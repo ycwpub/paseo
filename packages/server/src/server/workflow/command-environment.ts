@@ -55,7 +55,10 @@ function loadLoginShellEnvironment(
   shell: string,
   baseEnvironment: NodeJS.ProcessEnv,
 ): Promise<NodeJS.ProcessEnv> {
-  if (baseEnvironment.PASEO_PROJECT_NETWORK_ISOLATION === "1") {
+  if (
+    baseEnvironment.PASEO_PROJECT_NETWORK_ISOLATION === "1" ||
+    baseEnvironment.HTTP_PROXY?.startsWith("http://paseo:")
+  ) {
     return spawnLoginShellEnvironment(shell, baseEnvironment);
   }
   const cached = loginEnvironmentPromises.get(shell);

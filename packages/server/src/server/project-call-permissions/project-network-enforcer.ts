@@ -27,6 +27,7 @@ export interface ProjectNetworkEnforcerDependencies {
   };
   isExternalProxyEnabled?: () => boolean;
   adapter?: ProjectNetworkIsolationAdapter;
+  recorder?: Pick<ProjectNetworkIsolationAdapter, "prepare">;
 }
 
 export class ProjectStrictNetworkUnavailableError extends Error {
@@ -53,6 +54,17 @@ export class ProjectNetworkEnforcer {
     workspaceId: string,
     source: string,
   ): Promise<Record<string, string>> {
+    if (this.dependencies.isExternalProxyEnabled?.() !== true && this.dependencies.recorder) {
+      const workspace = await this.dependencies.workspaceRegistry.get(workspaceId);
+      if (!workspace || workspace.archivedAt) return {};
+      const project = await this.dependencies.projectRegistry.get(workspace.projectId);
+      if (!project) return {};
+      return this.dependencies.recorder.prepare({
+        projectId: project.projectId,
+        workspaceId,
+        source,
+      });
+    }
     const context = await this.resolveProxyContext(workspaceId);
     if (!context) return {};
     const adapter = await this.requireActiveAdapter(context.project.projectId);
@@ -67,6 +79,11 @@ export class ProjectNetworkEnforcer {
     projectId: string,
     source: string,
   ): Promise<Record<string, string>> {
+    if (this.dependencies.isExternalProxyEnabled?.() !== true && this.dependencies.recorder) {
+      const project = await this.dependencies.projectRegistry.get(projectId);
+      if (!project) return {};
+      return this.dependencies.recorder.prepare({ projectId: project.projectId, source });
+    }
     const project = await this.resolveProxyProject(projectId);
     if (!project) return {};
     const adapter = await this.requireActiveAdapter(project.projectId);

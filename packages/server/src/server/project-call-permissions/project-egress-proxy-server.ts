@@ -38,6 +38,7 @@ export interface ProjectEgressProxyServerOptions {
   port?: number;
   lookup?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
   connect?: (options: { host: string; port: number; family: number }) => Socket;
+  isEnforcementEnabled?: () => boolean;
 }
 
 async function lookupAll(hostname: string): Promise<Array<{ address: string; family: number }>> {
@@ -217,7 +218,8 @@ export class ProjectEgressProxyServer {
       const addresses = await (this.options.lookup ?? lookupAll)(url.hostname);
       if (
         addresses.length === 0 ||
-        addresses.some((entry) => isRestrictedProjectProxyAddress(entry.address))
+        (this.options.isEnforcementEnabled?.() !== false &&
+          addresses.some((entry) => isRestrictedProjectProxyAddress(entry.address)))
       ) {
         throw new Error("Project proxy rejected a restricted or private target address");
       }
@@ -261,21 +263,27 @@ export class ProjectEgressProxyServer {
             chunks.push(buffer);
           });
           response.once("end", () => {
-            const responseHeaders = new Headers();
-            for (const [name, value] of Object.entries(response.headers)) {
-              if (Array.isArray(value)) {
-                for (const item of value) responseHeaders.append(name, item);
-              } else if (value !== undefined) {
-                responseHeaders.set(name, value);
+            try {
+              const responseHeaders = new Headers();
+              for (const [name, value] of Object.entries(response.headers)) {
+                if (Array.isArray(value)) {
+                  for (const item of value) responseHeaders.append(name, item);
+                } else if (value !== undefined) {
+                  responseHeaders.set(name, value);
+                }
               }
+              const status = response.statusCode ?? 502;
+              const bodyless = init?.method === "HEAD" || [204, 205, 304].includes(status);
+              resolve(
+                new Response(bodyless ? null : Buffer.concat(chunks), {
+                  status,
+                  statusText: response.statusMessage ?? "",
+                  headers: responseHeaders,
+                }),
+              );
+            } catch (error) {
+              reject(error);
             }
-            resolve(
-              new Response(Buffer.concat(chunks), {
-                status: response.statusCode ?? 502,
-                statusText: response.statusMessage ?? "",
-                headers: responseHeaders,
-              }),
-            );
           });
         },
       );
@@ -318,7 +326,8 @@ export class ProjectEgressProxyServer {
       const addresses = await (this.options.lookup ?? lookupAll)(target.hostname);
       if (
         addresses.length === 0 ||
-        addresses.some((entry) => isRestrictedProjectProxyAddress(entry.address))
+        (this.options.isEnforcementEnabled?.() !== false &&
+          addresses.some((entry) => isRestrictedProjectProxyAddress(entry.address)))
       ) {
         throw new Error("Project proxy rejected a restricted or private target address");
       }

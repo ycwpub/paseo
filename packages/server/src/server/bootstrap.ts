@@ -21,6 +21,7 @@ import {
 } from "./project-call-permissions/project-network-platform.js";
 import { ProjectEgressProxyCredentials } from "./project-call-permissions/project-egress-proxy-credentials.js";
 import { ProjectEgressProxyServer } from "./project-call-permissions/project-egress-proxy-server.js";
+import { ProjectProxyRecorder } from "./project-call-permissions/project-proxy-recorder.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
 import { createConfiguredAgentHooksLaunchContext } from "./agent-hooks/configured-agent-hooks.js";
@@ -1703,12 +1704,17 @@ export async function createPaseoDaemon(
     authorizer: projectCallAuthorizer,
     credentials: projectEgressProxyCredentials,
     host: process.platform === "darwin" ? "127.0.0.1" : "0.0.0.0",
+    isEnforcementEnabled: () => daemonConfigStore.get().externalProxy.enabled,
   });
   const projectNetworkEnforcer = new ProjectNetworkEnforcer({
     paseoHome: config.paseoHome,
     workspaceRegistry,
     projectRegistry,
     isExternalProxyEnabled: () => daemonConfigStore.get().externalProxy.enabled,
+    recorder: new ProjectProxyRecorder({
+      proxyServer: projectEgressProxyServer,
+      credentials: projectEgressProxyCredentials,
+    }),
     adapter: createProjectNetworkIsolationAdapter({
       externalProxyAvailable: externalProxyCapability.available,
       helperPath: process.env.PASEO_LINUX_NETWORK_HELPER_PATH,

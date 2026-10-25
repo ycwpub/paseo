@@ -576,6 +576,7 @@ function ProjectConfigForm({
   const toast = useToast();
   const { config: daemonConfig, patchConfig } = useDaemonConfig(serverId);
   const externalProxyFeature = useHostFeature(serverId, "projectExternalProxy");
+  const securityHistoryFeature = useHostFeature(serverId, "securityRequestHistory");
   const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
   const httpPermissionAvailability = useMemo(
     () =>
@@ -962,7 +963,7 @@ function ProjectConfigForm({
         onChange={handleProjectCallPermissionsChange}
         httpRulesEditable={httpPermissionAvailability.editable}
         httpRulesDisabledReason={httpPermissionAvailability.reason}
-        httpHistoryVisible={externalProxyFeature}
+        httpHistoryVisible={securityHistoryFeature}
         commandMatchModesSupported={commandMatchModesSupported}
         onAddHistoryRule={handleAddSecurityHistoryRule}
         onOpenToolHistory={openToolHistory}

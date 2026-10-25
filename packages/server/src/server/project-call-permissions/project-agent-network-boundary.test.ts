@@ -101,7 +101,7 @@ describe("Project agent network launch boundary", () => {
     }
   });
 
-  it("propagates failed preparation and leaves other platforms unchanged", async () => {
+  it("propagates failed preparation on macOS and Linux", async () => {
     const enforcer = {
       prepareScopedExecutionEnvironment: vi.fn(async () => {
         throw new Error("unavailable");
@@ -110,13 +110,13 @@ describe("Project agent network launch boundary", () => {
     await expect(
       prepareProjectAgentNetworkEnvironment({ platform: "darwin", workspaceId: "a", enforcer }),
     ).rejects.toThrow("unavailable");
-    expect(
-      await prepareProjectAgentNetworkEnvironment({
+    await expect(
+      prepareProjectAgentNetworkEnvironment({
         platform: "linux",
         workspaceId: "a",
         enforcer,
       }),
-    ).toEqual({});
-    expect(enforcer.prepareScopedExecutionEnvironment).toHaveBeenCalledTimes(1);
+    ).rejects.toThrow("unavailable");
+    expect(enforcer.prepareScopedExecutionEnvironment).toHaveBeenCalledTimes(2);
   });
 });

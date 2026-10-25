@@ -134,14 +134,7 @@ export class ProjectCallAuthorizer {
     if (!project) {
       throw new Error(`Project ${projectId} 不存在`);
     }
-    const config = readProjectConfigForProject({
-      paseoHome: this.dependencies.paseoHome,
-      project,
-    });
-    if (!config.ok) {
-      throw new Error(`无法读取 Project 权限配置：${config.error.code}`);
-    }
-    const projectPolicy = config.config?.project?.permissions;
+    const projectPolicy = this.readPolicy(input.request, project);
     const decision = this.resolveDecision(input.request, projectPolicy);
     await this.dependencies.auditStore?.append({
       projectId: project.projectId,
@@ -163,5 +156,20 @@ export class ProjectCallAuthorizer {
       );
     }
     return decision;
+  }
+
+  private readPolicy(
+    request: ProjectCallRequest,
+    project: ProjectCallProject,
+  ): Parameters<typeof evaluateProjectCallPermission>[0] {
+    if (request.kind === "http" && this.dependencies.isExternalProxyEnabled?.() === false) {
+      return undefined;
+    }
+    const config = readProjectConfigForProject({
+      paseoHome: this.dependencies.paseoHome,
+      project,
+    });
+    if (!config.ok) throw new Error(`无法读取 Project 权限配置：${config.error.code}`);
+    return config.config?.project?.permissions;
   }
 }

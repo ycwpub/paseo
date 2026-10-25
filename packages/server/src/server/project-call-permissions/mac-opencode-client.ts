@@ -58,7 +58,8 @@ export class MacProjectOpenCodeAgentClient extends OpenCodeAgentClient {
     launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     return this.isolationScope.run(
-      launchContext?.env?.PASEO_PROJECT_NETWORK_ISOLATION === "1",
+      launchContext?.env?.PASEO_PROJECT_NETWORK_ISOLATION === "1" ||
+        Boolean(launchContext?.env?.HTTP_PROXY),
       () => super.resumeSession(handle, overrides, launchContext),
     );
   }

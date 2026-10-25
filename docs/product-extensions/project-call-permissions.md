@@ -100,8 +100,26 @@ Project 安全页只有在远端服务器发布 Debian/VE Linux 外部代理能�
 Project 外部代理和编辑 HTTP 白名单、黑名单；否则保留已保存规则但不执行。历史 RPC/MCP
 配置继续读取和执行，但不在新的外部代理界面中编辑。
 
-deb/rpm 安装脚本把 helper 设置为 `root:root`、模式 `4755`。AppImage 挂载内容不能安全地
-获得 setuid 权限，因此 AppImage 在单独安装受信任 helper 前保持 `unavailable`。
+普通 npm/CLI 和桌面安装不设置 helper 的特权，也不为 helper 请求 sudo；deb/rpm 包管理器安装
+应用本身仍可能需要管理员权限。server 包携带唯一 C 源码及固定安装事务，构建时只复制资源。
+支持的普通用户 Linux Host 通过 `linuxHelperInstall` 能力发布按需安装接口。Host“安全”页点击
+“安装 helper”后以普通用户在私有临时目录编译，再在该 Host 的专用终端运行固定 sudo 事务。
+密码只通过二进制授权通道实时输入，不进入 JSON、通用终端存储、日志、录制或回放；授权终端不回显。
+接口只允许完整 Host 管理权限，不进入 Agent MCP 工具目录；任务绑定发起 socket，同 Host 同时
+至多一个安装，其他 socket 无法订阅或输入。取消、断线和五分钟超时清理进程与临时文件，
+终态只保留一分钟，不保留终端输出。
+
+固定安装路径是 `/usr/local/libexec/paseo/paseo-network-helper`。root 事务使用隔离的系统 Python
+执行固定代码，拒绝符号链接、非 root 属主和可写父目录；向 root 控制的新 inode 复制时验证
+SHA256，再设置 `root:root`、`4755` 并原子替换，替换前失败保留已有 helper。
+运行时优先检查显式 `PASEO_LINUX_NETWORK_HELPER_PATH`，未指定时发现固定路径或历史
+`/opt/Paseo/resources/network-helper/paseo-network-helper`；显式配置无效时须先修正配置。
+安装成功须验证 `--status-json`、实际独立 namespace、所有 UID/GID 已降回调用用户、
+附加组已清空及 `no_new_privs`，不能仅以 sudo 退出码判断。动态发现无需重启 daemon，
+代理仅对新启动的任务生效。成功不自动开启代理；helper 未就绪时 UI 禁止新开启，已有配置可关闭。
+旧 Host 的按需安装入口提示升级，同时保留已有代理开关能力，由服务器执行边界继续验证 helper；
+缺少 cc 时提示安装 `build-essential`，不支持的平台没有安装按钮。
+AppImage 仍须由管理员单独安装受信任 helper 到固定路径，不能给只读挂载资源赋予 setuid。
 
 受控代理使用短期、仅内存保存、访问时滑动续期的 Workspace/Project 凭据。普通 HTTP
 请求按完整 URL、Method 和 Path 授权；HTTPS `CONNECT` 只能按协议、主机和端口授权，

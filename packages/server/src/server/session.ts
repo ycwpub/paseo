@@ -1,4 +1,7 @@
 import equal from "fast-deep-equal";
+import { HelperInstallSession } from "./project-call-permissions/helper-install/session.js";
+import type { HelperInstallService } from "./project-call-permissions/helper-install/service.js";
+import type { HelperInstallFrame } from "@getpaseo/protocol/security/helper-install-frames";
 import { dispatchCliToolCatalogMessage } from "./tools/cli-tool-catalog-store.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
@@ -498,6 +501,7 @@ export interface SessionOptions {
   onMessageToSource?: (source: object, msg: SessionOutboundMessage) => void;
   onBinaryMessage?: (frame: Uint8Array) => void;
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
+  helperInstallService?: HelperInstallService;
   getTransportBufferedAmount?: () => number | null;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   onWorkspaceRecovered?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
@@ -725,6 +729,7 @@ function workspaceLabelErrorCode(error: unknown): string {
 }
 
 export class Session {
+  private readonly helperInstallSession: HelperInstallSession | null;
   private readonly clientId: string;
   private scopes: readonly string[];
   private appVersion: string | null;
@@ -922,6 +927,15 @@ export class Session {
     this.onMessageToSource = onMessageToSource ?? null;
     this.onBinaryMessage = onBinaryMessage ?? null;
     this.onBinaryMessageToSource = onBinaryMessageToSource ?? null;
+    this.helperInstallSession =
+      options.helperInstallService && onMessageToSource && onBinaryMessageToSource
+        ? new HelperInstallSession(
+            options.helperInstallService,
+            () => this.scopes.includes("*") && !this.isCleanedUp,
+            onMessageToSource,
+            onBinaryMessageToSource,
+          )
+        : null;
     this.getTransportBufferedAmount = getTransportBufferedAmount ?? (() => 0);
     this.onLifecycleIntent = onLifecycleIntent ?? null;
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
@@ -2181,6 +2195,7 @@ export class Session {
   // oxlint-disable-next-line complexity
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
+      this.helperInstallSession?.dispatch(msg, source) ??
       dispatchCliToolCatalogMessage(msg, this.paseoHome, (message) => this.emit(message)) ??
       this.dispatchVoiceAndControlMessage(msg) ??
       this.dispatchAgentRewindMessage(msg, source) ??
@@ -3111,6 +3126,14 @@ export class Session {
 
   public getSessionId(): string {
     return this.sessionId;
+  }
+
+  public detachHelperInstallSource(source: object): void {
+    this.helperInstallSession?.detach(source);
+  }
+
+  public handleHelperInstallFrame(frame: HelperInstallFrame, source: object): void {
+    this.helperInstallSession?.handleFrame(frame, source);
   }
 
   public async handleBinaryFrame(binaryFrame: BinaryFrame): Promise<void> {
@@ -8401,6 +8424,7 @@ export class Session {
   public async cleanup(): Promise<void> {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
+    this.helperInstallSession?.cleanup();
 
     if (this.unsubscribeAgentEvents) {
       this.unsubscribeAgentEvents();

@@ -1,4 +1,9 @@
 import { WebSocket, WebSocketServer } from "ws";
+import { createHelperInstallService } from "./project-call-permissions/helper-install/runtime.js";
+import {
+  decodeHelperInstallFrame,
+  HelperInstallOpcode,
+} from "@getpaseo/protocol/security/helper-install-frames";
 import { createServer as createHttpServer } from "node:http";
 import type { IncomingMessage, Server as HTTPServer } from "http";
 import { join } from "path";
@@ -669,6 +674,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly advertiseDaemonStatusRpc: boolean;
   private readonly advertiseRelayConfig: boolean;
   private readonly advertiseProjectExternalProxy: boolean;
+  private readonly helperInstallService = createHelperInstallService();
 
   // oxlint-disable-next-line complexity
   constructor(
@@ -1647,6 +1653,7 @@ export class VoiceAssistantWebSocketServer {
 
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
+      helperInstallService: this.helperInstallService,
       clientId: options.clientId,
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
@@ -2034,6 +2041,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
         ...(this.advertiseProjectExternalProxy ? { projectExternalProxy: true } : {}),
+        // COMPAT(linuxHelperInstall): added in v0.7.0; old Hosts offer manual installation.
+        linuxHelperInstall: true,
         // COMPAT(securityRequestHistory): added in v0.7.0, remove gate after 2027-10-16.
         securityRequestHistory: true,
         // COMPAT(securityRequestHistoryContextFilters): added on 2026-10-22.
@@ -2590,6 +2599,7 @@ export class VoiceAssistantWebSocketServer {
     }
     connection.sockets.delete(ws);
     connection.session.clearAgentTimelineSubscription(ws);
+    connection.session.detachHelperInstallSource(ws);
     this.socketIdentities.delete(ws);
 
     if (connection.sockets.size === 0) {
@@ -2803,6 +2813,15 @@ export class VoiceAssistantWebSocketServer {
     const asBytes = asUint8Array(buffer);
     if (!asBytes) {
       return false;
+    }
+    const helperFrame = Object.values(HelperInstallOpcode).some((opcode) => opcode === asBytes[0]);
+    if (helperFrame) {
+      // A dedicated authorization channel never falls through to generic parsing or logging.
+      const frame = decodeHelperInstallFrame(asBytes);
+      if (frame && activeConnection?.kind === "trusted") {
+        activeConnection.session.handleHelperInstallFrame(frame, ws);
+      }
+      return true;
     }
     const decodedFrame = decodeBinaryFrame(asBytes);
     if (!decodedFrame) {

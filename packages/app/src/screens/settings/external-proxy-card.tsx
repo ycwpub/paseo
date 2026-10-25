@@ -6,9 +6,12 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { settingsStyles } from "@/styles/settings";
 import { resolveExternalProxyUiState } from "./external-proxy-model";
+import { HelperInstallCard } from "./security/helper-install-card";
+import { useHelperInstall } from "./security/use-helper-install";
 
 export function ExternalProxyCard({ serverId }: { serverId: string }) {
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const helperInstall = useHelperInstall(serverId);
   const featureAdvertised = useHostFeature(serverId, "projectExternalProxy");
   const { config, isLoading, patchConfig } = useDaemonConfig(serverId);
   const [pendingValue, setPendingValue] = useState<boolean | null>(null);
@@ -21,9 +24,13 @@ export function ExternalProxyCard({ serverId }: { serverId: string }) {
       }),
     [config?.externalProxy.enabled, featureAdvertised],
   );
-  const displayedValue = pendingValue ?? view.enabled;
+  const displayedValue = pendingValue ?? config?.externalProxy.enabled ?? view.enabled;
   const disabled =
-    !isConnected || isLoading || pendingValue !== null || view.switchDisabled || !config;
+    !isConnected ||
+    isLoading ||
+    pendingValue !== null ||
+    !config ||
+    (!displayedValue && (view.switchDisabled || !helperInstall.canEnableProxy));
 
   const handleValueChange = useCallback(
     (enabled: boolean) => {
@@ -55,6 +62,7 @@ export function ExternalProxyCard({ serverId }: { serverId: string }) {
           testID="host-page-external-proxy-switch"
         />
       </View>
+      <HelperInstallCard serverId={serverId} controller={helperInstall} />
     </View>
   );
 }

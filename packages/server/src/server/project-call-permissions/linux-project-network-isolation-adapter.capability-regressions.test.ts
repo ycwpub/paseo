@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   LinuxProjectNetworkIsolationAdapter,
@@ -11,13 +11,11 @@ describe("LinuxProjectNetworkIsolationAdapter", () => {
       platform: "linux",
       externalProxyAvailable: true,
       helperPath: "/opt/Paseo/resources/network-helper/paseo-network-helper",
-      runStatus: async () =>
-        JSON.stringify({
-          version: "1",
-          capability: "project_proxy",
-          privilege_active: true,
-          strict_ready: true,
-        }),
+      resolveHelper: async (options) => ({
+        path: options?.helperPath ?? null,
+        ready: true,
+        reason: "",
+      }),
     });
 
     await expect(adapter.status("project-a")).resolves.toBe("active");
@@ -28,13 +26,11 @@ describe("LinuxProjectNetworkIsolationAdapter", () => {
       platform: "linux",
       externalProxyAvailable: false,
       helperPath: "/opt/Paseo/resources/network-helper/paseo-network-helper",
-      runStatus: async () =>
-        JSON.stringify({
-          version: "3",
-          capability: "project_proxy",
-          privilege_active: true,
-          strict_ready: true,
-        }),
+      resolveHelper: async (options) => ({
+        path: options?.helperPath ?? null,
+        ready: true,
+        reason: "",
+      }),
     });
 
     await expect(adapter.status("project-a")).resolves.toBe("unavailable");
@@ -62,7 +58,9 @@ describe("LinuxProjectNetworkIsolationAdapter", () => {
     const adapter = new LinuxProjectNetworkIsolationAdapter({
       platform: "darwin",
       helperPath: "/missing",
-      runStatus: async () => "not json",
+      resolveHelper: async () => {
+        throw new Error("not json");
+      },
     });
 
     await expect(adapter.status("project-a")).resolves.toBe("unavailable");
@@ -76,13 +74,11 @@ describe("LinuxProjectNetworkIsolationAdapter", () => {
       platform: "linux",
       externalProxyAvailable: true,
       helperPath: "/opt/Paseo/helper",
-      runStatus: async () =>
-        JSON.stringify({
-          version: "3",
-          capability: "project_proxy",
-          privilege_active: true,
-          strict_ready: true,
-        }),
+      resolveHelper: async (options) => ({
+        path: options?.helperPath ?? null,
+        ready: true,
+        reason: "",
+      }),
       proxyServer: {
         start: async () => ({ host: "0.0.0.0", port: 43123 }),
       },
@@ -106,5 +102,47 @@ describe("LinuxProjectNetworkIsolationAdapter", () => {
       PASEO_PROJECT_PROXY_PORT: "43123",
       PASEO_PROJECT_PROXY_TOKEN: "token-value-0123456789",
     });
+  });
+
+  it("discovers an installed helper without reconstructing the adapter", async () => {
+    let installed = false;
+    const resolveHelper = vi.fn(async () => ({
+      path: installed ? "/usr/local/libexec/paseo/paseo-network-helper" : null,
+      ready: installed,
+      reason: installed ? "" : "未安装",
+    }));
+    const adapter = new LinuxProjectNetworkIsolationAdapter({
+      platform: "linux",
+      externalProxyAvailable: true,
+      resolveHelper,
+    });
+    await expect(adapter.status("project-a")).resolves.toBe("unavailable");
+    installed = true;
+    await expect(adapter.status("project-a")).resolves.toBe("active");
+    expect(resolveHelper).toHaveBeenCalledTimes(2);
+  });
+
+  it("revalidates readiness before issuing credentials or starting the proxy", async () => {
+    const start = vi.fn(async () => ({ host: "0.0.0.0", port: 43123 }));
+    const issue = vi.fn(() => ({
+      token: "token-value-0123456789",
+      expiresAt: Date.now() + 60_000,
+    }));
+    let ready = true;
+    const adapter = new LinuxProjectNetworkIsolationAdapter({
+      platform: "linux",
+      externalProxyAvailable: true,
+      helperPath: "/srv/paseo/helper",
+      resolveHelper: async () => ({ path: "/srv/paseo/helper", ready, reason: "权限不安全" }),
+      proxyServer: { start },
+      credentials: { issue },
+    });
+    await expect(adapter.status("project-a")).resolves.toBe("active");
+    ready = false;
+    await expect(
+      adapter.prepare({ projectId: "project-a", source: "agent_process" }),
+    ).rejects.toThrow("权限不安全");
+    expect(start).not.toHaveBeenCalled();
+    expect(issue).not.toHaveBeenCalled();
   });
 });

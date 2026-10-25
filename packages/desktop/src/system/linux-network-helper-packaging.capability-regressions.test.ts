@@ -5,12 +5,11 @@ import { describe, expect, it } from "vitest";
 const desktopRoot = path.resolve(import.meta.dirname, "../..");
 
 describe("Linux Project network helper packaging", () => {
-  it("ships the helper source, hardened build, install hook, and escape test", () => {
+  it("ships the helper source, hardened build, and escape test", () => {
     const requiredFiles = [
       "native/network-helper/linux/paseo-network-helper.c",
       "scripts/build-linux-network-helper.mjs",
       "scripts/test-linux-network-helper.sh",
-      "scripts/linux-network-helper-after-install.sh",
     ];
 
     expect(
@@ -18,14 +17,26 @@ describe("Linux Project network helper packaging", () => {
     ).toEqual([]);
   });
 
-  it("packages the helper and enables setuid only for deb/rpm installation", () => {
+  it("packages the helper without automatic privileged installation hooks", () => {
     const builder = readFileSync(path.join(desktopRoot, "electron-builder.yml"), "utf8");
 
     expect(builder).toContain("native-build/linux/${arch}/paseo-network-helper");
     expect(builder).toContain("network-helper/paseo-network-helper");
-    expect(
-      builder.match(/afterInstall: scripts\/linux-network-helper-after-install\.sh/gu),
-    ).toHaveLength(2);
+    expect(builder).not.toMatch(/afterInstall:/u);
     expect(builder).not.toMatch(/^\s+- (?:iproute2?|iptables)$/mu);
+  });
+
+  it("stages source resources during build only and adds no npm install lifecycle", () => {
+    const server = JSON.parse(
+      readFileSync(path.join(desktopRoot, "../server/package.json"), "utf8"),
+    );
+    expect(server.scripts["build:lib"]).toContain("node scripts/stage-linux-helper.mjs");
+    expect(server.files).toContain("dist/server");
+    for (const hook of ["preinstall", "install", "postinstall"]) {
+      expect(server.scripts[hook]).toBeUndefined();
+    }
+    expect(Object.values(server.scripts).join("\n")).not.toMatch(
+      /\bsudo\b|chmod\s+4755|chown\s+root/u,
+    );
   });
 });

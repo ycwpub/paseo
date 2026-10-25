@@ -31,6 +31,8 @@ import { SecurityRequestHistorySection } from "./security-request-history-sectio
 import { SecurityRequestHistoryLinks } from "./security-request-history-links";
 import { SecurityRequestHistoryPage } from "./security-request-history-page";
 import { SecurityRequestTypesPage } from "./security-request-types-page";
+import { HelperInstallCard } from "./helper-install-card";
+import { useHelperInstall } from "./use-helper-install";
 
 function historyRuleId(kind: "http" | "tool", action: "allow" | "deny"): string {
   return `history-${kind}-${action}-${Date.now().toString(36)}`;
@@ -38,6 +40,7 @@ function historyRuleId(kind: "http" | "tool", action: "allow" | "deny"): string 
 
 export function HostSecurityPage({ serverId }: { serverId: string }) {
   const connected = useHostRuntimeIsConnected(serverId);
+  const helperInstall = useHelperInstall(serverId);
   const externalProxyAvailable = useHostFeature(serverId, "projectExternalProxy");
   const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
   const { config, isLoading, patchConfig } = useDaemonConfig(serverId);
@@ -170,7 +173,11 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
             </View>
             <Switch
               value={draft.externalProxy.enabled}
-              disabled={!connected || !externalProxyAvailable}
+              disabled={
+                !connected ||
+                (!draft.externalProxy.enabled &&
+                  (!externalProxyAvailable || !helperInstall.canEnableProxy))
+              }
               onValueChange={(enabled) =>
                 setDraft({
                   ...draft,
@@ -181,6 +188,7 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
               testID="host-security-external-proxy-enabled"
             />
           </View>
+          <HelperInstallCard serverId={serverId} controller={helperInstall} />
         </SettingsSection>
         {draft.externalProxy.enabled ? (
           <SettingsSection

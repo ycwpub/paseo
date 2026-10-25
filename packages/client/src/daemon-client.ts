@@ -166,6 +166,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { isRelayClientWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import { terminalSubscriptionKey } from "@getpaseo/protocol/terminal-subscription-key";
+import { HelperInstallClient } from "./helper-install-client.js";
 import {
   asUint8Array,
   decodeFileTransferFrame,
@@ -1830,6 +1831,16 @@ interface PingProbe {
 }
 
 export class DaemonClient {
+  readonly helperInstall = new HelperInstallClient({
+    request: (message) => this.sendNamespacedCorrelatedSessionRequest({ message }),
+    // Authorization bytes bypass JSON request queues and tracing.
+    sendBinary: (frame) => {
+      if (!this.transport || this.connectionState.status !== "connected") {
+        throw new Error("Host 已断开，授权终端不可用");
+      }
+      this.transport.send(frame);
+    },
+  });
   private readonly resourceRpc: DaemonResourceRpcClient;
   private transport: DaemonTransport | null = null;
   private transportCleanup: Array<() => void> = [];
@@ -2154,6 +2165,7 @@ export class DaemonClient {
   }
 
   async close(): Promise<void> {
+    this.helperInstall.clear();
     if (this.connectionState.status === "disposed") {
       return;
     }
@@ -8026,6 +8038,7 @@ export class DaemonClient {
     }
 
     const rawBytes = asUint8Array(rawData);
+    if (rawBytes && this.helperInstall.handleFrame(rawBytes)) return;
     const isOpen = this.beginTraceSection(
       "paseo.ws.frame.inbound",
       describeInboundTransportFrame(rawData, rawBytes),

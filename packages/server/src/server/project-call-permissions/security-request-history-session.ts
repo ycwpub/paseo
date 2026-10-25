@@ -49,6 +49,9 @@ export class SecurityRequestHistorySession {
         payload: {
           requestId: request.requestId,
           ...page,
+          records: request.includeHttpRequestContent
+            ? page.records
+            : page.records.map(({ httpRequestContent: _content, ...record }) => record),
           error: null,
         },
       });

@@ -73,58 +73,96 @@ afterEach(async () => {
   clients.length = 0;
 });
 
-test("sends independent security history page filters", async () => {
-  const fixture = createTransportFixture();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_security_history_filter_test",
-    reconnect: { enabled: false },
-    transportFactory: () => fixture.transport,
-  });
-  clients.push(client);
-  const connectPromise = client.connect();
-  fixture.open();
-  await connectPromise;
+test.each([false, true])(
+  "sends history filters with HTTP content opt-in %s",
+  async (includeHttpRequestContent) => {
+    const fixture = createTransportFixture();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_security_history_filter_test",
+      reconnect: { enabled: false },
+      transportFactory: () => fixture.transport,
+    });
+    clients.push(client);
+    const connectPromise = client.connect();
+    fixture.open();
+    await connectPromise;
 
-  const listPromise = client.listSecurityRequestHistory({
-    requestId: "req-security-history",
-    scope: "global",
-    projectId: "prj_1",
-    workspaceId: "ws_1",
-    kind: "tool_audit",
-    view: "history",
-    query: "git status",
-    fromTimestamp: "2026-10-01T00:00:00.000Z",
-    toTimestamp: "2026-10-22T23:59:59.999Z",
-    limit: 20,
-  });
-  expect(parseSentMessage(fixture.sent[0])).toEqual({
-    type: "security.request_history.list.request",
-    requestId: "req-security-history",
-    scope: "global",
-    projectId: "prj_1",
-    workspaceId: "ws_1",
-    kind: "tool_audit",
-    view: "history",
-    query: "git status",
-    fromTimestamp: "2026-10-01T00:00:00.000Z",
-    toTimestamp: "2026-10-22T23:59:59.999Z",
-    limit: 20,
-  });
-
-  fixture.respond({
-    type: "security.request_history.list.response",
-    payload: {
+    const listPromise = client.listSecurityRequestHistory({
       requestId: "req-security-history",
-      records: [],
-      summaries: [],
-      nextCursor: null,
-      retentionDays: 30,
-      error: null,
-    },
-  });
-  await expect(listPromise).resolves.toMatchObject({
-    requestId: "req-security-history",
-    records: [],
-  });
-});
+      scope: "global",
+      projectId: "prj_1",
+      workspaceId: "ws_1",
+      kind: "tool_audit",
+      view: "history",
+      query: "git status",
+      fromTimestamp: "2026-10-01T00:00:00.000Z",
+      toTimestamp: "2026-10-22T23:59:59.999Z",
+      limit: 20,
+      ...(includeHttpRequestContent ? { includeHttpRequestContent } : {}),
+    });
+    expect(parseSentMessage(fixture.sent[0])).toEqual({
+      type: "security.request_history.list.request",
+      requestId: "req-security-history",
+      scope: "global",
+      projectId: "prj_1",
+      workspaceId: "ws_1",
+      kind: "tool_audit",
+      view: "history",
+      query: "git status",
+      fromTimestamp: "2026-10-01T00:00:00.000Z",
+      toTimestamp: "2026-10-22T23:59:59.999Z",
+      limit: 20,
+      ...(includeHttpRequestContent ? { includeHttpRequestContent } : {}),
+    });
+
+    const records = includeHttpRequestContent
+      ? [
+          {
+            id: "content",
+            timestamp: "2026-10-26T00:00:00.000Z",
+            projectId: "prj_1",
+            projectName: "Project",
+            kind: "external_proxy",
+            requestType: {
+              kind: "http",
+              protocol: "http",
+              host: "example.com",
+              port: 80,
+              method: "PUT",
+              path: "/orders",
+            },
+            allowed: true,
+            reason: "policy_disabled",
+            matchedRuleId: null,
+            deniedLayer: null,
+            durationMs: 1,
+            httpRequestContent: {
+              query: "",
+              body: '{"order":"123"}',
+              bodyStatus: "captured",
+              bodyBytes: 15,
+              contentType: "application/json",
+              truncated: false,
+              redacted: false,
+            },
+          },
+        ]
+      : [];
+    fixture.respond({
+      type: "security.request_history.list.response",
+      payload: {
+        requestId: "req-security-history",
+        records,
+        summaries: [],
+        nextCursor: null,
+        retentionDays: 30,
+        error: null,
+      },
+    });
+    await expect(listPromise).resolves.toMatchObject({
+      requestId: "req-security-history",
+      records,
+    });
+  },
+);

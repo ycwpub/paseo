@@ -2049,6 +2049,8 @@ export class VoiceAssistantWebSocketServer {
         securityRequestHistory: true,
         // COMPAT(securityRequestHistoryContextFilters): added on 2026-10-22.
         securityRequestHistoryContextFilters: true,
+        // COMPAT(securityRequestHistoryContent): added on 2026-10-26.
+        securityRequestHistoryContent: true,
         // COMPAT(toolCommandMatchModes): added in v0.7.0, remove gate after 2027-10-22.
         toolCommandMatchModes: true,
         // COMPAT(agentConversationSharing): added in v0.7.0, remove gate after 2027-10-17.

@@ -34,6 +34,7 @@ export function useSecurityRequestHistoryPage(input: UseSecurityRequestHistoryPa
         ...(input.toTimestamp ? { toTimestamp: input.toTimestamp } : {}),
         ...(input.cursor ? { cursor: input.cursor } : {}),
         limit: input.limit,
+        ...(input.includeHttpRequestContent ? { includeHttpRequestContent: true } : {}),
       });
       if (payload.error) throw new Error(payload.error);
       return payload;

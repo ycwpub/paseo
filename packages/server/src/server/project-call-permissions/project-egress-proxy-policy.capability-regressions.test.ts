@@ -67,6 +67,15 @@ describe("Project egress proxy policy", () => {
         url: "https://api.example.com:8443/",
         method: "CONNECT",
       },
+      httpRequestContent: {
+        query: "",
+        body: null,
+        contentType: null,
+        bodyBytes: null,
+        bodyStatus: "encrypted",
+        truncated: false,
+        redacted: false,
+      },
     });
   });
 

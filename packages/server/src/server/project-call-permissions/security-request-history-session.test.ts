@@ -53,6 +53,47 @@ async function createFixture() {
 }
 
 describe("SecurityRequestHistorySession", () => {
+  it("returns HTTP content only to clients that explicitly request it", async () => {
+    const { historyStore, session, messages } = await createFixture();
+    await historyStore.appendExternalProxy({
+      projectId: "prj_1",
+      projectName: "项目一",
+      source: "agent_process",
+      url: "http://example.com/orders",
+      method: "PUT",
+      allowed: true,
+      reason: "policy_disabled",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 1,
+      httpRequestContent: {
+        query: "",
+        body: '{"order":"123"}',
+        contentType: "application/json",
+        bodyBytes: 15,
+        bodyStatus: "captured",
+        truncated: false,
+        redacted: false,
+      },
+    });
+    for (const includeHttpRequestContent of [undefined, true]) {
+      await session.handleList({
+        type: "security.request_history.list.request",
+        requestId: "content",
+        scope: "project",
+        projectId: "prj_1",
+        kind: "external_proxy",
+        view: "history",
+        ...(includeHttpRequestContent ? { includeHttpRequestContent } : {}),
+      });
+    }
+    const responses = messages.map((message) =>
+      message.type === "security.request_history.list.response" ? message.payload.records : [],
+    );
+    expect(responses[0]?.[0]).not.toHaveProperty("httpRequestContent");
+    expect(responses[1]?.[0]?.httpRequestContent?.body).toBe('{"order":"123"}');
+  });
+
   it.each([
     { scope: "global", projectId: "prj_1" },
     { scope: "global", workspaceId: "ws_1" },

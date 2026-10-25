@@ -1,15 +1,49 @@
 import http from "node:http";
 import { once } from "node:events";
 import net from "node:net";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { writeProjectConfigForProject } from "../project/project-config-storage.js";
+import { ProjectCallAuthorizer } from "./project-call-authorizer.js";
+import { ProjectCallAuditStore } from "./project-call-audit-store.js";
+import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 import { ProjectEgressProxyCredentials } from "./project-egress-proxy-credentials.js";
 import { ProjectEgressProxyServer } from "./project-egress-proxy-server.js";
 
 const servers: ProjectEgressProxyServer[] = [];
+const upstreams: http.Server[] = [];
+const directories: string[] = [];
+
+interface ReceivedRequest {
+  method: string;
+  url: string;
+  body: Buffer;
+}
+
+async function recordUpstreamRequest(
+  request: http.IncomingMessage,
+  response: http.ServerResponse,
+  received: ReceivedRequest[],
+): Promise<void> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.from(chunk));
+  expect(request.headers["proxy-authorization"]).toBeUndefined();
+  received.push({ method: request.method!, url: request.url!, body: Buffer.concat(chunks) });
+  response.end("ok");
+}
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.stop()));
+  for (const server of upstreams.splice(0)) {
+    const closed = once(server, "close");
+    server.close();
+    await closed;
+  }
+  for (const directory of directories.splice(0))
+    rmSync(directory, { recursive: true, force: true });
 });
 
 async function proxyRequest(input: {
@@ -17,8 +51,13 @@ async function proxyRequest(input: {
   target: string;
   token?: string;
   authorization?: string;
+  method?: string;
+  body?: string | Buffer;
+  contentType?: string;
 }): Promise<{ status: number; body: string }> {
   const headers: Record<string, string> = {};
+  if (input.body !== undefined) headers["Content-Length"] = String(Buffer.byteLength(input.body));
+  if (input.contentType) headers["Content-Type"] = input.contentType;
   if (input.authorization) {
     headers["Proxy-Authorization"] = input.authorization;
   } else if (input.token) {
@@ -27,11 +66,11 @@ async function proxyRequest(input: {
   const request = http.request({
     host: "127.0.0.1",
     port: input.port,
-    method: "GET",
+    method: input.method ?? "GET",
     path: input.target,
     headers,
   });
-  request.end();
+  request.end(input.body);
   const [response] = (await once(request, "response")) as [http.IncomingMessage];
   const chunks: Buffer[] = [];
   for await (const chunk of response) chunks.push(Buffer.from(chunk));
@@ -57,6 +96,185 @@ async function proxyConnect(input: {
 }
 
 describe("ProjectEgressProxyServer", () => {
+  it("captures real GET and PUT traffic to private JSONL without changing forwarding or contacting denied targets", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "proxy-content-"));
+    directories.push(paseoHome);
+    const directory = path.join(paseoHome, "audit");
+    const project = { projectId: "content-project", rootPath: null, displayName: "Content" };
+    expect(
+      writeProjectConfigForProject({
+        paseoHome,
+        project,
+        expectedRevision: null,
+        config: { project: { permissions: { externalProxy: { enabled: false, rules: [] } } } },
+      }).ok,
+    ).toBe(true);
+    const received: ReceivedRequest[] = [];
+    const upstream = http.createServer((request, response) => {
+      void recordUpstreamRequest(request, response, received);
+    });
+    upstreams.push(upstream);
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const upstreamPort = (upstream.address() as net.AddressInfo).port;
+    const target = `http://127.0.0.1:${upstreamPort}`;
+    const authorizer = new ProjectCallAuthorizer({
+      paseoHome,
+      workspaceRegistry: { get: async () => null },
+      projectRegistry: { get: async () => project },
+      getGlobalExternalProxyPolicy: () => ({
+        enabled: true,
+        rules: [
+          { id: "allow-local", action: "allow", hosts: [{ type: "exact", value: "127.0.0.1" }] },
+          { id: "deny-path", action: "deny", path: { type: "exact", value: "/denied" } },
+          { id: "deny-connect", action: "deny", methods: ["CONNECT"] },
+        ],
+      }),
+      auditStore: new ProjectCallAuditStore({ directory }),
+    });
+    const credentials = new ProjectEgressProxyCredentials({
+      createToken: () => "proxy-private-token",
+    });
+    const { token } = credentials.issue({ projectId: project.projectId, source: "agent_process" });
+    const proxy = new ProjectEgressProxyServer({
+      authorizer,
+      credentials,
+      isEnforcementEnabled: () => false,
+    });
+    servers.push(proxy);
+    const { port } = await proxy.start();
+    const query = "?page=2&token=query-private-value";
+    expect(await proxyRequest({ port, token, target: `${target}/get${query}` })).toEqual({
+      status: 200,
+      body: "ok",
+    });
+    const body =
+      '{ "name": "item", "password": "body-private-value", "note": "Bearer bearer-private-value" }\n';
+    expect(
+      await proxyRequest({
+        port,
+        token,
+        target: `${target}/put`,
+        method: "PUT",
+        body,
+        contentType: "application/json",
+      }),
+    ).toEqual({ status: 200, body: "ok" });
+    expect(received).toEqual([
+      { method: "GET", url: `/get${query}`, body: Buffer.alloc(0) },
+      { method: "PUT", url: "/put", body: Buffer.from(body) },
+    ]);
+    expect(
+      (
+        await proxyRequest({
+          port,
+          token,
+          target: `${target}/denied?secret=denied-private-value`,
+          method: "PUT",
+          body,
+          contentType: "application/json",
+        })
+      ).status,
+    ).toBe(403);
+    expect(received).toHaveLength(2);
+    const large = "x".repeat(20_000);
+    expect(
+      (
+        await proxyRequest({
+          port,
+          token,
+          target: `${target}/large`,
+          method: "PUT",
+          body: large,
+          contentType: "text/plain",
+        })
+      ).status,
+    ).toBe(200);
+    const binary = Buffer.from([0, 255, 1, 2]);
+    expect(
+      (
+        await proxyRequest({
+          port,
+          token,
+          target: `${target}/binary`,
+          method: "PUT",
+          body: binary,
+          contentType: "application/octet-stream",
+        })
+      ).status,
+    ).toBe(200);
+    expect(received[2]?.body).toEqual(Buffer.from(large));
+    expect(received[3]?.body).toEqual(binary);
+    const pem = "-----BEGIN PRIVATE KEY-----\nprivate-pem-material\n-----END PRIVATE KEY-----";
+    expect(
+      (
+        await proxyRequest({
+          port,
+          token,
+          target: `${target}/pem`,
+          method: "PUT",
+          body: pem,
+          contentType: "text/plain",
+        })
+      ).status,
+    ).toBe(200);
+    expect(received[4]?.body).toEqual(Buffer.from(pem));
+    expect(await proxyConnect({ port, token, target: `127.0.0.1:${upstreamPort}` })).toContain(
+      "403 Forbidden",
+    );
+    expect(received).toHaveLength(5);
+    const page = new SecurityRequestHistoryStore({ directory }).list({
+      scope: "global",
+      kind: "external_proxy",
+    });
+    expect(page.records.map((record) => record.httpRequestContent?.bodyStatus)).toEqual([
+      "encrypted",
+      "unavailable",
+      "binary",
+      "captured",
+      "captured",
+      "captured",
+      "empty",
+    ]);
+    expect(page.records[1]?.httpRequestContent).toMatchObject({
+      body: null,
+      bodyBytes: Buffer.byteLength(pem),
+      bodyStatus: "unavailable",
+      redacted: true,
+    });
+    expect(page.records[4]).toMatchObject({
+      allowed: false,
+      httpRequestContent: { query: "secret=%5BREDACTED%5D", redacted: true },
+    });
+    expect(page.records[3]?.httpRequestContent).toMatchObject({
+      body: large.slice(0, 16_384),
+      bodyBytes: 20_000,
+      truncated: true,
+    });
+    expect(page.records[5]?.httpRequestContent).toMatchObject({
+      body: '{"name":"item","password":"[REDACTED]","note":"Bearer [REDACTED]"}',
+      bodyBytes: Buffer.byteLength(body),
+      redacted: true,
+    });
+    expect(page.records[6]?.httpRequestContent).toMatchObject({
+      query: "page=2&token=%5BREDACTED%5D",
+      body: null,
+      bodyBytes: 0,
+    });
+    expect(JSON.stringify(page.summaries)).not.toContain("httpRequestContent");
+    const file = path.join(directory, "project-call-audit.jsonl");
+    expect(readFileSync(file, "utf8")).not.toMatch(
+      /private-value|proxy-private-token|proxy-authorization|private-pem-material|BEGIN PRIVATE KEY/iu,
+    );
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(
+      new SecurityRequestHistoryStore({ directory }).list({
+        scope: "global",
+        kind: "external_proxy",
+      }),
+    ).toEqual(page);
+  });
+
   it("requires a live proxy credential", async () => {
     const server = new ProjectEgressProxyServer({
       authorizer: { authorize: vi.fn() },
@@ -115,6 +333,15 @@ describe("ProjectEgressProxyServer", () => {
         kind: "http",
         url: "http://example.com/v1/items?limit=1",
         method: "GET",
+      },
+      httpRequestContent: {
+        query: "limit=1",
+        body: null,
+        contentType: null,
+        bodyBytes: 0,
+        bodyStatus: "empty",
+        truncated: false,
+        redacted: false,
       },
     });
   });

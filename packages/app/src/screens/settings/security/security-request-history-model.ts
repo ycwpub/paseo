@@ -22,6 +22,7 @@ export interface SecurityRequestHistoryPageQuery {
   toTimestamp?: string;
   cursor?: string;
   limit: number;
+  includeHttpRequestContent?: boolean;
 }
 
 export function securityRequestHistoryPageQueryKey(input: SecurityRequestHistoryPageQuery) {
@@ -38,6 +39,7 @@ export function securityRequestHistoryPageQueryKey(input: SecurityRequestHistory
     input.toTimestamp ?? null,
     input.cursor ?? null,
     input.limit,
+    ...(input.includeHttpRequestContent ? ["http-request-content"] : []),
   ] as const;
 }
 

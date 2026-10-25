@@ -3,6 +3,7 @@ import type {
   AuthorizeProjectCallInput,
   ProjectCallAuthorizer,
 } from "./project-call-authorizer.js";
+import { captureSecurityHttpRequestContent } from "./security-http-request-content.js";
 
 export interface ProjectProxyConnectTarget {
   hostname: string;
@@ -50,6 +51,11 @@ export async function authorizeProjectProxyTarget(input: {
     ...(input.projectId ? { projectId: input.projectId } : {}),
     source: input.source,
     request: { kind: "http", url, method },
+    ...(method === "CONNECT"
+      ? {
+          httpRequestContent: await captureSecurityHttpRequestContent({ url, encrypted: true }),
+        }
+      : {}),
   };
   await input.authorize(authorizationInput);
 }

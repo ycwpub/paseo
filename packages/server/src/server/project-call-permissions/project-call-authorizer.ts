@@ -6,6 +6,7 @@ import {
   type ProjectCallRequest,
   type ProjectExternalProxyPolicy,
   type PermissionLayerDecision,
+  type SecurityHttpRequestContent,
 } from "@getpaseo/protocol/messages";
 import { readProjectConfigForProject } from "../project/project-config-storage.js";
 import type { ProjectCallAuditStore } from "./project-call-audit-store.js";
@@ -42,6 +43,7 @@ export interface AuthorizeProjectCallInput {
   taskId?: string;
   source: string;
   request: ProjectCallRequest;
+  httpRequestContent?: SecurityHttpRequestContent;
 }
 
 function projectCallTarget(request: ProjectCallRequest): string {
@@ -144,6 +146,9 @@ export class ProjectCallAuthorizer {
       ...(input.taskId ? { taskId: input.taskId } : {}),
       source: input.source,
       request: input.request,
+      ...(input.request.kind === "http" && input.httpRequestContent
+        ? { httpRequestContent: input.httpRequestContent }
+        : {}),
       decision,
       durationMs: Date.now() - startedAt,
     });

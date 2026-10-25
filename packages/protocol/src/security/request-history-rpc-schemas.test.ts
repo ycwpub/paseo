@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ServerInfoStatusPayloadSchema, SessionInboundMessageSchema } from "../messages.js";
+import { validateWSOutboundMessage } from "../validation/ws-outbound.js";
 import {
   SecurityRequestHistoryDeleteRequestSchema,
   SecurityRequestHistoryListRequestSchema,
@@ -7,6 +8,112 @@ import {
 } from "./request-history-rpc-schemas.js";
 
 describe("security request history RPC schemas", () => {
+  it("preserves the optional HTTP content opt-in in list requests", () => {
+    const request = {
+      type: "security.request_history.list.request",
+      requestId: "content-opt-in",
+      scope: "global",
+      kind: "external_proxy",
+      includeHttpRequestContent: true,
+    };
+    expect(SecurityRequestHistoryListRequestSchema.parse(request)).toMatchObject({
+      includeHttpRequestContent: true,
+    });
+    expect(SessionInboundMessageSchema.parse(request)).toMatchObject({
+      includeHttpRequestContent: true,
+    });
+    expect(
+      SecurityRequestHistoryListRequestSchema.safeParse({
+        ...request,
+        includeHttpRequestContent: "true",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("preserves optional HTTP content through wire and AOT validation with bounded previews", () => {
+    const record = {
+      id: "content-1",
+      timestamp: "2026-10-26T12:00:00.000Z",
+      projectId: null,
+      projectName: null,
+      kind: "external_proxy",
+      requestType: {
+        kind: "http",
+        method: "PUT",
+        protocol: "http",
+        host: "example.com",
+        port: 80,
+        path: "/items",
+      },
+      allowed: true,
+      reason: "all_layers_allowed",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 0,
+    };
+    const content = {
+      query: "page=1",
+      body: '{"name":"item"}',
+      contentType: "application/json",
+      bodyBytes: 15,
+      bodyStatus: "captured",
+      truncated: false,
+      redacted: false,
+    };
+    function response(httpRequestContent?: unknown) {
+      return {
+        type: "security.request_history.list.response",
+        payload: {
+          requestId: "content",
+          records: [
+            {
+              ...record,
+              ...(httpRequestContent === undefined ? {} : { httpRequestContent }),
+            },
+          ],
+          summaries: [],
+          nextCursor: null,
+          retentionDays: 30,
+          error: null,
+        },
+      };
+    }
+    expect(SecurityRequestHistoryListResponseSchema.safeParse(response()).success).toBe(true);
+    expect(
+      SecurityRequestHistoryListResponseSchema.parse(response(content)).payload.records[0],
+    ).toMatchObject({ httpRequestContent: content });
+    expect(
+      validateWSOutboundMessage({ type: "session", message: response(content) }),
+    ).toMatchObject({
+      success: true,
+      data: { message: { payload: { records: [{ httpRequestContent: content }] } } },
+    });
+    for (const [field, maximum] of [
+      ["query", 16_384],
+      ["body", 16_384],
+      ["contentType", 256],
+    ] as const) {
+      expect(
+        SecurityRequestHistoryListResponseSchema.safeParse(
+          response({ ...content, [field]: "x".repeat(maximum + 1) }),
+        ).success,
+      ).toBe(false);
+      expect(
+        validateWSOutboundMessage({
+          type: "session",
+          message: response({ ...content, [field]: "x".repeat(maximum + 1) }),
+        }).success,
+      ).toBe(false);
+    }
+    for (const bodyStatus of ["empty", "binary", "encoded", "unavailable", "encrypted"]) {
+      expect(
+        SecurityRequestHistoryListResponseSchema.safeParse(
+          response({ ...content, bodyStatus, body: null, bodyBytes: null }),
+        ).success,
+      ).toBe(true);
+    }
+  });
+
   it("preserves Project and Workspace filters through the session schema", () => {
     const request = {
       type: "security.request_history.list.request",
@@ -133,6 +240,23 @@ describe("security request history RPC schemas", () => {
   });
 
   it("keeps the capability optional for older daemon payloads", () => {
+    const contentHost = {
+      status: "server_info",
+      serverId: "content-host",
+      features: { securityRequestHistoryContent: true },
+    };
+    expect(
+      ServerInfoStatusPayloadSchema.parse(contentHost).features?.securityRequestHistoryContent,
+    ).toBe(true);
+    expect(
+      validateWSOutboundMessage({
+        type: "session",
+        message: { type: "status", payload: contentHost },
+      }),
+    ).toMatchObject({
+      success: true,
+      data: { message: { payload: { features: { securityRequestHistoryContent: true } } } },
+    });
     const oldHost = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",
       serverId: "server-old",

@@ -5707,6 +5707,7 @@ export class DaemonClient {
         ...(options.toTimestamp ? { toTimestamp: options.toTimestamp } : {}),
         ...(options.cursor ? { cursor: options.cursor } : {}),
         ...(options.limit ? { limit: options.limit } : {}),
+        ...(options.includeHttpRequestContent ? { includeHttpRequestContent: true } : {}),
       },
     });
   }

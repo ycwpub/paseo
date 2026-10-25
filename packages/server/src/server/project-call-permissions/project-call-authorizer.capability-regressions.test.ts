@@ -7,6 +7,7 @@ import { writeProjectConfigForProject } from "../project/project-config-storage.
 import { ProjectCallAuditStore } from "./project-call-audit-store.js";
 import { ProjectCallAuthorizer, ProjectPermissionDeniedError } from "./project-call-authorizer.js";
 import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
+import { captureSecurityHttpRequestContent } from "./security-http-request-content.js";
 
 describe("ProjectCallAuthorizer", () => {
   it("resolves Workspace Project identity and rejects a denied RPC with its rule", async () => {
@@ -315,6 +316,9 @@ describe("ProjectCallAuthorizer", () => {
           url: "https://api.example.com/v1/orders?token=secret",
           method: "GET",
         },
+        httpRequestContent: await captureSecurityHttpRequestContent({
+          url: "https://api.example.com/v1/orders?token=secret",
+        }),
       }),
     ).rejects.toMatchObject({ deniedLayer: "project_external_proxy" });
 
@@ -328,6 +332,13 @@ describe("ProjectCallAuthorizer", () => {
       projectName: "支付排查",
       deniedLayer: "project_external_proxy",
       requestType: { kind: "http", path: "/v1/orders" },
+      httpRequestContent: {
+        query: "token=%5BREDACTED%5D",
+        body: null,
+        bodyBytes: 0,
+        bodyStatus: "empty",
+        redacted: true,
+      },
     });
   });
 });

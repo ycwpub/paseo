@@ -28,6 +28,18 @@ export const SecurityRequestTypeSchema = z.discriminatedUnion("kind", [
   SecurityToolRequestTypeSchema,
 ]);
 
+export const SecurityHttpRequestContentSchema = z
+  .object({
+    query: z.string().max(16_384),
+    body: z.string().max(16_384).nullable(),
+    contentType: z.string().max(256).nullable(),
+    bodyBytes: z.number().int().nonnegative().nullable(),
+    bodyStatus: z.enum(["captured", "empty", "binary", "encoded", "unavailable", "encrypted"]),
+    truncated: z.boolean(),
+    redacted: z.boolean(),
+  })
+  .strict();
+
 export const SecurityRequestHistoryRecordSchema = z
   .object({
     id: z.string().min(1),
@@ -38,6 +50,7 @@ export const SecurityRequestHistoryRecordSchema = z
     agentId: z.string().min(1).optional(),
     kind: SecurityRequestHistoryKindSchema,
     requestType: SecurityRequestTypeSchema,
+    httpRequestContent: SecurityHttpRequestContentSchema.optional(),
     source: z.string().min(1).optional(),
     allowed: z.boolean(),
     reason: z.string().min(1),
@@ -67,6 +80,7 @@ export const SecurityRequestHistoryListRequestSchema = z.object({
   projectId: z.string().trim().min(1).optional(),
   workspaceId: z.string().trim().min(1).optional(),
   kind: SecurityRequestHistoryKindSchema,
+  includeHttpRequestContent: z.boolean().optional(),
   view: z.enum(["history", "types"]).optional(),
   query: z.string().trim().min(1).optional(),
   fromTimestamp: z.string().min(1).optional(),
@@ -111,6 +125,7 @@ export const SecurityRequestHistoryDeleteResponseSchema = z.object({
 
 export type SecurityRequestHistoryKind = z.infer<typeof SecurityRequestHistoryKindSchema>;
 export type SecurityHttpRequestType = z.infer<typeof SecurityHttpRequestTypeSchema>;
+export type SecurityHttpRequestContent = z.infer<typeof SecurityHttpRequestContentSchema>;
 export type SecurityToolRequestType = z.infer<typeof SecurityToolRequestTypeSchema>;
 export type SecurityRequestType = z.infer<typeof SecurityRequestTypeSchema>;
 export type SecurityRequestHistoryRecord = z.infer<typeof SecurityRequestHistoryRecordSchema>;

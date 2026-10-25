@@ -3,6 +3,7 @@ import path from "node:path";
 import type {
   ProjectCallPermissionDecision,
   ProjectCallRequest,
+  SecurityHttpRequestContent,
 } from "@getpaseo/protocol/messages";
 import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
@@ -33,6 +34,7 @@ export interface AppendProjectCallAuditInput {
   taskId?: string;
   source: string;
   request: ProjectCallRequest;
+  httpRequestContent?: SecurityHttpRequestContent;
   decision: ProjectCallPermissionDecision;
   durationMs: number;
 }
@@ -62,6 +64,7 @@ export class ProjectCallAuditStore {
         source: input.source,
         url: input.request.url,
         method: input.request.method,
+        ...(input.httpRequestContent ? { httpRequestContent: input.httpRequestContent } : {}),
         allowed: input.decision.allowed,
         reason: input.decision.reason,
         matchedRuleId: input.decision.matchedRuleId,
@@ -71,7 +74,7 @@ export class ProjectCallAuditStore {
       });
       return;
     }
-    const records = this.readAll();
+    const records = this.readRawRecords();
     const record: ProjectCallAuditRecord = {
       timestamp: new Date().toISOString(),
       projectId: input.projectId,
@@ -109,76 +112,87 @@ export class ProjectCallAuditStore {
     return filtered.slice(-(input.limit ?? this.maxEntries));
   }
 
-  private readAll(): ProjectCallAuditRecord[] {
+  private readRawRecords(): unknown[] {
     if (!existsSync(this.filePath)) return [];
     return readFileSync(this.filePath, "utf8")
       .split("\n")
       .filter(Boolean)
       .flatMap((line) => {
         try {
-          const parsed = JSON.parse(line) as Record<string, unknown>;
-          const requestType = parsed.requestType as
-            | {
-                kind?: string;
-                method?: string;
-                protocol?: string;
-                host?: string;
-                port?: number;
-                path?: string;
-              }
-            | undefined;
-          if (parsed.kind !== "external_proxy" || requestType?.kind !== "http") {
-            return [parsed as unknown as ProjectCallAuditRecord];
-          }
-          const history = parsed as unknown as {
-            timestamp: string;
-            projectId: string;
-            projectName?: string;
-            workspaceId?: string;
-            agentId?: string;
-            source?: string;
-            requestType: {
+          return [JSON.parse(line) as unknown];
+        } catch {
+          return [];
+        }
+      });
+  }
+
+  private readAll(): ProjectCallAuditRecord[] {
+    return this.readRawRecords().flatMap((raw) => {
+      try {
+        if (!raw || typeof raw !== "object") return [];
+        const parsed = raw as Record<string, unknown>;
+        const requestType = parsed.requestType as
+          | {
               kind?: string;
               method?: string;
               protocol?: string;
               host?: string;
               port?: number;
               path?: string;
-            };
-            allowed: boolean;
-            reason: ProjectCallPermissionDecision["reason"];
-            matchedRuleId: string | null;
-            deniedLayer?: ProjectCallPermissionDecision["deniedLayer"];
-            enforcement?: ProjectCallPermissionDecision["enforcement"];
-            durationMs: number;
-          };
-          const defaultPort =
-            (requestType.protocol === "https" && requestType.port === 443) ||
-            (requestType.protocol === "http" && requestType.port === 80);
-          return [
-            {
-              timestamp: history.timestamp,
-              projectId: history.projectId,
-              ...(history.projectName ? { projectName: history.projectName } : {}),
-              ...(history.workspaceId ? { workspaceId: history.workspaceId } : {}),
-              ...(history.agentId ? { agentId: history.agentId } : {}),
-              source: history.source ?? "external_proxy",
-              kind: "http" as const,
-              target: `${requestType.protocol}://${requestType.host}${
-                defaultPort ? "" : `:${requestType.port}`
-              }${requestType.path}`,
-              method: requestType.method,
-              allowed: history.allowed,
-              reason: history.reason,
-              matchedRuleId: history.matchedRuleId,
-              ...(history.deniedLayer ? { deniedLayer: history.deniedLayer } : {}),
-              enforcement: history.enforcement ?? "managed",
-              durationMs: history.durationMs,
-            },
-          ];
-        } catch {
-          return [];
+            }
+          | undefined;
+        if (parsed.kind !== "external_proxy" || requestType?.kind !== "http") {
+          return [parsed as unknown as ProjectCallAuditRecord];
         }
-      });
+        const history = parsed as unknown as {
+          timestamp: string;
+          projectId: string;
+          projectName?: string;
+          workspaceId?: string;
+          agentId?: string;
+          source?: string;
+          requestType: {
+            kind?: string;
+            method?: string;
+            protocol?: string;
+            host?: string;
+            port?: number;
+            path?: string;
+          };
+          allowed: boolean;
+          reason: ProjectCallPermissionDecision["reason"];
+          matchedRuleId: string | null;
+          deniedLayer?: ProjectCallPermissionDecision["deniedLayer"];
+          enforcement?: ProjectCallPermissionDecision["enforcement"];
+          durationMs: number;
+        };
+        const defaultPort =
+          (requestType.protocol === "https" && requestType.port === 443) ||
+          (requestType.protocol === "http" && requestType.port === 80);
+        return [
+          {
+            timestamp: history.timestamp,
+            projectId: history.projectId,
+            ...(history.projectName ? { projectName: history.projectName } : {}),
+            ...(history.workspaceId ? { workspaceId: history.workspaceId } : {}),
+            ...(history.agentId ? { agentId: history.agentId } : {}),
+            source: history.source ?? "external_proxy",
+            kind: "http" as const,
+            target: `${requestType.protocol}://${requestType.host}${
+              defaultPort ? "" : `:${requestType.port}`
+            }${requestType.path}`,
+            method: requestType.method,
+            allowed: history.allowed,
+            reason: history.reason,
+            matchedRuleId: history.matchedRuleId,
+            ...(history.deniedLayer ? { deniedLayer: history.deniedLayer } : {}),
+            enforcement: history.enforcement ?? "managed",
+            durationMs: history.durationMs,
+          },
+        ];
+      } catch {
+        return [];
+      }
+    });
   }
 }

@@ -27,6 +27,7 @@ import {
 import { SecurityRequestPaginationControls } from "./security-request-pagination-controls";
 import { SecurityRequestPageHeader } from "./security-request-page-navigation";
 import { useSecurityRequestHistoryPage } from "./use-security-request-history-page";
+import { SecurityHttpRequestContent } from "./security-http-request-content";
 
 export interface SecurityRequestHistoryPageProps {
   serverId: string;
@@ -39,6 +40,10 @@ export interface SecurityRequestHistoryPageProps {
 function formatTimestamp(value: string): string {
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+function shouldIncludeRequestContent(kind: SecurityRequestHistoryKind, supported: boolean) {
+  return supported && kind === "external_proxy";
 }
 
 function HistoryCheckbox(props: {
@@ -74,6 +79,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
   const title = kind === "external_proxy" ? "外部代理请求历史" : "工具调用请求历史";
   const supported = useHostFeature(props.serverId, "securityRequestHistory");
   const contextSupported = useHostFeature(props.serverId, "securityRequestHistoryContextFilters");
+  const contentSupported = useHostFeature(props.serverId, "securityRequestHistoryContent");
   const { projects } = useProjects({ enabled: supported });
   const contextDirectory = useMemo(
     () => buildSecurityHistoryContextDirectory(projects, props.serverId),
@@ -123,6 +129,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
     ...(cursor ? { cursor } : {}),
     limit: pageSize,
     enabled: supported,
+    includeHttpRequestContent: shouldIncludeRequestContent(kind, contentSupported),
   });
   const visibleIds = useMemo(() => history.records.map((record) => record.id), [history.records]);
   const allSelected =
@@ -339,6 +346,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                         {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
                         {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
                       </Text>
+                      <SecurityHttpRequestContent record={record} />
                     </View>
                     <Text style={record.allowed ? styles.allowed : styles.denied}>
                       {record.allowed ? "已允许" : "已拦截"}

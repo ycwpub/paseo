@@ -5,6 +5,7 @@ import { page } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   SecurityRequestHistoryListRequest,
+  SecurityRequestHistoryRecord,
   SecurityRequestTypeSummary,
 } from "@getpaseo/protocol/messages";
 import { ExternalProxyRequestTypesPage } from "@/screens/settings/security/external-proxy-request-types-page";
@@ -13,6 +14,7 @@ import { useSecurityRequestTypes } from "@/screens/settings/security/use-securit
 import { SecurityRequestTypesPage } from "@/screens/settings/security/security-request-types-page";
 
 const fixture = vi.hoisted(() => ({
+  contentSupported: true,
   list: vi.fn(),
   deleteRecords: vi.fn(),
   addRule: vi.fn(),
@@ -25,7 +27,10 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
   },
 }));
 vi.mock("@/hooks/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
-vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_serverId: string, feature: string) =>
+    feature !== "securityRequestHistoryContent" || fixture.contentSupported,
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => ({
     listSecurityRequestHistory: fixture.list,
@@ -82,6 +87,7 @@ function types() {
 }
 beforeEach(() => {
   vi.stubGlobal("React", React);
+  fixture.contentSupported = true;
   fixture.list.mockReset();
   fixture.addRule.mockReset();
   fixture.download.mockReset();
@@ -130,6 +136,98 @@ afterEach(() => {
 });
 
 describe("external proxy request pages", () => {
+  it("keeps history available on older Hosts without requesting content", async () => {
+    fixture.contentSupported = false;
+    mount(
+      <SecurityRequestHistoryPage
+        serverId="host"
+        scope="global"
+        kind="external_proxy"
+        onBack={onBack}
+      />,
+    );
+    await expect.poll(() => fixture.list.mock.calls.length).toBe(1);
+    expect(fixture.list.mock.lastCall?.[0]).not.toHaveProperty("includeHttpRequestContent");
+  });
+
+  it("shows collected request contents only when expanded and distinguishes older or uncaptured records", async () => {
+    const body = '{"order":"订单-123","token":"[REDACTED]","text":"<img src=x onerror=alert(1)>"}';
+    const records: SecurityRequestHistoryRecord[] = Array.from({ length: 4 }, (_, index) => ({
+      id: `content-${index}`,
+      timestamp: "2026-10-26T00:00:00.000Z",
+      projectId: "prj_1",
+      projectName: "结算",
+      workspaceId: "ws_1",
+      kind: "external_proxy",
+      requestType: {
+        kind: "http",
+        protocol: "http",
+        host: "example.com",
+        port: 80,
+        method: "PUT",
+        path: "/orders",
+      },
+      allowed: true,
+      reason: "policy_disabled",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 1,
+      ...(index === 3
+        ? {}
+        : {
+            httpRequestContent: {
+              query: index === 0 ? "order=123&token=%5BREDACTED%5D" : "",
+              body: index === 0 ? body : null,
+              contentType: index === 0 ? "application/json" : null,
+              bodyBytes: index === 0 ? 20000 : null,
+              bodyStatus: (["captured", "binary", "encrypted"] as const)[index]!,
+              truncated: index === 0,
+              redacted: index === 0,
+            },
+          }),
+    }));
+    fixture.list.mockResolvedValue({
+      records,
+      summaries: [],
+      error: null,
+      nextCursor: null,
+      retentionDays: 30,
+    });
+    mount(
+      <SecurityRequestHistoryPage
+        serverId="host"
+        scope="project"
+        projectId="prj_1"
+        kind="external_proxy"
+        onBack={onBack}
+      />,
+    );
+    await expect
+      .poll(() => screen.queryByRole("button", { name: "查看请求内容 content-0" }) !== null)
+      .toBe(true);
+    expect(fixture.list.mock.lastCall?.[0].includeHttpRequestContent).toBe(true);
+    expect(screen.queryByText(body)).toBeNull();
+    await page.getByRole("button", { name: "查看请求内容 content-0", exact: true }).click();
+    expect(screen.getByText(body).textContent).toBe(body);
+    expect(screen.getByText("order=123&token=%5BREDACTED%5D")).toBeTruthy();
+    expect(screen.getByText("敏感字段已脱敏")).toBeTruthy();
+    expect(screen.getByText("内容过长，仅展示已采集的片段")).toBeTruthy();
+    expect(document.querySelector("img")).toBeNull();
+    await page.getByRole("button", { name: "收起请求内容 content-0", exact: true }).click();
+    expect(screen.queryByText(body)).toBeNull();
+    await page.getByRole("button", { name: "查看请求内容 content-1", exact: true }).click();
+    expect(screen.getByText("二进制或文件内容未采集")).toBeTruthy();
+    await page.getByRole("button", { name: "查看请求内容 content-2", exact: true }).click();
+    expect(screen.getByText("HTTPS CONNECT 内容已加密，无法采集方法、路径或正文")).toBeTruthy();
+    await page.getByRole("button", { name: "查看请求内容 content-3", exact: true }).click();
+    expect(screen.getByText("此历史记录未采集请求内容")).toBeTruthy();
+    await page.viewport(390, 844);
+    expect(
+      screen.getByText("此历史记录未采集请求内容").getBoundingClientRect().right,
+    ).toBeLessThanOrEqual(390);
+    await page.viewport(1280, 900);
+  });
+
   it.each(["http", "tool"] as const)(
     "defaults %s types to roots only and retains expand/collapse choices across refresh and paging",
     async (kind) => {

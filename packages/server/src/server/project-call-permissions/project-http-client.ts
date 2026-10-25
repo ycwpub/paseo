@@ -2,6 +2,7 @@ import type {
   AuthorizeProjectCallInput,
   ProjectCallAuthorizer,
 } from "./project-call-authorizer.js";
+import { captureSecurityHttpRequestContent } from "./security-http-request-content.js";
 
 const DEFAULT_MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -45,6 +46,7 @@ export async function projectFetch(input: string | URL, init: ProjectFetchInit):
     if (url.protocol !== "http:" && url.protocol !== "https:") {
       throw new Error(`不支持的 Project HTTP 协议：${url.protocol}`);
     }
+    const body = method === "GET" || method === "HEAD" ? undefined : requestInit.body;
     const authorizationInput: AuthorizeProjectCallInput = {
       ...(workspaceId ? { workspaceId } : {}),
       ...(projectId ? { projectId } : {}),
@@ -52,14 +54,19 @@ export async function projectFetch(input: string | URL, init: ProjectFetchInit):
       ...(taskId ? { taskId } : {}),
       source,
       request: { kind: "http", url: url.toString(), method },
+      httpRequestContent: await captureSecurityHttpRequestContent({
+        url,
+        body,
+        headers: requestInit.headers,
+      }),
     };
     await authorize(authorizationInput);
 
     const response = await fetchImplementation(url, {
       ...requestInit,
       method,
+      body,
       redirect: "manual",
-      ...(method === "GET" || method === "HEAD" ? { body: undefined } : {}),
     });
     if (!REDIRECT_STATUSES.has(response.status)) return response;
     const location = response.headers.get("location");

@@ -19,6 +19,151 @@ function createStore(input?: { now?: string; maxEntries?: number }) {
 }
 
 describe("SecurityRequestHistoryStore", () => {
+  it("drops oldest content to the byte budget on append and read while retaining metadata and RPC rows", async () => {
+    const { directory } = createStore();
+    const content = {
+      query: "page=1",
+      body: "\u4e2d".repeat(20),
+      contentType: "text/plain",
+      bodyBytes: 60,
+      bodyStatus: "captured" as const,
+      truncated: false,
+      redacted: false,
+    };
+    const maxContentBytes = Buffer.byteLength(JSON.stringify(content));
+    let nextId = 0;
+    const store = new SecurityRequestHistoryStore({
+      directory,
+      maxContentBytes,
+      idFactory: () => `budget-${++nextId}`,
+      now: () => new Date("2026-10-16T12:00:00.000Z"),
+    });
+    const file = path.join(directory, "project-call-audit.jsonl");
+    const rpc = { kind: "rpc", target: "mcp:paseo/test", timestamp: "2026-10-16T12:00:00.000Z" };
+    writeFileSync(file, JSON.stringify(rpc) + "\n");
+    for (const requestPath of ["/oldest", "/newest"]) {
+      await store.appendExternalProxy({
+        projectId: "prj_1",
+        projectName: "Project",
+        source: "workflow",
+        url: `http://example.com${requestPath}`,
+        method: "PUT",
+        httpRequestContent: content,
+        allowed: true,
+        reason: "all_layers_allowed",
+        matchedRuleId: null,
+        deniedLayer: null,
+        durationMs: 1,
+      });
+    }
+    const records = store.list({ scope: "global", kind: "external_proxy" }).records;
+    expect(records).toHaveLength(2);
+    expect(records[0]?.httpRequestContent).toEqual(content);
+    expect(records[1]?.httpRequestContent).toBeUndefined();
+    const reopened = new SecurityRequestHistoryStore({
+      directory,
+      maxContentBytes: 0,
+      now: () => new Date("2026-10-16T12:00:00.000Z"),
+    });
+    expect(reopened.list({ scope: "global", kind: "external_proxy" }).records).toEqual(
+      records.map(({ httpRequestContent: _content, ...record }) => record),
+    );
+    expect(readFileSync(file, "utf8")).not.toContain("httpRequestContent");
+    expect(readFileSync(file, "utf8")).toContain(JSON.stringify(rpc));
+    expect(
+      reopened.delete({
+        scope: "global",
+        kind: "external_proxy",
+        recordIds: [records[1]!.id],
+      }),
+    ).toEqual({ deletedCount: 1 });
+    expect(
+      new SecurityRequestHistoryStore({
+        directory,
+        now: () => new Date("2026-10-16T12:00:00.000Z"),
+      }).list({ scope: "global", kind: "external_proxy" }).records,
+    ).toEqual([{ ...records[0], httpRequestContent: undefined }]);
+    expect(readFileSync(file, "utf8")).toContain(JSON.stringify(rpc));
+  });
+
+  it("preserves optional HTTP content on reopen, cap pruning and scoped deletion without including it in types", async () => {
+    const { directory, store } = createStore({ maxEntries: 2 });
+    const httpRequestContent = {
+      query: "page=1",
+      body: '{"name":"item"}',
+      contentType: "application/json",
+      bodyBytes: 15,
+      bodyStatus: "captured" as const,
+      truncated: false,
+      redacted: false,
+    };
+    for (const projectId of ["expired-by-cap", "prj_1", "prj_2"]) {
+      await store.appendExternalProxy({
+        projectId,
+        projectName: projectId,
+        source: "workflow",
+        url: "http://example.com/items",
+        method: "PUT",
+        httpRequestContent,
+        allowed: true,
+        reason: "all_layers_allowed",
+        matchedRuleId: null,
+        deniedLayer: null,
+        durationMs: 1,
+      });
+    }
+    const reopened = new SecurityRequestHistoryStore({
+      directory,
+      now: () => new Date("2026-10-16T12:00:00.000Z"),
+    });
+    const page = reopened.list({ scope: "global", kind: "external_proxy" });
+    expect(page.records.map((record) => record.httpRequestContent)).toEqual([
+      httpRequestContent,
+      httpRequestContent,
+    ]);
+    expect(page.summaries).toHaveLength(1);
+    expect(JSON.stringify(page.summaries)).not.toContain("httpRequestContent");
+    expect(JSON.stringify(page.summaries)).not.toContain("page=1");
+    expect(
+      reopened.delete({
+        scope: "project",
+        projectId: "prj_1",
+        kind: "external_proxy",
+        recordIds: page.records.map((record) => record.id),
+      }),
+    ).toEqual({ deletedCount: 1 });
+    expect(
+      new SecurityRequestHistoryStore({
+        directory,
+        now: () => new Date("2026-10-16T12:00:00.000Z"),
+      }).list({ scope: "global", kind: "external_proxy" }).records,
+    ).toMatchObject([{ projectId: "prj_2", httpRequestContent }]);
+  });
+
+  it("ignores an invalid optional HTTP content field without dropping an otherwise valid old record", async () => {
+    const { directory, store } = createStore();
+    await store.appendExternalProxy({
+      projectId: "prj_1",
+      projectName: "Project",
+      source: "workflow",
+      url: "http://example.com/items",
+      method: "GET",
+      allowed: true,
+      reason: "all_layers_allowed",
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: 1,
+    });
+    const file = path.join(directory, "project-call-audit.jsonl");
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(
+      file,
+      JSON.stringify({ ...record, httpRequestContent: { body: "invalid-private" } }) + "\n",
+    );
+    expect(store.list({ scope: "global", kind: "external_proxy" }).records).toEqual([record]);
+    expect(readFileSync(file, "utf8")).not.toContain("invalid-private");
+  });
+
   it("filters Project and Workspace before pagination and summaries, including persisted history", async () => {
     const { directory, store } = createStore();
     for (const [projectId, workspaceId] of [

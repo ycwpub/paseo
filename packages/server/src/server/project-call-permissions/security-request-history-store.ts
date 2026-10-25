@@ -5,15 +5,18 @@ import {
   PERMISSION_LAYER_IDS,
   SecurityRequestHistoryRecordSchema,
   type PermissionLayerId,
+  type SecurityHttpRequestContent,
   type SecurityHttpRequestType,
   type SecurityRequestHistoryKind,
   type SecurityRequestHistoryRecord,
   type SecurityRequestType,
   type SecurityRequestTypeSummary,
 } from "@getpaseo/protocol/messages";
+import { SecurityHttpRequestContentSchema } from "@getpaseo/protocol/security/request-history-rpc-schemas";
 
 const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_MAX_ENTRIES = 20_000;
+const DEFAULT_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
 const DEFAULT_PAGE_SIZE = 50;
 
 interface StoredEntry {
@@ -68,6 +71,7 @@ export interface AppendExternalProxyHistoryInput extends AppendBaseInput {
   url: string;
   method: string;
   enforcement?: "managed" | "strict";
+  httpRequestContent?: SecurityHttpRequestContent;
 }
 
 export interface AppendToolAuditHistoryInput extends AppendBaseInput {
@@ -81,6 +85,7 @@ interface SecurityRequestHistoryStoreOptions {
   directory: string;
   retentionDays?: number;
   maxEntries?: number;
+  maxContentBytes?: number;
   now?: () => Date;
   idFactory?: () => string;
 }
@@ -233,6 +238,15 @@ function requestTypeForRecord(
   return stored ?? parseLegacyRequestType(raw, kind);
 }
 
+function httpContentFields(
+  value: unknown,
+  kind: SecurityRequestHistoryKind,
+): Pick<SecurityRequestHistoryRecord, "httpRequestContent"> {
+  if (kind !== "external_proxy" || value === undefined) return {};
+  const parsed = SecurityHttpRequestContentSchema.safeParse(value);
+  return parsed.success ? { httpRequestContent: parsed.data } : {};
+}
+
 function normalizePersistedRecord(input: {
   raw: Record<string, unknown>;
   line: string;
@@ -266,6 +280,7 @@ function normalizePersistedRecord(input: {
     ...(agentId ? { agentId } : {}),
     kind,
     requestType,
+    ...httpContentFields(raw.httpRequestContent, kind),
     ...(source ? { source } : {}),
     allowed: raw.allowed,
     reason: raw.reason,
@@ -286,6 +301,7 @@ export class SecurityRequestHistoryStore {
   private readonly directory: string;
   private readonly retentionDays: number;
   private readonly maxEntries: number;
+  private readonly maxContentBytes: number;
   private readonly now: () => Date;
   private readonly idFactory: () => string;
 
@@ -293,6 +309,7 @@ export class SecurityRequestHistoryStore {
     this.directory = options.directory;
     this.retentionDays = options.retentionDays ?? DEFAULT_RETENTION_DAYS;
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    this.maxContentBytes = options.maxContentBytes ?? DEFAULT_MAX_CONTENT_BYTES;
     this.now = options.now ?? (() => new Date());
     this.idFactory = options.idFactory ?? randomUUID;
     mkdirSync(this.directory, { recursive: true });
@@ -308,6 +325,7 @@ export class SecurityRequestHistoryStore {
       ...(input.agentId ? { agentId: input.agentId } : {}),
       kind: "external_proxy",
       requestType: normalizedHttpRequestType(input.url, input.method),
+      ...httpContentFields(input.httpRequestContent, "external_proxy"),
       source: input.source,
       allowed: input.allowed,
       reason: input.reason,
@@ -469,11 +487,13 @@ export class SecurityRequestHistoryStore {
             rawRecord.kind === kind &&
             typeof rawRecord.id === "string" &&
             (kind === "external_proxy" ? requestTypeKind === "http" : requestTypeKind === "tool");
+          const invalidContent =
+            rawRecord.httpRequestContent !== undefined && !record?.httpRequestContent;
           return [
             {
               raw,
               record,
-              requiresRewrite: Boolean(record) && !normalized,
+              requiresRewrite: Boolean(record) && (!normalized || invalidContent),
               discard: false,
             },
           ];
@@ -498,11 +518,22 @@ export class SecurityRequestHistoryStore {
       (entry) => !entry.discard && (!entry.record || Date.parse(entry.record.timestamp) >= cutoff),
     );
     let historyCount = retained.reduce((count, entry) => count + (entry.record ? 1 : 0), 0);
-    if (historyCount <= this.maxEntries) return [...retained];
-    return retained.filter((entry) => {
+    const capped = retained.filter((entry) => {
       if (!entry.record || historyCount <= this.maxEntries) return true;
       historyCount -= 1;
       return false;
+    });
+    const sizes = capped.map((entry) =>
+      entry.record?.httpRequestContent
+        ? Buffer.byteLength(JSON.stringify(entry.record.httpRequestContent))
+        : 0,
+    );
+    let contentBytes = sizes.reduce((total, size) => total + size, 0);
+    return capped.map((entry, index) => {
+      if (contentBytes <= this.maxContentBytes || !entry.record?.httpRequestContent) return entry;
+      contentBytes -= sizes[index]!;
+      const { httpRequestContent: _content, ...record } = entry.record;
+      return { raw: entry.raw, record, requiresRewrite: true, discard: entry.discard };
     });
   }
 

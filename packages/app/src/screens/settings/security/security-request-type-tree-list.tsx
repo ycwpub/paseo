@@ -1,5 +1,4 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Tree rows bind expand and rule actions to node identities. */
-import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { SecurityRequestType, SecurityRequestTypeSummary } from "@getpaseo/protocol/messages";
@@ -10,9 +9,14 @@ import type {
   SecurityRequestTypeTree,
   SecurityRequestTypeTreeNode,
 } from "./security-request-type-tree";
+import {
+  useSecurityRequestTypeExpansion,
+  type SecurityRequestTypeExpansion,
+} from "./use-security-request-type-expansion";
 
 export interface SecurityRequestTypeTreeListProps {
   tree: SecurityRequestTypeTree;
+  expansion?: SecurityRequestTypeExpansion;
   actionDisabled: boolean;
   ignoredNodeIds: ReadonlySet<string>;
   ignoreChildrenDisabled: boolean;
@@ -120,18 +124,17 @@ function treeRuleLabel(node: SecurityRequestTypeTreeNode): string {
 
 function CommandNodeRow(props: {
   node: SecurityRequestTypeTreeNode;
-  collapsed: ReadonlySet<string>;
+  expansion: SecurityRequestTypeExpansion;
   actionDisabled: boolean;
   ignoredNodeIds: ReadonlySet<string>;
   ignoreChildrenDisabled: boolean;
   projectLabel(summary: SecurityRequestTypeSummary): string | null;
-  onToggle(nodeId: string): void;
   onAddRule: SecurityRequestTypeTreeListProps["onAddRule"];
   onSetIgnoreChildren(nodeId: string, ignored: boolean): void;
 }) {
   const hasDescendants = props.node.children.length > 0 || props.node.summaries.length > 0;
   const ignoresChildren = props.ignoredNodeIds.has(props.node.id);
-  const isCollapsed = props.collapsed.has(props.node.id);
+  const isCollapsed = props.expansion.isCollapsed(props.node.id);
   const leafSummaries = props.node.summaries.filter(
     (summary) =>
       summary.requestType.kind !== "tool" || summary.requestType.parameters !== props.node.label,
@@ -146,7 +149,7 @@ function CommandNodeRow(props: {
               size="sm"
               variant="ghost"
               accessibilityLabel={`${isCollapsed ? "展开" : "折叠"} ${props.node.label}`}
-              onPress={() => props.onToggle(props.node.id)}
+              onPress={() => props.expansion.toggle(props.node.id)}
             >
               {isCollapsed ? "▶" : "▼"}
             </Button>
@@ -201,12 +204,11 @@ function CommandNodeRow(props: {
             <CommandNodeRow
               key={child.id}
               node={child}
-              collapsed={props.collapsed}
+              expansion={props.expansion}
               actionDisabled={props.actionDisabled}
               ignoredNodeIds={props.ignoredNodeIds}
               ignoreChildrenDisabled={props.ignoreChildrenDisabled}
               projectLabel={props.projectLabel}
-              onToggle={props.onToggle}
               onAddRule={props.onAddRule}
               onSetIgnoreChildren={props.onSetIgnoreChildren}
             />
@@ -227,15 +229,8 @@ function CommandNodeRow(props: {
 }
 
 export function SecurityRequestTypeTreeList(props: SecurityRequestTypeTreeListProps) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const toggle = useCallback((nodeId: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(nodeId)) next.delete(nodeId);
-      else next.add(nodeId);
-      return next;
-    });
-  }, []);
+  const localExpansion = useSecurityRequestTypeExpansion();
+  const expansion = props.expansion ?? localExpansion;
 
   return (
     <View>
@@ -243,12 +238,11 @@ export function SecurityRequestTypeTreeList(props: SecurityRequestTypeTreeListPr
         <CommandNodeRow
           key={node.id}
           node={node}
-          collapsed={collapsed}
+          expansion={expansion}
           actionDisabled={props.actionDisabled}
           ignoredNodeIds={props.ignoredNodeIds}
           ignoreChildrenDisabled={props.ignoreChildrenDisabled}
           projectLabel={props.projectLabel}
-          onToggle={toggle}
           onAddRule={props.onAddRule}
           onSetIgnoreChildren={props.onSetIgnoreChildren}
         />

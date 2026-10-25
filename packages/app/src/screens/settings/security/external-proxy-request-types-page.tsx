@@ -27,6 +27,7 @@ import { SecurityHttpRuleDialog } from "./security-http-rule-dialog";
 import { createHttpTreeRuleDraft } from "./security-http-rule-dialog-model";
 import { useSecurityRequestTypePreferences } from "./use-security-request-type-preferences";
 import { useSecurityRequestTypes } from "./use-security-request-types";
+import { useSecurityRequestTypeExpansion } from "./use-security-request-type-expansion";
 
 export interface ExternalProxyRequestTypesPageProps {
   serverId: string;
@@ -37,6 +38,7 @@ export interface ExternalProxyRequestTypesPageProps {
 }
 
 export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPageProps) {
+  const expansion = useSecurityRequestTypeExpansion();
   const supported = useHostFeature(props.serverId, "securityRequestHistory");
   const preferences = useSecurityRequestTypePreferences({
     serverId: props.serverId,
@@ -191,6 +193,12 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
   const actions = useMemo(
     () => (
       <View style={styles.actions}>
+        <Button size="sm" variant="ghost" onPress={expansion.expandAll}>
+          全部展开
+        </Button>
+        <Button size="sm" variant="ghost" onPress={expansion.collapseAll}>
+          全部折叠
+        </Button>
         <Button
           size="sm"
           variant="ghost"
@@ -210,7 +218,14 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
         </Button>
       </View>
     ),
-    [requestTypes.isRefreshing, requestTypes.refresh, downloadPending, download],
+    [
+      requestTypes.isRefreshing,
+      requestTypes.refresh,
+      downloadPending,
+      download,
+      expansion.expandAll,
+      expansion.collapseAll,
+    ],
   );
   return (
     <>
@@ -261,6 +276,7 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
               ) : (
                 <SecurityRequestTypeTreeList
                   tree={pagination.tree}
+                  expansion={expansion}
                   actionDisabled={actionPending}
                   ignoredNodeIds={preferences.ignoredNodeIds}
                   ignoreChildrenDisabled={!preferences.isLoaded || preferences.isSaving}
@@ -302,7 +318,14 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
   },
   field: { flex: 1, minWidth: 190, gap: theme.spacing[1] },
-  actions: { alignItems: "center", flexDirection: "row", gap: theme.spacing[2] },
+  actions: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    flexShrink: 1,
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
+  },
   empty: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,

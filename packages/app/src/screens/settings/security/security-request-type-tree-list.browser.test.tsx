@@ -65,7 +65,7 @@ describe("security request type tree list", () => {
         ]}
       />,
     );
-    await page.getByRole("button", { name: "折叠 wc", exact: true }).click();
+    expect(screen.getByRole("button", { name: "展开 wc" })).toBeTruthy();
     expect(screen.queryByText(latestCommand)).toBeNull();
     expect(screen.queryByText("原始指令（最近一次）")).toBeNull();
 
@@ -90,6 +90,8 @@ describe("security request type tree list", () => {
     expect(screen.queryByText("原始指令（最近一次）")).toBeNull();
     await page.getByRole("button", { name: "展开 wc", exact: true }).click();
     expect(screen.getByText("wc &&").textContent).toBe("wc &&");
+    await page.getByRole("button", { name: "展开 wc &&", exact: true }).click();
+    await page.getByRole("button", { name: "展开 wc && sed", exact: true }).click();
     expect(screen.getByText(latestCommand).textContent).toBe(latestCommand);
     expect(screen.getByText(olderCommand).textContent).toBe(olderCommand);
   });
@@ -106,6 +108,7 @@ describe("security request type tree list", () => {
       },
     };
     const { rerender } = render(<TreeHarness summaries={[toolSummary]} />);
+    await page.getByRole("button", { name: "展开 traecli", exact: true }).click();
     await page.getByRole("button", { name: "删除并忽略子节点" }).nth(1).click();
     expect(screen.getAllByText("原始指令（最近一次）")).toHaveLength(1);
     const original = screen.getByText(/traecli \/ update_plan/);

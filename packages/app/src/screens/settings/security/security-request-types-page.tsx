@@ -26,6 +26,7 @@ import { SecurityRequestPageHeader } from "./security-request-page-navigation";
 import { SecurityToolRuleDialog } from "./security-tool-rule-dialog";
 import { useSecurityRequestTypePreferences } from "./use-security-request-type-preferences";
 import { useSecurityRequestTypes } from "./use-security-request-types";
+import { useSecurityRequestTypeExpansion } from "./use-security-request-type-expansion";
 
 export interface SecurityRequestTypesPageProps {
   serverId: string;
@@ -36,6 +37,7 @@ export interface SecurityRequestTypesPageProps {
 }
 
 export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
+  const expansion = useSecurityRequestTypeExpansion();
   const supported = useHostFeature(props.serverId, "securityRequestHistory");
   const commandModesSupported = useHostFeature(props.serverId, "toolCommandMatchModes");
   const preferences = useSecurityRequestTypePreferences({
@@ -189,6 +191,12 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
   const refreshAction = useMemo(
     () => (
       <View style={styles.headerActions}>
+        <Button size="sm" variant="ghost" onPress={expansion.expandAll}>
+          全部展开
+        </Button>
+        <Button size="sm" variant="ghost" onPress={expansion.collapseAll}>
+          全部折叠
+        </Button>
         <Button
           size="sm"
           variant="ghost"
@@ -209,6 +217,8 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
       </View>
     ),
     [
+      expansion.expandAll,
+      expansion.collapseAll,
       downloadPending,
       downloadRequestTypes,
       requestTypes.isLoading,
@@ -273,6 +283,7 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
               ) : (
                 <SecurityRequestTypeTreeList
                   tree={pagination.tree}
+                  expansion={expansion}
                   actionDisabled={actionPending || !commandModesSupported}
                   ignoredNodeIds={preferences.ignoredNodeIds}
                   ignoreChildrenDisabled={!preferences.isLoaded || preferences.isSaving}
@@ -331,6 +342,9 @@ const styles = StyleSheet.create((theme) => ({
   headerActions: {
     alignItems: "center",
     flexDirection: "row",
+    flexWrap: "wrap",
+    flexShrink: 1,
+    justifyContent: "flex-end",
     gap: theme.spacing[2],
   },
 }));

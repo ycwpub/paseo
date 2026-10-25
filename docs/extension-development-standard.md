@@ -356,6 +356,11 @@ collapse and persistent ignore/restore interactions; HTTP preference keys remain
 existing tool keys. Origin rules default to host scope, paths to prefix scope with all methods,
 and method leaves to exact scope; CONNECT must still use host scope. Ignored HTTP nodes show the
 latest original request instead of the tool-instruction label.
+Both HTTP and tool request-type pages default to collapsed root nodes and expose toolbar actions
+to expand or collapse all nodes across pages. Use shared page-owned expansion state so paging and
+refresh keep the user's choice and new nodes honor that mode; re-entering starts collapsed.
+Per-node expansion opens one level. Expansion must not alter ignored-child preferences, rule
+drafts or exported summaries, and action toolbars must wrap within compact screen widths.
 
 External proxy history collection is independent of the enforcement switch. While enforcement is
 off, new Project Agent, terminal and Workflow launches receive authenticated proxy environment

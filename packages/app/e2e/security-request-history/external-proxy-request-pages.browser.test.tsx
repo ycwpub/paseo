@@ -10,6 +10,7 @@ import type {
 import { ExternalProxyRequestTypesPage } from "@/screens/settings/security/external-proxy-request-types-page";
 import { SecurityRequestHistoryPage } from "@/screens/settings/security/security-request-history-page";
 import { useSecurityRequestTypes } from "@/screens/settings/security/use-security-request-types";
+import { SecurityRequestTypesPage } from "@/screens/settings/security/security-request-types-page";
 
 const fixture = vi.hoisted(() => ({
   list: vi.fn(),
@@ -129,6 +130,86 @@ afterEach(() => {
 });
 
 describe("external proxy request pages", () => {
+  it.each(["http", "tool"] as const)(
+    "defaults %s types to roots only and retains expand/collapse choices across refresh and paging",
+    async (kind) => {
+      const entries: SecurityRequestTypeSummary[] = Array.from({ length: 11 }, (_, index) => ({
+        ...summaries[0]!,
+        requestType:
+          kind === "http"
+            ? {
+                kind: "http",
+                protocol: "http",
+                host: `host-${String(index).padStart(2, "0")}.example.com`,
+                port: 80,
+                method: "PUT",
+                path: "/v1/orders",
+              }
+            : {
+                kind: "tool",
+                provider: `provider-${String(index).padStart(2, "0")}`,
+                toolName: "update_plan",
+                parameters: `payload-${index}`,
+              },
+      }));
+      fixture.list.mockResolvedValue({
+        records: [],
+        summaries: entries,
+        retentionDays: 30,
+        error: null,
+        nextCursor: null,
+      });
+      const content =
+        kind === "http" ? (
+          types()
+        ) : (
+          <SecurityRequestTypesPage
+            serverId="host"
+            scope="project"
+            projectId="prj_1"
+            onBack={onBack}
+            onAddRule={fixture.addRule}
+          />
+        );
+      const mounted = mount(content);
+      const root = kind === "http" ? "http://host-00.example.com:80" : "provider-00";
+      const child = kind === "http" ? "/v1" : "provider-00 update_plan";
+      const leaf = kind === "http" ? "PUT" : /provider-00 \/ update_plan\s+参数：payload-0$/;
+      await expect.poll(() => screen.queryByText(root) !== null).toBe(true);
+      expect(screen.queryByText(child)).toBeNull();
+      expect(screen.queryAllByText(leaf)).toHaveLength(0);
+      await page.getByRole("button", { name: `展开 ${root}`, exact: true }).click();
+      expect(screen.getByText(child)).toBeTruthy();
+      expect(screen.queryAllByText(leaf)).toHaveLength(0);
+      await page.getByRole("button", { name: "全部展开", exact: true }).click();
+      expect(screen.queryAllByText(leaf).length).toBeGreaterThan(0);
+      await page.getByRole("button", { name: "下一页", exact: true }).click();
+      expect(screen.getByText(kind === "http" ? "PUT" : /参数：payload-10/)).toBeTruthy();
+      await page.getByRole("button", { name: "全部折叠", exact: true }).click();
+      expect(screen.queryByText(kind === "http" ? "PUT" : /参数：payload-10/)).toBeNull();
+      await page.getByRole("button", { name: "上一页", exact: true }).click();
+      expect(screen.queryByText(child)).toBeNull();
+      await page.getByRole("button", { name: "刷新", exact: true }).click();
+      await expect.poll(() => fixture.list.mock.calls.length).toBe(2);
+      expect(screen.queryByText(child)).toBeNull();
+      await page.getByRole("button", { name: "全部展开", exact: true }).click();
+      await page.getByRole("button", { name: "刷新", exact: true }).click();
+      await expect.poll(() => fixture.list.mock.calls.length).toBe(3);
+      expect(screen.queryAllByText(leaf).length).toBeGreaterThan(0);
+      mounted.unmount();
+      mount(content);
+      await expect.poll(() => screen.queryByText(root) !== null).toBe(true);
+      expect(screen.queryByText(child)).toBeNull();
+      await page.viewport(390, 844);
+      for (const name of ["全部展开", "全部折叠", "刷新", "下载"]) {
+        const bounds = screen.getByRole("button", { name }).getBoundingClientRect();
+        expect(bounds.left).toBeGreaterThanOrEqual(0);
+        expect(bounds.right).toBeLessThanOrEqual(390);
+      }
+      await page.viewport(1280, 900);
+    },
+  );
+
   it("expands paths with method leaves, selects matching rule scopes and persists ignored children", async () => {
     localStorage.clear();
     const entries: SecurityRequestTypeSummary[] = [
@@ -177,6 +258,7 @@ describe("external proxy request pages", () => {
       nextCursor: null,
     });
     const mounted = mount(types());
+    await page.getByRole("button", { name: "全部展开", exact: true }).click();
     await expect.poll(() => screen.queryByText("POST") !== null).toBe(true);
     expect(screen.getByText("/v1/traces/ingest").getBoundingClientRect().left).toBeGreaterThan(
       screen.getByText("/v1/traces").getBoundingClientRect().left,
@@ -235,6 +317,7 @@ describe("external proxy request pages", () => {
       .toBe(true);
     expect(screen.queryByText("POST")).toBeNull();
     await page.getByRole("button", { name: "恢复子节点", exact: true }).click();
+    await page.getByRole("button", { name: "全部展开", exact: true }).click();
     expect(screen.getByText("POST")).toBeTruthy();
     await page.screenshot({ path: "/tmp/paseo-proxy-path-tree.png" });
     localStorage.clear();
@@ -243,6 +326,7 @@ describe("external proxy request pages", () => {
   it("collects all type pages, paginates locally, exports all matches and filters by HTTP path", async () => {
     mount(types());
     await expect.poll(() => fixture.list.mock.calls.length).toBe(2);
+    await page.getByRole("button", { name: "全部展开", exact: true }).click();
     expect(fixture.list.mock.calls[0][0]).toMatchObject({
       scope: "project",
       projectId: "prj_1",
@@ -271,6 +355,7 @@ describe("external proxy request pages", () => {
 
   it("edits and validates a rule, preserves errors for retry and confirms only after editing", async () => {
     mount(types());
+    await page.getByRole("button", { name: "全部展开", exact: true }).click();
     await page.getByRole("button", { name: /将 GET .*orders\/0 加入白名单/ }).click();
     expect(fixture.addRule).not.toHaveBeenCalled();
     await page.getByRole("button", { name: "路径前缀", exact: true }).click();
@@ -298,6 +383,7 @@ describe("external proxy request pages", () => {
 
   it("requires host scope when the edited method becomes CONNECT", async () => {
     mount(types());
+    await page.getByRole("button", { name: "全部展开", exact: true }).click();
     await page.getByRole("button", { name: /将 GET .*orders\/0 加入黑名单/ }).click();
     await page.getByRole("button", { name: "HTTPS", exact: true }).click();
     await page.getByRole("textbox", { name: "HTTP 方法" }).fill("CONNECT");

@@ -76,6 +76,23 @@ export class ProjectNetworkEnforcer {
     });
   }
 
+  public async prepareScopedExecutionEnvironment(input: {
+    workspaceId?: string;
+    projectId?: string;
+    source: string;
+  }): Promise<Record<string, string>> {
+    if (input.workspaceId) {
+      return this.prepareExecutionEnvironment(input.workspaceId, input.source);
+    }
+    if (input.projectId) {
+      return this.prepareProjectExecutionEnvironment(input.projectId, input.source);
+    }
+    if (this.dependencies.isExternalProxyEnabled?.() === true) {
+      throw new Error("外部代理已启用；启动任务必须指定 Workspace 或 Project");
+    }
+    return {};
+  }
+
   private async resolveProxyContext(workspaceId: string): Promise<{
     project: NetworkPolicyProject;
   } | null> {

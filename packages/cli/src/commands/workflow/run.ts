@@ -34,6 +34,8 @@ export async function runWorkflowCommand(
     const payload = await client.workflowRun({
       scriptPath: resolvedScriptPath,
       inputPayload: resolvedInputPayload,
+      workspaceId: options.workspace ?? process.env.PASEO_WORKSPACE_ID,
+      projectId: options.project ?? process.env.PASEO_PROJECT_ID,
       ...(options.node ? { targetNodeId: options.node } : {}),
       ...(targetInputMode ? { targetInputMode } : {}),
     });

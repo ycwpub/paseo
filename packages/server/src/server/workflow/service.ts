@@ -125,10 +125,7 @@ export interface WorkflowServiceOptions {
   resolveAgentProjectVariables?: (cwd: string) => Promise<WorkflowVariableValues>;
   assistantStore?: Pick<AssistantStore, "get">;
   teamStore?: Pick<TeamStore, "get">;
-  projectNetworkEnforcer?: Pick<
-    ProjectNetworkEnforcer,
-    "prepareExecutionEnvironment" | "prepareProjectExecutionEnvironment"
-  >;
+  projectNetworkEnforcer?: Pick<ProjectNetworkEnforcer, "prepareScopedExecutionEnvironment">;
   now?: () => Date;
 }
 
@@ -401,6 +398,7 @@ export class WorkflowService {
       throw new Error("Workflow service is shutting down");
     }
     const scriptFile = await this.inspectScript(input.scriptPath);
+    const networkEnvironment = await this.resolveRunNetworkEnvironment(input);
     const targetNodeId = input.targetNodeId?.trim() || null;
     const targetStep = targetNodeId
       ? findWorkflowStep(scriptFile.script.steps, targetNodeId)
@@ -448,7 +446,6 @@ export class WorkflowService {
       throw new Error(`Workflow run not found after runtime directory creation: ${run.id}`);
     }
     run = preparedRun;
-    const networkEnvironment = await this.resolveRunNetworkEnvironment(input);
     if (Object.keys(networkEnvironment).length > 0) {
       this.networkEnvironmentByRun.set(run.id, networkEnvironment);
     }
@@ -466,23 +463,13 @@ export class WorkflowService {
   private async resolveRunNetworkEnvironment(
     input: WorkflowRunInput,
   ): Promise<Record<string, string>> {
-    if (input.workspaceId) {
-      return (
-        (await this.projectNetworkEnforcer?.prepareExecutionEnvironment(
-          input.workspaceId,
-          "workflow_process",
-        )) ?? {}
-      );
-    }
-    if (input.projectId) {
-      return (
-        (await this.projectNetworkEnforcer?.prepareProjectExecutionEnvironment(
-          input.projectId,
-          "workflow_process",
-        )) ?? {}
-      );
-    }
-    return {};
+    return (
+      (await this.projectNetworkEnforcer?.prepareScopedExecutionEnvironment({
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        source: "workflow_process",
+      })) ?? {}
+    );
   }
 
   async runScriptAndWait(input: WorkflowRunInput): Promise<WorkflowRun> {
@@ -812,7 +799,9 @@ export class WorkflowService {
         })
       : undefined;
     const cwd = await resolveStepCwd(renderedCwd, state.runtime.runDir);
-    const environment = await resolveWorkflowCommandEnvironment(run.scriptSnapshot.environment);
+    const environment = await resolveWorkflowCommandEnvironment(run.scriptSnapshot.environment, {
+      networkEnvironment: this.networkEnvironmentByRun.get(run.id),
+    });
     const nodeEnvironment = {
       ...environment,
       env: {
@@ -902,7 +891,9 @@ export class WorkflowService {
         })
       : undefined;
     const cwd = await resolveStepCwd(renderedCwd, state.runtime.runDir);
-    const environment = await resolveWorkflowCommandEnvironment(run.scriptSnapshot.environment);
+    const environment = await resolveWorkflowCommandEnvironment(run.scriptSnapshot.environment, {
+      networkEnvironment: this.networkEnvironmentByRun.get(run.id),
+    });
     const nodeEnvironment = {
       ...environment,
       env: {

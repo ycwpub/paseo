@@ -3566,6 +3566,7 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         cliToolCatalog: z.boolean().optional(),
         linuxHelperInstall: z.boolean().optional(),
+        macSeatbeltNetworkIsolation: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),

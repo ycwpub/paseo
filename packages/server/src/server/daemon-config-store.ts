@@ -376,6 +376,7 @@ export class DaemonConfigStore {
   private readonly fieldChangeHandlers = new Map<string, Set<FieldChangeHandler>>();
   private readonly relayEnabledMutable: boolean;
   private readonly externalProxyAvailable: boolean;
+  private readonly retainExternalProxyOnUnavailable: boolean;
   private readonly reloadSource: DaemonConfigReloadSource | undefined;
   private readonly startupPersisted: PersistedConfig;
   private lastKnownPersisted: PersistedConfig;
@@ -387,6 +388,7 @@ export class DaemonConfigStore {
     options: {
       relayEnabledMutable?: boolean;
       externalProxyAvailable?: boolean;
+      retainExternalProxyOnUnavailable?: boolean;
       reloadSource?: DaemonConfigReloadSource;
       startupPersisted?: PersistedConfig;
     } = {},
@@ -398,8 +400,11 @@ export class DaemonConfigStore {
       relay: initial.relay ?? { enabled: true },
     });
     this.externalProxyAvailable = options.externalProxyAvailable ?? false;
+    this.retainExternalProxyOnUnavailable = options.retainExternalProxyOnUnavailable ?? false;
     this.current =
-      this.externalProxyAvailable || parsedInitial.externalProxy.enabled === false
+      this.externalProxyAvailable ||
+      this.retainExternalProxyOnUnavailable ||
+      parsedInitial.externalProxy.enabled === false
         ? parsedInitial
         : {
             ...parsedInitial,
@@ -418,7 +423,11 @@ export class DaemonConfigStore {
   public patch(partial: MutableDaemonConfigPatch): MutableDaemonConfig {
     const parsedPatch = pickSupportedPatchFields(MutableDaemonConfigPatchSchema.parse(partial));
     if (parsedPatch.externalProxy?.enabled === true && !this.externalProxyAvailable) {
-      throw new Error("外部代理仅支持 Debian 或 VE Linux 服务器");
+      throw new Error(
+        this.retainExternalProxyOnUnavailable
+          ? "当前 Host 没有可用的外部代理网络隔离能力"
+          : "外部代理仅支持 Debian 或 VE Linux 服务器",
+      );
     }
     if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
       throw new Error(
@@ -494,7 +503,9 @@ export class DaemonConfigStore {
       plugins: this.current.plugins,
     });
     const desired =
-      this.externalProxyAvailable || parsedDesired.externalProxy.enabled === false
+      this.externalProxyAvailable ||
+      this.retainExternalProxyOnUnavailable ||
+      parsedDesired.externalProxy.enabled === false
         ? parsedDesired
         : {
             ...parsedDesired,

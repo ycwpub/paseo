@@ -31,7 +31,7 @@ import { SecurityRequestHistorySection } from "./security-request-history-sectio
 import { SecurityRequestHistoryLinks } from "./security-request-history-links";
 import { SecurityRequestHistoryPage } from "./security-request-history-page";
 import { SecurityRequestTypesPage } from "./security-request-types-page";
-import { HelperInstallCard } from "./helper-install-card";
+import { NetworkIsolationCard } from "./network-isolation-card";
 import { useHelperInstall } from "./use-helper-install";
 
 function historyRuleId(kind: "http" | "tool", action: "allow" | "deny"): string {
@@ -167,8 +167,8 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
               <Text style={settingsStyles.rowTitle}>外部代理</Text>
               <Text style={settingsStyles.rowHint}>
                 {externalProxyAvailable
-                  ? "所有 Project 网络请求经过 Debian 或 VE Linux 隔离代理。黑名单优先，存在白名单时必须命中。"
-                  : "外部代理仅支持 Debian 或 VE Linux 服务器。"}
+                  ? "新启动的 Project 任务通过隔离代理联网。黑名单优先，存在白名单时必须命中。"
+                  : "外部代理需要 Debian、VE Linux 或通过网络隔离自检的 macOS Host。"}
               </Text>
             </View>
             <Switch
@@ -188,7 +188,7 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
               testID="host-security-external-proxy-enabled"
             />
           </View>
-          <HelperInstallCard serverId={serverId} controller={helperInstall} />
+          <NetworkIsolationCard serverId={serverId} controller={helperInstall} />
         </SettingsSection>
         {draft.externalProxy.enabled ? (
           <SettingsSection

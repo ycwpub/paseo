@@ -6,7 +6,7 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { settingsStyles } from "@/styles/settings";
 import { resolveExternalProxyUiState } from "./external-proxy-model";
-import { HelperInstallCard } from "./security/helper-install-card";
+import { NetworkIsolationCard } from "./security/network-isolation-card";
 import { useHelperInstall } from "./security/use-helper-install";
 
 export function ExternalProxyCard({ serverId }: { serverId: string }) {
@@ -62,7 +62,7 @@ export function ExternalProxyCard({ serverId }: { serverId: string }) {
           testID="host-page-external-proxy-switch"
         />
       </View>
-      <HelperInstallCard serverId={serverId} controller={helperInstall} />
+      <NetworkIsolationCard serverId={serverId} controller={helperInstall} />
     </View>
   );
 }

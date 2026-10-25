@@ -28,6 +28,7 @@ import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
+import { MacProjectOpenCodeAgentClient } from "../project-call-permissions/mac-opencode-client.js";
 import type {
   AgentProviderRuntimeSettingsMap,
   ProviderOverride,
@@ -213,9 +214,13 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       env: runtimeSettings?.env,
     }),
   opencode: (logger, runtimeSettings, options) =>
-    new OpenCodeAgentClient(logger, runtimeSettings, {
-      managedProcesses: options?.managedProcesses,
-    }),
+    new (process.platform === "darwin" ? MacProjectOpenCodeAgentClient : OpenCodeAgentClient)(
+      logger,
+      runtimeSettings,
+      {
+        managedProcesses: options?.managedProcesses,
+      },
+    ),
   pi: (logger, runtimeSettings, options) =>
     new PiRpcAgentClient({
       logger,

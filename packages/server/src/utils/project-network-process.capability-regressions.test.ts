@@ -57,13 +57,13 @@ describe("resolveProjectNetworkProcess", () => {
     ).toEqual({ command: "/opt/Paseo/helper", args: ["--status-json"] });
   });
 
-  it("does not apply Linux isolation wrappers on another platform", () => {
+  it("does not apply isolation wrappers when another platform has isolation disabled", () => {
     expect(
       resolveProjectNetworkProcess({
         platform: "darwin",
         command: "/usr/bin/node",
         args: [],
-        env: { PASEO_PROJECT_NETWORK_ISOLATION: "1" },
+        env: {},
       }),
     ).toEqual({ command: "/usr/bin/node", args: [] });
   });

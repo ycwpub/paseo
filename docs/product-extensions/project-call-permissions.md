@@ -31,15 +31,18 @@ HTTP 规则分别匹配协议、主机、端口、方法和路径。主机匹配
 
 ## 强制执行层
 
-Debian 或 VE Linux 服务器在 Host“安全”页提供全局 `externalProxy.enabled` 开关，默认关闭。关闭时 Project 子进程
+Debian、VE Linux 和通过 Seatbelt 自检的 macOS 服务器在 Host“安全”页提供全局 `externalProxy.enabled` 开关，默认关闭。关闭时 Project 子进程
 直接访问网络，不注入代理或 namespace 隔离环境，HTTP 白名单和黑名单不执行；RPC/MCP
 仍可使用 Project 规则授权。开启时，所有 Project 的 Agent、Workflow 和插件子进程都必须
 经过 Project 出站代理，无论该 Project 是否配置了规则。Paseo 更新、飞书连接等不带
 Project 身份的后台流量不经过该代理。
 
-服务器从 `/etc/os-release` 判断 `ID=debian` 或 `ID=velinux`，并通过
-`server_info.features.projectExternalProxy` 向远端客户端发布能力。其他服务器强制
-关闭且拒绝开启配置；不能根据客户端系统推断。全局开关开启但 helper 不可用时，任务启动
+Linux 服务器从 `/etc/os-release` 判断 `ID=debian` 或 `ID=velinux`；macOS 服务器通过实际
+允许代理端口、拒绝另一个端口的子进程测试检测 Seatbelt。通过
+`server_info.features.projectExternalProxy` 向远端客户端发布能力；macOS 另发布
+`macSeatbeltNetworkIsolation`，用于展示自检状态。其他服务器强制关闭且拒绝开启配置；
+macOS 自检失败仍保留用户已开启的配置，以阻止任务而不是自动恢复直连。不能根据客户端
+系统推断。全局开关开启但隔离不可用时，任务启动
 必须 fail-closed。
 
 权限状态分为：
@@ -96,7 +99,7 @@ helper，转换为标准 HTTP 代理 URL 后删除原始变量；relay 不接收
 只有 helper、受控代理、所有 Project 进程入口和允许/拒绝/DNS rebinding/逃逸测试同时在
 Debian 12 验收通过时，helper 才报告 `project_proxy` 和 `strict_ready=true`。
 
-Project 安全页只有在远端服务器发布 Debian/VE Linux 外部代理能力且全局开关已开启时，才允许启用
+Project 安全页只有在远端服务器发布外部代理能力且全局开关已开启时，才允许启用
 Project 外部代理和编辑 HTTP 白名单、黑名单；否则保留已保存规则但不执行。历史 RPC/MCP
 配置继续读取和执行，但不在新的外部代理界面中编辑。
 
@@ -120,6 +123,27 @@ SHA256，再设置 `root:root`、`4755` 并原子替换，替换前失败保留�
 旧 Host 的按需安装入口提示升级，同时保留已有代理开关能力，由服务器执行边界继续验证 helper；
 缺少 cc 时提示安装 `build-essential`，不支持的平台没有安装按钮。
 AppImage 仍须由管理员单独安装受信任 helper 到固定路径，不能给只读挂载资源赋予 setuid。
+
+### macOS Seatbelt（C 方案）
+
+macOS 使用 `/usr/bin/sandbox-exec`，无需 sudo、helper、Apple 开发者签名或 Network Extension。
+每个新任务只允许连接 Host 的本地代理 TCP 端口。IPv4/IPv6 其他端口、UDP/DNS、Unix socket
+及 Mach 服务查找被拒绝；fork、exec、双重 fork、重设环境或父进程退出都不能解除内核限制。
+代理停止也不会恢复直连。禁止读取其他进程信息及 `kern.proc*` sysctl，以限制通过进程环境
+窃取其他任务的代理凭据；当前进程自身信息仍允许，以兼容系统运行库。
+
+Agent 创建、恢复、导入和重新加载均重新准备隔离环境；ACP 在 daemon 代执行的终端、
+Workspace PTY、Workflow Bash/Python 及其登录 shell 启动同样受限。开启代理后 Workflow
+必须携带 Workspace 或 Project；CLI 提供 `--workspace`、`--project`，也读取
+`PASEO_WORKSPACE_ID`、`PASEO_PROJECT_ID`。缺少身份时在创建运行记录前拒绝。
+登录 shell 环境不跨受限任务缓存，用户环境覆盖不能撤销隔离参数。
+
+OpenCode 受限会话使用新专用服务，不能复用已有非隔离服务。仅 daemon 分配的服务端口
+允许绑定和接受 loopback 请求，其他监听和该服务的直接出站仍被拒绝。
+新启动任务生效；开启前已存在的进程不追溯隔离。依赖系统服务、本地端口或不支持 HTTP
+代理的工具可能无法工作。Seatbelt 已被 Apple 弃用，升级系统后必须继续自检；
+这是网络限制，不提供文件系统或不同用户身份隔离，不能承诺抵御同用户恶意文件篡改、
+daemon 凭据窃取或控制已经存在的非隔离进程。
 
 受控代理使用短期、仅内存保存、访问时滑动续期的 Workspace/Project 凭据。普通 HTTP
 请求按完整 URL、Method 和 Path 授权；HTTPS `CONNECT` 只能按协议、主机和端口授权，

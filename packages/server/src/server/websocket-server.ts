@@ -2043,6 +2043,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.advertiseProjectExternalProxy ? { projectExternalProxy: true } : {}),
         // COMPAT(linuxHelperInstall): added in v0.7.0; old Hosts offer manual installation.
         linuxHelperInstall: true,
+        // COMPAT(macSeatbeltNetworkIsolation): added in v0.7.0, remove gate after 2027-10-25.
+        ...(process.platform === "darwin" ? { macSeatbeltNetworkIsolation: true } : {}),
         // COMPAT(securityRequestHistory): added in v0.7.0, remove gate after 2027-10-16.
         securityRequestHistory: true,
         // COMPAT(securityRequestHistoryContextFilters): added on 2026-10-22.

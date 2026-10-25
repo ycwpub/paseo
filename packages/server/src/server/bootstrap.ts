@@ -13,8 +13,12 @@ import { ProjectCallAuthorizer } from "./project-call-permissions/project-call-a
 import { createProjectToolAuditLaunchContext } from "./project-call-permissions/project-tool-audit-bridge.js";
 import { ProjectCallAuditStore } from "./project-call-permissions/project-call-audit-store.js";
 import { ProjectNetworkEnforcer } from "./project-call-permissions/project-network-enforcer.js";
-import { LinuxProjectNetworkIsolationAdapter } from "./project-call-permissions/linux-project-network-isolation-adapter.js";
-import { detectDebianExternalProxyCapability } from "./project-call-permissions/debian-external-proxy-platform.js";
+import { installProjectTerminalNetworkBoundary } from "./project-call-permissions/project-terminal-network-boundary.js";
+import { prepareProjectAgentNetworkEnvironment } from "./project-call-permissions/project-agent-network-boundary.js";
+import {
+  createProjectNetworkIsolationAdapter,
+  detectProjectExternalProxyCapability,
+} from "./project-call-permissions/project-network-platform.js";
 import { ProjectEgressProxyCredentials } from "./project-call-permissions/project-egress-proxy-credentials.js";
 import { ProjectEgressProxyServer } from "./project-call-permissions/project-egress-proxy-server.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
@@ -741,10 +745,11 @@ export async function createPaseoDaemon(
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
-  const externalProxyCapability = detectDebianExternalProxyCapability();
+  const externalProxyCapability = await detectProjectExternalProxyCapability();
   const initialMutableConfig = createInitialMutableDaemonConfig(config);
   const daemonConfigStore = new DaemonConfigStore(config.paseoHome, initialMutableConfig, logger, {
     externalProxyAvailable: externalProxyCapability.available,
+    retainExternalProxyOnUnavailable: process.platform === "darwin",
     relayEnabledMutable: config.relayEnabledMutable ?? true,
     startupPersisted: config.configReload?.startupPersisted,
     reloadSource: {
@@ -1684,6 +1689,10 @@ export async function createPaseoDaemon(
         env: {
           ...auditContext.env,
           ...configuredAgentHooks?.env,
+          ...(await prepareProjectAgentNetworkEnvironment({
+            enforcer: projectNetworkEnforcer,
+            workspaceId,
+          })),
         },
         ...(configuredAgentHooks ? { configuredAgentHooks } : {}),
       };
@@ -1693,19 +1702,23 @@ export async function createPaseoDaemon(
   const projectEgressProxyServer = new ProjectEgressProxyServer({
     authorizer: projectCallAuthorizer,
     credentials: projectEgressProxyCredentials,
-    host: "0.0.0.0",
+    host: process.platform === "darwin" ? "127.0.0.1" : "0.0.0.0",
   });
   const projectNetworkEnforcer = new ProjectNetworkEnforcer({
     paseoHome: config.paseoHome,
     workspaceRegistry,
     projectRegistry,
     isExternalProxyEnabled: () => daemonConfigStore.get().externalProxy.enabled,
-    adapter: new LinuxProjectNetworkIsolationAdapter({
+    adapter: createProjectNetworkIsolationAdapter({
       externalProxyAvailable: externalProxyCapability.available,
       helperPath: process.env.PASEO_LINUX_NETWORK_HELPER_PATH,
       proxyServer: projectEgressProxyServer,
       credentials: projectEgressProxyCredentials,
     }),
+  });
+  installProjectTerminalNetworkBoundary({
+    manager: terminalManager,
+    enforcer: projectNetworkEnforcer,
   });
   const createAgentCommandDependencies: CreateAgentCommandDependencies = {
     agentManager,

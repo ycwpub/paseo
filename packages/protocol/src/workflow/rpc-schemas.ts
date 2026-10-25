@@ -40,6 +40,8 @@ export const WorkflowRunRequestSchema = z
     inputPayload: z.string().trim().min(1),
     targetNodeId: z.string().trim().min(1).optional(),
     targetInputMode: WorkflowTargetInputModeSchema.optional(),
+    workspaceId: z.string().trim().min(1).optional(),
+    projectId: z.string().trim().min(1).optional(),
   })
   .superRefine((request, context) => {
     if (request.targetInputMode === "node_input" && !request.targetNodeId) {

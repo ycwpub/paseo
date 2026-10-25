@@ -97,6 +97,8 @@ export class WorkflowSession {
         inputPayload: request.inputPayload,
         targetNodeId: request.targetNodeId,
         targetInputMode: request.targetInputMode,
+        workspaceId: request.workspaceId,
+        projectId: request.projectId,
       });
       this.host.emit({
         type: "workflow/run/response",

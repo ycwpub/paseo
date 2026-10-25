@@ -25,6 +25,8 @@ export function createWorkflowCommand(): Command {
     .argument("[input-json]", "Initial JSON object matching the first node input schema")
     .option("--preset <preset-id>", "Start from a reusable input preset defined by the workflow")
     .option("--node <node-id>", "Run only the workflow node with this ID")
+    .option("--workspace <workspace-id>", "Workspace owning this workflow execution")
+    .option("--project <project-id>", "Project owning this workflow execution")
     .option(
       "--input-type <type>",
       "Node input type: upstream-output or node-input (requires --node)",

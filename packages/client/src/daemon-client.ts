@@ -1523,6 +1523,8 @@ export interface InspectWorkflowOptions {
 export interface RunWorkflowOptions {
   scriptPath: string;
   inputPayload: string;
+  workspaceId?: string;
+  projectId?: string;
   targetNodeId?: string;
   targetInputMode?: import("@getpaseo/protocol/workflow/types").WorkflowTargetInputMode;
   requestId?: string;
@@ -7521,6 +7523,8 @@ export class DaemonClient {
         type: "workflow/run",
         scriptPath: options.scriptPath,
         inputPayload: options.inputPayload,
+        ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+        ...(options.projectId ? { projectId: options.projectId } : {}),
         ...(options.targetNodeId ? { targetNodeId: options.targetNodeId } : {}),
         ...(options.targetInputMode ? { targetInputMode: options.targetInputMode } : {}),
       },

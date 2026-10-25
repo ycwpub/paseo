@@ -104,6 +104,15 @@ function fetchInputUrl(input: string | URL | Request): URL {
   return new URL(typeof input === "string" ? input : input.url);
 }
 
+function proxyErrorStatus(error: unknown, message: string): 403 | 502 {
+  return (error instanceof Error &&
+    "code" in error &&
+    error.code === "PROJECT_PERMISSION_DENIED") ||
+    message.includes("PROJECT_PERMISSION_DENIED")
+    ? 403
+    : 502;
+}
+
 export class ProjectEgressProxyServer {
   private readonly server: http.Server;
   private readonly host: string;
@@ -198,7 +207,7 @@ export class ProjectEgressProxyServer {
       response.end(responseBody);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      writeText(response, message.includes("PROJECT_PERMISSION_DENIED") ? 403 : 502, message);
+      writeText(response, proxyErrorStatus(error, message), message);
     }
   }
 
@@ -337,7 +346,7 @@ export class ProjectEgressProxyServer {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const status = message.includes("PROJECT_PERMISSION_DENIED") ? 403 : 502;
+      const status = proxyErrorStatus(error, message);
       clientSocket.end(
         `HTTP/1.1 ${status} ${status === 403 ? "Forbidden" : "Bad Gateway"}\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`,
       );

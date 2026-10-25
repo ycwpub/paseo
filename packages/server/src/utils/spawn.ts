@@ -78,11 +78,12 @@ export function spawnProcess(
     command: resolvedCommand,
     args: resolvedArgs,
     env: childEnv,
+    shell,
   });
 
   return spawn(networkProcess.command, networkProcess.args, {
     ...spawnOptions,
-    env: childEnv,
+    env: networkProcess.env ?? childEnv,
     shell,
     signal: options?.signal,
     windowsHide: true,
@@ -113,11 +114,12 @@ export async function execCommand(
     command: resolvedCommand,
     args: resolvedArgs,
     env: childEnv,
+    shell,
   });
 
   return execFileAsync(networkProcess.command, networkProcess.args, {
     cwd: options?.cwd,
-    env: childEnv,
+    env: networkProcess.env ?? childEnv,
     encoding: options?.encoding ?? "utf8",
     killSignal: options?.killSignal,
     timeout: options?.timeout,

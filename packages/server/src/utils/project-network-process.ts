@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveMacSeatbeltProcess } from "./mac-seatbelt-process.js";
 
 export const PROJECT_NETWORK_ENV = {
   enabled: "PASEO_PROJECT_NETWORK_ISOLATION",
@@ -12,19 +13,25 @@ export interface ResolveProjectNetworkProcessInput {
   command: string;
   args: string[];
   env: NodeJS.ProcessEnv;
+  shell?: boolean | string;
 }
 
 export interface ResolvedProjectNetworkProcess {
   command: string;
   args: string[];
+  env?: NodeJS.ProcessEnv;
 }
 
 export function resolveProjectNetworkProcess(
   input: ResolveProjectNetworkProcessInput,
 ): ResolvedProjectNetworkProcess {
   const platform = input.platform ?? process.platform;
-  if (platform !== "linux" || input.env[PROJECT_NETWORK_ENV.enabled] !== "1") {
+  if (input.env[PROJECT_NETWORK_ENV.enabled] !== "1") {
     return { command: input.command, args: input.args };
+  }
+  if (platform === "darwin") return resolveMacSeatbeltProcess(input);
+  if (platform !== "linux") {
+    throw new Error("Unsupported Project network isolation platform");
   }
   const helperPath = input.env[PROJECT_NETWORK_ENV.helperPath]?.trim() ?? "";
   const proxyPort = input.env[PROJECT_NETWORK_ENV.proxyPort]?.trim() ?? "";

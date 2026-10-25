@@ -9,6 +9,8 @@ export interface WorkflowCommandOptions extends CommandOptions {
   inputType?: string;
   node?: string;
   preset?: string;
+  workspace?: string;
+  project?: string;
 }
 
 export async function connectWorkflowClient(host?: string) {

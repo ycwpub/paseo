@@ -13,6 +13,7 @@ export function helperInstallRunning(state: HelperInstallState | null): boolean 
 
 export function useHelperInstall(serverId: string) {
   const advertised = useHostFeature(serverId, "linuxHelperInstall");
+  const macSeatbelt = useHostFeature(serverId, "macSeatbeltNetworkIsolation");
   const connected = useHostRuntimeIsConnected(serverId);
   const helper = useHostRuntimeClient(serverId)?.helperInstall;
   const [state, setState] = useState<HelperInstallState | null>(null);
@@ -21,7 +22,7 @@ export function useHelperInstall(serverId: string) {
   const latest = useRef(state);
   const generation = useRef(0);
   const polling = useRef<number | null>(null);
-  const available = advertised && connected && !!helper;
+  const available = advertised && !macSeatbelt && connected && !!helper;
 
   const accept = useCallback(
     (response: { state: HelperInstallState | null; error: string | null }) => {
@@ -111,7 +112,7 @@ export function useHelperInstall(serverId: string) {
     connected,
     helper,
     // Older Hosts retain their existing capability path and enforce helper readiness at launch.
-    canEnableProxy: !advertised || state?.ready === true,
+    canEnableProxy: macSeatbelt || !advertised || state?.ready === true,
     refresh,
     start,
     cancel,

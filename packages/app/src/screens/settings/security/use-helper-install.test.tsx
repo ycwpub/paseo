@@ -6,11 +6,15 @@ import { useHelperInstall } from "./use-helper-install";
 const mocks = vi.hoisted(() => ({
   connected: true,
   advertised: true,
+  macSeatbelt: false,
   status: vi.fn(),
   start: vi.fn(),
   cancel: vi.fn(),
 }));
-vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => mocks.advertised }));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_host: string, feature: string) =>
+    feature === "macSeatbeltNetworkIsolation" ? mocks.macSeatbelt : mocks.advertised,
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: () => mocks.connected,
   useHostRuntimeClient: () => ({ helperInstall: mocks }),
@@ -20,6 +24,7 @@ const id = "00000000-0000-4000-8000-000000000001";
 beforeEach(() => {
   mocks.connected = true;
   mocks.advertised = true;
+  mocks.macSeatbelt = false;
   mocks.status.mockReset().mockResolvedValue({ state: missing, error: null });
   mocks.start.mockReset();
   mocks.cancel.mockReset().mockResolvedValue({ state: missing, error: null });
@@ -61,6 +66,15 @@ test("does not call new RPCs on old or disconnected Hosts", async () => {
   mocks.connected = false;
   rerender();
   expect(result.current.state).toBeNull();
+});
+
+test("macOS Hosts do not need the Linux helper or call its installation RPCs", async () => {
+  mocks.macSeatbelt = true;
+  const { result } = renderHook(() => useHelperInstall("remote-mac"));
+  await act(() => result.current.start());
+  expect(mocks.status).not.toHaveBeenCalled();
+  expect(mocks.start).not.toHaveBeenCalled();
+  expect(result.current.canEnableProxy).toBe(true);
 });
 
 test("a pending status from the previous Host cannot overwrite the newly selected Host", async () => {

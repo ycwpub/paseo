@@ -31,7 +31,7 @@ describe("resolveExternalProxyUiState", () => {
     });
   });
 
-  it("disables and forces the switch off on non-Debian or old servers", () => {
+  it("disables and forces the switch off on unavailable or old servers", () => {
     expect(
       resolveExternalProxyUiState({
         featureAdvertised: false,
@@ -41,7 +41,7 @@ describe("resolveExternalProxyUiState", () => {
       available: false,
       enabled: false,
       switchDisabled: true,
-      hint: "外部代理仅支持 Debian 或 VE Linux 服务器。",
+      hint: "外部代理需要 Debian、VE Linux 或通过网络隔离自检的 macOS Host。",
     });
   });
 });

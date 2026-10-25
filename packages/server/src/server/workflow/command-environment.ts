@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnProcess } from "../../utils/spawn.js";
 import type { WorkflowEnvironment } from "@getpaseo/protocol/workflow/environment";
 
 const ENVIRONMENT_MARKER = "__PASEO_WORKFLOW_ENVIRONMENT__";
@@ -12,6 +12,7 @@ export interface ResolvedWorkflowCommandEnvironment {
 
 interface ResolveWorkflowCommandEnvironmentOptions {
   baseEnvironment?: NodeJS.ProcessEnv;
+  networkEnvironment?: Record<string, string>;
   loadLoginShellEnvironment?: (
     shell: string,
     baseEnvironment: NodeJS.ProcessEnv,
@@ -24,7 +25,10 @@ export async function resolveWorkflowCommandEnvironment(
   environment: WorkflowEnvironment | undefined,
   options: ResolveWorkflowCommandEnvironmentOptions = {},
 ): Promise<ResolvedWorkflowCommandEnvironment> {
-  const baseEnvironment = options.baseEnvironment ?? process.env;
+  const baseEnvironment = {
+    ...(options.baseEnvironment ?? process.env),
+    ...options.networkEnvironment,
+  };
   const source = environment?.inherit ?? "daemon";
   let inherited = baseEnvironment;
   if (source === "login-shell") {
@@ -38,6 +42,7 @@ export async function resolveWorkflowCommandEnvironment(
   const env = {
     ...inherited,
     ...environment?.variables,
+    ...options.networkEnvironment,
   };
   return {
     env,
@@ -50,6 +55,9 @@ function loadLoginShellEnvironment(
   shell: string,
   baseEnvironment: NodeJS.ProcessEnv,
 ): Promise<NodeJS.ProcessEnv> {
+  if (baseEnvironment.PASEO_PROJECT_NETWORK_ISOLATION === "1") {
+    return spawnLoginShellEnvironment(shell, baseEnvironment);
+  }
   const cached = loginEnvironmentPromises.get(shell);
   if (cached) {
     return cached;
@@ -67,19 +75,19 @@ function spawnLoginShellEnvironment(
   baseEnvironment: NodeJS.ProcessEnv,
 ): Promise<NodeJS.ProcessEnv> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(shell, ["-lic", `printf '${ENVIRONMENT_MARKER}\\0'; env -0`], {
+    const child = spawnProcess(shell, ["-lic", `printf '${ENVIRONMENT_MARKER}\\0'; env -0`], {
       env: baseEnvironment,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
     let stdout = "";
     let stderr = "";
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
+    child.stdout!.setEncoding("utf8");
+    child.stderr!.setEncoding("utf8");
+    child.stdout!.on("data", (chunk) => {
       stdout = appendBounded(stdout, String(chunk));
     });
-    child.stderr.on("data", (chunk) => {
+    child.stderr!.on("data", (chunk) => {
       stderr = appendBounded(stderr, String(chunk));
     });
     child.once("error", reject);

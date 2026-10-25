@@ -1,7 +1,6 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-jsx-as-prop -- Dynamic permission rule rows bind edits and actions to their current draft values. */
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { SecurityRequestType } from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -14,19 +13,17 @@ import {
   type ProjectHttpPermissionRuleDraft,
 } from "./project-call-permissions-model";
 import { ProjectToolAuditEditor } from "./project-tool-audit-editor";
-import { SecurityRequestHistorySection } from "@/screens/settings/security/security-request-history-section";
 import { SecurityRequestHistoryLinks } from "@/screens/settings/security/security-request-history-links";
 
 export interface ProjectCallPermissionsEditorProps {
   value: ProjectCallPermissionsDraft;
-  serverId: string;
-  projectId: string;
   onChange(value: ProjectCallPermissionsDraft): void;
   httpRulesEditable: boolean;
   httpRulesDisabledReason: string | null;
   httpHistoryVisible?: boolean;
   commandMatchModesSupported?: boolean;
-  onAddHistoryRule(action: "allow" | "deny", requestType: SecurityRequestType): void;
+  onOpenProxyHistory(): void;
+  onOpenProxyTypes(): void;
   onOpenToolHistory(): void;
   onOpenToolTypes(): void;
 }
@@ -158,14 +155,13 @@ export function HttpRuleRow({
 
 export function ProjectCallPermissionsEditor({
   value,
-  serverId,
-  projectId,
   onChange,
   httpRulesEditable,
   httpRulesDisabledReason,
-  httpHistoryVisible = httpRulesEditable,
+  httpHistoryVisible = true,
   commandMatchModesSupported = false,
-  onAddHistoryRule,
+  onOpenProxyHistory,
+  onOpenProxyTypes,
   onOpenToolHistory,
   onOpenToolTypes,
 }: ProjectCallPermissionsEditorProps) {
@@ -274,12 +270,10 @@ export function ProjectCallPermissionsEditor({
         </SettingsSection>
       }
       {httpHistoryVisible ? (
-        <SecurityRequestHistorySection
-          serverId={serverId}
-          projectId={projectId}
-          scope="project"
+        <SecurityRequestHistoryLinks
           kind="external_proxy"
-          onAddRule={onAddHistoryRule}
+          onOpenHistory={onOpenProxyHistory}
+          onOpenTypes={onOpenProxyTypes}
         />
       ) : null}
       <ProjectToolAuditEditor

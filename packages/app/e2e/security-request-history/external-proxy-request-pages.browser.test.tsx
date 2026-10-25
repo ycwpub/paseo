@@ -1,0 +1,261 @@
+import React from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { page } from "vitest/browser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  SecurityRequestHistoryListRequest,
+  SecurityRequestTypeSummary,
+} from "@getpaseo/protocol/messages";
+import { ExternalProxyRequestTypesPage } from "@/screens/settings/security/external-proxy-request-types-page";
+import { SecurityRequestHistoryPage } from "@/screens/settings/security/security-request-history-page";
+import { useSecurityRequestTypes } from "@/screens/settings/security/use-security-request-types";
+
+const fixture = vi.hoisted(() => ({
+  list: vi.fn(),
+  deleteRecords: vi.fn(),
+  addRule: vi.fn(),
+  download: vi.fn(),
+}));
+vi.mock("@/hooks/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
+vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => ({
+    listSecurityRequestHistory: fixture.list,
+    deleteSecurityRequestHistory: fixture.deleteRecords,
+  }),
+  useHostRuntimeIsConnected: () => true,
+}));
+vi.mock("@/utils/download-text-file", () => ({ downloadTextFile: fixture.download }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("expo-router", () => ({ router: {}, useRouter: () => ({}) }));
+vi.mock("react-native-unistyles", async () => {
+  const { lightTheme } = await import("@/styles/theme");
+  return {
+    StyleSheet: {
+      create: (styles: unknown) => (typeof styles === "function" ? styles(lightTheme) : styles),
+    },
+    useUnistyles: () => ({ theme: lightTheme, rt: { breakpoint: "md" } }),
+    withUnistyles: (component: unknown) => component,
+    UnistylesRuntime: { themeName: "light", setTheme: () => {} },
+  };
+});
+const summaries: SecurityRequestTypeSummary[] = Array.from({ length: 13 }, (_, index) => ({
+  requestType: {
+    kind: "http",
+    protocol: "http",
+    host: "api.example.com",
+    port: 8080,
+    method: "GET",
+    path: `/v1/orders/${index}`,
+  },
+  count: index + 1,
+  latestTimestamp: "2026-10-25T10:00:00.000Z",
+  latestProjectId: "prj_1",
+  latestProjectName: "结算",
+  latestAllowed: true,
+}));
+const clients: QueryClient[] = [];
+function onBack() {}
+function mount(children: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  return render(<QueryClientProvider client={client}>{children}</QueryClientProvider>);
+}
+function types() {
+  return (
+    <ExternalProxyRequestTypesPage
+      serverId="host"
+      scope="project"
+      projectId="prj_1"
+      onBack={onBack}
+      onAddRule={fixture.addRule}
+    />
+  );
+}
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  fixture.list.mockReset();
+  fixture.addRule.mockReset();
+  fixture.download.mockReset();
+  fixture.deleteRecords.mockReset().mockResolvedValue({ deletedCount: 10, error: null });
+  fixture.list.mockImplementation(async (input: SecurityRequestHistoryListRequest) => {
+    const filtered = summaries.filter(
+      (entry) =>
+        !input.query ||
+        (entry.requestType.kind === "http" && entry.requestType.path.includes(input.query)),
+    );
+    const start = input.cursor ? Number(input.cursor) : 0;
+    const entries = filtered.slice(
+      start,
+      start + (input.view === "types" ? 7 : (input.limit ?? 10)),
+    );
+    return {
+      summaries: input.view === "types" ? entries : [],
+      records:
+        input.view === "history"
+          ? entries.map((entry, index) => ({
+              id: `record-${start + index}`,
+              timestamp: entry.latestTimestamp,
+              projectId: "prj_1",
+              projectName: "结算",
+              workspaceId: "ws_1",
+              kind: "external_proxy",
+              requestType: entry.requestType,
+              allowed: true,
+              reason: "observation_only",
+              matchedRuleId: null,
+              deniedLayer: null,
+              durationMs: 1,
+            }))
+          : [],
+      retentionDays: 30,
+      error: null,
+      nextCursor: start + entries.length < filtered.length ? String(start + entries.length) : null,
+    };
+  });
+});
+afterEach(() => {
+  cleanup();
+  clients.forEach((client) => client.clear());
+  clients.length = 0;
+  vi.unstubAllGlobals();
+});
+
+describe("external proxy request pages", () => {
+  it("collects all type pages, paginates locally, exports all matches and filters by HTTP path", async () => {
+    mount(types());
+    await expect.poll(() => fixture.list.mock.calls.length).toBe(2);
+    expect(fixture.list.mock.calls[0][0]).toMatchObject({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "external_proxy",
+      view: "types",
+    });
+    expect(screen.getAllByRole("button", { name: /加入白名单$/ })).toHaveLength(10);
+    await page.getByRole("button", { name: "下一页", exact: true }).click();
+    expect(screen.getAllByRole("button", { name: /加入白名单$/ })).toHaveLength(3);
+    await page.getByRole("button", { name: "下载", exact: true }).click();
+    await expect.poll(() => fixture.download.mock.calls.length).toBe(1);
+    expect(JSON.parse(fixture.download.mock.lastCall![0].content).requestTypes).toHaveLength(13);
+    expect(fixture.download.mock.lastCall![0].fileName).toContain("external-proxy");
+    await page.getByRole("button", { name: "20", exact: true }).click();
+    expect(screen.getByText("第 1 页")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /加入白名单$/ })).toHaveLength(13);
+    await page.getByPlaceholder("HTTP 方法、主机或路径").fill("/v1/orders/12");
+    await page.getByRole("button", { name: "查询", exact: true }).click();
+    await expect.poll(() => fixture.list.mock.lastCall?.[0].query).toBe("/v1/orders/12");
+    await expect.poll(() => screen.getAllByRole("button", { name: /加入白名单$/ }).length).toBe(1);
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
+    await expect.poll(() => fixture.list.mock.calls.length).toBe(4);
+  });
+
+  it("edits and validates a rule, preserves errors for retry and confirms only after editing", async () => {
+    mount(types());
+    await page.getByRole("button", { name: /将 GET .*orders\/0 加入白名单/ }).click();
+    expect(fixture.addRule).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "路径前缀", exact: true }).click();
+    await page.getByRole("textbox", { name: "请求路径" }).fill("/v2/");
+    await page.getByRole("textbox", { name: "端口" }).fill("0");
+    await page.getByRole("button", { name: "加入白名单", exact: true }).click();
+    expect(screen.getByText("端口必须是 1 到 65535 的整数")).toBeTruthy();
+    expect(fixture.addRule).not.toHaveBeenCalled();
+    await page.getByRole("textbox", { name: "端口" }).fill("8080");
+    fixture.addRule.mockRejectedValueOnce(new Error("该请求类型已在白名单中"));
+    await page.getByRole("button", { name: "加入白名单", exact: true }).click();
+    await expect.poll(() => screen.queryAllByText("该请求类型已在白名单中").length > 0).toBe(true);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await page.getByRole("button", { name: "整个主机", exact: true }).click();
+    await page.getByRole("button", { name: "加入白名单", exact: true }).click();
+    await expect.poll(() => screen.queryByRole("dialog")).toBeNull();
+    expect(fixture.addRule.mock.lastCall![0]).toMatchObject({
+      ports: [8080],
+      protocols: ["http"],
+      action: "allow",
+    });
+    expect(fixture.addRule.mock.lastCall![0].path).toBeUndefined();
+    expect(fixture.addRule.mock.lastCall![0].methods).toBeUndefined();
+  });
+
+  it("requires host scope when the edited method becomes CONNECT", async () => {
+    mount(types());
+    await page.getByRole("button", { name: /将 GET .*orders\/0 加入黑名单/ }).click();
+    await page.getByRole("button", { name: "HTTPS", exact: true }).click();
+    await page.getByRole("textbox", { name: "HTTP 方法" }).fill("CONNECT");
+    expect(
+      screen.getByText("HTTPS CONNECT 仅能看到主机和端口，无法匹配加密后的方法和路径。"),
+    ).toBeTruthy();
+    await page.getByRole("button", { name: "加入黑名单", exact: true }).click();
+    expect(screen.getByText("CONNECT 仅支持整个主机范围")).toBeTruthy();
+    expect(fixture.addRule).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "整个主机", exact: true }).click();
+    await page.getByRole("button", { name: "加入黑名单", exact: true }).click();
+    await expect.poll(() => fixture.addRule.mock.calls.length).toBe(1);
+    expect(fixture.addRule.mock.lastCall![0].path).toBeUndefined();
+    expect(fixture.addRule.mock.lastCall![0].methods).toBeUndefined();
+  });
+
+  it("queries HTTP history with context/time filters and uses paging and batch deletion", async () => {
+    mount(
+      <SecurityRequestHistoryPage
+        serverId="host"
+        scope="project"
+        projectId="prj_1"
+        kind="external_proxy"
+        onBack={onBack}
+      />,
+    );
+    await expect.poll(() => fixture.list.mock.calls.length).toBe(1);
+    expect(screen.getByTestId("settings-detail-header-title").textContent).toBe("外部代理请求历史");
+    expect(fixture.list.mock.lastCall![0]).toMatchObject({
+      kind: "external_proxy",
+      view: "history",
+      projectId: "prj_1",
+      limit: 10,
+    });
+    await page.getByRole("checkbox", { name: "全选当前页" }).click();
+    await page.getByRole("button", { name: "下一页", exact: true }).click();
+    await expect.poll(() => fixture.list.mock.lastCall?.[0].cursor).toBe("10");
+    expect(screen.getByRole("button", { name: "删除已选（0）" })).toBeTruthy();
+    await page.getByRole("button", { name: "上一页", exact: true }).click();
+    await page.getByRole("checkbox", { name: "全选当前页" }).click();
+    await page.getByRole("button", { name: "删除已选（10）" }).click();
+    await expect.poll(() => fixture.deleteRecords.mock.calls.length).toBe(1);
+    expect(fixture.deleteRecords.mock.lastCall![0]).toMatchObject({
+      scope: "project",
+      projectId: "prj_1",
+      kind: "external_proxy",
+      recordIds: Array.from({ length: 10 }, (_, index) => `record-${index}`),
+    });
+    await page.getByRole("textbox", { name: "开始时间" }).fill("2026-10-01T00:00:00.000Z");
+    await page.getByRole("textbox", { name: "结束时间" }).fill("2026-10-26T00:00:00.000Z");
+    await page.getByPlaceholder("HTTP 方法、主机或路径").fill("/v1/orders/12");
+    await page.getByRole("button", { name: "查询", exact: true }).click();
+    await expect
+      .poll(() => fixture.list.mock.lastCall?.[0])
+      .toMatchObject({
+        kind: "external_proxy",
+        query: "/v1/orders/12",
+        fromTimestamp: "2026-10-01T00:00:00.000Z",
+        toTimestamp: "2026-10-26T00:00:00.000Z",
+      });
+  });
+
+  it("isolates tool and proxy type queries in the same cache", async () => {
+    function CacheHarness() {
+      const tool = useSecurityRequestTypes({ serverId: "host", scope: "global", enabled: true });
+      const proxy = useSecurityRequestTypes({
+        serverId: "host",
+        scope: "global",
+        kind: "external_proxy",
+        enabled: true,
+      });
+      return <span>{tool.summaries.length + proxy.summaries.length}</span>;
+    }
+    mount(<CacheHarness />);
+    await expect.poll(() => fixture.list.mock.calls.length).toBe(4);
+    expect(new Set(fixture.list.mock.calls.map(([input]) => input.kind))).toEqual(
+      new Set(["tool_audit", "external_proxy"]),
+    );
+  });
+});

@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { SecurityRequestType } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -11,7 +10,10 @@ import { HttpRuleRow } from "@/projects/permissions/project-call-permissions-edi
 import { ProjectToolAuditEditor } from "@/projects/permissions/project-tool-audit-editor";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import type { ProjectToolAuditRuleDraft } from "@/projects/permissions/project-call-permissions-model";
+import type {
+  ProjectHttpPermissionRuleDraft,
+  ProjectToolAuditRuleDraft,
+} from "@/projects/permissions/project-call-permissions-model";
 import { SettingsGroup } from "@/screens/settings/settings-group";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
@@ -20,35 +22,28 @@ import {
   globalSecurityDraftToPatch,
   type GlobalSecurityPolicyDraft,
 } from "./global-security-policy-model";
-import {
-  createHttpRuleFromHistory,
-  createToolRuleFromHistory,
-  hasEquivalentHttpHistoryRule,
-  hasEquivalentToolRule,
-  hasEquivalentToolHistoryRule,
-} from "./security-request-history-model";
-import { SecurityRequestHistorySection } from "./security-request-history-section";
+import { hasEquivalentHttpRule, hasEquivalentToolRule } from "./security-request-history-model";
 import { SecurityRequestHistoryLinks } from "./security-request-history-links";
 import { SecurityRequestHistoryPage } from "./security-request-history-page";
 import { SecurityRequestTypesPage } from "./security-request-types-page";
+import { ExternalProxyRequestTypesPage } from "./external-proxy-request-types-page";
 import { NetworkIsolationCard } from "./network-isolation-card";
 import { useHelperInstall } from "./use-helper-install";
-
-function historyRuleId(kind: "http" | "tool", action: "allow" | "deny"): string {
-  return `history-${kind}-${action}-${Date.now().toString(36)}`;
-}
 
 export function HostSecurityPage({ serverId }: { serverId: string }) {
   const connected = useHostRuntimeIsConnected(serverId);
   const helperInstall = useHelperInstall(serverId);
   const externalProxyAvailable = useHostFeature(serverId, "projectExternalProxy");
+  const securityHistoryFeature = useHostFeature(serverId, "securityRequestHistory");
   const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
   const { config, isLoading, patchConfig } = useDaemonConfig(serverId);
   const [draft, setDraft] = useState<GlobalSecurityPolicyDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [securityRequestPage, setSecurityRequestPage] = useState<"history" | "types" | null>(null);
+  const [securityRequestPage, setSecurityRequestPage] = useState<
+    "history" | "types" | "proxy-history" | "proxy-types" | null
+  >(null);
 
   useEffect(() => {
     if (config) setDraft(globalSecurityConfigToDraft(config));
@@ -69,37 +64,19 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
     }
   }, [draft, patchConfig]);
 
-  const addHistoryRule = useCallback(
-    (action: "allow" | "deny", requestType: SecurityRequestType) => {
+  const addEditedHttpRule = useCallback(
+    (rule: ProjectHttpPermissionRuleDraft) => {
       if (!draft) return;
-      if (requestType.kind === "http") {
-        if (hasEquivalentHttpHistoryRule(draft.externalProxy.rules, requestType, action)) {
-          throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
-        }
-        setDraft({
-          ...draft,
-          externalProxy: {
-            ...draft.externalProxy,
-            rules: [
-              ...draft.externalProxy.rules,
-              createHttpRuleFromHistory(requestType, action, historyRuleId("http", action)),
-            ],
-          },
-        });
-        return;
-      }
-      if (hasEquivalentToolHistoryRule(draft.toolAudit.rules, requestType, action)) {
-        throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+      if (hasEquivalentHttpRule(draft.externalProxy.rules, rule)) {
+        throw new Error(
+          rule.action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中",
+        );
       }
       setDraft({
         ...draft,
-        toolAudit: {
-          ...draft.toolAudit,
-          configured: true,
-          rules: [
-            ...draft.toolAudit.rules,
-            createToolRuleFromHistory(requestType, action, historyRuleId("tool", action)),
-          ],
+        externalProxy: {
+          ...draft.externalProxy,
+          rules: [...draft.externalProxy.rules, rule],
         },
       });
     },
@@ -126,6 +103,8 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
   );
   const openToolHistory = useCallback(() => setSecurityRequestPage("history"), []);
   const openToolTypes = useCallback(() => setSecurityRequestPage("types"), []);
+  const openProxyHistory = useCallback(() => setSecurityRequestPage("proxy-history"), []);
+  const openProxyTypes = useCallback(() => setSecurityRequestPage("proxy-types"), []);
   const closeSecurityRequestPage = useCallback(() => setSecurityRequestPage(null), []);
 
   if (!draft) {
@@ -151,6 +130,26 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
         scope="global"
         onBack={closeSecurityRequestPage}
         onAddRule={addEditedToolRule}
+      />
+    );
+  }
+  if (securityRequestPage === "proxy-history") {
+    return (
+      <SecurityRequestHistoryPage
+        serverId={serverId}
+        scope="global"
+        kind="external_proxy"
+        onBack={closeSecurityRequestPage}
+      />
+    );
+  }
+  if (securityRequestPage === "proxy-types") {
+    return (
+      <ExternalProxyRequestTypesPage
+        serverId={serverId}
+        scope="global"
+        onBack={closeSecurityRequestPage}
+        onAddRule={addEditedHttpRule}
       />
     );
   }
@@ -245,14 +244,13 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
             )}
           </SettingsSection>
         }
-        {
-          <SecurityRequestHistorySection
-            serverId={serverId}
-            scope="global"
+        {securityHistoryFeature ? (
+          <SecurityRequestHistoryLinks
             kind="external_proxy"
-            onAddRule={addHistoryRule}
+            onOpenHistory={openProxyHistory}
+            onOpenTypes={openProxyTypes}
           />
-        }
+        ) : null}
         <ProjectToolAuditEditor
           title="全局工具调用审核"
           value={draft.toolAudit}

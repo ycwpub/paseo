@@ -12,7 +12,6 @@ import type {
   PaseoConfigRaw,
   PaseoConfigRevision,
   ProjectConfigRpcError,
-  SecurityRequestType,
 } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { Button } from "@/components/ui/button";
@@ -69,17 +68,18 @@ import {
   type ProjectSummary,
 } from "@/utils/projects";
 import { ProjectCallPermissionsEditor } from "@/projects/permissions/project-call-permissions-editor";
-import type { ProjectToolAuditRuleDraft } from "@/projects/permissions/project-call-permissions-model";
+import type {
+  ProjectHttpPermissionRuleDraft,
+  ProjectToolAuditRuleDraft,
+} from "@/projects/permissions/project-call-permissions-model";
 import { resolveProjectHttpPermissionAvailability } from "@/projects/permissions/project-call-permissions-availability";
 import {
-  createHttpRuleFromHistory,
-  createToolRuleFromHistory,
-  hasEquivalentHttpHistoryRule,
+  hasEquivalentHttpRule,
   hasEquivalentToolRule,
-  hasEquivalentToolHistoryRule,
 } from "@/screens/settings/security/security-request-history-model";
 import { SecurityRequestHistoryPage } from "@/screens/settings/security/security-request-history-page";
 import { SecurityRequestTypesPage } from "@/screens/settings/security/security-request-types-page";
+import { ExternalProxyRequestTypesPage } from "@/screens/settings/security/external-proxy-request-types-page";
 
 const SCRIPT_SERVICE_TYPE = "service";
 
@@ -590,7 +590,9 @@ function ProjectConfigForm({
   const [draft, setDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
   const [writeError, setWriteError] = useState<ProjectConfigRpcError | null>(null);
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
-  const [securityRequestPage, setSecurityRequestPage] = useState<"history" | "types" | null>(null);
+  const [securityRequestPage, setSecurityRequestPage] = useState<
+    "history" | "types" | "proxy-history" | "proxy-types" | null
+  >(null);
   const globalIndexInterval = daemonConfig?.projectIndexing.updateIntervalMinutes ?? 1440;
   const [globalIndexIntervalText, setGlobalIndexIntervalText] = useState(
     String(globalIndexInterval),
@@ -720,38 +722,21 @@ function ProjectConfigForm({
       updateDraft((d) => ({ ...d, projectCallPermissions })),
     [updateDraft],
   );
-  const handleAddSecurityHistoryRule = useCallback(
-    (action: "allow" | "deny", requestType: SecurityRequestType) => {
+  const handleAddEditedHttpRule = useCallback(
+    (rule: ProjectHttpPermissionRuleDraft) => {
       const current = draft.projectCallPermissions;
-      const id = `history-${requestType.kind}-${action}-${Date.now().toString(36)}`;
-      if (requestType.kind === "http") {
-        if (hasEquivalentHttpHistoryRule(current.externalProxy.rules, requestType, action)) {
-          throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
-        }
-        handleProjectCallPermissionsChange({
-          ...current,
-          configured: true,
-          externalProxy: {
-            ...current.externalProxy,
-            configured: true,
-            rules: [
-              ...current.externalProxy.rules,
-              createHttpRuleFromHistory(requestType, action, id),
-            ],
-          },
-        });
-        return;
-      }
-      if (hasEquivalentToolHistoryRule(current.toolAudit.rules, requestType, action)) {
-        throw new Error(action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中");
+      if (hasEquivalentHttpRule(current.externalProxy.rules, rule)) {
+        throw new Error(
+          rule.action === "allow" ? "该请求类型已在白名单中" : "该请求类型已在黑名单中",
+        );
       }
       handleProjectCallPermissionsChange({
         ...current,
         configured: true,
-        toolAudit: {
-          ...current.toolAudit,
+        externalProxy: {
+          ...current.externalProxy,
           configured: true,
-          rules: [...current.toolAudit.rules, createToolRuleFromHistory(requestType, action, id)],
+          rules: [...current.externalProxy.rules, rule],
         },
       });
     },
@@ -783,6 +768,14 @@ function ProjectConfigForm({
   }, [onSecurityRequestPageChange]);
   const openToolTypes = useCallback(() => {
     setSecurityRequestPage("types");
+    onSecurityRequestPageChange("types");
+  }, [onSecurityRequestPageChange]);
+  const openProxyHistory = useCallback(() => {
+    setSecurityRequestPage("proxy-history");
+    onSecurityRequestPageChange("history");
+  }, [onSecurityRequestPageChange]);
+  const openProxyTypes = useCallback(() => {
+    setSecurityRequestPage("proxy-types");
     onSecurityRequestPageChange("types");
   }, [onSecurityRequestPageChange]);
   const closeSecurityRequestPage = useCallback(() => {
@@ -953,19 +946,40 @@ function ProjectConfigForm({
       />
     );
   }
+  if (securityRequestPage === "proxy-history") {
+    return (
+      <SecurityRequestHistoryPage
+        serverId={serverId}
+        projectId={projectId}
+        scope="project"
+        kind="external_proxy"
+        onBack={closeSecurityRequestPage}
+      />
+    );
+  }
+  if (securityRequestPage === "proxy-types") {
+    return (
+      <ExternalProxyRequestTypesPage
+        serverId={serverId}
+        projectId={projectId}
+        scope="project"
+        onBack={closeSecurityRequestPage}
+        onAddRule={handleAddEditedHttpRule}
+      />
+    );
+  }
 
   return (
     <View>
       <ProjectCallPermissionsEditor
-        serverId={serverId}
-        projectId={projectId}
         value={draft.projectCallPermissions}
         onChange={handleProjectCallPermissionsChange}
         httpRulesEditable={httpPermissionAvailability.editable}
         httpRulesDisabledReason={httpPermissionAvailability.reason}
         httpHistoryVisible={securityHistoryFeature}
         commandMatchModesSupported={commandMatchModesSupported}
-        onAddHistoryRule={handleAddSecurityHistoryRule}
+        onOpenProxyHistory={openProxyHistory}
+        onOpenProxyTypes={openProxyTypes}
         onOpenToolHistory={openToolHistory}
         onOpenToolTypes={openToolTypes}
       />

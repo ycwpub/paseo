@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import type { SecurityRequestHistoryKind } from "@getpaseo/protocol/messages";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { collectSecurityRequestTypeSummaries } from "./security-request-type-export";
@@ -7,11 +8,13 @@ interface UseSecurityRequestTypesInput {
   serverId: string;
   scope: "global" | "project";
   projectId?: string;
+  kind?: SecurityRequestHistoryKind;
   query?: string;
   enabled: boolean;
 }
 
 export function useSecurityRequestTypes(input: UseSecurityRequestTypesInput) {
+  const kind = input.kind ?? "tool_audit";
   const client = useHostRuntimeClient(input.serverId);
   const connected = useHostRuntimeIsConnected(input.serverId);
   const queryKey = useMemo(
@@ -21,9 +24,10 @@ export function useSecurityRequestTypes(input: UseSecurityRequestTypesInput) {
         input.serverId,
         input.scope,
         input.projectId ?? null,
+        kind,
         input.query ?? null,
       ] as const,
-    [input.projectId, input.query, input.scope, input.serverId],
+    [input.projectId, input.query, input.scope, input.serverId, kind],
   );
   const query = useFetchQuery({
     queryKey,
@@ -36,7 +40,7 @@ export function useSecurityRequestTypes(input: UseSecurityRequestTypesInput) {
         return await client.listSecurityRequestHistory({
           scope: input.scope,
           ...(input.projectId ? { projectId: input.projectId } : {}),
-          kind: "tool_audit",
+          kind,
           view: "types",
           ...(input.query ? { query: input.query } : {}),
           ...(cursor ? { cursor } : {}),

@@ -342,6 +342,14 @@ and prevent new launches. Kernel socket, fork/exec, Mach service, process-enviro
 and configuration regression checks belong to this feature. Preserve the documented same-user
 filesystem and pre-existing-process limitations; do not claim general hostile-code isolation.
 
+External proxy request history and request types now have separate Host and Project pages, matching
+the tool pages' shared toolbar back button, preserved settings draft, default ten-row pagination,
+refresh and filtering. History reuses context/time filters and manual batch deletion. HTTP types
+load all filtered server pages before local pagination and JSON export; their cache key includes the
+history kind. Adding an HTTP type opens an editable exact-request, path-prefix or whole-host rule
+dialog before appending to the draft. Whole-host rules retain protocol and port; CONNECT offers
+host scope only. Preserve disabled-enforcement access and reject equivalent edited rules.
+
 External proxy history collection is independent of the enforcement switch. While enforcement is
 off, new Project Agent, terminal and Workflow launches receive authenticated proxy environment
 configuration without kernel isolation, and real proxied HTTP/CONNECT requests are recorded and

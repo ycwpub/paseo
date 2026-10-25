@@ -2,7 +2,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { SecurityRequestHistoryRecord } from "@getpaseo/protocol/messages";
+import type {
+  SecurityRequestHistoryKind,
+  SecurityRequestHistoryRecord,
+} from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
@@ -29,6 +32,7 @@ export interface SecurityRequestHistoryPageProps {
   serverId: string;
   scope: "global" | "project";
   projectId?: string;
+  kind?: SecurityRequestHistoryKind;
   onBack(): void;
 }
 
@@ -66,6 +70,8 @@ function HistoryCheckbox(props: {
 }
 
 export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProps) {
+  const kind = props.kind ?? "tool_audit";
+  const title = kind === "external_proxy" ? "外部代理请求历史" : "工具调用请求历史";
   const supported = useHostFeature(props.serverId, "securityRequestHistory");
   const contextSupported = useHostFeature(props.serverId, "securityRequestHistoryContextFilters");
   const { projects } = useProjects({ enabled: supported });
@@ -109,7 +115,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
   const history = useSecurityRequestHistoryPage({
     serverId: props.serverId,
     scope: props.scope,
-    kind: "tool_audit",
+    kind,
     view: "history",
     ...filters,
     projectId: queryProjectId,
@@ -213,9 +219,9 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
 
   return (
     <>
-      <SecurityRequestPageHeader title="工具调用请求历史" onBack={props.onBack} />
+      <SecurityRequestPageHeader title={title} onBack={props.onBack} />
       <SettingsGroup
-        title="工具调用请求历史"
+        title={title}
         info={`保留最近 ${history.retentionDays} 天记录，可按 Project、Workspace、时间范围和请求类型查询。`}
       >
         {!supported ? (
@@ -252,7 +258,9 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                   <TextInput
                     value={queryText}
                     onChangeText={setQueryText}
-                    placeholder="工具名或指令参数"
+                    placeholder={
+                      kind === "external_proxy" ? "HTTP 方法、主机或路径" : "工具名或指令参数"
+                    }
                     accessibilityLabel="请求类型"
                   />
                 </View>

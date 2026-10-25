@@ -38,20 +38,21 @@ describe("security request history UI integration", () => {
     expect(sectionSource).toContain("securityRequestHistory");
   });
 
-  it("keeps HTTP history inline and opens independent tool pages from Host Security", () => {
+  it("opens independent HTTP and tool pages from Host Security", () => {
     expect(hostSource).toContain('kind="external_proxy"');
     expect(hostSource).toContain('scope="global"');
     expect(hostSource).toContain("SecurityRequestHistoryLinks");
     expect(hostSource).toContain("SecurityRequestTypesPage");
     expect(hostSource).toContain("SecurityRequestHistoryPage");
-    expect(hostSource).toContain("createHttpRuleFromHistory");
-    expect(hostSource).toContain("createToolRuleFromHistory");
+    expect(hostSource).toContain("ExternalProxyRequestTypesPage");
+    expect(hostSource).toContain("hasEquivalentHttpRule");
+    expect(hostSource).not.toContain("SecurityRequestHistorySection");
   });
 
   it("opens Project-scoped tool pages without losing the Project draft", () => {
-    expect(projectEditorSource).toContain('scope="project"');
-    expect(projectEditorSource).toContain("serverId={serverId}");
-    expect(projectEditorSource).toContain("projectId={projectId}");
+    expect(projectEditorSource).toContain('kind="external_proxy"');
+    expect(projectEditorSource).toContain("onOpenProxyHistory");
+    expect(projectEditorSource).toContain("onOpenProxyTypes");
     expect(projectEditorSource).toContain("SecurityRequestHistoryLinks");
     expect(projectScreenSource).toContain("SecurityRequestTypesPage");
     expect(projectScreenSource).toContain("SecurityRequestHistoryPage");

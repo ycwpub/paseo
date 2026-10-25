@@ -34,7 +34,9 @@ vi.mock("@/screens/settings/settings-section", () => ({
 vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: mocks.config, isLoading: false, patchConfig: mocks.patch }),
 }));
-vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => false }));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_serverId: string, feature: string) => feature === "securityRequestHistory",
+}));
 vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeIsConnected: () => true }));
 vi.mock("./use-helper-install", () => ({ useHelperInstall: () => ({ canEnableProxy: false }) }));
 vi.mock("./network-isolation-card", () => ({ NetworkIsolationCard: () => null }));
@@ -44,31 +46,47 @@ vi.mock("@/projects/permissions/project-call-permissions-editor", () => ({
 vi.mock("@/projects/permissions/project-tool-audit-editor", () => ({
   ProjectToolAuditEditor: () => null,
 }));
-vi.mock("./security-request-history-links", () => ({ SecurityRequestHistoryLinks: () => null }));
+vi.mock("./security-request-history-links", () => ({
+  SecurityRequestHistoryLinks: ({ kind, onOpenTypes }: { kind?: string; onOpenTypes(): void }) =>
+    kind === "external_proxy" ? (
+      <button type="button" onClick={onOpenTypes}>
+        查看代理类型
+      </button>
+    ) : null,
+}));
 vi.mock("./security-request-history-page", () => ({ SecurityRequestHistoryPage: () => null }));
 vi.mock("./security-request-types-page", () => ({ SecurityRequestTypesPage: () => null }));
-vi.mock("./security-request-history-section", () => ({
-  SecurityRequestHistorySection: ({
+vi.mock("./external-proxy-request-types-page", () => ({
+  ExternalProxyRequestTypesPage: ({
     onAddRule,
+    onBack,
   }: {
-    onAddRule(action: "allow", type: unknown): void;
+    onAddRule(type: unknown): void;
+    onBack(): void;
   }) => {
     const add = React.useCallback(
       () =>
-        onAddRule("allow", {
-          kind: "http",
-          method: "GET",
-          protocol: "https",
-          host: "api.example.com",
-          port: 443,
-          path: "/v1",
+        onAddRule({
+          rowId: "history-http",
+          id: "history-http",
+          action: "allow",
+          protocols: ["https"],
+          hosts: [{ type: "exact", value: "api.example.com" }],
+          ports: [443],
+          methods: ["GET"],
+          path: { type: "exact", value: "/v1" },
         }),
       [onAddRule],
     );
     return (
-      <button type="button" onClick={add}>
-        从历史加入白名单
-      </button>
+      <>
+        <button type="button" onClick={add}>
+          从历史加入白名单
+        </button>
+        <button type="button" onClick={onBack}>
+          返回安全页
+        </button>
+      </>
     );
   },
 }));
@@ -81,7 +99,9 @@ it("shows history without isolation capability and saves history-based rules wit
   vi.stubGlobal("React", React);
   mocks.config = createMutableDaemonConfig({ externalProxy: { enabled: false, rules: [] } });
   render(<HostSecurityPage serverId="host" />);
+  fireEvent.click(await screen.findByText("查看代理类型"));
   fireEvent.click(await screen.findByText("从历史加入白名单"));
+  fireEvent.click(screen.getByText("返回安全页"));
   expect(screen.getByText("规则：allow")).toBeTruthy();
   fireEvent.click(screen.getByText("保存安全策略"));
   await waitFor(() =>

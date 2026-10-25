@@ -1,0 +1,291 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import type { SecurityRequestType, SecurityRequestTypeSummary } from "@getpaseo/protocol/messages";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { useProjects } from "@/hooks/use-projects";
+import { useHostFeature } from "@/runtime/host-features";
+import type { ProjectHttpPermissionRuleDraft } from "@/projects/permissions/project-call-permissions-model";
+import { SettingsGroup } from "@/screens/settings/settings-group";
+import { SettingsSection } from "@/screens/settings/settings-section";
+import { settingsStyles } from "@/styles/settings";
+import { downloadTextFile } from "@/utils/download-text-file";
+import {
+  createHttpRuleFromHistory,
+  securityRequestProjectLabel,
+} from "./security-request-history-model";
+import { SecurityRequestPaginationControls } from "./security-request-pagination-controls";
+import { SecurityRequestPageHeader } from "./security-request-page-navigation";
+import { serializeSecurityRequestTypeExport } from "./security-request-type-export";
+import { paginateSecurityRequestTypeTree } from "./security-request-type-pagination";
+import { buildSecurityRequestTypeTree } from "./security-request-type-tree";
+import { SecurityRequestTypeTreeList } from "./security-request-type-tree-list";
+import { SecurityHttpRuleDialog } from "./security-http-rule-dialog";
+import { useSecurityRequestTypes } from "./use-security-request-types";
+
+export interface ExternalProxyRequestTypesPageProps {
+  serverId: string;
+  scope: "global" | "project";
+  projectId?: string;
+  onBack(): void;
+  onAddRule(rule: ProjectHttpPermissionRuleDraft): Promise<void> | void;
+}
+
+const ignoredNodeIds = new Set<string>();
+function ignoreChildren() {}
+
+export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPageProps) {
+  const supported = useHostFeature(props.serverId, "securityRequestHistory");
+  const { projects } = useProjects({ enabled: supported && props.scope === "global" });
+  const projectNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const project of projects) {
+      for (const host of project.hosts) {
+        if (host.serverId === props.serverId)
+          names.set(host.projectId, host.projectCustomName ?? host.projectName);
+      }
+    }
+    return names;
+  }, [projects, props.serverId]);
+  const [queryText, setQueryText] = useState("");
+  const [query, setQuery] = useState<string | undefined>();
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [pendingRule, setPendingRule] = useState<ProjectHttpPermissionRuleDraft | null>(null);
+  const [actionPending, setActionPending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [downloadPending, setDownloadPending] = useState(false);
+  const requestTypes = useSecurityRequestTypes({
+    serverId: props.serverId,
+    scope: props.scope,
+    projectId: props.projectId,
+    kind: "external_proxy",
+    query,
+    enabled: supported,
+  });
+  const tree = useMemo(
+    () => buildSecurityRequestTypeTree(requestTypes.summaries),
+    [requestTypes.summaries],
+  );
+  const pagination = useMemo(
+    () => paginateSecurityRequestTypeTree(tree, page, pageSize),
+    [tree, page, pageSize],
+  );
+  useEffect(() => {
+    if (page !== pagination.page) setPage(pagination.page);
+  }, [page, pagination.page]);
+  const projectLabel = useCallback(
+    (summary: SecurityRequestTypeSummary) =>
+      props.scope === "global"
+        ? securityRequestProjectLabel(
+            { projectId: summary.latestProjectId, projectName: summary.latestProjectName },
+            projectNames,
+          )
+        : null,
+    [projectNames, props.scope],
+  );
+  const applyFilter = useCallback(() => {
+    setQuery(queryText.trim() || undefined);
+    setPage(1);
+  }, [queryText]);
+  const changePageSize = useCallback((size: number) => {
+    setPageSize(size);
+    setPage(1);
+  }, []);
+  const goPrevious = useCallback(() => setPage((current) => Math.max(1, current - 1)), []);
+  const goNext = useCallback(
+    () => setPage((current) => Math.min(pagination.totalPages, current + 1)),
+    [pagination.totalPages],
+  );
+  const openRuleDialog = useCallback(
+    (action: "allow" | "deny", requestType: SecurityRequestType) => {
+      setActionError(null);
+      setNotice(null);
+      if (requestType.kind !== "http") {
+        setActionError("外部代理请求类型无效");
+        return;
+      }
+      setPendingRule(
+        createHttpRuleFromHistory(
+          requestType,
+          action,
+          `history-http-${action}-${Date.now().toString(36)}`,
+        ),
+      );
+    },
+    [],
+  );
+  const closeRuleDialog = useCallback(() => {
+    if (!actionPending) setPendingRule(null);
+  }, [actionPending]);
+  const confirmRule = useCallback(
+    async (rule: ProjectHttpPermissionRuleDraft) => {
+      setActionPending(true);
+      setActionError(null);
+      setNotice(null);
+      try {
+        await props.onAddRule(rule);
+        setNotice(
+          rule.action === "allow"
+            ? "已加入白名单草稿，请返回保存配置"
+            : "已加入黑名单草稿，请返回保存配置",
+        );
+        setPendingRule(null);
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setActionPending(false);
+      }
+    },
+    [props],
+  );
+  const download = useCallback(async () => {
+    setDownloadPending(true);
+    setActionError(null);
+    setNotice(null);
+    try {
+      const exportedAt = new Date().toISOString();
+      await downloadTextFile({
+        fileName: `paseo-external-proxy-request-types-${exportedAt.slice(0, 10)}.json`,
+        mimeType: "application/json",
+        content: serializeSecurityRequestTypeExport({
+          exportedAt,
+          scope: props.scope,
+          projectId: props.projectId,
+          query,
+          retentionDays: requestTypes.retentionDays,
+          summaries: requestTypes.summaries,
+        }),
+      });
+      setNotice(`已导出 ${requestTypes.summaries.length} 个外部代理请求类型`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDownloadPending(false);
+    }
+  }, [props.projectId, props.scope, query, requestTypes.retentionDays, requestTypes.summaries]);
+  const actions = useMemo(
+    () => (
+      <View style={styles.actions}>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={requestTypes.isRefreshing}
+          onPress={requestTypes.refresh}
+        >
+          刷新
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          loading={downloadPending}
+          disabled={downloadPending || requestTypes.isRefreshing}
+          onPress={download}
+        >
+          下载
+        </Button>
+      </View>
+    ),
+    [requestTypes.isRefreshing, requestTypes.refresh, downloadPending, download],
+  );
+  return (
+    <>
+      <SecurityRequestPageHeader title="外部代理请求类型" onBack={props.onBack} />
+      <SettingsGroup
+        title="外部代理请求类型"
+        info={`汇总最近 ${requestTypes.retentionDays} 天的外部代理请求类型。关闭黑白名单时仍可查看，并据此准备规则。`}
+      >
+        {!supported ? (
+          <SettingsSection title="功能不可用">
+            <Alert
+              variant="warning"
+              title="当前 Host 不支持安全请求历史"
+              description="请升级 Host 后再查看请求类型。"
+            />
+          </SettingsSection>
+        ) : (
+          <>
+            <SettingsSection title="查询条件">
+              <View style={styles.filters}>
+                <View style={styles.field}>
+                  <Text style={settingsStyles.rowHint}>请求类型</Text>
+                  <TextInput
+                    value={queryText}
+                    onChangeText={setQueryText}
+                    placeholder="HTTP 方法、主机或路径"
+                    accessibilityLabel="请求类型"
+                  />
+                </View>
+                <Button size="sm" onPress={applyFilter}>
+                  查询
+                </Button>
+              </View>
+            </SettingsSection>
+            <SettingsSection title="请求类型" trailing={actions} flush>
+              {actionError || requestTypes.error ? (
+                <Alert
+                  variant="error"
+                  title="请求类型操作失败"
+                  description={actionError ?? requestTypes.error ?? "未知错误"}
+                />
+              ) : null}
+              {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+              {requestTypes.summaries.length === 0 ? (
+                <Text style={styles.empty}>
+                  {requestTypes.isLoading ? "正在加载请求类型…" : "当前查询条件下暂无请求类型"}
+                </Text>
+              ) : (
+                <SecurityRequestTypeTreeList
+                  tree={pagination.tree}
+                  actionDisabled={actionPending}
+                  ignoredNodeIds={ignoredNodeIds}
+                  ignoreChildrenDisabled
+                  projectLabel={projectLabel}
+                  onAddRule={openRuleDialog}
+                  onSetIgnoreChildren={ignoreChildren}
+                />
+              )}
+              <SecurityRequestPaginationControls
+                page={pagination.page}
+                pageSize={pageSize}
+                hasNext={pagination.page < pagination.totalPages}
+                disabled={requestTypes.isRefreshing}
+                onPrevious={goPrevious}
+                onNext={goNext}
+                onPageSizeChange={changePageSize}
+              />
+            </SettingsSection>
+          </>
+        )}
+      </SettingsGroup>
+      <SecurityHttpRuleDialog
+        rule={pendingRule}
+        error={actionError}
+        saving={actionPending}
+        onClose={closeRuleDialog}
+        onConfirm={confirmRule}
+      />
+    </>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  filters: {
+    alignItems: "flex-end",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[3],
+    padding: theme.spacing[3],
+  },
+  field: { flex: 1, minWidth: 190, gap: theme.spacing[1] },
+  actions: { alignItems: "center", flexDirection: "row", gap: theme.spacing[2] },
+  empty: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    padding: theme.spacing[4],
+  },
+  notice: { color: theme.colors.success, fontSize: theme.fontSize.sm, padding: theme.spacing[3] },
+}));

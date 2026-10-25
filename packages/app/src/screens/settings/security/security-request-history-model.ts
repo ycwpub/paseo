@@ -120,22 +120,33 @@ export function hasEquivalentHttpHistoryRule(
   requestType: SecurityHttpRequestType,
   action: "allow" | "deny",
 ): boolean {
-  return rules.some(
-    (rule) =>
-      rule.action === action &&
-      rule.enabled !== false &&
-      rule.protocols?.length === 1 &&
-      rule.protocols[0] === requestType.protocol &&
-      rule.hosts?.length === 1 &&
-      rule.hosts[0]?.type === "exact" &&
-      rule.hosts[0].value.toLowerCase() === requestType.host.toLowerCase() &&
-      rule.ports?.length === 1 &&
-      rule.ports[0] === requestType.port &&
-      rule.methods?.length === 1 &&
-      rule.methods[0]?.toUpperCase() === requestType.method.toUpperCase() &&
-      rule.path?.type === "exact" &&
-      rule.path.value === requestType.path,
-  );
+  return hasEquivalentHttpRule(rules, createHttpRuleFromHistory(requestType, action, "candidate"));
+}
+
+export function hasEquivalentHttpRule(
+  rules: readonly ProjectHttpPermissionRuleDraft[],
+  candidate: ProjectHttpPermissionRuleDraft,
+): boolean {
+  const identity = (rule: ProjectHttpPermissionRuleDraft) =>
+    JSON.stringify({
+      action: rule.action,
+      protocols: [...new Set(rule.protocols ?? [])].sort(),
+      hosts: [
+        ...new Set(
+          (rule.hosts ?? []).map((host) =>
+            JSON.stringify({
+              type: host.type,
+              value: host.type === "exact" ? host.value.toLowerCase() : host.value,
+            }),
+          ),
+        ),
+      ].sort(),
+      ports: [...new Set(rule.ports ?? [])].sort((a, b) => a - b),
+      methods: [...new Set((rule.methods ?? []).map((method) => method.toUpperCase()))].sort(),
+      path: rule.path ? { type: rule.path.type, value: rule.path.value } : null,
+    });
+  const candidateIdentity = identity(candidate);
+  return rules.some((rule) => rule.enabled !== false && identity(rule) === candidateIdentity);
 }
 
 export function hasEquivalentToolHistoryRule(

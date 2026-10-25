@@ -1,4 +1,6 @@
 import type { ProjectHttpPermissionRuleDraft } from "@/projects/permissions/project-call-permissions-model";
+import type { SecurityHttpRequestType } from "@getpaseo/protocol/messages";
+import { createHttpRuleFromHistory } from "./security-request-history-model";
 
 export interface HttpRuleDialogFields {
   id: string;
@@ -8,6 +10,23 @@ export interface HttpRuleDialogFields {
   method: string;
   path: string;
   scope: "exact" | "prefix" | "host";
+}
+
+export function createHttpTreeRuleDraft(
+  requestType: SecurityHttpRequestType,
+  action: "allow" | "deny",
+  id: string,
+  scope: HttpRuleDialogFields["scope"],
+): ProjectHttpPermissionRuleDraft {
+  const rule = createHttpRuleFromHistory(requestType, action, id);
+  if (requestType.method.toUpperCase() === "CONNECT") return { ...rule, path: undefined };
+  if (scope === "host") {
+    return { ...rule, methods: undefined, path: undefined };
+  }
+  if (scope === "prefix") {
+    return { ...rule, methods: undefined, path: { type: "prefix", value: requestType.path } };
+  }
+  return rule;
 }
 
 export function httpRuleDialogFields(rule: ProjectHttpPermissionRuleDraft): HttpRuleDialogFields {
@@ -39,17 +58,12 @@ export function buildHttpRuleDraft(
   if (!fields.port.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("端口必须是 1 到 65535 的整数");
   }
-  try {
-    const url = new URL(`${fields.protocol}://${host}:${port}/`);
-    if (url.hostname.toLowerCase() !== host) throw new Error("invalid host");
-  } catch {
-    throw new Error("主机格式无效，请填写主机名或 IP");
-  }
+  validateHttpHost(fields.protocol, host, port);
   if (fields.scope !== "host") {
     if (source.methods?.[0]?.toUpperCase() === "CONNECT" || method === "CONNECT") {
       throw new Error("CONNECT 仅支持整个主机范围");
     }
-    if (!/^[!#$%&'*+.^_`|~0-9A-Z-]+$/u.test(method)) {
+    if (method && !/^[!#$%&'*+.^_`|~0-9A-Z-]+$/u.test(method)) {
       throw new Error("HTTP 方法格式无效");
     }
     if (!path.startsWith("/") || /[?#]/u.test(path)) {
@@ -62,7 +76,16 @@ export function buildHttpRuleDraft(
     protocols: [fields.protocol],
     hosts: [{ type: "exact", value: host }],
     ports: [port],
-    methods: fields.scope === "host" ? undefined : [method],
+    methods: fields.scope === "host" || !method ? undefined : [method],
     path: fields.scope === "host" ? undefined : { type: fields.scope, value: path },
   };
+}
+
+function validateHttpHost(protocol: "http" | "https", host: string, port: number) {
+  try {
+    const url = new URL(`${protocol}://${host}:${port}/`);
+    if (url.hostname.toLowerCase() !== host) throw new Error("invalid host");
+  } catch {
+    throw new Error("主机格式无效，请填写主机名或 IP");
+  }
 }

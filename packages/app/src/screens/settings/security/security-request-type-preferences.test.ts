@@ -17,6 +17,13 @@ function createStorage(initial: Record<string, string> = {}) {
 }
 
 describe("security request type preferences", () => {
+  it("isolates HTTP ignored paths while preserving existing tool storage keys", () => {
+    const input = { serverId: "host", scope: "project" as const, projectId: "project" };
+    const tool = securityRequestTypePreferenceKey(input);
+    expect(tool).toBe(securityRequestTypePreferenceKey({ ...input, kind: "tool_audit" }));
+    expect(securityRequestTypePreferenceKey({ ...input, kind: "external_proxy" })).not.toBe(tool);
+  });
+
   it("persists ignored child node ids per Host and scope", async () => {
     const storage = createStorage();
     const key = securityRequestTypePreferenceKey({

@@ -83,7 +83,10 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
                 setFields({
                   ...fields,
                   scope: "prefix",
-                  path: fields.path.slice(0, fields.path.lastIndexOf("/") + 1) || "/",
+                  path:
+                    fields.scope === "prefix"
+                      ? fields.path
+                      : fields.path.slice(0, fields.path.lastIndexOf("/") + 1) || "/",
                 })
               }
             >
@@ -100,7 +103,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
           <Text style={styles.hint}>
             {connect
               ? "HTTPS CONNECT 仅能看到主机和端口，无法匹配加密后的方法和路径。"
-              : "当前请求匹配方法和完整路径；路径前缀匹配该方法下的路径；整个主机不限制方法和路径。"}
+              : "当前请求匹配完整路径；路径前缀匹配该前缀下的路径；HTTP 方法留空表示全部方法。整个主机不限制方法和路径。"}
           </Text>
         </View>
         <View style={styles.field}>
@@ -139,12 +142,12 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
         {fields.scope !== "host" ? (
           <>
             <View style={styles.field}>
-              <Text style={styles.label}>HTTP 方法</Text>
+              <Text style={styles.label}>HTTP 方法（留空匹配全部）</Text>
               <TextInput
                 value={fields.method}
                 onChangeText={(method) => setFields({ ...fields, method })}
                 accessibilityLabel="HTTP 方法"
-                placeholder="GET"
+                placeholder="全部方法"
               />
             </View>
             <View style={styles.field}>

@@ -17,6 +17,12 @@ const fixture = vi.hoisted(() => ({
   addRule: vi.fn(),
   download: vi.fn(),
 }));
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: async (key: string) => localStorage.getItem(key),
+    setItem: async (key: string, value: string) => localStorage.setItem(key, value),
+  },
+}));
 vi.mock("@/hooks/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
 vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
 vi.mock("@/runtime/host-runtime", () => ({
@@ -44,7 +50,7 @@ const summaries: SecurityRequestTypeSummary[] = Array.from({ length: 13 }, (_, i
   requestType: {
     kind: "http",
     protocol: "http",
-    host: "api.example.com",
+    host: `api-${String(index).padStart(2, "0")}.example.com`,
     port: 8080,
     method: "GET",
     path: `/v1/orders/${index}`,
@@ -123,6 +129,117 @@ afterEach(() => {
 });
 
 describe("external proxy request pages", () => {
+  it("expands paths with method leaves, selects matching rule scopes and persists ignored children", async () => {
+    localStorage.clear();
+    const entries: SecurityRequestTypeSummary[] = [
+      {
+        ...summaries[0]!,
+        count: 2,
+        requestType: {
+          kind: "http",
+          protocol: "http",
+          host: "api.example.com",
+          port: 80,
+          path: "/v1/traces/ingest",
+          method: "POST",
+        },
+      },
+      {
+        ...summaries[0]!,
+        count: 3,
+        requestType: {
+          kind: "http",
+          protocol: "http",
+          host: "api.example.com",
+          port: 80,
+          path: "/v1/traces/ingest",
+          method: "GET",
+        },
+      },
+      {
+        ...summaries[0]!,
+        count: 7,
+        requestType: {
+          kind: "http",
+          protocol: "https",
+          host: "api.example.com",
+          port: 443,
+          path: "/",
+          method: "CONNECT",
+        },
+      },
+    ];
+    fixture.list.mockResolvedValue({
+      records: [],
+      summaries: entries,
+      retentionDays: 30,
+      error: null,
+      nextCursor: null,
+    });
+    const mounted = mount(types());
+    await expect.poll(() => screen.queryByText("POST") !== null).toBe(true);
+    expect(screen.getByText("/v1/traces/ingest").getBoundingClientRect().left).toBeGreaterThan(
+      screen.getByText("/v1/traces").getBoundingClientRect().left,
+    );
+    expect(screen.getByText("POST").getBoundingClientRect().left).toBeGreaterThan(
+      screen.getByText("/v1/traces/ingest").getBoundingClientRect().left,
+    );
+    expect(screen.getByText("CONNECT").getBoundingClientRect().left).toBeGreaterThan(
+      screen.getByText("https://api.example.com:443").getBoundingClientRect().left,
+    );
+    await page.getByRole("button", { name: "折叠 /v1/traces", exact: true }).click();
+    expect(screen.queryByText("POST")).toBeNull();
+    expect(screen.getByText("CONNECT")).toBeTruthy();
+    await page.getByRole("button", { name: "展开 /v1/traces", exact: true }).click();
+    await page
+      .getByRole("button", { name: "将 http://api.example.com:80/v1 加入白名单", exact: true })
+      .click();
+    await page.getByRole("button", { name: "路径前缀", exact: true }).click();
+    expect(screen.getByRole("textbox", { name: "请求路径" }).getAttribute("value")).toBe("/v1");
+    expect(screen.getByRole("textbox", { name: "HTTP 方法" }).getAttribute("value")).toBe("");
+    await page.getByRole("button", { name: "加入白名单", exact: true }).click();
+    await expect.poll(() => fixture.addRule.mock.calls.length).toBe(1);
+    expect(fixture.addRule.mock.lastCall![0].path).toEqual({ type: "prefix", value: "/v1" });
+    expect(fixture.addRule.mock.lastCall![0].methods).toBeUndefined();
+    await page
+      .getByRole("button", {
+        name: "将 POST http://api.example.com:80/v1/traces/ingest 加入黑名单",
+        exact: true,
+      })
+      .click();
+    expect(screen.getByRole("textbox", { name: "HTTP 方法" }).getAttribute("value")).toBe("POST");
+    await page.getByRole("button", { name: "加入黑名单", exact: true }).click();
+    await expect.poll(() => fixture.addRule.mock.calls.length).toBe(2);
+    expect(fixture.addRule.mock.lastCall![0].path).toEqual({
+      type: "exact",
+      value: "/v1/traces/ingest",
+    });
+    await page
+      .getByRole("button", {
+        name: "将 CONNECT https://api.example.com:443/ 加入白名单",
+        exact: true,
+      })
+      .click();
+    expect(screen.queryByRole("textbox", { name: "请求路径" })).toBeNull();
+    expect(
+      screen.getByText("HTTPS CONNECT 仅能看到主机和端口，无法匹配加密后的方法和路径。"),
+    ).toBeTruthy();
+    await page.getByRole("button", { name: "取消", exact: true }).click();
+    await page.getByRole("button", { name: "删除并忽略子节点", exact: true }).first().click();
+    expect(screen.getByText("原始请求（最近一次）")).toBeTruthy();
+    expect(screen.queryByText("POST")).toBeNull();
+    mounted.unmount();
+    mount(types());
+    await expect
+      .poll(() => screen.queryByRole("button", { name: "恢复子节点" }) !== null)
+      .toBe(true);
+    expect(screen.queryByText("POST")).toBeNull();
+    await page.getByRole("button", { name: "恢复子节点", exact: true }).click();
+    expect(screen.getByText("POST")).toBeTruthy();
+    await page.screenshot({ path: "/tmp/paseo-proxy-path-tree.png" });
+    localStorage.clear();
+  });
+
   it("collects all type pages, paginates locally, exports all matches and filters by HTTP path", async () => {
     mount(types());
     await expect.poll(() => fixture.list.mock.calls.length).toBe(2);
@@ -132,20 +249,22 @@ describe("external proxy request pages", () => {
       kind: "external_proxy",
       view: "types",
     });
-    expect(screen.getAllByRole("button", { name: /加入白名单$/ })).toHaveLength(10);
+    expect(screen.getAllByRole("button", { name: /将 GET .*加入白名单$/ })).toHaveLength(10);
     await page.getByRole("button", { name: "下一页", exact: true }).click();
-    expect(screen.getAllByRole("button", { name: /加入白名单$/ })).toHaveLength(3);
+    expect(screen.getAllByRole("button", { name: /将 GET .*加入白名单$/ })).toHaveLength(3);
     await page.getByRole("button", { name: "下载", exact: true }).click();
     await expect.poll(() => fixture.download.mock.calls.length).toBe(1);
     expect(JSON.parse(fixture.download.mock.lastCall![0].content).requestTypes).toHaveLength(13);
     expect(fixture.download.mock.lastCall![0].fileName).toContain("external-proxy");
     await page.getByRole("button", { name: "20", exact: true }).click();
     expect(screen.getByText("第 1 页")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: /加入白名单$/ })).toHaveLength(13);
+    expect(screen.getAllByRole("button", { name: /将 GET .*加入白名单$/ })).toHaveLength(13);
     await page.getByPlaceholder("HTTP 方法、主机或路径").fill("/v1/orders/12");
     await page.getByRole("button", { name: "查询", exact: true }).click();
     await expect.poll(() => fixture.list.mock.lastCall?.[0].query).toBe("/v1/orders/12");
-    await expect.poll(() => screen.getAllByRole("button", { name: /加入白名单$/ }).length).toBe(1);
+    await expect
+      .poll(() => screen.getAllByRole("button", { name: /将 GET .*加入白名单$/ }).length)
+      .toBe(1);
     await page.getByRole("button", { name: "刷新", exact: true }).click();
     await expect.poll(() => fixture.list.mock.calls.length).toBe(4);
   });

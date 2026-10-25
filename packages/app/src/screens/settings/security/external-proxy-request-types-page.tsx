@@ -12,17 +12,20 @@ import { SettingsGroup } from "@/screens/settings/settings-group";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { downloadTextFile } from "@/utils/download-text-file";
-import {
-  createHttpRuleFromHistory,
-  securityRequestProjectLabel,
-} from "./security-request-history-model";
+import { securityRequestProjectLabel } from "./security-request-history-model";
 import { SecurityRequestPaginationControls } from "./security-request-pagination-controls";
 import { SecurityRequestPageHeader } from "./security-request-page-navigation";
 import { serializeSecurityRequestTypeExport } from "./security-request-type-export";
 import { paginateSecurityRequestTypeTree } from "./security-request-type-pagination";
-import { buildSecurityRequestTypeTree } from "./security-request-type-tree";
+import {
+  applyIgnoredChildNodes,
+  type SecurityRequestTypeTreeNode,
+} from "./security-request-type-tree";
+import { buildHttpRequestTypeTree } from "./security-http-request-type-tree";
 import { SecurityRequestTypeTreeList } from "./security-request-type-tree-list";
 import { SecurityHttpRuleDialog } from "./security-http-rule-dialog";
+import { createHttpTreeRuleDraft } from "./security-http-rule-dialog-model";
+import { useSecurityRequestTypePreferences } from "./use-security-request-type-preferences";
 import { useSecurityRequestTypes } from "./use-security-request-types";
 
 export interface ExternalProxyRequestTypesPageProps {
@@ -33,11 +36,14 @@ export interface ExternalProxyRequestTypesPageProps {
   onAddRule(rule: ProjectHttpPermissionRuleDraft): Promise<void> | void;
 }
 
-const ignoredNodeIds = new Set<string>();
-function ignoreChildren() {}
-
 export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPageProps) {
   const supported = useHostFeature(props.serverId, "securityRequestHistory");
+  const preferences = useSecurityRequestTypePreferences({
+    serverId: props.serverId,
+    scope: props.scope,
+    projectId: props.projectId,
+    kind: "external_proxy",
+  });
   const { projects } = useProjects({ enabled: supported && props.scope === "global" });
   const projectNames = useMemo(() => {
     const names = new Map<string, string>();
@@ -67,8 +73,12 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
     enabled: supported,
   });
   const tree = useMemo(
-    () => buildSecurityRequestTypeTree(requestTypes.summaries),
-    [requestTypes.summaries],
+    () =>
+      applyIgnoredChildNodes(
+        buildHttpRequestTypeTree(requestTypes.summaries),
+        preferences.ignoredNodeIds,
+      ),
+    [requestTypes.summaries, preferences.ignoredNodeIds],
   );
   const pagination = useMemo(
     () => paginateSecurityRequestTypeTree(tree, page, pageSize),
@@ -101,7 +111,11 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
     [pagination.totalPages],
   );
   const openRuleDialog = useCallback(
-    (action: "allow" | "deny", requestType: SecurityRequestType) => {
+    (
+      action: "allow" | "deny",
+      requestType: SecurityRequestType,
+      scope?: SecurityRequestTypeTreeNode["httpRuleScope"],
+    ) => {
       setActionError(null);
       setNotice(null);
       if (requestType.kind !== "http") {
@@ -109,14 +123,21 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
         return;
       }
       setPendingRule(
-        createHttpRuleFromHistory(
+        createHttpTreeRuleDraft(
           requestType,
           action,
           `history-http-${action}-${Date.now().toString(36)}`,
+          scope ?? "exact",
         ),
       );
     },
     [],
+  );
+  const setIgnoreChildren = useCallback(
+    (nodeId: string, ignored: boolean) => {
+      void preferences.setIgnoreChildren(nodeId, ignored).catch(() => undefined);
+    },
+    [preferences],
   );
   const closeRuleDialog = useCallback(() => {
     if (!actionPending) setPendingRule(null);
@@ -196,7 +217,7 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
       <SecurityRequestPageHeader title="外部代理请求类型" onBack={props.onBack} />
       <SettingsGroup
         title="外部代理请求类型"
-        info={`汇总最近 ${requestTypes.retentionDays} 天的外部代理请求类型。关闭黑白名单时仍可查看，并据此准备规则。`}
+        info={`汇总最近 ${requestTypes.retentionDays} 天的外部代理请求类型，按主机和路径展开，HTTP 方法位于最底层。每页条数按主机计算。关闭黑白名单时仍可查看。`}
       >
         {!supported ? (
           <SettingsSection title="功能不可用">
@@ -225,11 +246,11 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
               </View>
             </SettingsSection>
             <SettingsSection title="请求类型" trailing={actions} flush>
-              {actionError || requestTypes.error ? (
+              {actionError || requestTypes.error || preferences.error ? (
                 <Alert
                   variant="error"
                   title="请求类型操作失败"
-                  description={actionError ?? requestTypes.error ?? "未知错误"}
+                  description={actionError ?? requestTypes.error ?? preferences.error ?? "未知错误"}
                 />
               ) : null}
               {notice ? <Text style={styles.notice}>{notice}</Text> : null}
@@ -241,11 +262,11 @@ export function ExternalProxyRequestTypesPage(props: ExternalProxyRequestTypesPa
                 <SecurityRequestTypeTreeList
                   tree={pagination.tree}
                   actionDisabled={actionPending}
-                  ignoredNodeIds={ignoredNodeIds}
-                  ignoreChildrenDisabled
+                  ignoredNodeIds={preferences.ignoredNodeIds}
+                  ignoreChildrenDisabled={!preferences.isLoaded || preferences.isSaving}
                   projectLabel={projectLabel}
                   onAddRule={openRuleDialog}
-                  onSetIgnoreChildren={ignoreChildren}
+                  onSetIgnoreChildren={setIgnoreChildren}
                 />
               )}
               <SecurityRequestPaginationControls

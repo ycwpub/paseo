@@ -17,7 +17,11 @@ export interface SecurityRequestTypeTreeListProps {
   ignoredNodeIds: ReadonlySet<string>;
   ignoreChildrenDisabled: boolean;
   projectLabel(summary: SecurityRequestTypeSummary): string | null;
-  onAddRule(action: "allow" | "deny", requestType: SecurityRequestType): void;
+  onAddRule(
+    action: "allow" | "deny",
+    requestType: SecurityRequestType,
+    httpScope?: SecurityRequestTypeTreeNode["httpRuleScope"],
+  ): void;
   onSetIgnoreChildren(nodeId: string, ignored: boolean): void;
 }
 
@@ -36,7 +40,8 @@ function RuleActions(props: {
   label: string;
   requestType: SecurityRequestType;
   disabled: boolean;
-  onAddRule(action: "allow" | "deny", requestType: SecurityRequestType): void;
+  httpScope?: SecurityRequestTypeTreeNode["httpRuleScope"];
+  onAddRule: SecurityRequestTypeTreeListProps["onAddRule"];
 }) {
   return (
     <View style={styles.actions}>
@@ -45,7 +50,7 @@ function RuleActions(props: {
         variant="outline"
         disabled={props.disabled}
         accessibilityLabel={`将 ${props.label} 加入白名单`}
-        onPress={() => props.onAddRule("allow", props.requestType)}
+        onPress={() => props.onAddRule("allow", props.requestType, props.httpScope)}
       >
         加入白名单
       </Button>
@@ -54,7 +59,7 @@ function RuleActions(props: {
         variant="outline"
         disabled={props.disabled}
         accessibilityLabel={`将 ${props.label} 加入黑名单`}
-        onPress={() => props.onAddRule("deny", props.requestType)}
+        onPress={() => props.onAddRule("deny", props.requestType, props.httpScope)}
       >
         加入黑名单
       </Button>
@@ -105,6 +110,14 @@ function FlatSummaryRow(props: {
   );
 }
 
+function treeRuleLabel(node: SecurityRequestTypeTreeNode): string {
+  if (node.requestType.kind !== "http") return node.label;
+  if (node.label === node.requestType.method.toUpperCase())
+    return securityRequestTypeLabel(node.requestType);
+  const origin = `${node.requestType.protocol}://${node.requestType.host}:${node.requestType.port}`;
+  return node.httpRuleScope === "host" ? origin : `${origin}${node.requestType.path}`;
+}
+
 function CommandNodeRow(props: {
   node: SecurityRequestTypeTreeNode;
   collapsed: ReadonlySet<string>;
@@ -113,7 +126,7 @@ function CommandNodeRow(props: {
   ignoreChildrenDisabled: boolean;
   projectLabel(summary: SecurityRequestTypeSummary): string | null;
   onToggle(nodeId: string): void;
-  onAddRule(action: "allow" | "deny", requestType: SecurityRequestType): void;
+  onAddRule: SecurityRequestTypeTreeListProps["onAddRule"];
   onSetIgnoreChildren(nodeId: string, ignored: boolean): void;
 }) {
   const hasDescendants = props.node.children.length > 0 || props.node.summaries.length > 0;
@@ -152,8 +165,9 @@ function CommandNodeRow(props: {
         <RequestResult allowed={props.node.latestSummary.latestAllowed} />
         {props.node.ruleEligible ? (
           <RuleActions
-            label={props.node.label}
+            label={treeRuleLabel(props.node)}
             requestType={props.node.requestType}
+            httpScope={props.node.httpRuleScope}
             disabled={props.actionDisabled}
             onAddRule={props.onAddRule}
           />
@@ -171,7 +185,11 @@ function CommandNodeRow(props: {
       </View>
       {ignoresChildren ? (
         <View style={styles.originalRequest}>
-          <Text style={settingsStyles.rowHint}>原始指令（最近一次）</Text>
+          <Text style={settingsStyles.rowHint}>
+            {props.node.requestType.kind === "http"
+              ? "原始请求（最近一次）"
+              : "原始指令（最近一次）"}
+          </Text>
           <Text selectable style={styles.originalInstruction}>
             {securityRequestTypeLabel(props.node.latestSummary.requestType)}
           </Text>

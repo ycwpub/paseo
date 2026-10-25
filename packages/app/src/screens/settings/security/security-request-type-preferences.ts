@@ -1,3 +1,5 @@
+import type { SecurityRequestHistoryKind } from "@getpaseo/protocol/messages";
+
 export interface SecurityRequestTypePreferenceStorage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
@@ -7,12 +9,14 @@ export function securityRequestTypePreferenceKey(input: {
   serverId: string;
   scope: "global" | "project";
   projectId?: string;
+  kind?: SecurityRequestHistoryKind;
 }): string {
   return [
     "paseo:security-request-type-ignored-children:v1",
     encodeURIComponent(input.serverId),
     input.scope,
     encodeURIComponent(input.projectId ?? ""),
+    ...(input.kind === "external_proxy" ? ["external_proxy"] : []),
   ].join(":");
 }
 

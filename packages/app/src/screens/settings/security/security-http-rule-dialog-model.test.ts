@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createHttpRuleFromHistory, hasEquivalentHttpRule } from "./security-request-history-model";
-import { buildHttpRuleDraft, httpRuleDialogFields } from "./security-http-rule-dialog-model";
+import {
+  buildHttpRuleDraft,
+  createHttpTreeRuleDraft,
+  httpRuleDialogFields,
+} from "./security-http-rule-dialog-model";
 
 const source = createHttpRuleFromHistory(
   {
@@ -16,6 +20,26 @@ const source = createHttpRuleFromHistory(
 );
 
 describe("HTTP rules from request types", () => {
+  it("preselects host/path/method scopes and allows all methods for a path", () => {
+    const type = {
+      kind: "http" as const,
+      protocol: "http" as const,
+      host: "api.example.com",
+      port: 8080,
+      method: "POST",
+      path: "/v1",
+    };
+    const host = createHttpTreeRuleDraft(type, "allow", "host", "host");
+    expect(httpRuleDialogFields(host).scope).toBe("host");
+    const path = createHttpTreeRuleDraft(type, "deny", "path", "prefix");
+    expect(path.path).toEqual({ type: "prefix", value: "/v1" });
+    expect(path.methods).toBeUndefined();
+    expect(buildHttpRuleDraft(path, httpRuleDialogFields(path)).methods).toBeUndefined();
+    const method = createHttpTreeRuleDraft(type, "allow", "method", "exact");
+    expect(method.methods).toEqual(["POST"]);
+    expect(method.path).toEqual({ type: "exact", value: "/v1" });
+  });
+
   it("supports edited exact requests, path prefixes and whole hosts", () => {
     const fields = httpRuleDialogFields(source);
     const exact = buildHttpRuleDraft(source, {

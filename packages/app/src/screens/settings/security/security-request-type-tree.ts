@@ -1,5 +1,6 @@
 import {
   extractToolCommandHierarchy,
+  type SecurityRequestType,
   type SecurityRequestTypeSummary,
   type SecurityToolRequestType,
 } from "@getpaseo/protocol/messages";
@@ -12,7 +13,8 @@ export interface SecurityRequestTypeTreeNode {
   ruleEligible: boolean;
   count: number;
   latestSummary: SecurityRequestTypeSummary;
-  requestType: SecurityToolRequestType;
+  requestType: SecurityRequestType;
+  httpRuleScope?: "host" | "prefix" | "exact";
   children: SecurityRequestTypeTreeNode[];
   summaries: SecurityRequestTypeSummary[];
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import type { SecurityRequestHistoryKind } from "@getpaseo/protocol/messages";
 import {
   loadIgnoredChildNodeIds,
   saveIgnoredChildNodeIds,
@@ -10,11 +11,12 @@ export function useSecurityRequestTypePreferences(input: {
   serverId: string;
   scope: "global" | "project";
   projectId?: string;
+  kind?: SecurityRequestHistoryKind;
 }) {
-  const { projectId, scope, serverId } = input;
+  const { projectId, scope, serverId, kind } = input;
   const key = useMemo(
-    () => securityRequestTypePreferenceKey({ serverId, scope, projectId }),
-    [projectId, scope, serverId],
+    () => securityRequestTypePreferenceKey({ serverId, scope, projectId, kind }),
+    [projectId, scope, serverId, kind],
   );
   const [ignoredNodeIds, setIgnoredNodeIds] = useState<Set<string>>(new Set());
   const [isLoaded, setIsLoaded] = useState(false);

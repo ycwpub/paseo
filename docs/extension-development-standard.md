@@ -349,6 +349,13 @@ load all filtered server pages before local pagination and JSON export; their ca
 history kind. Adding an HTTP type opens an editable exact-request, path-prefix or whole-host rule
 dialog before appending to the draft. Whole-host rules retain protocol and port; CONNECT offers
 host scope only. Preserve disabled-enforcement access and reject equivalent edited rules.
+HTTP types use an origin-rooted path tree: cumulative raw path segments lead to HTTP method leaves,
+while CONNECT is a direct origin child. Aggregate count/latest state across descendants, keep the
+whole origin subtree on one page, and preserve repeated/trailing/encoded slashes. Reuse expand,
+collapse and persistent ignore/restore interactions; HTTP preference keys remain separate from
+existing tool keys. Origin rules default to host scope, paths to prefix scope with all methods,
+and method leaves to exact scope; CONNECT must still use host scope. Ignored HTTP nodes show the
+latest original request instead of the tool-instruction label.
 
 External proxy history collection is independent of the enforcement switch. While enforcement is
 off, new Project Agent, terminal and Workflow launches receive authenticated proxy environment

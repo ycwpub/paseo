@@ -11,6 +11,8 @@
 
 - [Agent 生命周期](./agent-lifecycle.md)
 - [系统架构](./architecture.md)
+- [Project 调用权限](./project-call-permissions.md)
+- [字节版桌面测试](./desktop-testing.md)
 - [内置工具与 Bash 定时任务](./builtin-tools.md)
 - [Argos 排查流程对齐规范](./argos-troubleshooting-alignment.md)
 - [Bamboo 排查流程对齐规范](./bamboo-troubleshooting-alignment.md)

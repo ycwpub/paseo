@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { isThinIntegration } from "./thin-integration.mjs";
 import {
   collectUpstreamOwnedChanges,
   excludeEquivalentRestoredDeletions,
@@ -24,12 +25,36 @@ function listUpstreamPaths(upstream) {
   return new Set(git(["ls-tree", "-r", "--name-only", "-z", upstream]).split("\0").filter(Boolean));
 }
 
-function readChanges(options) {
-  const args = ["diff", "--name-status", "-z", "--find-renames"];
-  if (options.cached) args.push("--cached");
-  args.push(options.upstream);
-  const changes = parseNameStatus(git(args));
-  if (options.cached) return changes;
+function regularAddedPaths(compare, changes) {
+  const additions = new Set(
+    changes.filter(({ status }) => status === "A").map(({ paths }) => paths[0]),
+  );
+  const fields = git(["diff", "--raw", "-z", "--diff-filter=A", "--no-renames", ...compare]).split(
+    "\0",
+  );
+  const regular = new Set();
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const [metadata, path] = fields.slice(index, index + 2);
+    if (/^:000000 100(?:644|755) /u.test(metadata) && additions.has(path)) regular.add(path);
+  }
+  return regular;
+}
+
+function comparison(options) {
+  if (options.ref) {
+    return [
+      options.upstream,
+      git(["rev-parse", "--verify", "--end-of-options", `${options.ref}^{commit}`]).trim(),
+    ];
+  }
+  return [...(options.cached ? ["--cached"] : []), options.upstream];
+}
+
+function readChanges(options, compare) {
+  const changes = parseNameStatus(
+    git(["diff", "--name-status", "-z", "--find-renames", ...compare]),
+  );
+  if (options.cached || options.ref) return changes;
 
   return excludeEquivalentRestoredDeletions(changes, (path) => {
     if (!existsSync(path)) return false;
@@ -43,15 +68,70 @@ function readChanges(options) {
   });
 }
 
+function readComparedSource(path, options, compare) {
+  if (options.ref) return git(["show", `${compare[1]}:${path}`]);
+  if (options.cached) return git(["show", `:${path}`]);
+  return readFileSync(path, "utf8");
+}
+
+function exemptThinIntegrations(changes, upstreamPaths, options, compare) {
+  const addedPaths = regularAddedPaths(compare, changes);
+  const trackedPaths = options.ref
+    ? listUpstreamPaths(compare[1])
+    : new Set(git(["ls-files", "-z"]).split("\0").filter(Boolean));
+  // Keep baseline candidates in the ambiguity check too, including moves away from old paths.
+  const knownPaths = new Set([...upstreamPaths, ...trackedPaths]);
+  const modified = new Set(
+    changes.filter(({ status }) => status === "M").map(({ paths }) => paths[0]),
+  );
+  const exempt = new Set();
+  const stats = git(["diff", "--numstat", "-z", "--no-renames", ...compare]);
+  for (const entry of stats.split("\0")) {
+    const match = /^([1-4])\t0\t(.+)$/su.exec(entry);
+    if (!match) continue;
+    const [, additions, path] = match;
+    if (
+      !modified.has(path) ||
+      !upstreamPaths.has(path) ||
+      git(["--literal-pathspecs", "diff", "--summary", ...compare, "--", path]).trim()
+    )
+      continue;
+    const before = git(["show", `${options.upstream}:${path}`]);
+    const after = readComparedSource(path, options, compare);
+    if (
+      isThinIntegration({
+        path,
+        before,
+        after,
+        addedPaths,
+        knownPaths,
+        additions: Number(additions),
+        deletions: 0,
+      })
+    ) {
+      exempt.add(path);
+      console.log(`feature_paseo thin integration exempt (${additions} lines): ${path}`);
+    }
+  }
+  return changes.filter(({ status, paths }) => status !== "M" || !exempt.has(paths[0]));
+}
+
 function main() {
   const options = parseFileBudgetArguments(process.argv.slice(2));
-  if (currentBranch() !== "feature_paseo") {
+  if (!options.ref && currentBranch() !== "feature_paseo") {
     console.log("feature_paseo file budget: skipped outside feature_paseo");
     return;
   }
 
   const upstreamPaths = listUpstreamPaths(options.upstream);
-  const modifiedPaths = new Set(collectUpstreamOwnedChanges(readChanges(options), upstreamPaths));
+  const compare = comparison(options);
+  const changes = exemptThinIntegrations(
+    readChanges(options, compare),
+    upstreamPaths,
+    options,
+    compare,
+  );
+  const modifiedPaths = new Set(collectUpstreamOwnedChanges(changes, upstreamPaths));
   const sortedModifiedPaths = [...modifiedPaths].sort();
   const summary = `${sortedModifiedPaths.length}/${options.maxModified}`;
 

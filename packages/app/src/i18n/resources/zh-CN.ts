@@ -143,13 +143,6 @@ export const zhCN: TranslationResources = {
       openReview: "打开 review 附件",
       removeReview: "移除 review 附件",
     },
-    queue: {
-      edit: "编辑排队消息",
-      editing: "正在编辑排队消息",
-      cancelEdit: "取消编辑排队消息",
-      remove: "删除排队消息",
-      steer: "立即引导",
-    },
     errors: {
       failedToSend: "发送消息失败",
       failedToCreateAgent: "创建 Agent 失败",
@@ -1908,8 +1901,6 @@ export const zhCN: TranslationResources = {
     hostSections: {
       projects: "项目",
       connections: "连接",
-      security: "安全",
-      hooks: "Hooks（钩子）",
       agents: "Agents",
       metadata: "元数据",
       workspaces: "Workspaces",

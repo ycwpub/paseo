@@ -66,10 +66,14 @@ export function parseFileBudgetArguments(argv) {
       case "--cached":
         options.cached = true;
         break;
+      case "--ref":
+        options.ref = requireValue(argv, ++index, argument);
+        break;
       default:
         throw new Error(`Unknown argument: ${argument}`);
     }
   }
+  if (options.cached && options.ref) throw new Error("--cached and --ref are mutually exclusive");
 
   return options;
 }

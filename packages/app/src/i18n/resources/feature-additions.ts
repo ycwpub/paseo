@@ -28,6 +28,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "Editing queued message",
         edit: "Edit queued message",
         save: "Save queued message",
         cancelEdit: "Cancel editing queued message",
@@ -207,6 +208,10 @@ export const featureTranslationAdditions = {
       },
     },
     settings: {
+      hostSections: {
+        security: "Security",
+        hooks: "Hooks",
+      },
       notifications: {
         islandWorking: "Working on the task...",
         dockTest: "Test Dock alert",
@@ -504,6 +509,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "جارٍ تحرير الرسالة في قائمة الانتظار",
         edit: "تحرير الرسالة في قائمة الانتظار",
         save: "حفظ الرسالة في قائمة الانتظار",
         cancelEdit: "إلغاء تحرير الرسالة",
@@ -955,6 +961,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "Editando mensaje en cola",
         edit: "Editar mensaje en cola",
         save: "Guardar mensaje en cola",
         cancelEdit: "Cancelar edición del mensaje",
@@ -1408,6 +1415,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "Modification du message en file d'attente",
         edit: "Modifier le message en file d'attente",
         save: "Enregistrer le message en file d'attente",
         cancelEdit: "Annuler la modification du message",
@@ -1862,6 +1870,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "キューのメッセージを編集中",
         edit: "キューのメッセージを編集",
         save: "キューのメッセージを保存",
         cancelEdit: "メッセージの編集をキャンセル",
@@ -2312,6 +2321,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "대기 중인 메시지 편집 중",
         edit: "Edit queued message",
         save: "Save queued message",
         cancelEdit: "Cancel editing queued message",
@@ -2763,6 +2773,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "Editando mensagem na fila",
         edit: "Editar mensagem na fila",
         save: "Salvar mensagem na fila",
         cancelEdit: "Cancelar edição da mensagem",
@@ -3216,6 +3227,7 @@ export const featureTranslationAdditions = {
         removeSkill: "Remove skill {{name}} from this session",
       },
       queue: {
+        editing: "Редактирование сообщения из очереди",
         edit: "Изменить сообщение в очереди",
         save: "Сохранить сообщение в очереди",
         cancelEdit: "Отменить редактирование сообщения",
@@ -3668,6 +3680,7 @@ export const featureTranslationAdditions = {
         removeSkill: "从本次会话移除 技能 {{name}}",
       },
       queue: {
+        editing: "正在编辑排队消息",
         edit: "编辑排队消息",
         save: "保存排队消息",
         cancelEdit: "取消编辑排队消息",
@@ -3840,6 +3853,10 @@ export const featureTranslationAdditions = {
       },
     },
     settings: {
+      hostSections: {
+        security: "安全",
+        hooks: "Hooks（钩子）",
+      },
       notifications: {
         islandWorking: "正在处理任务...",
       },

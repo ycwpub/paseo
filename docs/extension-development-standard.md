@@ -83,6 +83,11 @@ removed once the branch reaches the 100-file target.
   feature-owned files.
 - Keep upstream-owned files as stable, auditable thin imports, exports, route entries,
   registrations, or adapters. They must not become a second home for branch business logic.
+- An existing JS or TS file is exempt when the entire diff adds one to four lines solely to
+  connect a new, Git-tracked module. The checker recognizes standalone relative imports or
+  re-exports, a direct call to a newly imported binding, and a simple JSX mount of a newly imported
+  component. It counts replacements, added logic, connections to existing or renamed modules,
+  and diffs of five or more lines.
 - Move an existing block into a new module before extending it when the block belongs to a
   `feature_paseo` capability.
 - Put branch-owned regression cases in a sibling
@@ -102,6 +107,10 @@ worktree-wide check directly while developing:
 ```bash
 node scripts/check-upstream-file-budget.mjs
 ```
+
+To check a candidate commit or branch before merging, run
+`node scripts/check-upstream-file-budget.mjs --ref <commit-or-branch>`.
+Each exempt path is printed so it can be reviewed alongside the count.
 
 When the branch is deliberately rebased onto a newer upstream, update the fixed SHA in
 `scripts/upstream-file-budget.mjs` and this document in the same audited change. A temporary

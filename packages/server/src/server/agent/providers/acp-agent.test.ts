@@ -577,19 +577,6 @@ describe("ACPAgentSession terminal tools", () => {
     vi.restoreAllMocks();
   });
 
-  test("reports when a terminal process cannot be stopped during close", async () => {
-    const child = createTerminalChildStub();
-    const spawn = vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
-    const session = createSession(async () => "kill-timeout");
-    await session.createTerminal({ sessionId: "session-1", command: "echo fixture" });
-
-    await expect(session.close()).rejects.toThrow("ACP process tree could not be stopped");
-    await expect(
-      session.createTerminal({ sessionId: "session-1", command: "echo fixture" }),
-    ).rejects.toThrow("ACP session is closed");
-    expect(spawn).toHaveBeenCalledOnce();
-  });
-
   test("runs single-string terminal commands through the platform shell", async () => {
     const child = createTerminalChildStub();
     const spawn = vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);

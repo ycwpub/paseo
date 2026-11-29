@@ -143,13 +143,6 @@ export const es: TranslationResources = {
       openReview: "Abrir archivo adjunto de reseña",
       removeReview: "Eliminar archivo adjunto de reseña",
     },
-    queue: {
-      edit: "Editar mensaje en cola",
-      editing: "Editando mensaje en cola",
-      cancelEdit: "Cancelar edición del mensaje en cola",
-      remove: "Eliminar mensaje en cola",
-      steer: "Dirigir ahora",
-    },
     errors: {
       failedToSend: "No se pudo enviar el mensaje",
       failedToCreateAgent: "No se pudo crear el agente",
@@ -1975,8 +1968,6 @@ export const es: TranslationResources = {
     hostSections: {
       projects: "Proyectos",
       connections: "Conexiones",
-      security: "Security",
-      hooks: "Hooks",
       agents: "Agents",
       metadata: "Metadatos",
       workspaces: "Workspaces",

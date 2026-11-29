@@ -2,6 +2,8 @@
 
 Project 调用权限控制 Project 内 Agent、Workflow 和插件可以调用的下游 RPC、MCP Tool
 及 HTTP 目标。权限判断必须发生在 daemon 或操作系统执行边界；提示词不构成权限边界。
+Project 授权器先解析 Workspace 的归属，再由策略引擎判断请求是否可以执行。要求严格隔离但
+完整 Provider 进程树无法隔离时，Agent 启动返回 `PROJECT_STRICT_NETWORK_UNAVAILABLE`。
 
 ## 策略
 

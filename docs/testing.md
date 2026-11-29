@@ -144,13 +144,6 @@ Run it locally with the same command owned by the Ubuntu `desktop-tests` require
 npm run test:e2e:browser-tabs --workspace=@getpaseo/desktop
 ```
 
-Use `-- --managed-egress` to run the browser network regression. It opens the internal browser
-through the Agent tool catalogue, toggles Host enforcement, and checks both the fixture upstream
-and the persisted Project audit. It also checks that a previously advertised external workflow is
-unavailable while enforcement is enabled. This mode needs a Host with Project network isolation
-and the supported Claude provider installed; it creates an idle managed Agent without sending
-a model request.
-
 ## Test organization
 
 - Collocate tests with implementation: `thing.ts` + `thing.test.ts`
@@ -200,30 +193,6 @@ Test suites in this repo are heavy. Running them in bulk freezes the machine, es
 - The app Playwright harness boots on Windows as well as POSIX. Spawn Node entrypoints through `process.execPath`, not `npx` or `node_modules/.bin` shims: Node refuses to spawn `.cmd` or `.bat` without `shell: true`, and shell mode concatenates argv without escaping and sends kill signals to `cmd.exe` instead of the real child.
 - Teardown kills the process tree, because a Windows signal reaches only the direct child and leaves forked workers holding the listening port.
 - The `asdf`-backed local Elixir relay stays POSIX-only, so the `relay-deployment` Playwright project is unavailable on Windows.
-
-### Bounded desktop test-build workflow
-
-Do not run `npm run test` before building a local test app. It walks every workspace and includes suites that bind loopback ports, spawn Git worktrees, start daemons, or resolve test dependencies. In a restricted runner, one denied capability can turn into hundreds of per-test timeouts.
-
-Use this sequence:
-
-1. Run `npm run typecheck`.
-2. Run `npm run lint`.
-3. Run only changed and directly related Vitest files with `--bail=1`.
-4. Build with `npm run build:test --workspace=@getpaseo/desktop`.
-5. Install the generated `packages/desktop/release-test/mac-arm64/Paseo-Feishu-Test.app`.
-6. Restart the test app and its desktop-managed daemon.
-7. Run `node packages/desktop/e2e/packaged-app-smoke.js --app /Applications/Paseo-Feishu-Test.app` outside a restricted sandbox. The smoke test must be allowed to launch Electron and listen on loopback ports.
-
-Treat every long-running step as bounded:
-
-- Check output at least once per minute.
-- If a build produces no new output for five minutes, inspect the active child command before waiting longer.
-- Stop a test immediately when it reports `listen EPERM`, `operation not permitted 127.0.0.1`, or `ENOTFOUND registry.npmjs.org`. Do not wait for the remaining test cases to repeat the same timeout.
-- A test failure caused by denied loopback or package-registry access does not justify retrying the same command in the same sandbox. Run the required focused test with the needed permissions, or defer the full suite to CI.
-- Record separately whether typecheck, focused tests, packaging, installation, daemon status, and packaged smoke passed. Do not report a stalled full-suite command as a stalled compilation.
-
-Only run the full workspace suite when the user explicitly requests it. Run it in an environment that permits loopback listeners and dependency access, redirect output to a file, and impose an execution deadline. CI remains the default full-suite verifier.
 
 ## Pull-request test routing
 

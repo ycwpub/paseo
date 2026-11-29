@@ -318,10 +318,13 @@
         "no-restricted-imports": "off"
       }
     },
+    // Apply the same legacy rules at each installed location of these Bamboo scripts.
     {
       "files": [
         "skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-runner.mjs",
         "skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-workflow.mjs",
+        ".agents/skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-runner.mjs",
+        ".agents/skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-workflow.mjs",
         ".claude/skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-runner.mjs",
         ".claude/skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-workflow.mjs",
         ".trae/skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-runner.mjs",

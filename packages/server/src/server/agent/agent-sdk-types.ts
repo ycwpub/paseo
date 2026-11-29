@@ -617,6 +617,14 @@ export interface AgentSessionConfig {
 export interface AgentLaunchContext {
   agentId?: string;
   env?: Record<string, string>;
+  /** No provider-discovered MCP, external browsers or delegated network tools. */
+  managedDelegatedEgress?: true;
+  managedModel?: {
+    stateDir: string;
+    acquire(options?: {
+      allowPaseoBrowser?: true;
+    }): import("../project-call-permissions/managed-model-gateway.js").ManagedModelLease;
+  };
   /**
    * Runtime-only Project policy boundary. Providers must invoke this before
    * executing each tool and must treat failures as denials.
@@ -764,6 +772,8 @@ export interface ResolveAgentDefaultModeInput {
 export interface AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
+  /** Opt in only when create, resume and import honor the managed egress launch contract. */
+  readonly supportsManagedDelegatedEgress?: true;
   createSession(
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,

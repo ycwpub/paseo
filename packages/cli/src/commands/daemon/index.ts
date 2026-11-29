@@ -6,6 +6,7 @@ import { runRestartCommand } from "./restart.js";
 import { runSetPasswordCommand } from "./set-password.js";
 import { pairCommand } from "./pair.js";
 import { runDaemonReloadCommand } from "./reload.js";
+import { runDaemonHttpsTrustCommand } from "./https-trust.js";
 import { createRelayCommand } from "./relay.js";
 import { createClientAccessCommand } from "./client-access.js";
 import { withOutput } from "../../output/index.js";
@@ -32,6 +33,10 @@ export function createDaemonCommand(): Command {
   addJsonOption(daemon.command("status").description("Show local daemon status"))
     .option("--home <path>", "Paseo home directory (default: ~/.paseo)")
     .action(withOutput(runStatusCommand));
+
+  addJsonOption(daemon.command("https-trust").description("Inspect the local Host HTTPS proxy CA"))
+    .option("--home <path>", "Paseo home directory (default: ~/.paseo)")
+    .action(withOutput(runDaemonHttpsTrustCommand));
 
   addJsonOption(daemon.command("stop").description("Stop the local daemon"))
     .option("--home <path>", "Paseo home directory (default: ~/.paseo)")

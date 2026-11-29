@@ -73,7 +73,7 @@ export interface DaemonSessionOptions {
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   logger: pino.Logger;
   hubRelationships?: HubRelationshipManagement;
-  reloadConfig: () => DaemonConfigReloadResult;
+  reloadConfig: () => DaemonConfigReloadResult | Promise<DaemonConfigReloadResult>;
   bytedcliLarkAuthService?: Pick<
     BytedcliLarkAuthService,
     "getStatus" | "startAuthorization" | "verifyAuthorization"
@@ -102,7 +102,7 @@ export class DaemonSession {
   private readonly logger: pino.Logger;
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
-  private readonly reloadConfig: () => DaemonConfigReloadResult;
+  private readonly reloadConfig: () => DaemonConfigReloadResult | Promise<DaemonConfigReloadResult>;
   private readonly bytedcliLarkAuthService:
     | Pick<BytedcliLarkAuthService, "getStatus" | "startAuthorization" | "verifyAuthorization">
     | undefined;
@@ -189,13 +189,13 @@ export class DaemonSession {
     }
   }
 
-  handleConfigReloadRequest(
+  async handleConfigReloadRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.config.reload.request" }>,
-  ): void {
+  ): Promise<void> {
     try {
       this.host.emit({
         type: "daemon.config.reload.response",
-        payload: { requestId: msg.requestId, ...this.reloadConfig() },
+        payload: { requestId: msg.requestId, ...(await this.reloadConfig()) },
       });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to reload daemon config");
@@ -297,6 +297,9 @@ export class DaemonSession {
         serverId: this.serverId ?? "",
         version: this.daemonVersion ?? null,
         pid: process.pid,
+        ...(process.connected && pidInfo?.pid === process.ppid
+          ? { supervisorPid: process.ppid }
+          : {}),
         nodePath: process.execPath,
         startedAt: pidInfo?.startedAt ?? null,
         listen: this.daemonRuntimeConfig?.listen ?? null,

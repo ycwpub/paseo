@@ -67,11 +67,13 @@ import {
 import {
   applyInactiveBrowserWebviewViewport,
   prepareBrowserWebview,
+  prepareBrowserWorkspaceEgress,
   presentBrowserWebview,
   rememberBrowserWebviewSize,
   releaseResidentBrowserWebview,
   removeResidentBrowserWebview,
   takeResidentBrowserWebview,
+  type BrowserWebviewProfileHost,
 } from "../resident-webviews";
 import {
   createElementSelectorController,
@@ -606,6 +608,18 @@ export function BrowserPane({
   const isPresentedRef = useRef(isPresented);
   isPresentedRef.current = isPresented;
   const webviewRef = useRef<ElectronWebview | null>(null);
+  const [egress, setEgress] = useState<{
+    browserId: string;
+    serverId: string;
+    workspaceId: string;
+    profile: BrowserWebviewProfileHost;
+  } | null>(null);
+  const profileHost =
+    egress?.browserId === browserId &&
+    egress.serverId === serverId &&
+    egress.workspaceId === workspaceId
+      ? egress.profile
+      : null;
   const webviewHostRef = useRef<HTMLDivElement | null>(null);
   const webviewClipRef = useRef<HTMLElement | null>(null);
   const urlInputRef = useRef<EditingTextInputHandle | null>(null);
@@ -720,7 +734,29 @@ export function BrowserPane({
   }, []);
 
   useEffect(() => {
-    if (!isElectronRuntime()) {
+    if (!isElectronRuntime()) return;
+    let active = true;
+    void prepareBrowserWorkspaceEgress({ browserId, serverId, workspaceId }).then(
+      (profile) => {
+        if (active) setEgress({ browserId, serverId, workspaceId, profile });
+        return undefined;
+      },
+      (error: unknown) => {
+        if (active) {
+          updateBrowser(browserId, {
+            isLoading: false,
+            lastError: error instanceof Error ? error.message : "Browser egress is unavailable.",
+          });
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [browserId, serverId, workspaceId, updateBrowser]);
+
+  useEffect(() => {
+    if (!isElectronRuntime() || !profileHost) {
       return;
     }
 
@@ -743,6 +779,7 @@ export function BrowserPane({
       prepareBrowserWebview(webview, {
         browserId,
         workspaceId,
+        profileHost,
         initialUrl: initialUnsafeNavigationMessage ? "about:blank" : initialUrlRef.current,
       });
     }
@@ -907,7 +944,7 @@ export function BrowserPane({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [browserId, onFocusPane]);
+  }, [browserId, onFocusPane, profileHost]);
 
   useEffect(() => {
     const webview = webviewRef.current;

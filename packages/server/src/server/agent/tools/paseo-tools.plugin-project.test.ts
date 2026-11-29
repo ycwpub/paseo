@@ -16,7 +16,7 @@ const SNAPSHOT: PluginProjectSnapshot = {
   updatedAt: "2026-08-29T00:00:00.000Z",
 };
 
-function createCatalog() {
+function createCatalog(isManagedEgressEnabled?: () => boolean) {
   const getPluginProjectForProject = vi.fn(() => SNAPSHOT);
   const updatePluginProjectForProject = vi.fn(
     async (_projectId: string, update: Record<string, unknown>) => ({
@@ -51,6 +51,7 @@ function createCatalog() {
       updatePluginProjectForProject,
     } as never,
     callerAgentId: "agent_current",
+    isManagedEgressEnabled,
     logger: createTestLogger(),
   });
   return {
@@ -61,6 +62,23 @@ function createCatalog() {
 }
 
 describe("Paseo plugin project tools", () => {
+  it("filters the live catalog and rejects a delegated tool held by an old client", async () => {
+    let managed = false;
+    const { catalog, getPluginProjectForProject } = createCatalog(() => managed);
+    const previous = catalog.getTool("run_workflow");
+    expect(previous).toBeDefined();
+    managed = true;
+    expect(catalog.tools.has("run_workflow")).toBe(false);
+    expect(catalog.getTool("run_workflow")).toBeUndefined();
+    await expect(catalog.executeTool("run_workflow", {})).rejects.toThrow(/Host network policy/);
+    await expect(catalog.executeTool("get_plugin_project", {})).resolves.toMatchObject({
+      structuredContent: { projectId: "prj_current" },
+    });
+    expect(getPluginProjectForProject).toHaveBeenCalledWith("prj_current");
+    managed = false;
+    expect(catalog.getTool("run_workflow")).toBe(previous);
+  });
+
   it("queries the plugin project bound to the caller Agent Project", async () => {
     const { catalog, getPluginProjectForProject } = createCatalog();
 

@@ -227,6 +227,86 @@ class CommandAwareTestAgentClient extends TestAgentClient {
   }
 }
 const logger = createTestLogger();
+
+test("external proxy activation closes old provider sessions and denies unverified provider launches", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-egress-policy-"));
+  const client = new TestAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const original = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
+  const close = vi.spyOn(original.session!, "close");
+  try {
+    await manager.setDelegatedEgressRestricted(true);
+    expect(manager.getAgent(original.id)?.session ?? null).toBeNull();
+    expect(close).toHaveBeenCalledOnce();
+    const config: AgentSessionConfig = { provider: "codex", cwd: workdir };
+    const catalog = vi.spyOn(client, "fetchCatalog");
+    await expect(manager.createAgent(config, undefined, {})).rejects.toThrow(
+      /delegated network tools/i,
+    );
+    expect(catalog).not.toHaveBeenCalled();
+    expect(client.createdConfigs).toHaveLength(1);
+
+    await manager.setDelegatedEgressRestricted(false);
+    await manager.createAgent(config, undefined, {});
+    expect(client.createdConfigs).toHaveLength(2);
+  } finally {
+    for (const agent of manager.listAgents()) {
+      if (agent.session) await manager.closeAgent(agent.id);
+    }
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("external proxy activation reports an in-flight provider it could not revoke", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-egress-racing-launch-"));
+  const config: AgentSessionConfig = { provider: "codex", cwd: workdir };
+  const client = new TestAgentClient();
+  const entered = Promise.withResolvers<void>();
+  const launching = Promise.withResolvers<AgentSession>();
+  vi.spyOn(client, "createSession").mockImplementation(() => {
+    entered.resolve();
+    return launching.promise;
+  });
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const session = new TestAgentSession(config);
+  vi.spyOn(session, "close").mockRejectedValueOnce(new Error("process still running"));
+  try {
+    const created = manager.createAgent(config, undefined, {});
+    const creationFailed = expect(created).rejects.toThrow();
+    await entered.promise;
+    const activating = manager.setDelegatedEgressRestricted(true);
+    const activationFailed = expect(activating).rejects.toThrow(/could not revoke old Agent/i);
+    launching.resolve(session);
+    await Promise.all([creationFailed, activationFailed]);
+    expect(session.close).toHaveBeenCalledOnce();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a subsequent Host policy change cannot clear an unconfirmed Agent exit", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-egress-failed-exit-"));
+  const config: AgentSessionConfig = { provider: "codex", cwd: workdir };
+  const client = new TestAgentClient();
+  const session = new TestAgentSession(config);
+  const closing = Promise.withResolvers<void>();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  vi.spyOn(session, "close").mockReturnValue(closing.promise);
+  const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
+  try {
+    const agent = await manager.createAgent(config, undefined, {});
+    const activation = expect(manager.setDelegatedEgressRestricted(true)).rejects.toThrow(agent.id);
+    const disable = expect(manager.setDelegatedEgressRestricted(false)).rejects.toThrow(agent.id);
+    closing.reject(new Error("provider still running"));
+    await Promise.all([activation, disable]);
+
+    await expect(manager.setDelegatedEgressRestricted(true)).rejects.toThrow(agent.id);
+    await expect(manager.createAgent(config, undefined, {})).rejects.toThrow(/being revoked/i);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("createAgent appends per-Agent runtime system prompt without persisting it", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");

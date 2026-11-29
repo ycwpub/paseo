@@ -12,7 +12,10 @@ import {
   type SecurityRequestType,
   type SecurityRequestTypeSummary,
 } from "@getpaseo/protocol/messages";
-import { SecurityHttpRequestContentSchema } from "@getpaseo/protocol/security/request-history-rpc-schemas";
+import {
+  parseHttpsInspectionFailureReason,
+  SecurityHttpRequestContentSchema,
+} from "@getpaseo/protocol/security/request-history-rpc-schemas";
 
 const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_MAX_ENTRIES = 20_000;
@@ -375,7 +378,10 @@ export class SecurityRequestHistoryStore {
       .filter(
         (record) =>
           normalizedQuery.length === 0 ||
-          requestTypeSearchText(record.requestType).toLowerCase().includes(normalizedQuery),
+          requestTypeSearchText(record.requestType).toLowerCase().includes(normalizedQuery) ||
+          (input.view !== "types" &&
+            parseHttpsInspectionFailureReason(record.reason) !== null &&
+            `https 解密失败 ${record.reason}`.toLowerCase().includes(normalizedQuery)),
       )
       .toReversed();
     const limit = Math.min(200, Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE));

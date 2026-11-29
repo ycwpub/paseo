@@ -494,6 +494,7 @@ function wrapClientProvider(
   return {
     provider,
     capabilities: inner.capabilities,
+    supportsManagedDelegatedEgress: inner.supportsManagedDelegatedEgress,
     createSession: async (config, launchContext) =>
       wrapSessionProvider(
         provider,

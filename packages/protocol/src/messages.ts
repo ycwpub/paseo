@@ -25,7 +25,10 @@ import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { ConfiguredAgentHooksSchema } from "./agent-hook-config.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
+  createDefaultExternalProxyRules,
   ProjectHttpPermissionRuleSchema,
+  ProjectHttpsControlLevelSchema,
+  ProjectHttpsDomainOnlyTargetsSchema,
   ProjectToolAuditHookSchema,
   ProjectToolAuditRuleSchema,
 } from "./project-call-permissions.js";
@@ -179,6 +182,34 @@ export {
 export * from "./project-call-permissions.js";
 export * from "./agent-hook-config.js";
 export * from "./security/request-history-rpc-schemas.js";
+
+export const BrowserProxyLeaseSchema = z
+  .object({
+    projectId: z.string().min(1),
+    port: z.number().int().min(1).max(65535),
+    token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/u),
+    caPem: z.string().min(1).max(32_768).optional(),
+  })
+  .strict();
+export type BrowserProxyLease = z.infer<typeof BrowserProxyLeaseSchema>;
+
+const BrowserProxyLeaseRequestSchema = z.object({
+  type: z.literal("browser.proxy.lease.request"),
+  requestId: z.string(),
+  lease: z.discriminatedUnion("action", [
+    z.object({ action: z.literal("open"), workspaceId: z.string().trim().min(1).max(512) }),
+    z.object({ action: z.literal("release"), token: BrowserProxyLeaseSchema.shape.token }),
+  ]),
+});
+
+const BrowserProxyLeaseResponseSchema = z.object({
+  type: z.literal("browser.proxy.lease.response"),
+  payload: z.object({
+    requestId: z.string(),
+    lease: BrowserProxyLeaseSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
 export * from "./agent-share-rpc-schemas.js";
 // ---------------------------------------------------------------------------
 // Mutable daemon config schemas (shared between server store and client)
@@ -261,10 +292,21 @@ const MutableBrowserToolsConfigSchema = z
   })
   .passthrough();
 
+const externalProxyConfigFields = {
+  enabled: z.boolean(),
+  captureHttpsPaths: z.boolean(),
+  httpsControlLevel: ProjectHttpsControlLevelSchema,
+  httpsDomainOnlyTargets: ProjectHttpsDomainOnlyTargetsSchema,
+  rules: z.array(ProjectHttpPermissionRuleSchema),
+};
+
 const MutableExternalProxyConfigSchema = z
   .object({
-    enabled: z.boolean().default(false),
-    rules: z.array(ProjectHttpPermissionRuleSchema).default([]),
+    enabled: externalProxyConfigFields.enabled.default(false),
+    captureHttpsPaths: externalProxyConfigFields.captureHttpsPaths.optional(),
+    httpsControlLevel: externalProxyConfigFields.httpsControlLevel.optional(),
+    httpsDomainOnlyTargets: externalProxyConfigFields.httpsDomainOnlyTargets.optional(),
+    rules: externalProxyConfigFields.rules.default(createDefaultExternalProxyRules),
   })
   .passthrough();
 
@@ -321,7 +363,7 @@ export const MutableDaemonConfigSchema = z
     app: z.object({ baseUrl: z.string() }).optional(),
     catalogRefreshTimeoutMs: z.number().int().positive().optional(),
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
-    externalProxy: MutableExternalProxyConfigSchema.default({ enabled: false, rules: [] }),
+    externalProxy: MutableExternalProxyConfigSchema.prefault({}),
     toolAudit: MutableToolAuditConfigSchema.default({ enabled: false, rules: [] }),
     agentHooks: ConfiguredAgentHooksSchema.optional(),
     relay: MutableRelayConfigSchema.default({
@@ -360,7 +402,7 @@ export const MutableDaemonConfigPatchSchema = z
   .object({
     mcp: z.object({ injectIntoAgents: z.boolean().optional() }).passthrough().optional(),
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
-    externalProxy: MutableExternalProxyConfigSchema.partial().optional(),
+    externalProxy: z.object(externalProxyConfigFields).partial().passthrough().optional(),
     toolAudit: MutableToolAuditConfigSchema.partial().optional(),
     agentHooks: ConfiguredAgentHooksSchema.partial().optional(),
     relay: z
@@ -3199,6 +3241,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentShareDeleteRequestSchema,
   SecurityRequestHistoryListRequestSchema,
   SecurityRequestHistoryDeleteRequestSchema,
+  BrowserProxyLeaseRequestSchema,
   HubExecutionAgentCreateRequestSchema,
   HubExecutionAgentValidateRequestSchema,
   HubExecutionControlRequestSchema,
@@ -3691,6 +3734,9 @@ export const ServerInfoStatusPayloadSchema = z
         projectConfigById: z.boolean().optional(),
         // COMPAT(projectExternalProxy): added in v0.7.0, remove gate after 2027-10-15.
         projectExternalProxy: z.boolean().optional(),
+        // COMPAT(projectHttpsPathCapture): older Hosts cannot manage capture independently.
+        projectHttpsPathCapture: z.boolean().optional(),
+        projectHttpsControlLevel: z.boolean().optional(),
         // COMPAT(securityRequestHistory): added in v0.7.0, remove gate after 2027-10-16.
         securityRequestHistory: z.boolean().optional(),
         // COMPAT(securityRequestHistoryContextFilters): added on 2026-10-22.
@@ -4937,6 +4983,7 @@ export const DaemonGetStatusResponseSchema = z.object({
       serverId: z.string(),
       version: z.string().nullable().optional(),
       pid: z.number(),
+      supervisorPid: z.number().int().positive().optional(),
       nodePath: z.string(),
       startedAt: z.string().nullable().optional(),
       listen: z.string().nullable(),
@@ -6721,6 +6768,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentShareDeleteResponseSchema,
   SecurityRequestHistoryListResponseSchema,
   SecurityRequestHistoryDeleteResponseSchema,
+  BrowserProxyLeaseResponseSchema,
   HubExecutionAgentCreateResponseSchema,
   HubExecutionAgentValidateResponseSchema,
   HubExecutionControlResponseSchema,

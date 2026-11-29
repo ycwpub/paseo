@@ -1,8 +1,8 @@
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants, existsSync, unlinkSync } from "fs";
-import { open, rm } from "fs/promises";
-import { randomUUID } from "node:crypto";
+import { mkdir, open, rm } from "fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import { hostname as getHostname } from "node:os";
 import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -21,6 +21,10 @@ import {
 } from "./project-call-permissions/project-network-platform.js";
 import { ProjectEgressProxyCredentials } from "./project-call-permissions/project-egress-proxy-credentials.js";
 import { ProjectEgressProxyServer } from "./project-call-permissions/project-egress-proxy-server.js";
+import { ManagedModelGateway } from "./project-call-permissions/managed-model-gateway.js";
+import { PROJECT_NETWORK_ENV } from "../utils/project-network-process.js";
+import { MANAGED_CLAUDE_API_KEY_ENV } from "./paseo-env.js";
+import { loadOrCreateMitmCa } from "./project-call-permissions/project-mitm-ca.js";
 import { ProjectProxyRecorder } from "./project-call-permissions/project-proxy-recorder.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
@@ -172,6 +176,7 @@ import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-sto
 import { createOrchestrationSkills } from "./orchestration-skills/index.js";
 import { resolveConfigFromPersisted, type CliConfigOverrides } from "./config.js";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
+import { ProjectBrowserProxyLeases } from "./project-call-permissions/project-browser-proxy-leases.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
@@ -196,12 +201,13 @@ import type { PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
-import type {
-  AgentProfile,
-  FirstAgentContext,
-  PaseoHostKnowledge,
-  PaseoInstructionTemplate,
-  TerminalProfile,
+import {
+  createDefaultExternalProxyRules,
+  type AgentProfile,
+  type FirstAgentContext,
+  type PaseoHostKnowledge,
+  type PaseoInstructionTemplate,
+  type TerminalProfile,
 } from "@getpaseo/protocol/messages";
 import type {
   AgentProviderRuntimeSettingsMap,
@@ -662,7 +668,7 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
     browserTools: { enabled: config.browserToolsEnabled ?? false },
     externalProxy: config.externalProxy ?? {
       enabled: config.externalProxyEnabled ?? false,
-      rules: [],
+      rules: createDefaultExternalProxyRules(),
     },
     toolAudit: config.toolAudit ?? { enabled: false, rules: [] },
     agentHooks: config.agentHooks ?? { enabled: false, hooks: [] },
@@ -734,6 +740,9 @@ export async function createPaseoDaemon(
   rootLogger: Logger,
   dependencies: PaseoDaemonDependencies = {},
 ): Promise<PaseoDaemon> {
+  const managedClaudeApiKey = process.env[MANAGED_CLAUDE_API_KEY_ENV]?.trim();
+  // Host credentials belong to the daemon, including when enforcement is off.
+  delete process.env[MANAGED_CLAUDE_API_KEY_ENV];
   configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
   const logger = rootLogger.child({ module: "bootstrap" });
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
@@ -747,10 +756,15 @@ export async function createPaseoDaemon(
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
   const externalProxyCapability = await detectProjectExternalProxyCapability();
+  const mitm =
+    process.platform === "darwin" || process.platform === "linux"
+      ? loadOrCreateMitmCa(config.paseoHome)
+      : undefined;
   const initialMutableConfig = createInitialMutableDaemonConfig(config);
   const daemonConfigStore = new DaemonConfigStore(config.paseoHome, initialMutableConfig, logger, {
     externalProxyAvailable: externalProxyCapability.available,
-    retainExternalProxyOnUnavailable: process.platform === "darwin",
+    httpsPathCaptureAvailable: mitm !== undefined,
+    retainExternalProxyOnUnavailable: process.platform === "darwin" || process.platform === "linux",
     relayEnabledMutable: config.relayEnabledMutable ?? true,
     startupPersisted: config.configReload?.startupPersisted,
     reloadSource: {
@@ -772,7 +786,17 @@ export async function createPaseoDaemon(
     logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
   });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
-  const browserToolsBroker = new BrowserToolsBroker({});
+  const browserToolsBroker = new BrowserToolsBroker({
+    isEnabled: () => browserToolsPolicy.isEnabled(),
+    requireProjectBrowser: () => daemonConfigStore.get().externalProxy.enabled,
+  });
+  let browserEgressEnforced = daemonConfigStore.get().externalProxy.enabled;
+  daemonConfigStore.onChange((next) => {
+    if (!browserToolsPolicy.isEnabled() || (next.externalProxy.enabled && !browserEgressEnforced)) {
+      browserToolsBroker.revokePendingRequests();
+    }
+    browserEgressEnforced = next.externalProxy.enabled;
+  });
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
@@ -1404,6 +1428,10 @@ export async function createPaseoDaemon(
     agentManager,
     agentStorage,
   );
+  await agentManager.setDelegatedEgressRestricted(daemonConfigStore.get().externalProxy.enabled);
+  daemonConfigStore.setExternalProxyTransitionHandler((enabled) =>
+    agentManager.setDelegatedEgressRestricted(enabled),
+  );
   await agentStorage.initialize();
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapProjectWorkspaceRegistries({
@@ -1659,8 +1687,43 @@ export async function createPaseoDaemon(
     getGlobalExternalProxyPolicy: () => daemonConfigStore.get().externalProxy,
     auditStore: projectCallAuditStore,
   });
+  const managedModelGateway = new ManagedModelGateway({
+    enabled: () => daemonConfigStore.get().externalProxy.enabled,
+  });
+  const prepareManagedClaudeModel = async (
+    provider: string,
+    workspaceId: string | undefined,
+    networkEnv: Record<string, string>,
+  ) => {
+    if (
+      provider !== "claude" ||
+      !workspaceId ||
+      !managedClaudeApiKey ||
+      networkEnv[PROJECT_NETWORK_ENV.enabled] !== "1"
+    ) {
+      return undefined;
+    }
+    const port = Number(networkEnv[PROJECT_NETWORK_ENV.proxyPort]);
+    const stateDir = path.join(
+      config.paseoHome,
+      "managed-provider-state",
+      "claude",
+      createHash("sha256").update(workspaceId).digest("hex"),
+    );
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    return {
+      stateDir,
+      acquire: (options?: { allowPaseoBrowser?: true }) =>
+        managedModelGateway.issueClaude({
+          workspaceId,
+          port,
+          apiKey: managedClaudeApiKey,
+          allowPaseoBrowser: options?.allowPaseoBrowser,
+        }),
+    };
+  };
   agentManager.setProjectToolAuditLaunchContextFactory(
-    async ({ agentId, provider, providerId, workspaceId, cwd }) => {
+    async ({ agentId, provider, providerId, workspaceId, cwd, managedDelegatedEgress }) => {
       const workspace = workspaceId ? await workspaceRegistry.get(workspaceId) : null;
       const project =
         workspace && !workspace.archivedAt ? await projectRegistry.get(workspace.projectId) : null;
@@ -1678,33 +1741,100 @@ export async function createPaseoDaemon(
         cwd,
         hookCliPath: resolvePaseoCliExecutablePath() ?? "paseo",
       });
-      const configuredAgentHooks = createConfiguredAgentHooksLaunchContext({
-        config: daemonConfigStore.get().agentHooks,
-        paseoHome: config.paseoHome,
-        provider: providerId,
-        agentId,
-        cwd,
+      const configuredAgentHooks = managedDelegatedEgress
+        ? undefined
+        : createConfiguredAgentHooksLaunchContext({
+            config: daemonConfigStore.get().agentHooks,
+            paseoHome: config.paseoHome,
+            provider: providerId,
+            agentId,
+            cwd,
+          });
+      const networkEnv = await prepareProjectAgentNetworkEnvironment({
+        enforcer: projectNetworkEnforcer,
+        workspaceId,
       });
+      const managedModel = managedDelegatedEgress
+        ? await prepareManagedClaudeModel(provider, workspaceId, networkEnv)
+        : undefined;
       return {
         ...auditContext,
         env: {
           ...auditContext.env,
           ...configuredAgentHooks?.env,
-          ...(await prepareProjectAgentNetworkEnvironment({
-            enforcer: projectNetworkEnforcer,
-            workspaceId,
-          })),
+          ...networkEnv,
         },
         ...(configuredAgentHooks ? { configuredAgentHooks } : {}),
+        managedModel,
       };
     },
   );
   const projectEgressProxyCredentials = new ProjectEgressProxyCredentials();
+  const isHttpsPathCaptureEnabled = () =>
+    daemonConfigStore.get().externalProxy.captureHttpsPaths === true;
   const projectEgressProxyServer = new ProjectEgressProxyServer({
     authorizer: projectCallAuthorizer,
     credentials: projectEgressProxyCredentials,
-    host: process.platform === "darwin" ? "127.0.0.1" : "0.0.0.0",
+    managedModelGateway,
+    // The Linux helper relay and local browser both connect over Host loopback.
+    host: "127.0.0.1",
     isEnforcementEnabled: () => daemonConfigStore.get().externalProxy.enabled,
+    isHttpsPathCaptureEnabled,
+    getHttpsControlLevel: () => daemonConfigStore.get().externalProxy.httpsControlLevel,
+    getHttpsDomainOnlyTargets: () => daemonConfigStore.get().externalProxy.httpsDomainOnlyTargets,
+    onHttpsHandshakeFailure: (failure) => {
+      logger.warn(
+        { event: "project_https_handshake_failed", ...failure },
+        "HTTPS inspection handshake failed before URL was received. Check client and Host CA trust.",
+      );
+      void projectCallAuthorizer.recordHttpsInspectionFailure(failure).catch((err) => {
+        logger.warn({ err }, "Could not write HTTPS decryption failure to security history");
+      });
+    },
+    ...(mitm ? { mitmCa: mitm.ca } : {}),
+  });
+  const browserProxyLeases = new ProjectBrowserProxyLeases({
+    credentials: projectEgressProxyCredentials,
+    proxy: projectEgressProxyServer,
+    getWorkspace: async (workspaceId) => {
+      const workspace = await workspaceRegistry.get(workspaceId);
+      if (!workspace || workspace.archivedAt) return null;
+      const project = await projectRegistry.get(workspace.projectId);
+      return project && !project.archivedAt ? workspace : null;
+    },
+    publicCaPem: mitm?.ca.certPem,
+  });
+  workspaceRegistry.subscribeToMutations(({ workspaceId, workspace }) => {
+    if (!workspace || workspace.archivedAt) {
+      managedModelGateway.revokeWorkspace(workspaceId);
+      browserProxyLeases.revokeWorkspace(workspaceId);
+    }
+  });
+  projectRegistry.subscribeToMutations(async ({ projectId, project }) => {
+    if (project && !project.archivedAt) return;
+    for (const workspace of await workspaceRegistry.list()) {
+      if (workspace.projectId === projectId) {
+        managedModelGateway.revokeWorkspace(workspace.workspaceId);
+        browserProxyLeases.revokeWorkspace(workspace.workspaceId);
+      }
+    }
+  });
+  let previousExternalProxy = daemonConfigStore.get().externalProxy;
+  daemonConfigStore.onChange(({ externalProxy }) => {
+    if (!externalProxy.enabled && previousExternalProxy.enabled) managedModelGateway.close();
+    if (
+      externalProxy.enabled !== previousExternalProxy.enabled ||
+      externalProxy.captureHttpsPaths !== previousExternalProxy.captureHttpsPaths ||
+      externalProxy.httpsControlLevel !== previousExternalProxy.httpsControlLevel ||
+      JSON.stringify(externalProxy.httpsDomainOnlyTargets) !==
+        JSON.stringify(previousExternalProxy.httpsDomainOnlyTargets)
+    ) {
+      projectEgressProxyServer.resetHttpsFallbacks();
+    }
+    if (JSON.stringify(externalProxy) !== JSON.stringify(previousExternalProxy)) {
+      projectEgressProxyServer.closeBrowserConnections();
+    }
+    previousExternalProxy = externalProxy;
   });
   const projectNetworkEnforcer = new ProjectNetworkEnforcer({
     paseoHome: config.paseoHome,
@@ -1714,12 +1844,14 @@ export async function createPaseoDaemon(
     recorder: new ProjectProxyRecorder({
       proxyServer: projectEgressProxyServer,
       credentials: projectEgressProxyCredentials,
+      getHttpsInspectionTrust: () => (isHttpsPathCaptureEnabled() ? mitm : undefined),
     }),
     adapter: createProjectNetworkIsolationAdapter({
       externalProxyAvailable: externalProxyCapability.available,
       helperPath: process.env.PASEO_LINUX_NETWORK_HELPER_PATH,
       proxyServer: projectEgressProxyServer,
       credentials: projectEgressProxyCredentials,
+      ...(mitm ? { httpsInspectionTrust: mitm } : {}),
     }),
   });
   installProjectTerminalNetworkBoundary({
@@ -2346,6 +2478,7 @@ export async function createPaseoDaemon(
     ensureWorkspaceForCreate: createAgentCommandDependencies.ensureWorkspaceForCreate,
     createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
+    isManagedEgressEnabled: () => daemonConfigStore.get().externalProxy.enabled,
     browserToolsBroker,
     assistantStore,
     teamStore,
@@ -2588,6 +2721,8 @@ export async function createPaseoDaemon(
                 projectExternalProxy:
                   dependencies.serverFeatureOverrides?.projectExternalProxy ??
                   externalProxyCapability.available,
+                projectHttpsInspection: mitm !== undefined,
+                browserProxyLeases,
                 startPaused: true,
               },
               workspaceAutoName,

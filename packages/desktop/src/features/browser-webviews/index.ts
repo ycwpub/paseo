@@ -40,10 +40,11 @@ interface RegisterAttachedBrowserInput extends AttachedBrowserRegistration {
   findWebContents(webContentsId: number): RegisteredBrowserWebContents | null;
 }
 
-export function isPaseoBrowserWebviewAttach(input: { src?: string; partition?: string }): boolean {
-  return (
-    isAllowedBrowserWebviewUrl(input.src) && input.partition === PASEO_BROWSER_PROFILE_PARTITION
-  );
+export function isPaseoBrowserWebviewAttach(
+  input: { src?: string; partition?: string },
+  partition = PASEO_BROWSER_PROFILE_PARTITION,
+): boolean {
+  return isAllowedBrowserWebviewUrl(input.src) && input.partition === partition;
 }
 
 export function listRegisteredPaseoBrowserIds(): string[] {

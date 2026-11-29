@@ -215,6 +215,9 @@ const RELOADABLE_PATHS = [
   "daemon.mcp.injectIntoAgents",
   "daemon.browserTools.enabled",
   "daemon.externalProxy.enabled",
+  "daemon.externalProxy.captureHttpsPaths",
+  "daemon.externalProxy.httpsControlLevel",
+  "daemon.externalProxy.httpsDomainOnlyTargets",
   "daemon.externalProxy.rules",
   "daemon.toolAudit",
   "daemon.agentHooks",
@@ -246,6 +249,9 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.mcp.injectIntoAgents", "mcp.injectIntoAgents"],
   ["daemon.browserTools.enabled", "browserTools.enabled"],
   ["daemon.externalProxy.enabled", "externalProxy.enabled"],
+  ["daemon.externalProxy.captureHttpsPaths", "externalProxy.captureHttpsPaths"],
+  ["daemon.externalProxy.httpsControlLevel", "externalProxy.httpsControlLevel"],
+  ["daemon.externalProxy.httpsDomainOnlyTargets", "externalProxy.httpsDomainOnlyTargets"],
   ["daemon.externalProxy.rules", "externalProxy.rules"],
   ["daemon.toolAudit", "toolAudit"],
   ["daemon.agentHooks", "agentHooks"],
@@ -373,9 +379,12 @@ export class DaemonConfigStore {
   private readonly logger: LoggerLike | undefined;
   private readonly changeListeners = new Set<ConfigListener>();
   private readonly applyListeners = new Set<ConfigApplyListener>();
+  private externalProxyTransitionHandler?: (enabled: boolean) => Promise<void>;
+  private externalProxyTransition: Promise<void> | null = null;
   private readonly fieldChangeHandlers = new Map<string, Set<FieldChangeHandler>>();
   private readonly relayEnabledMutable: boolean;
   private readonly externalProxyAvailable: boolean;
+  private readonly httpsPathCaptureAvailable: boolean;
   private readonly retainExternalProxyOnUnavailable: boolean;
   private readonly reloadSource: DaemonConfigReloadSource | undefined;
   private readonly startupPersisted: PersistedConfig;
@@ -388,6 +397,7 @@ export class DaemonConfigStore {
     options: {
       relayEnabledMutable?: boolean;
       externalProxyAvailable?: boolean;
+      httpsPathCaptureAvailable?: boolean;
       retainExternalProxyOnUnavailable?: boolean;
       reloadSource?: DaemonConfigReloadSource;
       startupPersisted?: PersistedConfig;
@@ -400,6 +410,8 @@ export class DaemonConfigStore {
       relay: initial.relay ?? { enabled: true },
     });
     this.externalProxyAvailable = options.externalProxyAvailable ?? false;
+    this.httpsPathCaptureAvailable = options.httpsPathCaptureAvailable ?? false;
+    if (this.httpsPathCaptureAvailable) parsedInitial.externalProxy.httpsControlLevel ??= "weak";
     this.retainExternalProxyOnUnavailable = options.retainExternalProxyOnUnavailable ?? false;
     this.current =
       this.externalProxyAvailable ||
@@ -420,6 +432,31 @@ export class DaemonConfigStore {
     return this.current;
   }
 
+  public setExternalProxyTransitionHandler(handler: (enabled: boolean) => Promise<void>): void {
+    this.externalProxyTransitionHandler = handler;
+  }
+
+  public getExternalProxyTransition(): Promise<void> | null {
+    return this.externalProxyTransition;
+  }
+
+  public async patchAndWaitForRuntime(
+    partial: MutableDaemonConfigPatch,
+  ): Promise<MutableDaemonConfig> {
+    const config = this.patch(partial);
+    if (partial.externalProxy !== undefined && this.externalProxyTransition) {
+      await this.externalProxyTransition;
+      return this.current;
+    }
+    return config;
+  }
+
+  public async reloadAndWaitForRuntime(): Promise<DaemonConfigReloadResult> {
+    const result = this.reload();
+    await this.externalProxyTransition;
+    return result;
+  }
+
   public patch(partial: MutableDaemonConfigPatch): MutableDaemonConfig {
     const parsedPatch = pickSupportedPatchFields(MutableDaemonConfigPatchSchema.parse(partial));
     if (parsedPatch.externalProxy?.enabled === true && !this.externalProxyAvailable) {
@@ -428,6 +465,16 @@ export class DaemonConfigStore {
           ? "当前 Host 没有可用的外部代理网络隔离能力"
           : "外部代理仅支持 Debian 或 VE Linux 服务器",
       );
+    }
+    if (parsedPatch.externalProxy?.captureHttpsPaths === true && !this.httpsPathCaptureAvailable) {
+      throw new Error("当前 Host 不支持 HTTPS 路径采集");
+    }
+    if (
+      (parsedPatch.externalProxy?.httpsControlLevel !== undefined ||
+        parsedPatch.externalProxy?.httpsDomainOnlyTargets !== undefined) &&
+      !this.httpsPathCaptureAvailable
+    ) {
+      throw new Error("当前 Host 不支持 HTTPS 管控级别");
     }
     if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
       throw new Error(
@@ -502,6 +549,7 @@ export class DaemonConfigStore {
       ...resolved.mutable,
       plugins: this.current.plugins,
     });
+    if (this.httpsPathCaptureAvailable) parsedDesired.externalProxy.httpsControlLevel ??= "weak";
     const desired =
       this.externalProxyAvailable ||
       this.retainExternalProxyOnUnavailable ||
@@ -610,6 +658,27 @@ export class DaemonConfigStore {
       throw error;
     }
 
+    if (
+      previous.externalProxy.enabled !== next.externalProxy.enabled &&
+      this.externalProxyTransitionHandler
+    ) {
+      let transition: Promise<void>;
+      try {
+        transition = this.externalProxyTransitionHandler(next.externalProxy.enabled);
+      } catch (error) {
+        transition = Promise.reject(error);
+      }
+      this.externalProxyTransition = transition;
+      // The policy takes effect immediately. A failed teardown stays visible to
+      // subsequent save/reload callers until the runtime can confirm completion.
+      void transition.then(
+        () => {
+          if (this.externalProxyTransition === transition) this.externalProxyTransition = null;
+          return undefined;
+        },
+        (error) => this.logger?.info({ error }, "Host network policy transition failed"),
+      );
+    }
     for (const listener of this.changeListeners) {
       try {
         listener(next, changeDetails);

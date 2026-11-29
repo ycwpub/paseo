@@ -10,12 +10,18 @@ import {
 } from "./messages.js";
 
 describe("Debian Project external proxy configuration", () => {
-  test("defaults the global switch off and accepts explicit patches", () => {
+  test("defaults the global switch off with a wildcard without inserting rules into patches", () => {
     expect(
       MutableDaemonConfigSchema.parse({
         mcp: { injectIntoAgents: false },
       }).externalProxy,
-    ).toEqual({ enabled: false, rules: [] });
+    ).toEqual({
+      enabled: false,
+      rules: [{ id: "default-allow-all", action: "allow", hosts: [{ type: "glob", value: "*" }] }],
+    });
+    expect(MutableDaemonConfigPatchSchema.parse({ externalProxy: { enabled: true } })).toEqual({
+      externalProxy: { enabled: true },
+    });
     expect(
       MutableDaemonConfigPatchSchema.parse({
         externalProxy: {

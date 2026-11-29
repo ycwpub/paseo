@@ -2,6 +2,7 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/pr
 import { getDesktopHost, type DesktopHostBridge } from "@/desktop/host";
 import {
   ensureResidentBrowserWebview as ensureResidentBrowserWebviewDefault,
+  prepareBrowserWorkspaceEgress,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
@@ -97,6 +98,17 @@ async function handleBrowserAutomationRequest(params: {
     registrationPollIntervalMs,
   } = params;
   const browserHost = getHost()?.browser;
+  if (request.managed && (!serverId || !request.workspaceId || !browserHost?.prepareEgress)) {
+    client.sendBrowserAutomationExecuteResponse({
+      type: "browser.automation.execute.response",
+      payload: browserAutomationFailure({
+        requestId: request.requestId,
+        code: "browser_disabled",
+        message: "A managed Project browser is required for this command.",
+      }),
+    });
+    return;
+  }
   const executeAutomationCommand = browserHost?.executeAutomationCommand;
 
   if (request.command.command === "new_tab") {
@@ -328,6 +340,18 @@ async function openBrowserTabForRequest(params: {
 
   const url = command.args.url ?? "https://example.com";
   const { browserId, url: normalizedUrl } = createWorkspaceBrowser({ initialUrl: url });
+  let profileHost: Awaited<ReturnType<typeof prepareBrowserWorkspaceEgress>> | undefined;
+  try {
+    if (browserHost?.prepareEgress) {
+      profileHost = await prepareBrowserWorkspaceEgress(
+        { browserId, workspaceId, serverId },
+        browserHost,
+      );
+    }
+  } catch (error) {
+    useBrowserStore.getState().removeBrowser(browserId);
+    throw error;
+  }
   const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
   if (!workspaceKey) {
     return browserAutomationFailure({
@@ -343,7 +367,12 @@ async function openBrowserTabForRequest(params: {
   });
 
   if (browserHost?.executeAutomationCommand) {
-    ensureResidentBrowserWebview({ browserId, workspaceId, url: normalizedUrl });
+    ensureResidentBrowserWebview({
+      browserId,
+      workspaceId,
+      url: normalizedUrl,
+      ...(profileHost ? { profileHost } : {}),
+    });
     const registered = await waitForBrowserRegistration({
       request,
       browserId,
@@ -389,6 +418,7 @@ async function waitForBrowserRegistration(params: {
       agentId: params.request.agentId,
       cwd: params.request.cwd,
       workspaceId: params.workspaceId,
+      ...(params.request.managed ? { managed: true } : {}),
       command: { command: "list_tabs", args: {} },
     });
     if (payload.ok && payload.result.command === "list_tabs") {

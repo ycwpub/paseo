@@ -1120,7 +1120,7 @@ export class Session {
       listWorkspaces: () => this.workspaceRegistry.list(),
       logger: this.sessionLogger,
       hubRelationships: options.hubRelationships,
-      reloadConfig: () => daemonConfigStore.reload(),
+      reloadConfig: () => daemonConfigStore.reloadAndWaitForRuntime(),
       bytedcliLarkAuthService: options.bytedcliLarkAuthService,
     });
     this.hubExecutionController = options.hubExecutionAgents
@@ -2643,8 +2643,7 @@ export class Session {
         this.daemonSession.handleDeleteRelayHistoryRequest(msg);
         return undefined;
       case "daemon.config.reload.request":
-        this.daemonSession.handleConfigReloadRequest(msg);
-        return undefined;
+        return this.daemonSession.handleConfigReloadRequest(msg);
       case "hub.management.daemon.connect.request":
       case "hub.management.daemon.get_status.request":
       case "hub.management.daemon.disconnect.request":
@@ -2654,14 +2653,13 @@ export class Session {
       case "daemon.update.request":
         return this.daemonSession.handleUpdateRequest(msg);
       case "set_daemon_config_request":
-        this.emit({
-          type: "set_daemon_config_response",
-          payload: {
-            requestId: msg.requestId,
-            config: this.daemonConfigStore.patch(msg.config),
-          },
+        return this.daemonConfigStore.patchAndWaitForRuntime(msg.config).then((config) => {
+          this.emit({
+            type: "set_daemon_config_response",
+            payload: { requestId: msg.requestId, config },
+          });
+          return undefined;
         });
-        return undefined;
       case "read_project_config_request":
         return this.projectConfigSession.handleReadProjectConfigRequest(msg);
       case "write_project_config_request":

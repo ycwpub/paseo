@@ -16,6 +16,8 @@ export interface PaseoToolConfig {
   description?: string;
   inputSchema?: z.ZodRawShape | z.ZodType;
   outputSchema?: z.ZodRawShape;
+  /** Where the tool has been verified to run under Host network policy. */
+  managedExecution?: "local" | "project" | "project_browser";
 }
 
 export interface PaseoToolDefinition extends PaseoToolConfig {

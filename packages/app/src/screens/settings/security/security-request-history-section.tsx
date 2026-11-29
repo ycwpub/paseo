@@ -15,6 +15,7 @@ import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import {
   securityRequestProjectLabel,
+  securityRequestResult,
   securityRequestTypeLabel,
 } from "./security-request-history-model";
 import { useSecurityRequestHistory } from "./use-security-request-history";
@@ -60,9 +61,11 @@ function HistoryCheckbox(props: {
   );
 }
 
-function RequestResult({ allowed }: { allowed: boolean }) {
+function RequestResult({ allowed, label }: { allowed: boolean; label?: string }) {
   return (
-    <Text style={allowed ? styles.allowed : styles.denied}>{allowed ? "已允许" : "已拦截"}</Text>
+    <Text style={allowed ? styles.allowed : styles.denied}>
+      {label ?? (allowed ? "已允许" : "已拦截")}
+    </Text>
   );
 }
 
@@ -262,33 +265,36 @@ export function SecurityRequestHistorySection(props: SecurityRequestHistorySecti
               : `最近 ${history.retentionDays} 天暂无请求历史`}
           </Text>
         ) : (
-          history.records.map((record: SecurityRequestHistoryRecord) => (
-            <View key={record.id} style={styles.row}>
-              <HistoryCheckbox
-                selected={selectedIds.has(record.id)}
-                disabled={history.isDeleting}
-                label={`选择 ${securityRequestTypeLabel(record.requestType)}`}
-                onPress={() => toggle(record.id)}
-              />
-              <View style={styles.copy}>
-                <Text selectable style={settingsStyles.rowTitle}>
-                  {securityRequestTypeLabel(record.requestType)}
-                </Text>
-                <Text style={settingsStyles.rowHint}>
-                  {formatTimestamp(record.timestamp)}
-                  {props.scope === "global"
-                    ? ` · ${securityRequestProjectLabel(record, projectNames)}`
-                    : ""}
-                </Text>
-                <Text selectable style={settingsStyles.rowHint}>
-                  {record.reason}
-                  {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
-                  {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
-                </Text>
+          history.records.map((record: SecurityRequestHistoryRecord) => {
+            const result = securityRequestResult(record);
+            return (
+              <View key={record.id} style={styles.row}>
+                <HistoryCheckbox
+                  selected={selectedIds.has(record.id)}
+                  disabled={history.isDeleting}
+                  label={`选择 ${securityRequestTypeLabel(record.requestType)}`}
+                  onPress={() => toggle(record.id)}
+                />
+                <View style={styles.copy}>
+                  <Text selectable style={settingsStyles.rowTitle}>
+                    {securityRequestTypeLabel(record.requestType)}
+                  </Text>
+                  <Text style={settingsStyles.rowHint}>
+                    {formatTimestamp(record.timestamp)}
+                    {props.scope === "global"
+                      ? ` · ${securityRequestProjectLabel(record, projectNames)}`
+                      : ""}
+                  </Text>
+                  <Text selectable style={settingsStyles.rowHint}>
+                    {result.reason}
+                    {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
+                    {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
+                  </Text>
+                </View>
+                <RequestResult allowed={record.allowed} label={result.label} />
               </View>
-              <RequestResult allowed={record.allowed} />
-            </View>
-          ))
+            );
+          })
         )}
         {history.hasMore ? (
           <View style={styles.loadMore}>

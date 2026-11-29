@@ -10,6 +10,20 @@ import {
 } from "./project-call-permissions.js";
 
 describe("Project call permissions", () => {
+  it.each(["global_external_proxy", "project_external_proxy"] as const)(
+    "defaults omitted rules to allow-all but preserves an empty allowlist in %s",
+    (layer) => {
+      const request = { url: "https://example.com/reports", method: "GET" };
+      expect(evaluateHttpPermissionLayer({ enabled: true }, request, layer)).toMatchObject({
+        status: "allowed",
+        reason: "matched_allow",
+      });
+      expect(
+        evaluateHttpPermissionLayer({ enabled: true, rules: [] }, request, layer),
+      ).toMatchObject({ status: "denied", reason: "allowlist_miss" });
+    },
+  );
+
   it("treats disabled layers as neutral and empty allowlists as deny-all", () => {
     expect(
       evaluateHttpPermissionLayer(

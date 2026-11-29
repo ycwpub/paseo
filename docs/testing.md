@@ -144,6 +144,13 @@ Run it locally with the same command owned by the Ubuntu `desktop-tests` require
 npm run test:e2e:browser-tabs --workspace=@getpaseo/desktop
 ```
 
+Use `-- --managed-egress` to run the browser network regression. It opens the internal browser
+through the Agent tool catalogue, toggles Host enforcement, and checks both the fixture upstream
+and the persisted Project audit. It also checks that a previously advertised external workflow is
+unavailable while enforcement is enabled. This mode needs a Host with Project network isolation
+and the supported Claude provider installed; it creates an idle managed Agent without sending
+a model request.
+
 ## Test organization
 
 - Collocate tests with implementation: `thing.ts` + `thing.test.ts`

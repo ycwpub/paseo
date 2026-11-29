@@ -17,6 +17,7 @@ import {
   TerminalStreamOpcode,
 } from "@getpaseo/protocol/terminal-stream-protocol";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { BrowserToolsBroker } from "./browser-tools/broker.js";
 
 type SocketListener = (...args: unknown[]) => void;
 
@@ -54,6 +55,7 @@ const sessionMock = vi.hoisted(() => {
       this.args.clientCapabilities = capabilities;
     });
     clearAgentTimelineSubscription = vi.fn();
+    detachHelperInstallSource = vi.fn();
     getClientActivity = vi.fn(() => null);
     getSessionId = vi.fn(() => "mock-session-id");
     resetPeakInflight = vi.fn(() => {});
@@ -79,6 +81,7 @@ const sessionMock = vi.hoisted(() => {
 });
 
 vi.mock("ws", () => ({
+  WebSocket: { OPEN: 1 },
   WebSocketServer: wsModuleMock.MockWebSocketServer,
 }));
 
@@ -322,6 +325,7 @@ function createServer(options?: {
   requireClientApproval?: boolean;
   startPaused?: boolean;
   projectExternalProxy?: boolean;
+  browserToolsBroker?: BrowserToolsBroker;
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   let daemonConfigChangeListener: DaemonConfigChangeListener | null = null;
@@ -331,6 +335,7 @@ function createServer(options?: {
   };
   const daemonConfigStore = {
     get: vi.fn(() => mutableConfig),
+    getExternalProxyTransition: vi.fn(() => null),
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn((listener: DaemonConfigChangeListener) => {
       daemonConfigChangeListener = listener;
@@ -412,6 +417,9 @@ function createServer(options?: {
     undefined,
     undefined,
     createProviderSnapshotManagerStub().manager,
+    undefined,
+    undefined,
+    options?.browserToolsBroker,
   );
   return Object.assign(server, {
     setRequireClientApprovalForTest(requireApproval: boolean) {
@@ -498,7 +506,7 @@ function createDownloadInProgressSpeechReadinessSnapshot(): SpeechReadinessSnaps
 
 function createHelloMessage(
   clientId: string,
-  options?: { capabilities?: Record<string, boolean> },
+  options?: { capabilities?: Record<string, unknown> },
 ) {
   return {
     type: "hello" as const,
@@ -598,6 +606,59 @@ function holdSessionCleanup(session: (typeof sessionMock.instances)[number]): {
 }
 
 describe("relay external socket reconnect behavior", () => {
+  test("dispatches managed browsers to a local socket, including on mixed transport sessions", async () => {
+    const broker = new BrowserToolsBroker({ requireProjectBrowser: () => true });
+    const server = createServer({ requireClientApproval: false, browserToolsBroker: broker });
+    const local = new MockSocket();
+    const relay = new MockSocket();
+    const hello = createHelloMessage("browser-desktop", {
+      capabilities: {
+        [CLIENT_CAPS.browserHost]: { supportedCommands: ["list_tabs"], projectProxy: true },
+      },
+    });
+    await asInternals<WebSocketServerInternals>(server).attachSocket(local, createDirectRequest());
+    local.emit("message", JSON.stringify(hello));
+    await server.attachExternalSocket(relay, { transport: "relay" });
+    relay.emit("message", JSON.stringify(hello));
+
+    const pending = broker.execute({
+      requestId: "local-browser-request",
+      workspaceId: "workspace",
+      command: { command: "list_tabs", args: {} },
+    });
+    const requests = (socket: MockSocket) =>
+      sentEnvelopes(socket).filter(
+        ({ message }) => message?.type === "browser.automation.execute.request",
+      );
+    expect(requests(local)).toHaveLength(1);
+    expect(requests(relay)).toHaveLength(0);
+    const response = JSON.stringify({
+      type: "session",
+      message: {
+        type: "browser.automation.execute.response",
+        payload: {
+          requestId: "local-browser-request",
+          ok: true,
+          result: { command: "list_tabs", tabs: [] },
+        },
+      },
+    });
+    relay.emit("message", response);
+    expect(broker.getPendingRequestCount()).toBe(1);
+    local.emit("message", response);
+    await expect(pending).resolves.toMatchObject({ ok: true });
+
+    local.close();
+    await expect(
+      broker.execute({
+        workspaceId: "workspace",
+        command: { command: "list_tabs", args: {} },
+      }),
+    ).resolves.toMatchObject({ error: { code: "browser_no_host" } });
+    expect(requests(relay)).toHaveLength(0);
+    server.close();
+  });
+
   beforeEach(() => {
     sessionMock.instances.length = 0;
     vi.useFakeTimers();

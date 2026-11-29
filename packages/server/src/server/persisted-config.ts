@@ -16,6 +16,8 @@ import {
   PluginIdSchema,
   PluginSourceSchema,
   ProjectHttpPermissionRuleSchema,
+  ProjectHttpsControlLevelSchema,
+  ProjectHttpsDomainOnlyTargetsSchema,
   ProjectToolAuditHookSchema,
   ProjectToolAuditRuleSchema,
   TerminalProfileSchema,
@@ -269,6 +271,9 @@ export const PersistedConfigSchema = z
         externalProxy: z
           .object({
             enabled: z.boolean().optional(),
+            captureHttpsPaths: z.boolean().optional(),
+            httpsControlLevel: ProjectHttpsControlLevelSchema.optional(),
+            httpsDomainOnlyTargets: ProjectHttpsDomainOnlyTargetsSchema.optional(),
             rules: z.array(ProjectHttpPermissionRuleSchema).optional(),
           })
           .passthrough()

@@ -45,6 +45,7 @@ import {
 } from "@/desktop/daemon/desktop-daemon-transport";
 import { getDesktopHost } from "@/desktop/host";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { normalizeLoopbackToLocalhost } from "@getpaseo/protocol/daemon-endpoints";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
@@ -520,6 +521,27 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
     [CLIENT_CAPS.timelineReplacementInvalidation]: true,
     ...browserAutomationCapabilities,
   };
+  const capabilitiesForConnection = (connection: HostConnection) => {
+    const local =
+      connection.type === "directSocket" ||
+      connection.type === "directPipe" ||
+      (connection.type === "directTcp" &&
+        normalizeLoopbackToLocalhost(connection.endpoint).startsWith("localhost:"));
+    if (
+      !local ||
+      !browserAutomationCapabilities ||
+      typeof getDesktopHost()?.browser?.prepareEgress !== "function"
+    ) {
+      return appCapabilities;
+    }
+    return {
+      ...appCapabilities,
+      [CLIENT_CAPS.browserHost]: {
+        ...browserAutomationCapabilities[CLIENT_CAPS.browserHost],
+        projectProxy: true,
+      },
+    };
+  };
 
   return {
     createClient: ({ host, connection, clientId, runtimeGeneration }) => {
@@ -531,7 +553,7 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
         clientType: "mobile",
         appVersion: resolveAppVersion() ?? undefined,
         runtimeGeneration,
-        capabilities: appCapabilities,
+        capabilities: capabilitiesForConnection(connection),
         trace: nativePerformanceTrace,
       } satisfies Omit<DaemonClientConfig, "url">;
       if (connection.type === "directSocket" || connection.type === "directPipe") {
@@ -587,7 +609,8 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
       connectToDaemon(connection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        capabilities: appCapabilities,
+        // Startup may promote the probe client instead of creating another socket.
+        capabilities: capabilitiesForConnection(connection),
         trace: nativePerformanceTrace,
       }),
     getClientId: () => getOrCreateClientId(),

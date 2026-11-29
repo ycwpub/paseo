@@ -111,6 +111,7 @@ import {
   type BrowserAutomationHostCapability,
 } from "@getpaseo/protocol/browser-automation/capabilities";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
+import type { ProjectBrowserProxyLeases } from "./project-call-permissions/project-browser-proxy-leases.js";
 import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
 import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import type { AssistantStore } from "./assistants/assistant-store.js";
@@ -185,6 +186,7 @@ interface WebSocketConnectionIdentity {
   clientId?: string;
   sessionId?: string;
   appVersion?: string;
+  projectBrowserProxy?: true;
 }
 
 interface WebSocketServerConfig {
@@ -195,6 +197,8 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   projectExternalProxy?: boolean;
+  projectHttpsInspection?: boolean;
+  browserProxyLeases?: ProjectBrowserProxyLeases;
   startPaused?: boolean;
 }
 
@@ -647,6 +651,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly providerUsageService: ProviderUsageService;
   private unsubscribeTerminalActivity: (() => void) | null = null;
   private readonly browserToolsBroker: BrowserToolsBroker | null;
+  private readonly browserProxyLeases?: ProjectBrowserProxyLeases;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly larkChannelService: LarkChannelService | null;
   private readonly assistantStore: AssistantStore | null;
@@ -674,6 +679,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly advertiseDaemonStatusRpc: boolean;
   private readonly advertiseRelayConfig: boolean;
   private readonly advertiseProjectExternalProxy: boolean;
+  private readonly advertiseProjectHttpsInspection: boolean;
   private readonly helperInstallService = createHelperInstallService();
 
   // oxlint-disable-next-line complexity
@@ -739,6 +745,7 @@ export class VoiceAssistantWebSocketServer {
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.advertiseProjectExternalProxy = wsConfig.projectExternalProxy === true;
+    this.advertiseProjectHttpsInspection = wsConfig.projectHttpsInspection === true;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.serverId = serverId;
     if (typeof daemonVersion !== "string" || daemonVersion.trim().length === 0) {
@@ -747,6 +754,7 @@ export class VoiceAssistantWebSocketServer {
     this.daemonVersion = daemonVersion.trim();
     this.daemonRuntimeConfig = daemonRuntimeConfig;
     this.browserToolsBroker = browserToolsBroker ?? null;
+    this.browserProxyLeases = wsConfig.browserProxyLeases;
     this.hubRelationships = hubRelationships ?? null;
     this.larkChannelService = larkChannelService ?? null;
     this.assistantStore = assistantStore ?? null;
@@ -816,7 +824,17 @@ export class VoiceAssistantWebSocketServer {
       if (!config.clientAccess.requireApproval) {
         this.acceptPendingClientAdmissions();
       }
-      this.broadcastDaemonConfigChanged(config);
+      const transition = this.daemonConfigStore.getExternalProxyTransition();
+      if (transition) {
+        void transition
+          .then(() => {
+            if (this.daemonConfigStore.get() === config) this.broadcastDaemonConfigChanged(config);
+            return undefined;
+          })
+          .catch(() => {});
+      } else {
+        this.broadcastDaemonConfigChanged(config);
+      }
     });
     this.unsubscribeDaemonConfigChange = () => {
       unsubscribeProviderConfig();
@@ -1926,6 +1944,14 @@ export class VoiceAssistantWebSocketServer {
     } else if (!pluginId) {
       this.recordImplicitlyAllowedClientAccess(message, identity);
     }
+    if (
+      !pluginId &&
+      identity.transport === "direct" &&
+      identity.peer !== "external" &&
+      getBrowserHostCapability(message.capabilities ?? null)?.projectProxy === true
+    ) {
+      identity.projectBrowserProxy = true;
+    }
     const existing = pluginId ? undefined : this.externalSessionsByKey.get(clientId);
     if (existing) {
       this.incrementRuntimeCounter("helloResumed");
@@ -2041,6 +2067,9 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
         ...(this.advertiseProjectExternalProxy ? { projectExternalProxy: true } : {}),
+        ...(this.advertiseProjectHttpsInspection
+          ? { projectHttpsPathCapture: true, projectHttpsControlLevel: true }
+          : {}),
         // COMPAT(linuxHelperInstall): added in v0.7.0; old Hosts offer manual installation.
         linuxHelperInstall: true,
         // COMPAT(macSeatbeltNetworkIsolation): added in v0.7.0, remove gate after 2027-10-25.
@@ -2534,6 +2563,7 @@ export class VoiceAssistantWebSocketServer {
     },
   ): Promise<void> {
     this.applicationSocketLease.release(ws);
+    this.browserProxyLeases?.close(ws);
     const identity = this.socketIdentities.get(ws);
     const clientAccessHistoryId = this.clientAccessHistoryIds.get(ws);
     if (clientAccessHistoryId) {
@@ -2715,7 +2745,14 @@ export class VoiceAssistantWebSocketServer {
       id: connection.clientId,
       hostKind: browserHostCapability.hostKind,
       supportedCommands: browserHostCapability.supportedCommands,
+      canUseProjectProxy: () => this.findProjectBrowserSocket(connection) !== undefined,
       sendBrowserAutomationRequest: (request) => {
+        if (request.managed) {
+          const socket = this.findProjectBrowserSocket(connection);
+          if (!socket) throw new Error("Local Project browser disconnected.");
+          this.sendToClient(socket, wrapSessionMessage(request));
+          return;
+        }
         this.sendToConnection(connection, wrapSessionMessage(request));
       },
     });
@@ -2723,6 +2760,16 @@ export class VoiceAssistantWebSocketServer {
       capabilitySignature,
       unregister,
     });
+  }
+
+  private findProjectBrowserSocket(
+    connection: TrustedSessionConnection,
+  ): WebSocketLike | undefined {
+    return [...connection.sockets].find(
+      (socket) =>
+        socket.readyState === WebSocket.OPEN &&
+        this.socketIdentities.get(socket)?.projectBrowserProxy === true,
+    );
   }
 
   private unregisterBrowserToolsClient(clientId: string): void {
@@ -3121,6 +3168,10 @@ export class VoiceAssistantWebSocketServer {
     activeConnection: SessionConnection,
     message: Extract<WSInboundMessage, { type: "session" }>,
   ): Promise<void> {
+    if (message.message.type === "browser.proxy.lease.request") {
+      await this.handleBrowserProxyLease(ws, activeConnection, message.message);
+      return;
+    }
     this.recordInboundSessionRequestType(message.message.type);
     const controlRpc = getControlRpcLogInfo(message.message);
     if (controlRpc) {
@@ -3145,7 +3196,11 @@ export class VoiceAssistantWebSocketServer {
       activeConnection.kind === "trusted" &&
       message.message.type === "browser.automation.execute.response"
     ) {
-      this.browserToolsBroker?.receiveResponse(message.message as BrowserAutomationExecuteResponse);
+      this.browserToolsBroker?.receiveResponse(
+        message.message as BrowserAutomationExecuteResponse,
+        activeConnection.clientId,
+        this.socketIdentities.get(ws)?.projectBrowserProxy === true,
+      );
       return;
     }
 
@@ -3171,6 +3226,48 @@ export class VoiceAssistantWebSocketServer {
         "ws_slow_request",
       );
     }
+  }
+
+  private async handleBrowserProxyLease(
+    socket: WebSocketLike,
+    connection: SessionConnection,
+    request: Extract<
+      Extract<WSInboundMessage, { type: "session" }>["message"],
+      { type: "browser.proxy.lease.request" }
+    >,
+  ): Promise<void> {
+    const identity = this.socketIdentities.get(socket);
+    const leases = this.browserProxyLeases;
+    let lease = null;
+    let error: string | null = null;
+    if (
+      !leases ||
+      connection.kind !== "trusted" ||
+      this.pluginSocketIds.has(socket) ||
+      identity?.transport !== "direct" ||
+      identity.peer === "external"
+    ) {
+      error = "A local desktop Host connection is required for the browser proxy.";
+    } else {
+      try {
+        if (request.lease.action === "open") {
+          lease = await leases.open(socket, request.lease.workspaceId, () => {
+            socket.close(1008, "Workspace browser proxy lease revoked");
+          });
+        } else if (!leases.release(socket, request.lease.token)) {
+          error = "Browser proxy lease is unavailable.";
+        }
+      } catch {
+        error = "The workspace browser proxy is unavailable.";
+      }
+    }
+    this.sendToClient(
+      socket,
+      wrapSessionMessage({
+        type: "browser.proxy.lease.response",
+        payload: { requestId: request.requestId, lease, error },
+      }),
+    );
   }
 
   private handleRawMessageError(params: {

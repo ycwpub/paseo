@@ -10,7 +10,7 @@ const statusLabels = {
   binary: "二进制或文件内容未采集",
   encoded: "压缩或编码内容未采集",
   unavailable: "该请求正文无法采集",
-  encrypted: "HTTPS CONNECT 内容已加密，无法采集方法、路径或正文",
+  encrypted: "此条 CONNECT 只记录主机和端口。若采集到 HTTPS 路径，会另列为 GET、POST 等请求。",
 };
 
 export function SecurityHttpRequestContent({ record }: { record: SecurityRequestHistoryRecord }) {

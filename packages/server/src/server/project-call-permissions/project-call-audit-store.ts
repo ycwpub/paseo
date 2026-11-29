@@ -3,8 +3,10 @@ import path from "node:path";
 import type {
   ProjectCallPermissionDecision,
   ProjectCallRequest,
+  ProjectHttpsControlLevel,
   SecurityHttpRequestContent,
 } from "@getpaseo/protocol/messages";
+import { formatHttpsInspectionFailureReason } from "@getpaseo/protocol/security/request-history-rpc-schemas";
 import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
 export interface ProjectCallAuditRecord {
@@ -36,6 +38,14 @@ export interface AppendProjectCallAuditInput {
   request: ProjectCallRequest;
   httpRequestContent?: SecurityHttpRequestContent;
   decision: ProjectCallPermissionDecision;
+  durationMs: number;
+}
+
+export interface HttpsInspectionFailure {
+  destination: string;
+  source: string;
+  code: string;
+  controlLevel: ProjectHttpsControlLevel;
   durationMs: number;
 }
 
@@ -103,6 +113,28 @@ export class ProjectCallAuditStore {
       { encoding: "utf8", mode: 0o600 },
     );
     renameSync(temporaryPath, this.filePath);
+  }
+
+  public appendHttpsInspectionFailure(
+    input: HttpsInspectionFailure & {
+      projectId: string;
+      projectName: string;
+      workspaceId?: string;
+    },
+  ): Promise<void> {
+    return this.securityHistory.appendExternalProxy({
+      projectId: input.projectId,
+      projectName: input.projectName,
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      source: input.source,
+      url: input.destination,
+      method: "CONNECT",
+      allowed: false,
+      reason: formatHttpsInspectionFailureReason(input.controlLevel, input.code),
+      matchedRuleId: null,
+      deniedLayer: null,
+      durationMs: input.durationMs,
+    });
   }
 
   public list(input: { projectId?: string; limit?: number } = {}): ProjectCallAuditRecord[] {

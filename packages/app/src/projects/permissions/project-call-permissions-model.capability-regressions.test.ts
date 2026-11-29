@@ -7,6 +7,12 @@ import {
   projectCallPermissionsToDraft,
 } from "./project-call-permissions-model";
 
+const allowAllRule = {
+  action: "allow",
+  hosts: [{ type: "glob", value: "*" }],
+  enabled: true,
+};
+
 describe("Project call permissions editor model", () => {
   it("keeps an unconfigured legacy Project free of permission fields", () => {
     const draft = projectCallPermissionsToDraft(undefined);
@@ -30,6 +36,21 @@ describe("Project call permissions editor model", () => {
     expect(draft.externalProxy).toMatchObject({
       configured: false,
       enabled: false,
+      rules: [allowAllRule],
+    });
+  });
+
+  it("saves the wildcard on first enable and preserves a cleared allowlist", () => {
+    const draft = createEnabledProjectCallPermissionsDraft();
+    draft.externalProxy = { ...draft.externalProxy, configured: true, enabled: true };
+    expect(projectCallPermissionsDraftToConfig(draft)?.externalProxy).toMatchObject({
+      enabled: true,
+      rules: [allowAllRule],
+    });
+
+    const cleared = projectCallPermissionsToDraft({ externalProxy: { enabled: true, rules: [] } });
+    expect(projectCallPermissionsDraftToConfig(cleared)?.externalProxy).toEqual({
+      enabled: true,
       rules: [],
     });
   });

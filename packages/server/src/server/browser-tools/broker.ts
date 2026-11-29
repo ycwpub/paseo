@@ -13,6 +13,7 @@ export interface BrowserHostClient {
   id: string;
   hostKind: string;
   supportedCommands: readonly BrowserAutomationCommandName[];
+  canUseProjectProxy?(): boolean;
   sendBrowserAutomationRequest(request: BrowserAutomationExecuteRequest): void | Promise<void>;
 }
 
@@ -27,6 +28,7 @@ export interface BrowserToolsExecuteInput {
 
 interface PendingBrowserToolsRequest {
   clientId: string;
+  managed: boolean;
   rememberAffinity: boolean;
   timeout: ReturnType<typeof setTimeout>;
   resolve: (payload: BrowserToolsResponsePayload) => void;
@@ -41,6 +43,8 @@ interface RegisteredBrowserHost {
 export interface BrowserToolsBrokerOptions {
   defaultTimeoutMs?: number;
   createRequestId?: () => string;
+  isEnabled?: () => boolean;
+  requireProjectBrowser?: () => boolean;
 }
 
 const DEFAULT_BROWSER_TOOLS_TIMEOUT_MS = 15_000;
@@ -48,6 +52,8 @@ const DEFAULT_BROWSER_TOOLS_TIMEOUT_MS = 15_000;
 export class BrowserToolsBroker {
   private readonly defaultTimeoutMs: number;
   private readonly createRequestId: () => string;
+  private readonly isEnabled: () => boolean;
+  private readonly requireProjectBrowser: () => boolean;
   private readonly clients = new Map<string, RegisteredBrowserHost>();
   private readonly pending = new Map<string, PendingBrowserToolsRequest>();
   private readonly browserHostByBrowserId = new Map<string, string>();
@@ -57,6 +63,16 @@ export class BrowserToolsBroker {
   public constructor(options: BrowserToolsBrokerOptions) {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_BROWSER_TOOLS_TIMEOUT_MS;
     this.createRequestId = options.createRequestId ?? (() => `browser_${randomUUID()}`);
+    this.isEnabled = options.isEnabled ?? (() => true);
+    this.requireProjectBrowser = options.requireProjectBrowser ?? (() => false);
+  }
+
+  public revokePendingRequests(): void {
+    for (const [requestId, pending] of this.pending) {
+      clearTimeout(pending.timeout);
+      pending.resolve(browserDisabled(requestId));
+    }
+    this.pending.clear();
   }
 
   public registerClient(client: BrowserHostClient): () => void {
@@ -112,6 +128,15 @@ export class BrowserToolsBroker {
 
   public async execute(input: BrowserToolsExecuteInput): Promise<BrowserToolsResponsePayload> {
     const requestId = input.requestId ?? this.createRequestId();
+    if (!this.isEnabled()) return browserDisabled(requestId);
+    const managed = this.requireProjectBrowser();
+    if (managed && !input.workspaceId) {
+      return browserToolsFailure({
+        requestId,
+        code: "browser_disabled",
+        message: "Managed browser automation requires the agent's workspace.",
+      });
+    }
 
     const request = BrowserAutomationExecuteRequestSchema.safeParse({
       type: "browser.automation.execute.request",
@@ -119,6 +144,7 @@ export class BrowserToolsBroker {
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.cwd ? { cwd: input.cwd } : {}),
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+      ...(managed ? { managed: true } : {}),
       command: input.command,
     });
 
@@ -137,7 +163,7 @@ export class BrowserToolsBroker {
       });
     }
 
-    const host = this.selectHostForCommand(request.data.command, requestId);
+    const host = this.selectHostForCommand(request.data.command, requestId, managed);
     if (!host.ok) {
       return host.payload;
     }
@@ -158,7 +184,15 @@ export class BrowserToolsBroker {
     });
   }
 
-  public receiveResponse(response: BrowserAutomationExecuteResponse): boolean {
+  public receiveResponse(
+    response: BrowserAutomationExecuteResponse,
+    clientId?: string,
+    fromProjectBrowser = false,
+  ): boolean {
+    if (!this.isEnabled()) {
+      this.revokePendingRequests();
+      return false;
+    }
     const parsed = BrowserAutomationExecuteResponseSchema.safeParse(response);
     if (!parsed.success) {
       const requestId = getBrowserAutomationResponseRequestId(response);
@@ -167,7 +201,7 @@ export class BrowserToolsBroker {
       }
 
       const pending = this.pending.get(requestId);
-      if (!pending) {
+      if (!this.acceptsResponse(pending, clientId, fromProjectBrowser)) {
         return false;
       }
 
@@ -184,7 +218,7 @@ export class BrowserToolsBroker {
     }
 
     const pending = this.pending.get(parsed.data.payload.requestId);
-    if (!pending) {
+    if (!this.acceptsResponse(pending, clientId, fromProjectBrowser)) {
       return false;
     }
 
@@ -197,11 +231,29 @@ export class BrowserToolsBroker {
     return true;
   }
 
+  private acceptsResponse(
+    pending: PendingBrowserToolsRequest | undefined,
+    clientId: string | undefined,
+    fromProjectBrowser: boolean,
+  ): pending is PendingBrowserToolsRequest {
+    return Boolean(
+      pending &&
+      (clientId === undefined || clientId === pending.clientId) &&
+      (!pending.managed || (clientId === pending.clientId && fromProjectBrowser)),
+    );
+  }
+
+  private eligibleHosts(managed: boolean): RegisteredBrowserHost[] {
+    return [...this.clients.values()].filter(
+      (host) => !managed || host.client.canUseProjectProxy?.(),
+    );
+  }
+
   private async executeListTabs(params: {
     request: BrowserAutomationExecuteRequest;
     timeoutMs: number;
   }): Promise<BrowserToolsResponsePayload> {
-    const hosts = Array.from(this.clients.values());
+    const hosts = this.eligibleHosts(params.request.managed === true);
     if (hosts.length === 0) {
       return this.noBrowserHostFailure(params.request.requestId);
     }
@@ -264,27 +316,22 @@ export class BrowserToolsBroker {
   private selectHostForCommand(
     command: BrowserAutomationCommand,
     requestId: string,
+    managed: boolean,
   ):
     | { ok: true; value: RegisteredBrowserHost }
     | { ok: false; payload: BrowserToolsResponsePayload } {
-    if (command.command === "new_tab") {
-      const host = this.selectMostRecentlyRegisteredHost();
-      return host
-        ? { ok: true, value: host }
-        : { ok: false, payload: this.noBrowserHostFailure(requestId) };
-    }
-
+    const hosts = this.eligibleHosts(managed);
+    const latest = hosts.at(-1);
     const browserId = getBrowserIdForCommand(command);
     if (!browserId) {
-      const host = this.selectMostRecentlyRegisteredHost();
-      return host
-        ? { ok: true, value: host }
+      return latest
+        ? { ok: true, value: latest }
         : { ok: false, payload: this.noBrowserHostFailure(requestId) };
     }
 
     const ownerClientId = this.browserHostByBrowserId.get(browserId);
     if (ownerClientId) {
-      const host = this.clients.get(ownerClientId);
+      const host = hosts.find(({ client }) => client.id === ownerClientId);
       if (host) {
         return { ok: true, value: host };
       }
@@ -296,7 +343,7 @@ export class BrowserToolsBroker {
 
     const strandedOwnerClientId = this.strandedBrowserHostByBrowserId.get(browserId);
     if (strandedOwnerClientId) {
-      const reconnectedHost = this.clients.get(strandedOwnerClientId);
+      const reconnectedHost = hosts.find(({ client }) => client.id === strandedOwnerClientId);
       if (reconnectedHost) {
         this.strandedBrowserHostByBrowserId.delete(browserId);
         this.browserHostByBrowserId.set(browserId, strandedOwnerClientId);
@@ -308,14 +355,11 @@ export class BrowserToolsBroker {
       };
     }
 
-    if (this.clients.size === 1) {
-      const host = this.selectMostRecentlyRegisteredHost();
-      if (host) {
-        return { ok: true, value: host };
-      }
+    if (hosts.length === 1 && latest) {
+      return { ok: true, value: latest };
     }
 
-    if (this.clients.size === 0) {
+    if (hosts.length === 0) {
       return { ok: false, payload: this.noBrowserHostFailure(requestId) };
     }
 
@@ -327,14 +371,6 @@ export class BrowserToolsBroker {
         message: `Browser tab ${browserId} is not associated with a connected browser automation host. Call browser_list_tabs and use one of the returned browserId values.`,
       }),
     };
-  }
-
-  private selectMostRecentlyRegisteredHost(): RegisteredBrowserHost | null {
-    let selected: RegisteredBrowserHost | null = null;
-    for (const host of this.clients.values()) {
-      selected = host;
-    }
-    return selected;
   }
 
   private unsupportedCommandFailure(params: {
@@ -408,7 +444,11 @@ export class BrowserToolsBroker {
     timeoutMs: number;
   }): Promise<BrowserToolsResponsePayload> {
     const { host, request, timeoutMs } = params;
+    if (!this.isEnabled()) return Promise.resolve(browserDisabled(request.requestId));
     const client = host.client;
+    if (this.requireProjectBrowser() && (!request.managed || !client.canUseProjectProxy?.())) {
+      return Promise.resolve(this.noBrowserHostFailure(request.requestId));
+    }
 
     return new Promise<BrowserToolsResponsePayload>((resolve) => {
       const timeout = setTimeout(() => {
@@ -427,6 +467,7 @@ export class BrowserToolsBroker {
 
       this.pending.set(request.requestId, {
         clientId: client.id,
+        managed: request.managed === true,
         rememberAffinity: params.rememberAffinity ?? true,
         timeout,
         resolve,
@@ -453,6 +494,14 @@ export class BrowserToolsBroker {
       }
     });
   }
+}
+
+function browserDisabled(requestId: string): BrowserToolsResponsePayload {
+  return browserToolsFailure({
+    requestId,
+    code: "browser_disabled",
+    message: "Agent browser automation is disabled by Host policy.",
+  });
 }
 
 function getBrowserIdForCommand(command: BrowserAutomationCommand): string | null {

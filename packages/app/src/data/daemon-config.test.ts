@@ -7,6 +7,7 @@ const daemonConfig: MutableDaemonConfig = {
   browserTools: { enabled: false },
   externalProxy: { enabled: false, rules: [] },
   toolAudit: { enabled: false, rules: [] },
+  agentHooks: { enabled: false, hooks: [] },
   clientAccess: { requireApproval: true },
   projectIndexing: { updateIntervalMinutes: 1440 },
   relay: {
@@ -52,9 +53,10 @@ describe("normalizeMutableDaemonConfig", () => {
     });
   });
 
-  it("preserves current relay configuration and unknown fields", () => {
+  it("preserves HTTPS capture, current relay configuration, and unknown fields", () => {
     const currentConfig = {
       ...daemonConfig,
+      externalProxy: { enabled: false, captureHttpsPaths: true, rules: [] },
       relay: {
         endpoints: [{ endpoint: "relay.example.com:443", useTls: true }],
         pairingBaseUrls: ["https://pairing.example.com"],

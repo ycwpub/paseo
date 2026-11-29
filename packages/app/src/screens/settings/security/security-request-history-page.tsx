@@ -22,6 +22,7 @@ import {
 import {
   parseSecurityHistoryTimeRange,
   securityRequestProjectLabel,
+  securityRequestResult,
   securityRequestTypeLabel,
 } from "./security-request-history-model";
 import { SecurityRequestPaginationControls } from "./security-request-pagination-controls";
@@ -266,7 +267,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                     value={queryText}
                     onChangeText={setQueryText}
                     placeholder={
-                      kind === "external_proxy" ? "HTTP 方法、主机或路径" : "工具名或指令参数"
+                      kind === "external_proxy" ? "方法、主机、路径或解密失败" : "工具名或指令参数"
                     }
                     accessibilityLabel="请求类型"
                   />
@@ -318,41 +319,44 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                   {history.isLoading ? "正在加载请求历史…" : "当前查询条件下暂无请求历史"}
                 </Text>
               ) : (
-                history.records.map((record: SecurityRequestHistoryRecord) => (
-                  <View key={record.id} style={styles.row}>
-                    <HistoryCheckbox
-                      selected={selectedIds.has(record.id)}
-                      disabled={history.isDeleting}
-                      label={`选择 ${securityRequestTypeLabel(record.requestType)}`}
-                      onPress={() => toggle(record.id)}
-                    />
-                    <View style={styles.copy}>
-                      <Text selectable style={settingsStyles.rowTitle}>
-                        {securityRequestTypeLabel(record.requestType)}
+                history.records.map((record: SecurityRequestHistoryRecord) => {
+                  const result = securityRequestResult(record);
+                  return (
+                    <View key={record.id} style={styles.row}>
+                      <HistoryCheckbox
+                        selected={selectedIds.has(record.id)}
+                        disabled={history.isDeleting}
+                        label={`选择 ${securityRequestTypeLabel(record.requestType)}`}
+                        onPress={() => toggle(record.id)}
+                      />
+                      <View style={styles.copy}>
+                        <Text selectable style={settingsStyles.rowTitle}>
+                          {securityRequestTypeLabel(record.requestType)}
+                        </Text>
+                        <Text style={settingsStyles.rowHint}>
+                          {formatTimestamp(record.timestamp)}
+                          {props.scope === "global"
+                            ? ` · ${securityRequestProjectLabel(record, projectNames)}`
+                            : ""}
+                          {` · Workspace：${securityHistoryContextLabel(
+                            record.workspaceId,
+                            contextDirectory.workspaces,
+                            "未关联 Workspace",
+                          )}`}
+                        </Text>
+                        <Text selectable style={settingsStyles.rowHint}>
+                          {result.reason}
+                          {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
+                          {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
+                        </Text>
+                        <SecurityHttpRequestContent record={record} />
+                      </View>
+                      <Text style={record.allowed ? styles.allowed : styles.denied}>
+                        {result.label}
                       </Text>
-                      <Text style={settingsStyles.rowHint}>
-                        {formatTimestamp(record.timestamp)}
-                        {props.scope === "global"
-                          ? ` · ${securityRequestProjectLabel(record, projectNames)}`
-                          : ""}
-                        {` · Workspace：${securityHistoryContextLabel(
-                          record.workspaceId,
-                          contextDirectory.workspaces,
-                          "未关联 Workspace",
-                        )}`}
-                      </Text>
-                      <Text selectable style={settingsStyles.rowHint}>
-                        {record.reason}
-                        {record.deniedLayer ? ` · ${record.deniedLayer}` : ""}
-                        {record.matchedRuleId ? ` · ${record.matchedRuleId}` : ""}
-                      </Text>
-                      <SecurityHttpRequestContent record={record} />
                     </View>
-                    <Text style={record.allowed ? styles.allowed : styles.denied}>
-                      {record.allowed ? "已允许" : "已拦截"}
-                    </Text>
-                  </View>
-                ))
+                  );
+                })
               )}
               <SecurityRequestPaginationControls
                 page={cursorStack.length}

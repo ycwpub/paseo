@@ -152,6 +152,7 @@ export interface PaseoToolHostDependencies {
     firstAgentContext?: FirstAgentContext,
   ) => Promise<string>;
   browserToolsEnabled?: boolean;
+  isManagedEgressEnabled?: () => boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
   assistantStore?: Pick<AssistantStore, "get"> | null;
   teamStore?: Pick<TeamStore, "get"> | null;
@@ -637,25 +638,40 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   };
 
   const tools = new Map<string, PaseoToolDefinition>();
+  const managedTools = new Map<string, PaseoToolDefinition>();
+  const isManaged = () => options.isManagedEgressEnabled?.() === true;
+  const assertAvailable = (name: string) => {
+    if (isManaged() && !managedTools.has(name)) {
+      throw new Error(`Paseo tool '${name}' is unavailable under Host network policy`);
+    }
+  };
   const registerTool = (
     name: string,
     config: PaseoToolConfig,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Tool handlers are schema-validated at registration boundaries.
     handler: (input: any, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>,
   ) => {
-    tools.set(name, {
+    const tool: PaseoToolDefinition = {
       name,
       title: config.title,
       description: config.description ?? name,
       inputSchema: config.inputSchema,
       outputSchema: config.outputSchema,
-      handler: handler as PaseoToolDefinition["handler"],
-    });
+      managedExecution: config.managedExecution,
+      handler(input, context) {
+        assertAvailable(name);
+        return handler(input, context);
+      },
+    };
+    tools.set(name, tool);
+    if (config.managedExecution) managedTools.set(name, tool);
   };
   const toCatalog = (): PaseoToolCatalog => ({
-    tools,
+    get tools() {
+      return isManaged() ? managedTools : tools;
+    },
     getTool(name: string): PaseoToolDefinition | undefined {
-      return tools.get(name);
+      return this.tools.get(name);
     },
     async executeTool(
       name: string,
@@ -666,6 +682,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       if (!tool) {
         throw new Error(`Paseo tool not found: ${name}`);
       }
+      assertAvailable(name);
       const execute = async () => tool.handler(await parseToolInput(tool, input), context);
       const callerAgent = callerAgentId ? agentManager.getAgent(callerAgentId) : null;
       if (!options.projectCallAuthorizer || !callerAgentId || !callerAgent?.workspaceId) {
@@ -1516,6 +1533,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   registerTool(
     "list_workspaces",
     {
+      managedExecution: "local",
       title: "List workspaces",
       description: "List active workspaces.",
       inputSchema: {},
@@ -1538,6 +1556,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   registerTool(
     "get_plugin_project",
     {
+      managedExecution: "local",
       title: "查询插件项目",
       description: "查询当前 Agent 所属 Project 唯一绑定的插件项目，包括插件项目知识和结构化信息。",
       inputSchema: {},
@@ -2175,6 +2194,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   registerTool(
     "get_agent_status",
     {
+      managedExecution: "local",
       title: "Get agent status",
       description:
         "Return the latest snapshot for an agent, including lifecycle state, capabilities, and pending permissions.",
@@ -2225,6 +2245,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   registerTool(
     "list_agents",
     {
+      managedExecution: "local",
       title: "List agents",
       description: "List recent agents as compact metadata.",
       inputSchema: {
@@ -2735,6 +2756,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   registerTool(
     "list_workflows",
     {
+      managedExecution: "local",
       title: "List workflows",
       description: "List workflow scripts installed under the daemon's workflows directory.",
       inputSchema: {},
@@ -2756,6 +2778,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   registerTool(
     "inspect_workflow",
     {
+      managedExecution: "local",
       title: "Inspect workflow",
       description: "Load and validate a workflow script file.",
       inputSchema: {
@@ -2832,6 +2855,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   registerTool(
     "get_workflow_run",
     {
+      managedExecution: "local",
       title: "Get workflow run",
       description: "Inspect the latest persisted state and task attempts for a workflow run.",
       inputSchema: {

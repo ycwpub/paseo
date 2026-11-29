@@ -45,6 +45,11 @@ describe("Project egress proxy policy", () => {
       port: 443,
       authorizationUrl: "https://[2001:db8::1]/",
     });
+    expect(parseProjectProxyConnectTarget("example.com:80")).toEqual({
+      hostname: "example.com",
+      port: 80,
+      authorizationUrl: "http://example.com/",
+    });
 
     const authorize = vi.fn(async () => ({
       allowed: true,

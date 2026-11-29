@@ -282,6 +282,19 @@ describe("mountBrowserAutomationHandler", () => {
     useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
   });
 
+  test("a managed browser command has no side effects without a Project proxy bridge", async () => {
+    const browser = new BrowserAutomationHandlerHarness();
+    browser.mount({ serverId: "server-1" });
+    browser.receive({ ...browserNewTabRequest(), managed: true });
+    await flushAsyncWork();
+    expect(browser.client.payloadAt(0)).toMatchObject({
+      ok: false,
+      error: { code: "browser_disabled" },
+    });
+    expect(useBrowserStore.getState().browsersById).toEqual({});
+    expect(browser.resident.ensuredWebviews).toEqual([]);
+  });
+
   test("browser_new_tab creates a workspace browser tab without stealing focus", async () => {
     const browser = new BrowserAutomationHandlerHarness();
     const workspaceKey = buildWorkspaceTabPersistenceKey({

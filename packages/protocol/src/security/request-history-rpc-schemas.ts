@@ -1,7 +1,30 @@
 import { z } from "zod";
-import { PERMISSION_LAYER_IDS } from "../project-call-permissions.js";
+import {
+  PERMISSION_LAYER_IDS,
+  type ProjectHttpsControlLevel,
+} from "../project-call-permissions.js";
 
 export const SecurityRequestHistoryKindSchema = z.enum(["external_proxy", "tool_audit"]);
+
+// Keep the event in the existing reason field so older clients can still read the history.
+const HTTPS_DECRYPTION_FAILED = "https_decryption_failed";
+
+export function formatHttpsInspectionFailureReason(
+  level: ProjectHttpsControlLevel,
+  code: string,
+): string {
+  return `${HTTPS_DECRYPTION_FAILED}:${level}:${code}`;
+}
+
+export function parseHttpsInspectionFailureReason(
+  reason: string,
+): { level: ProjectHttpsControlLevel; code: string } | null {
+  const [kind, level, code] = reason.split(":");
+  if (kind !== HTTPS_DECRYPTION_FAILED || (level !== "weak" && level !== "strong") || !code) {
+    return null;
+  }
+  return { level, code };
+}
 
 export const SecurityHttpRequestTypeSchema = z
   .object({

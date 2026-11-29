@@ -369,7 +369,7 @@ git branch --show-current
 feature_paseo
 ```
 
-仓库通过 `.tool-versions` 固定 Node.js `22.20.0`。已经使用 [mise](https://mise.jdx.dev) 的用户可以执行 `mise install`；否则请先安装兼容的 Node.js 22 和 npm。所有平台都先在仓库根目录安装依赖：
+仓库通过 `.tool-versions` 固定 Node.js `22.23.5`。已经使用 [mise](https://mise.jdx.dev) 的用户可以执行 `mise install`；否则请先安装兼容的 Node.js 22 和 npm。所有平台都先在仓库根目录安装依赖：
 
 ```bash
 npm ci

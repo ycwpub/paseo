@@ -33,7 +33,7 @@ export interface BrowserWebviewProfileHost {
 
 function isAttachedBrowserBridge(
   browser: DesktopBrowserBridge | undefined,
-): browser is BrowserWebviewProfileHost {
+): browser is DesktopBrowserBridge & BrowserWebviewProfileHost {
   return (
     browser !== undefined &&
     typeof browser.profilePartition === "string" &&
@@ -51,6 +51,18 @@ function getBrowserBridge(override?: BrowserWebviewProfileHost): BrowserWebviewP
     throw new Error("Electron browser profile bridge is unavailable");
   }
   return browser;
+}
+
+export async function prepareBrowserWorkspaceEgress(
+  input: BrowserWebviewIdentity & { serverId: string },
+  browser = getDesktopHost()?.browser,
+): Promise<BrowserWebviewProfileHost> {
+  if (!isAttachedBrowserBridge(browser)) {
+    throw new Error("Electron browser profile bridge is unavailable");
+  }
+  if (!browser.prepareEgress) return browser;
+  const profilePartition = await browser.prepareEgress(input);
+  return { profilePartition, registerAttachedBrowser: browser.registerAttachedBrowser };
 }
 
 function registerBrowserWhenAttached(

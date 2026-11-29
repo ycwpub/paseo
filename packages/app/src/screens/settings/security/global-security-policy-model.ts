@@ -1,4 +1,8 @@
-import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
+import type {
+  MutableDaemonConfig,
+  MutableDaemonConfigPatch,
+  ProjectHttpsControlLevel,
+} from "@getpaseo/protocol/messages";
 import {
   projectToolAuditDraftToConfig,
   projectToolAuditToDraft,
@@ -9,6 +13,8 @@ import {
 export interface GlobalSecurityPolicyDraft {
   externalProxy: {
     enabled: boolean;
+    captureHttpsPaths: boolean;
+    httpsControlLevel: ProjectHttpsControlLevel;
     rules: ProjectHttpPermissionRuleDraft[];
   };
   toolAudit: ProjectToolAuditDraft;
@@ -22,6 +28,8 @@ export function globalSecurityConfigToDraft(
   return {
     externalProxy: {
       enabled: config.externalProxy.enabled,
+      captureHttpsPaths: config.externalProxy.captureHttpsPaths === true,
+      httpsControlLevel: config.externalProxy.httpsControlLevel ?? "weak",
       rules: config.externalProxy.rules.map((rule) =>
         Object.assign({}, rule, {
           enabled: rule.enabled !== false,
@@ -35,6 +43,8 @@ export function globalSecurityConfigToDraft(
 
 export function globalSecurityDraftToPatch(
   draft: GlobalSecurityPolicyDraft,
+  httpsPathCaptureAvailable: boolean,
+  httpsControlLevelAvailable: boolean,
 ): MutableDaemonConfigPatch {
   const toolAuditConfig = projectToolAuditDraftToConfig({
     ...draft.toolAudit,
@@ -44,6 +54,12 @@ export function globalSecurityDraftToPatch(
   return {
     externalProxy: {
       enabled: draft.externalProxy.enabled,
+      ...(httpsPathCaptureAvailable
+        ? { captureHttpsPaths: draft.externalProxy.captureHttpsPaths }
+        : {}),
+      ...(httpsControlLevelAvailable
+        ? { httpsControlLevel: draft.externalProxy.httpsControlLevel }
+        : {}),
       rules: draft.externalProxy.rules.map(({ rowId: _rowId, ...rule }) => ({
         ...rule,
         enabled: rule.enabled !== false,

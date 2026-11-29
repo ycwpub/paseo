@@ -5712,6 +5712,21 @@ export class DaemonClient {
     });
   }
 
+  async openBrowserProxyLease(workspaceId: string) {
+    const { lease, error } =
+      await this.sendNamespacedCorrelatedSessionRequest<"browser.proxy.lease.response">({
+        message: { type: "browser.proxy.lease.request", lease: { action: "open", workspaceId } },
+      });
+    if (!lease) throw new Error(error ?? "The workspace browser proxy is unavailable.");
+    return lease;
+  }
+
+  async releaseBrowserProxyLease(token: string): Promise<void> {
+    await this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "browser.proxy.lease.request", lease: { action: "release", token } },
+    });
+  }
+
   async createAgentShare(options: CreateAgentShareOptions): Promise<AgentShareCreatePayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId: options.requestId,

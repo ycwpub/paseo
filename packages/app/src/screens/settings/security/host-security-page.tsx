@@ -1,5 +1,6 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-jsx-as-prop -- Security rule rows bind edits to their draft identity. */
 import { useCallback, useEffect, useState } from "react";
+import type { ProjectHttpsControlLevel } from "@getpaseo/protocol/messages";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
@@ -30,10 +31,55 @@ import { ExternalProxyRequestTypesPage } from "./external-proxy-request-types-pa
 import { NetworkIsolationCard } from "./network-isolation-card";
 import { useHelperInstall } from "./use-helper-install";
 
+function HttpsControlLevelRow(props: {
+  level: ProjectHttpsControlLevel;
+  disabled: boolean;
+  onChange(level: ProjectHttpsControlLevel): void;
+}) {
+  const strong = props.level === "strong";
+  return (
+    <View style={styles.switchRow}>
+      <View style={styles.copy}>
+        <Text style={settingsStyles.rowTitle}>HTTPS 管控级别：{strong ? "强管控" : "弱管控"}</Text>
+        <Text style={settingsStyles.rowHint}>
+          弱管控（默认）：解密失败时，重连只按域名和端口检查。强管控：解密失败直接中断连接。两种级别都记录失败。
+        </Text>
+      </View>
+      <Switch
+        value={strong}
+        disabled={props.disabled}
+        onValueChange={(enabled) => props.onChange(enabled ? "strong" : "weak")}
+        accessibilityLabel="启用 HTTPS 强管控"
+        testID="host-security-https-control-level"
+      />
+    </View>
+  );
+}
+
+function ExternalProxyPolicyDescription({ available }: { available: boolean }) {
+  return (
+    <>
+      <Text style={settingsStyles.rowHint}>
+        {available
+          ? "关闭时仍记录新启动任务中遵循代理配置的请求，不拦截。开启后黑名单优先，未命中白名单的请求会被拦截。"
+          : "关闭时仍可采集遵循代理配置的请求。开启黑白名单需要支持网络隔离的 Host。"}
+      </Text>
+      {available ? (
+        <Text style={settingsStyles.rowHint}>
+          开启后，外部浏览器自动化和代发工具会停用。Agent 仍可使用当前项目的受管 Paseo 浏览器。 已有
+          Agent 会话将结束，仅支持受管模式的 provider 可重新启动会话。
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
 export function HostSecurityPage({ serverId }: { serverId: string }) {
   const connected = useHostRuntimeIsConnected(serverId);
   const helperInstall = useHelperInstall(serverId);
   const externalProxyAvailable = useHostFeature(serverId, "projectExternalProxy");
+  const httpsPathCaptureAvailable = useHostFeature(serverId, "projectHttpsPathCapture");
+  const httpsControlLevelAvailable = useHostFeature(serverId, "projectHttpsControlLevel");
   const securityHistoryFeature = useHostFeature(serverId, "securityRequestHistory");
   const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
   const { config, isLoading, patchConfig } = useDaemonConfig(serverId);
@@ -55,14 +101,16 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
     setError(null);
     setNotice(null);
     try {
-      await patchConfig(globalSecurityDraftToPatch(draft));
+      await patchConfig(
+        globalSecurityDraftToPatch(draft, httpsPathCaptureAvailable, httpsControlLevelAvailable),
+      );
       setNotice("安全策略已保存");
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : String(saveError));
     } finally {
       setSaving(false);
     }
-  }, [draft, patchConfig]);
+  }, [draft, httpsPathCaptureAvailable, httpsControlLevelAvailable, patchConfig]);
 
   const addEditedHttpRule = useCallback(
     (rule: ProjectHttpPermissionRuleDraft) => {
@@ -164,11 +212,7 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
           <View style={styles.switchRow}>
             <View style={styles.copy}>
               <Text style={settingsStyles.rowTitle}>启用外部代理黑白名单</Text>
-              <Text style={settingsStyles.rowHint}>
-                {externalProxyAvailable
-                  ? "关闭时仍记录新启动任务中遵循代理配置的请求，不拦截。开启后通过隔离代理联网，黑名单优先，存在白名单时必须命中。"
-                  : "关闭时仍可采集遵循代理配置的请求。开启黑白名单需要支持网络隔离的 Host。"}
-              </Text>
+              <ExternalProxyPolicyDescription available={externalProxyAvailable} />
             </View>
             <Switch
               value={draft.externalProxy.enabled}
@@ -187,6 +231,37 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
               testID="host-security-external-proxy-enabled"
             />
           </View>
+          {httpsControlLevelAvailable ? (
+            <HttpsControlLevelRow
+              level={draft.externalProxy.httpsControlLevel}
+              disabled={!connected || saving}
+              onChange={(httpsControlLevel) =>
+                setDraft({ ...draft, externalProxy: { ...draft.externalProxy, httpsControlLevel } })
+              }
+            />
+          ) : null}
+          {httpsPathCaptureAvailable ? (
+            <View style={styles.switchRow}>
+              <View style={styles.copy}>
+                <Text style={settingsStyles.rowTitle}>采集 HTTPS 路径</Text>
+                <Text style={settingsStyles.rowHint}>
+                  开启后记录经代理的 HTTPS 路径和请求内容。无需开启黑白名单；保存后请重启已有任务。
+                </Text>
+              </View>
+              <Switch
+                value={draft.externalProxy.captureHttpsPaths}
+                disabled={!connected || saving}
+                onValueChange={(captureHttpsPaths) =>
+                  setDraft({
+                    ...draft,
+                    externalProxy: { ...draft.externalProxy, captureHttpsPaths },
+                  })
+                }
+                accessibilityLabel="采集 HTTPS 路径"
+                testID="host-security-https-path-capture"
+              />
+            </View>
+          ) : null}
           <NetworkIsolationCard serverId={serverId} controller={helperInstall} />
         </SettingsSection>
         {
@@ -211,7 +286,7 @@ export function HostSecurityPage({ serverId }: { serverId: string }) {
             }
           >
             {draft.externalProxy.rules.length === 0 ? (
-              <Text style={styles.empty}>暂无规则。可从请求历史加入黑白名单，保存后开启拦截。</Text>
+              <Text style={styles.empty}>暂无规则。开启后，空白名单会拦截所有请求。</Text>
             ) : (
               draft.externalProxy.rules.map((rule) => (
                 <HttpRuleRow

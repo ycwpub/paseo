@@ -11,6 +11,7 @@ describe("global security policy model", () => {
       createMutableDaemonConfig({
         externalProxy: {
           enabled: true,
+          captureHttpsPaths: false,
           rules: [
             {
               id: "allow-api",
@@ -34,8 +35,13 @@ describe("global security policy model", () => {
       }),
     );
 
-    expect(globalSecurityDraftToPatch(draft)).toMatchObject({
-      externalProxy: { enabled: true, rules: [{ id: "allow-api" }] },
+    expect(globalSecurityDraftToPatch(draft, true, true)).toMatchObject({
+      externalProxy: {
+        enabled: true,
+        captureHttpsPaths: false,
+        httpsControlLevel: "weak",
+        rules: [{ id: "allow-api" }],
+      },
       toolAudit: {
         enabled: true,
         rules: [{ id: "deny-shell" }],

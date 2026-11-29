@@ -147,6 +147,11 @@ export interface DesktopAttachedBrowserRegistration {
 export interface DesktopBrowserBridge {
   setShortcutPolicy?: (input: BrowserKeyboardPolicy) => Promise<void>;
   readonly profilePartition?: string;
+  prepareEgress?: (input: {
+    browserId: string;
+    workspaceId: string;
+    serverId: string;
+  }) => Promise<string>;
   registerAttachedBrowser?: (input: DesktopAttachedBrowserRegistration) => Promise<void>;
   unregisterWorkspaceBrowser?: (browserId: string) => Promise<void>;
   setWorkspaceActiveBrowser?: (input: {

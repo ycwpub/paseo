@@ -533,10 +533,10 @@ async function abortOpenCodeSession(params: {
   const { client, sessionId, directory, logger } = params;
 
   try {
-    const response = await client.session.abort({
-      sessionID: sessionId,
-      directory,
-    });
+    const response = await client.session.abort(
+      { sessionID: sessionId, directory },
+      { signal: AbortSignal.timeout(2_000) },
+    );
     if (response.error && !isOpenCodeNotFoundError(response.error)) {
       logger.warn(
         {
@@ -4842,7 +4842,11 @@ class OpenCodeAgentSession implements AgentSession {
       this.recoveryAbortController.abort();
       this.unsubscribeEvents?.();
       this.unsubscribeEvents = null;
-      await this.ingress.catch(() => undefined);
+      await withTimeout({
+        promise: this.ingress,
+        timeoutMs: 2_000,
+        label: "OpenCode session event drain",
+      }).catch(() => undefined);
       this.subscribers.clear();
       await abortOpenCodeSession({
         client: this.client,
@@ -4864,10 +4868,10 @@ class OpenCodeAgentSession implements AgentSession {
     }
     this.deletedFromProvider = true;
     try {
-      const response = await this.client.session.delete({
-        sessionID: this.sessionId,
-        directory: this.config.cwd,
-      });
+      const response = await this.client.session.delete(
+        { sessionID: this.sessionId, directory: this.config.cwd },
+        { signal: AbortSignal.timeout(2_000) },
+      );
       if (response.error) {
         throw new Error(`OpenCode session.delete failed: ${JSON.stringify(response.error)}`);
       }

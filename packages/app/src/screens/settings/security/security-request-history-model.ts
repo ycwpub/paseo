@@ -5,6 +5,7 @@ import type {
   SecurityRequestType,
   SecurityToolRequestType,
 } from "@getpaseo/protocol/messages";
+import { parseHttpsInspectionFailureReason } from "@getpaseo/protocol/messages";
 import type {
   ProjectHttpPermissionRuleDraft,
   ProjectToolAuditRuleDraft,
@@ -76,6 +77,20 @@ export function securityRequestTypeLabel(requestType: SecurityRequestType): stri
   return `${requestType.provider} / ${requestType.toolName}${
     requestType.parameters ? `\n参数：${requestType.parameters}` : ""
   }`;
+}
+
+export function securityRequestResult(record: SecurityRequestHistoryRecord) {
+  const failure = parseHttpsInspectionFailureReason(record.reason);
+  if (failure) {
+    return {
+      label: "解密失败",
+      reason:
+        failure.level === "weak"
+          ? `HTTPS 解密失败 · 弱管控 · 重连可按域名检查 · ${failure.code}`
+          : `HTTPS 解密失败 · 强管控 · 连接已中断 · ${failure.code}`,
+    };
+  }
+  return { label: record.allowed ? "已允许" : "已拦截", reason: record.reason };
 }
 
 export function createHttpRuleFromHistory(

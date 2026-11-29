@@ -1682,10 +1682,10 @@ describe("OpenCode adapter startTurn error handling", () => {
 
     await session.close();
 
-    expect(fakeClient.session.delete).toHaveBeenCalledWith({
-      sessionID: "ses_unit_test",
-      directory: "/tmp/test",
-    });
+    expect(fakeClient.session.delete).toHaveBeenCalledWith(
+      { sessionID: "ses_unit_test", directory: "/tmp/test" },
+      { signal: expect.any(AbortSignal) },
+    );
   });
 
   test("does not delete provider session on close by default", async () => {

@@ -1,8 +1,9 @@
-import type {
-  ProjectCallPermissions,
-  ProjectHttpPermissionRule,
-  ProjectRpcPermissionRule,
-  ProjectToolAuditRule,
+import {
+  createDefaultExternalProxyRules,
+  type ProjectCallPermissions,
+  type ProjectHttpPermissionRule,
+  type ProjectRpcPermissionRule,
+  type ProjectToolAuditRule,
 } from "@getpaseo/protocol/messages";
 
 export interface ProjectRpcPermissionRuleDraft extends ProjectRpcPermissionRule {
@@ -154,44 +155,28 @@ export function projectCallPermissionsToDraft(
         rowId: nextPermissionDraftId("http-rule"),
       }),
     ),
-    externalProxy: {
-      configured: permissions?.externalProxy !== undefined,
-      enabled: permissions?.externalProxy?.enabled === true,
-      rules: (permissions?.externalProxy?.rules ?? []).map((rule) =>
-        Object.assign({}, rule, {
-          enabled: rule.enabled !== false,
-          rowId: nextPermissionDraftId("external-proxy-rule"),
-        }),
-      ),
-    },
+    externalProxy: projectExternalProxyToDraft(permissions?.externalProxy),
     toolAudit: projectToolAuditToDraft(permissions?.toolAudit),
   };
 }
 
-export function createEnabledProjectCallPermissionsDraft(): ProjectCallPermissionsDraft {
+function projectExternalProxyToDraft(
+  externalProxy: ProjectCallPermissions["externalProxy"],
+): ProjectExternalProxyDraft {
   return {
-    configured: true,
-    enabled: true,
-    defaultAction: "deny",
-    enforcement: "strict",
-    rpcRules: [],
-    httpRules: [],
-    externalProxy: {
-      configured: false,
-      enabled: false,
-      rules: [],
-    },
-    toolAudit: {
-      configured: false,
-      enabled: false,
-      defaultAction: "deny",
-      hookCommand: "",
-      hookArgs: "",
-      hookEnv: {},
-      hookTimeoutMs: "5000",
-      rules: [],
-    },
+    configured: externalProxy !== undefined,
+    enabled: externalProxy?.enabled === true,
+    rules: (externalProxy?.rules ?? createDefaultExternalProxyRules()).map((rule) =>
+      Object.assign({}, rule, {
+        enabled: rule.enabled !== false,
+        rowId: nextPermissionDraftId("external-proxy-rule"),
+      }),
+    ),
   };
+}
+
+export function createEnabledProjectCallPermissionsDraft(): ProjectCallPermissionsDraft {
+  return projectCallPermissionsToDraft({ enabled: true });
 }
 
 export function projectCallPermissionsDraftToConfig(

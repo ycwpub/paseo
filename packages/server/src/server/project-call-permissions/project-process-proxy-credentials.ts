@@ -33,6 +33,7 @@ export class ProjectProcessProxyCredentials {
       return {
         ...(workspaceId ? { workspaceId } : { projectId }),
         source: context.source,
+        ...(context.trustsHttpsInspectionCa === true ? { trustsHttpsInspectionCa: true } : {}),
       };
     } catch {
       return null;

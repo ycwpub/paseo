@@ -4,6 +4,7 @@ import type { ProjectEgressProxyCredentials } from "./project-egress-proxy-crede
 import type { ProjectEgressProxyServer } from "./project-egress-proxy-server.js";
 import { PROJECT_NETWORK_ENV } from "../../utils/project-network-process.js";
 import { inspectLinuxHelper } from "./helper-install/paths.js";
+import { httpsInspectionCaEnvironment, type HttpsInspectionTrustPaths } from "./project-mitm-ca.js";
 
 const LinuxProjectNetworkHelperStatusSchema = z
   .object({
@@ -44,6 +45,7 @@ export interface LinuxProjectNetworkIsolationAdapterOptions {
   resolveHelper?: typeof inspectLinuxHelper;
   proxyServer?: Pick<ProjectEgressProxyServer, "start">;
   credentials?: Pick<ProjectEgressProxyCredentials, "issue">;
+  httpsInspectionTrust?: HttpsInspectionTrustPaths;
 }
 
 export class LinuxProjectNetworkIsolationAdapter implements ProjectNetworkIsolationAdapter {
@@ -53,6 +55,7 @@ export class LinuxProjectNetworkIsolationAdapter implements ProjectNetworkIsolat
   private readonly resolveHelper: typeof inspectLinuxHelper;
   private readonly proxyServer: Pick<ProjectEgressProxyServer, "start"> | null;
   private readonly credentials: Pick<ProjectEgressProxyCredentials, "issue"> | null;
+  private readonly httpsInspectionTrust?: HttpsInspectionTrustPaths;
 
   public constructor(options: LinuxProjectNetworkIsolationAdapterOptions) {
     this.platform = options.platform ?? process.platform;
@@ -61,6 +64,7 @@ export class LinuxProjectNetworkIsolationAdapter implements ProjectNetworkIsolat
     this.resolveHelper = options.resolveHelper ?? inspectLinuxHelper;
     this.proxyServer = options.proxyServer ?? null;
     this.credentials = options.credentials ?? null;
+    this.httpsInspectionTrust = options.httpsInspectionTrust;
   }
 
   public async status(_projectId: string): Promise<"active" | "unavailable"> {
@@ -100,12 +104,15 @@ export class LinuxProjectNetworkIsolationAdapter implements ProjectNetworkIsolat
     const credential = this.credentials.issue({
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : { projectId: input.projectId }),
       source: input.source,
+      ...(this.httpsInspectionTrust ? { trustsHttpsInspectionCa: true } : {}),
     });
     return {
       [PROJECT_NETWORK_ENV.enabled]: "1",
       [PROJECT_NETWORK_ENV.helperPath]: helper.path,
       [PROJECT_NETWORK_ENV.proxyPort]: String(proxy.port),
       [PROJECT_NETWORK_ENV.proxyToken]: credential.token,
+      ...(this.httpsInspectionTrust ? { NODE_USE_ENV_PROXY: "1" } : {}),
+      ...httpsInspectionCaEnvironment(this.httpsInspectionTrust),
     };
   }
 }

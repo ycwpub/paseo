@@ -9,7 +9,7 @@ import {
   type SecurityHttpRequestContent,
 } from "@getpaseo/protocol/messages";
 import { readProjectConfigForProject } from "../project/project-config-storage.js";
-import type { ProjectCallAuditStore } from "./project-call-audit-store.js";
+import type { HttpsInspectionFailure, ProjectCallAuditStore } from "./project-call-audit-store.js";
 
 interface ProjectCallWorkspace {
   projectId: string;
@@ -33,7 +33,8 @@ export interface ProjectCallAuthorizerDependencies {
   };
   isExternalProxyEnabled?: () => boolean;
   getGlobalExternalProxyPolicy?: () => ProjectExternalProxyPolicy | null | undefined;
-  auditStore?: Pick<ProjectCallAuditStore, "append">;
+  auditStore?: Pick<ProjectCallAuditStore, "append"> &
+    Partial<Pick<ProjectCallAuditStore, "appendHttpsInspectionFailure">>;
 }
 
 export interface AuthorizeProjectCallInput {
@@ -44,6 +45,9 @@ export interface AuthorizeProjectCallInput {
   source: string;
   request: ProjectCallRequest;
   httpRequestContent?: SecurityHttpRequestContent;
+  skipAudit?: true;
+  httpsTunnelSetup?: true;
+  httpsDomainOnly?: true;
 }
 
 function projectCallTarget(request: ProjectCallRequest): string {
@@ -71,8 +75,9 @@ export class ProjectPermissionDeniedError extends Error {
 function legacyHttpLayer(
   policy: Parameters<typeof evaluateProjectCallPermission>[0],
   request: Extract<ProjectCallRequest, { kind: "http" }>,
+  httpsDomainOnly: boolean,
 ): PermissionLayerDecision {
-  const decision = evaluateProjectCallPermission(policy, request);
+  const decision = evaluateProjectCallPermission(policy, request, httpsDomainOnly);
   let status: PermissionLayerDecision["status"] = "denied";
   if (decision.reason === "policy_disabled") status = "neutral";
   else if (decision.allowed) status = "allowed";
@@ -95,6 +100,7 @@ export class ProjectCallAuthorizer {
   private resolveDecision(
     request: ProjectCallRequest,
     projectPolicy: Parameters<typeof evaluateProjectCallPermission>[0],
+    httpsDomainOnly: boolean,
   ): ProjectCallPermissionDecision {
     const httpPolicyEnabled =
       request.kind !== "http" || this.dependencies.isExternalProxyEnabled?.() !== false;
@@ -105,10 +111,16 @@ export class ProjectCallAuthorizer {
       this.dependencies.getGlobalExternalProxyPolicy?.() ?? { enabled: false, rules: [] },
       request,
       "global_external_proxy",
+      httpsDomainOnly,
     );
     const projectLayer = projectPolicy?.externalProxy
-      ? evaluateHttpPermissionLayer(projectPolicy.externalProxy, request, "project_external_proxy")
-      : legacyHttpLayer(projectPolicy, request);
+      ? evaluateHttpPermissionLayer(
+          projectPolicy.externalProxy,
+          request,
+          "project_external_proxy",
+          httpsDomainOnly,
+        )
+      : legacyHttpLayer(projectPolicy, request, httpsDomainOnly);
     const layered = combinePermissionLayers([globalLayer, projectLayer]);
     return {
       allowed: layered.allowed,
@@ -119,8 +131,10 @@ export class ProjectCallAuthorizer {
     };
   }
 
-  public async authorize(input: AuthorizeProjectCallInput): Promise<ProjectCallPermissionDecision> {
-    const startedAt = Date.now();
+  private async resolveProject(input: {
+    workspaceId?: string;
+    projectId?: string;
+  }): Promise<ProjectCallProject> {
     if (Boolean(input.workspaceId) === Boolean(input.projectId)) {
       throw new Error("Project 调用必须且只能指定 workspaceId 或 projectId");
     }
@@ -136,8 +150,59 @@ export class ProjectCallAuthorizer {
     if (!project) {
       throw new Error(`Project ${projectId} 不存在`);
     }
-    const projectPolicy = this.readPolicy(input.request, project);
-    const decision = this.resolveDecision(input.request, projectPolicy);
+    return project;
+  }
+
+  public async recordHttpsInspectionFailure(
+    input: HttpsInspectionFailure & {
+      workspaceId?: string;
+      projectId?: string;
+    },
+  ): Promise<void> {
+    const project = await this.resolveProject(input);
+    await this.dependencies.auditStore?.appendHttpsInspectionFailure?.({
+      ...input,
+      projectId: project.projectId,
+      projectName: project.customName?.trim() || project.displayName?.trim() || project.projectId,
+    });
+  }
+
+  public async authorize(input: AuthorizeProjectCallInput): Promise<ProjectCallPermissionDecision> {
+    const startedAt = Date.now();
+    const project = await this.resolveProject(input);
+    const decision: ProjectCallPermissionDecision = input.httpsTunnelSetup
+      ? {
+          // No raw tunnel reaches the upstream; authorize each decoded request instead.
+          allowed: true,
+          reason: "default_allow",
+          matchedRuleId: null,
+          enforcement: "managed",
+        }
+      : this.resolveDecision(
+          input.request,
+          this.readPolicy(input.request, project),
+          input.httpsDomainOnly === true,
+        );
+    if (!input.skipAudit) {
+      await this.audit(input, project, decision, startedAt);
+    }
+    if (!decision.allowed) {
+      throw new ProjectPermissionDeniedError(
+        project.projectId,
+        projectCallTarget(input.request),
+        decision.matchedRuleId,
+        decision.deniedLayer ?? null,
+      );
+    }
+    return decision;
+  }
+
+  private async audit(
+    input: AuthorizeProjectCallInput,
+    project: ProjectCallProject,
+    decision: ProjectCallPermissionDecision,
+    startedAt: number,
+  ): Promise<void> {
     await this.dependencies.auditStore?.append({
       projectId: project.projectId,
       projectName: project.customName?.trim() || project.displayName?.trim() || project.projectId,
@@ -152,15 +217,6 @@ export class ProjectCallAuthorizer {
       decision,
       durationMs: Date.now() - startedAt,
     });
-    if (!decision.allowed) {
-      throw new ProjectPermissionDeniedError(
-        project.projectId,
-        projectCallTarget(input.request),
-        decision.matchedRuleId,
-        decision.deniedLayer ?? null,
-      );
-    }
-    return decision;
   }
 
   private readPolicy(

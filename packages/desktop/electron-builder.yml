@@ -26,6 +26,8 @@ files:
 asarUnpack:
   - dist/daemon/node-entrypoint-runner.js
   - node_modules/@getpaseo/server/dist/server/terminal/shell-integration/**/*
+  # Sharp's native extension loads libvips through the OS loader, outside ASAR.
+  - node_modules/@img/sharp-libvips-*/**/*
 extraResources:
   - from: ../app/dist
     to: app-dist

@@ -138,6 +138,12 @@ export class AgentManagerShuttingDownError extends Error {
   }
 }
 
+class UnregisteredAgentRuntimeCloseError extends Error {
+  constructor(provider: AgentProvider, cause: unknown) {
+    super(`Could not close an unregistered ${provider} Agent runtime`, { cause });
+  }
+}
+
 export class AgentRunCancellationError extends Error {
   constructor(agentId: string, action: "reload" | "replace" | "rewind" | "stop") {
     super(
@@ -324,9 +330,10 @@ export interface AgentManagerOptions {
     providerId: string;
     workspaceId?: string;
     cwd: string;
+    managedDelegatedEgress?: true;
   }) => Promise<Pick<
     AgentLaunchContext,
-    "env" | "projectToolAuditor" | "projectToolAuditHook" | "configuredAgentHooks"
+    "env" | "projectToolAuditor" | "projectToolAuditHook" | "configuredAgentHooks" | "managedModel"
   > | null>;
   mcpStore?: Pick<McpStore, "list"> | null;
   skillStore?: Pick<SkillStore, "list"> | null;
@@ -801,6 +808,12 @@ export class AgentManager {
   private readonly selectedMcpServerIdsByAgent = new Map<string, readonly string[]>();
   private readonly selectedSkillIdsByAgent = new Map<string, readonly string[]>();
   private paseoToolsEnabled = true;
+  private delegatedEgressRestricted = false;
+  private delegatedEgressEpoch = 0;
+  private delegatedEgressRevocation: Promise<void> | null = null;
+  private readonly runtimeCloseFailures = new Map<string, Error>();
+  private unregisteredRuntimeCloseFailure: UnregisteredAgentRuntimeCloseError | null = null;
+  private readonly launchEgressEpochs = new WeakMap<AgentLaunchContext, number>();
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private projectToolAuditLaunchContextFactory: NonNullable<
     AgentManagerOptions["projectToolAuditLaunchContextFactory"]
@@ -931,6 +944,56 @@ export class AgentManager {
 
   setPaseoToolsEnabled(enabled: boolean): void {
     this.paseoToolsEnabled = enabled;
+  }
+
+  setDelegatedEgressRestricted(restricted: boolean): Promise<void> {
+    if (restricted === this.delegatedEgressRestricted) {
+      return this.delegatedEgressRevocation ?? Promise.resolve();
+    }
+    this.delegatedEgressRestricted = restricted;
+    this.delegatedEgressEpoch++;
+
+    const pendingRegistrations = [...this.agentRegistrationTasks];
+    const priorRevocation = this.delegatedEgressRevocation;
+    const closures = [...this.agents.values()]
+      .filter((agent) => agent.session)
+      .map((agent) => this.closeAgent(agent.id));
+    const closed = Promise.allSettled([
+      ...(priorRevocation ? [priorRevocation] : []),
+      ...pendingRegistrations,
+      ...closures,
+    ]).then((results) => {
+      const errors = [
+        ...new Set([
+          ...results
+            .slice(priorRevocation ? 1 : 0)
+            .filter((result) => result.status === "rejected")
+            .map((failure) => failure.reason),
+          ...this.runtimeCloseFailures.values(),
+          ...(this.unregisteredRuntimeCloseFailure ? [this.unregisteredRuntimeCloseFailure] : []),
+        ]),
+      ];
+      if (errors.length) {
+        const agents = errors
+          .filter((error): error is Error => error instanceof Error)
+          .map((error) => error.message)
+          .join("; ");
+        throw new AggregateError(
+          errors,
+          `Host network policy could not revoke old Agent runtimes. Stop remaining provider processes before restarting the daemon${agents ? ` (${agents})` : ""}.`,
+        );
+      }
+      return undefined;
+    });
+    this.delegatedEgressRevocation = closed;
+    void closed.then(
+      () => {
+        if (this.delegatedEgressRevocation === closed) this.delegatedEgressRevocation = null;
+        return undefined;
+      },
+      () => {},
+    );
+    return closed;
   }
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
@@ -1159,7 +1222,15 @@ export class AgentManager {
     }
   }
 
-  async listDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
+  listDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
+    return this.trackAgentRegistrationOperation(this.listDraftCommandsInternal(config));
+  }
+
+  private async listDraftCommandsInternal(
+    config: AgentSessionConfig,
+  ): Promise<AgentSlashCommand[]> {
+    if (this.delegatedEgressRestricted) return this.mergeSharedSkillCommands([]);
+    const epoch = this.delegatedEgressEpoch;
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     this.syncSharedSkills({ ensureNativeDirs: true });
     const client = this.requireClient(normalizedConfig.provider);
@@ -1173,6 +1244,7 @@ export class AgentManager {
       );
     }
 
+    if (epoch !== this.delegatedEgressEpoch) return this.mergeSharedSkillCommands([]);
     if (client.listCommands) {
       return this.mergeSharedSkillCommands(await client.listCommands(normalizedConfig));
     }
@@ -1186,14 +1258,7 @@ export class AgentManager {
       }
       return this.mergeSharedSkillCommands(await session.listCommands());
     } finally {
-      try {
-        await session.close();
-      } catch (error) {
-        this.logger.warn(
-          { err: error, provider: normalizedConfig.provider },
-          "Failed to close draft command listing session",
-        );
-      }
+      await this.closeUnregisteredSession(session);
     }
   }
 
@@ -1249,7 +1314,13 @@ export class AgentManager {
     }
   }
 
-  async listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
+  listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
+    return this.trackAgentRegistrationOperation(this.listDraftFeaturesInternal(config));
+  }
+
+  private async listDraftFeaturesInternal(config: AgentSessionConfig): Promise<AgentFeature[]> {
+    if (this.delegatedEgressRestricted) return [];
+    const epoch = this.delegatedEgressEpoch;
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
     if (!normalizedConfig.model && !client.listFeatures) {
@@ -1262,6 +1333,7 @@ export class AgentManager {
       );
     }
 
+    if (epoch !== this.delegatedEgressEpoch) return [];
     if (client.listFeatures) {
       return await client.listFeatures(normalizedConfig);
     }
@@ -1270,14 +1342,7 @@ export class AgentManager {
     try {
       return session.features ?? [];
     } finally {
-      try {
-        await session.close();
-      } catch (error) {
-        this.logger.warn(
-          { err: error, provider: normalizedConfig.provider },
-          "Failed to close draft feature listing session",
-        );
-      }
+      await this.closeUnregisteredSession(session);
     }
   }
 
@@ -1393,7 +1458,7 @@ export class AgentManager {
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const createOptions = this.buildCreateSessionOptions(options);
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
-    await this.requireExternalMcpSupport(session, storedConfig);
+    await this.requireExternalMcpSupport(session, storedConfig, launchContext);
     return this.registerSession(session, storedConfig, resolvedAgentId, {
       labels: options.labels,
       initialTitle: options.initialTitle,
@@ -1484,7 +1549,7 @@ export class AgentManager {
       launchContext,
       resumeOptions,
     );
-    await this.requireExternalMcpSupport(session, storedConfig);
+    await this.requireExternalMcpSupport(session, storedConfig, launchContext);
     return this.registerSession(session, storedConfig, resolvedAgentId, {
       ...options,
       persistence: handle,
@@ -1542,12 +1607,14 @@ export class AgentManager {
     );
     let handedToRegistration = false;
     try {
+      this.assertLaunchEgressEpoch(launchContext);
       const importedConfig = await this.normalizeConfig(
         stripInternalPaseoMcpServer(imported.config),
       );
       const timelineRows = buildImportedTimelineRows(imported.timeline);
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
 
+      this.assertLaunchEgressEpoch(launchContext);
       handedToRegistration = true;
       const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
         labels: input.labels,
@@ -1625,7 +1692,7 @@ export class AgentManager {
     const session = handle
       ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
       : await client.createSession(providerLaunchConfig, launchContext);
-    await this.requireExternalMcpSupport(session, storedConfig);
+    await this.requireExternalMcpSupport(session, storedConfig, launchContext);
 
     let handedToRegistration = false;
     try {
@@ -1649,6 +1716,7 @@ export class AgentManager {
       }
 
       // Preserve existing labels and timeline during reload.
+      this.assertLaunchEgressEpoch(launchContext);
       handedToRegistration = true;
       return this.registerSession(session, storedConfig, agentId, {
         labels: existing.labels,
@@ -1761,7 +1829,9 @@ export class AgentManager {
     try {
       await agent.session.close();
     } catch (error) {
-      closeError = error;
+      const failure = new Error(`Could not close Agent ${agentId}`, { cause: error });
+      closeError = failure;
+      this.runtimeCloseFailures.set(agentId, failure);
     }
 
     let persistError: unknown;
@@ -2458,6 +2528,9 @@ export class AgentManager {
         parseSlashInvocation(contextualPrompt)
           ? await this.resolveSharedSkillPrompt(agent, contextualPrompt)
           : contextualPrompt;
+      if (this.delegatedEgressRevocation || this.agents.get(agentId) !== agent) {
+        throw new Error("Agent runtime was revoked by Host network policy");
+      }
       const result = await agent.session.startTurn(effectivePrompt, options);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -3587,6 +3660,9 @@ export class AgentManager {
     if (!this.acceptingAgentRegistrations) {
       throw new AgentManagerShuttingDownError();
     }
+    if (this.delegatedEgressRevocation) {
+      throw new Error("Agent sessions are being revoked by Host network policy");
+    }
   }
 
   private assertAgentRegistrationActive(agent: ActiveManagedAgent): void {
@@ -3599,15 +3675,26 @@ export class AgentManager {
     try {
       await session.close();
     } catch (error) {
-      this.logger.warn({ err: error }, "Failed to close unregistered agent session");
+      const failure = new UnregisteredAgentRuntimeCloseError(session.provider, error);
+      this.unregisteredRuntimeCloseFailure ??= failure;
+      this.logger.warn({ err: failure }, "Failed to close unregistered agent session");
+      throw failure;
     }
   }
 
   private async requireExternalMcpSupport(
     session: AgentSession,
     storedConfig: AgentSessionConfig,
+    launchContext: AgentLaunchContext,
   ): Promise<void> {
+    try {
+      this.assertLaunchEgressEpoch(launchContext);
+    } catch (error) {
+      await this.closeUnregisteredSession(session);
+      throw error;
+    }
     if (
+      launchContext.managedDelegatedEgress ||
       Object.keys(storedConfig.mcpServers ?? {}).length === 0 ||
       session.capabilities.supportsMcpServers === true
     ) {
@@ -5021,13 +5108,13 @@ export class AgentManager {
   private trackAgentRegistrationOperation<T>(result: Promise<T>): Promise<T> {
     const settled = result.then(
       () => undefined,
-      () => undefined,
+      (error: unknown) => {
+        if (error instanceof UnregisteredAgentRuntimeCloseError) throw error;
+      },
     );
     this.agentRegistrationTasks.add(settled);
-    void settled.then(() => {
-      this.agentRegistrationTasks.delete(settled);
-      return undefined;
-    });
+    const cleanup = () => void this.agentRegistrationTasks.delete(settled);
+    void settled.then(cleanup, cleanup);
     return result;
   }
 
@@ -5229,6 +5316,9 @@ export class AgentManager {
   }
 
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
+    // Managed launches let the confined provider choose its default rather than
+    // start an ordinary provider process just to discover a model.
+    if (this.delegatedEgressRestricted || this.delegatedEgressRevocation) return undefined;
     const client = this.clients.get(config.provider);
     if (!client) {
       return undefined;
@@ -5412,19 +5502,28 @@ export class AgentManager {
     env?: Record<string, string>,
     workspaceId?: string,
   ): Promise<AgentLaunchContext> {
+    const epoch = this.delegatedEgressEpoch;
+    if (this.delegatedEgressRestricted && !client.supportsManagedDelegatedEgress) {
+      throw new Error(
+        `Provider '${providerId}' cannot disable delegated network tools in managed mode`,
+      );
+    }
     const context: AgentLaunchContext = {
       agentId,
+      ...(this.delegatedEgressRestricted ? { managedDelegatedEgress: true } : {}),
       env: {
         ...env,
         PASEO_AGENT_ID: agentId,
         PASEO_AGENT_CWD: cwd,
       },
     };
+    this.launchEgressEpochs.set(context, epoch);
     const projectToolAuditContext = await this.projectToolAuditLaunchContextFactory?.({
       agentId,
       provider: client.provider,
       providerId,
       ...(workspaceId ? { workspaceId } : {}),
+      ...(context.managedDelegatedEgress ? { managedDelegatedEgress: true } : {}),
       cwd,
     });
     if (projectToolAuditContext) {
@@ -5435,21 +5534,44 @@ export class AgentManager {
       context.projectToolAuditor = projectToolAuditContext.projectToolAuditor;
       context.projectToolAuditHook = projectToolAuditContext.projectToolAuditHook;
       context.configuredAgentHooks = projectToolAuditContext.configuredAgentHooks;
+      if (context.managedDelegatedEgress) {
+        context.managedModel = projectToolAuditContext.managedModel;
+      }
     }
     if (
       this.paseoToolsEnabled &&
-      client.capabilities.supportsNativePaseoTools &&
+      (client.capabilities.supportsNativePaseoTools || context.managedDelegatedEgress) &&
       this.paseoToolCatalogFactory
     ) {
       context.paseoTools = await this.paseoToolCatalogFactory({ callerAgentId: agentId });
     }
+    this.assertLaunchEgressEpoch(context);
     return context;
+  }
+
+  private assertLaunchEgressEpoch(context: AgentLaunchContext): void {
+    this.assertAcceptingAgentRegistrations();
+    if (this.launchEgressEpochs.get(context) !== this.delegatedEgressEpoch) {
+      throw new Error("Host network policy changed during Agent launch");
+    }
   }
 
   private resolveProviderLaunchConfig(
     launchConfig: AgentSessionConfig,
     launchContext: AgentLaunchContext,
   ): AgentSessionConfig {
+    this.assertLaunchEgressEpoch(launchContext);
+    if (launchContext.managedDelegatedEgress && launchContext.agentId) {
+      const managedConfig = { ...launchConfig };
+      delete managedConfig.mcpServers;
+      delete managedConfig.toolPolicy;
+      return withRuntimePaseoMcpServer({
+        config: managedConfig,
+        agentId: launchContext.agentId,
+        mcpBaseUrl: launchContext.paseoTools ? null : this.mcpBaseUrl,
+        mcpAuthToken: this.mcpAuthToken,
+      });
+    }
     return launchContext.paseoTools ? stripInternalPaseoMcpServer(launchConfig) : launchConfig;
   }
 
@@ -5536,6 +5658,9 @@ export class AgentManager {
   }
 
   private requireSessionAgent(id: string): ActiveManagedAgent {
+    if (this.delegatedEgressRevocation) {
+      throw new Error("Agent sessions are being revoked by Host network policy");
+    }
     const agent = this.requireAgent(id);
     if (agent.session === null) {
       throw new Error(`Agent '${agent.id}' has no managed session`);

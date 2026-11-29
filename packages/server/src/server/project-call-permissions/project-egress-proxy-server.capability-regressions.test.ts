@@ -95,6 +95,12 @@ async function proxyConnect(input: {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+function ignoreUpstreamSocketErrors(socket: net.Socket): void {
+  socket.on("error", () => {
+    // The abort test intentionally resets the tunnel.
+  });
+}
+
 describe("ProjectEgressProxyServer", () => {
   it("captures real GET and PUT traffic to private JSONL without changing forwarding or contacting denied targets", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "proxy-content-"));
@@ -468,5 +474,59 @@ describe("ProjectEgressProxyServer", () => {
       status: 502,
       body: "Project proxy rejected a restricted or private target address",
     });
+  });
+
+  it("does not crash when a client aborts an established CONNECT tunnel", async () => {
+    const credentials = new ProjectEgressProxyCredentials({
+      createToken: () => "abort-token",
+    });
+    const { token } = credentials.issue({ projectId: "abort-project", source: "agent_process" });
+
+    const upstream = net.createServer(ignoreUpstreamSocketErrors);
+    const upstreamListening = once(upstream, "listening");
+    upstream.listen(0, "127.0.0.1");
+    await upstreamListening;
+    const upstreamPort = (upstream.address() as net.AddressInfo).port;
+
+    const server = new ProjectEgressProxyServer({
+      authorizer: {
+        authorize: async () => ({
+          allowed: true,
+          reason: "matched_allow",
+          matchedRuleId: "allow-host",
+          enforcement: "strict",
+        }),
+      },
+      credentials,
+      lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+      connect: () => net.connect(upstreamPort, "127.0.0.1"),
+    });
+    servers.push(server);
+    const address = await server.start();
+
+    try {
+      const socket = net.connect(address.port, "127.0.0.1");
+      await once(socket, "connect");
+      socket.write(
+        `CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\nHost: 127.0.0.1:${upstreamPort}\r\nProxy-Authorization: Bearer ${token}\r\n\r\n`,
+      );
+      const established = await new Promise<string>((resolve) =>
+        socket.once("data", (chunk) => resolve(chunk.toString())),
+      );
+      expect(established).toContain("200 Connection Established");
+
+      // 客户端异常关闭（RST）：此前会触发未处理的 read ECONNRESET 并拖垮代理进程。
+      socket.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      // 代理仍存活：无效凭证的 CONNECT 应返回 407，而非进程已崩溃。
+      await expect(
+        proxyConnect({ port: address.port, target: "example.com:443", token: "bad-token" }),
+      ).resolves.toContain("407");
+    } finally {
+      const upstreamClosed = once(upstream, "close");
+      upstream.close();
+      await upstreamClosed;
+    }
   });
 });

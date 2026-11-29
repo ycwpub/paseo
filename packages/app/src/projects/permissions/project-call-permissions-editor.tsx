@@ -184,7 +184,7 @@ export function ProjectCallPermissionsEditor({
             <Text style={styles.label}>启用 Project 外部代理黑白名单</Text>
             <Text style={styles.hint}>
               关闭时仍可查看请求历史并编辑规则，该 Project 层不拦截。
-              开启后黑名单优先，存在白名单时必须命中。
+              开启后黑名单优先，未命中白名单的请求会被拦截。
             </Text>
           </View>
           <Switch
@@ -235,7 +235,7 @@ export function ProjectCallPermissionsEditor({
         >
           <View>
             {value.externalProxy.rules.length === 0 ? (
-              <Text style={styles.empty}>暂无规则。可从请求历史加入黑白名单，保存后开启拦截。</Text>
+              <Text style={styles.empty}>暂无规则。开启后，空白名单会拦截所有请求。</Text>
             ) : (
               value.externalProxy.rules.map((rule) => (
                 <HttpRuleRow

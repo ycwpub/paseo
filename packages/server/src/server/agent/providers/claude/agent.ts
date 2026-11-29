@@ -81,6 +81,12 @@ import {
 import { applyClaudeProjectDirectoryAccess } from "./project-directory-access.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { claudeQuery, type ClaudeOptions, type ClaudeQueryFactory } from "./query.js";
+import {
+  MANAGED_CLAUDE_DEFAULT_MODEL,
+  managedClaudeEnvironment,
+  managedClaudeBrowser,
+  managedClaudeOptions,
+} from "./managed-launch.js";
 import { createClaudeConfiguredHooks, mergeClaudeHooks } from "./hooks.js";
 import { realClaudeRewindSdk, revertClaudeConversation, revertClaudeFiles } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
@@ -427,6 +433,8 @@ interface ClaudeAgentSessionOptions {
   handle?: AgentPersistenceHandle;
   agentId?: string;
   launchEnv?: Record<string, string>;
+  managedModel?: AgentLaunchContext["managedModel"];
+  managedPaseoTools?: AgentLaunchContext["paseoTools"];
   projectToolAuditor?: AgentLaunchContext["projectToolAuditor"];
   configuredAgentHooks?: AgentLaunchContext["configuredAgentHooks"];
   persistSession?: boolean;
@@ -1526,6 +1534,14 @@ export class ClaudeAgentClient implements AgentClient {
   readonly provider = "claude" as const;
   readonly capabilities = CLAUDE_CAPABILITIES;
 
+  get supportsManagedDelegatedEgress(): true | undefined {
+    return (process.platform === "darwin" || process.platform === "linux") &&
+      !this.customProviderId &&
+      (!this.runtimeSettings?.command || this.runtimeSettings.command.mode === "default")
+      ? true
+      : undefined;
+  }
+
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly logger: Logger;
   private readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -1561,12 +1577,15 @@ export class ClaudeAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentCreateSessionOptions,
   ): Promise<AgentSession> {
+    const managedModel = this.getManagedModel(launchContext);
     const claudeConfig = this.assertConfig(config);
     return new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
+      managedModel,
+      managedPaseoTools: managedModel ? launchContext?.paseoTools : undefined,
       projectToolAuditor: launchContext?.projectToolAuditor,
       configuredAgentHooks: launchContext?.configuredAgentHooks,
       persistSession: options?.persistSession,
@@ -1583,6 +1602,7 @@ export class ClaudeAgentClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    const managedModel = this.getManagedModel(launchContext);
     const metadata = coerceSessionMetadata(handle.metadata);
     const merged: ProjectAwareAgentSessionConfigOverrides = { ...metadata, ...overrides };
     if (!merged.cwd) {
@@ -1600,6 +1620,8 @@ export class ClaudeAgentClient implements AgentClient {
       handle,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
+      managedModel,
+      managedPaseoTools: managedModel ? launchContext?.paseoTools : undefined,
       projectToolAuditor: launchContext?.projectToolAuditor,
       configuredAgentHooks: launchContext?.configuredAgentHooks,
       logger: this.logger,
@@ -1608,6 +1630,16 @@ export class ClaudeAgentClient implements AgentClient {
       customProviderId: this.customProviderId,
       aidenConfigDir: this.aidenConfigDir,
     });
+  }
+
+  private getManagedModel(launchContext?: AgentLaunchContext): AgentLaunchContext["managedModel"] {
+    if (!launchContext?.managedDelegatedEgress) return;
+    if (!this.supportsManagedDelegatedEgress || !launchContext.managedModel) {
+      throw new Error(
+        "Managed Claude requires a verified native runtime and a Host PASEO_MANAGED_CLAUDE_API_KEY",
+      );
+    }
+    return launchContext.managedModel;
   }
 
   async fetchCatalog(
@@ -2093,6 +2125,9 @@ class ClaudeAgentSession implements AgentSession {
 
   private readonly config: ClaudeAgentConfig;
   private readonly launchEnv?: Record<string, string>;
+  private readonly managedModel?: AgentLaunchContext["managedModel"];
+  private readonly managedPaseoTools?: AgentLaunchContext["paseoTools"];
+  private managedLease?: ReturnType<NonNullable<AgentLaunchContext["managedModel"]>["acquire"]>;
   private readonly agentId?: string;
   private readonly projectToolAuditor?: AgentLaunchContext["projectToolAuditor"];
   private readonly configuredAgentHooks?: AgentLaunchContext["configuredAgentHooks"];
@@ -2175,6 +2210,8 @@ class ClaudeAgentSession implements AgentSession {
     this.config = config;
     assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
     this.launchEnv = options.launchEnv;
+    this.managedModel = options.managedModel;
+    this.managedPaseoTools = options.managedPaseoTools;
     this.agentId = options.agentId;
     this.projectToolAuditor = options.projectToolAuditor;
     this.configuredAgentHooks = options.configuredAgentHooks;
@@ -2189,7 +2226,12 @@ class ClaudeAgentSession implements AgentSession {
     this.contextUsage = new ClaudeContextUsageState(
       findClaudeModel(this.config.model)?.contextWindowMaxTokens,
     );
-    const handle = options.handle;
+    const storedHandle = options.handle;
+    const handle =
+      storedHandle &&
+      (storedHandle.metadata?.paseoManagedClaude === true) === Boolean(this.managedModel)
+        ? storedHandle
+        : undefined;
 
     if (handle) {
       if (!handle.sessionId) {
@@ -2212,6 +2254,9 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     this.currentMode = isPermissionMode(config.modeId) ? config.modeId : "default";
+    if (this.managedModel && !["default", "acceptEdits"].includes(this.currentMode)) {
+      this.currentMode = "default";
+    }
     if (this.currentMode !== "plan") {
       this.planResumeMode = this.currentMode;
     }
@@ -2475,6 +2520,9 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     const normalized = isPermissionMode(modeId) ? modeId : "default";
+    if (this.managedModel && !["default", "acceptEdits"].includes(normalized)) {
+      throw new Error("Managed Claude supports only default and accept edits modes");
+    }
     assertClaudeModeCanRun(normalized, this.buildSdkEnv());
     const previousMode = this.currentMode;
     const activeQuery = await this.ensureQuery();
@@ -2550,6 +2598,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async setFeature(featureId: string, value: unknown): Promise<void> {
+    if (this.managedModel) throw new Error("Runtime flags are unavailable in managed Claude");
     if (featureId !== "fast_mode") {
       throw new Error(`Unknown Claude feature: ${featureId}`);
     }
@@ -2723,12 +2772,14 @@ class ClaudeAgentSession implements AgentSession {
       provider: "claude",
       sessionId: this.claudeSessionId,
       nativeHandle: this.claudeSessionId,
-      metadata: { ...this.config },
+      metadata: { ...this.config, ...(this.managedModel ? { paseoManagedClaude: true } : {}) },
     };
     return this.persistence;
   }
 
   async close(): Promise<void> {
+    this.managedLease?.revoke();
+    this.managedLease = undefined;
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -2773,6 +2824,7 @@ class ClaudeAgentSession implements AgentSession {
           { pid: this.childProcess.pid, agentId: this.agentId },
           "Claude process tree did not report exit after SIGKILL",
         );
+        throw new Error("Claude process tree could not be stopped");
       }
       this.childProcess = null;
     }
@@ -2805,6 +2857,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
+    if (this.managedModel) return [];
     const q = await this.ensureQuery();
     const commands = await q.supportedCommands();
     const commandMap = new Map<string, AgentSlashCommand>();
@@ -2825,6 +2878,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<void> {
+    if (this.managedModel) throw new Error("Rewind is unavailable in managed Claude");
     const target = this.resolveConversationRewindTarget(input.messageId);
     if (target.kind === "fresh-session") {
       this.startFreshConversationSession();
@@ -2842,6 +2896,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
+    if (this.managedModel) throw new Error("Rewind is unavailable in managed Claude");
     const messageId = await this.resolveClaudeMessageId(input.messageId);
     await revertClaudeFiles({
       query: await this.ensureQuery(),
@@ -3205,6 +3260,7 @@ class ClaudeAgentSession implements AgentSession {
 
     const input = createAsyncMessageInput<SDKUserMessage>();
     const options = await this.buildOptions();
+    if (this.closed) throw new Error("Claude session closed during query setup");
     this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
     this.input = input;
     this.query = claudeQuery(
@@ -3214,6 +3270,7 @@ class ClaudeAgentSession implements AgentSession {
         customProviderId: this.customProviderId,
         aidenConfigDir: this.aidenConfigDir,
         launchEnv: this.launchEnv,
+        managed: Boolean(this.managedModel),
         queryFactory: this.queryFactory,
         onChildProcess: (child) => {
           this.childProcess = child;
@@ -3221,7 +3278,7 @@ class ClaudeAgentSession implements AgentSession {
         },
       },
     );
-    const fastMode = this.resolveFastModeSetting();
+    const fastMode = this.managedModel ? null : this.resolveFastModeSetting();
     if (fastMode !== null) {
       await this.query.applyFlagSettings({ fastMode });
     }
@@ -3314,7 +3371,72 @@ class ClaudeAgentSession implements AgentSession {
     });
   }
 
-  private async buildOptions(): Promise<ClaudeOptions> {
+  private buildOptions(): Promise<ClaudeOptions> {
+    return this.managedModel
+      ? this.buildManagedOptions(this.managedModel)
+      : this.buildUnmanagedOptions();
+  }
+
+  private async buildManagedOptions(
+    managedModel: NonNullable<AgentLaunchContext["managedModel"]>,
+  ): Promise<ClaudeOptions> {
+    const { thinking, effort } = this.resolveThinkingConfig();
+    const appendedSystemPrompt = this.buildAppendedSystemPrompt();
+    const claudeBinary = await this.resolveBinary();
+    if (this.closed) throw new Error("Claude session closed during query setup");
+    this.managedLease?.revoke();
+    const browser = managedClaudeBrowser(this.managedPaseoTools);
+    const lease = managedModel.acquire(browser ? { allowPaseoBrowser: true } : undefined);
+    this.managedLease = lease;
+    try {
+      const env = await managedClaudeEnvironment({
+        executable: claudeBinary,
+        cwd: this.config.cwd,
+        stateDir: managedModel.stateDir,
+        launchEnv: this.launchEnv,
+        lease,
+      });
+      if (this.closed) throw new Error("Claude session closed during query setup");
+      const sessionBinding: Pick<ClaudeOptions, "sessionId" | "resume"> = {};
+      // Reconnect only to a transcript that belongs to this managed state.
+      if (this.pendingFreshSessionId) {
+        sessionBinding.sessionId = this.pendingFreshSessionId;
+      } else if (this.claudeSessionId) {
+        const transcript = this.resolveHistoryPath(this.claudeSessionId);
+        if (transcript && fs.existsSync(transcript)) sessionBinding.resume = this.claudeSessionId;
+      }
+      const model = this.config.model ?? MANAGED_CLAUDE_DEFAULT_MODEL;
+      this.lastOptionsModel = model;
+      return managedClaudeOptions(
+        {
+          cwd: this.config.cwd,
+          model,
+          permissionMode: this.currentMode,
+          pathToClaudeCodeExecutable: claudeBinary,
+          thinking,
+          effort,
+          persistSession: this.persistSession,
+          systemPrompt: appendedSystemPrompt || undefined,
+          canUseTool: this.handlePermissionRequest,
+          hooks: this.buildSubagentEffortHooks(),
+          disallowedTools: [
+            ...(this.config.providerOptions.disallowedTools ?? []),
+            ...(this.config.providerOptions.settings?.permissions?.deny ?? []),
+            ...(this.runtimeSettings?.disallowedTools ?? []),
+          ],
+          ...sessionBinding,
+          env,
+        },
+        browser,
+      );
+    } catch (error) {
+      lease.revoke();
+      if (this.managedLease === lease) this.managedLease = undefined;
+      throw error;
+    }
+  }
+
+  private async buildUnmanagedOptions(): Promise<ClaudeOptions> {
     const { thinking, effort, ultracode } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const providerOptions = applyClaudeToolPolicy(
@@ -5156,7 +5278,10 @@ class ClaudeAgentSession implements AgentSession {
   private resolveHistoryPath(sessionId: string): string | null {
     const cwd = this.config.cwd;
     if (!cwd) return null;
-    const configDir = process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude");
+    const configDir =
+      this.managedModel?.stateDir ??
+      process.env.CLAUDE_CONFIG_DIR ??
+      path.join(os.homedir(), ".claude");
     const candidates = [cwd];
     try {
       const realCwd = fs.realpathSync(cwd);

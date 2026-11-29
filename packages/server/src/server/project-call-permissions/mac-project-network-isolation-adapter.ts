@@ -2,6 +2,7 @@ import type { ProjectNetworkIsolationAdapter } from "./project-network-enforcer.
 import type { ProjectEgressProxyCredentials } from "./project-egress-proxy-credentials.js";
 import type { ProjectEgressProxyServer } from "./project-egress-proxy-server.js";
 import { inspectMacSeatbeltCapability } from "./mac-seatbelt-capability.js";
+import { httpsInspectionCaEnvironment, type HttpsInspectionTrustPaths } from "./project-mitm-ca.js";
 import { PROJECT_NETWORK_ENV } from "../../utils/project-network-process.js";
 
 export interface MacProjectNetworkIsolationAdapterOptions {
@@ -10,6 +11,7 @@ export interface MacProjectNetworkIsolationAdapterOptions {
   inspect?: typeof inspectMacSeatbeltCapability;
   proxyServer?: Pick<ProjectEgressProxyServer, "start">;
   credentials?: Pick<ProjectEgressProxyCredentials, "issue">;
+  httpsInspectionTrust?: HttpsInspectionTrustPaths;
 }
 
 export class MacProjectNetworkIsolationAdapter implements ProjectNetworkIsolationAdapter {
@@ -47,11 +49,13 @@ export class MacProjectNetworkIsolationAdapter implements ProjectNetworkIsolatio
     const credential = this.options.credentials.issue({
       ...(input.workspaceId ? { workspaceId: input.workspaceId } : { projectId: input.projectId }),
       source: input.source,
+      ...(this.options.httpsInspectionTrust ? { trustsHttpsInspectionCa: true } : {}),
     });
     return {
       [PROJECT_NETWORK_ENV.enabled]: "1",
       [PROJECT_NETWORK_ENV.proxyPort]: String(proxy.port),
       [PROJECT_NETWORK_ENV.proxyToken]: credential.token,
+      ...httpsInspectionCaEnvironment(this.options.httpsInspectionTrust),
     };
   }
 }

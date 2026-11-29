@@ -1,4 +1,4 @@
-import type { Rectangle } from "electron";
+import type { Rectangle, WebContents } from "electron";
 import { ipcMain } from "electron";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type {
@@ -384,12 +384,23 @@ function normalizeConsoleMessage(input: {
   };
 }
 
-function createRegistry(hostWebContentsId: number): BrowserRegistry {
+function createRegistry(
+  hostWebContentsId: number,
+  sessionIsLive?: (input: { hostId: number; browserId: string; contents: WebContents }) => boolean,
+): BrowserRegistry {
+  const getContents = (browserId: string) => {
+    const contents = getPaseoBrowserWebContentsForHostWindow(browserId, hostWebContentsId);
+    return contents &&
+      (!sessionIsLive || sessionIsLive({ hostId: hostWebContentsId, browserId, contents }))
+      ? contents
+      : null;
+  };
   return {
-    listRegisteredBrowserIds: listRegisteredPaseoBrowserIds,
-    listRegisteredBrowserIdsForWorkspace: listRegisteredPaseoBrowserIdsForWorkspace,
+    listRegisteredBrowserIds: () => listRegisteredPaseoBrowserIds().filter(getContents),
+    listRegisteredBrowserIdsForWorkspace: (workspaceId) =>
+      listRegisteredPaseoBrowserIdsForWorkspace(workspaceId).filter(getContents),
     getTabContents(browserId: string): TabContents | null {
-      const contents = getPaseoBrowserWebContentsForHostWindow(browserId, hostWebContentsId);
+      const contents = getContents(browserId);
       return contents ? adaptWebContents(contents) : null;
     },
     getBrowserWorkspaceId: getPaseoBrowserWorkspaceId,
@@ -399,7 +410,10 @@ function createRegistry(hostWebContentsId: number): BrowserRegistry {
   };
 }
 
-export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistry }): void {
+export function registerBrowserAutomationIpc(options?: {
+  ipc?: IpcHandlerRegistry;
+  sessionIsLive?: Parameters<typeof createRegistry>[1];
+}): void {
   const ipc = options?.ipc ?? ipcMain;
 
   ipc.handle("paseo:browser:execute-automation-command", async (event, rawRequest: unknown) => {
@@ -415,7 +429,6 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
         },
       };
     }
-    const registry = createRegistry(hostWebContentsId);
     const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
     if (!parsed.success) {
       return {
@@ -428,6 +441,17 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
         },
       };
     }
+    if (parsed.data.managed && (!parsed.data.workspaceId || !options?.sessionIsLive)) {
+      return {
+        requestId: parsed.data.requestId,
+        ok: false as const,
+        error: {
+          code: "browser_disabled" as const,
+          message: "A live Project browser session is required.",
+        },
+      };
+    }
+    const registry = createRegistry(hostWebContentsId, options?.sessionIsLive);
     return executeAutomationCommand(parsed.data, registry, {
       snapshotEngine: hostSnapshotEngines.get(hostContents),
     });

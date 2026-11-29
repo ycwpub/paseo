@@ -63,7 +63,12 @@ const BrowserWaitInputSchema = z
     message: "browser_wait requires exactly one of text or url",
   });
 
-export function registerBrowserTools(options: RegisterBrowserToolsOptions): void {
+export function registerBrowserTools(registration: RegisterBrowserToolsOptions): void {
+  const options: RegisterBrowserToolsOptions = {
+    ...registration,
+    registerTool: (name, config, handler) =>
+      registration.registerTool(name, { ...config, managedExecution: "project_browser" }, handler),
+  };
   options.registerTool(
     "browser_list_tabs",
     {

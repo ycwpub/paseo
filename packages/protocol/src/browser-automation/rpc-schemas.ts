@@ -502,6 +502,7 @@ export const BrowserAutomationExecuteRequestSchema = z
     agentId: z.string().min(1).optional(),
     cwd: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
+    managed: z.literal(true).optional(),
     command: BrowserAutomationCommandSchema,
   })
   .strict();

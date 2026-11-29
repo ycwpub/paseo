@@ -202,6 +202,7 @@ export class JsonlRpcProcess {
         { timeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS },
         `${this.diagnosticName} process did not report exit after SIGKILL`,
       );
+      throw new Error(`${this.diagnosticName} process tree could not be stopped`);
     }
   }
 

@@ -2224,17 +2224,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     this.pendingPermissions.clear();
 
-    if (this.connection && this.sessionId) {
+    const connection = this.connection;
+    const sessionId = this.sessionId;
+    if (connection && sessionId) {
       try {
-        if (this.activeForegroundTurnId) {
-          await this.connection.cancel({ sessionId: this.sessionId });
-        }
-      } catch {}
-
-      try {
-        if (this.agentCapabilities?.sessionCapabilities?.close) {
-          await this.connection.unstable_closeSession({ sessionId: this.sessionId });
-        }
+        await withTimeout({
+          promise: (async () => {
+            if (this.activeForegroundTurnId) await connection.cancel({ sessionId });
+            if (this.agentCapabilities?.sessionCapabilities?.close) {
+              await connection.unstable_closeSession({ sessionId });
+            }
+          })(),
+          timeoutMs: 2_000,
+          label: "ACP session shutdown",
+        });
       } catch (error) {
         this.logger.debug({ err: error }, "ACP closeSession failed during shutdown");
       }
@@ -2246,17 +2249,24 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         forceTimeoutMs: 2_000,
       }),
     );
-    await Promise.all(terminalTerminations);
+    const childTermination = this.child
+      ? [this.terminateProcess(this.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 })]
+      : [];
+    const terminations = await Promise.allSettled([...terminalTerminations, ...childTermination]);
     this.terminalEntries.clear();
-
-    if (this.child) {
-      await this.terminateProcess(this.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
-    }
 
     this.subscribers.clear();
     this.connection = null;
     this.child = null;
     this.activeForegroundTurnId = null;
+    const failures = terminations.flatMap((entry) => {
+      if (entry.status === "rejected") return [entry.reason];
+      return entry.value === "kill-timeout"
+        ? [new Error("ACP process tree did not exit after SIGKILL")]
+        : [];
+    });
+    if (failures.length)
+      throw new AggregateError(failures, "ACP process tree could not be stopped");
   }
 
   async requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
@@ -2412,6 +2422,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async createTerminal(params: CreateTerminalRequest): Promise<{ terminalId: string }> {
+    if (this.closed) throw new Error("ACP session is closed");
     const terminalId = randomUUID();
     const env = Object.fromEntries(
       (params.env ?? []).map((entry: EnvVariable) => [entry.name, entry.value]),
@@ -2485,19 +2496,24 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   }
 
   async releaseTerminal(params: { sessionId: string; terminalId: string }): Promise<void> {
-    const entry = this.getTerminalEntry(params.terminalId);
-    if (!entry.exit) {
-      await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
-    }
+    await this.stopTerminal(params.terminalId);
     this.terminalEntries.delete(params.terminalId);
   }
 
   async killTerminal(params: KillTerminalRequest): Promise<Record<string, never>> {
-    const entry = this.getTerminalEntry(params.terminalId);
-    if (!entry.exit) {
-      await this.terminateProcess(entry.child, { gracefulTimeoutMs: 2_000, forceTimeoutMs: 2_000 });
-    }
+    await this.stopTerminal(params.terminalId);
     return {};
+  }
+
+  private async stopTerminal(terminalId: string): Promise<void> {
+    const entry = this.getTerminalEntry(terminalId);
+    if (!entry.exit) {
+      const result = await this.terminateProcess(entry.child, {
+        gracefulTimeoutMs: 2_000,
+        forceTimeoutMs: 2_000,
+      });
+      if (result === "kill-timeout") throw new Error("ACP terminal did not exit after SIGKILL");
+    }
   }
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {

@@ -107,6 +107,12 @@ export type ProjectCallPermissionStringMatcher = z.infer<
   typeof ProjectCallPermissionStringMatcherSchema
 >;
 
+export function createDefaultExternalProxyRules(): ProjectHttpPermissionRule[] {
+  return [{ id: "default-allow-all", action: "allow", hosts: [{ type: "glob", value: "*" }] }];
+}
+
+const defaultExternalProxyRules = createDefaultExternalProxyRules();
+
 export type ProjectCallRequest =
   | {
       kind: "rpc";
@@ -217,11 +223,32 @@ function normalizedUrlPort(url: URL): number {
   return url.protocol === "https:" ? 443 : 80;
 }
 
+export const ProjectHttpsControlLevelSchema = z.enum(["weak", "strong"]);
+export type ProjectHttpsControlLevel = z.infer<typeof ProjectHttpsControlLevelSchema>;
+export const ProjectHttpsDomainOnlyTargetsSchema = z
+  .array(
+    z
+      .object({
+        host: z
+          .string()
+          .max(253)
+          .regex(
+            /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/iu,
+          ),
+        port: z.number().int().min(1).max(65_535),
+      })
+      .strict(),
+  )
+  .max(128);
+export type ProjectHttpsDomainOnlyTargets = z.infer<typeof ProjectHttpsDomainOnlyTargetsSchema>;
+
 function httpRuleMatches(
   rule: ProjectHttpPermissionRule,
   request: Extract<ProjectCallRequest, { kind: "http" }>,
+  httpsDomainOnly = false,
 ): boolean {
   if (rule.enabled === false) return false;
+  if (httpsDomainOnly && rule.path) return false;
   let url: URL;
   try {
     url = new URL(request.url);
@@ -279,10 +306,16 @@ export function evaluateHttpPermissionLayer(
   policy: ProjectExternalProxyPolicy | null | undefined,
   request: { url: string; method: string },
   layer: Extract<PermissionLayerId, "global_external_proxy" | "project_external_proxy">,
+  httpsDomainOnly = false,
 ): PermissionLayerDecision {
-  const rules = policy?.rules ?? [];
-  const matching = rules.filter((rule) => httpRuleMatches(rule, { kind: "http", ...request }));
-  return layeredDecision(layer, policy?.enabled === true, matching, rules);
+  if (policy?.enabled !== true) {
+    return { layer, status: "neutral", reason: "policy_disabled", matchedRuleId: null };
+  }
+  const rules = policy.rules ?? defaultExternalProxyRules;
+  const matching = rules.filter((rule) =>
+    httpRuleMatches(rule, { kind: "http", ...request }, httpsDomainOnly),
+  );
+  return layeredDecision(layer, true, matching, rules);
 }
 
 export function evaluateToolPermissionLayer(
@@ -322,6 +355,7 @@ export function combinePermissionLayers(
 export function evaluateProjectCallPermission(
   policy: ProjectCallPermissions | null | undefined,
   request: ProjectCallRequest,
+  httpsDomainOnly = false,
 ): ProjectCallPermissionDecision {
   const enforcement = policy?.enforcement ?? "managed";
   if (policy?.enabled !== true) {
@@ -336,7 +370,7 @@ export function evaluateProjectCallPermission(
   const matchingRules =
     request.kind === "rpc"
       ? (policy.rpcRules ?? []).filter((rule) => rpcRuleMatches(rule, request.target))
-      : (policy.httpRules ?? []).filter((rule) => httpRuleMatches(rule, request));
+      : (policy.httpRules ?? []).filter((rule) => httpRuleMatches(rule, request, httpsDomainOnly));
   const denied = matchingRules.find((rule) => rule.action === "deny");
   if (denied) {
     return {

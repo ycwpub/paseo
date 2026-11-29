@@ -8,6 +8,7 @@ import {
 } from "../../provider-launch-config.js";
 import { buildSelfNodeCommand } from "../../../paseo-env.js";
 import { spawnProcess } from "../../../../utils/spawn.js";
+import { PROJECT_NETWORK_ENV } from "../../../../utils/project-network-process.js";
 import {
   adaptAidenClaudeSpawnArgs,
   createAidenRuntimeEnvOverlay,
@@ -27,6 +28,7 @@ export interface ClaudeQueryContext {
   customProviderId?: string;
   aidenConfigDir?: string;
   launchEnv?: Record<string, string>;
+  managed?: boolean;
   queryFactory?: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
@@ -78,6 +80,27 @@ function applyRuntimeSettingsToClaudeOptions(
   return {
     ...options,
     spawnClaudeCodeProcess: (spawnOptions) => {
+      if (context.managed) {
+        if (spawnOptions.env?.[PROJECT_NETWORK_ENV.enabled] !== "1") {
+          throw new Error("Managed Claude requires Project process isolation");
+        }
+        const child = spawnProcess(spawnOptions.command, spawnOptions.args, {
+          cwd: spawnOptions.cwd,
+          env: spawnOptions.env,
+          envMode: "internal",
+          signal: spawnOptions.signal,
+          stdio: ["pipe", "pipe", "pipe"],
+          shell: false,
+        });
+        onChildProcess?.(child);
+        if (typeof options.stderr === "function") {
+          child.stderr?.on("data", (chunk: Buffer | string) => options.stderr?.(chunk.toString()));
+        }
+        if (!isChildProcessWithStreams(child)) {
+          throw new Error("Claude process was spawned without stdio streams");
+        }
+        return child;
+      }
       const resolved = resolveClaudeSpawnCommand(spawnOptions, runtimeSettings, customProviderId);
       // When the SDK passes a default JS runtime ("node"/"bun"), replace it with
       // process.execPath — the actual node binary running the daemon. This avoids

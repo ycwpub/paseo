@@ -28,6 +28,21 @@ afterEach(() => {
 });
 
 describe("OpenCodeServerManager generations", () => {
+  test("last release reports a failed shutdown and keeps the generation available for cleanup", async () => {
+    const { manager, runtime } = createTestManager([4089]);
+    const stop = vi.spyOn(runtime, "stopChild").mockResolvedValueOnce("kill-timeout");
+    const acquisition = await manager.acquireCurrent();
+
+    await expect(acquisition.release()).rejects.toThrow(
+      "OpenCode server process tree could not be stopped",
+    );
+    expect(runtime.processForPort(4089).child.signalCode).toBeNull();
+
+    await manager.shutdown();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(runtime.processForPort(4089).child.signalCode).toBe("SIGTERM");
+  });
+
   test("shares one real SDK event stream across acquisitions until generation shutdown", async () => {
     const responses: ServerResponse[] = [];
     let requestCount = 0;
@@ -471,12 +486,14 @@ class FakeOpenCodeServerRuntime {
     return process.child;
   };
 
-  readonly terminateProcess: ProcessTerminator = async (target: TreeKillTarget) => {
+  readonly terminateProcess: ProcessTerminator = (target) => this.stopChild(target);
+
+  async stopChild(target: TreeKillTarget): ReturnType<ProcessTerminator> {
     const process = this.processForChild(target as ChildProcess);
     this.terminatedPorts.push(process.port);
     process.exitBySignal("SIGTERM");
     return "terminated";
-  };
+  }
 
   processForPort(port: number): FakeOpenCodeProcess {
     const process = this.processesByPort.get(port);

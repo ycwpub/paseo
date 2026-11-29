@@ -16,6 +16,7 @@ export interface ProjectFetchInit extends RequestInit {
   authorize: Pick<ProjectCallAuthorizer, "authorize">["authorize"];
   fetchImplementation?: typeof fetch;
   maxRedirects?: number;
+  recordRequest?: boolean;
 }
 
 function redirectedMethod(status: number, method: string): string {
@@ -34,6 +35,7 @@ export async function projectFetch(input: string | URL, init: ProjectFetchInit):
     authorize,
     fetchImplementation = fetch,
     maxRedirects = DEFAULT_MAX_REDIRECTS,
+    recordRequest = true,
     ...requestInit
   } = init;
   if (Boolean(workspaceId) === Boolean(projectId)) {
@@ -54,11 +56,15 @@ export async function projectFetch(input: string | URL, init: ProjectFetchInit):
       ...(taskId ? { taskId } : {}),
       source,
       request: { kind: "http", url: url.toString(), method },
-      httpRequestContent: await captureSecurityHttpRequestContent({
-        url,
-        body,
-        headers: requestInit.headers,
-      }),
+      ...(recordRequest
+        ? {
+            httpRequestContent: await captureSecurityHttpRequestContent({
+              url,
+              body,
+              headers: requestInit.headers,
+            }),
+          }
+        : { skipAudit: true }),
     };
     await authorize(authorizationInput);
 
@@ -68,7 +74,9 @@ export async function projectFetch(input: string | URL, init: ProjectFetchInit):
       body,
       redirect: "manual",
     });
-    if (!REDIRECT_STATUSES.has(response.status)) return response;
+    if (requestInit.redirect === "manual" || !REDIRECT_STATUSES.has(response.status)) {
+      return response;
+    }
     const location = response.headers.get("location");
     if (!location) return response;
     if (redirectCount >= maxRedirects) {

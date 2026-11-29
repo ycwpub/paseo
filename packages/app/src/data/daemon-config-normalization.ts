@@ -1,4 +1,7 @@
-import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import {
+  createDefaultExternalProxyRules,
+  type MutableDaemonConfig,
+} from "@getpaseo/protocol/messages";
 
 const DEFAULT_LOCAL_RELAY_LISTEN = "0.0.0.0:6769";
 
@@ -13,10 +16,7 @@ export function normalizeMutableDaemonConfig(config: MutableDaemonConfig): Mutab
 
   return {
     ...config,
-    externalProxy: {
-      enabled: config.externalProxy?.enabled === true,
-      rules: Array.isArray(config.externalProxy?.rules) ? config.externalProxy.rules : [],
-    },
+    externalProxy: normalizeExternalProxy(config.externalProxy),
     toolAudit: {
       enabled: config.toolAudit?.enabled === true,
       rules: Array.isArray(config.toolAudit?.rules) ? config.toolAudit.rules : [],
@@ -43,6 +43,22 @@ export function normalizeMutableDaemonConfig(config: MutableDaemonConfig): Mutab
             : DEFAULT_LOCAL_RELAY_LISTEN,
       },
     },
+  };
+}
+
+function normalizeExternalProxy(
+  config: MutableDaemonConfig["externalProxy"] | undefined,
+): MutableDaemonConfig["externalProxy"] {
+  const rules = config?.rules === undefined ? createDefaultExternalProxyRules() : config.rules;
+  return {
+    enabled: config?.enabled === true,
+    ...(typeof config?.captureHttpsPaths === "boolean"
+      ? { captureHttpsPaths: config.captureHttpsPaths }
+      : {}),
+    ...(config?.httpsControlLevel === "weak" || config?.httpsControlLevel === "strong"
+      ? { httpsControlLevel: config.httpsControlLevel }
+      : {}),
+    rules: Array.isArray(rules) ? rules : [],
   };
 }
 

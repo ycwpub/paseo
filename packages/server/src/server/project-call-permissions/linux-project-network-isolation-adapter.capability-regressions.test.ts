@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { createProjectNetworkIsolationAdapter } from "./project-network-platform.js";
+import { ProjectEgressProxyCredentials } from "./project-egress-proxy-credentials.js";
 import {
   LinuxProjectNetworkIsolationAdapter,
   parseLinuxProjectNetworkHelperStatus,
@@ -120,6 +122,36 @@ describe("LinuxProjectNetworkIsolationAdapter", () => {
     installed = true;
     await expect(adapter.status("project-a")).resolves.toBe("active");
     expect(resolveHelper).toHaveBeenCalledTimes(2);
+  });
+
+  it("provisions the Host HTTPS trust bundle for Linux managed processes", async () => {
+    const credentials = new ProjectEgressProxyCredentials();
+    const bundlePath = "/srv/paseo/project-mitm-ca/ca-bundle.pem";
+    const adapter = createProjectNetworkIsolationAdapter({
+      platform: "linux",
+      externalProxyAvailable: true,
+      httpsInspectionTrust: { certPath: "/srv/paseo/project-mitm-ca/ca.pem", bundlePath },
+      resolveHelper: async () => ({ path: "/srv/paseo/helper", ready: true, reason: "" }),
+      proxyServer: { start: async () => ({ host: "127.0.0.1", port: 43123 }) },
+      credentials,
+    });
+
+    const env = await adapter.prepare({
+      projectId: "project-a",
+      workspaceId: "workspace-a",
+      source: "agent_process",
+    });
+    expect(env).toMatchObject({
+      CURL_CA_BUNDLE: bundlePath,
+      SSL_CERT_FILE: bundlePath,
+      NODE_EXTRA_CA_CERTS: bundlePath,
+      NODE_USE_ENV_PROXY: "1",
+    });
+    expect(credentials.resolve(env.PASEO_PROJECT_PROXY_TOKEN!)).toEqual({
+      workspaceId: "workspace-a",
+      source: "agent_process",
+      trustsHttpsInspectionCa: true,
+    });
   });
 
   it("revalidates readiness before issuing credentials or starting the proxy", async () => {

@@ -238,6 +238,29 @@ describe("daemon-manager capability regressions", () => {
     );
   });
 
+  it("lets a packaged Linux daemon discover the installed network helper", async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+    setProcessRuntime({
+      execPath: "/opt/Paseo/Paseo",
+      resourcesPath: "/opt/Paseo/resources",
+    });
+    writeDesktopBuildMarker("1.2.3|/tmp/Old-Paseo");
+    mocks.runExternalCliJsonCommand.mockResolvedValueOnce(runningStatus({}));
+    mockRestartedDaemon();
+
+    try {
+      await expect(createDaemonCommandHandlers().start_desktop_daemon()).resolves.toMatchObject({
+        status: "running",
+        pid: 8888,
+      });
+      const [, , options] = mocks.spawnProcess.mock.calls[0]!;
+      expect(options.envOverlay).not.toHaveProperty("PASEO_LINUX_NETWORK_HELPER_PATH");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
+
   it("does not replace a running test-build daemon from a regular desktop app", async () => {
     setProcessRuntime({
       execPath: "/Applications/Paseo.app/Contents/MacOS/Paseo",

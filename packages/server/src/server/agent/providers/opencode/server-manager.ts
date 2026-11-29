@@ -144,7 +144,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
 
     const cleanup = () => {
       const instance = OpenCodeServerManager.instance;
-      void instance?.shutdown();
+      void instance?.shutdown().catch((error: unknown) => {
+        instance.logger.warn({ err: error }, "OpenCode server shutdown failed");
+      });
     };
 
     process.on("exit", cleanup);
@@ -231,8 +233,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       return;
     }
 
-    this.retiredServers.delete(server);
+    this.retiredServers.add(server);
     await this.killServer(server);
+    this.retiredServers.delete(server);
   }
 
   private async getNewServer(): Promise<OpenCodeServerGeneration> {
@@ -461,8 +464,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     const cleanup: Promise<void>[] = [];
     for (const server of Array.from(this.retiredServers)) {
       if (server.refCount === 0) {
-        this.retiredServers.delete(server);
-        cleanup.push(this.killServer(server));
+        cleanup.push(this.killServer(server).then(() => void this.retiredServers.delete(server)));
       }
     }
     await Promise.all(cleanup);
@@ -491,6 +493,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         { timeoutMs: OPENCODE_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS },
         "OpenCode server did not report exit after SIGKILL",
       );
+      throw new Error("OpenCode server process tree could not be stopped");
     }
     if (server.managedProcessId) {
       await this.removeManagedProcessId(server.managedProcessId);

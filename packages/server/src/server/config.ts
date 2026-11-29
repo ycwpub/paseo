@@ -19,6 +19,7 @@ import type {
 } from "./agent/provider-launch-config.js";
 import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
+import { createDefaultExternalProxyRules } from "@getpaseo/protocol/messages";
 import { hashDaemonPassword } from "./auth.js";
 import { resolveSpeechConfig } from "./speech/speech-config-resolver.js";
 import type { RequestedSpeechProviders } from "./speech/speech-types.js";
@@ -476,7 +477,10 @@ function resolveStaticLoadConfigSettings(
     externalProxyEnabled: resolveExternalProxyEnabled(persisted),
     externalProxy: {
       enabled: resolveExternalProxyEnabled(persisted),
-      rules: persisted.daemon?.externalProxy?.rules ?? [],
+      captureHttpsPaths: persisted.daemon?.externalProxy?.captureHttpsPaths,
+      httpsControlLevel: persisted.daemon?.externalProxy?.httpsControlLevel,
+      httpsDomainOnlyTargets: persisted.daemon?.externalProxy?.httpsDomainOnlyTargets,
+      rules: persisted.daemon?.externalProxy?.rules ?? createDefaultExternalProxyRules(),
     },
     toolAudit: {
       enabled: persisted.daemon?.toolAudit?.enabled ?? false,

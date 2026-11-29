@@ -2,8 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { resolveConfigFromPersisted } from "./config.js";
 import { DaemonConfigStore, validateLocalRelayListenAddress } from "./daemon-config-store.js";
-import { loadPersistedConfig } from "./persisted-config.js";
+import { loadPersistedConfig, savePersistedConfig } from "./persisted-config.js";
+
+const allowAllRules = [
+  { id: "default-allow-all", action: "allow", hosts: [{ type: "glob", value: "*" }] },
+];
+
 describe("DaemonConfigStore", () => {
   const tempDirs: string[] = [];
   afterEach(() => {
@@ -11,6 +17,35 @@ describe("DaemonConfigStore", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("external proxy save waits for runtime revocation and reports a failed close", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(
+      paseoHome,
+      { mcp: { injectIntoAgents: false } },
+      undefined,
+      { externalProxyAvailable: true },
+    );
+    const { promise, reject } = Promise.withResolvers<void>();
+    store.setExternalProxyTransitionHandler(() => promise);
+    const settled = vi.fn();
+    const saving = store.patchAndWaitForRuntime({ externalProxy: { enabled: true } });
+    const failed = expect(saving).rejects.toThrow("Could not close Agent a1");
+    void saving.then(settled, settled);
+    await Promise.resolve();
+    expect(store.get().externalProxy.enabled).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+
+    reject(new Error("Could not close Agent a1"));
+    await failed;
+    expect(store.get().externalProxy.enabled).toBe(true);
+    // Re-saving an unchanged policy cannot acknowledge a previous incomplete transition.
+    await expect(
+      store.patchAndWaitForRuntime({ externalProxy: { enabled: true } }),
+    ).rejects.toThrow("Could not close Agent a1");
+  });
+
   test("persists disabled client approval", () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
@@ -74,6 +109,124 @@ describe("DaemonConfigStore", () => {
       externalProxy,
       toolAudit,
     });
+
+    // 外部代理按钮只发送 enabled，切换时应保留已保存的规则。
+    for (const enabled of [false, true]) {
+      const expected = { enabled, rules: externalProxy.rules };
+      expect(store.patch({ externalProxy: { enabled } }).externalProxy).toEqual(expected);
+      expect(loadPersistedConfig(paseoHome).daemon?.externalProxy).toEqual(expected);
+    }
+    expect(store.patch({ externalProxy: { rules: [] } }).externalProxy).toEqual({
+      enabled: true,
+      rules: [],
+    });
+  });
+
+  test("starts with the wildcard and keeps an explicitly cleared allowlist after restart", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const loadStore = () =>
+      new DaemonConfigStore(
+        paseoHome,
+        {
+          mcp: { injectIntoAgents: false },
+          externalProxy: resolveConfigFromPersisted(paseoHome, loadPersistedConfig(paseoHome), {
+            env: {},
+          }).externalProxy,
+        },
+        undefined,
+        { externalProxyAvailable: true },
+      );
+    const store = loadStore();
+    expect(store.get().externalProxy).toMatchObject({ enabled: false, rules: allowAllRules });
+    expect(store.patch({ externalProxy: { enabled: true } }).externalProxy).toMatchObject({
+      enabled: true,
+      rules: allowAllRules,
+    });
+    expect(loadStore().get().externalProxy).toMatchObject({ enabled: true, rules: allowAllRules });
+    store.patch({ externalProxy: { rules: [] } });
+    const reopened = loadStore();
+    expect(reopened.get().externalProxy).toMatchObject({ enabled: true, rules: [] });
+    reopened.patch({ externalProxy: { enabled: false } });
+    expect(reopened.patch({ externalProxy: { enabled: true } }).externalProxy).toMatchObject({
+      enabled: true,
+      rules: [],
+    });
+  });
+
+  test("persists HTTPS path capture without network isolation or enforcement", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const initial = { mcp: { injectIntoAgents: false } };
+    const store = new DaemonConfigStore(paseoHome, initial, undefined, {
+      httpsPathCaptureAvailable: true,
+      reloadSource: {
+        resolve: (persisted) => ({
+          mutable: {
+            ...initial,
+            externalProxy: resolveConfigFromPersisted(paseoHome, persisted, { env: {} })
+              .externalProxy,
+          },
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+    expect(store.patch({ externalProxy: { captureHttpsPaths: true } }).externalProxy).toEqual({
+      enabled: false,
+      captureHttpsPaths: true,
+      httpsControlLevel: "weak",
+      rules: allowAllRules,
+    });
+    expect(loadPersistedConfig(paseoHome).daemon?.externalProxy).toEqual({
+      captureHttpsPaths: true,
+    });
+    const persisted = loadPersistedConfig(paseoHome);
+    savePersistedConfig(paseoHome, {
+      ...persisted,
+      daemon: {
+        ...persisted.daemon,
+        externalProxy: { captureHttpsPaths: false, httpsControlLevel: "strong" },
+      },
+    });
+    expect(store.reload().appliedPaths).toEqual(
+      expect.arrayContaining([
+        "daemon.externalProxy.captureHttpsPaths",
+        "daemon.externalProxy.httpsControlLevel",
+      ]),
+    );
+    expect(store.get().externalProxy).toEqual({
+      enabled: false,
+      captureHttpsPaths: false,
+      httpsControlLevel: "strong",
+      rules: allowAllRules,
+    });
+    const unsupported = new DaemonConfigStore(paseoHome, initial);
+    expect(() => unsupported.patch({ externalProxy: { captureHttpsPaths: true } })).toThrow(
+      "当前 Host 不支持 HTTPS 路径采集",
+    );
+  });
+
+  test("defaults supported Hosts to weak HTTPS control and persists strong control", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const open = () =>
+      new DaemonConfigStore(
+        paseoHome,
+        {
+          mcp: { injectIntoAgents: false },
+          externalProxy: resolveConfigFromPersisted(paseoHome, loadPersistedConfig(paseoHome), {
+            env: {},
+          }).externalProxy,
+        },
+        undefined,
+        { httpsPathCaptureAvailable: true },
+      );
+    expect(open().get().externalProxy.httpsControlLevel).toBe("weak");
+    expect(
+      open().patch({ externalProxy: { httpsControlLevel: "strong" } }).externalProxy,
+    ).toMatchObject({ enabled: false, httpsControlLevel: "strong" });
+    expect(loadPersistedConfig(paseoHome).daemon?.externalProxy?.httpsControlLevel).toBe("strong");
+    expect(open().get().externalProxy.httpsControlLevel).toBe("strong");
   });
 
   test("persists cross-provider Agent Hooks", () => {
@@ -118,7 +271,7 @@ describe("DaemonConfigStore", () => {
       { externalProxyAvailable: false },
     );
 
-    expect(store.get().externalProxy).toEqual({ enabled: false, rules: [] });
+    expect(store.get().externalProxy).toEqual({ enabled: false, rules: allowAllRules });
     expect(
       store.patch({
         externalProxy: {
@@ -139,10 +292,12 @@ describe("DaemonConfigStore", () => {
     expect(() => store.patch({ externalProxy: { enabled: true } })).toThrow(
       "外部代理仅支持 Debian 或 VE Linux 服务器",
     );
+    expect(store.get().externalProxy.enabled).toBe(false);
     expect(loadPersistedConfig(paseoHome).daemon).toMatchObject({
-      externalProxy: { enabled: false, rules: [{ id: "deny-api" }] },
+      externalProxy: { rules: [{ id: "deny-api" }] },
       toolAudit: { enabled: true, rules: [] },
     });
+    expect(loadPersistedConfig(paseoHome).daemon?.externalProxy?.enabled).toBeUndefined();
   });
 
   test("persists daemon-global instruction templates", () => {

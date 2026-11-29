@@ -5,6 +5,7 @@ export interface ProjectEgressProxyCredentialContext {
   workspaceId?: string;
   projectId?: string;
   source: string;
+  trustsHttpsInspectionCa?: boolean;
 }
 
 export interface IssuedProjectEgressProxyCredential {
@@ -74,11 +75,17 @@ export class ProjectEgressProxyCredentials {
       ...(entry.workspaceId ? { workspaceId: entry.workspaceId } : {}),
       ...(entry.projectId ? { projectId: entry.projectId } : {}),
       source: entry.source,
+      ...(entry.trustsHttpsInspectionCa ? { trustsHttpsInspectionCa: true } : {}),
     };
   }
 
   public revoke(token: string): void {
     this.entries.delete(token);
+  }
+
+  public remainingTtlMs(token: string): number {
+    const entry = this.entries.get(token);
+    return entry ? Math.max(0, entry.expiresAt - this.now()) : 0;
   }
 
   public issueForProcess(context: ProjectEgressProxyCredentialContext): { token: string } {

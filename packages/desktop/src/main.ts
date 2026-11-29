@@ -60,6 +60,7 @@ import {
   getPaseoBrowserIdForWebContents,
   getPaseoBrowserWebContentsForHostWindow,
   getPaseoBrowserWebviewRegistry,
+  getPaseoBrowserWorkspaceId,
   listRegisteredPaseoBrowserIds,
   isPaseoBrowserWebviewAttach,
   preparePaseoBrowserWebContents,
@@ -73,18 +74,18 @@ import {
 import {
   clearPaseoBrowserProfile,
   getLegacyPaseoBrowserProfileSession,
-  PASEO_BROWSER_PROFILE_PARTITION,
-  getPaseoBrowserProfileSession,
   getPaseoBrowserProfileSessions,
   listPaseoBrowserProfileGuests,
   readLegacyPaseoBrowserIds,
 } from "./features/browser-profile.js";
+import { BrowserEgressSessions } from "./features/browser-egress.js";
 import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
 import { PendingOpenProjectStore } from "./pending-open-project-store.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
+  resolveDesktopDaemonStatus,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -214,6 +215,11 @@ function readActiveBrowserInput(
 
 const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
 browserKeyboard.registerIpc();
+const browserEgress = new BrowserEgressSessions({
+  app,
+  fromPartition: (partition, options) => session.fromPartition(partition, options),
+  resolveLocalDaemon: resolveDesktopDaemonStatus,
+});
 
 function showBrowserWebviewContextMenu(
   win: BrowserWindow,
@@ -251,13 +257,14 @@ function showBrowserWebviewContextMenu(
 
 function getBrowserPopupWindowOptions(
   mainWindow: BrowserWindow,
+  browserSession: Electron.Session,
 ): Electron.BrowserWindowConstructorOptions {
   return {
     parent: mainWindow,
     show: true,
     autoHideMenuBar: true,
     webPreferences: {
-      partition: PASEO_BROWSER_PROFILE_PARTITION,
+      session: browserSession,
       nodeIntegration: false,
       nodeIntegrationInSubFrames: false,
       nodeIntegrationInWorker: false,
@@ -292,7 +299,7 @@ function installBrowserWindowOpenHandler(input: {
     if (decision.kind === "popup") {
       return {
         action: "allow",
-        overrideBrowserWindowOptions: getBrowserPopupWindowOptions(mainWindow),
+        overrideBrowserWindowOptions: getBrowserPopupWindowOptions(mainWindow, contents.session),
       };
     }
 
@@ -310,6 +317,7 @@ function installBrowserWindowOpenHandler(input: {
 
   contents.on("did-create-window", (popupWindow) => {
     const popupContents = popupWindow.webContents;
+    popupContents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     registerBrowserWebviewNavigationGuards(popupContents);
     popupContents.on("context-menu", (_event, params) => {
       showBrowserWebviewContextMenu(popupWindow, popupContents, params);
@@ -375,6 +383,8 @@ if (electronFlags) {
   }
   log.info("[electron-flags]", electronFlags);
 }
+app.commandLine.appendSwitch("disable-quic");
+app.commandLine.appendSwitch("force-webrtc-ip-handling-policy", "disable_non_proxied_udp");
 
 let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   argv: process.argv,
@@ -447,15 +457,37 @@ function normalizeBrowserCaptureRect(
   };
 }
 
+ipcMain.handle("paseo:browser:prepare-egress", (event, input: unknown) => {
+  const record = input as Record<string, unknown> | null;
+  const { browserId, workspaceId, serverId } = record ?? {};
+  if (
+    event.senderFrame !== event.sender.mainFrame ||
+    typeof browserId !== "string" ||
+    !browserId.trim() ||
+    browserId.length > 512 ||
+    typeof workspaceId !== "string" ||
+    !workspaceId.trim() ||
+    workspaceId.length > 512 ||
+    typeof serverId !== "string" ||
+    !serverId.trim() ||
+    serverId.length > 512
+  ) {
+    throw new Error("Invalid browser workspace identity");
+  }
+  return browserEgress.prepare(event.sender, { browserId, workspaceId, serverId });
+});
+
 ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => {
   const input = readAttachedBrowserInput(rawInput);
   if (!input) {
     throw new Error("Invalid attached browser registration");
   }
+  const profileSession = browserEgress.getRegisteredSession(event.sender.id, input);
+  if (!profileSession) throw new Error("Browser workspace egress is unavailable");
   const registered = registerAttachedPaseoBrowser({
     ...input,
     sender: event.sender,
-    profileSession: getPaseoBrowserProfileSession(session),
+    profileSession,
     findWebContents: (webContentsId) => webContents.fromId(webContentsId) ?? null,
   });
   if (!registered) {
@@ -482,6 +514,7 @@ ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => 
 ipcMain.handle("paseo:browser:unregister-workspace-browser", async (event, browserId: unknown) => {
   if (typeof browserId === "string" && browserId.trim().length > 0) {
     const normalizedBrowserId = browserId.trim();
+    browserEgress.release(event.sender.id, normalizedBrowserId);
     const hasOtherHost = getPaseoBrowserWebviewRegistry().hasBrowserInOtherHostWindow(
       event.sender.id,
       normalizedBrowserId,
@@ -573,14 +606,16 @@ ipcMain.handle("paseo:browser:clear-profile", async (_event, rawLegacyBrowserIds
     session,
     readLegacyPaseoBrowserIds(rawLegacyBrowserIds),
   );
-  const profileSession = profileSessions[0];
+  const managedSessions = browserEgress.listSessions();
   await clearPaseoBrowserProfile({
-    profileSessions,
+    profileSessions: [...profileSessions, ...managedSessions],
     listGuests: () =>
-      listPaseoBrowserProfileGuests({
-        profileSession,
-        webContents: webContents.getAllWebContents(),
-      }),
+      [profileSessions[0], ...managedSessions].flatMap((profileSession) =>
+        listPaseoBrowserProfileGuests({
+          profileSession,
+          webContents: webContents.getAllWebContents(),
+        }),
+      ),
     logReloadError: (webContentsId, error) => {
       log.warn("[browser-profile] failed to reload guest", { webContentsId, error });
     },
@@ -772,6 +807,7 @@ async function createWindow(
     pendingOpenProjectStore.delete(webContentsId);
     agentNavigationInbox.removeWindow(webContentsId);
     unregisterPaseoBrowserHost(webContentsId);
+    browserEgress.release(webContentsId);
     browserKeyboard.detachHost(webContentsId);
   });
 
@@ -791,7 +827,10 @@ async function createWindow(
   setupDefaultContextMenu(mainWindow);
   setupDragDropPrevention(mainWindow);
   mainWindow.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-    if (!isPaseoBrowserWebviewAttach(params)) {
+    if (
+      !browserEgress.canAttach(webContentsId, params.partition) ||
+      !isPaseoBrowserWebviewAttach(params, params.partition)
+    ) {
       event.preventDefault();
       return;
     }
@@ -812,6 +851,7 @@ async function createWindow(
     webPreferences.preload = getBrowserKeyboardPreloadPath();
   });
   mainWindow.webContents.on("did-attach-webview", (_event, contents) => {
+    contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
     preparePaseoBrowserWebContents(contents);
     contents.once("destroyed", () => {
       pendingBrowserWindowOpenRequests.delete(contents.id);
@@ -1032,7 +1072,15 @@ async function bootstrap(): Promise<void> {
   const openExternalUrl = createExternalUrlOpener({ open: shell.openExternal });
   ipcMain.handle("paseo:opener:openUrl", (_event, value: unknown) => openExternalUrl(value));
   registerEditorTargetHandlers();
-  registerBrowserAutomationIpc();
+  registerBrowserAutomationIpc({
+    sessionIsLive: ({ hostId, browserId, contents }) => {
+      const workspaceId = getPaseoBrowserWorkspaceId(browserId);
+      return Boolean(
+        workspaceId &&
+        contents.session === browserEgress.getRegisteredSession(hostId, { browserId, workspaceId }),
+      );
+    },
+  });
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).

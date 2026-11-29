@@ -25,7 +25,11 @@ export function parseProjectProxyConnectTarget(target: string): ProjectProxyConn
   }
   const hostname = match[1]!.toLowerCase();
   const formattedHostname = isIP(hostname) === 6 ? `[${hostname}]` : hostname;
-  const url = new URL(`https://${formattedHostname}:${port}/`);
+  // CONNECT 隧道内协议对代理不可见，按端口做启发式推断：80 是明文 HTTP 默认端口，
+  // 其余（含 443、8443 等 TLS 常见端口）按 HTTPS 授权。Node/undici 对 http:// 请求
+  // 走代理时同样发 CONNECT，若一律按 https 会把 http 规则（protocols:["http"]）误判失效。
+  const protocol = port === 80 ? "http" : "https";
+  const url = new URL(`${protocol}://${formattedHostname}:${port}/`);
   return {
     hostname,
     port,
@@ -39,6 +43,8 @@ export async function authorizeProjectProxyTarget(input: {
   source: string;
   method: string;
   target: string;
+  httpsTunnelSetup?: true;
+  httpsDomainOnly?: true;
   authorize: Pick<ProjectCallAuthorizer, "authorize">["authorize"];
 }): Promise<void> {
   const method = input.method.trim().toUpperCase();
@@ -51,6 +57,8 @@ export async function authorizeProjectProxyTarget(input: {
     ...(input.projectId ? { projectId: input.projectId } : {}),
     source: input.source,
     request: { kind: "http", url, method },
+    ...(input.httpsTunnelSetup ? { httpsTunnelSetup: true } : {}),
+    ...(input.httpsDomainOnly ? { httpsDomainOnly: true } : {}),
     ...(method === "CONNECT"
       ? {
           httpRequestContent: await captureSecurityHttpRequestContent({ url, encrypted: true }),

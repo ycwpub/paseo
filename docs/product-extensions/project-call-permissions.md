@@ -25,15 +25,14 @@ CONNECT 直接位于 HTTPS 主机下，不展示不存在的加密路径。各�
 路径前缀或整个主机；整个主机保留协议及端口，不限制方法和路径。HTTPS CONNECT
 仅允许主机范围，界面提示无法读取加密后的方法及路径。确认只加入草稿，返回保存后生效。
 
-每条规则的动作是 `allow` 或 `deny`。每一层的判断顺序固定为：
+外部代理的 Host 全局层和 Project 层分别判断。未配置规则时，默认白名单为 `*`，黑名单为空。
+显式清空规则后保留空白名单。每个已开启的层按以下顺序判断：
 
-1. 任意匹配的 `deny` 规则拒绝调用。
-2. 否则，任意匹配的 `allow` 规则允许调用。
-3. 存在白名单但没有命中时拒绝。
-4. 没有白名单时只应用黑名单，不额外限制。
+1. 命中任意启用的 `deny` 规则，拒绝请求。
+2. 否则，命中任意启用的 `allow` 规则，该层放行。
+3. 未命中白名单则拒绝；空白名单也会拒绝。
 
-全局层和 Project 层分别判断。任意层黑名单命中即拒绝；每个配置了白名单的层都必须命中
-一条白名单。
+请求须通过所有已开启的层。
 
 RPC 目标使用稳定命名：
 
@@ -52,8 +51,27 @@ Debian、VE Linux 和通过 Seatbelt 自检的 macOS 服务器在 Host“安全�
 关闭时，新启动的 Project Agent、终端和 Workflow 注入带 Project 身份的 HTTP 代理配置，
 经过代理的请求放行并保存请求历史、聚合请求类型，HTTP 黑白名单不执行，也不启用操作系统
 隔离。采集模式允许原有内网连接，回环地址默认直连以保留 daemon 控制和本地开发服务。
-只采集遵循代理配置的 HTTP 请求和 HTTPS CONNECT 目标；忽略代理配置的客户端不能保证采集，
-CONNECT 只记录主机和端口，不能读取加密后的路径和请求内容。已有进程需重新启动才能获得采集配置。
+macOS 和 Linux Host 另有独立的「采集 HTTPS 路径」开关（`externalProxy.captureHttpsPaths`，默认关闭）。
+仅开启采集时，经过代理的 HTTPS 请求由 Paseo 解密并记录方法、路径和请求内容，仍默认放行，
+不会开启黑白名单或系统网络隔离。新启动的 Project 任务收到同一份 CA bundle；它包含 Paseo CA、
+公共根证书和 Host 通过标准 CA 环境变量配置的附加根证书。已有任务需重启。
+两个开关都关闭时，HTTPS CONNECT 保留到上游的原始 TLS 连接，只记录主机和端口。
+仅开启黑白名单时，两种 Host 仍用解密后的方法和路径执行规则，但历史和请求类型只保留 CONNECT。
+忽略代理配置的客户端不能保证采集；不能信任 Paseo CA 的客户端不能使用 HTTPS 路径采集。
+「HTTPS 管控级别」（`externalProxy.httpsControlLevel`）默认 `weak`（弱管控）。解密失败后，
+同一出站凭据和目标在 60 秒内重新 CONNECT 时，代理按域名和端口重新检查 Host 和 Project 规则，
+通过后直接转发加密流量。带路径的规则和针对 HTTP 方法的规则无法用于这次检查。
+如果代理尚未开始 TLS 握手，也可在原 CONNECT 上回退。一旦客户端已收到代理证书，
+该 TLS 会话不能改为透传；若客户端不会自动重连，这一次仍会收到握手错误。
+`strong`（强管控）始终拒绝无法解密的连接，切换时关闭已有的回退隧道。
+两个级别都会在 Host 和 Project 的外部代理请求历史中记录「解密失败」、目标、级别和 TLS 错误码，
+不会记录未读取到的 URL 路径。可在历史中搜索「解密失败」。
+对于不支持代理 CA 或不会自动重连的客户端，受管 Host 可在 `config.json` 的
+`daemon.externalProxy.httpsDomainOnlyTargets` 配置精确目标，例如
+`[{"host":"service.example.com","port":443}]`，再重载 daemon 配置。仅在弱管控且原本需要解密时，
+这些目标从第一次 CONNECT 就按域名和端口执行规则，只记录 CONNECT。该配置不添加白名单规则，
+也不会关闭其他目标的 HTTPS 路径检查；强管控忽略该列表。
+切换黑白名单开关后，重新启动已有任务才能切换其网络隔离模式。
 Host 和 Project 安全页可在关闭时编辑、保存规则，或从历史中加入黑白名单草稿。
 RPC/MCP 仍可使用 Project 规则授权。开启时，所有 Project 的 Agent、Workflow 和插件子进程都必须
 经过 Project 出站代理，无论该 Project 是否配置了规则。Paseo 更新、飞书连接等不带
@@ -62,16 +80,26 @@ Project 身份的后台流量不经过该代理。
 Linux 服务器从 `/etc/os-release` 判断 `ID=debian` 或 `ID=velinux`；macOS 服务器通过实际
 允许代理端口、拒绝另一个端口的子进程测试检测 Seatbelt。通过
 `server_info.features.projectExternalProxy` 向远端客户端发布能力；macOS 另发布
-`macSeatbeltNetworkIsolation`，用于展示自检状态。其他服务器强制关闭且拒绝开启配置；
-macOS 自检失败仍保留用户已开启的配置，以阻止任务而不是自动恢复直连。不能根据客户端
-系统推断。全局开关开启但隔离不可用时，任务启动
-必须 fail-closed。
+`macSeatbeltNetworkIsolation`，用于展示自检状态。隔离不可用的 Host 拒绝新开启管控。
+macOS 和 Linux 保留已开启的配置；此时若隔离不可用，阻止启动受管任务。不能根据客户端
+系统推断 Host 的隔离能力。
 
 权限状态分为：
 
 - `managed`：daemon 内 RPC/MCP、插件/Workflow 托管 HTTP 已强制执行。
 - `strict`：除托管出口外，Project 子进程的直接 Socket 也被操作系统限制，只能经过
   Project 出站网关。
+
+### Host 的 HTTPS CA
+
+在运行 daemon 的机器上执行 `paseo daemon https-trust --json`；使用非默认 daemon 数据目录时加
+`--home <path>`。命令返回公开 CA 文件、SHA-256 指纹和该账号在 macOS 或 Linux 上的系统信任状态。
+`untrusted` 只涉及系统信任库，支持 PEM 信任配置的客户端仍可使用任务收到的 bundle；
+`trusted` 也不代表独立信任库或固定证书的客户端一定兼容。用受管任务发出真实 HTTPS 请求并检查审计。
+
+对只使用原生信任库的客户端，在专用受管执行环境通过既有的证书部署机制按指纹下发该公开 CA。
+Paseo 不自动修改钥匙串。`ca-key.pem` 仅供代理签名；不要分发它，也不要把与非信任任务共用
+文件权限的本地签名 CA 加入日常账号或全机的系统信任库。
 
 ## 工具调用 Hook 审核
 
@@ -121,6 +149,19 @@ helper，转换为标准 HTTP 代理 URL 后删除原始变量；relay 不接收
 只有 helper、受控代理、所有 Project 进程入口和允许/拒绝/DNS rebinding/逃逸测试同时在
 Debian 12 验收通过时，helper 才报告 `project_proxy` 和 `strict_ready=true`。
 
+Paseo 内置浏览器通过本机 Host 为当前 Workspace 提供的代理访问网络，重定向、页面资源和弹窗
+沿用同一 Project 的规则，审计来源为 `paseo_browser`。浏览器状态按 Host 和 Workspace 隔离。
+macOS 和 Linux 的本机内置浏览器使用同一套 HTTPS 路径规则。远程 Host 或代理连接不可用时，
+内置浏览器不会发出外部请求。
+
+Host 开启外部代理后，外部浏览器自动化、外部 MCP 和未经验证的代发工具不可用。Host 若已启用
+Agent 浏览器工具，Agent 仍可操作当前 Workspace 的受管 Paseo 浏览器；旧版或未连接项目代理
+的桌面不接收这些指令。Agent 运行时必须支持受管启动。受管 Claude 需要经验证的原生 Claude Code
+版本和 daemon 环境中的 `PASEO_MANAGED_CLAUDE_API_KEY`。它可使用本地文件工具，以及 daemon
+通过 SDK 通道提供的受管浏览器工具。模型请求通过 Host 通道发送到 Anthropic Messages，密钥
+不传给 Agent。普通会话与受管会话分别存储原生对话记录，切换时 Paseo 保留已有时间线，下一轮
+使用对应模式的原生会话。
+
 Project 安全页只有在远端服务器发布外部代理能力且全局开关已开启时，才允许启用
 Project 外部代理拦截。HTTP 白名单和黑名单始终可编辑、保存，关闭时保留规则而不执行。
 请求历史和请求类型展示不依赖拦截开关。历史 RPC/MCP
@@ -168,11 +209,17 @@ OpenCode 受限会话使用新专用服务，不能复用已有非隔离服务�
 这是网络限制，不提供文件系统或不同用户身份隔离，不能承诺抵御同用户恶意文件篡改、
 daemon 凭据窃取或控制已经存在的非隔离进程。
 
-受控代理使用短期、仅内存保存、访问时滑动续期的 Workspace/Project 凭据。普通 HTTP
-请求按完整 URL、Method 和 Path 授权；HTTPS `CONNECT` 只能按协议、主机和端口授权，
-因此带 Method 或 Path 限制的规则不能授权 CONNECT 隧道。环回、链路本地、私网、未指定
-和组播地址默认拒绝。普通 HTTP 在授权后固定使用已校验的 DNS 地址，同时保留原 Host 和
-TLS SNI；每次重定向重新授权和解析，防止 DNS rebinding 与解析后替换。
+### HTTPS 路径管控
+
+Host CA 持久保存在 Paseo 数据目录。受管进程获得包含既有根证书与 Host CA 的证书包，
+内置浏览器只在对应 Workspace 的浏览器会话信任此 CA。安装与启动不修改系统证书库。
+`paseo daemon https-trust` 可查看本机公开 CA 的路径、指纹和系统信任状态。
+使用证书固定或独立信任库的客户端可能无法在强管控下使用。
+Node.js 22 的内置 `fetch` 需要 22.21.0 或更新补丁版本才能读取代理环境变量。
+
+代理使用短期、仅内存保存、访问时滑动续期的 Workspace/Project 凭据。环回、链路本地、
+私网、未指定和组播地址默认拒绝。解密请求和普通 HTTP 在授权后固定使用已校验的 DNS 地址，
+同时保留原 Host 和 TLS SNI；每次重定向重新授权和解析，防止 DNS rebinding。
 
 ## 审计
 

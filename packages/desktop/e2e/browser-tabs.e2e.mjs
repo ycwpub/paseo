@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { experimental_createMCPClient } from "ai";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { DaemonClient } from "@getpaseo/client";
 import { chromium } from "playwright";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
 
@@ -193,7 +194,9 @@ async function waitForDesktopStatus(page) {
 }
 
 async function startTargetPage() {
-  const server = createServer((_request, response) => {
+  let hits = 0;
+  const server = createServer((request, response) => {
+    if (request.method === "GET" && request.url === "/") hits++;
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(`<!doctype html>
       <html>
@@ -211,7 +214,7 @@ async function startTargetPage() {
   });
   const address = server.address();
   assert(address && typeof address !== "string", "Target page did not bind a TCP port");
-  return { server, url: `http://127.0.0.1:${address.port}/` };
+  return { server, url: `http://127.0.0.1:${address.port}/`, getHits: () => hits };
 }
 
 async function closeServer(server) {
@@ -230,6 +233,12 @@ function mcpPayload(result, command) {
 
 async function callBrowserTool(client, name, args = {}) {
   return mcpPayload(await client.callTool({ name, args }), name);
+}
+
+function createAgentMcpClient(daemonPort, agentId) {
+  const url = new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`);
+  url.searchParams.set("callerAgentId", agentId);
+  return experimental_createMCPClient({ transport: new StreamableHTTPClientTransport(url) });
 }
 
 async function waitForGuestSelector(client, browserId) {
@@ -855,7 +864,126 @@ async function runRegression({ page, client, serverId, targetUrl, callerAgentId,
   };
 }
 
+async function runManagedEgressRegression({
+  page,
+  serverId,
+  client,
+  daemonPort,
+  paseoHome,
+  workspaceRoot,
+  target,
+}) {
+  const daemon = new DaemonClient({
+    url: `ws://127.0.0.1:${daemonPort}/ws`,
+    clientId: `browser-egress-e2e-${process.pid}`,
+    clientType: "cli",
+    connectTimeoutMs: 5000,
+    reconnect: { enabled: false },
+  });
+  const auditPath = path.join(paseoHome, "audit", "project-call-audit.jsonl");
+  const workspaceId = workspaceIds[0];
+  const auditDecisions = () =>
+    fs
+      .readFileSync(auditPath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map(JSON.parse)
+      .filter(
+        (row) =>
+          row.source === "paseo_browser" &&
+          row.workspaceId === workspaceId &&
+          row.requestType.method === "GET" &&
+          row.requestType.path === "/",
+      )
+      .map((row) => row.allowed);
+  const rules = [
+    {
+      id: "block-browser-fixture",
+      action: "deny",
+      hosts: [{ type: "exact", value: "127.0.0.1" }],
+      path: { type: "exact", value: "/" },
+    },
+  ];
+  const readTools = async (caller) => new Set(Object.keys(await caller.tools()));
+  let managedClient;
+  let restoredClient;
+  try {
+    await daemon.connect();
+    await page
+      .getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`)
+      .click({ timeout: timeoutMs });
+    const before = await readTools(client);
+    assert(
+      before.has("run_workflow") && before.has("browser_new_tab"),
+      "Initial Agent tools missing",
+    );
+    const opened = await callBrowserTool(client, "browser_new_tab", { url: target.url });
+    await callBrowserTool(client, "browser_wait", {
+      browserId: opened.browserId,
+      text: "Bridge target",
+    });
+    assert(target.getHits() === 1, `Initial navigation did not arrive once: ${target.getHits()}`);
+
+    await daemon.patchDaemonConfig({ externalProxy: { enabled: true, rules } });
+    const activeAgent = await daemon.createAgent({
+      provider: "claude",
+      cwd: path.join(workspaceRoot, "workspace-1"),
+      workspaceId,
+    });
+    managedClient = await createAgentMcpClient(daemonPort, activeAgent.id);
+    const during = await readTools(managedClient);
+    assert(
+      during.has("browser_new_tab") && during.has("browser_navigate"),
+      "Managed browser tools missing",
+    );
+    assert(!during.has("run_workflow"), "Managed tool catalogue advertised external workflow");
+    const oldTool = await client.callTool({
+      name: "run_workflow",
+      args: { scriptPath: "fixture-only", inputPayload: "{}" },
+    });
+    assert(oldTool.isError, "A previously listed delegated operation was accepted");
+    const managed = await callBrowserTool(managedClient, "browser_new_tab", { url: target.url });
+    assert(managed.workspaceId === workspaceId, "Managed tab is outside the caller's workspace");
+    const listed = await callBrowserTool(managedClient, "browser_list_tabs");
+    assert(
+      listed.tabs.some(({ browserId }) => browserId === managed.browserId),
+      "Managed tab unavailable",
+    );
+    for (let attempt = 0; attempt < 40 && !auditDecisions().includes(false); attempt++) {
+      await delay(50);
+    }
+    assert(target.getHits() === 1, "A denied browser navigation reached upstream");
+    assert(
+      JSON.stringify(auditDecisions()) === "[true,false]",
+      `Unexpected audit: ${auditDecisions()}`,
+    );
+
+    await daemon.patchDaemonConfig({ externalProxy: { enabled: false } });
+    restoredClient = await createAgentMcpClient(daemonPort, await createCallerAgent(daemonPort));
+    await callBrowserTool(restoredClient, "browser_reload", { browserId: managed.browserId });
+    await callBrowserTool(restoredClient, "browser_wait", {
+      browserId: managed.browserId,
+      text: "Bridge target",
+    });
+    assert(target.getHits() === 2, `Navigation did not recover: ${target.getHits()}`);
+    assert(
+      JSON.stringify(auditDecisions()) === "[true,false,true]",
+      `Unexpected audit: ${auditDecisions()}`,
+    );
+    assert(
+      (await readTools(restoredClient)).has("run_workflow"),
+      "Delegated tool did not return after disabling enforcement",
+    );
+    return { workspaceId, proxyAudit: auditDecisions(), upstreamRequests: target.getHits() };
+  } finally {
+    await restoredClient?.close();
+    await managedClient?.close();
+    await daemon.close();
+  }
+}
+
 async function main() {
+  const managedEgress = process.argv.includes("--managed-egress");
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
     fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"));
@@ -865,6 +993,7 @@ async function main() {
   const userData = path.join(runtimeDir, "electron-user-data");
   const workspaceRoot = path.join(runtimeDir, "workspaces");
   fs.mkdirSync(paseoHome, { recursive: true });
+  fs.mkdirSync(userData);
 
   const [daemonPort, expoPort, cdpPort] = await Promise.all([
     reservePort(),
@@ -895,7 +1024,14 @@ async function main() {
       "daemon",
       process.execPath,
       ["--import", "tsx", path.join(rootDir, "packages/server/scripts/dev-runner.ts")],
-      { cwd: rootDir, env: { ...commonEnv, PASEO_NODE_ENV: "development" } },
+      {
+        cwd: rootDir,
+        env: {
+          ...commonEnv,
+          PASEO_NODE_ENV: "development",
+          ...(managedEgress ? { PASEO_MANAGED_CLAUDE_API_KEY: "fixture-unused" } : {}),
+        },
+      },
       artifactDir,
     );
     children.push(daemon.child);
@@ -933,17 +1069,38 @@ async function main() {
 
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
     const page = await waitForAppPage(browser, expoPort);
+    // A developer machine may have an unrelated expired Host authorization.
+    const dismissAuthorization = page
+      .getByRole("button", { name: "稍后处理", exact: true })
+      .first();
+    await page.addLocatorHandler(dismissAuthorization, async () => {
+      await dismissAuthorization.click();
+    });
     const status = await waitForDesktopStatus(page);
-
-    await runAppearanceFontSizeRegression(page);
+    if (!managedEgress) await runAppearanceFontSizeRegression(page);
 
     const callerAgentId = await createCallerAgent(daemonPort);
-    const transport = new StreamableHTTPClientTransport(
-      new URL(
-        `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
-      ),
-    );
-    client = await experimental_createMCPClient({ transport });
+    client = await createAgentMcpClient(daemonPort, callerAgentId);
+    if (managedEgress) {
+      const result = await runManagedEgressRegression({
+        page,
+        serverId: status.serverId,
+        client,
+        daemonPort,
+        paseoHome,
+        workspaceRoot,
+        target,
+      });
+      writeJson(path.join(artifactDir, "result.json"), result);
+      fs.copyFileSync(
+        path.join(paseoHome, "audit", "project-call-audit.jsonl"),
+        path.join(artifactDir, "project-call-audit.jsonl"),
+      );
+      console.log(
+        `Managed desktop browser E2E passed: ${JSON.stringify(result)}. Artifacts: ${artifactDir}`,
+      );
+      return;
+    }
     const report = await runRegression({
       page,
       client,

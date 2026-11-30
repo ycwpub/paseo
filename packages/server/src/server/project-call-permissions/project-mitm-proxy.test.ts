@@ -4,6 +4,7 @@ import https from "node:https";
 import net, { type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import tls from "node:tls";
 import {
   createDefaultExternalProxyRules,
   type ProjectHttpPermissionRule,
@@ -23,6 +24,91 @@ import { ProjectProxyRecorder } from "./project-proxy-recorder.js";
 import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
 describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人)", () => {
+  it("forwards HTTPS to a verified TLS origin and returns 3xx for the client's next request", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-mitm-origin-"));
+    const proxyCa = loadOrCreateMitmCa(home);
+    const originCa = generateMitmCertificateAuthority();
+    const originLeaf = signMitmLeafCertificate(originCa, "example.test", false);
+    const previousRoots = tls.getCACertificates("default");
+    const observed: string[] = [];
+    const authorized: string[] = [];
+    const origin = https.createServer(
+      { key: originLeaf.keyPem, cert: originLeaf.certPem },
+      (req, res) => {
+        observed.push(req.url!);
+        if (req.url === "/start") {
+          res.writeHead(302, { location: "/next" }).end();
+          return;
+        }
+        res.end("real HTTPS origin");
+      },
+    );
+    const credentials = new ProjectEgressProxyCredentials();
+    const { token } = credentials.issue({
+      projectId: "project-a",
+      source: "agent_process",
+      trustsHttpsInspectionCa: true,
+    });
+    const proxy = new ProjectEgressProxyServer({
+      credentials,
+      authorizer: {
+        authorize: async ({ request }) => {
+          if (request.kind === "http") authorized.push(request.url);
+          return {
+            allowed: true,
+            reason: "default_allow",
+            matchedRuleId: null,
+            enforcement: "managed",
+          };
+        },
+      },
+      mitmCa: proxyCa.ca,
+      isEnforcementEnabled: () => false,
+      isHttpsPathCaptureEnabled: () => true,
+      lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+    });
+    try {
+      tls.setDefaultCACertificates([...previousRoots, originCa.certPem]);
+      origin.listen(0, "127.0.0.1");
+      await once(origin, "listening");
+      const address = await proxy.start();
+      const base = `https://example.test:${(origin.address() as AddressInfo).port}`;
+      const runCurl = (...extra: string[]) =>
+        execCommand("/usr/bin/curl", [
+          "--silent",
+          "--show-error",
+          "--max-time",
+          "5",
+          "--noproxy",
+          "",
+          "--cacert",
+          proxyCa.certPath,
+          "--proxy",
+          `http://127.0.0.1:${address.port}`,
+          "--proxy-header",
+          `Proxy-Authorization: Bearer ${token}`,
+          "--write-out",
+          "\n%{http_code}",
+          ...extra,
+          `${base}/start`,
+        ]);
+      expect((await runCurl()).stdout).toBe("\n302");
+      expect(observed).toEqual(["/start"]);
+      expect((await runCurl("--location")).stdout).toBe("real HTTPS origin\n200");
+      expect(observed).toEqual(["/start", "/start", "/next"]);
+      expect(authorized.filter((url) => !url.endsWith("/"))).toEqual([
+        `${base}/start`,
+        `${base}/start`,
+        `${base}/next`,
+      ]);
+    } finally {
+      await proxy.stop();
+      await new Promise<void>((resolve) => origin.close(() => resolve()));
+      tls.setDefaultCACertificates(previousRoots);
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 15000);
+
   it("independently controls HTTPS path capture and path-based enforcement", async () => {
     let enabled = false;
     let capture = false;
@@ -265,6 +351,16 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
       expect((await request("/uncaptured", caPath)).stdout).toBe("mitm-proxied\n200");
       expect((await request("/private", caPath)).stdout).toMatch(/\n403$/u);
       expect(collectedPaths()).toHaveLength(4);
+      const summary = history
+        .list({ scope: "global", kind: "external_proxy", view: "history" })
+        .records.find((row) => row.reason.startsWith("https_request_denied:"));
+      expect(summary).toMatchObject({
+        requestType: { kind: "http", method: "CONNECT", host: "example.test", path: "/" },
+        allowed: false,
+        deniedLayer: "global_external_proxy",
+        matchedRuleId: null,
+      });
+      expect(summary?.httpRequestContent).toBeUndefined();
 
       rules = undefined;
       expect((await request("/private", caPath)).stdout).toBe("mitm-proxied\n200");

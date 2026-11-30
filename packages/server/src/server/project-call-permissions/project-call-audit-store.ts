@@ -37,6 +37,7 @@ export interface AppendProjectCallAuditInput {
   source: string;
   request: ProjectCallRequest;
   httpRequestContent?: SecurityHttpRequestContent;
+  httpReason?: string;
   decision: ProjectCallPermissionDecision;
   durationMs: number;
 }
@@ -76,7 +77,7 @@ export class ProjectCallAuditStore {
         method: input.request.method,
         ...(input.httpRequestContent ? { httpRequestContent: input.httpRequestContent } : {}),
         allowed: input.decision.allowed,
-        reason: input.decision.reason,
+        reason: input.httpReason ?? input.decision.reason,
         matchedRuleId: input.decision.matchedRuleId,
         deniedLayer: input.decision.deniedLayer ?? null,
         enforcement: input.decision.enforcement,

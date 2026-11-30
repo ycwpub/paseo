@@ -1,8 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, generateKeyPair, randomUUID, sign } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import tls from "node:tls";
+import { promisify } from "node:util";
+import pLimit from "p-limit";
 
 const require = createRequire(import.meta.url);
 const forge: typeof import("node-forge") = require("node-forge");
@@ -41,6 +43,52 @@ export interface LoadedMitmCertificateAuthority extends HttpsInspectionTrustPath
 export interface MitmLeafCertificate {
   keyPem: string;
   certPem: string;
+  expiresAt: number;
+}
+
+export class MitmLeafCache {
+  private readonly entries = new Map<string, MitmLeafCertificate>();
+  private readonly pending = new Map<string, Promise<MitmLeafCertificate>>();
+  private readonly run = pLimit(2);
+
+  constructor(
+    private readonly signLeaf: (host: string) => Promise<MitmLeafCertificate>,
+    private readonly options = {
+      maxEntries: 512,
+      maxPending: 64,
+      renewalWindowMs: 24 * 60 * 60 * 1000,
+      now: Date.now,
+    },
+  ) {}
+
+  async get(host: string): Promise<MitmLeafCertificate> {
+    const entry = this.entries.get(host);
+    if (entry) {
+      this.entries.delete(host);
+      if (entry.expiresAt > this.options.now() + this.options.renewalWindowMs) {
+        this.entries.set(host, entry);
+        return entry;
+      }
+    }
+    const pending = this.pending.get(host);
+    if (pending) return pending;
+    if (this.pending.size >= this.options.maxPending) {
+      throw Object.assign(new Error("HTTPS inspection certificate queue is full"), {
+        code: "HTTPS_CERTIFICATE_QUEUE_FULL",
+      });
+    }
+    const result = this.run(() => this.signLeaf(host))
+      .then((leaf) => {
+        this.entries.set(host, leaf);
+        if (this.entries.size > this.options.maxEntries) {
+          this.entries.delete(this.entries.keys().next().value!);
+        }
+        return leaf;
+      })
+      .finally(() => this.pending.delete(host));
+    this.pending.set(host, result);
+    return result;
+  }
 }
 
 export function resolveHttpsInspectionCaCertificatePath(paseoHome: string): string {
@@ -137,8 +185,51 @@ export function signMitmLeafCertificate(
   const caKey = forge.pki.privateKeyFromPem(ca.keyPem);
   const caCert = forge.pki.certificateFromPem(ca.certPem);
   const keys = forge.pki.rsa.generateKeyPair(2048);
+  const cert = createLeafCertificate(caCert, keys.publicKey, host, isIpAddress);
+  cert.sign(caKey, forge.md.sha256.create());
+  return {
+    keyPem: forge.pki.privateKeyToPem(keys.privateKey),
+    certPem: forge.pki.certificateToPem(cert),
+    expiresAt: cert.validity.notAfter.getTime(),
+  };
+}
+
+export function createAsyncMitmLeafSigner(ca: MitmCertificateAuthority) {
+  const generate = promisify(generateKeyPair);
+  const signDer = promisify(sign);
+  let caKey: ReturnType<typeof createPrivateKey> | undefined;
+  let caCert: ReturnType<typeof forge.pki.certificateFromPem> | undefined;
+  return async (host: string, isIpAddress: boolean): Promise<MitmLeafCertificate> => {
+    caKey ??= createPrivateKey(ca.keyPem);
+    caCert ??= forge.pki.certificateFromPem(ca.certPem);
+    const keys = await generate("rsa", { modulusLength: 2048 });
+    const publicKey = forge.pki.publicKeyFromPem(
+      keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+    );
+    const cert = createLeafCertificate(caCert, publicKey, host, isIpAddress);
+    cert.signatureOid = cert.siginfo.algorithmOid = forge.pki.oids.sha256WithRSAEncryption!;
+    // Forge assembles the certificate; Node signs its DER payload off the event loop.
+    const sequence = forge.pki.certificateToAsn1(cert).value;
+    if (!Array.isArray(sequence) || !sequence[0]) throw new Error("Missing certificate payload");
+    cert.tbsCertificate = sequence[0];
+    const der = Buffer.from(forge.asn1.toDer(cert.tbsCertificate).getBytes(), "latin1");
+    cert.signature = (await signDer("sha256", der, caKey)).toString("latin1");
+    return {
+      keyPem: keys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+      certPem: forge.pki.certificateToPem(cert),
+      expiresAt: cert.validity.notAfter.getTime(),
+    };
+  };
+}
+
+function createLeafCertificate(
+  caCert: ReturnType<typeof forge.pki.certificateFromPem>,
+  publicKey: ReturnType<typeof forge.pki.publicKeyFromPem>,
+  host: string,
+  isIpAddress: boolean,
+) {
   const cert = forge.pki.createCertificate();
-  cert.publicKey = keys.publicKey;
+  cert.publicKey = publicKey;
   cert.serialNumber = forge.util.bytesToHex(forge.random.getBytesSync(16));
   const now = new Date();
   cert.validity.notBefore = new Date(now.getTime() - 60 * 60 * 1000);
@@ -154,11 +245,7 @@ export function signMitmLeafCertificate(
       altNames: isIpAddress ? [{ type: 7, ip: host }] : [{ type: 2, value: host }],
     },
   ]);
-  cert.sign(caKey, forge.md.sha256.create());
-  return {
-    keyPem: forge.pki.privateKeyToPem(keys.privateKey),
-    certPem: forge.pki.certificateToPem(cert),
-  };
+  return cert;
 }
 
 /**

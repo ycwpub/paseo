@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   PaseoConfigRawSchema,
   resolvePaseoProjectDirectoryEntries,
@@ -25,6 +26,31 @@ import {
 } from "./project-storage-paths.js";
 
 export type ProjectConfigStorageProject = Pick<PersistedProjectRecord, "projectId" | "rootPath">;
+
+const policyListeners = new Map<string, Set<(projectId: string) => void>>();
+
+export function subscribeProjectHttpPolicyChanges(
+  paseoHome: string,
+  listener: (projectId: string) => void,
+): () => void {
+  const key = path.resolve(paseoHome);
+  const listeners = policyListeners.get(key) ?? new Set<(projectId: string) => void>();
+  listeners.add(listener);
+  policyListeners.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) policyListeners.delete(key);
+  };
+}
+
+function httpPolicy(config: PaseoConfigRaw | null) {
+  const permissions = config?.project?.permissions;
+  return {
+    externalProxy: permissions?.externalProxy,
+    httpRules: permissions?.httpRules,
+    enforcement: permissions?.enforcement,
+  };
+}
 
 export interface ProjectConfigReadSuccess {
   ok: true;
@@ -260,6 +286,12 @@ export function writeProjectConfigForProject(input: {
     expectedRevision: targetRevision,
   });
   if (!writeResult.ok) return writeResult;
+  // The managed file is already authoritative, even if legacy cleanup fails below.
+  if (!isDeepStrictEqual(httpPolicy(current.config), httpPolicy(writeResult.config))) {
+    for (const listener of policyListeners.get(path.resolve(input.paseoHome)) ?? []) {
+      listener(input.project.projectId);
+    }
+  }
 
   if (targetPath !== current.configPath && existsSync(current.configPath)) {
     const sourceRevision = statPaseoConfigFile(current.configPath);

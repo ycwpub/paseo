@@ -404,7 +404,10 @@ macOS and supported Linux Hosts can enable HTTPS path capture independently of e
 A managed CA bundle applies to Project processes independently of Provider.
 `paseo daemon https-trust` reports the local CA certificate path and system trust status.
 Strong control rejects TLS failures. Weak control can authorize a new opaque connection under
-domain rules and records that decision without inventing a URL path. The local desktop browser
+domain rules and records that decision without inventing a URL path. Policy saves revoke affected
+opaque tunnels, and only the client follows a proxied redirect. Responses stream through the
+shared proxy; leaf signing is asynchronous and its cache has a size and renewal limit. Path
+capture off still records origin-only denials in history. The local desktop browser
 uses the same proxy with a workspace lease. See [Project call permissions](product-extensions/project-call-permissions.md)
 for platform support, settings, and limits.
 

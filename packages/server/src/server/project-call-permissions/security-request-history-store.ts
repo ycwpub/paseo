@@ -440,6 +440,8 @@ export class SecurityRequestHistoryStore {
   ): SecurityRequestTypeSummary[] {
     const summaries = new Map<string, SecurityRequestTypeSummary>();
     for (const record of records) {
+      // An origin-only denial is a request outcome, not another CONNECT.
+      if (record.reason.startsWith("https_request_denied:")) continue;
       const key = requestTypeKey(record.requestType);
       const existing = summaries.get(key);
       if (existing) {

@@ -90,6 +90,12 @@ export function securityRequestResult(record: SecurityRequestHistoryRecord) {
           : `HTTPS 解密失败 · 强管控 · 连接已中断 · ${failure.code}`,
     };
   }
+  if (record.reason === "https_tunnel_setup_allowed") {
+    return { label: "允许尝试建连", reason: "HTTPS 检查隧道获准建立，尚未判定实际请求" };
+  }
+  if (record.reason.startsWith("https_request_denied:")) {
+    return { label: "请求被拦截", reason: "HTTPS 请求被规则拒绝，未采集 URL 路径及请求内容" };
+  }
   return { label: record.allowed ? "已允许" : "已拦截", reason: record.reason };
 }
 

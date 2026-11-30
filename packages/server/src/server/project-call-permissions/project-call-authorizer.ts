@@ -46,6 +46,7 @@ export interface AuthorizeProjectCallInput {
   request: ProjectCallRequest;
   httpRequestContent?: SecurityHttpRequestContent;
   skipAudit?: true;
+  auditDeniedOriginOnly?: true;
   httpsTunnelSetup?: true;
   httpsDomainOnly?: true;
 }
@@ -183,8 +184,28 @@ export class ProjectCallAuthorizer {
           this.readPolicy(input.request, project),
           input.httpsDomainOnly === true,
         );
-    if (!input.skipAudit) {
-      await this.audit(input, project, decision, startedAt);
+    if (input.auditDeniedOriginOnly) {
+      if (!decision.allowed && input.request.kind === "http") {
+        await this.audit(
+          {
+            ...input,
+            request: { kind: "http", url: new URL(input.request.url).origin, method: "CONNECT" },
+            httpRequestContent: undefined,
+          },
+          project,
+          { ...decision, matchedRuleId: null },
+          startedAt,
+          `https_request_denied:${decision.reason}`,
+        );
+      }
+    } else if (!input.skipAudit) {
+      await this.audit(
+        input,
+        project,
+        decision,
+        startedAt,
+        input.httpsTunnelSetup ? "https_tunnel_setup_allowed" : undefined,
+      );
     }
     if (!decision.allowed) {
       throw new ProjectPermissionDeniedError(
@@ -202,6 +223,7 @@ export class ProjectCallAuthorizer {
     project: ProjectCallProject,
     decision: ProjectCallPermissionDecision,
     startedAt: number,
+    httpReason?: string,
   ): Promise<void> {
     await this.dependencies.auditStore?.append({
       projectId: project.projectId,
@@ -215,6 +237,7 @@ export class ProjectCallAuthorizer {
         ? { httpRequestContent: input.httpRequestContent }
         : {}),
       decision,
+      ...(httpReason ? { httpReason } : {}),
       durationMs: Date.now() - startedAt,
     });
   }

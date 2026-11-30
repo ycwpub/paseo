@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { writeProjectConfigForProject } from "../project/project-config-storage.js";
+import {
+  subscribeProjectHttpPolicyChanges,
+  writeProjectConfigForProject,
+} from "../project/project-config-storage.js";
 import { ProjectCallAuthorizer } from "./project-call-authorizer.js";
 import { ProjectCallAuditStore } from "./project-call-audit-store.js";
 import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
@@ -102,6 +105,127 @@ function ignoreUpstreamSocketErrors(socket: net.Socket): void {
 }
 
 describe("ProjectEgressProxyServer", () => {
+  it("returns a redirect to the client without requesting the next URL", async () => {
+    const credentials = new ProjectEgressProxyCredentials();
+    const { token } = credentials.issue({ projectId: "project-a", source: "agent_process" });
+    const fetchImplementation = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(
+        new Response(null, { status: 302, headers: { location: "https://example.test/next" } }),
+      );
+    const server = new ProjectEgressProxyServer({
+      credentials,
+      authorizer: { authorize: vi.fn() },
+      fetchImplementation,
+    });
+    servers.push(server);
+    const { port } = await server.start();
+    const result = await proxyRequest({ port, token, target: "https://example.test/start" });
+    expect(result.status).toBe(302);
+    expect(fetchImplementation).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards a live upstream stream and cancels it when the client disconnects", async () => {
+    const upstream = http.createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "text/event-stream",
+        "set-cookie": ["first=1", "second=2"],
+      });
+      response.write("data: ready\n\n");
+    });
+    upstreams.push(upstream);
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const upstreamClosed = once(upstream, "connection").then(([socket]) => once(socket, "close"));
+    const credentials = new ProjectEgressProxyCredentials();
+    const { token } = credentials.issue({ projectId: "project-a", source: "agent_process" });
+    const server = new ProjectEgressProxyServer({
+      credentials,
+      authorizer: { authorize: vi.fn() },
+      isEnforcementEnabled: () => false,
+    });
+    servers.push(server);
+    const { port } = await server.start();
+    const origin = upstream.address() as net.AddressInfo;
+    const request = http.get({
+      host: "127.0.0.1",
+      port,
+      path: `http://127.0.0.1:${origin.port}/stream`,
+      headers: { "proxy-authorization": `Bearer ${token}` },
+      signal: AbortSignal.timeout(800),
+    });
+    try {
+      const [response] = (await once(request, "response")) as [http.IncomingMessage];
+      const [chunk] = await once(response, "data");
+      expect(String(chunk)).toBe("data: ready\n\n");
+      expect(response.headers["set-cookie"]).toEqual(["first=1", "second=2"]);
+      response.destroy();
+      await upstreamClosed;
+    } finally {
+      request.destroy();
+      upstream.closeAllConnections();
+    }
+  });
+
+  it("closes the affected Project's existing opaque tunnel without closing other Projects", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-proxy-rule-change-"));
+    directories.push(paseoHome);
+    const upstream = net.createServer((socket) => socket.pipe(socket));
+    upstream.listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const credentials = new ProjectEgressProxyCredentials();
+    const server = new ProjectEgressProxyServer({
+      credentials,
+      authorizer: { authorize: vi.fn() },
+      isEnforcementEnabled: () => false,
+      resolveWorkspaceProjectId: async (workspaceId) => workspaceId.replace("workspace", "project"),
+      lookup: async () => [{ address: "127.0.0.1", family: 4 }],
+      connect: () => net.connect((upstream.address() as net.AddressInfo).port, "127.0.0.1"),
+    });
+    const { port } = await server.start();
+    const detach = subscribeProjectHttpPolicyChanges(paseoHome, (projectId) =>
+      server.revokeOpaqueTunnels(projectId),
+    );
+    const open = async (workspaceId: string) => {
+      const { token } = credentials.issue({ workspaceId, source: "agent_process" });
+      const socket = net.connect(port, "127.0.0.1");
+      socket.write(
+        `CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\nProxy-Authorization: Bearer ${token}\r\n\r\n`,
+      );
+      expect(String((await once(socket, "data"))[0])).toContain("200 Connection Established");
+      return socket;
+    };
+    const first = await open("workspace-a");
+    const second = await open("workspace-b");
+    try {
+      const firstClosed = once(first, "close", { signal: AbortSignal.timeout(1000) });
+      expect(
+        writeProjectConfigForProject({
+          paseoHome,
+          project: { projectId: "project-a", rootPath: null },
+          expectedRevision: null,
+          config: {
+            project: {
+              directoryMode: "multiple",
+              permissions: { externalProxy: { enabled: true, rules: [] } },
+            },
+          },
+        }).ok,
+      ).toBe(true);
+      await firstClosed;
+      second.write("still connected");
+      expect(String((await once(second, "data", { signal: AbortSignal.timeout(1000) }))[0])).toBe(
+        "still connected",
+      );
+    } finally {
+      detach();
+      first.destroy();
+      second.destroy();
+      await server.stop();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
   it("captures real GET and PUT traffic to private JSONL without changing forwarding or contacting denied targets", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "proxy-content-"));
     directories.push(paseoHome);

@@ -8,7 +8,31 @@ import {
   generateMitmCertificateAuthority,
   httpsInspectionCaEnvironment,
   loadOrCreateMitmCa,
+  MitmLeafCache,
 } from "./project-mitm-ca.js";
+
+it("deduplicates signing, evicts idle hosts, and renews certificates before expiry", async () => {
+  let now = 0;
+  const sign = vi.fn(async (host: string) => ({
+    keyPem: `key:${host}`,
+    certPem: `cert:${host}`,
+    expiresAt: now + 1000,
+  }));
+  const cache = new MitmLeafCache(sign, {
+    maxEntries: 1,
+    maxPending: 2,
+    renewalWindowMs: 100,
+    now: () => now,
+  });
+  await Promise.all([cache.get("one.test"), cache.get("one.test")]);
+  expect(sign).toHaveBeenCalledTimes(1);
+  now = 950;
+  await cache.get("one.test");
+  expect(sign).toHaveBeenCalledTimes(2);
+  await cache.get("two.test");
+  await cache.get("one.test");
+  expect(sign.mock.calls.flat()).toEqual(["one.test", "one.test", "two.test", "one.test"]);
+});
 
 it("adds the proxy CA to the OpenSSL bundle while retaining existing trust roots", () => {
   const home = mkdtempSync(path.join(tmpdir(), "paseo-proxy-trust-"));

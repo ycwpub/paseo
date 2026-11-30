@@ -25,6 +25,7 @@ import { ManagedModelGateway } from "./project-call-permissions/managed-model-ga
 import { PROJECT_NETWORK_ENV } from "../utils/project-network-process.js";
 import { MANAGED_CLAUDE_API_KEY_ENV } from "./paseo-env.js";
 import { loadOrCreateMitmCa } from "./project-call-permissions/project-mitm-ca.js";
+import { subscribeProjectHttpPolicyChanges } from "./project/project-config-storage.js";
 import { ProjectProxyRecorder } from "./project-call-permissions/project-proxy-recorder.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
@@ -1782,6 +1783,8 @@ export async function createPaseoDaemon(
     isHttpsPathCaptureEnabled,
     getHttpsControlLevel: () => daemonConfigStore.get().externalProxy.httpsControlLevel,
     getHttpsDomainOnlyTargets: () => daemonConfigStore.get().externalProxy.httpsDomainOnlyTargets,
+    resolveWorkspaceProjectId: async (workspaceId) =>
+      (await workspaceRegistry.get(workspaceId))?.projectId,
     onHttpsHandshakeFailure: (failure) => {
       logger.warn(
         { event: "project_https_handshake_failed", ...failure },
@@ -1812,6 +1815,7 @@ export async function createPaseoDaemon(
   });
   projectRegistry.subscribeToMutations(async ({ projectId, project }) => {
     if (project && !project.archivedAt) return;
+    projectEgressProxyServer.revokeOpaqueTunnels(projectId);
     for (const workspace of await workspaceRegistry.list()) {
       if (workspace.projectId === projectId) {
         managedModelGateway.revokeWorkspace(workspace.workspaceId);
@@ -1820,6 +1824,10 @@ export async function createPaseoDaemon(
     }
   });
   let previousExternalProxy = daemonConfigStore.get().externalProxy;
+  const detachProjectHttpPolicyListener = subscribeProjectHttpPolicyChanges(
+    config.paseoHome,
+    (projectId) => projectEgressProxyServer.revokeOpaqueTunnels(projectId),
+  );
   daemonConfigStore.onChange(({ externalProxy }) => {
     if (!externalProxy.enabled && previousExternalProxy.enabled) managedModelGateway.close();
     if (
@@ -1832,6 +1840,7 @@ export async function createPaseoDaemon(
       projectEgressProxyServer.resetHttpsFallbacks();
     }
     if (JSON.stringify(externalProxy) !== JSON.stringify(previousExternalProxy)) {
+      projectEgressProxyServer.revokeOpaqueTunnels();
       projectEgressProxyServer.closeBrowserConnections();
     }
     previousExternalProxy = externalProxy;
@@ -2816,6 +2825,7 @@ export async function createPaseoDaemon(
       await projectLarkContextService.stop().catch(() => undefined);
       await pluginService.stopAllPlugins().catch(() => undefined);
       await pluginHttpServiceManager.stop().catch(() => undefined);
+      detachProjectHttpPolicyListener();
       await projectEgressProxyServer.stop().catch(() => undefined);
       await serviceProxy.stopStandalone().catch(() => undefined);
       if (mainStarted) {
@@ -2849,6 +2859,7 @@ export async function createPaseoDaemon(
     speechService.stop();
     await pluginService.stopAllPlugins().catch(() => undefined);
     await pluginHttpServiceManager.stop().catch(() => undefined);
+    detachProjectHttpPolicyListener();
     await projectEgressProxyServer.stop().catch(() => undefined);
     await workflowService.stop().catch(() => undefined);
     await scheduleService.stop().catch(() => undefined);

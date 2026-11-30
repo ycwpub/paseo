@@ -123,6 +123,11 @@ node scripts/check-upstream-file-budget.mjs \
 
 ## Feature inventory
 
+Codex app-server keeps command output and terminal results with their originating thread and turn.
+It can reconcile explicit command exits from either item or turn notifications and waits briefly
+for a trailing command result before ending the turn. It never treats turn completion as proof
+that a command exited successfully.
+
 The model selector reads the daemon catalog when it opens. The daemon serves the last catalog
 while refreshing an expired five-minute entry for that scope in the background. Failed discovery
 keeps the last successful catalog and backs off before retrying; a manual refresh can retry

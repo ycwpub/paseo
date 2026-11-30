@@ -111,6 +111,12 @@ import {
   THINKING_APPLIES_NEXT_TURN_NOTICE,
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import {
+  CodexCommandLedger,
+  CodexCommandTurnCompletions,
+  MAX_RETAINED_CODEX_TURN_MAPPINGS,
+  type CodexCommandState,
+} from "./codex/command-terminal-state.js";
 import { applyCodexToolPolicy } from "./codex/options.js";
 import { composeCodexDeveloperInstructions } from "./codex/current-request-instructions.js";
 import { CodexRuntimeOptionsSchema, type CodexRuntimeOptions } from "./codex/runtime-options.js";
@@ -170,7 +176,6 @@ const CODEX_NON_ORIGINATING_APP_SERVER_CLIENT_INFO = {
 const ASSISTANT_MESSAGE_BOUNDARY_MARKDOWN = "\n\n---\n\n";
 const MAX_PENDING_SUB_AGENT_THREADS = 32;
 const MAX_PENDING_SUB_AGENT_NOTIFICATIONS_PER_THREAD = 128;
-const MAX_RETAINED_CODEX_TURN_MAPPINGS = 64;
 // COMPAT(codexLegacyCollabAgentToolCall): Codex <0.143 emits this shape. Added in
 // Paseo v0.1.105; remove after 2027-01-09 once the supported Codex floor is >=0.143.
 const CODEX_TOOL_THREAD_ITEM_TYPES = new Set([
@@ -2213,6 +2218,9 @@ const TurnCompletedNotificationSchema = z
       .object({
         id: z.string().optional(),
         status: z.string(),
+        items: z
+          .array(z.object({ id: z.string().optional(), type: z.string().optional() }).passthrough())
+          .optional(),
         error: z
           .object({
             message: z.string().optional(),
@@ -2519,10 +2527,12 @@ type ParsedCodexNotification =
   | { kind: "turn_started"; turnId: string; threadId: string | null }
   | {
       kind: "turn_completed";
+      source?: "turn";
       turnId: string | null;
       status: string;
       errorMessage: string | null;
       threadId: string | null;
+      items?: Array<{ id?: string; type?: string; [key: string]: unknown }>;
     }
   | {
       kind: "provider_error";
@@ -2601,6 +2611,7 @@ type ParsedCodexNotification =
       callId: string | null;
       stream: string | null;
       chunk: string | null;
+      decodeBase64?: boolean;
       threadId: string | null;
       turnId: string | null;
     }
@@ -2715,10 +2726,12 @@ const CodexNotificationSchema = z.union([
     .transform(
       ({ params }): ParsedCodexNotification => ({
         kind: "turn_completed",
+        source: "turn",
         turnId: params.turn.id ?? null,
         status: params.turn.status,
         errorMessage: params.turn.error?.message ?? null,
         threadId: params.threadId ?? null,
+        items: params.turn.items,
       }),
     ),
   z.object({ method: z.literal("turn/completed"), params: z.unknown() }).transform(
@@ -3011,6 +3024,31 @@ const CodexNotificationSchema = z.union([
       params,
     }),
   ),
+  z
+    .object({
+      method: z.literal("item/commandExecution/outputDelta"),
+      params: ItemTextDeltaNotificationSchema,
+    })
+    .transform(
+      ({ params }): ParsedCodexNotification => ({
+        kind: "exec_command_output_delta",
+        callId: params.itemId,
+        stream: null,
+        chunk: params.delta,
+        decodeBase64: false,
+        threadId: params.threadId ?? null,
+        turnId: params.turnId ?? null,
+      }),
+    ),
+  z
+    .object({ method: z.literal("item/commandExecution/outputDelta"), params: z.unknown() })
+    .transform(
+      ({ method, params }): ParsedCodexNotification => ({
+        kind: "invalid_payload",
+        method,
+        params,
+      }),
+    ),
   z
     .object({
       method: z.literal("codex/event/exec_command_output_delta"),
@@ -3469,12 +3507,13 @@ interface CodexSubAgentCallState {
   toolCall: ToolCallTimelineItem;
   parentCallId: string | null;
   activityItemIds: Set<string>;
-  pendingCommandOutputDeltas: Map<string, string[]>;
   pendingFileChangeOutputDeltas: Map<string, string[]>;
   childItemOrder: string[];
   childItems: Map<string, AgentTimelineItem>;
   childThreadIds: Set<string>;
 }
+
+type CodexTurnCompletion = Extract<ParsedCodexNotification, { kind: "turn_completed" }>;
 
 interface CodexPendingPermissionHandler {
   resolve: (value: unknown) => void;
@@ -3528,6 +3567,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private activeTurnStartParams: Record<string, unknown> | null = null;
   private maxOutputTokensContinuationAttempts = 0;
   private maxOutputTokensRecoveryInProgress = false;
+  private readonly maxOutputTokensRecoveryTurnIds = new Set<string>();
   private automaticCompactionWaiter: AutomaticCompactionWaiter | null = null;
   private pendingAutomaticCompactionStarts = 0;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
@@ -3544,7 +3584,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   private pendingAgentMessages = new Map<string, string>();
   private pendingReasoning = new Map<string, string[]>();
   private agentMessagePhaseByItemId = new Map<string, CodexAgentMessagePhase>();
-  private pendingCommandOutputDeltas = new Map<string, string[]>();
+  private readonly commandStates = new CodexCommandLedger();
+  private readonly commandTurnCompletions = new CodexCommandTurnCompletions<CodexTurnCompletion>(
+    (parsed) => this.finishPendingCommandTurnCompletion(parsed),
+  );
   private pendingFileChangeOutputDeltas = new Map<string, string[]>();
   private pendingAssistantMessageBoundary = false;
   private terminalCommandByProcessId = new Map<string, string>();
@@ -3554,8 +3597,6 @@ export class CodexAppServerAgentSession implements AgentSession {
   >();
   private nextTerminalInteractionOrdinal = 0;
   private emittedTerminalInteractionKeys = new Set<string>();
-  private emittedExecCommandStartedCallIds = new Set<string>();
-  private emittedExecCommandCompletedCallIds = new Set<string>();
   private emittedItemStartedIds = new Set<string>();
   private emittedItemCompletedIds = new Set<string>();
   private emittedProviderSubagentUserMessageKeys = new Set<string>();
@@ -3765,6 +3806,8 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private handleUnexpectedTermination(error: Error): void {
     this.connected = false;
+    this.commandTurnCompletions.clearPending();
+    this.maxOutputTokensRecoveryTurnIds.clear();
     const hasActiveRootTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
     this.clearPendingPermissions({ preservePlanApprovals: !hasActiveRootTurn });
     if (hasActiveRootTurn) {
@@ -4423,6 +4466,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.activeTurnStartParams = turnStart.params;
       this.maxOutputTokensContinuationAttempts = 0;
       this.maxOutputTokensRecoveryInProgress = false;
+      this.maxOutputTokensRecoveryTurnIds.clear();
       this.activeClientMessageId = options?.clientMessageId ?? null;
       this.currentTurnId = null;
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5009,11 +5053,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.activeTurnStartParams = null;
     this.maxOutputTokensContinuationAttempts = 0;
     this.maxOutputTokensRecoveryInProgress = false;
+    this.maxOutputTokensRecoveryTurnIds.clear();
     this.finishAutomaticCompaction(false);
     this.pendingAutomaticCompactionStarts = 0;
     this.pendingRootCompactionItemIds.clear();
     this.pendingAnonymousRootCompactions = 0;
     this.foregroundTurnIdByNativeTurnId.clear();
+    this.commandStates.clear();
+    this.commandTurnCompletions.clear();
     this.notificationForegroundTurnId = undefined;
     if (this.client) {
       await this.client.dispose();
@@ -5023,6 +5070,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async disposeClient(): Promise<void> {
+    this.commandTurnCompletions.clearPending();
+    this.maxOutputTokensRecoveryTurnIds.clear();
     const client = this.client;
     this.client = null;
     this.connected = false;
@@ -5542,6 +5591,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private dispatchRootNotification(parsed: ParsedCodexNotification): void {
+    if (parsed.kind === "turn_completed" && !parsed.turnId) {
+      const resolved = this.resolveTurnlessRootCompletion(parsed);
+      if (!resolved) return;
+      parsed = resolved;
+    }
     const previousForegroundTurnId = this.notificationForegroundTurnId;
     this.notificationForegroundTurnId = this.resolveNotificationForegroundTurnId(parsed);
     try {
@@ -5549,6 +5603,29 @@ export class CodexAppServerAgentSession implements AgentSession {
     } finally {
       this.notificationForegroundTurnId = previousForegroundTurnId;
     }
+  }
+
+  private resolveTurnlessRootCompletion(parsed: CodexTurnCompletion): CodexTurnCompletion | null {
+    const threadId = parsed.threadId ?? this.currentThreadId;
+    const turnIds = new Set<string>();
+    if (this.currentTurnId) turnIds.add(this.currentTurnId);
+    if (threadId === this.currentThreadId) {
+      for (const turnId of this.maxOutputTokensRecoveryTurnIds) turnIds.add(turnId);
+    }
+    for (const state of this.commandStates.values()) {
+      if (state.threadId === threadId && state.turnId) turnIds.add(state.turnId);
+    }
+    for (const pending of this.commandTurnCompletions.pendingNotifications()) {
+      if ((pending.threadId ?? this.currentThreadId) === threadId && pending.turnId) {
+        turnIds.add(pending.turnId);
+      }
+    }
+    // Recovery aliases survive native resets and logical completion until the next prompt.
+    // Together with retained commands, they make a late terminal ambiguous.
+    // Completed plan-only turns must not claim a new prompt awaiting its native ID.
+    if (turnIds.size > 1) return null;
+    const turnId = turnIds.values().next().value;
+    return turnId ? { ...parsed, threadId, turnId } : parsed;
   }
 
   private handleNotification(method: string, params: unknown): void {
@@ -5791,7 +5868,6 @@ export class CodexAppServerAgentSession implements AgentSession {
         toolCall: timelineItem,
         parentCallId,
         activityItemIds: new Set<string>(),
-        pendingCommandOutputDeltas: new Map<string, string[]>(),
         pendingFileChangeOutputDeltas: new Map<string, string[]>(),
         childItemOrder: [],
         childItems: new Map<string, AgentTimelineItem>(),
@@ -5939,9 +6015,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     timelineItem: ToolCallTimelineItem,
     subAgentCallId: string | null,
     childThreadId?: string | null,
+    foregroundTurnId?: string | null,
   ): void {
     if (!subAgentCallId) {
-      this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
+      const previousForegroundTurnId = this.notificationForegroundTurnId;
+      if (foregroundTurnId !== undefined) {
+        this.notificationForegroundTurnId = foregroundTurnId;
+      }
+      try {
+        this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
+      } finally {
+        this.notificationForegroundTurnId = previousForegroundTurnId;
+      }
       return;
     }
     this.upsertSubAgentChildItem(subAgentCallId, timelineItem.callId, timelineItem);
@@ -6121,7 +6206,6 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.upsertSubAgentChildItem(callId, itemId, timelineItem);
       this.pendingAgentMessages.delete(itemId);
       this.pendingReasoning.delete(itemId);
-      this.pendingCommandOutputDeltas.delete(itemId);
       this.pendingFileChangeOutputDeltas.delete(itemId);
     }
     this.emitSubAgentActivityUpdate(callId);
@@ -6159,17 +6243,21 @@ export class CodexAppServerAgentSession implements AgentSession {
     return true;
   }
 
-  private shouldSkipCompletedThreadItem(
-    timelineItem: AgentTimelineItem,
-    normalizedItemType: string | undefined,
-    itemId: string | undefined,
-  ): boolean {
-    // For commandExecution items, codex/event/exec_command_* is authoritative.
-    if (timelineItem.type === "tool_call" && normalizedItemType === "commandExecution") {
-      const callId = timelineItem.callId || itemId;
-      return Boolean(callId && this.emittedExecCommandCompletedCallIds.has(callId));
-    }
+  private shouldSkipCompletedThreadItem(itemId: string | undefined): boolean {
     return Boolean(itemId && this.emittedItemCompletedIds.has(itemId));
+  }
+
+  private getCommandState(
+    callId: string | null | undefined,
+    threadId: string | null,
+    turnId: string | null,
+  ): CodexCommandState | null {
+    return this.commandStates.resolve(
+      callId,
+      threadId ?? this.currentThreadId,
+      turnId,
+      turnId || this.getSubAgentCallIdForThread(threadId) ? null : this.currentTurnId,
+    );
   }
 
   private handleCodexDeltaNotification(
@@ -6185,15 +6273,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
     if (parsed.kind === "exec_command_output_delta") {
-      const outputDeltas = routedSubAgentCallId
-        ? this.subAgentCallsByCallId.get(routedSubAgentCallId)?.pendingCommandOutputDeltas
-        : this.pendingCommandOutputDeltas;
-      if (!outputDeltas) {
-        return;
+      const state = this.getCommandState(parsed.callId, parsed.threadId, parsed.turnId);
+      if (state && !state.completed && parsed.chunk) {
+        const chunk =
+          parsed.decodeBase64 === false ? parsed.chunk : decodeCodexOutputDeltaChunk(parsed.chunk);
+        state.outputDeltas.push(chunk);
       }
-      this.appendOutputDeltaChunk(outputDeltas, parsed.callId, parsed.chunk, {
-        decodeBase64: true,
-      });
       return;
     }
     const outputDeltas = routedSubAgentCallId
@@ -6305,6 +6390,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
     this.currentTurnId = parsed.turnId;
+    this.commandStates.attachTurn(parsed.threadId ?? this.currentThreadId, parsed.turnId);
     const pendingIdentification = this.pendingForegroundTurnIdentification;
     if (
       pendingIdentification &&
@@ -6317,9 +6403,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
   }
 
-  private handleTurnCompletedNotification(
-    parsed: Extract<ParsedCodexNotification, { kind: "turn_completed" }>,
-  ): void {
+  private handleTurnCompletedNotification(parsed: CodexTurnCompletion): void {
+    if (parsed.source === "turn") {
+      this.commandTurnCompletions.prefer(
+        this.commandTurnKey(parsed),
+        parsed,
+        (previous) => previous.source !== "turn",
+      );
+    }
+    this.handleCompletedTurnCommands(parsed);
     const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (subAgentCallId) {
       let status: ToolCallTimelineItem["status"] = "completed";
@@ -6331,14 +6423,59 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emitSubAgentActivityUpdate(subAgentCallId, status);
       return;
     }
+    if (this.deferTurnCompletionForCommands(parsed)) return;
+    this.finishRootTurnCompletedNotification(parsed);
+  }
+
+  private hasPendingTurnCommands(parsed: CodexTurnCompletion): boolean {
+    const threadId = parsed.threadId ?? this.currentThreadId;
+    return [...this.commandStates.values()].some(
+      (state) =>
+        state.threadId === threadId &&
+        state.turnId === parsed.turnId &&
+        state.started &&
+        !state.completed &&
+        !state.itemCompleted,
+    );
+  }
+
+  private deferTurnCompletionForCommands(parsed: CodexTurnCompletion): boolean {
+    if (!parsed.turnId || !this.hasPendingTurnCommands(parsed)) return false;
+    return this.commandTurnCompletions.defer(this.commandTurnKey(parsed), parsed);
+  }
+
+  private flushPendingCommandTurnCompletions(): void {
+    this.commandTurnCompletions.flush((parsed) => this.hasPendingTurnCommands(parsed));
+  }
+
+  private finishPendingCommandTurnCompletion(parsed: CodexTurnCompletion): void {
+    if (this.closed) return;
+    const previousForegroundTurnId = this.notificationForegroundTurnId;
+    this.notificationForegroundTurnId = this.resolveNotificationForegroundTurnId(parsed);
+    try {
+      this.finishRootTurnCompletedNotification(parsed);
+    } finally {
+      this.notificationForegroundTurnId = previousForegroundTurnId;
+    }
+  }
+
+  private commandTurnKey(parsed: CodexTurnCompletion): string {
+    return JSON.stringify([parsed.threadId ?? this.currentThreadId, parsed.turnId]);
+  }
+
+  private finishRootTurnCompletedNotification(parsed: CodexTurnCompletion): void {
+    // Recovery continues the logical turn, but this native turn is already terminal.
+    if (!this.recordRootTurnCompletion(parsed)) return;
+    const ownsActiveTurn = this.isActiveRootTurnCompletion(parsed);
     if (
+      ownsActiveTurn &&
       parsed.status === "failed" &&
       isMaxOutputTokensError(parsed.errorMessage) &&
-      this.tryRecoverAfterMaxOutputTokens()
+      this.tryRecoverAfterMaxOutputTokens(parsed.turnId)
     ) {
       return;
     }
-    this.completePendingRootCompactions();
+    if (ownsActiveTurn) this.completePendingRootCompactions();
     if (parsed.status === "failed") {
       this.emitEvent({
         type: "turn_failed",
@@ -6348,22 +6485,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     } else if (parsed.status === "interrupted") {
       this.emitEvent({ type: "turn_canceled", provider: CODEX_PROVIDER, reason: "interrupted" });
     } else {
-      if (this.planModeEnabled && this.latestPlanResult?.text) {
+      if (ownsActiveTurn && this.planModeEnabled && this.latestPlanResult?.text) {
         this.emitSyntheticPlanApprovalRequest(this.latestPlanResult.text);
       }
       this.emitEvent({
         type: "turn_completed",
         provider: CODEX_PROVIDER,
-        usage: this.latestUsage,
+        usage: ownsActiveTurn ? this.latestUsage : undefined,
       });
     }
-    if (
-      this.notificationForegroundTurnId &&
-      this.activeForegroundTurnId &&
-      this.notificationForegroundTurnId !== this.activeForegroundTurnId
-    ) {
-      return;
-    }
+    if (!ownsActiveTurn) return;
     this.activeForegroundTurnId = null;
     this.activeClientMessageId = null;
     this.currentTurnId = null;
@@ -6374,6 +6505,41 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingForegroundTurnIdentification = null;
     this.pendingSubAgentNotificationsByThreadId.clear();
     this.resetTurnTrackingState();
+  }
+
+  private isActiveRootTurnCompletion(parsed: CodexTurnCompletion): boolean {
+    return (
+      (!this.notificationForegroundTurnId ||
+        !this.activeForegroundTurnId ||
+        this.notificationForegroundTurnId === this.activeForegroundTurnId) &&
+      (!parsed.turnId || !this.currentTurnId || parsed.turnId === this.currentTurnId)
+    );
+  }
+
+  private recordRootTurnCompletion(parsed: CodexTurnCompletion): boolean {
+    return !parsed.turnId || this.commandTurnCompletions.record(this.commandTurnKey(parsed));
+  }
+
+  private handleCompletedTurnCommands(parsed: CodexTurnCompletion): void {
+    // A complete turn can carry command terminals missing from item/completed.
+    // The turn terminal alone is not evidence that a background command exited.
+    for (const item of parsed.items ?? []) {
+      if (
+        normalizeCodexThreadItemType(item.type) === "commandExecution" &&
+        ["completed", "failed", "canceled", "cancelled", "interrupted"].includes(
+          typeof item.status === "string" ? item.status : "",
+        )
+      ) {
+        this.handleCommandItemCompletedNotification({
+          kind: "item_completed",
+          source: "item",
+          threadId: parsed.threadId,
+          turnId: parsed.turnId,
+          item,
+        });
+      }
+    }
+    this.flushPendingCommandTurnCompletions();
   }
 
   private handleProviderErrorNotification(
@@ -6395,7 +6561,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  private tryRecoverAfterMaxOutputTokens(): boolean {
+  private tryRecoverAfterMaxOutputTokens(nativeTurnId: string | null): boolean {
     if (this.maxOutputTokensRecoveryInProgress) {
       return true;
     }
@@ -6407,6 +6573,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     ) {
       return false;
     }
+    if (nativeTurnId) this.maxOutputTokensRecoveryTurnIds.add(nativeTurnId);
 
     this.maxOutputTokensContinuationAttempts += 1;
     this.maxOutputTokensRecoveryInProgress = true;
@@ -6466,12 +6633,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.emittedItemStartedIds.clear();
     this.emittedItemCompletedIds.clear();
     this.emittedProviderSubagentUserMessageKeys.clear();
-    this.emittedExecCommandStartedCallIds.clear();
-    this.emittedExecCommandCompletedCallIds.clear();
     this.pendingAgentMessages.clear();
     this.pendingReasoning.clear();
     this.agentMessagePhaseByItemId.clear();
-    this.pendingCommandOutputDeltas.clear();
     this.pendingFileChangeOutputDeltas.clear();
     this.pendingAssistantMessageBoundary = false;
     this.warnedIncompleteEditToolCallIds.clear();
@@ -6658,18 +6822,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     parsed: Extract<ParsedCodexNotification, { kind: "exec_command_started" }>,
     subAgentCallId: string | null = null,
   ): void {
-    const outputDeltas = subAgentCallId
-      ? this.subAgentCallsByCallId.get(subAgentCallId)?.pendingCommandOutputDeltas
-      : this.pendingCommandOutputDeltas;
-    if (!outputDeltas) {
-      return;
-    }
-    if (parsed.callId && !subAgentCallId) {
-      this.emittedExecCommandStartedCallIds.add(parsed.callId);
-    }
-    if (parsed.callId) {
-      outputDeltas.delete(parsed.callId);
-    }
+    const state = this.getCommandState(parsed.callId, parsed.threadId, parsed.turnId);
+    if ((parsed.callId && !state) || state?.started || state?.completed) return;
     const timelineItem = mapCodexExecNotificationToToolCall({
       callId: parsed.callId,
       command: parsed.command,
@@ -6677,7 +6831,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       running: true,
     });
     if (timelineItem) {
-      this.emitCodexToolTimelineItem(timelineItem, subAgentCallId, parsed.threadId);
+      if (state) state.started = true;
+      this.emitCodexToolTimelineItem(
+        timelineItem,
+        subAgentCallId,
+        parsed.threadId,
+        !subAgentCallId && state?.turnId
+          ? this.resolveNotificationForegroundTurnId({ ...parsed, turnId: state.turnId })
+          : undefined,
+      );
     }
   }
 
@@ -6685,13 +6847,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     parsed: Extract<ParsedCodexNotification, { kind: "exec_command_completed" }>,
     subAgentCallId: string | null = null,
   ): void {
-    const outputDeltas = subAgentCallId
-      ? this.subAgentCallsByCallId.get(subAgentCallId)?.pendingCommandOutputDeltas
-      : this.pendingCommandOutputDeltas;
-    if (!outputDeltas) {
-      return;
-    }
-    const bufferedOutput = this.consumeOutputDelta(outputDeltas, parsed.callId);
+    const state = this.getCommandState(parsed.callId, parsed.threadId, parsed.turnId);
+    if ((parsed.callId && !state) || state?.completed) return;
+    const bufferedOutput = state?.outputDeltas.length ? state.outputDeltas.join("") : null;
     const resolvedOutput = parsed.output ?? bufferedOutput;
     if (!subAgentCallId) {
       this.rememberTerminalProcessForCommand(parsed.command, resolvedOutput);
@@ -6707,10 +6865,20 @@ export class CodexAppServerAgentSession implements AgentSession {
       running: false,
     });
     if (timelineItem) {
-      if (!subAgentCallId) {
-        this.emittedExecCommandCompletedCallIds.add(timelineItem.callId);
+      if (state) {
+        state.completed = true;
+        state.itemCompleted = true;
+        state.outputDeltas = [];
       }
-      this.emitCodexToolTimelineItem(timelineItem, subAgentCallId, parsed.threadId);
+      this.emitCodexToolTimelineItem(
+        timelineItem,
+        subAgentCallId,
+        parsed.threadId,
+        !subAgentCallId && state?.turnId
+          ? this.resolveNotificationForegroundTurnId({ ...parsed, turnId: state.turnId })
+          : undefined,
+      );
+      this.flushPendingCommandTurnCompletions();
     }
   }
 
@@ -6812,13 +6980,14 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.handleUserMessageItem(parsed);
       return;
     }
-    const {
-      item: completedItem,
-      itemId,
-      normalizedItemType,
-    } = this.consumeTrackedAgentMessagePhase(parsed.item);
-    const completedParsed = { ...parsed, item: completedItem };
+    if (normalizeCodexThreadItemType(parsed.item.type) === "commandExecution") {
+      this.handleCommandItemCompletedNotification(parsed);
+      this.flushPendingCommandTurnCompletions();
+      return;
+    }
+    const { item: completedItem, itemId } = this.consumeTrackedAgentMessagePhase(parsed.item);
     const childSubAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    const completedParsed = { ...parsed, item: completedItem };
     if (this.handleCompletedSpecialItem(completedParsed, childSubAgentCallId)) {
       return;
     }
@@ -6845,7 +7014,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.replayPendingSubAgentNotifications(registeredChildThreadIds);
       return;
     }
-    if (this.shouldSkipCompletedThreadItem(timelineItem, normalizedItemType, itemId)) {
+    if (this.shouldSkipCompletedThreadItem(itemId)) {
       this.replayPendingSubAgentNotifications(registeredChildThreadIds);
       return;
     }
@@ -6883,10 +7052,53 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (itemId) {
       this.emittedItemCompletedIds.add(itemId);
       this.emittedItemStartedIds.delete(itemId);
-      this.pendingCommandOutputDeltas.delete(itemId);
       this.pendingFileChangeOutputDeltas.delete(itemId);
     }
     this.replayPendingSubAgentNotifications(registeredChildThreadIds);
+  }
+
+  private handleCommandItemCompletedNotification(
+    parsed: Extract<ParsedCodexNotification, { kind: "item_completed" }>,
+  ): void {
+    const state = this.getCommandState(parsed.item.id, parsed.threadId, parsed.turnId);
+    if (!state || state.completed) return;
+    const bufferedOutput = state.outputDeltas.length ? state.outputDeltas.join("") : null;
+    const completedItem: typeof parsed.item = {
+      ...parsed.item,
+      aggregatedOutput: parsed.item.aggregatedOutput ?? bufferedOutput,
+    };
+    if (
+      completedItem.status === "completed" &&
+      typeof completedItem.exitCode === "number" &&
+      completedItem.exitCode !== 0
+    ) {
+      completedItem.status = "failed";
+      completedItem.error = parsed.item.error ?? { message: "Command failed" };
+    }
+    const timelineItem = threadItemToTimeline(completedItem, { cwd: this.config.cwd ?? null });
+    if (!timelineItem || timelineItem.type !== "tool_call") return;
+    state.itemCompleted = true;
+    const childSubAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    if (timelineItem.status !== "running") {
+      state.completed = true;
+      state.outputDeltas = [];
+      if (!childSubAgentCallId) {
+        this.rememberTerminalProcessForCommand(
+          completedItem.command,
+          typeof completedItem.aggregatedOutput === "string"
+            ? completedItem.aggregatedOutput
+            : null,
+        );
+      }
+    }
+    this.emitCodexToolTimelineItem(
+      timelineItem,
+      childSubAgentCallId,
+      parsed.threadId,
+      !childSubAgentCallId && state.turnId
+        ? this.resolveNotificationForegroundTurnId({ ...parsed, turnId: state.turnId })
+        : undefined,
+    );
   }
 
   private consumeTrackedAgentMessagePhase(item: {
@@ -6992,6 +7204,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.handleUserMessageItem(parsed);
       return;
     }
+    if (normalizeCodexThreadItemType(parsed.item.type) === "commandExecution") {
+      this.handleCommandItemStartedNotification(parsed);
+      return;
+    }
     this.trackAgentMessagePhase(parsed.item);
     const childSubAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (
@@ -7013,9 +7229,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!timelineItem || timelineItem.type !== "tool_call") {
       return;
     }
-    const normalizedItemType = normalizeCodexThreadItemType(
-      typeof parsed.item.type === "string" ? parsed.item.type : undefined,
-    );
     const itemId = parsed.item.id;
     const registeredChildThreadIds = this.registerSubAgentToolCall({
       timelineItem,
@@ -7031,12 +7244,6 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.replayPendingSubAgentNotifications(registeredChildThreadIds);
       return;
     }
-    if (normalizedItemType === "commandExecution") {
-      const callId = timelineItem.callId || itemId;
-      if (callId && this.emittedExecCommandStartedCallIds.has(callId)) {
-        return;
-      }
-    }
     if (itemId && this.emittedItemStartedIds.has(itemId)) {
       return;
     }
@@ -7044,10 +7251,28 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
     if (itemId) {
       this.emittedItemStartedIds.add(itemId);
-      this.pendingCommandOutputDeltas.delete(itemId);
       this.pendingFileChangeOutputDeltas.delete(itemId);
     }
     this.replayPendingSubAgentNotifications(registeredChildThreadIds);
+  }
+
+  private handleCommandItemStartedNotification(
+    parsed: Extract<ParsedCodexNotification, { kind: "item_started" }>,
+  ): void {
+    const timelineItem = threadItemToTimeline(parsed.item, { cwd: this.config.cwd ?? null });
+    if (!timelineItem || timelineItem.type !== "tool_call") return;
+    const state = this.getCommandState(timelineItem.callId, parsed.threadId, parsed.turnId);
+    if (!state || state.started || state.completed) return;
+    state.started = true;
+    const childSubAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    this.emitCodexToolTimelineItem(
+      timelineItem,
+      childSubAgentCallId,
+      parsed.threadId,
+      !childSubAgentCallId && state.turnId
+        ? this.resolveNotificationForegroundTurnId({ ...parsed, turnId: state.turnId })
+        : undefined,
+    );
   }
 
   private trackAgentMessagePhase(item: {

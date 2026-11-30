@@ -11,7 +11,6 @@ import { fileURLToPath } from "node:url";
 import type {
   AgentLaunchContext,
   AgentSession,
-  AgentSessionConfig,
   AgentSlashCommand,
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
@@ -94,37 +93,15 @@ import {
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
 import { buildProviderRegistry } from "../provider-registry.js";
-
-interface CollaborationModeRecord {
-  name: string;
-  mode?: string | null;
-  model?: string | null;
-  reasoning_effort?: string | null;
-  developer_instructions?: string | null;
-}
-
-interface CodexSessionTestAccess {
-  ensureThreadLoaded(): Promise<void>;
-  handleToolApprovalRequest(params: unknown): Promise<unknown>;
-  handleNotification(method: string, params: unknown): void;
-  loadPersistedHistory(): Promise<void>;
-  refreshResolvedCollaborationMode(): void;
-  serviceTier: "fast" | null;
-  planModeEnabled: boolean;
-  collaborationModes: CollaborationModeRecord[];
-  config: AgentSessionConfig;
-}
-
-interface CodexClientLike {
-  request: (method: string, ...rest: unknown[]) => Promise<unknown>;
-}
-
-type CodexTestSession = AgentSession & {
-  connected: boolean;
-  currentThreadId: string | null;
-  activeForegroundTurnId: string | null;
-  client: CodexClientLike | null;
-};
+import {
+  asInternals,
+  createConfig,
+  createSession,
+  deferred,
+  startPublicSteeringSession,
+  type CodexClientLike,
+  type CodexTestSession,
+} from "./codex/test-utils/session-fixtures.js";
 
 type TurnTerminalEvent = Extract<
   AgentStreamEvent,
@@ -133,40 +110,6 @@ type TurnTerminalEvent = Extract<
 
 const ONE_BY_ONE_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X1r0AAAAASUVORK5CYII=";
-const CODEX_PROVIDER = "codex";
-
-function createConfig(overrides: Partial<AgentSessionConfig> = {}): AgentSessionConfig {
-  return {
-    provider: CODEX_PROVIDER,
-    cwd: "/tmp/codex-question-test",
-    modeId: "auto",
-    model: "gpt-5.4",
-    ...overrides,
-  };
-}
-
-function createSession(
-  configOverrides: Partial<AgentSessionConfig> = {},
-  options: { goalsEnabled?: boolean; autoReviewEnabled?: boolean } = {},
-): CodexTestSession {
-  const session = new CodexAppServerAgentSession(
-    createConfig(configOverrides),
-    null,
-    createTestLogger(),
-    () => {
-      throw new Error("Test session cannot spawn Codex app-server");
-    },
-    {},
-    false,
-    options.goalsEnabled === true,
-    options.autoReviewEnabled === true,
-  ) as CodexTestSession;
-  session.connected = true;
-  session.currentThreadId = "test-thread";
-  session.activeForegroundTurnId = "test-turn";
-  return session;
-}
-
 function createProviderWithFakeAppServer(appServer: FakeCodexAppServer): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger());
   const internals = castInternals<{
@@ -178,35 +121,6 @@ function createProviderWithFakeAppServer(appServer: FakeCodexAppServer): CodexAp
   internals.autoReviewEnabledPromise = Promise.resolve(false);
   internals.spawnAppServer = async () => appServer.child;
   return provider;
-}
-
-async function startPublicSteeringSession(
-  appServer: FakeCodexAppServer,
-  resolveSlashCommandInvocation?: (prompt: AgentPromptInput) => Promise<{
-    commandName: string;
-    args?: string;
-  } | null>,
-): Promise<{ session: AgentSession; paseoTurnId: string }> {
-  const session = new CodexAppServerAgentSession(
-    createConfig({ cwd: "/workspace/project" }),
-    null,
-    createTestLogger(),
-    async () => appServer.child,
-    { resolveSlashCommandInvocation },
-  );
-  const started = await session.startTurn("first");
-  await appServer.waitForTurnStart();
-  appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  return { session, paseoTurnId: started.turnId };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
 }
 
 describe("Codex active-turn steering admission", () => {
@@ -482,10 +396,6 @@ function archivedThreadErrorMessage(threadId: string): string {
     `session ${threadId} is archived. ` +
     `Run \`codex unarchive ${threadId}\` to unarchive it first.`
   );
-}
-
-function asInternals(session: CodexTestSession): CodexSessionTestAccess {
-  return castInternals<CodexSessionTestAccess>(session);
 }
 
 function markdownImageSource(markdown: string): string {
@@ -1110,30 +1020,44 @@ describe("Codex app-server provider", () => {
     expect((startCall!.params as Record<string, unknown>).ephemeral).toBeUndefined();
   });
 
-  test("disposes an unresponsive app-server child with SIGKILL", async () => {
-    vi.useFakeTimers();
-    const child = new EventEmitter() as ChildProcessWithoutNullStreams;
-    child.stdin = new PassThrough() as ChildProcessWithoutNullStreams["stdin"];
-    child.stdout = new PassThrough() as ChildProcessWithoutNullStreams["stdout"];
-    child.stderr = new PassThrough() as ChildProcessWithoutNullStreams["stderr"];
-    child.exitCode = null;
-    child.signalCode = null;
-    child.kill = vi.fn(() => true) as ChildProcessWithoutNullStreams["kill"];
-    const client = new CodexAppServerClient(child, createTestLogger());
+  test.each([true, false])(
+    "disposes an unresponsive app-server child (exits after SIGKILL: %s)",
+    async (exits) => {
+      vi.useFakeTimers();
+      const child = new EventEmitter() as ChildProcessWithoutNullStreams;
+      child.stdin = new PassThrough() as ChildProcessWithoutNullStreams["stdin"];
+      child.stdout = new PassThrough() as ChildProcessWithoutNullStreams["stdout"];
+      child.stderr = new PassThrough() as ChildProcessWithoutNullStreams["stderr"];
+      child.exitCode = null;
+      child.signalCode = null;
+      const emitForcedExit = () => child.emit("exit", null, "SIGKILL");
+      child.kill = vi.fn((signal) => {
+        if (signal === "SIGKILL" && exits) {
+          queueMicrotask(emitForcedExit);
+        }
+        return true;
+      }) as ChildProcessWithoutNullStreams["kill"];
+      const client = new CodexAppServerClient(child, createTestLogger());
 
-    try {
-      const disposePromise = client.dispose();
-      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+      try {
+        const disposePromise = client.dispose();
+        const outcome = exits
+          ? expect(disposePromise).resolves.toBeUndefined()
+          : expect(disposePromise).rejects.toThrow(
+              "Codex app-server process tree could not be stopped",
+            );
+        expect(child.kill).toHaveBeenCalledWith("SIGTERM");
 
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(child.kill).toHaveBeenCalledWith("SIGKILL");
 
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(disposePromise).resolves.toBeUndefined();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await outcome;
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   test("round-trips server-initiated command approvals through the real app-server transport", async () => {
     const appServer = createFakeCodexAppServer({

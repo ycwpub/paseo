@@ -195,6 +195,9 @@ export function applyProvidersSnapshotUpdate(input: {
     return;
   }
   const queryKey = providersSnapshotQueryKey(input.serverId, input.message.payload.cwd);
+  // A TTL read can return the previous catalog while discovery publishes this
+  // newer one. Cancel that read so its completion cannot overwrite the push.
+  void input.queryClient.cancelQueries({ queryKey, exact: true }, { revert: false });
   input.queryClient.setQueryData(queryKey, {
     entries: input.message.payload.entries,
     generatedAt: input.message.payload.generatedAt,

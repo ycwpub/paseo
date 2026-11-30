@@ -123,6 +123,11 @@ node scripts/check-upstream-file-budget.mjs \
 
 ## Feature inventory
 
+The model selector reads the daemon catalog when it opens. The daemon serves the last catalog
+while refreshing an expired five-minute entry for that scope in the background. Failed discovery
+keeps the last successful catalog and backs off before retrying; a manual refresh can retry
+immediately. Snapshot pushes take precedence over reads that started before the push.
+
 Keep this table current during daily development. “Critical integration points” records shared
 surfaces whose loss can leave implementation files present but make a feature unreachable.
 

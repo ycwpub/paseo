@@ -44,6 +44,7 @@ import {
   type AgentConfigurationValidationInput,
   validateAgentConfigurationAgainstProvider,
 } from "./agent-configuration-validator.js";
+import { firstReadyCatalog, ProviderCatalogFreshness } from "./provider-catalog-freshness.js";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
@@ -176,9 +177,11 @@ interface ProviderLoadOptions {
   providers: AgentProvider[];
   catalogScope: ProviderCatalogScope;
   force: boolean;
+  fallbackEntries?: ReadonlyMap<AgentProvider, ProviderSnapshotEntry>;
 }
 interface ProviderLoad {
   promise: Promise<void>;
+  fallbackEntry?: ProviderSnapshotEntry;
 }
 
 interface MutableProviderState {
@@ -189,6 +192,7 @@ interface MutableProviderState {
   providerClients: Record<AgentProvider, AgentClient>;
   snapshots: Map<string, Map<AgentProvider, ProviderSnapshotEntry>>;
   providerLoads: Map<string, Map<AgentProvider, ProviderLoad>>;
+  catalogFreshness: ReturnType<ProviderCatalogFreshness["capture"]>;
 }
 
 type ProviderCatalogScope = { scope: "global" } | { scope: "workspace"; cwd: string };
@@ -201,6 +205,7 @@ interface ProviderSnapshotTarget {
 export class ProviderSnapshotManager {
   private readonly snapshots = new Map<string, Map<AgentProvider, ProviderSnapshotEntry>>();
   private readonly providerLoads = new Map<string, Map<AgentProvider, ProviderLoad>>();
+  private readonly catalogFreshness = new ProviderCatalogFreshness();
   private readonly events = new EventEmitter();
   private destroyed = false;
   private refreshTimeoutMs: number;
@@ -245,9 +250,10 @@ export class ProviderSnapshotManager {
     const snapshotCwd = resolveSnapshotCwd(options.cwd);
     const target = createWorkspaceSnapshotTarget(snapshotCwd);
     const providers = this.resolveRefreshProviders(options.providers);
+    const fallbackEntries = this.captureFallbackEntries(snapshotCwd);
     this.resetSnapshotToLoading(snapshotCwd, providers, { preserveExisting: false });
     this.emitChange(snapshotCwd);
-    await this.refreshProviders(target, providers ?? this.getProviderIds());
+    await this.refreshProviders(target, providers ?? this.getProviderIds(), fallbackEntries);
   }
 
   async refreshSettingsSnapshot(
@@ -257,11 +263,12 @@ export class ProviderSnapshotManager {
     const homeCwd = target.snapshotCwd;
     const providers = this.resolveRefreshProviders(options.providers);
     const providersToRefresh = providers ?? this.getProviderIds();
+    const fallbackEntries = this.captureFallbackEntries(homeCwd);
 
     this.clearCachedProviders(providers);
     this.resetSnapshotToLoading(homeCwd, providers, { preserveExisting: false });
     this.emitChange(homeCwd);
-    await this.refreshProviders(target, providersToRefresh);
+    await this.refreshProviders(target, providersToRefresh, fallbackEntries);
   }
 
   async warmUpSnapshotForCwd(options: ProviderSnapshotWarmUpOptions): Promise<void> {
@@ -503,6 +510,7 @@ export class ProviderSnapshotManager {
 
       for (const cwd of this.snapshots.keys()) {
         this.providerLoads.delete(cwd);
+        this.catalogFreshness.clearScope(cwd);
         this.snapshots.set(cwd, this.reconcileSnapshotForRegistry(cwd));
       }
 
@@ -538,6 +546,7 @@ export class ProviderSnapshotManager {
       // Staging replaces active maps instead of mutating these originals.
       snapshots: new Map(this.snapshots),
       providerLoads: new Map(this.providerLoads),
+      catalogFreshness: this.catalogFreshness.capture(),
     };
   }
 
@@ -551,6 +560,7 @@ export class ProviderSnapshotManager {
     for (const [cwd, entries] of previous.snapshots) this.snapshots.set(cwd, entries);
     this.providerLoads.clear();
     for (const [cwd, loads] of previous.providerLoads) this.providerLoads.set(cwd, loads);
+    this.catalogFreshness.restore(previous.catalogFreshness);
   }
 
   setRefreshTimeoutMs(refreshTimeoutMs: number | undefined): void {
@@ -581,6 +591,7 @@ export class ProviderSnapshotManager {
     this.events.removeAllListeners();
     this.snapshots.clear();
     this.providerLoads.clear();
+    this.catalogFreshness.clear();
   }
 
   private buildRegistry(): Record<AgentProvider, ProviderDefinition> {
@@ -780,12 +791,14 @@ export class ProviderSnapshotManager {
   private async refreshProviders(
     target: ProviderSnapshotTarget,
     providers: AgentProvider[],
+    fallbackEntries?: ReadonlyMap<AgentProvider, ProviderSnapshotEntry>,
   ): Promise<void> {
     await this.loadProviders({
       snapshotCwd: target.snapshotCwd,
       catalogScope: target.catalogScope,
       providers,
       force: true,
+      fallbackEntries,
     });
   }
 
@@ -802,12 +815,16 @@ export class ProviderSnapshotManager {
       this.resetSnapshotToLoading(cwd, missingProviders);
     }
 
-    return providersToInspect.filter((provider) => snapshot.get(provider)?.status === "loading");
+    return providersToInspect.filter((provider) =>
+      this.catalogFreshness.needsRefresh(cwd, provider, snapshot.get(provider)),
+    );
   }
 
   private clearCachedProviders(providers?: AgentProvider[]): void {
     const providerSet = providers ? new Set(providers) : null;
     const loadingEntries = this.createLoadingEntries();
+
+    this.catalogFreshness.clear(providers);
 
     for (const [cwd, providerLoads] of Array.from(this.providerLoads.entries())) {
       if (!providerSet) {
@@ -863,12 +880,20 @@ export class ProviderSnapshotManager {
       return existingLoad.promise;
     }
     const existingEntry = this.snapshots.get(options.snapshotCwd)?.get(options.provider);
-    if (existingEntry && existingEntry.status !== "loading" && !options.force) {
+    if (
+      !options.force &&
+      !this.catalogFreshness.needsRefresh(options.snapshotCwd, options.provider, existingEntry)
+    ) {
       return Promise.resolve();
     }
 
     const load: ProviderLoad = {
       promise: Promise.resolve(),
+      fallbackEntry: firstReadyCatalog(
+        options.fallbackEntries?.get(options.provider),
+        existingEntry,
+        existingLoad?.fallbackEntry,
+      ),
     };
     this.setProviderLoad(options.snapshotCwd, options.provider, load);
     load.promise = Promise.resolve()
@@ -879,7 +904,10 @@ export class ProviderSnapshotManager {
           provider: options.provider,
           definition,
           load,
-          force: options.force,
+          // Expired catalogs must bypass provider-owned caches while automatic
+          // readers still share a single load through the non-forced path above.
+          force:
+            options.force || (existingEntry !== undefined && existingEntry.status !== "loading"),
         }),
       )
       .finally(() => {
@@ -904,6 +932,7 @@ export class ProviderSnapshotManager {
   }): Promise<void> {
     const { snapshotCwd, catalogScope, provider, definition, load, force } = options;
     const snapshot = this.getOrCreateSnapshot(snapshotCwd);
+    const fallback = firstReadyCatalog(load.fallbackEntry, snapshot.get(provider));
     const base = {
       provider,
       source: this.getProviderSource(provider),
@@ -911,11 +940,12 @@ export class ProviderSnapshotManager {
       description: definition.description,
       defaultModeId: definition.defaultModeId,
     };
-    const setEntry = (entry: ProviderSnapshotEntry) => {
+    const setEntry = (entry: ProviderSnapshotEntry, retry = false) => {
       if (!this.isCurrentProviderLoad(snapshotCwd, provider, load)) {
         return false;
       }
       snapshot.set(provider, entry);
+      this.catalogFreshness.recordResult(snapshotCwd, provider, retry);
       this.emitChange(snapshotCwd);
       return true;
     };
@@ -943,7 +973,7 @@ export class ProviderSnapshotManager {
         },
       });
       if (!catalog) {
-        setEntry({ ...base, status: "unavailable", enabled: true });
+        setEntry(fallback ?? { ...base, status: "unavailable", enabled: true }, true);
         return;
       }
 
@@ -958,12 +988,15 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
-      const emitted = setEntry({
-        ...base,
-        status: "error",
-        enabled: true,
-        error: toErrorMessage(error),
-      });
+      const emitted = setEntry(
+        fallback ?? {
+          ...base,
+          status: "error",
+          enabled: true,
+          error: toErrorMessage(error),
+        },
+        true,
+      );
       if (emitted) {
         this.logger.warn(
           { err: error, provider, cwd: snapshotCwd },
@@ -971,6 +1004,16 @@ export class ProviderSnapshotManager {
         );
       }
     }
+  }
+
+  private captureFallbackEntries(cwd: string): Map<AgentProvider, ProviderSnapshotEntry> {
+    const entries = new Map(this.getOrCreateSnapshot(cwd));
+    for (const [provider, load] of this.providerLoads.get(cwd) ?? []) {
+      if (entries.get(provider)?.status !== "ready" && load.fallbackEntry) {
+        entries.set(provider, load.fallbackEntry);
+      }
+    }
+    return entries;
   }
 
   private getProviderLoad(cwdKey: string, provider: AgentProvider): ProviderLoad | undefined {
@@ -1024,6 +1067,7 @@ export class ProviderSnapshotManager {
     const snapshot = this.getOrCreateSnapshot(cwdKey);
     const loadingEntries = this.createLoadingEntries();
     const preserveExisting = options.preserveExisting ?? true;
+    this.catalogFreshness.clearScope(cwdKey, providers);
 
     if (!providers) {
       snapshot.clear();

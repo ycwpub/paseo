@@ -49,6 +49,63 @@ describe("ClaudeAgentSession features", () => {
     });
     return { queryFactory, queryMock, launches };
   }
+  test("runs Project tool auditing from a PreToolUse hook before Claude executes the tool", async () => {
+    const { queryFactory } = createQueryMock();
+    const audit = vi.fn().mockResolvedValue({
+      allowed: false,
+      reason: "hook_denied",
+      message: "blocked by project policy",
+    });
+    const session = await new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    }).createSession(
+      { provider: "claude", cwd: process.cwd(), modeId: "default" },
+      {
+        agentId: "agent-1",
+        projectToolAuditor: { audit },
+      },
+    );
+
+    try {
+      await session.startTurn("run the tool");
+      const preToolHooks = queryFactory.mock.calls[0]?.[0].options.hooks?.PreToolUse ?? [];
+      const decisions = [];
+      for (const matcher of preToolHooks) {
+        for (const hook of matcher.hooks) {
+          decisions.push(
+            await hook(
+              {
+                hook_event_name: "PreToolUse",
+                tool_name: "Bash",
+                tool_input: { command: "printf test" },
+              },
+              "tool-1",
+              { signal: new AbortController().signal },
+            ),
+          );
+        }
+      }
+
+      expect(audit).toHaveBeenCalledWith({
+        provider: "claude",
+        toolName: "Bash",
+        toolInput: { command: "printf test" },
+        callId: "tool-1",
+      });
+      expect(decisions).toContainEqual({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: "blocked by project policy",
+        },
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
   test("adds every other Project repository to Claude additional directories", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({

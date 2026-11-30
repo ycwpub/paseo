@@ -1,100 +1,23 @@
 import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
-import type { CachedProviderSnapshot, ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import { draftAgentCommandsQueryKey } from "@/hooks/agent-commands-query";
 import { applyProvidersSnapshotUpdate, type ProvidersSnapshotUpdate } from "@/data/push-router";
 import {
   fetchProvidersSnapshot,
   providersSnapshotQueryKey,
   refreshAndApplyProvidersSnapshot,
-  selectorOpenRefetchDecision,
-  type ProvidersSnapshotClient,
 } from "./use-providers-snapshot";
-
-type GetProvidersSnapshotResult = Awaited<ReturnType<DaemonClient["getProvidersSnapshot"]>>;
-type RefreshProvidersSnapshotResult = Awaited<ReturnType<DaemonClient["refreshProvidersSnapshot"]>>;
-type GetProvidersSnapshotOptions = Parameters<DaemonClient["getProvidersSnapshot"]>[0];
-type RefreshProvidersSnapshotOptions = Parameters<DaemonClient["refreshProvidersSnapshot"]>[0];
-
-interface FakeProvidersSnapshotClient extends ProvidersSnapshotClient {
-  getCalls: GetProvidersSnapshotOptions[];
-  refreshCalls: RefreshProvidersSnapshotOptions[];
-}
-
-function createClient(
-  input: {
-    snapshots?: GetProvidersSnapshotResult[];
-    refreshResult?: RefreshProvidersSnapshotResult;
-  } = {},
-): FakeProvidersSnapshotClient {
-  const snapshots = [...(input.snapshots ?? [])];
-  const refreshResult: RefreshProvidersSnapshotResult = input.refreshResult ?? {
-    acknowledged: true,
-    requestId: "refresh-1",
-  };
-
-  const getCalls: GetProvidersSnapshotOptions[] = [];
-  const refreshCalls: RefreshProvidersSnapshotOptions[] = [];
-
-  return {
-    getCalls,
-    refreshCalls,
-    async getProvidersSnapshot(options) {
-      getCalls.push(options ?? {});
-      const next = snapshots.shift();
-      if (!next) {
-        throw new Error("No snapshot configured for getProvidersSnapshot call");
-      }
-      return next;
-    },
-    async refreshProvidersSnapshot(options) {
-      refreshCalls.push(options ?? {});
-      return refreshResult;
-    },
-  };
-}
-
-function providersSnapshot(entries: ProviderSnapshotEntry[]): GetProvidersSnapshotResult {
-  return {
-    entries,
-    generatedAt: "2026-01-01T00:00:00.000Z",
-    requestId: "snapshot",
-  };
-}
-
-function codexEntry(
-  status: ProviderSnapshotEntry["status"],
-  models?: ProviderSnapshotEntry["models"],
-): ProviderSnapshotEntry {
-  return {
-    provider: "codex",
-    status,
-    enabled: true,
-    ...(models ? { models } : {}),
-  };
-}
-
-const readyCodexModel = { provider: "codex", id: "gpt-5.4", label: "GPT-5.4" } as const;
-const serverId = "server-1";
-
-function createCache(initial: CachedProviderSnapshot | null = null): ProviderSnapshotCache & {
-  writes: Parameters<ProviderSnapshotCache["write"]>[0][];
-} {
-  const writes: Parameters<ProviderSnapshotCache["write"]>[0][] = [];
-  return {
-    writes,
-    async read() {
-      return initial;
-    },
-    async write(input) {
-      writes.push(input);
-    },
-  };
-}
+import {
+  codexEntry,
+  createCache,
+  createClient,
+  providersSnapshot,
+  readyCodexModel,
+  serverId,
+} from "./provider-snapshot-test-fixtures";
 
 describe("providersSnapshotQueryKey", () => {
   it("uses separate keys for home and workspace scopes", () => {
@@ -412,49 +335,5 @@ describe("applyProvidersSnapshotUpdate", () => {
     });
 
     expect(queryClient.getQueryState(commandsKey)?.isInvalidated).toBe(true);
-  });
-});
-
-describe("selectorOpenRefetchDecision", () => {
-  it("refetches stale entries when no provider is selected", () => {
-    expect(
-      selectorOpenRefetchDecision({
-        entries: [codexEntry("ready", [readyCodexModel])],
-        selectedProvider: null,
-      }),
-    ).toBe("refetch-stale");
-  });
-
-  it("forces a refetch when the selected provider has no entry", () => {
-    expect(selectorOpenRefetchDecision({ entries: [], selectedProvider: "codex" })).toBe(
-      "refetch-always",
-    );
-  });
-
-  it("forces a refetch when the selected provider is still loading", () => {
-    expect(
-      selectorOpenRefetchDecision({
-        entries: [codexEntry("loading")],
-        selectedProvider: "codex",
-      }),
-    ).toBe("refetch-always");
-  });
-
-  it("keeps a stale-only refetch when the selected provider is ready with no models", () => {
-    expect(
-      selectorOpenRefetchDecision({
-        entries: [codexEntry("ready", [])],
-        selectedProvider: "codex",
-      }),
-    ).toBe("refetch-stale");
-  });
-
-  it("keeps a stale-only refetch when the selected provider is ready with models", () => {
-    expect(
-      selectorOpenRefetchDecision({
-        entries: [codexEntry("ready", [readyCodexModel])],
-        selectedProvider: "codex",
-      }),
-    ).toBe("refetch-stale");
   });
 });

@@ -2568,73 +2568,87 @@ export class AgentManager {
       }
       return result.turnId;
     } catch (error) {
-      composer?.discardTurn?.(
+      return this.settleForegroundTurnStartupFailure({
+        agent,
         agentId,
-        pendingRun.token,
-        pendingRun.settled ? "canceled" : "failed",
-      );
-      const reloadSession = await settleStartedProviderTurn({
-        session: agent.session,
-        turnId: startedTurnId,
         pendingRun,
-        interrupt: () => this.interruptSession(agent.session, agentId),
-        wait: (terminal) =>
-          this.waitWithTimeout({
-            operation: terminal,
-            timeoutMs: this.rescueTimeouts.interruptSessionMs,
-          }),
-        logger: this.logger,
-        agentId,
-      });
-      await persistFailedInvocation({
-        accounting: this.invocationAccounting,
-        invocationId: pendingRun.token,
+        composer,
         invokedProvider,
         startedTurnId,
-        stagedEvents: pendingRun.stagedEvents,
-        logger: this.logger,
-        agentId,
+        error,
       });
-      if (pendingRun.settled) {
-        throw error;
-      }
-      if (agent.pendingForegroundTurn === pendingRun) agent.pendingForegroundTurn = undefined;
-      agent.pendingReplacement = false;
-      const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
-      agent.lastError = errorMsg;
-      try {
-        await this.handleStreamEvent(agent, {
-          type: "turn_failed",
-          provider: agent.provider,
-          error: errorMsg,
-        });
-      } catch (err) {
-        this.logger.error({ err, agentId }, "Failed to handle turn startup failure");
-      } finally {
-        try {
-          if (reloadSession) {
-            await this.reloadAgentSessionInternal(agentId, undefined, {
-              skipRunCancellation: true,
-            }).catch((err) => {
-              this.logger.error(
-                { err, agentId },
-                "Failed to reload provider after startup failure",
-              );
-            });
-          }
-          const latest = this.requireSessionAgent(agentId);
-          this.finalizeForegroundTurn(
-            latest,
-            latest.session === agent.session ? startedTurnId : undefined,
-          );
-        } catch (err) {
-          this.logger.error({ err, agentId }, "Failed to finalize turn startup failure");
-        } finally {
-          this.runs.settleForegroundRun(agentId, pendingRun.token);
-        }
-      }
+    }
+  }
+
+  private async settleForegroundTurnStartupFailure(params: {
+    agent: ActiveManagedAgent;
+    agentId: string;
+    pendingRun: PendingForegroundRun;
+    composer: AgentPromptContextComposer | null;
+    invokedProvider: boolean;
+    startedTurnId: string | undefined;
+    error: unknown;
+  }): Promise<never> {
+    const { agent, agentId, pendingRun, composer, invokedProvider, startedTurnId, error } = params;
+    composer?.discardTurn?.(agentId, pendingRun.token, pendingRun.settled ? "canceled" : "failed");
+    const reloadSession = await settleStartedProviderTurn({
+      session: agent.session,
+      turnId: startedTurnId,
+      pendingRun,
+      interrupt: () => this.interruptSession(agent.session, agentId),
+      wait: (terminal) =>
+        this.waitWithTimeout({
+          operation: terminal,
+          timeoutMs: this.rescueTimeouts.interruptSessionMs,
+        }),
+      logger: this.logger,
+      agentId,
+    });
+    await persistFailedInvocation({
+      accounting: this.invocationAccounting,
+      invocationId: pendingRun.token,
+      invokedProvider,
+      startedTurnId,
+      stagedEvents: pendingRun.stagedEvents,
+      logger: this.logger,
+      agentId,
+    });
+    if (pendingRun.settled) {
       throw error;
     }
+    if (agent.pendingForegroundTurn === pendingRun) agent.pendingForegroundTurn = undefined;
+    agent.pendingReplacement = false;
+    const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
+    agent.lastError = errorMsg;
+    try {
+      await this.handleStreamEvent(agent, {
+        type: "turn_failed",
+        provider: agent.provider,
+        error: errorMsg,
+      });
+    } catch (err) {
+      this.logger.error({ err, agentId }, "Failed to handle turn startup failure");
+    } finally {
+      try {
+        if (reloadSession) {
+          await this.reloadAgentSessionInternal(agentId, undefined, {
+            skipRunCancellation: true,
+          }).catch((err) => {
+            this.logger.error({ err, agentId }, "Failed to reload provider after startup failure");
+          });
+        }
+        const latest = this.requireSessionAgent(agentId);
+        this.finalizeForegroundTurn(
+          latest,
+          latest.session === agent.session ? startedTurnId : undefined,
+        );
+      } catch (err) {
+        this.logger.error({ err, agentId }, "Failed to finalize turn startup failure");
+      } finally {
+        this.runs.settleForegroundRun(agentId, pendingRun.token);
+      }
+    }
+    throw error;
   }
 
   streamAgent(

@@ -50,6 +50,8 @@ describe("canonical proxy request targets", () => {
     "/v1/%25%32%66admin",
     "/v1/%25%32%35%32%66admin",
     "/v1/%25252e%25252e/admin",
+    "//admin",
+    "///admin",
   ])("refuses ambiguous enforced path %s", (raw) => {
     expect(() =>
       parseProjectProxyRequestTarget(raw, {
@@ -73,7 +75,6 @@ describe("canonical proxy request targets", () => {
   it("treats double slash as an origin path and accepts an explicit default Host port", () => {
     const parsed = parseProjectProxyRequestTarget("//data/a%2eb", {
       origin: "https://example.test",
-      enforcePath: true,
     });
     expect(parsed.url.origin).toBe("https://example.test");
     expect(parsed.normalizedTarget).toBe("//data/a%2eb");

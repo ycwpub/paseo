@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { evaluateHttpPermissionLayer } from "@getpaseo/protocol/messages";
 
 import {
   createEnabledProjectCallPermissionsDraft,
@@ -14,6 +15,64 @@ const allowAllRule = {
 };
 
 describe("Project call permissions editor model", () => {
+  it.each(["*.", "＊", "＊.", "example.com.."])(
+    "does not broaden the allowlist when saving invalid exact host %s",
+    (host) => {
+      const rule = {
+        id: "allow",
+        action: "allow" as const,
+        hosts: [{ type: "exact" as const, value: host }],
+      };
+      const config = projectCallPermissionsDraftToConfig(
+        projectCallPermissionsToDraft({
+          enabled: true,
+          httpRules: [rule],
+          externalProxy: { enabled: true, rules: [rule] },
+        }),
+      );
+      expect(config?.httpRules?.[0]?.hosts?.[0]?.value).toBe(host);
+      expect(config?.externalProxy?.rules?.[0]?.hosts?.[0]?.value).toBe(host);
+      expect(
+        evaluateHttpPermissionLayer(
+          config?.externalProxy,
+          { url: "https://unrelated.example/", method: "GET" },
+          "global_external_proxy",
+        ).reason,
+      ).toBe("allowlist_miss");
+    },
+  );
+
+  it("canonicalizes exact hosts on save in both HTTP policy sections, preserving patterns", () => {
+    const hosts = [
+      { type: "exact" as const, value: "API.EXAMPLE.COM." },
+      { type: "exact" as const, value: "bücher.example" },
+      { type: "exact" as const, value: "[2001:0db8:0:0::1]" },
+      { type: "exact" as const, value: "[::ffff:8.8.8.8]" },
+      { type: "exact" as const, value: "8.8.8.8" },
+      { type: "exact" as const, value: "*" },
+      { type: "glob" as const, value: "*.EXAMPLE.COM." },
+      { type: "regex" as const, value: "^API\\." },
+    ];
+    const rule = { id: "host", action: "deny" as const, hosts };
+    const config = projectCallPermissionsDraftToConfig(
+      projectCallPermissionsToDraft({
+        enabled: true,
+        httpRules: [rule],
+        externalProxy: { enabled: true, rules: [rule] },
+      }),
+    );
+    const expected = [
+      { type: "exact", value: "api.example.com" },
+      { type: "exact", value: "xn--bcher-kva.example" },
+      { type: "exact", value: "[2001:db8::1]" },
+      { type: "exact", value: "[::ffff:808:808]" },
+      ...hosts.slice(4),
+    ];
+    expect(config?.httpRules?.[0]?.hosts).toEqual(expected);
+    expect(config?.externalProxy?.rules?.[0]?.hosts).toEqual(expected);
+    expect(hosts[0]?.value).toBe("API.EXAMPLE.COM.");
+  });
+
   it("keeps an unconfigured legacy Project free of permission fields", () => {
     const draft = projectCallPermissionsToDraft(undefined);
 

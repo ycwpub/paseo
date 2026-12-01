@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import { describe, expect, it } from "vitest";
+import { evaluateHttpPermissionLayer } from "@getpaseo/protocol/messages";
+import { parseProjectProxyRequestTarget } from "./project-proxy-request-target.js";
 import { ProjectCallAuthorizer } from "./project-call-authorizer.js";
 import { ProjectCallAuditStore } from "./project-call-audit-store.js";
 import { ProjectEgressProxyCredentials } from "./project-egress-proxy-credentials.js";
@@ -25,6 +27,7 @@ async function wireRequest(input: {
   connectHosts?: string[];
   ca?: string;
   sni?: string;
+  innerToken?: string;
 }): Promise<string> {
   const socket = net.connect(input.port, "127.0.0.1");
   await once(socket, "connect");
@@ -43,7 +46,7 @@ async function wireRequest(input: {
     }
     const hosts = (input.hosts ?? [input.authority]).map((host) => `Host: ${host}\r\n`).join("");
     stream.write(
-      `GET ${input.target} HTTP/1.1\r\n${hosts}Proxy-Authorization: Bearer ${input.token}\r\nConnection: close\r\n\r\n`,
+      `GET ${input.target} HTTP/1.1\r\n${hosts}Proxy-Authorization: Bearer ${input.innerToken ?? input.token}\r\nConnection: close\r\n\r\n`,
     );
     const chunks: Buffer[] = [];
     for await (const chunk of stream) chunks.push(Buffer.from(chunk));
@@ -55,6 +58,37 @@ async function wireRequest(input: {
 }
 
 describe("URL parsing at the proxy wire boundary", () => {
+  it("shares a stable host identity with trial evaluation and refuses repeated root dots", () => {
+    const policy = {
+      enabled: true,
+      rules: [
+        {
+          id: "allow",
+          action: "allow" as const,
+          hosts: [{ type: "exact" as const, value: "example.com" }],
+        },
+      ],
+    };
+    for (const url of ["https://EXAMPLE.com./", "https://example.com。/"]) {
+      const request = { url, method: "GET" };
+      const trial = evaluateHttpPermissionLayer(policy, request, "global_external_proxy");
+      const parsed = parseProjectProxyRequestTarget(url, { enforcePath: true });
+      expect(
+        evaluateHttpPermissionLayer(
+          policy,
+          { ...request, url: parsed.url.href },
+          "global_external_proxy",
+        ),
+      ).toEqual(trial);
+    }
+    for (const url of ["https://example.com../", "https://example.com。./"]) {
+      expect(
+        evaluateHttpPermissionLayer(policy, { url, method: "GET" }, "global_external_proxy").reason,
+      ).toBe("allowlist_miss");
+      expect(() => parseProjectProxyRequestTarget(url, { enforcePath: true })).toThrow();
+    }
+  });
+
   it("returns 400 for malformed HTTP targets and forwards signed bytes to a real origin", async () => {
     const observed: string[] = [];
     const authorized: string[] = [];
@@ -229,6 +263,8 @@ describe("URL parsing at the proxy wire boundary", () => {
         "/v1/%25%32%66secret",
         "/v1/%25252e%25252e/secret",
         "/v1/%fg",
+        "//secret",
+        "///secret",
       ];
       for (const target of badPaths) expect(await request(target)).toContain("400 Bad Request");
       expect(await request("/v1/secret?token=private", { hosts: ["other.test"] })).toContain(
@@ -271,6 +307,84 @@ describe("URL parsing at the proxy wire boundary", () => {
       await new Promise<void>((resolve) => origin.close(() => resolve()));
       tls.setDefaultCACertificates(roots);
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("binds concurrent HTTPS requests to their CONNECT Project despite spoofed inner credentials", async () => {
+    const ca = generateMitmCertificateAuthority();
+    const originLeaf = signMitmLeafCertificate(ca, "example.test", false);
+    const roots = tls.getCACertificates("default");
+    const authorized: { projectId?: string; url: string }[] = [];
+    const observed: string[] = [];
+    const origin = https.createServer(
+      { key: originLeaf.keyPem, cert: originLeaf.certPem },
+      (request, response) => {
+        expect(request.headers["proxy-authorization"]).toBeUndefined();
+        observed.push(request.url!);
+        response.end("origin");
+      },
+    );
+    const credentials = new ProjectEgressProxyCredentials();
+    const tokenA = credentials.issue({ projectId: "a", source: "agent_process" }).token;
+    const tokenB = credentials.issue({ projectId: "b", source: "agent_process" }).token;
+    const proxy = new ProjectEgressProxyServer({
+      credentials,
+      mitmCa: ca,
+      isEnforcementEnabled: () => true,
+      lookup: async () => [{ address: "8.8.8.8", family: 4 }],
+      fetchImplementation: async (url, init) =>
+        requestPinnedAddress(new URL(String(url)), { address: "127.0.0.1", family: 4 }, init),
+      authorizer: {
+        authorize: async ({ projectId, request }) => {
+          if (request.kind === "http" && request.method !== "CONNECT") {
+            authorized.push({ projectId, url: request.url });
+          }
+          return {
+            allowed: true,
+            reason: "default_allow",
+            matchedRuleId: null,
+            enforcement: "managed",
+          };
+        },
+      },
+    });
+    try {
+      tls.setDefaultCACertificates([...roots, ca.certPem]);
+      origin.listen(0, "127.0.0.1");
+      await once(origin, "listening");
+      const { port } = await proxy.start();
+      const authority = `example.test:${(origin.address() as AddressInfo).port}`;
+      const replies = await Promise.all([
+        wireRequest({
+          port,
+          authority,
+          token: tokenA,
+          innerToken: tokenB,
+          target: "/a",
+          ca: ca.certPem,
+        }),
+        wireRequest({
+          port,
+          authority,
+          token: tokenB,
+          innerToken: tokenA,
+          target: "/b",
+          ca: ca.certPem,
+        }),
+      ]);
+      expect(replies.every((reply) => reply.includes("200 OK"))).toBe(true);
+      expect(authorized).toEqual(
+        expect.arrayContaining([
+          { projectId: "a", url: `https://${authority}/a` },
+          { projectId: "b", url: `https://${authority}/b` },
+        ]),
+      );
+      expect(authorized).toHaveLength(2);
+      expect(observed.sort()).toEqual(["/a", "/b"]);
+    } finally {
+      await proxy.stop();
+      await new Promise<void>((resolve) => origin.close(() => resolve()));
+      tls.setDefaultCACertificates(roots);
     }
   });
 });

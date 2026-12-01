@@ -1,4 +1,6 @@
 import { isIP } from "node:net";
+import { canonicalProjectHttpHost } from "@getpaseo/protocol/project-http-url-identity";
+import { readSandboxRequestTarget } from "./project-sandbox-runtime-adapter.js";
 
 export class ProjectProxyRequestTargetError extends Error {
   public constructor(
@@ -56,10 +58,9 @@ export function parseProjectProxyAuthority(
     throw invalid();
   }
   if (!url.hostname || url.username || url.password) throw invalid();
-  // DNS treats a final root dot as the same host. Use that identity for every consumer.
-  if (isIP(url.hostname.replace(/^\[|\]$/gu, "")) === 0) {
-    url.hostname = url.hostname.replace(/\.$/u, "");
-  }
+  const host = canonicalProjectHttpHost(url.hostname);
+  if (!host) throw invalid();
+  url.hostname = host;
   return { url, ...projectProxyUrlAuthority(url) };
 }
 
@@ -98,15 +99,18 @@ export function parseProjectProxyRequestTarget(
     : rawPath;
   if (
     options.enforcePath &&
-    (/[\\;]/u.test(rawPath) ||
+    (/;/u.test(rawPath) ||
       /%(?:2f|5c|3b)/iu.test(rawPath) ||
-      /%(?:25)*(?:2f|5c|2e|3b|%[0-9a-f]{2})/iu.test(projectedPath) ||
-      rawPath.split("/").some((segment) => /^(?:\.|%2e){1,2}$/iu.test(segment)))
+      /%(?:25)*(?:2f|5c|2e|3b|%[0-9a-f]{2})/iu.test(projectedPath))
   ) {
     reject("PROJECT_PROXY_AMBIGUOUS_PATH");
   }
+  const parsed = readSandboxRequestTarget(rawOriginForm, options.enforcePath === true);
+  if (parsed.refusal || parsed.forwarded === undefined) {
+    reject(parsed.ambiguous ? "PROJECT_PROXY_AMBIGUOUS_PATH" : "PROJECT_PROXY_INVALID_TARGET");
+  }
   // Concatenate a fixed authority: // at the beginning of a path is never a new host.
-  const url = new URL(`${base.origin}${rawOriginForm}`);
+  const url = new URL(`${base.origin}${parsed.forwarded}`);
   if (url.origin !== base.origin) reject("PROJECT_PROXY_INVALID_TARGET");
   return {
     url,

@@ -1,5 +1,6 @@
 import type { ProjectHttpPermissionRuleDraft } from "@/projects/permissions/project-call-permissions-model";
 import type { SecurityHttpRequestType } from "@getpaseo/protocol/messages";
+import { canonicalProjectHttpHost } from "@getpaseo/protocol/project-http-url-identity";
 import { createHttpRuleFromHistory } from "./security-request-history-model";
 
 export interface HttpRuleDialogFields {
@@ -50,16 +51,15 @@ export function buildHttpRuleDraft(
   fields: HttpRuleDialogFields,
 ): ProjectHttpPermissionRuleDraft {
   const id = fields.id.trim();
-  const host = fields.host.trim().toLowerCase();
+  const host = canonicalProjectHttpHost(fields.host);
   const method = fields.method.trim().toUpperCase();
   const path = fields.path.trim();
   const port = Number(fields.port);
   if (!id) throw new Error("规则 ID 不能为空");
-  if (!host || /[/?#@\s]/u.test(host)) throw new Error("主机格式无效，请填写主机名或 IP");
+  if (!host) throw new Error("主机格式无效，请填写主机名或 IP");
   if (!fields.port.trim() || !Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error("端口必须是 1 到 65535 的整数");
   }
-  validateHttpHost(fields.protocol, host, port);
   if (fields.scope !== "host") {
     if (source.methods?.[0]?.toUpperCase() === "CONNECT" || method === "CONNECT") {
       throw new Error("CONNECT 仅支持整个主机范围");
@@ -110,13 +110,4 @@ function pathTreeValue(matcher: ProjectHttpPermissionRuleDraft["path"]): string 
   if (body === undefined) return undefined;
   const path = body.replace(/\\([\\^$.*+?()[\]{}|])/gu, "$1");
   return pathTreeMatcher(path).value === matcher.value ? path : undefined;
-}
-
-function validateHttpHost(protocol: "http" | "https", host: string, port: number) {
-  try {
-    const url = new URL(`${protocol}://${host}:${port}/`);
-    if (url.hostname.toLowerCase() !== host) throw new Error("invalid host");
-  } catch {
-    throw new Error("主机格式无效，请填写主机名或 IP");
-  }
 }

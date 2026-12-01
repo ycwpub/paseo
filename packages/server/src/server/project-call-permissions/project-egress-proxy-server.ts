@@ -1,7 +1,6 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { lookup as dnsLookup } from "node:dns/promises";
 import net, { type AddressInfo, type Socket } from "node:net";
-import tls from "node:tls";
 import type { Duplex } from "node:stream";
 import type {
   ProjectHttpsControlLevel,
@@ -41,9 +40,12 @@ import {
   ProjectProxyRequestTargetError,
   validateProjectProxyHost,
 } from "./project-proxy-request-target.js";
+import {
+  createSandboxTlsTunnel,
+  sandboxHostHeaderValues,
+} from "./project-sandbox-runtime-adapter.js";
 
 const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
-const HTTPS_HANDSHAKE_TIMEOUT_MS = 10_000;
 const HTTPS_FALLBACK_TTL_MS = 60_000;
 const HTTPS_FALLBACK_MAX_LIFETIME_MS = 5 * 60_000;
 const MAX_HTTPS_FALLBACK_ENTRIES = 4_096;
@@ -481,7 +483,7 @@ export class ProjectEgressProxyServer {
       const opaqueGeneration = this.opaqueTunnelGeneration;
       const fallbackKey = `${token}:${target.authorizationUrl}`;
       const inspect = this.shouldInspectConnect(target, credential, enforce);
-      let domainOnly = inspect && this.shouldUseDomainOnly(target, fallbackKey);
+      const domainOnly = inspect && this.shouldUseDomainOnly(target, fallbackKey);
       const authorizeConnect = (mode: "inspect" | "domain" | "normal") =>
         authorizeProjectProxyTarget({
           ...(credential.workspaceId ? { workspaceId: credential.workspaceId } : {}),
@@ -498,15 +500,11 @@ export class ProjectEgressProxyServer {
       const addresses = await this.lookupTarget(target.hostname);
       const address = selectUpstreamAddress(addresses, enforce);
       if (inspect && !domainOnly) {
-        if (
-          await this.startMitmTunnel(clientSocket, head, credential, target, {
-            fallbackKey,
-            generation,
-          })
-        )
-          return;
-        domainOnly = true;
-        await authorizeConnect("domain");
+        await this.startMitmTunnel(clientSocket, head, credential, target, {
+          fallbackKey,
+          generation,
+        });
+        return;
       }
       const projectId =
         credential.projectId ??
@@ -612,16 +610,14 @@ export class ProjectEgressProxyServer {
     );
   }
 
-  // Returns false only when TLS setup failed before sending any bytes and weak control permits
-  // retrying the current CONNECT with domain authorization.
   private async startMitmTunnel(
     clientSocket: Duplex,
     head: Buffer,
     credential: ProjectEgressProxyCredentialContext,
     target: ProjectProxyConnectTarget,
     { fallbackKey, generation }: { fallbackKey: string; generation: number },
-  ): Promise<boolean> {
-    if (clientSocket.destroyed) return true;
+  ): Promise<void> {
+    if (clientSocket.destroyed) return;
     const startedAt = Date.now();
     const reportFailure = (error: NodeJS.ErrnoException, allowFallback = true) => {
       const controlLevel = this.httpsControlLevel();
@@ -649,73 +645,37 @@ export class ProjectEgressProxyServer {
       reportFailure(error instanceof Error ? error : new Error(String(error)), false);
       throw error;
     }
-    if (clientSocket.destroyed) return true;
-    let tlsServer: tls.Server;
-    try {
-      tlsServer = this.createMitmTunnel(credential, target, leaf, reportFailure);
-    } catch (error) {
-      reportFailure(error instanceof Error ? error : new Error(String(error)));
-      if (generation !== this.httpsFallbackGeneration || !this.hasHttpsFallback(fallbackKey)) {
-        throw error;
-      }
-      return false;
-    }
+    if (clientSocket.destroyed) return;
     clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-    if (head.length > 0) clientSocket.unshift(head);
-    tlsServer.emit("connection", clientSocket);
-    return true;
-  }
-
-  /**
-   * MITM 分支：CONNECT 后终结客户端 TLS（用目标主机叶子证书），解密得到明文 HTTP，
-   * 再按完整 URL（含 path）授权并转发到上游真实 TLS。
-   */
-  private createMitmTunnel(
-    credential: ProjectEgressProxyCredentialContext,
-    target: ProjectProxyConnectTarget,
-    leaf: MitmLeafCertificate,
-    onFailure: (error: NodeJS.ErrnoException, allowFallback?: boolean) => void,
-  ): tls.Server {
-    const secureContext = tls.createSecureContext({ key: leaf.keyPem, cert: leaf.certPem });
-    const tlsServer = tls.createServer(
-      {
-        key: leaf.keyPem,
-        cert: leaf.certPem,
-        handshakeTimeout: HTTPS_HANDSHAKE_TIMEOUT_MS,
-        SNICallback: (servername, callback) => {
-          try {
-            if (
-              /[:[\]]/u.test(servername) ||
-              parseProjectProxyAuthority(servername, "https:").hostname !== target.hostname
-            ) {
-              throw new Error("mismatch");
-            }
-            callback(null, secureContext);
-          } catch {
-            callback(
-              new ProjectProxyRequestTargetError(
-                "PROJECT_PROXY_SNI_MISMATCH",
-                421,
-                target.authorizationUrl,
-              ),
+    try {
+      createSandboxTlsTunnel({
+        socket: clientSocket,
+        head,
+        leaf,
+        validateServerName: (servername) => {
+          if (
+            /[:[\]]/u.test(servername) ||
+            parseProjectProxyAuthority(servername, "https:").hostname !== target.hostname
+          ) {
+            throw new ProjectProxyRequestTargetError(
+              "PROJECT_PROXY_SNI_MISMATCH",
+              421,
+              target.authorizationUrl,
             );
           }
         },
-      },
-      (cleartext) => {
-        const httpServer = http.createServer((request, response) => {
+        onRequest: (request, response) => {
           void this.handleDecryptedRequest(request, response, credential, target);
-        });
-        httpServer.on("clientError", (_error, socket) => socket.destroy());
-        httpServer.emit("connection", cleartext);
-      },
-    );
-    tlsServer.once("tlsClientError", (error: NodeJS.ErrnoException, socket) => {
-      // After replying with our certificate, only a fresh CONNECT can go opaque.
-      onFailure(error, !(error instanceof ProjectProxyRequestTargetError));
-      socket.destroy();
-    });
-    return tlsServer;
+        },
+        onFailure: (error) =>
+          reportFailure(error, !(error instanceof ProjectProxyRequestTargetError)),
+      });
+    } catch (error) {
+      // Local setup failures are not evidence of a client rejecting the CA.
+      reportFailure(error instanceof Error ? error : new Error(String(error)), false);
+      clientSocket.destroy();
+      throw error;
+    }
   }
 
   private async handleDecryptedRequest(
@@ -741,11 +701,6 @@ export class ProjectEgressProxyServer {
   }
 
   private requestHostHeaders(request: IncomingMessage): string[] {
-    const hosts: string[] = [];
-    for (let index = 0; index < request.rawHeaders.length; index += 2) {
-      if (request.rawHeaders[index]?.toLowerCase() === "host")
-        hosts.push(request.rawHeaders[index + 1]!);
-    }
-    return hosts;
+    return sandboxHostHeaderValues(request.rawHeaders);
   }
 }

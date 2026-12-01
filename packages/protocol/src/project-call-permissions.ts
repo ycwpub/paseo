@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { toolCommandMatches } from "./security/tool-command-match.js";
+import {
+  canonicalProjectHttpHost,
+  projectHttpDenyHostAliases,
+  projectHttpUnreservedPath,
+} from "./project-http-url-identity.js";
 
 export { extractToolCommandHierarchy, tokenizeToolCommand } from "./security/tool-command-match.js";
 
@@ -242,6 +247,30 @@ export const ProjectHttpsDomainOnlyTargetsSchema = z
   .max(128);
 export type ProjectHttpsDomainOnlyTargets = z.infer<typeof ProjectHttpsDomainOnlyTargetsSchema>;
 
+function httpRuleHostMatches(rule: ProjectHttpPermissionRule, hostname: string): boolean {
+  const host = canonicalProjectHttpHost(hostname);
+  if (!host) return false;
+  const hosts = rule.action === "deny" ? projectHttpDenyHostAliases(host) : [host];
+  return (
+    !rule.hosts?.length ||
+    rule.hosts.some((matcher) => {
+      if (matcher.type === "exact" && matcher.value !== "*") {
+        const exact = canonicalProjectHttpHost(matcher.value);
+        return exact !== null && hosts.includes(exact);
+      }
+      return hosts.some((candidate) => projectPermissionStringMatches(matcher, candidate));
+    })
+  );
+}
+
+function httpRulePathMatches(rule: ProjectHttpPermissionRule, pathname: string): boolean {
+  if (!rule.path || projectPermissionStringMatches(rule.path, pathname)) return true;
+  return (
+    rule.action === "deny" &&
+    projectPermissionStringMatches(rule.path, projectHttpUnreservedPath(pathname))
+  );
+}
+
 function httpRuleMatches(
   rule: ProjectHttpPermissionRule,
   request: Extract<ProjectCallRequest, { kind: "http" }>,
@@ -259,14 +288,7 @@ function httpRuleMatches(
   if (rule.protocols?.length && !rule.protocols.includes(protocol as "http" | "https")) {
     return false;
   }
-  if (
-    rule.hosts?.length &&
-    !rule.hosts.some((matcher) =>
-      projectPermissionStringMatches(matcher, url.hostname.toLowerCase()),
-    )
-  ) {
-    return false;
-  }
+  if (!httpRuleHostMatches(rule, url.hostname)) return false;
   if (rule.ports?.length && !rule.ports.includes(normalizedUrlPort(url))) {
     return false;
   }
@@ -276,7 +298,7 @@ function httpRuleMatches(
   ) {
     return false;
   }
-  return rule.path ? projectPermissionStringMatches(rule.path, url.pathname) : true;
+  return httpRulePathMatches(rule, url.pathname);
 }
 
 function layeredDecision(

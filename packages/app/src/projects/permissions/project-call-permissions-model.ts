@@ -5,6 +5,7 @@ import {
   type ProjectRpcPermissionRule,
   type ProjectToolAuditRule,
 } from "@getpaseo/protocol/messages";
+import { canonicalProjectHttpHost } from "@getpaseo/protocol/project-http-url-identity";
 
 export interface ProjectRpcPermissionRuleDraft extends ProjectRpcPermissionRule {
   rowId: string;
@@ -179,6 +180,25 @@ export function createEnabledProjectCallPermissionsDraft(): ProjectCallPermissio
   return projectCallPermissionsToDraft({ enabled: true });
 }
 
+function httpRuleDraftToConfig({
+  rowId: _rowId,
+  ...rule
+}: ProjectHttpPermissionRuleDraft): ProjectHttpPermissionRule {
+  return {
+    ...rule,
+    ...(rule.hosts
+      ? {
+          hosts: rule.hosts.map((host) =>
+            host.type === "exact"
+              ? { ...host, value: canonicalProjectHttpHost(host.value) ?? host.value }
+              : host,
+          ),
+        }
+      : {}),
+    enabled: rule.enabled !== false,
+  };
+}
+
 export function projectCallPermissionsDraftToConfig(
   draft: ProjectCallPermissionsDraft,
 ): ProjectCallPermissions | undefined {
@@ -187,10 +207,7 @@ export function projectCallPermissionsDraftToConfig(
   const externalProxy = draft.externalProxy.configured
     ? {
         enabled: draft.externalProxy.enabled,
-        rules: draft.externalProxy.rules.map(({ rowId: _rowId, ...rule }) => ({
-          ...rule,
-          enabled: rule.enabled !== false,
-        })),
+        rules: draft.externalProxy.rules.map(httpRuleDraftToConfig),
       }
     : undefined;
   return {
@@ -201,10 +218,7 @@ export function projectCallPermissionsDraftToConfig(
       ...rule,
       enabled: rule.enabled !== false,
     })),
-    httpRules: draft.httpRules.map(({ rowId: _rowId, ...rule }) => ({
-      ...rule,
-      enabled: rule.enabled !== false,
-    })),
+    httpRules: draft.httpRules.map(httpRuleDraftToConfig),
     ...(externalProxy ? { externalProxy } : {}),
     ...(toolAudit ? { toolAudit } : {}),
   };

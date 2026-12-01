@@ -1,3 +1,4 @@
+import { canonicalProjectHttpHost } from "@getpaseo/protocol/project-http-url-identity";
 import type {
   SecurityHttpRequestType,
   SecurityRequestHistoryKind,
@@ -109,7 +110,9 @@ export function createHttpRuleFromHistory(
     id,
     action,
     protocols: [requestType.protocol],
-    hosts: [{ type: "exact", value: requestType.host }],
+    hosts: [
+      { type: "exact", value: canonicalProjectHttpHost(requestType.host) ?? requestType.host },
+    ],
     ports: [requestType.port],
     methods: [requestType.method],
     path: { type: "exact", value: requestType.path },
@@ -159,7 +162,10 @@ export function hasEquivalentHttpRule(
           (rule.hosts ?? []).map((host) =>
             JSON.stringify({
               type: host.type,
-              value: host.type === "exact" ? host.value.toLowerCase() : host.value,
+              value:
+                host.type === "exact"
+                  ? (canonicalProjectHttpHost(host.value) ?? host.value.toLowerCase())
+                  : host.value,
             }),
           ),
         ),

@@ -142,6 +142,49 @@ describe("HTTP rules from request types", () => {
     expect(() => buildHttpRuleDraft(source, { ...fields, id: " " })).toThrow("ID");
   });
 
+  it.each([
+    [" API.EXAMPLE.COM. ", "api.example.com"],
+    ["bücher.example", "xn--bcher-kva.example"],
+    ["[2001:0db8:0:0::1]", "[2001:db8::1]"],
+    ["[::ffff:8.8.8.8]", "[::ffff:808:808]"],
+  ])("saves and trials the canonical exact host %s", (input, canonical) => {
+    const rule = buildHttpRuleDraft(source, {
+      ...httpRuleDialogFields(source),
+      host: input,
+      scope: "host",
+    });
+    expect(rule.hosts).toEqual([{ type: "exact", value: canonical }]);
+    expect(
+      evaluateProjectCallPermission(
+        { enabled: true, defaultAction: "deny", httpRules: [rule] },
+        { kind: "http", url: `http://${canonical}:8080/`, method: "GET" },
+      ).allowed,
+    ).toBe(true);
+    expect(
+      hasEquivalentHttpRule([{ ...rule, hosts: [{ type: "exact", value: input.trim() }] }], rule),
+    ).toBe(true);
+  });
+
+  it("rejects URL parts and encoded hosts without folding IP families in the editor", () => {
+    const fields = httpRuleDialogFields(source);
+    for (const host of [
+      "example.com:80",
+      "a\\b",
+      "%65xample.com",
+      "::1",
+      "[::1]:80",
+      ".",
+      "*.",
+      "＊",
+      "example.com..",
+    ]) {
+      expect(() => buildHttpRuleDraft(source, { ...fields, host })).toThrow("主机");
+    }
+    const ipv4 = buildHttpRuleDraft(source, { ...fields, host: "8.8.8.8" });
+    const mapped = buildHttpRuleDraft(source, { ...fields, host: "[::ffff:8.8.8.8]" });
+    expect(hasEquivalentHttpRule([ipv4], mapped)).toBe(false);
+  });
+
   it("detects duplicate edited rules independently of IDs and case", () => {
     const fields = httpRuleDialogFields(source);
     const candidate = buildHttpRuleDraft(source, {

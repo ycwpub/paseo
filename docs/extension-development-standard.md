@@ -420,7 +420,7 @@ uses the same proxy with a workspace lease. The standalone CLI declares the serv
 certificate dependency so its bundled daemon can run HTTPS inspection after installation.
 Proxy URL parsing now shares canonical host, effective port and authority across CONNECT, DNS,
 certificate checks and upstream transport. Preserve raw targets only for request-time validation;
-enforcement refuses ambiguous dot segments, backslashes, routing escapes and nested percent
+enforcement refuses ambiguous leading slashes, dot segments, backslashes, routing escapes and nested percent
 encodings without rewriting signed data or queries. CONNECT/inner Host and TLS SNI mismatches
 are explicit rejections and never create a weak-control fallback. Parser refusals retain only a
 trusted origin and reason in the existing history. Preserve empty query markers and verify IP
@@ -428,6 +428,20 @@ SANs without sending IP SNI or sharing TLS sessions across IP identities. IPv4-m
 expanded loopback addresses remain subject to the existing private-address checks.
 New HTTP path-tree rules use the existing regex matcher for segment boundaries, while existing string-prefix rules keep
 their semantics. Wire integration tests exercise actual HTTP/TLS origins and JSONL persistence.
+The single sandbox-runtime adapter now owns the pinned library's TLS framing, tunnel timeouts,
+request-target ambiguity parser and raw Host extraction on both macOS and Linux. Preserve
+connection-bound Project identity, Paseo's async leaf cache, rule evaluation, pinned upstream
+transport and origin-only audit. Standalone CLI dependencies include the same exact runtime
+version; no SandboxManager singleton or extra listening proxy is introduced.
+HTTP exact-host input, policy saves, trial evaluation and runtime share the browser-safe
+`project-http-url-identity` helper for case, DNS root dot, IDNA and compressed IPv6. Pattern
+spelling is unchanged. Deny host rules also match IPv4/mapped IPv6 aliases in either direction;
+allow and TLS identities keep their IP family. Deny paths check the raw pathname and one
+RFC 3986 unreserved ASCII view, preserving existing matcher types, allow scope and forwarded
+signed URL bytes. Protocol and editor regressions plus compiled macOS/Linux origin/audit
+fixtures verify these boundaries. Reject repeated DNS root dots and normalization that would
+turn a non-wildcard exact host into `*`; canonical output must remain stable across policy saves
+and proxy parsing.
 See [Project call permissions](product-extensions/project-call-permissions.md)
 for platform support, settings, and limits.
 

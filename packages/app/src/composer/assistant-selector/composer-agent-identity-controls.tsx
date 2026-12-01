@@ -10,6 +10,7 @@ import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { AssistantSelector } from "@/composer/assistant-selector/assistant-selector";
 import { useAssistantTeamSelection } from "@/composer/assistant-selector/use-assistant-team-selection";
 import type { Theme } from "@/styles/theme";
+import { ProfileDefaultComposerControl } from "@/agent-profiles/defaults/profile-default-composer-control";
 
 export interface ComposerAgentIdentityControlsProps {
   agentControls: DraftAgentControlsProps | undefined;
@@ -60,6 +61,9 @@ export function ComposerAgentIdentityControls({
   return (
     <View style={[styles.root, isCompactLayout && styles.compactRoot]}>
       <View style={isCompactLayout ? styles.compactAgentControls : undefined}>{controls}</View>
+      {agentControls ? (
+        <ProfileDefaultComposerControl serverId={serverId} controls={agentControls} />
+      ) : null}
       <AssistantSelector
         serverId={serverId}
         selectedAssistantId={effectiveAssistantId}

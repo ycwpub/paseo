@@ -30,6 +30,7 @@ import { ProjectProxyRecorder } from "./project-call-permissions/project-proxy-r
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
 import { createConfiguredAgentHooksLaunchContext } from "./agent-hooks/configured-agent-hooks.js";
+import { createAgentInvocationAccounting } from "./usage/agent-invocation-accounting.js";
 
 export type ListenTarget =
   | { type: "tcp"; host: string; port: number }
@@ -145,6 +146,7 @@ import { createPaseoWorktree as createRegisteredPaseoWorktree } from "./paseo-wo
 import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { createPaseoWorktreeWorkflow } from "./worktree-session.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
+import { mountFilePreview } from "./file-preview/preview-route.js";
 import type { OpenAiSpeechProviderConfig } from "./speech/providers/openai/config.js";
 import type { LocalSpeechProviderConfig } from "./speech/providers/local/config.js";
 import type { RequestedSpeechProviders } from "./speech/speech-types.js";
@@ -1292,6 +1294,7 @@ export async function createPaseoDaemon(
   app.get("/api/files/download", (req, res) => {
     void handleFileDownload(req, res);
   });
+  mountFilePreview(app, downloadTokenStore);
 
   const httpServer = createHTTPServer(app);
 
@@ -1402,7 +1405,10 @@ export async function createPaseoDaemon(
     paseoHome: config.paseoHome,
     logger,
   });
+  const invocationUsage = createAgentInvocationAccounting(config.paseoHome, logger);
   const agentManager = new AgentManager({
+    paseoHome: config.paseoHome,
+    invocationAccounting: invocationUsage.accounting,
     clients: initialAgentManagerState.clients,
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
@@ -1424,6 +1430,7 @@ export async function createPaseoDaemon(
     logger,
   });
 
+  invocationUsage.attach(agentManager);
   const detachAgentStoragePersistence = attachAgentStoragePersistence(
     logger,
     agentManager,
@@ -2852,6 +2859,7 @@ export async function createPaseoDaemon(
     agentManager.prepareForShutdown();
     await closeAllAgents(logger, agentManager);
     await agentManager.flushForShutdown().catch(() => undefined);
+    await invocationUsage.stop();
     detachAgentStoragePersistence();
     await agentStorage.flush().catch(() => undefined);
     await providerSnapshotManager.shutdown();

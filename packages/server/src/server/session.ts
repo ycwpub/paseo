@@ -1,4 +1,5 @@
 import equal from "fast-deep-equal";
+import { enrichAgentWaitPayload } from "./agent/wait-state.js";
 import { HelperInstallSession } from "./project-call-permissions/helper-install/session.js";
 import type { HelperInstallService } from "./project-call-permissions/helper-install/service.js";
 import type { HelperInstallFrame } from "@getpaseo/protocol/security/helper-install-frames";
@@ -2061,7 +2062,7 @@ export class Session {
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
-    return payload;
+    return enrichAgentWaitPayload(payload, this.agentManager.getAgent(payload.id));
   }
 
   private buildAgentPayload(agent: ManagedAgent): Promise<AgentSnapshotPayload> {

@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import {
+  persistFailedInvocation,
+  settleStartedProviderTurn,
+} from "../usage/provider-start-failure-cleanup.js";
+import { syncAgentWaitState, updateAgentWaitEvent, clearCanceledAgentWait } from "./wait-state.js";
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import {
@@ -312,6 +317,8 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
+  paseoHome?: string;
+  invocationAccounting?: import("../usage/agent-invocation-accounting.js").InvocationAccounting;
   clients?: ProviderClientMap;
   providerDefinitions?: ProviderEnabledMap;
   idFactory?: () => string;
@@ -460,6 +467,8 @@ interface ManagedAgentBase {
   lastUserMessageAt: Date | null;
   activeTurnId: string | null;
   activeTurnStartedAt: Date | null;
+  pendingForegroundTurn?: PendingForegroundRun;
+  waitState?: import("@getpaseo/protocol/messages").AgentWaitState | null;
   lastUsage?: AgentUsage;
   lastError?: string;
   attention: AttentionState;
@@ -835,6 +844,8 @@ export class AgentManager {
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
+  private readonly invocationAccounting?: AgentManagerOptions["invocationAccounting"];
+  private readonly paseoHome?: string;
   private acceptingAgentRegistrations = true;
   private promptContextComposer: AgentPromptContextComposer | null = null;
 
@@ -862,6 +873,8 @@ export class AgentManager {
         options.rescueTimeouts?.interruptSessionMs ?? INTERRUPT_SESSION_TIMEOUT_MS,
     };
     this.beforeSteerUnavailableFallback = options.beforeSteerUnavailableFallback;
+    this.invocationAccounting = options.invocationAccounting;
+    this.paseoHome = options.paseoHome;
     this.turnGitChangeCapture = this.configureTurnGitChangeCapture(options);
     this.agentStreamCoalescer = new AgentStreamCoalescer({
       windowMs: options.agentStreamCoalesceWindowMs ?? AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS,
@@ -2525,6 +2538,8 @@ export class AgentManager {
     options?: AgentRunOptions;
   }): Promise<string> {
     const { agent, agentId, pendingRun, composer, prompt, options } = params;
+    let invokedProvider = false;
+    let startedTurnId: string | undefined;
     try {
       const contextualPrompt = composer
         ? await composer.compose(agent, prompt, { runToken: pendingRun.token })
@@ -2541,7 +2556,13 @@ export class AgentManager {
       if (this.delegatedEgressRevocation || this.agents.get(agentId) !== agent) {
         throw new Error("Agent runtime was revoked by Host network policy");
       }
+      if (pendingRun.settled) throw new Error("Agent run was canceled before admission");
+      await this.invocationAccounting?.beforeStart(agent, pendingRun.token, options);
+      if (pendingRun.settled) throw new Error("Agent run was canceled during admission");
+      invokedProvider = true;
       const result = await agent.session.startTurn(effectivePrompt, options);
+      startedTurnId = result.turnId;
+      await this.invocationAccounting?.afterStart(agent, pendingRun.token, result.turnId);
       if (pendingRun.settled) {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
@@ -2552,18 +2573,66 @@ export class AgentManager {
         pendingRun.token,
         pendingRun.settled ? "canceled" : "failed",
       );
+      const reloadSession = await settleStartedProviderTurn({
+        session: agent.session,
+        turnId: startedTurnId,
+        pendingRun,
+        interrupt: () => this.interruptSession(agent.session, agentId),
+        wait: (terminal) =>
+          this.waitWithTimeout({
+            operation: terminal,
+            timeoutMs: this.rescueTimeouts.interruptSessionMs,
+          }),
+        logger: this.logger,
+        agentId,
+      });
+      await persistFailedInvocation({
+        accounting: this.invocationAccounting,
+        invocationId: pendingRun.token,
+        invokedProvider,
+        startedTurnId,
+        stagedEvents: pendingRun.stagedEvents,
+        logger: this.logger,
+        agentId,
+      });
       if (pendingRun.settled) {
         throw error;
       }
+      if (agent.pendingForegroundTurn === pendingRun) agent.pendingForegroundTurn = undefined;
       agent.pendingReplacement = false;
       const errorMsg = error instanceof Error ? error.message : "Failed to start turn";
-      await this.handleStreamEvent(agent, {
-        type: "turn_failed",
-        provider: agent.provider,
-        error: errorMsg,
-      });
-      this.finalizeForegroundTurn(agent);
-      this.runs.settleForegroundRun(agentId, pendingRun.token);
+      agent.lastError = errorMsg;
+      try {
+        await this.handleStreamEvent(agent, {
+          type: "turn_failed",
+          provider: agent.provider,
+          error: errorMsg,
+        });
+      } catch (err) {
+        this.logger.error({ err, agentId }, "Failed to handle turn startup failure");
+      } finally {
+        try {
+          if (reloadSession) {
+            await this.reloadAgentSessionInternal(agentId, undefined, {
+              skipRunCancellation: true,
+            }).catch((err) => {
+              this.logger.error(
+                { err, agentId },
+                "Failed to reload provider after startup failure",
+              );
+            });
+          }
+          const latest = this.requireSessionAgent(agentId);
+          this.finalizeForegroundTurn(
+            latest,
+            latest.session === agent.session ? startedTurnId : undefined,
+          );
+        } catch (err) {
+          this.logger.error({ err, agentId }, "Failed to finalize turn startup failure");
+        } finally {
+          this.runs.settleForegroundRun(agentId, pendingRun.token);
+        }
+      }
       throw error;
     }
   }
@@ -2614,6 +2683,9 @@ export class AgentManager {
       .catch((error) => {
         this.logger.warn({ err: error, agentId }, "Failed to discard prompt context");
       });
+    agent.pendingForegroundTurn = pendingRun;
+    this.touchUpdatedAt(agent);
+    this.emitState(agent);
 
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnId: string;
@@ -3170,12 +3242,21 @@ export class AgentManager {
     return requestId;
   }
 
-  async cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult> {
-    return this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
+  async cancelAgentRun(
+    agentId: string,
+    options?: { expectedTurnId: string },
+  ): Promise<AgentRunCancellationResult> {
+    return this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId, options));
   }
 
-  private async cancelAgentRunNow(agentId: string): Promise<AgentRunCancellationResult> {
+  private async cancelAgentRunNow(
+    agentId: string,
+    options?: { expectedTurnId: string },
+  ): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
+    if (options && agent.activeForegroundTurnId !== options.expectedTurnId) {
+      return { status: "not_running" };
+    }
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
@@ -3184,6 +3265,10 @@ export class AgentManager {
     }
 
     const interruptAcknowledged = await this.interruptSession(agent.session, agentId);
+    if (interruptAcknowledged) {
+      clearCanceledAgentWait(agent);
+      this.emitState(agent);
+    }
     const settlement = await this.waitWithTimeout({
       operation: run.settledPromise,
       timeoutMs: interruptAcknowledged
@@ -3561,6 +3646,12 @@ export class AgentManager {
             }
             if (isAgentBusy(event.agent.lifecycle)) {
               hasStarted = true;
+              return;
+            }
+            if (
+              event.agent.lifecycle === "idle" &&
+              (event.agent.activeForegroundTurnId || this.runs.hasPendingRun(agentId))
+            ) {
               return;
             }
             if (!waitForActive || hasStarted) {
@@ -4311,6 +4402,7 @@ export class AgentManager {
     // Only update timestamp for live events, not history replay
     if (!options?.fromHistory) {
       this.touchUpdatedAt(agent);
+      if (updateAgentWaitEvent(agent, event)) this.emitState(agent, { persist: false });
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
         this.traceCoalescerBuffered(agent, event, eventTurnId);
         return false;
@@ -5005,6 +5097,7 @@ export class AgentManager {
   }
 
   private emitState(agent: ManagedAgent, options?: { persist?: boolean }): void {
+    syncAgentWaitState(agent);
     // Keep attention as an edge-triggered unread signal, not a level signal.
     this.checkAndSetAttention(agent);
     if (options?.persist !== false) {
@@ -5571,6 +5664,17 @@ export class AgentManager {
       this.paseoToolCatalogFactory
     ) {
       context.paseoTools = await this.paseoToolCatalogFactory({ callerAgentId: agentId });
+    }
+    if (context.env) {
+      delete context.env.PASEO_AGENT_IDENTITY;
+      context.env.PASEO_AGENT_ID = agentId;
+      if (this.paseoHome) {
+        const { issueAgentLocalIdentityCredential } = await import("./agent-local-identity.js");
+        context.env.PASEO_AGENT_IDENTITY = issueAgentLocalIdentityCredential(
+          this.paseoHome,
+          agentId,
+        );
+      }
     }
     this.assertLaunchEgressEpoch(context);
     return context;

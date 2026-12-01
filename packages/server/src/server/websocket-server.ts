@@ -2170,6 +2170,7 @@ export class VoiceAssistantWebSocketServer {
         stableProjectIdentity: true,
         // COMPAT(agentProfiles): added in v0.3.2, remove gate after 2027-02-11.
         agentProfiles: true,
+        agentWaitState: true,
         // COMPAT(workflowPython): added in v0.3.2, remove gate after 2027-02-12.
         workflowPython: true,
         // COMPAT(workflowNodeRun): added in v0.3.2, remove gate after 2027-02-12.

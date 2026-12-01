@@ -1,0 +1,137 @@
+import type { AgentPermissionRequest } from "@getpaseo/protocol/agent-types";
+import type { AgentWaitState } from "@getpaseo/protocol/messages";
+import type { PendingForegroundRun } from "./agent-run-state.js";
+
+interface WaitAgent {
+  lifecycle: string;
+  activeTurnId: string | null;
+  pendingForegroundTurn?: Pick<PendingForegroundRun, "token" | "started" | "settled">;
+  pendingPermissions: ReadonlyMap<string, AgentPermissionRequest>;
+  waitState?: AgentWaitState | null;
+}
+interface TrackedWait {
+  turnId: string | null;
+  tools: Map<string, string>;
+  canceled: boolean;
+  key: string | null;
+  value: AgentWaitState | null;
+}
+interface WaitEvent {
+  type: string;
+  turnId?: string;
+  item?: { type: string; callId?: string; name?: string; status?: string };
+}
+function passiveWaitReason(agent: WaitAgent): "provider" | "queue" | null {
+  const pending = agent.pendingForegroundTurn;
+  const waitingForStart = Boolean(pending && !pending.started && !pending.settled);
+  switch (agent.lifecycle) {
+    case "running":
+      return waitingForStart || agent.activeTurnId ? "provider" : "queue";
+    case "initializing":
+      return "provider";
+    case "idle":
+    case "error":
+      return waitingForStart ? "provider" : null;
+    default:
+      return null;
+  }
+}
+export class AgentWaitTracker {
+  private readonly states = new WeakMap<WaitAgent, TrackedWait>();
+
+  private state(agent: WaitAgent): TrackedWait {
+    const pending = agent.pendingForegroundTurn;
+    const turnId = pending && !pending.settled ? pending.token : agent.activeTurnId;
+    let state = this.states.get(agent);
+    if (!state || state.turnId !== turnId) {
+      state = {
+        turnId,
+        tools: new Map(),
+        canceled: false,
+        key: null,
+        value: null,
+      };
+      this.states.set(agent, state);
+    }
+    return state;
+  }
+
+  sync(agent: WaitAgent, now = Date.now()): AgentWaitState | null {
+    const passiveReason = passiveWaitReason(agent);
+    if (passiveReason === null) {
+      this.states.delete(agent);
+      return null;
+    }
+    const state = this.state(agent);
+    if (state.canceled) return null;
+    const request = agent.pendingPermissions.values().next().value;
+    const tool = state.tools.entries().next().value;
+    let reason: AgentWaitState["reason"] = passiveReason;
+    if (request) reason = request.kind === "question" ? "question" : "permission";
+    else if (tool) reason = "tool";
+    const detail = request ? request.title || request.name : tool?.[1];
+    const key = `${reason}:${request?.id ?? tool?.[0] ?? ""}:${detail ?? ""}`;
+    if (state.key !== key) {
+      state.key = key;
+      state.value = {
+        reason,
+        ...(detail ? { detail: detail.slice(0, 160) } : {}),
+        since: new Date(now).toISOString(),
+      };
+    }
+    return state.value;
+  }
+
+  event(agent: WaitAgent, event: WaitEvent, now = Date.now()): void {
+    if ("turnId" in event && event.turnId && event.turnId !== agent.activeTurnId) return;
+    if (agent.lifecycle !== "running") return;
+    const state = this.state(agent);
+    if (event.type === "timeline" && event.item?.type === "tool_call" && event.item.callId) {
+      const item = event.item;
+      if (item.status === "running") state.tools.set(item.callId!, item.name ?? "");
+      else state.tools.delete(item.callId!);
+    }
+    this.sync(agent, now);
+  }
+
+  cancel(agent: WaitAgent): void {
+    const state = this.state(agent);
+    state.canceled = true;
+    state.tools.clear();
+    state.key = null;
+    state.value = null;
+  }
+}
+
+const tracker = new AgentWaitTracker();
+export function syncAgentWaitState(agent: WaitAgent): void {
+  agent.waitState = tracker.sync(agent);
+}
+export function updateAgentWaitEvent(
+  agent: WaitAgent,
+  event: WaitEvent,
+  fromHistory = false,
+): boolean {
+  if (
+    fromHistory ||
+    event.type === "turn_completed" ||
+    event.type === "turn_failed" ||
+    event.type === "turn_canceled"
+  )
+    return false;
+  tracker.event(agent, event);
+  const next = tracker.sync(agent);
+  if (agent.waitState === next) return false;
+  agent.waitState = next;
+  return true;
+}
+export function clearCanceledAgentWait(agent: WaitAgent): void {
+  tracker.cancel(agent);
+  agent.waitState = null;
+}
+export function enrichAgentWaitPayload<T extends { id: string }>(
+  payload: T,
+  agent: Pick<WaitAgent, "waitState"> | null,
+): T & { waitState: AgentWaitState | null } {
+  return { ...payload, waitState: agent?.waitState ?? null };
+}

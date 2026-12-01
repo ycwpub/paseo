@@ -2,6 +2,25 @@
 // Keep these additions separate so upstream resource updates can be merged without dropping Paseo features.
 export const featureTranslationAdditions = {
   en: {
+    conversation: {
+      wait: {
+        permission: "Waiting for permission",
+        question: "Waiting for your answer",
+        queue: "Waiting for turn admission",
+        provider: "Waiting for provider response",
+        tool: "Waiting for tool completion",
+      },
+    },
+    profileDefault: {
+      title: "Default Assistant (Profile)",
+      choose: "Choose default Profile",
+      hint: "Use a fixed Profile or remember the last selected Profile on this device for this Host. Applies to new conversations; explicit launch settings take priority.",
+      fixed: "Fixed Profile",
+      rememberLast: "Remember last Profile",
+      current: "Next conversation: {{name}}",
+      fallback: "No available Profile. New conversations use the normal provider defaults.",
+      saveError: "Could not save default: {{error}}",
+    },
     composer: {
       instructionTemplates: {
         title: "Instruction template",
@@ -3655,6 +3674,25 @@ export const featureTranslationAdditions = {
     },
   },
   "zh-CN": {
+    conversation: {
+      wait: {
+        permission: "等待权限确认",
+        question: "等待回答问题",
+        queue: "等待回合排队",
+        provider: "等待 Provider 响应",
+        tool: "等待工具完成",
+      },
+    },
+    profileDefault: {
+      title: "默认 Assistant（Profile）",
+      choose: "选择默认 Profile",
+      hint: "在此设备为当前 Host 固定一个 Profile，或记住上次选择。仅用于新会话；明确指定的启动设置优先。",
+      fixed: "固定 Profile",
+      rememberLast: "记住上次 Profile",
+      current: "下次会话：{{name}}",
+      fallback: "没有可用 Profile，新会话将使用常规模型默认设置。",
+      saveError: "无法保存默认设置：{{error}}",
+    },
     composer: {
       instructionTemplates: {
         title: "指令模板",

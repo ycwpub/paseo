@@ -5558,8 +5558,7 @@ test("waitForAgentEvent does not resolve idle until foreground turn is finalized
     }
   })();
 
-  // Wait for the turn to start
-  await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  await manager.waitForAgentRunStart(snapshot.id);
 
   const waitPromise = manager.waitForAgentEvent(snapshot.id);
 
@@ -5676,8 +5675,21 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
   );
 
   const lifecycleUpdates: string[] = [];
+  const acceptedTurns: Array<{ turnId: string; stateIndex: number }> = [];
   const unsubscribe = manager.subscribe(
     (event) => {
+      if (
+        event.type === "agent_stream" &&
+        event.agentId === snapshot.id &&
+        event.event.type === "turn_started" &&
+        event.event.turnId &&
+        !acceptedTurns.some((turn) => turn.turnId === event.event.turnId)
+      ) {
+        acceptedTurns.push({
+          turnId: event.event.turnId,
+          stateIndex: lifecycleUpdates.length,
+        });
+      }
       if (event.type !== "agent_state" || event.agent.id !== snapshot.id) {
         return;
       }
@@ -5711,16 +5723,12 @@ test("replaceAgentRun does not emit idle or resolve waiters between interrupted 
   ]);
   expect(prematureResolution).toBe("pending");
 
-  const runningIndexes = lifecycleUpdates.reduce<number[]>((indexes, status, index) => {
-    if (status === "running") {
-      indexes.push(index);
-    }
-    return indexes;
-  }, []);
-  expect(runningIndexes.length).toBeGreaterThanOrEqual(2);
-
-  const firstReplacementRunningIndex = runningIndexes[1];
-  expect(lifecycleUpdates.slice(0, firstReplacementRunningIndex).includes("idle")).toBe(false);
+  expect(acceptedTurns).toHaveLength(2);
+  expect(
+    lifecycleUpdates
+      .slice(acceptedTurns[0].stateIndex, acceptedTurns[1].stateIndex)
+      .includes("idle"),
+  ).toBe(false);
 
   allowSecondRunToEnd.resolve();
 
@@ -9342,7 +9350,10 @@ test("provider close failure still persists and emits a resumable closed agent",
     );
     const closed = waitForAgentLifecycle(manager, created.id, "closed");
 
-    await expect(manager.closeAgent(created.id)).rejects.toThrow("provider cleanup failed");
+    await expect(manager.closeAgent(created.id)).rejects.toMatchObject({
+      message: `Could not close Agent ${created.id}`,
+      cause: { message: "provider cleanup failed" },
+    });
     await closed;
     const stored = await storage.get(created.id);
     expect(stored).toMatchObject({ lastStatus: "closed" });

@@ -59,6 +59,15 @@ describe("local CLI tool catalog", () => {
           requirements: ["Python 3", "Git"],
         },
         {
+          id: "usage",
+          name: "usage",
+          description: expect.any(String),
+          source: "builtin",
+          command: "paseo tool usage",
+          usage: expect.any(String),
+          requirements: [],
+        },
+        {
           id: "summary",
           name: "Project summary",
           description: "Print a project summary",
@@ -168,7 +177,10 @@ describe("local CLI tool catalog", () => {
       expect(JSON.parse(result.stdout)).toMatchObject({
         configPath: join(explicitHome, "tools.json"),
         configError: null,
-        tools: [expect.objectContaining({ id: "pull-master", source: "builtin" })],
+        tools: [
+          expect.objectContaining({ id: "pull-master", source: "builtin" }),
+          expect.objectContaining({ id: "usage", source: "builtin" }),
+        ],
       });
     },
     30000,
@@ -179,7 +191,10 @@ describe("local CLI tool catalog", () => {
     const listing = runCli("tool", "ls", "--json");
     expect(listing.status, listing.stderr).toBe(0);
     expect(JSON.parse(listing.stdout)).toMatchObject({
-      tools: [expect.objectContaining({ id: "pull-master", source: "builtin" })],
+      tools: [
+        expect.objectContaining({ id: "pull-master", source: "builtin" }),
+        expect.objectContaining({ id: "usage", source: "builtin" }),
+      ],
       configError: expect.stringContaining("配置"),
     });
     const execution = runCli("tool", "pull-master", home, "--json");

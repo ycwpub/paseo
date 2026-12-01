@@ -17,7 +17,7 @@ import {
   getAttachmentKey,
   removeSentContextAttachments,
   removeWorkspaceAttachmentsMatching,
-} from "./workspace-cleanup";
+} from "./scoped-workspace-cleanup";
 import { useClearReviewDraft } from "@/review/store";
 
 interface WorkspaceAttachmentBindingInput {

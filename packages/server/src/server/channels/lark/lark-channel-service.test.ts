@@ -14,7 +14,12 @@ import { LarkChannelStore } from "./lark-channel-store.js";
 import { LarkDirectoryService } from "./lark-directory-service.js";
 import { LarkDirectoryStore } from "./lark-directory-store.js";
 import type { LarkSubstituteGroupPoller } from "./lark-substitute-group-poller.js";
-import type { LarkSubstitutePrivatePoller } from "./lark-substitute-private-poller.js";
+import type {
+  LarkSubstitutePrivatePoller,
+  LarkPrivateSubstituteReplyPreparationInput,
+  LarkPrivateSubstituteReplyPreparation,
+  LarkPrivateSubstituteReplyDeliveryInput,
+} from "./lark-substitute-private-poller.js";
 import type { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
@@ -22,6 +27,8 @@ import {
   DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS,
   type LarkUserOAuthStatus,
 } from "@getpaseo/protocol/messages";
+import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
+import type { LarkChannelTransport } from "./lark-channel-transport.js";
 
 function makeAgent(
   id: string,
@@ -109,6 +116,9 @@ describe("LarkChannelService", () => {
     const agents = new Map<string, ManagedAgent>();
     const archivedAtByAgent = new Map<string, string>();
     const agentManager = {
+      getPendingPermissions: vi.fn(() => []),
+      respondToPermission: vi.fn(async () => undefined),
+      cancelAgentRun: vi.fn(async () => undefined),
       subscribe: vi.fn(() => () => undefined),
       getLastAssistantMessage: vi.fn(async (agentId: string) => lastMessages.get(agentId) ?? null),
       getAgent: vi.fn((agentId: string) => agents.get(agentId) ?? makeAgent(agentId, "idle")),
@@ -121,6 +131,7 @@ describe("LarkChannelService", () => {
         return { archivedAt };
       }),
       replaceAgentRun: vi.fn(() => emptyAgentStream()),
+      steerOrReplaceActiveTurn: vi.fn(),
       streamAgent: vi.fn(() => emptyAgentStream()),
     } as unknown as AgentManager;
     const agentStorage = {
@@ -268,8 +279,636 @@ describe("LarkChannelService", () => {
     };
   }
 
+  function transportIncoming(): NormalizedLarkMessageEvent {
+    return {
+      eventId: "ev-transport",
+      messageId: "om-source",
+      chatId: "oc_1",
+      chatType: "group",
+      threadId: "omt_1",
+      rootMessageId: "om-root",
+      openId: "ou_1",
+      unionId: null,
+      text: "@Paseo help",
+      topicName: "help",
+      mentions: botMention(),
+      createTime: Date.now(),
+      displayName: "Alice",
+    } as NormalizedLarkMessageEvent;
+  }
+
+  function enableTransport(h: ReturnType<typeof createHarness>) {
+    const sent: LarkSendMessageInput[] = [];
+    let cards!: LarkCardEventHandlers;
+    h.adapter.sendMessage = vi.fn(async (_config, input) => {
+      sent.push(input);
+      return { messageId: `om-card-${sent.length}`, threadId: "omt_1" };
+    });
+    h.adapter.deleteMessage = vi.fn(async () => {});
+    h.adapter.createCard = vi.fn(async () => "card");
+    h.adapter.streamCardContent = vi.fn(async () => {});
+    h.adapter.finalizeCard = vi.fn(async () => {});
+    h.adapter.patchCard = vi.fn(async () => {});
+    vi.mocked(h.adapter.startEvents).mockImplementation(async (_config, _handler, handlers) => {
+      cards = handlers!;
+      return { close: vi.fn() };
+    });
+    return { sent, cards: () => cards };
+  }
+
+  function createCheckpointProcessor(h: ReturnType<typeof createHarness>) {
+    return h.service.createGroupMessageProcessor({
+      name: "Checkpoint processor",
+      enabled: true,
+      botId: h.botId,
+      realtime: { enabled: true, delaySeconds: 0 },
+      scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+      context: { previousMessageCount: 0, followingMessageCount: 0 },
+      filters: [],
+      aiFilterPrompt: "",
+      replyPrompt: "Answer the question",
+      autoArchiveAgent: false,
+      target: {
+        kind: "workspace",
+        provider: "codex",
+        model: null,
+        cwd: "/repo",
+        workspaceId: null,
+        projectId: null,
+      },
+    });
+  }
+
+  test.each([
+    ["normal", "plan"],
+    ["normal", "question"],
+    ["processor", "plan"],
+    ["processor", "question"],
+  ] as const)(
+    "retains the %s group relay across two %s checkpoints and callback idles",
+    async (relayType, kind) => {
+      const h = createHarness();
+      const transport = enableTransport(h);
+      const processor = relayType === "processor" ? createCheckpointProcessor(h) : null;
+      await h.service.start();
+      await h.service.handleIncomingEvent(h.botId, {
+        ...transportIncoming(),
+        senderType: "user",
+        ...(processor ? { mentions: [] } : {}),
+      });
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+      for (const checkpoint of [1, 2]) {
+        await h.emitAgentState("agent-created", "running");
+        const request = {
+          id: `checkpoint-${checkpoint}`,
+          provider: "codex" as const,
+          kind,
+          name: "Approve",
+          ...(kind === "question"
+            ? {
+                input: {
+                  questions: [
+                    { header: "Scope", question: "Proceed?", options: [{ label: "Yes" }] },
+                  ],
+                },
+              }
+            : {}),
+        };
+        vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
+        await h.emitAgentEvent({
+          type: "agent_stream",
+          agentId: "agent-created",
+          event: { type: "permission_requested", provider: "codex", request },
+        });
+        h.lastMessages.set("agent-created", `Plan ${checkpoint}`);
+        await h.emitAgentEvent({
+          type: "agent_stream",
+          agentId: "agent-created",
+          event: { type: "turn_completed", provider: "codex", turnId: `plan-${checkpoint}` },
+        });
+        await h.emitAgentState("agent-created", "idle");
+        expect(transport.sent).toHaveLength(checkpoint);
+        vi.mocked(h.agentManager.respondToPermission).mockImplementationOnce(async () => {
+          vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([]);
+          await h.emitAgentState("agent-created", "idle");
+          return { followUpPrompt: `Continue ${checkpoint}` };
+        });
+        const card = JSON.parse(transport.sent[checkpoint - 1]!.content);
+        const value =
+          kind === "question"
+            ? card.body.elements
+                .find((element: { tag: string }) => element.tag === "form")
+                .elements.find((element: { tag: string }) => element.tag === "button").behaviors[0]
+                .value
+            : card.body.elements.find((element: { tag: string }) => element.tag === "column_set")
+                .columns[0].elements[0].behaviors[0].value;
+        expect(
+          await transport.cards().onCardAction({
+            appId: "cli_test",
+            chatId: "oc_1",
+            userOpenId: processor ? "ou_substitute" : "ou_1",
+            messageId: `om-card-${checkpoint}`,
+            value,
+            formValue: kind === "question" ? { q0: "Yes" } : {},
+          }),
+        ).toMatchObject({ toast: { type: "success" } });
+        expect(transport.sent).toHaveLength(checkpoint);
+        expect(h.agentManager.respondToPermission).toHaveBeenLastCalledWith(
+          "agent-created",
+          request.id,
+          expect.objectContaining({ behavior: "allow" }),
+        );
+        expect(h.agentManager.streamAgent).toHaveBeenLastCalledWith(
+          "agent-created",
+          `Continue ${checkpoint}`,
+          expect.objectContaining({
+            invocationAttribution: expect.objectContaining({ messageId: "om-source" }),
+          }),
+        );
+        await h.emitAgentState("agent-created", "idle");
+        expect(transport.sent).toHaveLength(checkpoint);
+        expect(h.agentManager.getLastAssistantMessage).toHaveBeenCalledTimes(processor ? 1 : 0);
+        if (processor)
+          expect(h.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe("running");
+      }
+      await h.emitAgentState("agent-created", "running");
+      h.lastMessages.set("agent-created", "Actual answer after both checkpoints");
+      await h.emitAgentState("agent-created", "idle");
+      expect(transport.sent).toHaveLength(3);
+      expect(JSON.parse(transport.sent[2]!.content).text).toContain(
+        "Actual answer after both checkpoints",
+      );
+      if (processor)
+        expect(h.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe("completed");
+      await h.service.stop();
+    },
+  );
+
+  test.each(["normal", "processor"] as const)(
+    "keeps the replacement %s relay stream and receipt after a delayed policy skip",
+    async (relayType) => {
+      const h = createHarness();
+      const transport = enableTransport(h);
+      const processor = relayType === "processor" ? createCheckpointProcessor(h) : null;
+      const source = {
+        ...transportIncoming(),
+        senderType: "user",
+        ...(processor ? { mentions: [] } : {}),
+      };
+      await h.service.start();
+      await h.service.handleIncomingEvent(h.botId, source);
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+      await h.emitAgentState("agent-created", "running");
+      let finishLookup!: (message: string) => void;
+      vi.mocked(h.agentManager.getLastAssistantMessage).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishLookup = resolve;
+          }),
+      );
+      const oldCompletion = h.emitAgentState("agent-created", "idle");
+      await vi.waitFor(() => expect(finishLookup).toBeTypeOf("function"));
+      await h.service.handleIncomingEvent(h.botId, {
+        ...source,
+        eventId: "ev-replacement",
+        messageId: "om-replacement",
+      });
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(2));
+      const context = h.service.getCurrentLarkInvocationContext("agent-created")!;
+      const bridge = (h.service as unknown as { transport: LarkChannelTransport }).transport;
+      // Processor output is normally buffered; exercise discard against an owned stream too.
+      if (processor) bridge.register(context, "om-root", "oauth", (text) => text);
+      await h.emitAgentEvent({
+        type: "agent_stream",
+        agentId: "agent-created",
+        event: { type: "turn_started", provider: "codex", turnId: "replacement-turn" },
+      });
+      await h.emitAgentState("agent-created", "running");
+      await h.emitAgentEvent({
+        type: "agent_stream",
+        agentId: "agent-created",
+        event: {
+          type: "timeline",
+          provider: "codex",
+          turnId: "replacement-turn",
+          item: { type: "assistant_message", text: "Replacement draft" },
+        },
+      });
+      const target = {
+        botId: h.botId,
+        appId: "cli_test",
+        chatId: "oc_1",
+        sourceChatId: "oc_1",
+        sourceMessageId: "om-replacement",
+        deliveryId: `agent-created:${context.invocationId}:card`,
+      };
+      const receipt = bridge.conversation.getReceipt(target);
+      expect(receipt).toMatchObject({ status: "sent", messageId: "om-card-1" });
+      finishLookup("<paseo-no-substitute-answer />");
+      await oldCompletion;
+      expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
+      expect(bridge.conversation.getReceipt(target)).toEqual(receipt);
+      h.lastMessages.set("agent-created", "Replacement answer");
+      await h.emitAgentState("agent-created", "idle");
+      expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+      expect(transport.sent).toHaveLength(1);
+      expect(h.adapter.streamCardContent).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "card",
+        "Replacement answer",
+        expect.any(Number),
+        expect.any(String),
+      );
+      await h.service.stop();
+    },
+  );
+
+  test("wires pending permission cards to the current paired user and same request", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    const request = { id: "req", provider: "claude" as const, kind: "tool" as const, name: "Run" };
+    vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "permission_requested", provider: "claude", request },
+    });
+    expect(transport.sent).toHaveLength(1);
+    const value = JSON.parse(transport.sent[0]!.content).body.elements[1].columns[0].elements[0]
+      .behaviors[0].value;
+    const action = {
+      appId: "cli_test",
+      chatId: "oc_1",
+      userOpenId: "ou_1",
+      messageId: "om-card-1",
+      value,
+      formValue: {},
+    };
+    expect(
+      await transport.cards().onCardAction({ ...action, userOpenId: "ou-other" }),
+    ).toMatchObject({ toast: { type: "error" } });
+    expect(await transport.cards().onCardAction(action)).toMatchObject({
+      toast: { type: "success" },
+    });
+    expect(h.agentManager.respondToPermission).toHaveBeenCalledExactlyOnceWith(
+      "agent-created",
+      "req",
+      { behavior: "allow", selectedActionId: "allow" },
+    );
+    await h.service.stop();
+  });
+
+  test("streams the actual turn and finalizes the same card with existing user mention routing", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_started", provider: "claude", turnId: "turn-1" },
+    });
+    for (const text of ["<!-- paseo:lark-route=", "user -->Answer"]) {
+      await h.emitAgentEvent({
+        type: "agent_stream",
+        agentId: "agent-created",
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "turn-1",
+          item: { type: "assistant_message", text },
+        },
+      });
+    }
+    h.lastMessages.set("agent-created", "<!-- paseo:lark-route=user -->Answer");
+    await h.emitAgentState("agent-created", "idle");
+    expect(transport.sent).toHaveLength(1);
+    expect(h.adapter.streamCardContent).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "card",
+      '<at user_id="ou_1"></at> Answer',
+      expect.any(Number),
+      expect.any(String),
+    );
+    expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("retains a plan checkpoint binding through turn completion and idle for its original callback", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    const request = {
+      id: "plan-checkpoint",
+      provider: "codex" as const,
+      kind: "plan" as const,
+      name: "Approve plan",
+    };
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentState("agent-created", "running");
+    vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "permission_requested", provider: "codex", request },
+    });
+    h.lastMessages.set("agent-created", "The plan is ready");
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_completed", provider: "codex", turnId: "plan-turn" },
+    });
+    await h.emitAgentState("agent-created", "idle");
+    vi.mocked(h.agentManager.respondToPermission).mockResolvedValueOnce({
+      followUpPrompt: "Implement the approved plan",
+    });
+    const value = JSON.parse(transport.sent[0]!.content).body.elements[1].columns[0].elements[0]
+      .behaviors[0].value;
+    expect(
+      await transport.cards().onCardAction({
+        appId: "cli_test",
+        chatId: "oc_1",
+        userOpenId: "ou_1",
+        messageId: "om-card-1",
+        value,
+        formValue: {},
+      }),
+    ).toMatchObject({ toast: { type: "success" } });
+    expect(h.agentManager.respondToPermission).toHaveBeenCalledTimes(1);
+    expect(h.agentManager.streamAgent).toHaveBeenLastCalledWith(
+      "agent-created",
+      "Implement the approved plan",
+      expect.objectContaining({
+        invocationAttribution: expect.objectContaining({
+          source: "lark",
+          invocationId: h.service.getCurrentLarkInvocationContext("agent-created")!.invocationId,
+          messageId: "om-source",
+        }),
+      }),
+    );
+    expect(transport.sent).toHaveLength(1);
+    vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([]);
+    await h.emitAgentState("agent-created", "running");
+    h.lastMessages.set("agent-created", "Implemented");
+    await h.emitAgentState("agent-created", "idle");
+    expect(transport.sent).toHaveLength(2);
+    await h.service.stop();
+  });
+
+  test("suppresses a partial answer after terminal turn cancellation and idle", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_started", provider: "claude", turnId: "cancel-turn" },
+    });
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "cancel-turn",
+        item: { type: "assistant_message", text: "partial" },
+      },
+    });
+    h.lastMessages.set("agent-created", "partial");
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_canceled", provider: "claude", turnId: "cancel-turn", reason: "user" },
+    });
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+    expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(expect.anything(), "om-card-1");
+    expect(transport.sent).toHaveLength(1);
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("keeps a fresh invocation and pending relay through an old turn cancellation before its start", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_started", provider: "claude", turnId: "old-turn" },
+    });
+    h.agents.get("agent-created")!.activeForegroundTurnId = "old-turn";
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      eventId: "ev-new",
+      messageId: "om-new",
+    });
+    expect(h.service.getCurrentLarkInvocationContext("agent-created")!.messageId).toBe("om-new");
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_canceled", provider: "claude", turnId: "old-turn", reason: "user" },
+    });
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_started", provider: "claude", turnId: "new-turn" },
+    });
+    await h.emitAgentState("agent-created", "running");
+    h.lastMessages.set("agent-created", "Fresh answer");
+    await h.emitAgentState("agent-created", "idle");
+    expect(transport.sent).toHaveLength(1);
+    expect(JSON.parse(transport.sent[0]!.content).text).toContain("Fresh answer");
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("source recall cancels only its active turn and suppresses late completion", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_started", provider: "claude", turnId: "turn-1" },
+    });
+    const agent = h.agents.get("agent-created")!;
+    agent.activeForegroundTurnId = "turn-1";
+    await transport.cards().onMessageDeleted!({
+      appId: "cli_test",
+      chatId: "oc_1",
+      messageId: "om-source",
+    });
+    expect(h.agentManager.cancelAgentRun).toHaveBeenCalledExactlyOnceWith("agent-created", {
+      expectedTurnId: "turn-1",
+    });
+    h.lastMessages.set("agent-created", "late answer");
+    await h.emitAgentState("agent-created", "idle");
+    expect(transport.sent).toHaveLength(0);
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("source recall during final message lookup cannot fall through to a legacy send", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentState("agent-created", "running");
+    let release!: (text: string) => void;
+    vi.mocked(h.agentManager.getLastAssistantMessage).mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const finishing = h.emitAgentState("agent-created", "idle");
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    await transport.cards().onMessageDeleted!({
+      appId: "cli_test",
+      chatId: "oc_1",
+      messageId: "om-source",
+    });
+    release("late");
+    await finishing;
+    expect(transport.sent).toHaveLength(0);
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("terminal cancellation during final lookup cannot fall through to legacy delivery", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentState("agent-created", "running");
+    let release!: (text: string) => void;
+    vi.mocked(h.agentManager.getLastAssistantMessage).mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const finishing = h.emitAgentState("agent-created", "idle");
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_canceled", provider: "claude", turnId: "turn", reason: "user" },
+    });
+    release("canceled partial");
+    await finishing;
+    expect(transport.sent).toHaveLength(0);
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("recalled late completion cannot use legacy delivery after a replacement is released", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentState("agent-created", "running");
+    let release!: (text: string) => void;
+    vi.mocked(h.agentManager.getLastAssistantMessage).mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const finishing = h.emitAgentState("agent-created", "idle");
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    await transport.cards().onMessageDeleted!({
+      appId: "cli_test",
+      chatId: "oc_1",
+      messageId: "om-source",
+    });
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      eventId: "ev-replacement",
+      messageId: "om-replacement",
+    });
+    await h.emitAgentState("agent-created", "running");
+    h.lastMessages.set("agent-created", "Replacement answer");
+    await h.emitAgentState("agent-created", "idle");
+    expect(transport.sent).toHaveLength(1);
+    const bridge = (h.service as unknown as { transport: LarkChannelTransport }).transport;
+    expect(
+      bridge.conversation.isSourceRevoked({
+        botId: h.botId,
+        appId: "cli_test",
+        chatId: "oc_1",
+        sourceMessageId: "om-source",
+        deliveryId: "recalled-completion",
+      }),
+    ).toBe(true);
+    release("Recalled answer");
+    await finishing;
+    expect(transport.sent).toHaveLength(1);
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("source recall never cancels a newer foreground turn", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_started", provider: "claude", turnId: "old" },
+    });
+    h.agents.get("agent-created")!.activeForegroundTurnId = "new";
+    await transport.cards().onMessageDeleted!({
+      appId: "cli_test",
+      chatId: "oc_1",
+      messageId: "om-source",
+    });
+    expect(h.agentManager.cancelAgentRun).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("source recall while an Agent is being created prevents starting the prompt", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    let release!: () => void;
+    const original = vi.mocked(h.createAgent).getMockImplementation()!;
+    vi.mocked(h.createAgent).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return original(...args);
+    });
+    const creating = h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    await transport.cards().onMessageDeleted!({
+      appId: "cli_test",
+      chatId: "oc_1",
+      messageId: "om-source",
+    });
+    release();
+    await creating;
+    expect(h.agentManager.streamAgent).not.toHaveBeenCalled();
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(transport.sent).toHaveLength(0);
+    await h.service.stop();
+  });
+
   test("redelivers the completed answer when a substitute task Agent asks to resend to Lark", async () => {
     const harness = createHarness();
+    const transport = enableTransport(harness);
     const mode = harness.service.createSubstituteMode({
       name: "工作替身",
       enabled: false,
@@ -336,6 +975,15 @@ describe("LarkChannelService", () => {
       title: "原问题",
       now: "2026-09-10T00:00:00.000Z",
     });
+    harness.store.recordThreadConversation(harness.botId, {
+      chatId: "oc_other",
+      threadId: "omt_other",
+      rootMessageId: "om_other",
+      userId: "lark-user:ou_1",
+      agentId: "agent-substitute",
+      title: "Unrelated conversation",
+      now: "2026-09-10T00:00:01.000Z",
+    });
     const activeAgent = makeAgent("agent-substitute", "running");
     harness.agents.set(activeAgent.id, activeAgent);
     harness.lastMessages.set("agent-substitute", "旧回答");
@@ -368,11 +1016,37 @@ describe("LarkChannelService", () => {
       },
     });
 
-    expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
+    expect(harness.adapter.sendMessage).toHaveBeenCalledWith(
       expect.anything(),
-      "om_original",
-      '<at user_id="ou_1"></at> 【代答】这是修正后的最终回答。',
+      expect.objectContaining({
+        replyMessageId: "om_original",
+        content: JSON.stringify({
+          text: '<at user_id="ou_1"></at> 【代答】这是修正后的最终回答。',
+        }),
+        uuid: expect.any(String),
+      }),
     );
+    const duplicate = await harness.service.replyToSubstituteConversation(
+      "agent-substitute",
+      "<!-- paseo:lark-route=user -->\n这是修正后的最终回答。",
+    );
+    expect(duplicate.messageId).toBe("om-card-1");
+    expect(transport.sent).toHaveLength(1);
+    await harness.service.start();
+    await transport.cards().onMessageDeleted!({
+      appId: "cli_test",
+      chatId: "oc_1",
+      messageId: "om_original",
+    });
+    await expect(
+      harness.service.replyToSubstituteConversation(
+        "agent-substitute",
+        "must not reply to a recalled source",
+      ),
+    ).rejects.toThrow();
+    expect(transport.sent).toHaveLength(1);
+    expect(harness.adapter.replyInThread).not.toHaveBeenCalled();
+    await harness.service.stop();
   });
 
   test("uses a thread root message as the reply anchor for existing Lark topics", async () => {
@@ -1354,6 +2028,163 @@ describe("LarkChannelService", () => {
     expect(harness.agentManager.archiveAgent).toHaveBeenCalledTimes(2);
   });
 
+  test.each(["plan", "question"] as const)(
+    "retains a private %s checkpoint callback until the actual answer is ready",
+    async (kind) => {
+      const h = createHarness({ withPrivatePoller: true });
+      const transport = enableTransport(h);
+      const mode = h.service.createSubstituteMode({
+        name: "Private checkpoint",
+        enabled: false,
+        botId: h.botId,
+        privateScan: {
+          enabled: true,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
+        },
+        groupScan: {
+          enabled: false,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
+        },
+        disclosure: { enabled: false, prompt: "" },
+        customPrompt: "",
+        delaySeconds: 0,
+        autoArchiveAgent: false,
+        activeTimeRanges: [],
+        audienceAllowlist: [],
+        audienceDenylist: [],
+        questionAllowlist: [],
+        questionDenylist: [],
+        allowlist: [],
+        denylist: [],
+        target: {
+          kind: "workspace",
+          provider: "codex",
+          model: null,
+          cwd: "/repo",
+          workspaceId: null,
+        },
+      });
+      const source = {
+        ...transportIncoming(),
+        chatType: "p2p",
+        threadId: null,
+        rootMessageId: null,
+        mentions: [],
+      };
+      const privateReplies = h.service as unknown as {
+        preparePrivateSubstituteReply(
+          input: LarkPrivateSubstituteReplyPreparationInput,
+        ): Promise<LarkPrivateSubstituteReplyPreparation>;
+        deliverPrivateSubstituteReply(
+          input: LarkPrivateSubstituteReplyDeliveryInput,
+        ): Promise<void>;
+      };
+      await h.service.start();
+      const preparing = privateReplies.preparePrivateSubstituteReply({
+        botId: h.botId,
+        modeId: mode.id,
+        matchedMode: {
+          mode,
+          substituteUser: { openId: "ou_substitute", name: "Substitute", email: null },
+          questionAllowRules: [],
+          questionDenyRules: [],
+          groupAllowRules: [],
+          groupDenyRules: [],
+          groupContext: null,
+        },
+        event: source,
+        supplementalEvents: [],
+      });
+      const settled = vi.fn();
+      void preparing.then(settled);
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+      await h.emitAgentState("agent-created", "running");
+      const request = {
+        id: "private-checkpoint",
+        provider: "codex" as const,
+        kind,
+        name: "Approve",
+        ...(kind === "question"
+          ? {
+              input: {
+                questions: [{ header: "Scope", question: "Proceed?", options: [{ label: "Yes" }] }],
+              },
+            }
+          : {}),
+      };
+      vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
+      await h.emitAgentEvent({
+        type: "agent_stream",
+        agentId: "agent-created",
+        event: { type: "permission_requested", provider: "codex", request },
+      });
+      h.lastMessages.set("agent-created", "The plan is ready");
+      await h.emitAgentEvent({
+        type: "agent_stream",
+        agentId: "agent-created",
+        event: { type: "turn_completed", provider: "codex", turnId: "plan-turn" },
+      });
+      await h.emitAgentState("agent-created", "idle");
+      expect(settled).not.toHaveBeenCalled();
+      expect(h.service.listSubstituteTasks(mode.id)[0]!.status).toBe("running");
+      expect(transport.sent).toHaveLength(1);
+      const card = JSON.parse(transport.sent[0]!.content);
+      const buttons = card.body.elements.find(
+        (element: { tag: string }) => element.tag === "column_set",
+      );
+      const value = buttons.columns[0].elements[0].behaviors[0].value;
+      vi.mocked(h.agentManager.respondToPermission).mockResolvedValueOnce({
+        followUpPrompt: "Produce the actual answer",
+      });
+      expect(
+        await transport.cards().onCardAction({
+          appId: "cli_test",
+          chatId: source.chatId,
+          userOpenId: "ou_substitute",
+          messageId: "om-card-1",
+          value,
+          formValue: kind === "question" ? { q0: "Yes" } : {},
+        }),
+      ).toMatchObject({ toast: { type: "success" } });
+      expect(h.agentManager.respondToPermission).toHaveBeenCalledTimes(1);
+      expect(h.agentManager.streamAgent).toHaveBeenLastCalledWith(
+        "agent-created",
+        "Produce the actual answer",
+        expect.objectContaining({
+          invocationAttribution: expect.objectContaining({ messageId: source.messageId }),
+        }),
+      );
+      vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([]);
+      await h.emitAgentState("agent-created", "idle");
+      expect(settled).not.toHaveBeenCalled();
+      await h.emitAgentState("agent-created", "running");
+      h.lastMessages.set("agent-created", "Actual answer");
+      await h.emitAgentState("agent-created", "idle");
+      const prepared = await preparing;
+      expect(prepared).toMatchObject({ kind: "answer", text: "Actual answer" });
+      if (prepared.kind !== "answer") throw new Error("Expected private answer");
+      await privateReplies.deliverPrivateSubstituteReply({
+        botId: h.botId,
+        relayChatId: "oc-private-relay",
+        forwardedMessageId: "om-forwarded",
+        source,
+        prepared,
+      });
+      expect(transport.sent).toHaveLength(2);
+      expect(transport.sent[1]).toMatchObject({
+        chatId: "oc-private-relay",
+        replyMessageId: "om-forwarded",
+      });
+      expect(JSON.parse(transport.sent[1]!.content).text).toContain("Actual answer");
+      expect(h.service.listSubstituteTasks(mode.id)[0]!.status).toBe("completed");
+      await h.service.stop();
+    },
+  );
+
   test("does not forward a private message when the agent rejects it by question policy", async () => {
     const harness = createHarness({ withPrivatePoller: true });
     const createTime = Date.now() - 20 * 60 * 1_000;
@@ -1778,7 +2609,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.listThreadMessages).toHaveBeenCalledWith(
       expect.anything(),
       "omt_topic",
-      { pageSize: 0 },
+      { pageSize: 100, sortType: "ByCreateTimeDesc" },
     );
     expect(harness.agentManager.streamAgent).toHaveBeenCalled();
     const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls.at(-1)?.[1];
@@ -1915,7 +2746,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.listThreadMessages).toHaveBeenCalledWith(
       expect.anything(),
       "omt_resolved",
-      { pageSize: 0 },
+      { pageSize: 100, sortType: "ByCreateTimeDesc" },
     );
     expect(harness.agentManager.streamAgent).toHaveBeenCalled();
     const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls.at(-1)?.[1];
@@ -1983,7 +2814,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.listThreadMessages).toHaveBeenCalledWith(
       expect.anything(),
       "omt_from_get",
-      { pageSize: 0 },
+      { pageSize: 100, sortType: "ByCreateTimeDesc" },
     );
     expect(harness.agentManager.streamAgent).toHaveBeenCalled();
     const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls.at(-1)?.[1];
@@ -2976,7 +3807,20 @@ describe("LarkChannelService", () => {
     expect(substitutePrompt).toContain("1+1等于几？");
     expect(substitutePrompt).toContain("<local_substitute_relay>");
     expect(substitutePrompt).toContain("Answer the current question directly");
-    expect(substitutePrompt).not.toContain("请把问题转发给袁昌旺，而不是直接回答。");
+    expect(substitutePrompt).toContain("请把问题转发给袁昌旺，而不是直接回答。");
+    expect(harness.adapter.listThreadMessages).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appId: "cli_test" }),
+      "omt_local_substitute",
+      { pageSize: 100, sortType: "ByCreateTimeDesc" },
+    );
+    expect(harness.service.getCurrentLarkInvocationContext("agent-created")).toMatchObject({
+      receivingBotId: substituteBot.id,
+      receivingAppId: "cli_substitute",
+      historyBotId: harness.botId,
+      historyAppId: "cli_test",
+      threadId: "omt_local_substitute",
+      rootMessageId: "om_local_substitute_root",
+    });
 
     harness.lastMessages.set("agent-created", "<!-- paseo:lark-route=user -->\n代袁昌旺回复：2。");
     await harness.emitAgentState("agent-created", "running");

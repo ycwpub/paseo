@@ -83,13 +83,13 @@ import { AgentControlTrigger } from "@/composer/agent-controls/control";
 import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
 import {
   useAgentProfileEditor,
-  useAgentProfilePicker,
   type AgentProfileApplyTarget,
   type AgentProfileEditorControls,
   type AgentProfilePicker,
   type AgentProfileSeed,
   type DraftAgentProfileControls,
 } from "@/agent-profiles";
+import { useAgentProfilePicker } from "@/agent-profiles/defaults/use-profile-default-picker";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
 interface AgentControlOption {

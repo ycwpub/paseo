@@ -1,0 +1,398 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import pino from "pino";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentManager } from "../../agent/agent-manager.js";
+import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
+import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
+import type { LarkInvocationContext } from "./lark-invocation-context.js";
+import { LarkChannelTransport } from "./lark-channel-transport.js";
+import type { LarkSendMessageInput } from "./lark-transport-types.js";
+
+const dirs: string[] = [];
+afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+
+function harness() {
+  const home = mkdtempSync(path.join(tmpdir(), "lark-bridge-"));
+  dirs.push(home);
+  let current: LarkInvocationContext = Object.freeze({
+    invocationId: "invocation",
+    agentId: "agent",
+    receivingBotId: "bot",
+    receivingAppId: "app",
+    historyBotId: "bot",
+    historyAppId: "app",
+    userId: "user",
+    userOpenId: "ou-user",
+    chatId: "chat",
+    threadId: "thread",
+    rootMessageId: "root",
+    messageId: "source",
+    quotedMessageId: null,
+    beforeTime: null,
+    expiresAt: Date.now() + 60_000,
+  });
+  const config = { appId: "app", appSecret: "secret", enabled: true } as StoredLarkChannelConfig;
+  const adapter = {
+    startEvents: vi.fn(),
+    sendMessage: vi.fn(async (_config: StoredLarkChannelConfig, _input: LarkSendMessageInput) => ({
+      messageId: "owned",
+      threadId: "thread",
+    })),
+    createCard: vi.fn(async () => "card"),
+    streamCardContent: vi.fn(async () => {}),
+    finalizeCard: vi.fn(async () => {}),
+    patchCard: vi.fn(async () => {}),
+    deleteMessage: vi.fn(async (_config: StoredLarkChannelConfig, _messageId: string) => {}),
+  };
+  const manager = {
+    subscribe: vi.fn(),
+    getPendingPermissions: vi.fn(() => []),
+    getAgent: vi.fn((): { activeForegroundTurnId: string | null } => ({
+      activeForegroundTurnId: null,
+    })),
+    cancelAgentRun: vi.fn(async () => {}),
+  };
+  const onCancelled = vi.fn();
+  const bridge = new LarkChannelTransport({
+    paseoHome: home,
+    adapter: adapter as unknown as LarkChannelClientAdapter,
+    agentManager: manager as unknown as AgentManager,
+    logger: pino({ level: "silent" }),
+    currentContext: () => current,
+    config: () => config,
+    authorizedOpenId: () => "ou-user",
+    onCancelled,
+  });
+  const timeline = (text: string, turnId = "turn") =>
+    bridge.handleAgentEvent({
+      type: "agent_stream",
+      agentId: "agent",
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId,
+        item: { type: "assistant_message", text },
+      },
+    });
+  return {
+    bridge,
+    adapter,
+    manager,
+    onCancelled,
+    config,
+    context: () => current,
+    replaceContext: () => {
+      current = { ...current, invocationId: "new", messageId: "new-source" };
+    },
+    timeline,
+  };
+}
+
+describe("Lark channel transport lifecycle", () => {
+  it("does not discard a replacement stream for an older source", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    const source = h.context().messageId;
+    h.replaceContext();
+    h.bridge.register(h.context(), "new-root", "sender", (text) => text);
+    await h.timeline("replacement draft");
+    const target = {
+      botId: "bot",
+      appId: "app",
+      chatId: "chat",
+      sourceChatId: "chat",
+      sourceMessageId: "new-source",
+      deliveryId: "agent:new:card",
+    };
+    const receipt = h.bridge.conversation.getReceipt(target);
+    expect(receipt).toMatchObject({ status: "sent", messageId: "owned" });
+    await h.bridge.discard("agent", false, source);
+    expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
+    expect(h.bridge.conversation.getReceipt(target)).toEqual(receipt);
+    expect(await h.bridge.complete("agent", "replacement final", "new-source")).toMatchObject({
+      messageId: "owned",
+    });
+    expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+    await h.bridge.close();
+  });
+
+  it("suppresses in-flight finalization and preserves a replacement registered during discard", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    let finishSend!: (result: { messageId: string; threadId: string }) => void;
+    h.adapter.sendMessage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSend = resolve;
+        }),
+    );
+    const drafting = h.timeline("old draft");
+    await vi.waitFor(() => expect(finishSend).toBeTypeOf("function"));
+    const completing = h.bridge.complete("agent", "old final", "source");
+    const discarding = h.bridge.discard("agent");
+    h.replaceContext();
+    h.bridge.register(h.context(), "new-root", "sender", (text) => text);
+    await h.timeline("replacement draft", "new-turn");
+    finishSend({ messageId: "old-card", threadId: "thread" });
+    await Promise.all([drafting, discarding]);
+    expect(await completing).toBeNull();
+    expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+    expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "old-card");
+    expect(await h.bridge.complete("agent", "replacement final", "new-source")).toMatchObject({
+      messageId: "owned",
+    });
+    expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+    await h.bridge.close();
+  });
+
+  it.each([false, true])(
+    "ignores an old cancellation before the replacement turn starts (released: %s)",
+    async (released) => {
+      const h = harness();
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      h.manager.getAgent.mockReturnValue({ activeForegroundTurnId: "turn" });
+      if (released) await h.bridge.release("agent", "source");
+      h.replaceContext();
+      h.bridge.register(h.context(), "new-root", "sender", (text) => text);
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_canceled", provider: "claude", turnId: "turn", reason: "user" },
+      });
+      expect(h.onCancelled).not.toHaveBeenCalled();
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "new-turn" },
+      });
+      await h.timeline("new draft", "new-turn");
+      expect(await h.bridge.complete("agent", "new answer", "new-source")).toMatchObject({
+        messageId: "owned",
+      });
+      expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+      await h.bridge.close();
+    },
+  );
+
+  it("retains a replacement binding when old source recall finishes cancellation late", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "sender");
+    await h.bridge.handleAgentEvent({
+      type: "agent_stream",
+      agentId: "agent",
+      event: { type: "turn_started", provider: "claude", turnId: "turn" },
+    });
+    h.manager.getAgent.mockReturnValue({ activeForegroundTurnId: "turn" });
+    let finishCancel!: () => void;
+    h.manager.cancelAgentRun.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishCancel = resolve;
+        }),
+    );
+    const recalling = h.bridge.handleMessageDeleted("bot", {
+      appId: "app",
+      chatId: "chat",
+      messageId: "source",
+    });
+    expect(h.manager.cancelAgentRun).toHaveBeenCalledExactlyOnceWith("agent", {
+      expectedTurnId: "turn",
+    });
+    h.replaceContext();
+    h.bridge.register(h.context(), "new-root", "sender", (text) => text);
+    finishCancel();
+    await recalling;
+    await h.bridge.handleAgentEvent({
+      type: "agent_stream",
+      agentId: "agent",
+      event: { type: "turn_started", provider: "claude", turnId: "new-turn" },
+    });
+    await h.timeline("new draft", "new-turn");
+    expect(h.adapter.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      h.config,
+      expect.objectContaining({ replyMessageId: "new-root" }),
+    );
+    expect(await h.bridge.complete("agent", "new answer", "new-source")).toMatchObject({
+      messageId: "owned",
+    });
+    await h.bridge.close();
+  });
+
+  it("halts an unfinished card when releasing a disabled delivery", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    await h.timeline("draft");
+    h.config.enabled = false;
+    expect(await h.bridge.complete("agent", "final")).toBeNull();
+    await h.bridge.release("agent", "source");
+    expect(
+      (h.bridge.conversation as unknown as { streams: Map<string, unknown> }).streams.size,
+    ).toBe(0);
+    expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+    await h.bridge.close();
+  });
+
+  it("does not release a newer invocation when an older completion finishes late", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    h.replaceContext();
+    h.bridge.register(h.context(), "new-root", "sender", (text) => text);
+    expect(await h.bridge.complete("agent", "old", "source")).toBeNull();
+    await h.bridge.release("agent", "source");
+    await h.timeline("new");
+    expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+    await h.bridge.close();
+  });
+
+  it("uses legacy patch fallback on CardKit create failure without a second send", async () => {
+    const h = harness();
+    h.adapter.createCard.mockRejectedValue(new Error("scope"));
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    await h.timeline("draft");
+    expect(await h.bridge.complete("agent", "final")).toMatchObject({ messageId: "owned" });
+    expect(h.adapter.patchCard).toHaveBeenLastCalledWith(h.config, "owned", expect.anything());
+    expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+    await h.bridge.close();
+  });
+
+  it("withholds split internal markers and never publishes a policy skip answer", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "oauth", (text) => text);
+    await h.timeline("<paseo-no-substitute-");
+    await h.timeline("answer />");
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+    await h.bridge.discard("agent");
+    await h.bridge.close();
+  });
+
+  it("revokes an overflowing partial card and sends the complete chunked final answer", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    await h.timeline("draft");
+    const text = "a".repeat(40_000);
+    await h.timeline(text);
+    expect(await h.bridge.complete("agent", text)).toMatchObject({ messageId: "owned" });
+    expect(h.adapter.deleteMessage).toHaveBeenCalledTimes(1);
+    expect(h.adapter.sendMessage.mock.calls.length).toBeGreaterThan(2);
+    await h.bridge.close();
+  });
+
+  it("delivers a private answer in the relay chat while retaining its source recall ownership", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "oauth");
+    await h.bridge.complete("agent", "answer", "source", {
+      chatId: "relay",
+      replyMessageId: "forwarded",
+    });
+    expect(h.adapter.sendMessage).toHaveBeenLastCalledWith(
+      h.config,
+      expect.objectContaining({ chatId: "relay", replyMessageId: "forwarded" }),
+    );
+    await h.bridge.conversation.handleMessageDeleted("bot", h.config, {
+      appId: "app",
+      chatId: "chat",
+      messageId: "source",
+    });
+    expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "owned");
+    await h.bridge.close();
+  });
+
+  it.each(["turn", "replacement"])(
+    "recalling response chunk two stops multipart delivery with a %s turn guard",
+    async (activeTurn) => {
+      const h = harness();
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.handleAgentEvent({
+        type: "agent_stream",
+        agentId: "agent",
+        event: { type: "turn_started", provider: "claude", turnId: "turn" },
+      });
+      h.manager.getAgent.mockReturnValue({ activeForegroundTurnId: activeTurn });
+      let release!: (value: { messageId: string; threadId: string }) => void;
+      let sends = 0;
+      h.adapter.sendMessage.mockImplementation(async () => {
+        const index = ++sends;
+        if (index === 3)
+          return new Promise((resolve) => {
+            release = resolve;
+          });
+        return { messageId: `chunk-${index}`, threadId: "thread" };
+      });
+      const completing = h.bridge.complete("agent", "x".repeat(40_000));
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      const event = { appId: "app", chatId: "chat", messageId: "chunk-2" };
+      const recalling = Promise.all([
+        h.bridge.conversation.handleMessageDeleted("bot", h.config, event),
+        h.bridge.handleMessageDeleted("bot", event),
+      ]);
+      await vi.waitFor(() => {
+        if (activeTurn === "turn") expect(h.manager.cancelAgentRun).toHaveBeenCalledTimes(1);
+        else expect(h.manager.cancelAgentRun).not.toHaveBeenCalled();
+      });
+      release({ messageId: "chunk-3", threadId: "thread" });
+      await recalling;
+      expect(await completing).toBeNull();
+      expect(sends).toBe(3);
+      if (activeTurn === "turn")
+        expect(h.manager.cancelAgentRun).toHaveBeenCalledWith("agent", { expectedTurnId: "turn" });
+      expect(h.adapter.deleteMessage.mock.calls.map((call) => call[1]).sort()).toEqual([
+        "chunk-1",
+        "chunk-3",
+      ]);
+      await h.bridge.close();
+    },
+  );
+
+  it("recovers the original stream UUID after an ambiguous send before revoking and splitting a 40k final", async () => {
+    const h = harness();
+    const uuids: string[] = [];
+    h.adapter.sendMessage.mockImplementation(async (_config, input) => {
+      uuids.push(input.uuid);
+      if (uuids.length === 1) throw new Error("unknown initial send");
+      if (input.msgType === "interactive") return { messageId: "initial-card", threadId: "thread" };
+      return { messageId: `chunk-${uuids.length}`, threadId: "thread" };
+    });
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    await h.timeline("partial");
+    expect(await h.bridge.complete("agent", "x".repeat(40_000))).toMatchObject({
+      messageId: "chunk-3",
+    });
+    expect(uuids[1]).toBe(uuids[0]);
+    expect(h.adapter.createCard).toHaveBeenCalledTimes(1);
+    expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "initial-card");
+    const chunks = h.adapter.sendMessage.mock.calls
+      .slice(2)
+      .map((call) => JSON.parse(call[1].content).text);
+    expect(chunks.join("")).toBe("x".repeat(40_000));
+    await h.bridge.close();
+  });
+
+  it("revokes an ambiguously sent partial card on cancellation without finalizing its text", async () => {
+    const h = harness();
+    const uuids: string[] = [];
+    h.adapter.sendMessage.mockImplementation(async (_config, input) => {
+      uuids.push(input.uuid);
+      if (uuids.length === 1) throw new Error("unknown send");
+      return { messageId: "owned", threadId: "thread" };
+    });
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    await h.timeline("partial");
+    await h.bridge.handleAgentEvent({
+      type: "agent_stream",
+      agentId: "agent",
+      event: { type: "turn_canceled", provider: "claude", turnId: "turn", reason: "user" },
+    });
+    expect(uuids).toHaveLength(2);
+    expect(uuids[1]).toBe(uuids[0]);
+    expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "owned");
+    expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+    await h.bridge.close();
+  });
+});

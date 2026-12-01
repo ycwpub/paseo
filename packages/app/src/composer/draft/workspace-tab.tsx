@@ -13,7 +13,7 @@ import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { AgentStreamView } from "@/agent-stream/view";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
-import { useAgentInputDraft } from "@/composer/draft/input-draft";
+import { useProfileDefaultAgentInputDraft as useAgentInputDraft } from "@/agent-profiles/defaults/use-profile-default-draft";
 import { useAssistantTeamSelection } from "@/composer/assistant-selector/use-assistant-team-selection";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
@@ -712,7 +712,7 @@ export function WorkspaceDraftAgentTab({
     () => ({
       ...composerState.agentControls,
       onDropdownClose: handleDropdownCloseFocus,
-      disabled: isSubmitting,
+      disabled: isSubmitting || composerState.agentControls.disabled,
     }),
     [composerState.agentControls, handleDropdownCloseFocus, isSubmitting],
   );
@@ -760,7 +760,7 @@ export function WorkspaceDraftAgentTab({
           externalKeyboardShift
           isPaneFocused={isPaneFocused}
           onSubmitMessage={handleCreateFromInput}
-          isSubmitLoading={isSubmitting}
+          isSubmitLoading={isSubmitting || draftInput.isProfileDefaultLoading}
           blurOnSubmit={true}
           value={draftInput.text}
           onChangeText={draftInput.editText}

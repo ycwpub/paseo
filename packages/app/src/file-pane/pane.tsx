@@ -29,6 +29,7 @@ import { useFilePreview } from "./preview-lifecycle/hook";
 import { resolveFilePreviewLifecycle } from "./preview-lifecycle/model";
 import { FilePanelBar } from "./bar";
 import { FileHtmlPreview } from "./html-preview";
+import { FilePreviewExtensions } from "./preview-extensions";
 import { FileMarkdownPreview } from "./markdown-preview";
 import { FileEditorModel, getFileConflictCallout, type FileConflictCallout } from "./editor/model";
 import { createFileObservationSource } from "./editor/observation-source";
@@ -469,6 +470,7 @@ function FilePanePresentation({
         navigationRevision={navigationRevision}
         imagePreviewUri={imagePreviewUri}
       />
+      <FilePreviewExtensions preview={preview} />
     </View>
   );
 }
@@ -643,6 +645,7 @@ function EditableFilePane({
           imagePreviewUri={null}
         />
       )}
+      <FilePreviewExtensions preview={renderedPreview} />
     </View>
   );
 }

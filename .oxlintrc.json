@@ -71,6 +71,7 @@
           "**/react-native",
           "**/@/styles/unistyles",
           "**/src/styles/unistyles",
+          "**/src/polyfills/install-navigator",
           "**/@/test/window-local-storage"
         ]
       }

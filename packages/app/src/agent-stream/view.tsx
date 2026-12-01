@@ -1097,26 +1097,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         }),
       [client, pendingPermissionItems],
     );
+    const waitSource = useMemo(
+      () => ({ serverId: resolvedServerId, agentId }),
+      [resolvedServerId, agentId],
+    );
     const turnFooterNode = useMemo(
-      () =>
-        isTurnActive || bottomTurnFooterHost ? (
-          <TurnFooter
-            isRunning={isTurnActive}
-            inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
-            host={bottomTurnFooterHost}
-            strategy={streamRenderStrategy}
-            supportsTimelineCursor={supportsAgentForkContextCursor}
-            onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
-            onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
-            changes={turnChangesContext}
-            changeItems={
-              bottomTurnFooterHost
-                ? changeItemsByAssistantId.get(bottomTurnFooterHost.itemId)
-                : undefined
-            }
-          />
-        ) : null,
+      () => (
+        <TurnFooter
+          waitSource={waitSource}
+          isRunning={isTurnActive}
+          inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
+          host={bottomTurnFooterHost}
+          strategy={streamRenderStrategy}
+          supportsTimelineCursor={supportsAgentForkContextCursor}
+          onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
+          onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
+          changes={turnChangesContext}
+          changeItems={
+            bottomTurnFooterHost
+              ? changeItemsByAssistantId.get(bottomTurnFooterHost.itemId)
+              : undefined
+          }
+        />
+      ),
       [
+        waitSource,
         handleForkAssistantTurn,
         handleForkInFlightTurn,
         readOnly,

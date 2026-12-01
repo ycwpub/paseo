@@ -29,7 +29,7 @@ import { SidebarMenuToggle } from "@/components/headers/menu-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { HEADER_INNER_HEIGHT, MAX_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useAgentInputDraft } from "@/composer/draft/input-draft";
+import { useProfileDefaultAgentInputDraft as useAgentInputDraft } from "@/agent-profiles/defaults/use-profile-default-draft";
 import { useAssistantTeamSelection } from "@/composer/assistant-selector/use-assistant-team-selection";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
@@ -2217,7 +2217,7 @@ export function NewWorkspaceScreen({
       composerState
         ? {
             ...composerState.agentControls,
-            disabled: isPending,
+            disabled: isPending || composerState.agentControls.disabled,
           }
         : undefined,
     [composerState, isPending],
@@ -2342,7 +2342,7 @@ export function NewWorkspaceScreen({
               submitButtonAccessibilityLabel={t("newWorkspace.create")}
               submitButtonTestID="workspace-create-submit"
               submitIcon="return"
-              isSubmitLoading={isPending}
+              isSubmitLoading={isPending || chatDraft.isProfileDefaultLoading}
               waitForForgeAutoAttachOnSubmit
               submitBehavior="preserve-and-lock"
               blurOnSubmit={true}

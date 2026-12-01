@@ -118,7 +118,8 @@ import type {
 import type { PickedFile } from "@/attachments/picked-file";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
-import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
+import { usePreviewComposerAttachments } from "../file-pane/preview-composer-attachments";
+import { DocumentAttachmentPreview } from "../attachments/document-attachment-preview";
 import { droppedItemsToPickedFiles } from "@/composer/attachments/drop";
 import { getFileTypeLabel } from "@/attachments/file-types";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
@@ -752,6 +753,7 @@ function FileAttachmentPill({
         title={fileName}
         subtitle={getFileTypeLabel(fileName) ?? t("message.attachments.file")}
       />
+      <DocumentAttachmentPreview attachment={attachment} />
     </AttachmentPill>
   );
 }
@@ -789,6 +791,7 @@ function WorkspaceFileAttachmentPill({
         title={fileName}
         subtitle={getWorkspaceFileAttachmentSubtitle(attachment)}
       />
+      <DocumentAttachmentPreview attachment={attachment} />
     </AttachmentPill>
   );
 }
@@ -1155,7 +1158,11 @@ function ComposerContentImpl({
   const messagePlaceholder = resolveMessagePlaceholder(inputMode, isDesktopLayout, t, placeholder);
   const userInput = value;
   const setUserInput = onChangeText;
-  const workspaceAttachments = useWorkspaceAttachmentsForScopes(attachmentScopeKeys);
+  const workspaceAttachments = usePreviewComposerAttachments(
+    attachmentScopeKeys,
+    serverId,
+    agentId,
+  );
   const {
     selectedAttachments: currentDraftAttachments,
     buildOutgoingAttachments,

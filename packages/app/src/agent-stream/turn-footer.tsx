@@ -23,6 +23,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { collectAssistantTurnItems } from "./turn-items";
 import { TurnChanges } from "./turn-changes";
 import type { ToastApi } from "@/components/toast-host";
+import { AgentWaitIndicator, usePendingAgentStartWait } from "./wait-state/agent-wait-indicator";
 
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -63,6 +64,7 @@ export const TurnFooter = memo(function TurnFooter({
   onForkInFlightTurn,
   changes,
   changeItems,
+  waitSource,
 }: {
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
@@ -73,13 +75,16 @@ export const TurnFooter = memo(function TurnFooter({
   onForkInFlightTurn?: InFlightTurnForkHandler;
   changes?: TurnChangesContext;
   changeItems?: StreamItem[];
+  waitSource?: { serverId: string; agentId: string };
 }) {
-  if (isRunning) {
+  const pendingStartWait = usePendingAgentStartWait(waitSource);
+  if (isRunning || pendingStartWait) {
     return (
       <TurnFooterRow>
         <RunningTurnFooter
           inFlightTurnStartedAt={inFlightTurnStartedAt}
           onForkInFlightTurn={onForkInFlightTurn}
+          waitSource={waitSource}
         />
       </TurnFooterRow>
     );
@@ -157,9 +162,11 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
 const WorkingIndicator = memo(function WorkingIndicator({
   inFlightTurnStartedAt = null,
   onForkInFlightTurn,
+  waitSource,
 }: {
   inFlightTurnStartedAt?: Date | null;
   onForkInFlightTurn?: InFlightTurnForkHandler;
+  waitSource?: { serverId: string; agentId: string };
 }) {
   const active = useRetainedPanelActive();
   return (
@@ -169,7 +176,8 @@ const WorkingIndicator = memo(function WorkingIndicator({
       </View>
       {/* Match the completed-turn footer: actions precede timing metadata. */}
       {onForkInFlightTurn ? <AssistantForkMenu onFork={onForkInFlightTurn} /> : null}
-      {inFlightTurnStartedAt ? (
+      {waitSource ? <AgentWaitIndicator {...waitSource} /> : null}
+      {!waitSource && inFlightTurnStartedAt ? (
         <LiveElapsed
           startedAt={inFlightTurnStartedAt}
           active={active}
@@ -184,15 +192,18 @@ const WorkingIndicator = memo(function WorkingIndicator({
 function RunningTurnFooter({
   inFlightTurnStartedAt,
   onForkInFlightTurn,
+  waitSource,
 }: {
   inFlightTurnStartedAt: Date | null;
   onForkInFlightTurn?: InFlightTurnForkHandler;
+  waitSource?: { serverId: string; agentId: string };
 }) {
   return (
     <View style={stylesheet.turnFooterSlot} testID="turn-working-indicator">
       <WorkingIndicator
         inFlightTurnStartedAt={inFlightTurnStartedAt}
         onForkInFlightTurn={onForkInFlightTurn}
+        waitSource={waitSource}
       />
     </View>
   );

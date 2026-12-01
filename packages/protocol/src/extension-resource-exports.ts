@@ -400,3 +400,4 @@ export * from "./client-access/rpc-schemas.js";
 export * from "./daemon/bytedcli-lark-auth-rpc-schemas.js";
 export * from "./reasoning-translation/rpc-schemas.js";
 export * from "./project-call-permissions.js";
+export * from "./agent-wait-state.js";

@@ -6,11 +6,7 @@ polyfillCrypto();
 import { polyfillScreenOrientation } from "./src/polyfills/screen-orientation";
 polyfillScreenOrientation();
 
-// Xterm's native headless runtime reads navigator while Expo Router evaluates
-// the route tree, so install the React Native navigator shape first.
-import { polyfillNavigator } from "./src/polyfills/navigator";
-polyfillNavigator();
-
+import "./src/polyfills/install-navigator";
 // Configure Unistyles before Expo Router pulls in any components using StyleSheet.
 import "./src/styles/unistyles";
 import "expo-router/entry";

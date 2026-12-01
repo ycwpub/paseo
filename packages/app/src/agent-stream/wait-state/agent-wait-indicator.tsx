@@ -1,0 +1,56 @@
+import React, { useEffect, useState } from "react";
+import { Text } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { useTranslation } from "react-i18next";
+import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useRetainedPanelActive } from "@/components/retained-panel";
+import { visibleAgentWaitState } from "./visible-wait-state";
+
+function useCurrentAgentWait(serverId: string, agentId: string) {
+  const connected = useHostRuntimeIsConnected(serverId);
+  const supported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.agentWaitState === true,
+  );
+  const agent = useSessionStore((state) => state.sessions[serverId]?.agents.get(agentId));
+  const wait =
+    connected && supported ? visibleAgentWaitState(agent?.status, agent?.waitState) : null;
+  return { wait, status: agent?.status };
+}
+
+export function usePendingAgentStartWait(source?: { serverId: string; agentId: string }) {
+  const { wait, status } = useCurrentAgentWait(source?.serverId ?? "", source?.agentId ?? "");
+  return (status === "idle" || status === "error" || status === "initializing") && wait !== null;
+}
+
+export function AgentWaitIndicator({ serverId, agentId }: { serverId: string; agentId: string }) {
+  const { t } = useTranslation();
+  const active = useRetainedPanelActive();
+  const { wait } = useCurrentAgentWait(serverId, agentId);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!active || !wait) return;
+    const timer = setInterval(() => tick((value) => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, [active, wait]);
+  if (!wait) return null;
+  const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(wait.since)) / 1000));
+  if (!Number.isFinite(elapsed)) return null;
+  const duration = elapsed < 60 ? `${elapsed}s` : `${Math.floor(elapsed / 60)}m ${elapsed % 60}s`;
+  const reason = t(`conversation.wait.${wait.reason}`);
+  return (
+    <Text style={styles.reason} testID="agent-wait-reason" accessibilityLiveRegion="polite">
+      {reason}
+      {wait.detail ? `: ${wait.detail}` : ""} · {duration}
+    </Text>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  reason: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontVariant: ["tabular-nums"],
+    flexShrink: 1,
+  },
+}));

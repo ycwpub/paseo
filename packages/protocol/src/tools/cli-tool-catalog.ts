@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { USAGE_CLI_TOOL } from "./usage-cli-tool.js";
 
 export const CliToolDescriptorSchema = z.object({
   id: z.string(),
@@ -26,6 +27,7 @@ export const BUILTIN_CLI_TOOLS = [
       { flags: "--json", description: "输出 JSON 结果" },
     ],
   },
+  USAGE_CLI_TOOL,
 ] as const;
 
 const reservedIds = new Set<string>([

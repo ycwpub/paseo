@@ -60,7 +60,18 @@ function createCommandEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
     ...source,
     BYTEDCLI_NO_AUTO_UPGRADE: "1",
   };
-  delete env.LARKSUITE_CLI_USER_ACCESS_TOKEN;
+  for (const key of [
+    "LARKSUITE_CLI_USER_ACCESS_TOKEN",
+    "LARKSUITE_CLI_APP_ID",
+    "LARKSUITE_CLI_BRAND",
+    "LARKSUITE_CLI_APP_SECRET",
+    "LARKSUITE_CLI_TENANT_ACCESS_TOKEN",
+    "LARK_CLI_APP_ID",
+    "LARK_CLI_APP_SECRET",
+    "FEISHU_BOT_APP_ID",
+    "FEISHU_BOT_APP_SECRET",
+  ])
+    delete env[key];
   return env;
 }
 
@@ -191,14 +202,14 @@ export class BytedcliLarkAuthService {
     try {
       const result = await this.execute(
         executable,
-        ["lark", "auth", "login", "--no-wait", "--json"],
+        ["lark", "auth", "login", "--recommend", "--no-wait", "--json"],
         { timeoutMs: LOGIN_TIMEOUT_MS },
       );
       const values = [...parseJsonValues(result.stdout), ...parseJsonValues(result.stderr)];
       const authorizationUrl = normalizeAuthorizationUrl(
         findString(
           values,
-          /(^|\.)(verification_uri_complete|verificationUriComplete|authorization_url|authorizationUrl|login_url|loginUrl|preferred_url|preferredUrl)$/u,
+          /(^|\.)(verification_url|verificationUrl|verification_uri_complete|verificationUriComplete|authorization_url|authorizationUrl|login_url|loginUrl|preferred_url|preferredUrl)$/u,
         ),
       );
       this.pendingCompletionToken = findString(

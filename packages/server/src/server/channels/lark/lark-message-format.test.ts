@@ -16,6 +16,24 @@ import {
 } from "./lark-message-format.js";
 
 describe("lark-message-format", () => {
+  test("preserves an unresolved parent instead of inventing a topic root", () => {
+    const event = normalizeLarkMessageEvent({
+      event_id: "parent-only",
+      message: {
+        message_id: "current",
+        chat_id: "chat",
+        parent_id: "quoted-parent",
+        message_type: "text",
+        content: JSON.stringify({ text: "Explain this quote" }),
+      },
+    });
+    expect(event).toMatchObject({
+      threadId: null,
+      rootMessageId: null,
+      parentMessageId: "quoted-parent",
+      quotedMessageId: "quoted-parent",
+    });
+  });
   test("normalizes message id, thread id, and topic name", () => {
     const event = normalizeLarkMessageEvent({
       event_id: "evt_1",
@@ -824,18 +842,22 @@ describe("lark-message-format", () => {
       messages,
       previousMentionAt: new Date(1767225600000).toISOString(),
     });
-    expect(filtered.map((message) => message.message_id)).toEqual(["om_context_1", "om_context_2"]);
+    expect(filtered.map((message) => message.message_id)).toEqual([
+      "om_context_1",
+      "om_context_2",
+      "om_paseo_reply",
+    ]);
 
     const prompt = formatLarkUserPromptWithTopicHistory({
       event: event!,
       messages,
       previousMentionAt: new Date(1767225600000).toISOString(),
     });
-    expect(prompt).toContain('<lark_topic_history topic_id="omt_topic" count="2"');
+    expect(prompt).toContain('<lark_topic_history topic_id="omt_topic" count="3"');
     expect(prompt).toContain("Bob: 补充背景 A");
     expect(prompt).toContain("Alice: 补充背景 B");
     expect(prompt).not.toContain("之前的问题");
-    expect(prompt).not.toContain("Paseo 上一次自己的回答");
+    expect(prompt).toContain("Paseo 上一次自己的回答");
     expect(prompt).toContain("<current_lark_message>");
     expect(prompt).toContain("@Paseo 请结合上面的讨论回答");
   });

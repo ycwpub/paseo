@@ -106,6 +106,7 @@ import type { ViewedTimelineStatus, ViewedTimelineUiBridge } from "@/timeline/vi
 import { useArchiveFinishedSubagents, useSubagentsForParent } from "@/subagents";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { withReplicaWaitState } from "@/agent-stream/wait-state/replica-wait-state";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -305,7 +306,10 @@ function storeFetchedAgentDetail(input: {
   serverId: string;
   result: NonNullable<FetchAgentResult>;
 }): Agent {
-  const normalized = normalizeAgentSnapshot(input.result.agent, input.serverId);
+  const normalized = withReplicaWaitState(
+    normalizeAgentSnapshot(input.result.agent, input.serverId),
+    input.result.agent,
+  );
   const hydrated: Agent = applyLegacyDaemonWorkspaceOwnership({
     serverId: input.serverId,
     agent: {
@@ -418,7 +422,10 @@ function DraftPanel() {
 
   const handleCreated = useCallback(
     (agentSnapshot: Parameters<typeof normalizeAgentSnapshot>[0]) => {
-      const normalized = normalizeAgentSnapshot(agentSnapshot, serverId);
+      const normalized = withReplicaWaitState(
+        normalizeAgentSnapshot(agentSnapshot, serverId),
+        agentSnapshot,
+      );
       const agent = applyLegacyDaemonWorkspaceOwnership({ serverId, agent: normalized });
       useSessionStore.getState().setAgents(serverId, (prev) => {
         const next = new Map(prev);

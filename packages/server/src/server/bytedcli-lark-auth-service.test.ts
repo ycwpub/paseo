@@ -86,7 +86,7 @@ describe("BytedcliLarkAuthService", () => {
     expect(JSON.stringify(result)).not.toContain("secret-device-code");
     expect(runCommand).toHaveBeenCalledWith(
       "/usr/local/bin/bytedcli",
-      ["lark", "auth", "login", "--no-wait", "--json"],
+      ["lark", "auth", "login", "--recommend", "--no-wait", "--json"],
       expect.objectContaining({
         timeoutMs: 30_000,
         env: {

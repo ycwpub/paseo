@@ -1,4 +1,5 @@
 import * as lark from "@larksuiteoapi/node-sdk";
+import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import {
@@ -11,13 +12,25 @@ import {
   mapLegacyLarkChatSearchResults,
 } from "./lark-chat-search-results.js";
 import {
-  describeLarkApiError,
   larkApiResultError,
   mapLarkRequestsWithConcurrency,
   withLarkRateLimitRetry,
 } from "./lark-api-request.js";
 import { resolveLarkDirectoryUserIdentity } from "./lark-directory-user-resolution.js";
 import { collectLarkPrivateMessageIds } from "./lark-private-message-search-windows.js";
+import { createLarkSdkLogger, safeLarkTransportError } from "./lark-sdk-logger.js";
+import { createLarkSdkHttp } from "./lark-sdk-http.js";
+import {
+  LarkSdkTransport,
+  normalizeLarkCardAction,
+  normalizeLarkMessageDeleted,
+  LARK_CARD_UNAVAILABLE,
+} from "./lark-sdk-transport.js";
+import type {
+  LarkTransportClientFeatures,
+  LarkCardEventHandlers,
+  LarkSendMessageInput,
+} from "./lark-transport-types.js";
 
 export interface LarkChannelBotInfo {
   openId: string;
@@ -37,6 +50,7 @@ export interface LarkThreadReplyResult {
 
 export interface LarkMessageListOptions {
   pageSize?: number;
+  sortType?: "ByCreateTimeAsc" | "ByCreateTimeDesc";
 }
 
 export interface LarkChatMessageListOptions extends LarkMessageListOptions {
@@ -65,11 +79,12 @@ export interface LarkResolvedChat {
   name: string;
 }
 
-export interface LarkChannelClientAdapter {
+export interface LarkChannelClientAdapter extends LarkTransportClientFeatures {
   testConnection(config: StoredLarkChannelConfig): Promise<LarkChannelBotInfo>;
   startEvents(
     config: StoredLarkChannelConfig,
     handler: (event: NormalizedLarkMessageEvent) => Promise<void>,
+    cardHandlers?: LarkCardEventHandlers,
   ): Promise<LarkChannelEventSubscription>;
   sendText(config: StoredLarkChannelConfig, chatId: string, text: string): Promise<void>;
   sendTextWithResult?(
@@ -173,6 +188,8 @@ function createClient(config: StoredLarkChannelConfig): lark.Client {
     ...credentials,
     appType: lark.AppType.SelfBuild,
     domain: resolveDomain(config.domain),
+    logger: createLarkSdkLogger(),
+    httpInstance: createLarkSdkHttp(lark.defaultHttpInstance),
   });
 }
 
@@ -191,12 +208,12 @@ function recordString(
 }
 
 function describeLarkError(error: unknown): Error {
-  return describeLarkApiError(error);
+  return safeLarkTransportError(error);
 }
 
 function assertSuccess(result: { code?: number; msg?: string }): void {
   const error = larkApiResultError(result);
-  if (error) throw error;
+  if (error) throw safeLarkTransportError(error);
 }
 
 const LARK_MESSAGE_LIST_MAX_PAGE_SIZE = 50;
@@ -293,14 +310,17 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
   async startEvents(
     config: StoredLarkChannelConfig,
     handler: (event: NormalizedLarkMessageEvent) => Promise<void>,
+    cardHandlers?: LarkCardEventHandlers,
   ): Promise<LarkChannelEventSubscription> {
     const credentials = requireCredentials(config);
     const wsClient = new lark.WSClient({
       ...credentials,
       domain: resolveDomain(config.domain),
       loggerLevel: lark.LoggerLevel.info,
+      logger: createLarkSdkLogger(this.logger),
+      httpInstance: createLarkSdkHttp(lark.defaultHttpInstance),
       onError: (err) => {
-        this.logger.error({ err, appId: credentials.appId }, "Lark WebSocket client error");
+        createLarkSdkLogger(this.logger).error(err);
       },
       onReady: () => {
         this.logger.info({ appId: credentials.appId }, "Lark WebSocket client ready");
@@ -309,14 +329,28 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     const dispatcher = new lark.EventDispatcher({
       encryptKey: config.encryptKey ?? undefined,
       verificationToken: config.verificationToken ?? undefined,
+      logger: createLarkSdkLogger(this.logger),
     }).register({
       "im.message.receive_v1": async (event: unknown) => {
         const normalized = normalizeLarkMessageEvent(event);
         if (!normalized) {
-          this.logger.debug({ event }, "Ignoring unsupported Lark event");
+          this.logger.debug("Ignoring unsupported Lark event");
           return;
         }
         await handler(normalized);
+      },
+      "card.action.trigger": async (event: unknown) => {
+        const action = normalizeLarkCardAction(event, credentials.appId);
+        if (!action || !cardHandlers) return LARK_CARD_UNAVAILABLE;
+        try {
+          return await cardHandlers.onCardAction(action);
+        } catch {
+          return LARK_CARD_UNAVAILABLE;
+        }
+      },
+      "im.message.recalled_v1": async (event: unknown) => {
+        const normalized = normalizeLarkMessageDeleted(event, credentials.appId);
+        if (normalized) await cardHandlers?.onMessageDeleted?.(normalized);
       },
     });
     await wsClient.start({ eventDispatcher: dispatcher });
@@ -340,22 +374,12 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     chatId: string,
     text: string,
   ): Promise<LarkThreadReplyResult> {
-    const client = createClient(config);
-    const result = await client.im.v1.message.create({
-      params: {
-        receive_id_type: "chat_id",
-      },
-      data: {
-        receive_id: chatId,
-        msg_type: "text",
-        content: JSON.stringify({ text }),
-      },
+    return this.sendMessage(config, {
+      chatId,
+      msgType: "text",
+      content: JSON.stringify({ text }),
+      uuid: randomUUID(),
     });
-    assertSuccess(result);
-    return {
-      threadId: result.data?.thread_id ?? null,
-      messageId: result.data?.message_id ?? null,
-    };
   }
 
   async replyToMessageInThread(
@@ -363,22 +387,13 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     messageId: string,
     text: string,
   ): Promise<LarkThreadReplyResult> {
-    const client = createClient(config);
-    const result = await client.im.v1.message.reply({
-      path: {
-        message_id: messageId,
-      },
-      data: {
-        msg_type: "text",
-        content: JSON.stringify({ text }),
-        reply_in_thread: true,
-      },
+    return this.sendMessage(config, {
+      chatId: "",
+      replyMessageId: messageId,
+      msgType: "text",
+      content: JSON.stringify({ text }),
+      uuid: randomUUID(),
     });
-    assertSuccess(result);
-    return {
-      threadId: result.data?.thread_id ?? null,
-      messageId: result.data?.message_id ?? null,
-    };
   }
 
   async replyInThread(
@@ -386,22 +401,45 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     messageId: string,
     text: string,
   ): Promise<LarkThreadReplyResult> {
-    const client = createClient(config);
-    const result = await client.im.v1.message.reply({
-      path: {
-        message_id: messageId,
-      },
-      data: {
-        msg_type: "text",
-        content: JSON.stringify({ text }),
-        reply_in_thread: true,
-      },
-    });
-    assertSuccess(result);
-    return {
-      threadId: result.data?.thread_id ?? null,
-      messageId: result.data?.message_id ?? null,
-    };
+    return this.replyToMessageInThread(config, messageId, text);
+  }
+
+  async sendMessage(
+    config: StoredLarkChannelConfig,
+    input: LarkSendMessageInput,
+  ): Promise<LarkThreadReplyResult> {
+    return new LarkSdkTransport(createClient(config)).send(input);
+  }
+  async deleteMessage(config: StoredLarkChannelConfig, messageId: string): Promise<void> {
+    return new LarkSdkTransport(createClient(config)).delete(messageId);
+  }
+  async patchCard(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    card: unknown,
+  ): Promise<void> {
+    return new LarkSdkTransport(createClient(config)).patch(messageId, card);
+  }
+  async createCard(config: StoredLarkChannelConfig, card: unknown): Promise<string> {
+    return new LarkSdkTransport(createClient(config)).create(card);
+  }
+  async streamCardContent(
+    config: StoredLarkChannelConfig,
+    cardId: string,
+    text: string,
+    sequence: number,
+    uuid: string,
+  ): Promise<void> {
+    return new LarkSdkTransport(createClient(config)).content(cardId, text, sequence, uuid);
+  }
+  async finalizeCard(
+    config: StoredLarkChannelConfig,
+    cardId: string,
+    sequence: number,
+    uuid: string,
+    summary: string,
+  ): Promise<void> {
+    return new LarkSdkTransport(createClient(config)).finalize(cardId, sequence, uuid, summary);
   }
 
   async listChatBots(config: StoredLarkChannelConfig, chatId: string): Promise<LarkChatBot[]> {
@@ -521,7 +559,7 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     const client = createClient(config);
     const retryOptions = {
       onRetry: (
-        error: ReturnType<typeof describeLarkApiError>,
+        error: ReturnType<typeof safeLarkTransportError>,
         delayMs: number,
         attempt: number,
       ) => {
@@ -819,7 +857,7 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
         container_id_type: "thread",
         container_id: threadId,
         page_size: getPageSize(pageSize, unlimited),
-        sort_type: "ByCreateTimeAsc",
+        sort_type: options.sortType ?? "ByCreateTimeAsc",
         with_sender_name: "true",
         ...(pageToken ? { page_token: pageToken } : {}),
       });
@@ -875,7 +913,7 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
           container_id_type: "chat",
           container_id: chatId,
           page_size: getPageSize(pageSize, unlimited),
-          sort_type: "ByCreateTimeAsc",
+          sort_type: options.sortType ?? "ByCreateTimeAsc",
           with_sender_name: "true",
           ...(options.startTime !== undefined ? { start_time: options.startTime } : {}),
           ...(options.endTime !== undefined ? { end_time: options.endTime } : {}),

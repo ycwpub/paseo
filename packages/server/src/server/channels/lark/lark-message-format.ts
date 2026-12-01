@@ -1,4 +1,5 @@
 import { parseLarkInteractiveCardText } from "./lark-interactive-card-text.js";
+import type { LarkHistoryAnchor } from "./lark-invocation-context.js";
 
 export interface NormalizedLarkMessageEvent {
   eventId: string;
@@ -8,6 +9,7 @@ export interface NormalizedLarkMessageEvent {
   messageType?: string | null;
   threadId: string | null;
   rootMessageId: string | null;
+  parentMessageId?: string | null;
   quotedMessageId?: string | null;
   openId: string | null;
   unionId: string | null;
@@ -24,6 +26,19 @@ export interface NormalizedLarkMessageEvent {
    * bot's Lark application.
    */
   localReplyMentionOpenId?: string | null;
+  /** Internal relay provenance; never accepted from a Lark webhook payload. */
+  localRelay?: {
+    sourceBotId: string;
+    sourceAppId: string;
+    chatId: string;
+    threadId: string;
+    rootMessageId: string;
+    parentMessageId?: string | null;
+    quotedMessageId?: string | null;
+    sourceMessageId: string;
+    /** Original question identity, independent of the generated reply delivery. */
+    historyAnchor?: LarkHistoryAnchor;
+  };
 }
 
 export interface NormalizedLarkMention {
@@ -224,6 +239,7 @@ function getMessageIdentity(message: Record<string, unknown>): {
   messageId: string | null;
   threadId: string | null;
   rootMessageId: string | null;
+  parentMessageId: string | null;
   quotedMessageId: string | null;
 } {
   const rootMessageId = getStringByKeys(message, ["root_id", "rootId"]);
@@ -233,7 +249,8 @@ function getMessageIdentity(message: Record<string, unknown>): {
     chatType: getStringByKeys(message, ["chat_type", "chatType"]),
     messageId: getStringByKeys(message, ["message_id", "messageId"]),
     threadId: getStringByKeys(message, ["thread_id", "threadId"]),
-    rootMessageId: rootMessageId ?? parentMessageId,
+    rootMessageId,
+    parentMessageId,
     quotedMessageId: parentMessageId && parentMessageId !== rootMessageId ? parentMessageId : null,
   };
 }
@@ -321,6 +338,7 @@ export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessage
     messageType: messageType ?? "text",
     threadId: identity.threadId,
     rootMessageId: identity.rootMessageId,
+    parentMessageId: identity.parentMessageId,
     quotedMessageId: identity.quotedMessageId,
     openId: getStringByKeys(sender.senderId, ["open_id", "openId"]),
     unionId: getStringByKeys(sender.senderId, ["union_id", "unionId"]),
@@ -350,6 +368,7 @@ export function enrichLarkMessageEventFromApiMessage(
     chatType: identity.chatType ?? event.chatType ?? null,
     threadId: identity.threadId ?? event.threadId,
     rootMessageId: identity.rootMessageId ?? event.rootMessageId,
+    parentMessageId: identity.parentMessageId ?? event.parentMessageId ?? null,
     quotedMessageId: identity.quotedMessageId ?? event.quotedMessageId ?? null,
     topicName: getTopicName(record, text || event.text),
     createTime: createTimeOf(record) ?? event.createTime,
@@ -922,11 +941,6 @@ function senderTypeOf(message: Record<string, unknown>): string | null {
   );
 }
 
-function isBotAuthoredMessage(message: Record<string, unknown>): boolean {
-  const senderType = senderTypeOf(message)?.toLowerCase();
-  return senderType === "app" || senderType === "bot";
-}
-
 function createTimeOf(message: Record<string, unknown>): number | null {
   return getNumberByKeys(message, ["create_time", "createTime"]);
 }
@@ -973,6 +987,7 @@ export function normalizeLarkApiMessage(
     messageType: getStringByKeys(message, ["msg_type", "message_type", "messageType"]) ?? "text",
     threadId: identity.threadId,
     rootMessageId: identity.rootMessageId,
+    parentMessageId: identity.parentMessageId,
     quotedMessageId: identity.quotedMessageId,
     openId: getStringByKeys(senderId, ["open_id", "openId"]) ?? directSenderId,
     unionId: getStringByKeys(senderId, ["union_id", "unionId"]),
@@ -1088,9 +1103,6 @@ export function filterLarkTopicHistoryMessages(input: {
     .filter((message) => {
       const messageId = messageIdOf(message);
       if (messageId === input.event.messageId) {
-        return false;
-      }
-      if (isBotAuthoredMessage(message)) {
         return false;
       }
       const rootId = rootIdOf(message);

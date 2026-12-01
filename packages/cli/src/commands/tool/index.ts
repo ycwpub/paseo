@@ -6,6 +6,7 @@ import { Command } from "commander";
 import { BUILTIN_CLI_TOOLS } from "@getpaseo/protocol/tools/cli-tool-catalog";
 import { readCliToolCatalog } from "@getpaseo/server/extensions";
 import { withOutput, type CommandOptions, type OutputSchema } from "../../output/index.js";
+import { registerUsageTool } from "./usage.js";
 
 type CliToolCatalog = Omit<Awaited<ReturnType<typeof readCliToolCatalog>>, "customTools">;
 
@@ -60,6 +61,7 @@ export function createToolCommand(): Command {
   const tool = new Command("tool")
     .description("查看和运行 Paseo 内置及自定义工具")
     .option("--home <path>", "本地主机 Paseo home（默认 PASEO_HOME 或 ~/.paseo）");
+  registerUsageTool(tool);
   tool
     .command("ls")
     .alias("list")

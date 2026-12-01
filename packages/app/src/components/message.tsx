@@ -104,6 +104,7 @@ import {
   AttachmentThumbnail,
 } from "@/components/attachment-pill";
 import { AttachmentLightbox } from "@/components/attachment-lightbox";
+import { DocumentAttachmentPreview } from "../attachments/document-attachment-preview";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isWeb, isNative } from "@/constants/platform";
 import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
@@ -530,6 +531,7 @@ export const UserMessage = memo(function UserMessage({
                       title={content.title}
                       subtitle={content.subtitle}
                     />
+                    <DocumentAttachmentPreview attachment={attachment} />
                   </AttachmentFrame>
                 );
               })}

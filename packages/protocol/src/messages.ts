@@ -1021,6 +1021,7 @@ const AgentActiveTurnPayloadSchema = z.object({
   startedAt: z.string().nullable(),
 });
 
+import { AgentWaitStateSchema } from "./agent-wait-state.js";
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -1035,6 +1036,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   lastUserMessageAt: z.string().nullable(),
   status: AgentStatusSchema,
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
+  waitState: AgentWaitStateSchema.nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),
@@ -3608,6 +3610,7 @@ export const ServerInfoStatusPayloadSchema = z
     features: z
       .object({
         cliToolCatalog: z.boolean().optional(),
+        agentWaitState: z.boolean().optional(),
         linuxHelperInstall: z.boolean().optional(),
         macSeatbeltNetworkIsolation: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),

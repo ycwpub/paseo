@@ -14,10 +14,17 @@ import {
 } from "@/utils/agent-directory-sync";
 import { reconcileAgentDirectory } from "@/utils/agent-directory-reconciliation";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
+import {
+  applyReplicaWaitStates,
+  withReplicaWaitState,
+} from "@/agent-stream/wait-state/replica-wait-state";
 
 function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry | null {
   return agent.projectPlacement
-    ? { agent: projectAgentSnapshot(agent), project: agent.projectPlacement }
+    ? {
+        agent: { ...projectAgentSnapshot(agent), waitState: agent.waitState },
+        project: agent.projectPlacement,
+      }
     : null;
 }
 
@@ -76,7 +83,7 @@ export class AgentDirectoryReplica {
     const existing = useSessionStore.getState().sessions[this.serverId]?.agents.get(token.agentId);
     const timelineAgent = applyLegacyDaemonWorkspaceOwnership({
       serverId: this.serverId,
-      agent: normalizeAgentSnapshot(payload, this.serverId),
+      agent: withReplicaWaitState(normalizeAgentSnapshot(payload, this.serverId), payload),
     });
     const normalized: Agent = {
       ...timelineAgent,
@@ -95,6 +102,7 @@ export class AgentDirectoryReplica {
   applyDelta(delta: AgentDirectoryDelta): void {
     const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
     const result = applyAgentDirectoryDelta({ serverId: this.serverId, delta });
+    if (delta.kind !== "remove") applyReplicaWaitStates(this.serverId, [delta.agent]);
     if (delta.kind === "remove") {
       this.members.delete(delta.agentId);
       this.advance(delta.agentId);
@@ -131,8 +139,12 @@ export class AgentDirectoryReplica {
       serverId: this.serverId,
       entries: reconciled.entries,
     });
+    applyReplicaWaitStates(
+      this.serverId,
+      reconciled.entries.map((entry) => entry.agent),
+    );
     for (const agentId of reconciled.stoppedRunningAgentIds) this.handleStoppedRunning(agentId);
-    return agents;
+    return useSessionStore.getState().sessions[this.serverId]?.agents ?? agents;
   }
 
   commitChanges(

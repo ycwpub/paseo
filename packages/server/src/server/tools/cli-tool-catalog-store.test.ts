@@ -50,7 +50,10 @@ describe("Host CLI tool registration", () => {
     expect(await readCliToolCatalog(home)).toMatchObject({
       configPath: join(home, "tools.json"),
       configError: null,
-      tools: [expect.objectContaining({ id: "pull-master", source: "builtin" })],
+      tools: [
+        expect.objectContaining({ id: "pull-master", source: "builtin" }),
+        expect.objectContaining({ id: "usage", source: "builtin" }),
+      ],
     });
   });
   it("reads changes on the next request and preserves execution argv", async () => {

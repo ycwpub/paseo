@@ -8,6 +8,7 @@ export type PreparedLarkPrivateSubstituteAnswer =
 
 interface PendingPrivateSubstituteAnswer {
   hasSeenRunning: boolean;
+  readingMessage: boolean;
   previousMessage: string | null;
   resolve: (answer: PreparedLarkPrivateSubstituteAnswer) => void;
   reject: (error: Error) => void;
@@ -27,6 +28,7 @@ export class LarkPrivateSubstituteAnswerWaiter {
     return new Promise((resolve, reject) => {
       this.pending.set(agentId, {
         hasSeenRunning: false,
+        readingMessage: false,
         previousMessage,
         resolve,
         reject,
@@ -43,7 +45,7 @@ export class LarkPrivateSubstituteAnswerWaiter {
 
   async handle(
     event: AgentManagerEvent,
-    agentManager: Pick<AgentManager, "getLastAssistantMessage">,
+    agentManager: Pick<AgentManager, "getLastAssistantMessage" | "getPendingPermissions">,
   ): Promise<boolean> {
     if (event.type !== "agent_state") return false;
     const pending = this.pending.get(event.agent.id);
@@ -63,15 +65,35 @@ export class LarkPrivateSubstituteAnswerWaiter {
       return true;
     }
     if (event.agent.lifecycle !== "idle" || !pending.hasSeenRunning) return true;
+    const hasPendingInteraction = () =>
+      agentManager.getPendingPermissions(event.agent.id).length > 0 ||
+      event.agent.waitState?.reason === "question" ||
+      event.agent.waitState?.reason === "permission";
+    if (hasPendingInteraction()) {
+      // A checkpoint's idle is not the answer; require its resumed run before completing.
+      pending.hasSeenRunning = false;
+      return true;
+    }
+    if (pending.readingMessage) return true;
 
-    this.pending.delete(event.agent.id);
+    pending.readingMessage = true;
     let message: string | null;
     try {
       message = await agentManager.getLastAssistantMessage(event.agent.id);
     } catch (error) {
+      if (this.pending.get(event.agent.id) !== pending) return true;
+      this.pending.delete(event.agent.id);
       pending.reject(error instanceof Error ? error : new Error(String(error)));
       return true;
+    } finally {
+      pending.readingMessage = false;
     }
+    if (this.pending.get(event.agent.id) !== pending) return true;
+    if (hasPendingInteraction()) {
+      pending.hasSeenRunning = false;
+      return true;
+    }
+    this.pending.delete(event.agent.id);
     if (!message || message === pending.previousMessage) {
       pending.reject(new Error("Agent 未生成替身回答"));
       return true;

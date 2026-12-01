@@ -210,6 +210,7 @@ export type AgentPromptContentBlock =
 export type AgentPromptInput = string | AgentPromptContentBlock[];
 
 export interface AgentRunOptions {
+  invocationAttribution?: import("../usage/agent-invocation-accounting.js").TurnInvocationAttribution;
   outputSchema?: unknown;
   resumeFrom?: AgentPersistenceHandle;
   maxThinkingTokens?: number;

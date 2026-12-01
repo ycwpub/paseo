@@ -3,10 +3,12 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { AuthorizationNoticeDialog, type AuthorizationNotice } from "./authorization-notice-dialog";
+import { bytedcliLarkAuthNoticeLabels } from "./bytedcli-lark-auth-notice-model";
 
 const DAILY_PERMISSION_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1_000;
 
 interface BytedcliAuthorizationState {
+  state: "error" | "needs_authorization";
   authorizationUrl: string | null;
   message: string;
 }
@@ -24,6 +26,7 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
       throw new Error(started.error ?? "bytedcli 未返回飞书授权链接");
     }
     setAuthorization({
+      state: "needs_authorization",
       authorizationUrl: started.authorizationUrl,
       message: started.status?.message ?? "请打开授权链接完成 bytedcli 飞书登录。",
     });
@@ -36,7 +39,7 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
     }
     const result = await client.getBytedcliLarkAuthStatus();
     if (result.error) {
-      setAuthorization({ authorizationUrl: null, message: result.error });
+      setAuthorization({ state: "error", authorizationUrl: null, message: result.error });
       return;
     }
     const status = result.status;
@@ -45,7 +48,7 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
       return;
     }
     if (status.state === "error") {
-      setAuthorization({ authorizationUrl: null, message: status.message });
+      setAuthorization({ state: "error", authorizationUrl: null, message: status.message });
       return;
     }
     await startAuthorization();
@@ -55,6 +58,7 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
     const checkAndReport = () =>
       void check().catch((error) => {
         setAuthorization({
+          state: "error",
           authorizationUrl: null,
           message: error instanceof Error ? error.message : String(error),
         });
@@ -78,20 +82,25 @@ export function BytedcliLarkAuthMonitor({ serverId }: { serverId: string }) {
   const notice = useMemo<AuthorizationNotice | null>(() => {
     if (!authorization) return null;
     const authorizationUrl = authorization.authorizationUrl;
+    const labels = bytedcliLarkAuthNoticeLabels(authorization.state, authorizationUrl);
+    let openAuthorization = startAuthorization;
+    if (authorization.state === "error") {
+      openAuthorization = check;
+    } else if (authorizationUrl) {
+      openAuthorization = async () => await openExternalUrl(authorizationUrl);
+    }
     return {
       key: `bytedcli-lark-auth:${serverId}`,
-      title: "bytedcli 飞书授权已失效",
+      title: labels.title,
       message: authorization.message,
-      actionLabel: authorizationUrl ? "打开授权链接" : "生成授权链接",
+      actionLabel: labels.actionLabel,
       authorizationUrl: authorizationUrl ?? undefined,
-      openAuthorization: authorizationUrl
-        ? async () => await openExternalUrl(authorizationUrl)
-        : startAuthorization,
+      openAuthorization,
       setupAuthorization: authorizationUrl ? startAuthorization : undefined,
       setupLabel: authorizationUrl ? "生成新的授权链接" : undefined,
-      verifyAuthorization,
+      verifyAuthorization: labels.canVerify ? verifyAuthorization : undefined,
     };
-  }, [authorization, serverId, startAuthorization, verifyAuthorization]);
+  }, [authorization, check, serverId, startAuthorization, verifyAuthorization]);
 
   const dismiss = useCallback(() => setAuthorization(null), []);
   return <AuthorizationNoticeDialog notice={notice} onDismiss={dismiss} />;

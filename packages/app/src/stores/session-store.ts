@@ -74,6 +74,7 @@ export interface AgentRuntimeInfo {
 }
 
 export interface Agent {
+  waitState?: import("@getpaseo/protocol/messages").AgentWaitState | null;
   serverId: string;
   id: string;
   provider: AgentProvider;

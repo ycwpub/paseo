@@ -1,6 +1,7 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { type Agent, useSessionStore } from "@/stores/session-store";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { withReplicaWaitState } from "@/agent-stream/wait-state/replica-wait-state";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 
 type FetchAgentResult = Awaited<ReturnType<DaemonClient["fetchAgent"]>>;
@@ -13,7 +14,10 @@ export function storeFetchedAgentDetail(input: {
   serverId: string;
   result: NonNullable<FetchAgentResult>;
 }): Agent {
-  const normalized = normalizeAgentSnapshot(input.result.agent, input.serverId);
+  const normalized = withReplicaWaitState(
+    normalizeAgentSnapshot(input.result.agent, input.serverId),
+    input.result.agent,
+  );
   const hydrated: Agent = applyLegacyDaemonWorkspaceOwnership({
     serverId: input.serverId,
     agent: {

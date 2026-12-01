@@ -14,7 +14,11 @@ import type {
   AgentPromptContextComposer,
   ManagedAgent,
 } from "../agent/agent-manager.js";
-import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import type {
+  AgentPromptInput,
+  AgentStreamEvent,
+  AgentTimelineItem,
+} from "../agent/agent-sdk-types.js";
 import {
   generateStructuredAgentResponseWithFallback,
   StructuredAgentFallbackError,
@@ -43,9 +47,13 @@ import { DEFAULT_MEMORY_USER_ID } from "./memory-users.js";
 import { MemoryAgentIndex } from "./memory-agent-index.js";
 import { MemoryDailyConsolidator } from "./memory-daily-consolidator.js";
 import { projectMemoryScopes } from "./memory-scope-projection.js";
+import { MemoryReadAudit, MemoryReadAuditStore } from "./memory-read-audit.js";
 
 const MAX_PENDING_EXTRACTIONS = 50;
 const CONSOLIDATE_EVERY_EXTRACTIONS = 10;
+const MAX_PENDING_MEMORY_AGENTS = 500;
+const MAX_PENDING_MEMORY_TURNS_PER_AGENT = 10;
+const PENDING_MEMORY_TTL_MS = 24 * 60 * 60 * 1000;
 const ExtractedMemorySchema = z.object({
   memories: z
     .array(
@@ -79,7 +87,11 @@ interface AgentMemoryContext {
 }
 
 interface PendingMemoryTurn {
+  runToken: string;
   context: AgentMemoryContext;
+  audit: MemoryReadAudit;
+  createdAt: number;
+  turnId?: string;
 }
 
 export interface PaseoMemoryServiceOptions {
@@ -103,6 +115,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
   private readonly logger: pino.Logger;
   private readonly onChanged: (state: PaseoMemoryState) => void;
   private readonly dailyConsolidator: MemoryDailyConsolidator;
+  private readonly readAuditStore: MemoryReadAuditStore;
   private readonly queuedTurns = new Set<string>();
   private readonly pendingTurnsByAgent = new Map<string, PendingMemoryTurn[]>();
   private readonly sessionModes = new Map<string, AgentMemoryContext["mode"]>();
@@ -114,6 +127,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
   constructor(options: PaseoMemoryServiceOptions) {
     this.store = options.store;
     this.agentIndex = new MemoryAgentIndex(options.paseoHome);
+    this.readAuditStore = new MemoryReadAuditStore(options.paseoHome);
     this.agentManager = options.agentManager;
     this.providerSnapshotManager = options.providerSnapshotManager;
     this.readDaemonConfig = options.readDaemonConfig;
@@ -146,6 +160,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     this.dailyConsolidator.stop();
     this.agentManager.setPromptContextComposer(null);
     this.agentManager.setAgentAppendSystemPromptComposer(null);
+    this.pendingTurnsByAgent.clear();
   }
 
   getState(): PaseoMemoryState {
@@ -179,7 +194,11 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     return state;
   }
 
-  async compose(agent: ManagedAgent, prompt: AgentPromptInput): Promise<AgentPromptInput> {
+  async compose(
+    agent: ManagedAgent,
+    prompt: AgentPromptInput,
+    run?: { runToken: string },
+  ): Promise<AgentPromptInput> {
     if (agent.internal || (typeof prompt === "string" && isSystemInjectedEnvelope(prompt))) {
       return prompt;
     }
@@ -217,30 +236,115 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     const settings = normalizeMemorySettings(state.settings);
     const context = await this.resolveAgentMemoryContext(agent, state);
     this.writeAgentIndex(agent.id, state, context);
-    if (!settings.enabled || context.mode === "off") return prompt;
-    if (context.scopes.length === 0) return prompt;
+    if (!run) return prompt;
+    this.prunePendingTurns();
     const pendingTurns = this.pendingTurnsByAgent.get(agent.id) ?? [];
     pendingTurns.push({
+      runToken: run.runToken,
       context,
+      createdAt: Date.now(),
+      audit: new MemoryReadAudit({
+        agentId: agent.id,
+        cwd: agent.cwd,
+        enabled: settings.enabled && context.mode !== "off" && context.scopes.length > 0,
+        state,
+        scopes: context.scopes,
+        totalDocumentPath: this.agentIndex.pathForAgent(agent.id),
+      }),
     });
+    if (pendingTurns.length > MAX_PENDING_MEMORY_TURNS_PER_AGENT) pendingTurns.shift();
     this.pendingTurnsByAgent.set(agent.id, pendingTurns);
+    if (this.pendingTurnsByAgent.size > MAX_PENDING_MEMORY_AGENTS) {
+      this.pendingTurnsByAgent.delete(this.pendingTurnsByAgent.keys().next().value!);
+    }
     return prompt;
+  }
+
+  bindTurn(agentId: string, runToken: string, turnId: string): void {
+    this.prunePendingTurns();
+    const pending = this.pendingTurnsByAgent
+      .get(agentId)
+      ?.find((turn) => turn.runToken === runToken);
+    if (pending && !pending.turnId && turnId) pending.turnId = turnId;
+  }
+
+  discardTurn(agentId: string, runToken: string, outcome: "failed" | "canceled"): void {
+    this.prunePendingTurns();
+    const pending = this.removePendingTurn(agentId, (turn) => turn.runToken === runToken);
+    if (!pending) return;
+    try {
+      this.readAuditStore.append(
+        pending.audit.finish({
+          outcome,
+          ...(pending.turnId ? { turnId: pending.turnId } : {}),
+        }),
+      );
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Failed to persist memory read audit");
+    }
   }
 
   private handleAgentEvent(event: AgentManagerEvent): void {
     if (event.type !== "agent_stream") return;
-    if (event.event.type === "turn_failed" || event.event.type === "turn_canceled") {
-      this.takePendingTurn(event.agentId);
+    this.prunePendingTurns();
+    const stream = event.event;
+    if (stream.type === "timeline") {
+      const pending = this.findPendingTurn(event.agentId, stream.turnId);
+      pending?.audit.observe(stream.item);
       return;
     }
-    if (event.event.type !== "turn_completed") return;
-    const agent = this.agentManager.getAgent(event.agentId);
+    if (
+      stream.type !== "turn_completed" &&
+      stream.type !== "turn_failed" &&
+      stream.type !== "turn_canceled"
+    )
+      return;
+    this.finalizeMemoryTurn(event.agentId, stream, event.timestamp);
+  }
+
+  private finalizeMemoryTurn(
+    agentId: string,
+    stream: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
+    timestamp?: string,
+  ): void {
+    const pendingTurn = this.takePendingTurn(agentId, stream.turnId);
+    // Ignore replayed or stale terminal events; they must not consume a newer turn.
+    if (!pendingTurn) return;
+    const agent = this.agentManager.getAgent(agentId);
     if (!agent || agent.internal) return;
-    const turn = latestTurnContent(this.agentManager.getTimeline(event.agentId));
-    const pendingTurn = this.takePendingTurn(event.agentId);
+    const turn =
+      stream.type === "turn_completed"
+        ? latestTurnContent(this.agentManager.getTimeline(agentId))
+        : null;
+    const audit = pendingTurn.audit.finish({
+      outcome: (
+        { turn_completed: "completed", turn_failed: "failed", turn_canceled: "canceled" } as const
+      )[stream.type],
+      turnId: stream.turnId,
+      ...(turn?.assistantMessageId ? { assistantMessageId: turn.assistantMessageId } : {}),
+    });
+    try {
+      this.readAuditStore.append(audit);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Failed to persist memory read audit");
+    }
+    if (stream.type !== "turn_completed") return;
+    if (audit.memoryIds.length > 0) {
+      try {
+        this.store.recordUsage({
+          agentId,
+          turnId: stream.turnId,
+          assistantMessageId: turn?.assistantMessageId,
+          memoryIds: audit.memoryIds,
+        });
+        this.onChanged(this.store.getState());
+      } catch (error) {
+        this.logger.warn({ err: error, agentId }, "Failed to record memory reads");
+      }
+    }
     const state = this.store.getState();
-    if (!turn || !this.shouldExtractCompletedTurn(agent, state, turn, pendingTurn?.context)) return;
-    this.enqueueExtraction(agent, turn, event.event.turnId, event.timestamp, pendingTurn?.context);
+    if (!turn || !this.shouldExtractCompletedTurn(agent, state, turn, pendingTurn.context)) return;
+    this.enqueueExtraction(agent, turn, stream.turnId, timestamp, pendingTurn.context);
   }
 
   private shouldExtractCompletedTurn(
@@ -295,15 +399,38 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
       });
   }
 
-  private takePendingTurn(agentId: string): PendingMemoryTurn | null {
+  private findPendingTurn(agentId: string, turnId?: string): PendingMemoryTurn | undefined {
+    const turns = this.pendingTurnsByAgent.get(agentId);
+    return turnId ? turns?.find((turn) => turn.turnId === turnId) : undefined;
+  }
+
+  private takePendingTurn(agentId: string, turnId?: string): PendingMemoryTurn | null {
+    return turnId ? this.removePendingTurn(agentId, (turn) => turn.turnId === turnId) : null;
+  }
+
+  private removePendingTurn(
+    agentId: string,
+    matches: (turn: PendingMemoryTurn) => boolean,
+  ): PendingMemoryTurn | null {
     const pendingTurns = this.pendingTurnsByAgent.get(agentId) ?? [];
-    const pendingTurn = pendingTurns.shift() ?? null;
+    const index = pendingTurns.findIndex(matches);
+    if (index < 0) return null;
+    const pendingTurn = pendingTurns.splice(index, 1)[0] ?? null;
     if (pendingTurns.length === 0) {
       this.pendingTurnsByAgent.delete(agentId);
     } else {
       this.pendingTurnsByAgent.set(agentId, pendingTurns);
     }
     return pendingTurn;
+  }
+
+  private prunePendingTurns(): void {
+    const cutoff = Date.now() - PENDING_MEMORY_TTL_MS;
+    for (const [agentId, turns] of this.pendingTurnsByAgent) {
+      const retained = turns.filter((turn) => turn.createdAt >= cutoff);
+      if (retained.length === 0) this.pendingTurnsByAgent.delete(agentId);
+      else if (retained.length !== turns.length) this.pendingTurnsByAgent.set(agentId, retained);
+    }
   }
 
   private async extractTurn(

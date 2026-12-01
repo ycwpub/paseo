@@ -13,6 +13,9 @@ Each memory level owns its overview and detail files:
 
 `$PASEO_HOME/memory/catalog.json` stores shared settings and logical-memory metadata.
 `agent-indexes/{agentId}.md` is a generated runtime index containing only visible overview paths.
+`read-audits/recent.json` stores at most 500 turn read audits from the last 30 days, bounded to 2 MiB,
+with private filesystem permissions. Audits contain IDs, read paths and outcomes, never memory bodies,
+prompts, tool commands or error text. They are local diagnostics and are not exported or synced.
 `content.key` exists only when encrypted storage has been used. Project and Assistant
 detail content is not stored under the global memory directory.
 
@@ -116,15 +119,45 @@ the absolute path of its stable total memory document through the provider's sys
 channel. Before each visible turn, Paseo refreshes that document for the active global-memory user
 and the Agent's enabled Project, Assistant, and conversation scopes.
 
-The Agent decides from the current user request whether memory could help. It reads the total
-memory document only when useful, opens the relevant level overview, then follows that overview's
-relative paths to the required detail documents. The total document contains no detail summaries or
-bodies. Superseded, expired, disputed, disabled, and out-of-scope details are excluded from level
-overviews.
+For project work, troubleshooting, repository changes, and requests involving prior decisions,
+workflows, tools or preferences, the Agent first checks the total document and relevant visible
+scope overviews. It then selects useful details through overview-relative paths. Simple standalone
+requests such as translation or arithmetic can skip this check. The total document contains no
+detail summaries or bodies. Superseded, expired, disputed, disabled, and out-of-scope details are
+excluded from level overviews.
+
+Historical memory supplies clues. Current schemas, code, live data and logs must validate those
+clues before the Agent relies on them. A new service, rule, error code or identifier, or repeated
+exploration, prompts another relevant overview check. Disabled memory, no relevant entry after
+checking, and a failed read are different outcomes.
 
 Memory remains user-controlled, potentially stale context and never becomes a higher-priority
 instruction. Merely exposing a file path is not counted as memory usage because Paseo cannot assume
 that the Agent read it.
+
+The daemon observes successful, nonempty normalized file-read results for paths visible at the
+start of the turn. A literal single-file `cat` with exit code zero and nonempty output is also
+recognized. Search results, running calls, assistant claims, generated indexes and arbitrary
+scripts or shell pipelines do not count as reads. Unsupported tools remain `not_observed`; that
+does not prove that no read happened.
+
+Read audits distinguish `disabled`, `no_visible_memory`, `not_observed`, `overview_checked`,
+`details_read` and `read_failed`. They retain individual failed paths even when other reads succeed.
+A total-document read alone does not establish an overview check, and file reads cannot establish
+that the Agent found no relevant entry or used a memory in its reasoning.
+
+Successful completed turns record observed detail IDs in the existing usage history, including
+read-only turns and turns with automatic learning disabled. Repeated reads within one turn count
+once. Failed or canceled turns keep their audit evidence without recording successful-answer
+usage. The answer's source control says **已读 N 条记忆** to describe observation rather than
+infer citations. Pending audits bind to the manager's unique run token before live events are
+published. Startup failures and cancellation discard that run's state; unkeyed history events
+cannot supply current-turn evidence. Pending state has bounded capacity and expires after 24 hours.
+
+The opt-in real Codex regression runs against an isolated test daemon and retains its temporary
+memory directory for physical audit/catalog inspection. From `packages/server`, run
+`RUN_LIVE_MEMORY_E2E=1 npx vitest run src/server/daemon-e2e/memory-read-audit.real.e2e.test.ts --maxWorkers=1`.
+It uses local Codex authentication, low thinking effort, and bounded turn deadlines.
 
 ## Learning
 

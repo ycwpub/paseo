@@ -7,6 +7,7 @@ import {
   type BambooReviewResult,
 } from "./bamboo-agent-artifact-store.js";
 import type { BambooModelValidation } from "./bamboo-agent-runner.js";
+import { BAMBOO_TASK_MEMORY_CHECK_PROMPT } from "./bamboo-task-memory-check.js";
 
 const REVIEW_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -39,6 +40,7 @@ function reviewPrompt(input: {
   return [
     "你是 Bamboo 排查审核 Agent。你拥有独立 fresh context，只进行只读审核。",
     "先运行 `life-settle-ai-assistant guide bamboo-alert-groups-scan-and-troubleshoot`，严格执行最终发布审计和 close 门禁。",
+    BAMBOO_TASK_MEMORY_CHECK_PROMPT,
     `审核轮次：${input.round}`,
     `审核输入清单：${input.reviewInput}`,
     `必须逐一检查：${input.checkedFiles.join("、")}`,
@@ -134,6 +136,7 @@ export function buildBambooInvestigationReworkPrompt(input: {
 }): string {
   return [
     `继续返工 Bamboo result_id ${input.resultId}。这是同一个排查 Agent 的后续轮次，不要创建新任务或处理其它记录。`,
+    BAMBOO_TASK_MEMORY_CHECK_PROMPT,
     `独立审核审计：${input.review.auditFile}`,
     `审核阻塞项：${input.review.blockers.join("；") || input.review.reviewSummary}`,
     input.review.requiredReworkPrompt

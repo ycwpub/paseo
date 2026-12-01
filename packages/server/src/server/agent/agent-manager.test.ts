@@ -7223,9 +7223,22 @@ test("streamAgent clears pending run when startTurn fails before a turn id exist
     { workspaceId: undefined },
   );
 
+  const composedTokens: string[] = [];
+  const discarded = vi.fn();
+  const bound = vi.fn();
+  manager.setPromptContextComposer({
+    compose: async (_agent, prompt, context) => {
+      composedTokens.push(context!.runToken);
+      return prompt;
+    },
+    discardTurn: discarded,
+    bindTurn: bound,
+  });
   await expect(manager.runAgent(agent.id, "fail before turn id")).rejects.toThrow(
     "Invalid request: missing field `text`",
   );
+  expect(discarded).toHaveBeenCalledWith(agent.id, composedTokens[0], "failed");
+  expect(bound).not.toHaveBeenCalled();
 
   await expect(manager.runAgent(agent.id, "second turn")).resolves.toEqual(
     expect.objectContaining({
@@ -7233,6 +7246,8 @@ test("streamAgent clears pending run when startTurn fails before a turn id exist
       canceled: false,
     }),
   );
+  expect(bound).toHaveBeenCalledWith(agent.id, composedTokens[1], expect.any(String));
+  expect(composedTokens[1]).not.toBe(composedTokens[0]);
 });
 
 test("acknowledged cancellation settles a pending run before it has a turn id", async () => {
@@ -7264,6 +7279,17 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     logger,
     idFactory: () => "00000000-0000-4000-8000-000000000132",
   });
+  const composedTokens: string[] = [];
+  const discardedTokens: string[] = [];
+  manager.setPromptContextComposer({
+    compose: async (_agent, prompt, context) => {
+      if (context) composedTokens.push(context.runToken);
+      return prompt;
+    },
+    discardTurn: (_agentId, token) => {
+      discardedTokens.push(token);
+    },
+  });
 
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -7274,11 +7300,13 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     await startEntered.promise;
 
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(composedTokens).toHaveLength(1);
     expect(manager.hasInFlightRun(agent.id)).toBe(true);
 
     await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
     expect(manager.hasInFlightRun(agent.id)).toBe(false);
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(discardedTokens).toContain(composedTokens[0]);
 
     rejectStart(new Error("released canceled start"));
     await expect(firstRun).rejects.toThrow("released canceled start");
@@ -7288,6 +7316,51 @@ test("acknowledged cancellation settles a pending run before it has a turn id", 
     if (manager.getAgent("00000000-0000-4000-8000-000000000132")) {
       await manager.closeAgent("00000000-0000-4000-8000-000000000132");
     }
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("cancellation during async prompt composition cannot start a late provider turn", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cancel-composition-"));
+  const compositionEntered = deferred<void>();
+  const releaseComposition = deferred<void>();
+  const session = new TestAgentSession({ provider: "codex", cwd: workdir });
+  const start = vi.spyOn(session, "startTurn");
+  const client = new TestAgentClient();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const pendingContexts = new Set<string>();
+  manager.setPromptContextComposer({
+    compose: async (_agent, prompt, context) => {
+      compositionEntered.resolve();
+      await releaseComposition.promise;
+      pendingContexts.add(context!.runToken);
+      return prompt;
+    },
+    discardTurn: (_agentId, token) => {
+      pendingContexts.delete(token);
+    },
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const run = manager.runAgent(agent.id, "prepare context");
+    void run.catch(() => undefined);
+    await compositionEntered.promise;
+    await expect(manager.cancelAgentRun(agent.id)).resolves.toEqual({ status: "settled" });
+    releaseComposition.resolve();
+    await expect(run).rejects.toThrow("canceled before its turn started");
+    expect(start).not.toHaveBeenCalled();
+    expect(pendingContexts.size).toBe(0);
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
+  } finally {
+    releaseComposition.resolve();
+    await manager.closeAgent(agent.id);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

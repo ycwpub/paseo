@@ -351,6 +351,27 @@ async function createHarness(reviewPasses: readonly boolean[] = [true]) {
 }
 
 describe("executeBambooAgentPipeline", () => {
+  it("requires a scoped memory check in investigation, SOP summary, review, and rework", async () => {
+    const harness = await createHarness([false, true]);
+
+    await executeBambooAgentPipeline(harness.input, harness.dependencies);
+
+    expect(harness.prompts).toHaveLength(6);
+    for (const prompt of harness.prompts) {
+      expect(prompt).toContain("长期记忆总索引");
+      expect(prompt).toContain("相关层级概览");
+      expect(prompt).toContain("判断无关之前");
+      expect(prompt).toContain("详情仅按需读取");
+      expect(prompt).toContain("rule_id、PSM、错误码");
+      expect(prompt).toContain("重复探索");
+      expect(prompt).toContain("当前 RPC schema");
+      expect(prompt).toContain("当前数据");
+      expect(prompt).toContain("当前 Agent 自己的记忆开关和可见作用域");
+      expect(prompt).toContain("不得把自报已读或 checked_files 当作已验证的记忆读取");
+    }
+    expect(harness.prompts[0]).not.toContain("只读取上述本地文件和完成排查所需的只读证据");
+  });
+
   it("uses three fresh agents, reviews final audits, and closes through the runner", async () => {
     const harness = await createHarness();
 

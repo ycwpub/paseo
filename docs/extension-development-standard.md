@@ -452,6 +452,24 @@ for platform support, settings, and limits.
 
 | Lark group directory scan | The contact directory can scan one selected group for one to seven days, or an explicit local start/end time range, using only the configured bot identity. It expands every discovered `thread_id`, reads topic replies, deduplicates messages, and filters replies to the requested window before extracting human `ou_` senders, visible names, and each sender's latest message. Scanning returns candidates without mutating the local directory; the user selects which candidates to add. Existing contacts are marked and cannot be selected again. The flow never expands application contact visibility, requests new scopes, resolves users through Contact APIs, or sends messages. Reminder recipients are selected only from this local directory; the reminder form does not perform email lookup. | Optional protocol feature/RPC, bot chat-and-thread history directory service and pure sender collector, main Lark Session routing, client RPC, contact-directory candidate/selection form, local-only reminder picker, and focused security/regression tests. |
 
+### Memory retrieval and Bamboo stage context
+
+Preserve the Memory row's scope and management behavior. Project work first checks the Agent's
+visible total index and relevant overviews, then selects details; historical clues require current
+evidence. Bamboo investigation, SOP, review and rework retain their own scoped memory controls.
+Actual successful reads, including read-only turns with learning disabled, feed the existing usage
+display (“已读 N 条记忆”). Failed/canceled runs keep private bounded audits without successful-answer
+usage; history replay cannot count as a current read.
+
+Feature-owned implementation: `server/memory/memory-read-audit.ts` and
+`server/plugin/bamboo-task-memory-check.ts` under `packages/server/src/`. Preserve the
+`memory-service.ts` compose/event wiring, `memory-total-document.ts` system prompt,
+`agent-manager.ts` run-token bind/discard hooks, Bamboo manager/orchestrator/review-stage wiring,
+and `packages/app/src/agent-stream/turn-memory-sources.tsx`. Rebase checks must retain their
+colocated audit/service, lifecycle cancellation, Bamboo context/orchestration and UI feedback
+regressions. The opt-in real Codex test remains separate; local unit checks do not prove live
+model adherence.
+
 ### CLI tool catalog and Git maintenance
 
 `paseo tool pull-master <directory> [--remote origin] [--json]` bundles the development host's

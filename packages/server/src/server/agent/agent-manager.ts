@@ -360,7 +360,13 @@ export interface FrameworkPermissionRequest {
 }
 
 export interface AgentPromptContextComposer {
-  compose(agent: ManagedAgent, prompt: AgentPromptInput): Promise<AgentPromptInput>;
+  compose(
+    agent: ManagedAgent,
+    prompt: AgentPromptInput,
+    context?: { runToken: string },
+  ): Promise<AgentPromptInput>;
+  bindTurn?(agentId: string, runToken: string, turnId: string): void;
+  discardTurn?(agentId: string, runToken: string, outcome: "failed" | "canceled"): void;
 }
 
 export type AgentAppendSystemPromptComposer = (
@@ -2514,13 +2520,14 @@ export class AgentManager {
     agent: ActiveManagedAgent;
     agentId: string;
     pendingRun: PendingForegroundRun;
+    composer: AgentPromptContextComposer | null;
     prompt: AgentPromptInput;
     options?: AgentRunOptions;
   }): Promise<string> {
-    const { agent, agentId, pendingRun, prompt, options } = params;
+    const { agent, agentId, pendingRun, composer, prompt, options } = params;
     try {
-      const contextualPrompt = this.promptContextComposer
-        ? await this.promptContextComposer.compose(agent, prompt)
+      const contextualPrompt = composer
+        ? await composer.compose(agent, prompt, { runToken: pendingRun.token })
         : prompt;
       const effectivePrompt =
         this.skillStore &&
@@ -2528,6 +2535,9 @@ export class AgentManager {
         parseSlashInvocation(contextualPrompt)
           ? await this.resolveSharedSkillPrompt(agent, contextualPrompt)
           : contextualPrompt;
+      if (pendingRun.settled) {
+        throw new Error(`Agent ${agentId} run was canceled before its turn started`);
+      }
       if (this.delegatedEgressRevocation || this.agents.get(agentId) !== agent) {
         throw new Error("Agent runtime was revoked by Host network policy");
       }
@@ -2537,6 +2547,11 @@ export class AgentManager {
       }
       return result.turnId;
     } catch (error) {
+      composer?.discardTurn?.(
+        agentId,
+        pendingRun.token,
+        pendingRun.settled ? "canceled" : "failed",
+      );
       if (pendingRun.settled) {
         throw error;
       }
@@ -2593,6 +2608,12 @@ export class AgentManager {
     agent.lastError = undefined;
 
     const pendingRun = this.runs.createPendingRun(agentId);
+    const composer = this.promptContextComposer;
+    void pendingRun.settledPromise
+      .then(() => composer?.discardTurn?.(agentId, pendingRun.token, "canceled"))
+      .catch((error) => {
+        this.logger.warn({ err: error, agentId }, "Failed to discard prompt context");
+      });
 
     const streamForwarder = async function* streamForwarder(this: AgentManager) {
       let turnId: string;
@@ -2602,6 +2623,7 @@ export class AgentManager {
         agent,
         agentId,
         pendingRun,
+        composer,
         prompt,
         options,
       });
@@ -2615,6 +2637,7 @@ export class AgentManager {
       const turnStartedAt = new Date();
       pendingRun.started = true;
       pendingRun.turnId = turnId;
+      composer?.bindTurn?.(agentId, pendingRun.token, turnId);
       agent.activeForegroundTurnId = turnId;
       this.openActiveTurn(agent, turnId, turnStartedAt);
       agent.lifecycle = "running";

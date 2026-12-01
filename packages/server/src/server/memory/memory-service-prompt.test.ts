@@ -74,6 +74,11 @@ describe("PaseoMemoryService prompt integration", () => {
     expect(systemPrompt).toContain(`Total memory document path: ${totalMemoryPath}`);
     expect(systemPrompt).not.toContain("Build, install, restart, test, then commit.");
     expect(systemPrompt).not.toContain("../details/");
+    expect(systemPrompt).toContain("For project work");
+    expect(systemPrompt).toContain("read the total memory document");
+    expect(systemPrompt).toContain("Simple standalone requests");
+    expect(systemPrompt).toContain("current");
+    expect(systemPrompt).not.toContain("Do not read memory by default");
 
     expect(existsSync(totalMemoryPath)).toBe(true);
     const totalMemory = readFileSync(totalMemoryPath, "utf8");

@@ -110,6 +110,7 @@ export interface AlertTroubleshooterDefinition {
   labelKey: string;
   maxAutomaticRetries?: number;
   supportsAgentAutoArchive?: boolean;
+  internalAgents?: boolean;
   classifyFailure?(context: AlertTroubleshooterFailureContext): AlertTroubleshooterFailureDecision;
   outputSchema?: Record<string, unknown>;
   parseConfig(value: unknown): AlertTroubleshooterConfig | null;
@@ -1318,7 +1319,7 @@ export class ProjectAlertTroubleshooterManager {
       promptFailure: "return-error",
       background: true,
       notifyOnFinish: input.stage.notifyOnFinish ?? false,
-      internal: true,
+      internal: this.options.definition.internalAgents ?? true,
     });
     const agentId = created.snapshot.id;
     input.onAgentCreated?.(agentId);

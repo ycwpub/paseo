@@ -116,7 +116,7 @@ describe("TurnMemorySources", () => {
     onFeedback.mockClear();
   });
 
-  test("shows answer-level memory provenance and records feedback", () => {
+  test("shows observed memory reads in Chinese and records feedback", () => {
     render(
       <TurnMemorySources
         agentId="agent-1"
@@ -128,12 +128,12 @@ describe("TurnMemorySources", () => {
       />,
     );
 
-    expect(screen.getByText("Referenced 1 memories")).toBeTruthy();
+    expect(screen.getByText("已读 1 条记忆")).toBeTruthy();
     fireEvent.click(screen.getByTestId("turn-memory-sources-trigger"));
     expect(screen.getByText("Response style")).toBeTruthy();
     expect(screen.getByText("Prefer concise Chinese answers.")).toBeTruthy();
 
-    fireEvent.click(screen.getByText("Helpful"));
+    fireEvent.click(screen.getByText("有帮助"));
     expect(onFeedback).toHaveBeenCalledWith("memory-1", "helpful");
   });
 });

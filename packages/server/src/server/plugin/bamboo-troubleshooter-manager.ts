@@ -90,6 +90,7 @@ export class BambooTroubleshooterManager {
         labelKey: "bambooTroubleshooter",
         maxAutomaticRetries: BAMBOO_MAX_AUTOMATIC_RETRIES,
         supportsAgentAutoArchive: true,
+        internalAgents: false,
         classifyFailure: classifyBambooExecutionFailure,
         parseConfig: (value) => {
           const parsed = BambooTroubleshooterConfigSchema.safeParse(value);

@@ -51,6 +51,7 @@ import { resolveBambooMessageReplyTarget } from "./bamboo-message-reply-target.j
 import { classifyBambooPreparedRuleSupport } from "./bamboo-rule-support-classifier.js";
 import { bambooDateKeys } from "./bamboo-date-range.js";
 import { buildBambooTaskRunReport } from "./bamboo-run-report.js";
+import { BAMBOO_TASK_MEMORY_CHECK_PROMPT } from "./bamboo-task-memory-check.js";
 
 const STAGE_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -174,6 +175,7 @@ function investigationPrompt(input: {
   return [
     "你是 Bamboo 单条报警排查 Agent。你拥有独立上下文，不得依赖其它 Agent 的聊天记录。",
     "先运行 `life-settle-ai-assistant bamboo guide alert-troubleshooter`，遵循其中的 Shared project context、归因枚举、证据和样本点查要求。",
+    BAMBOO_TASK_MEMORY_CHECK_PROMPT,
     `代码生成的任务输入：${input.runInput}`,
     `代码准备的排查数据：${input.preparedAudit}`,
     `本阶段输入清单：${input.investigationInput}`,
@@ -183,7 +185,7 @@ function investigationPrompt(input: {
     input.referenceFeishuDocs.length > 0
       ? `补充参考飞书文档：${input.referenceFeishuDocs.join("、")}`
       : "未配置额外参考飞书文档。",
-    "只读取上述本地文件和完成排查所需的只读证据。不得扫描或认领其它记录，不得更新 Base、飞书文档、Bamboo 卡片或群消息。",
+    "只读取上述本地文件、当前可见记忆和完成排查所需的只读证据。不得扫描或认领其它记录，不得更新 Base、飞书文档、Bamboo 卡片或群消息。",
     `先把完整结果 JSON 写入 ${input.resultFile}.tmp，再原子重命名为 ${input.resultFile}。`,
     'JSON 必须满足 Runner 模型结果契约：version=1、result_id、status、summary/ai_summary、固定 attribution_result、confidence、sample_count_authority、sample_checks、evidence_items、writeback_owner="parent_orchestrator"。有有效样本时必须包含真实点查证据；不得留下 TBD/TODO/请填写等占位内容。',
     "status=succeeded 时设置 success=true；等待授权时设置 status=pending、waiting_for_user_authorization=true 和结构化 pending_admission。不得用权限不足推导业务对象不存在。",
@@ -206,6 +208,7 @@ function sopSummaryPrompt(input: {
   return [
     "你是 Bamboo SOP 文档汇总 Agent。你拥有独立上下文，只能通过本地文件接收上游结果。",
     "先运行 `life-settle-ai-assistant bamboo guide alert-troubleshooter`，仅提炼本条规则可复用、已被证据验证的步骤。",
+    BAMBOO_TASK_MEMORY_CHECK_PROMPT,
     `代码准备的数据：${input.preparedAudit}`,
     `排查结果：${input.investigationResult}`,
     `排查报告：${input.investigationReport}`,

@@ -16,7 +16,7 @@ function triggerStyle({ pressed }: PressableStateCallbackType) {
 }
 
 function scopeLabel(detail: PaseoMemoryDetail): string {
-  if (!detail.scope || detail.scope.type === "global") return "Global";
+  if (!detail.scope || detail.scope.type === "global") return "全局";
   return `${detail.scope.type}:${detail.scope.id}`;
 }
 
@@ -55,22 +55,22 @@ function MemorySourceRow({
       <View style={styles.memoryHeader}>
         <Text style={styles.memoryTitle}>{detail.title}</Text>
         <Text style={styles.memoryMeta}>
-          {scopeLabel(detail)} · updated {updatedDate}
+          {scopeLabel(detail)} · 更新于 {updatedDate}
         </Text>
       </View>
       <Text style={styles.memoryContent}>{detail.content}</Text>
       <View style={styles.feedback}>
         <Button size="xs" variant="ghost" disabled={isMutating} onPress={helpful}>
-          Helpful
+          有帮助
         </Button>
         <Button size="xs" variant="ghost" disabled={isMutating} onPress={unhelpful}>
-          Not useful
+          无帮助
         </Button>
         <Button size="xs" variant="ghost" disabled={isMutating} onPress={outdated}>
-          Outdated
+          已过时
         </Button>
         <Button size="xs" variant="ghost" disabled={isMutating} onPress={incorrect}>
-          Incorrect
+          不正确
         </Button>
       </View>
     </View>
@@ -132,7 +132,7 @@ export function TurnMemorySources({
         testID="turn-memory-sources-trigger"
       >
         <ThemedBrain size={14} uniProps={mutedIconMapping} />
-        <Text style={styles.triggerText}>Referenced {details.length} memories</Text>
+        <Text style={styles.triggerText}>已读 {details.length} 条记忆</Text>
         {expanded ? (
           <ThemedChevronDown size={14} uniProps={mutedIconMapping} />
         ) : (

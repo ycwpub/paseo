@@ -526,6 +526,15 @@ Host-local reader. Critical integration points are the `cli_tools.list` protocol
 and the settings entry. Implementation lives in protocol/server `tools/` and app
 `screens/settings/tools/`; malformed custom config retains built-in tools and displays its error.
 
+### Conversation calendar timestamps
+
+Conversation message timestamps always show the local month, day and time, such as
+“12月1日 16:03”; timestamps from another year include that year. Preserve the user's existing
+local timezone and 12h/24h time preference. The shared `packages/app/src/utils/time.ts`
+formatter is consumed by the user-message footer and assistant turn-completion timestamp in
+`packages/app/src/components/message.tsx`; its colocated regression tests cover same-day,
+recent, older and cross-year dates.
+
 ### Agent provider lifecycle
 
 - Doubao is a built-in direct CLI provider (`doubao`) with dynamic model/effort discovery,

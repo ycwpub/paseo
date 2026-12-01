@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AlertTroubleshooterConfigSchema } from "@getpaseo/protocol/messages";
+import { writeNodeModeRunnerFixture } from "../../test-utils/node-mode-runner.js";
 import {
   buildBambooRunSummary,
   closeBambooReadyWorkItem,
@@ -18,6 +19,7 @@ import {
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
   );
@@ -98,6 +100,37 @@ function runnerAuditPayload(subcommand: string): Record<string, unknown> {
 }
 
 describe("Bamboo agent runner", () => {
+  it("executes the default runner in Node mode with the selected Project environment", async () => {
+    const cwd = await workspace();
+    const auditFile = path.join(cwd, "prepared", "prepare-result.json");
+    const runnerPath = await writeNodeModeRunnerFixture(cwd, "bamboo", {
+      result_id: "19562663",
+    });
+    vi.stubEnv("PASEO_BAMBOO_ALERT_RUNNER_PATH", runnerPath);
+
+    const result = await prepareBambooAgentData({
+      config: config(),
+      record: record(),
+      workspaceCwd: cwd,
+      outputDirectory: path.dirname(auditFile),
+      auditFile,
+      commandEnvironment: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: "0",
+        PASEO_NODE_ENV: "production",
+        BYTEDCLI_PROFILE: "selected-project",
+        PASEO_PROJECT_PROXY_PORT: "12345",
+      },
+    });
+
+    expect(result.launch_environment).toEqual({
+      node_mode: "1",
+      profile: "selected-project",
+      proxy_port: "12345",
+      runtime_mode: null,
+    });
+  });
+
   it("prepares one result through the controlled runner", async () => {
     const cwd = await workspace();
     const outputDirectory = path.join(cwd, ".tmp", "prepared");

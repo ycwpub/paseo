@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AlertTroubleshooterConfigSchema } from "@getpaseo/protocol/messages";
+import { writeNodeModeRunnerFixture } from "../../test-utils/node-mode-runner.js";
 import {
   publishBambooTroubleshooterDocument,
   type BambooTroubleshooterPublisherDependencies,
@@ -51,6 +52,7 @@ function record() {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     temporaryDirectories
       .splice(0)
@@ -59,6 +61,42 @@ afterEach(async () => {
 });
 
 describe("publishBambooTroubleshooterDocument", () => {
+  it("executes the default publisher in Node mode with the selected Project environment", async () => {
+    const cwd = await workspace();
+    const markdownFile = path.join(cwd, "reviewed.md");
+    await writeFile(markdownFile, "# Reviewed report", "utf8");
+    const runnerPath = await writeNodeModeRunnerFixture(cwd, "bamboo", {
+      success: true,
+      feishu_doc_url: "https://example.com/wiki/result",
+      doc_archive_status: "succeeded",
+      parent_wiki_token: "daily_node",
+      target_space_id: "space_1",
+    });
+    vi.stubEnv("PASEO_BAMBOO_ALERT_RUNNER_PATH", runnerPath);
+
+    const result = await publishBambooTroubleshooterDocument({
+      config: config(),
+      record: record(),
+      workspaceCwd: cwd,
+      markdownFile,
+      wikiTarget: { spaceId: "space_1", parentNodeToken: "daily_node" },
+      commandEnvironment: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: "0",
+        PASEO_NODE_ENV: "production",
+        BYTEDCLI_PROFILE: "selected-project",
+        PASEO_PROJECT_PROXY_PORT: "12345",
+      },
+    });
+
+    expect(JSON.parse(await readFile(result.auditFile, "utf8")).launch_environment).toEqual({
+      node_mode: "1",
+      profile: "selected-project",
+      proxy_port: "12345",
+      runtime_mode: null,
+    });
+  });
+
   it("prefers the fresh agent Markdown over stale files from earlier attempts", async () => {
     const cwd = await workspace();
     const staleMarkdownFile = path.join(

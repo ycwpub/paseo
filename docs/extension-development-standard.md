@@ -211,6 +211,12 @@ external failures use the bounded three-attempt retry policy. The detailed invar
 Paseo adaptations are documented in
 [`product-extensions/argos-troubleshooting-alignment.md`](./product-extensions/argos-troubleshooting-alignment.md).
 
+Bamboo and Argos Agent runners and the Bamboo document publisher launch the bundled executable
+through `buildSelfNodeCommand` in `paseo-env.ts`, using the selected Project command environment.
+The command sanitizes daemon runtime controls, sets `ELECTRON_RUN_AS_NODE=1`, and uses the internal
+spawn environment so Electron executes the Runner script and writes its audit file. Project bot
+credentials, CLI profiles, and proxy settings must survive this launch boundary.
+
 Paseo-created Lark applications must declare their permissions through one capability registry.
 Channel chat, reminders, substitute mode, directory lookup, and Bamboo/Argos troubleshooting each
 own an auditable tenant-scope, user-scope, event, and callback set. Both new-application creation and

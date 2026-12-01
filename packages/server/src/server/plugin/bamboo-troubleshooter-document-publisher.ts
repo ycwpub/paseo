@@ -1,6 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { execCommand } from "../../utils/spawn.js";
+import { buildSelfNodeCommand } from "../paseo-env.js";
 import { z } from "zod";
 import type { AlertTroubleshooterConfig } from "@getpaseo/protocol/messages";
 import type { AlertTroubleshooterRecord } from "./alert-troubleshooter-record-store.js";
@@ -76,7 +77,12 @@ async function findMarkdownFile(cwd: string, resultId: string): Promise<string> 
 const defaultDependencies: BambooTroubleshooterPublisherDependencies = {
   resolveRunnerPath: resolveBambooAlertRunnerPath,
   run: async (executable, args, options) => {
-    const result = await execCommand(executable, [...args], options);
+    const command = buildSelfNodeCommand([...args], undefined, options.env);
+    const result = await execCommand(executable, command.args, {
+      ...options,
+      env: command.env,
+      envMode: "internal",
+    });
     return {
       stdout: String(result.stdout ?? ""),
       stderr: String(result.stderr ?? ""),

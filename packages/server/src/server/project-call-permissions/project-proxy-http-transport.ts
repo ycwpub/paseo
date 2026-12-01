@@ -1,5 +1,12 @@
 import http, { type ServerResponse } from "node:http";
 import https from "node:https";
+import { isIP } from "node:net";
+import { checkServerIdentity } from "node:tls";
+import { X509Certificate } from "node:crypto";
+import {
+  projectProxyUrlAuthority,
+  projectProxyUrlRequestTarget,
+} from "./project-proxy-request-target.js";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
@@ -33,17 +40,35 @@ export function requestPinnedAddress(
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const headers = Object.fromEntries(new Headers(init?.headers).entries());
-    headers.host = url.host;
+    const { hostname, port, authority } = projectProxyUrlAuthority(url);
+    headers.host = authority;
     const requestFn = url.protocol === "https:" ? https.request : http.request;
     const request = requestFn(
       {
         hostname: selected.address,
         family: selected.family,
-        port: url.port || (url.protocol === "https:" ? 443 : 80),
-        path: `${url.pathname}${url.search}`,
+        port,
+        path: projectProxyUrlRequestTarget(url),
         method: init?.method ?? "GET",
         headers,
-        ...(url.protocol === "https:" ? { servername: url.hostname } : {}),
+        ...(url.protocol === "https:"
+          ? {
+              servername: isIP(hostname) ? "" : hostname,
+              // SNI-less connections must not share a session or socket across target identities.
+              ...(isIP(hostname) ? { agent: false as const } : {}),
+              checkServerIdentity: (
+                _host: string,
+                certificate: Parameters<typeof checkServerIdentity>[1],
+              ) => {
+                if (!isIP(hostname)) return checkServerIdentity(hostname, certificate);
+                // Match IP SANs directly; IDNA conversion in some Node versions rejects bare IPv6.
+                if (new X509Certificate(certificate.raw).checkIP(hostname)) return undefined;
+                return Object.assign(new Error("Project proxy upstream certificate IP mismatch"), {
+                  code: "ERR_TLS_CERT_ALTNAME_INVALID",
+                });
+              },
+            }
+          : {}),
         signal: init?.signal ?? undefined,
       },
       (response) => {

@@ -4,35 +4,25 @@ import type {
   ProjectCallAuthorizer,
 } from "./project-call-authorizer.js";
 import { captureSecurityHttpRequestContent } from "./security-http-request-content.js";
+import { parseProjectProxyAuthority } from "./project-proxy-request-target.js";
 
 export interface ProjectProxyConnectTarget {
   hostname: string;
   port: number;
+  authority: string;
   authorizationUrl: string;
 }
 
 export function parseProjectProxyConnectTarget(target: string): ProjectProxyConnectTarget {
-  const trimmed = target.trim();
-  const match = trimmed.startsWith("[")
-    ? /^\[([^\]]+)\]:(\d+)$/u.exec(trimmed)
-    : /^([^:/@?#\s]+):(\d+)$/u.exec(trimmed);
-  if (!match) {
-    throw new Error("Invalid Project proxy CONNECT target");
-  }
-  const port = Number(match[2]);
-  if (!Number.isSafeInteger(port) || port < 1 || port > 65_535) {
-    throw new Error("Invalid Project proxy CONNECT target");
-  }
-  const hostname = match[1]!.toLowerCase();
-  const formattedHostname = isIP(hostname) === 6 ? `[${hostname}]` : hostname;
   // CONNECT 隧道内协议对代理不可见，按端口做启发式推断：80 是明文 HTTP 默认端口，
   // 其余（含 443、8443 等 TLS 常见端口）按 HTTPS 授权。Node/undici 对 http:// 请求
   // 走代理时同样发 CONNECT，若一律按 https 会把 http 规则（protocols:["http"]）误判失效。
-  const protocol = port === 80 ? "http" : "https";
-  const url = new URL(`${protocol}://${formattedHostname}:${port}/`);
+  const protocol = /:0*80$/u.test(target) ? "http:" : "https:";
+  const { url, hostname, port, authority } = parseProjectProxyAuthority(target, protocol, true);
   return {
     hostname,
     port,
+    authority,
     authorizationUrl: url.toString(),
   };
 }
@@ -98,12 +88,21 @@ function isRestrictedIpv4(address: string): boolean {
 }
 
 export function isRestrictedProjectProxyAddress(address: string): boolean {
-  const normalized = address.trim().toLowerCase();
+  let normalized = address.trim().toLowerCase();
   const family = isIP(normalized);
   if (family === 4) return isRestrictedIpv4(normalized);
   if (family !== 6) return true;
-  const mappedIpv4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/u.exec(normalized);
-  if (mappedIpv4) return isRestrictedIpv4(mappedIpv4[1]!);
+  try {
+    normalized = parseProjectProxyAuthority(`[${normalized}]`, "https:").hostname;
+  } catch {
+    return true;
+  }
+  const mappedIpv4 = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(normalized);
+  if (mappedIpv4) {
+    const high = Number.parseInt(mappedIpv4[1]!, 16);
+    const low = Number.parseInt(mappedIpv4[2]!, 16);
+    return isRestrictedIpv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+  }
   if (normalized === "::" || normalized === "::1") return true;
   if (normalized.startsWith("2001:db8:")) return true;
   const firstGroup = Number.parseInt(normalized.split(":")[0] || "0", 16);

@@ -410,6 +410,16 @@ shared proxy; leaf signing is asynchronous and its cache has a size and renewal 
 capture off still records origin-only denials in history. The local desktop browser
 uses the same proxy with a workspace lease. The standalone CLI declares the server's TLS
 certificate dependency so its bundled daemon can run HTTPS inspection after installation.
+Proxy URL parsing now shares canonical host, effective port and authority across CONNECT, DNS,
+certificate checks and upstream transport. Preserve raw targets only for request-time validation;
+enforcement refuses ambiguous dot segments, backslashes, routing escapes and nested percent
+encodings without rewriting signed data or queries. CONNECT/inner Host and TLS SNI mismatches
+are explicit rejections and never create a weak-control fallback. Parser refusals retain only a
+trusted origin and reason in the existing history. Preserve empty query markers and verify IP
+SANs without sending IP SNI or sharing TLS sessions across IP identities. IPv4-mapped IPv6 and
+expanded loopback addresses remain subject to the existing private-address checks.
+New HTTP path-tree rules use the existing regex matcher for segment boundaries, while existing string-prefix rules keep
+their semantics. Wire integration tests exercise actual HTTP/TLS origins and JSONL persistence.
 See [Project call permissions](product-extensions/project-call-permissions.md)
 for platform support, settings, and limits.
 

@@ -24,22 +24,23 @@ export function createHttpTreeRuleDraft(
     return { ...rule, methods: undefined, path: undefined };
   }
   if (scope === "prefix") {
-    return { ...rule, methods: undefined, path: { type: "prefix", value: requestType.path } };
+    return { ...rule, methods: undefined, path: pathTreeMatcher(requestType.path) };
   }
   return rule;
 }
 
 export function httpRuleDialogFields(rule: ProjectHttpPermissionRuleDraft): HttpRuleDialogFields {
+  const treePath = pathTreeValue(rule.path);
   let scope: HttpRuleDialogFields["scope"] = "exact";
   if (rule.methods?.[0]?.toUpperCase() === "CONNECT" || !rule.path) scope = "host";
-  else if (rule.path.type === "prefix") scope = "prefix";
+  else if (rule.path.type === "prefix" || treePath !== undefined) scope = "prefix";
   return {
     id: rule.id,
     protocol: rule.protocols?.[0] ?? "http",
     host: rule.hosts?.[0]?.value ?? "",
     port: String(rule.ports?.[0] ?? 80),
     method: rule.methods?.[0] ?? "",
-    path: rule.path?.value ?? "/",
+    path: treePath ?? rule.path?.value ?? "/",
     scope,
   };
 }
@@ -77,8 +78,38 @@ export function buildHttpRuleDraft(
     hosts: [{ type: "exact", value: host }],
     ports: [port],
     methods: fields.scope === "host" || !method ? undefined : [method],
-    path: fields.scope === "host" ? undefined : { type: fields.scope, value: path },
+    path: buildPathMatcher(fields.scope, path, source.path),
   };
+}
+
+function buildPathMatcher(
+  scope: HttpRuleDialogFields["scope"],
+  path: string,
+  original: ProjectHttpPermissionRuleDraft["path"],
+): ProjectHttpPermissionRuleDraft["path"] {
+  if (scope === "host") return undefined;
+  if (scope === "prefix" && original?.type !== "prefix") return pathTreeMatcher(path);
+  return { type: scope, value: path };
+}
+
+function pathTreeMatcher(path: string) {
+  const root = path || "/";
+  const escaped = root.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&");
+  return {
+    type: "regex" as const,
+    value: root.endsWith("/") ? `^${escaped}` : `^${escaped}(?:/|$)`,
+  };
+}
+
+function pathTreeValue(matcher: ProjectHttpPermissionRuleDraft["path"]): string | undefined {
+  if (matcher?.type !== "regex") return undefined;
+  if (!matcher.value.startsWith("^/")) return undefined;
+  let body: string | undefined;
+  if (matcher.value.endsWith("(?:/|$)")) body = matcher.value.slice(1, -7);
+  else if (matcher.value.endsWith("/")) body = matcher.value.slice(1);
+  if (body === undefined) return undefined;
+  const path = body.replace(/\\([\\^$.*+?()[\]{}|])/gu, "$1");
+  return pathTreeMatcher(path).value === matcher.value ? path : undefined;
 }
 
 function validateHttpHost(protocol: "http" | "https", host: string, port: number) {

@@ -46,6 +46,15 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
     props.rule.methods?.[0]?.toUpperCase() === "CONNECT" ||
     fields.method.trim().toUpperCase() === "CONNECT";
   const error = validationError ?? props.error;
+  const pathScopeLabel = props.rule.path?.type === "prefix" ? "路径前缀" : "路径及子路径";
+  let scopeHint =
+    "路径及子路径按路径段匹配，例如 /v1 包含 /v1/orders，但不包含 /v10。HTTP 方法留空表示全部方法；整个主机不限制方法和路径。";
+  if (connect) {
+    scopeHint = "HTTPS CONNECT 仅能看到主机和端口，无法匹配加密后的方法和路径。";
+  } else if (props.rule.path?.type === "prefix") {
+    scopeHint =
+      "当前请求匹配完整路径；已有路径前缀规则按字符串前缀匹配。HTTP 方法留空表示全部方法；整个主机不限制方法和路径。";
+  }
   return (
     <AdaptiveModalSheet
       visible
@@ -90,7 +99,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
                 })
               }
             >
-              路径前缀
+              {pathScopeLabel}
             </Button>
             <Button
               size="sm"
@@ -100,11 +109,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
               整个主机
             </Button>
           </View>
-          <Text style={styles.hint}>
-            {connect
-              ? "HTTPS CONNECT 仅能看到主机和端口，无法匹配加密后的方法和路径。"
-              : "当前请求匹配完整路径；路径前缀匹配该前缀下的路径；HTTP 方法留空表示全部方法。整个主机不限制方法和路径。"}
-          </Text>
+          <Text style={styles.hint}>{scopeHint}</Text>
         </View>
         <View style={styles.field}>
           <Text style={styles.label}>协议</Text>
@@ -152,7 +157,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
             </View>
             <View style={styles.field}>
               <Text style={styles.label}>
-                {fields.scope === "prefix" ? "路径前缀" : "请求路径"}
+                {fields.scope === "prefix" ? pathScopeLabel : "请求路径"}
               </Text>
               <TextInput
                 value={fields.path}

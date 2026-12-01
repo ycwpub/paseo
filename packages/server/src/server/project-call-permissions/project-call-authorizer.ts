@@ -218,6 +218,27 @@ export class ProjectCallAuthorizer {
     return decision;
   }
 
+  public async recordProxyRejection(input: {
+    workspaceId?: string;
+    projectId?: string;
+    source: string;
+    destination: string;
+    code: string;
+  }): Promise<void> {
+    const startedAt = Date.now();
+    const project = await this.resolveProject(input);
+    await this.audit(
+      {
+        ...input,
+        request: { kind: "http", url: new URL(input.destination).origin, method: "CONNECT" },
+      },
+      project,
+      { allowed: false, reason: "default_deny", matchedRuleId: null, enforcement: "managed" },
+      startedAt,
+      `proxy_request_rejected:${input.code}`,
+    );
+  }
+
   private async audit(
     input: AuthorizeProjectCallInput,
     project: ProjectCallProject,

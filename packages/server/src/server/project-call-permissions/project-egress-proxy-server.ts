@@ -34,6 +34,13 @@ import {
   parseProjectProxyConnectTarget,
   type ProjectProxyConnectTarget,
 } from "./project-egress-proxy-policy.js";
+import {
+  parseProjectProxyAuthority,
+  parseProjectProxyRequestTarget,
+  projectProxyUrlAuthority,
+  ProjectProxyRequestTargetError,
+  validateProjectProxyHost,
+} from "./project-proxy-request-target.js";
 
 const MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024;
 const HTTPS_HANDSHAKE_TIMEOUT_MS = 10_000;
@@ -52,7 +59,8 @@ interface ProjectHttpsHandshakeFailure extends HttpsInspectionFailure {
 }
 
 export interface ProjectEgressProxyServerOptions {
-  authorizer: Pick<ProjectCallAuthorizer, "authorize">;
+  authorizer: Pick<ProjectCallAuthorizer, "authorize"> &
+    Partial<Pick<ProjectCallAuthorizer, "recordProxyRejection">>;
   credentials: ProjectEgressProxyCredentials;
   fetchImplementation?: typeof fetch;
   host?: string;
@@ -148,7 +156,8 @@ function fetchInputUrl(input: string | URL | Request): URL {
   return new URL(typeof input === "string" ? input : input.url);
 }
 
-function proxyErrorStatus(error: unknown, message: string): 403 | 502 {
+function proxyErrorStatus(error: unknown, message: string): 400 | 403 | 421 | 502 {
+  if (error instanceof ProjectProxyRequestTargetError) return error.status;
   return (error instanceof Error &&
     "code" in error &&
     error.code === "PROJECT_PERMISSION_DENIED") ||
@@ -352,15 +361,31 @@ export class ProjectEgressProxyServer {
     this.trackBrowserConnection(token, credential, request.socket);
 
     try {
-      const target = new URL(request.url ?? "");
-      if (target.protocol !== "http:" && target.protocol !== "https:") {
-        writeText(response, 400, "Project proxy requires an absolute HTTP URL");
-        return;
-      }
-      await this.forwardRequest(request, response, credential, target);
+      const target = parseProjectProxyRequestTarget(request.url ?? "", {
+        enforcePath: this.options.isEnforcementEnabled?.() === true,
+      });
+      await this.forwardRequest(request, response, credential, target.url);
     } catch (error) {
+      await this.recordTargetRejection(credential, error);
       respondToProxyError(response, error);
     }
+  }
+
+  private async recordTargetRejection(
+    credential: ProjectEgressProxyCredentialContext,
+    error: unknown,
+  ): Promise<void> {
+    if (!(error instanceof ProjectProxyRequestTargetError) || !error.destination) return;
+    // Recording cannot turn a rejected request into an upstream attempt or unhandled rejection.
+    await this.options.authorizer
+      .recordProxyRejection?.({
+        workspaceId: credential.workspaceId,
+        projectId: credential.projectId,
+        source: credential.source,
+        destination: error.destination,
+        code: error.code,
+      })
+      .catch(() => {});
   }
 
   private async forwardRequest(
@@ -413,11 +438,20 @@ export class ProjectEgressProxyServer {
     return async (input, init) => {
       const url = fetchInputUrl(input);
       init?.signal?.throwIfAborted();
-      const addresses = await (this.options.lookup ?? lookupAll)(url.hostname);
+      const { hostname } = projectProxyUrlAuthority(url);
+      const addresses = await this.lookupTarget(hostname);
       init?.signal?.throwIfAborted();
       const address = selectUpstreamAddress(addresses, this.options.isEnforcementEnabled?.());
       return requestPinnedAddress(url, address, init);
     };
+  }
+
+  private async lookupTarget(
+    hostname: string,
+  ): Promise<Array<{ address: string; family: number }>> {
+    const family = net.isIP(hostname);
+    if (family && !this.options.lookup) return [{ address: hostname, family }];
+    return (this.options.lookup ?? lookupAll)(hostname);
   }
 
   private async handleConnect(
@@ -440,6 +474,8 @@ export class ProjectEgressProxyServer {
     try {
       const authority = request.url ?? "";
       const target = parseProjectProxyConnectTarget(authority);
+      const parsedTarget = parseProjectProxyRequestTarget(target.authorizationUrl);
+      validateProjectProxyHost(this.requestHostHeaders(request), parsedTarget);
       const enforce = this.options.isEnforcementEnabled?.();
       const generation = this.httpsFallbackGeneration;
       const opaqueGeneration = this.opaqueTunnelGeneration;
@@ -459,7 +495,7 @@ export class ProjectEgressProxyServer {
         });
       const mode = inspect ? "inspect" : "normal";
       await authorizeConnect(domainOnly ? "domain" : mode);
-      const addresses = await (this.options.lookup ?? lookupAll)(target.hostname);
+      const addresses = await this.lookupTarget(target.hostname);
       const address = selectUpstreamAddress(addresses, enforce);
       if (inspect && !domainOnly) {
         if (
@@ -483,11 +519,12 @@ export class ProjectEgressProxyServer {
         fallbackGeneration: domainOnly ? generation : undefined,
       });
     } catch (error) {
+      await this.recordTargetRejection(credential, error);
       if (clientSocket.destroyed) return;
       const message = error instanceof Error ? error.message : String(error);
       const status = proxyErrorStatus(error, message);
       clientSocket.end(
-        `HTTP/1.1 ${status} ${status === 403 ? "Forbidden" : "Bad Gateway"}\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`,
+        `HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(message)}\r\n\r\n${message}`,
       );
     }
   }
@@ -600,6 +637,9 @@ export class ProjectEgressProxyServer {
         controlLevel,
         durationMs: Date.now() - startedAt,
       });
+      if (error instanceof ProjectProxyRequestTargetError) {
+        void this.recordTargetRejection(credential, error);
+      }
     };
     let leaf: MitmLeafCertificate;
     try {
@@ -634,10 +674,34 @@ export class ProjectEgressProxyServer {
     credential: ProjectEgressProxyCredentialContext,
     target: ProjectProxyConnectTarget,
     leaf: MitmLeafCertificate,
-    onFailure: (error: NodeJS.ErrnoException) => void,
+    onFailure: (error: NodeJS.ErrnoException, allowFallback?: boolean) => void,
   ): tls.Server {
+    const secureContext = tls.createSecureContext({ key: leaf.keyPem, cert: leaf.certPem });
     const tlsServer = tls.createServer(
-      { key: leaf.keyPem, cert: leaf.certPem, handshakeTimeout: HTTPS_HANDSHAKE_TIMEOUT_MS },
+      {
+        key: leaf.keyPem,
+        cert: leaf.certPem,
+        handshakeTimeout: HTTPS_HANDSHAKE_TIMEOUT_MS,
+        SNICallback: (servername, callback) => {
+          try {
+            if (
+              /[:[\]]/u.test(servername) ||
+              parseProjectProxyAuthority(servername, "https:").hostname !== target.hostname
+            ) {
+              throw new Error("mismatch");
+            }
+            callback(null, secureContext);
+          } catch {
+            callback(
+              new ProjectProxyRequestTargetError(
+                "PROJECT_PROXY_SNI_MISMATCH",
+                421,
+                target.authorizationUrl,
+              ),
+            );
+          }
+        },
+      },
       (cleartext) => {
         const httpServer = http.createServer((request, response) => {
           void this.handleDecryptedRequest(request, response, credential, target);
@@ -648,7 +712,7 @@ export class ProjectEgressProxyServer {
     );
     tlsServer.once("tlsClientError", (error: NodeJS.ErrnoException, socket) => {
       // After replying with our certificate, only a fresh CONNECT can go opaque.
-      onFailure(error);
+      onFailure(error, !(error instanceof ProjectProxyRequestTargetError));
       socket.destroy();
     });
     return tlsServer;
@@ -661,14 +725,27 @@ export class ProjectEgressProxyServer {
     target: ProjectProxyConnectTarget,
   ): Promise<void> {
     try {
-      const url = new URL(target.authorizationUrl);
-      const originForm = request.url ?? "/";
-      if (!originForm.startsWith("/")) throw new Error("Expected an origin-form HTTPS request");
-      // Keep the tunnel authority fixed, including IPv6 brackets and default ports.
-      const requestUrl = new URL(`https://${url.hostname}:${target.port}${originForm}`);
-      await this.forwardRequest(request, response, credential, requestUrl, "decrypted");
+      const origin = new URL(target.authorizationUrl);
+      origin.protocol = "https:";
+      origin.port = String(target.port);
+      const requestTarget = parseProjectProxyRequestTarget(request.url ?? "", {
+        origin: origin.origin,
+        enforcePath: this.options.isEnforcementEnabled?.() === true,
+      });
+      validateProjectProxyHost(this.requestHostHeaders(request), requestTarget);
+      await this.forwardRequest(request, response, credential, requestTarget.url, "decrypted");
     } catch (error) {
+      await this.recordTargetRejection(credential, error);
       respondToProxyError(response, error);
     }
+  }
+
+  private requestHostHeaders(request: IncomingMessage): string[] {
+    const hosts: string[] = [];
+    for (let index = 0; index < request.rawHeaders.length; index += 2) {
+      if (request.rawHeaders[index]?.toLowerCase() === "host")
+        hosts.push(request.rawHeaders[index + 1]!);
+    }
+    return hosts;
   }
 }

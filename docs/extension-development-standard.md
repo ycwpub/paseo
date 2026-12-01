@@ -216,6 +216,8 @@ through `buildSelfNodeCommand` in `paseo-env.ts`, using the selected Project com
 The command sanitizes daemon runtime controls, sets `ELECTRON_RUN_AS_NODE=1`, and uses the internal
 spawn environment so Electron executes the Runner script and writes its audit file. Project bot
 credentials, CLI profiles, and proxy settings must survive this launch boundary.
+The selected-environment regression test lives in the feature-owned
+`paseo-env.project-environment.test.ts`, keeping the shared upstream test file unchanged.
 
 Paseo-created Lark applications must declare their permissions through one capability registry.
 Channel chat, reminders, substitute mode, directory lookup, and Bamboo/Argos troubleshooting each

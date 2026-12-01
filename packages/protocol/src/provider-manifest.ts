@@ -255,6 +255,13 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
     defaultModeId: "full",
     modes: OMP_MODES,
   },
+  {
+    id: "doubao",
+    label: "Doubao",
+    description: "Doubao CLI 原生会话、流式输出与工具展示；交互审批和 MCP 注入暂不支持",
+    defaultModeId: "ask_risky",
+    modes: [],
+  },
 ];
 
 export const DEV_AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [

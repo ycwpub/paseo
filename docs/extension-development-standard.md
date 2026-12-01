@@ -501,6 +501,14 @@ and the settings entry. Implementation lives in protocol/server `tools/` and app
 
 ### Agent provider lifecycle
 
+- Doubao is a built-in direct CLI provider (`doubao`) with dynamic model/effort discovery,
+  streaming text/tool display, native persistence/resume and bounded list/import/export history.
+  Its implementation lives in `packages/server/src/server/agent/providers/doubao/`; the shared
+  manifest, factory and icon registry contain registration only. It rejects MCP/native tool
+  injection, managed Project execution/auditing and hooks; approvals and reasoning are not
+  supported. System instructions use a documented user-level preamble. Preserve native message/
+  tool identity and owned-process cleanup. See `docs/doubao-provider.md`.
+
 - TRAE ACP launches with agent reasoning visible and automatic reasoning summaries enabled so
   supported models emit standard `agent_thought_chunk` updates. Paseo must not enable raw reasoning
   output or reinterpret ordinary Assistant messages as reasoning.

@@ -45,6 +45,7 @@ import { KiroACPAgentClient } from "./providers/kiro-acp-agent.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
 import type { OmpRuntime } from "./providers/omp/runtime.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
+import { DoubaoAgentClient } from "./providers/doubao/agent.js";
 import { TRAE_DEFAULT_MODE_ID, TRAE_MODES } from "./providers/trae-acp-modes.js";
 import { TraeACPModeFallbackAgentClient } from "./providers/trae-acp-mode-fallback-agent.js";
 import { MockLoadTestAgentClient } from "./providers/mock-load-test-agent.js";
@@ -190,6 +191,7 @@ const HUB_E2E_PROVIDER_CONTRACT: ProviderContract = {
 };
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
+  doubao: (logger, runtimeSettings) => new DoubaoAgentClient({ logger, runtimeSettings }),
   claude: (logger, runtimeSettings, options) =>
     new ClaudeAgentClient({
       logger,

@@ -1,5 +1,8 @@
 # Adding a New Provider to Paseo
 
+The built-in `doubao` provider uses the Doubao CLI's native stream-json transport. See
+[Doubao provider](doubao-provider.md) for setup, supported capabilities and transport boundaries.
+
 This guide walks through adding a new agent provider end-to-end. There are two integration patterns, and this doc covers both.
 
 ## Provider-native session options

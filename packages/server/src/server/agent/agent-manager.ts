@@ -5366,12 +5366,16 @@ export class AgentManager {
   ): Promise<PreparedSessionConfig> {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), { env });
     this.syncSharedSkills({ ensureNativeDirs: true });
-    const sharedMcpConfig = this.withSharedMcpServers(storedConfig, agentId);
+    const supportsMcp =
+      this.clients.get(config.provider)?.capabilities.supportsMcpServers !== false;
+    const sharedMcpConfig = supportsMcp
+      ? this.withSharedMcpServers(storedConfig, agentId)
+      : storedConfig;
     const launchConfig = await this.applyDaemonAppendSystemPrompt(
       withRuntimePaseoMcpServer({
         config: sharedMcpConfig,
         agentId,
-        mcpBaseUrl: this.mcpBaseUrl,
+        mcpBaseUrl: supportsMcp ? this.mcpBaseUrl : null,
         mcpAuthToken: this.mcpAuthToken,
       }),
       agentId,

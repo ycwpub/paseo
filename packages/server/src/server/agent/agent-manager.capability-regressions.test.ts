@@ -604,6 +604,26 @@ test("injects enabled daemon MCP servers into launch config without persisting t
     files: { type: "stdio", command: "explicit-files" },
   });
 });
+test("skips automatic MCP injection for an incapable provider while preserving explicit config", async () => {
+  const client = new TestAgentClient("doubao");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-no-mcp-"));
+  const manager = new AgentManager({
+    clients: { doubao: client },
+    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    logger,
+  });
+  await manager.createAgent({ provider: "doubao", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  expect(client.createdConfigs[0]?.mcpServers).toBeUndefined();
+  const explicit = { test: { type: "http" as const, url: "http://localhost/mcp" } };
+  await expect(
+    manager.createAgent({ provider: "doubao", cwd: workdir, mcpServers: explicit }, undefined, {
+      workspaceId: undefined,
+    }),
+  ).rejects.toThrow(/does not support MCP/);
+  expect(client.createdConfigs[1]?.mcpServers).toEqual(explicit);
+});
 test("lists and expands daemon-managed skills for providers without native collisions", async () => {
   const client = new CommandAwareTestAgentClient("codex");
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shared-skills-"));

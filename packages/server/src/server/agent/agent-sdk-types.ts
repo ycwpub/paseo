@@ -775,6 +775,13 @@ export interface AgentClient {
   readonly capabilities: AgentCapabilityFlags;
   /** Opt in only when create, resume and import honor the managed egress launch contract. */
   readonly supportsManagedDelegatedEgress?: true;
+  /**
+   * Opt out of the daemon's automatic MCP injection for this provider: both the
+   * internal paseo MCP server and daemon-managed shared MCP servers are skipped.
+   * Explicit user-configured MCP servers are still passed through and validated by
+   * requireExternalMcpSupport, so this does not relax the external-MCP capability check.
+   */
+  readonly rejectsPaseoMcpInjection?: true;
   createSession(
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,

@@ -430,6 +430,7 @@ class DoubaoAgentSession implements AgentSession {
 export class DoubaoAgentClient implements AgentClient {
   readonly provider = "doubao";
   readonly capabilities = DOUBAO_CAPABILITIES;
+  readonly rejectsPaseoMcpInjection = true as const;
   private readonly sessions = new Set<DoubaoAgentSession>();
   constructor(private readonly options: DoubaoClientOptions) {}
 

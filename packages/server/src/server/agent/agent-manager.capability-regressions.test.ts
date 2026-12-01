@@ -45,10 +45,12 @@ const TEST_CAPABILITIES = {
 class TestAgentClient implements AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities = TEST_CAPABILITIES;
+  readonly rejectsPaseoMcpInjection?: true;
   readonly createdConfigs: AgentSessionConfig[] = [];
   readonly resumeOverrides: Array<Partial<AgentSessionConfig> | undefined> = [];
-  constructor(provider: AgentProvider = "codex") {
+  constructor(provider: AgentProvider = "codex", options?: { rejectsPaseoMcpInjection?: true }) {
     this.provider = provider;
+    this.rejectsPaseoMcpInjection = options?.rejectsPaseoMcpInjection;
   }
   async isAvailable(): Promise<boolean> {
     return true;
@@ -605,7 +607,7 @@ test("injects enabled daemon MCP servers into launch config without persisting t
   });
 });
 test("skips automatic MCP injection for an incapable provider while preserving explicit config", async () => {
-  const client = new TestAgentClient("doubao");
+  const client = new TestAgentClient("doubao", { rejectsPaseoMcpInjection: true });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-no-mcp-"));
   const manager = new AgentManager({
     clients: { doubao: client },

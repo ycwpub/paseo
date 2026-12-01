@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createPrivateKey, generateKeyPair, randomUUID, sign } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -93,6 +94,40 @@ export class MitmLeafCache {
 
 export function resolveHttpsInspectionCaCertificatePath(paseoHome: string): string {
   return path.resolve(paseoHome, MITM_CA_DIR, MITM_CA_CERT);
+}
+
+const MAC_SYSTEM_KEYCHAIN = "/Library/Keychains/System.keychain";
+const MITM_CA_COMMON_NAME = "Paseo Project MITM CA";
+
+/**
+ * macOS 上 Go 二进制忽略 SSL_CERT_FILE 等环境变量，只信任系统钥匙串中的根证书。
+ * 这里把 MITM CA 以「可信根」写入系统钥匙串，让 Go 客户端也能信任该 CA。
+ *
+ * 写入系统钥匙串需要管理员权限；失败时返回 false（Node/curl/git 仍通过环境变量
+ * 注入信任，仅 Go 等钥匙串客户端无法覆盖）。非 macOS 平台直接返回 true。
+ */
+export function installMitmCaToMacSystemKeychain(certPath: string): boolean {
+  if (process.platform !== "darwin") return true;
+  try {
+    execFileSync(
+      "/usr/bin/security",
+      ["find-certificate", "-c", MITM_CA_COMMON_NAME, "-a", MAC_SYSTEM_KEYCHAIN],
+      { stdio: "ignore" },
+    );
+    return true; // 已安装，跳过。
+  } catch {
+    // 未安装，继续添加。
+  }
+  try {
+    execFileSync(
+      "/usr/bin/security",
+      ["add-trusted-cert", "-d", "-r", "trustRoot", "-k", MAC_SYSTEM_KEYCHAIN, certPath],
+      { stdio: "ignore" },
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function httpsInspectionCaEnvironment(
@@ -230,7 +265,14 @@ function createLeafCertificate(
 ) {
   const cert = forge.pki.createCertificate();
   cert.publicKey = publicKey;
-  cert.serialNumber = forge.util.bytesToHex(forge.random.getBytesSync(16));
+  // RFC 5280 serials must be positive. A 16-byte random value has a ~50% chance
+  // of having the high bit of its first byte set, which node-forge encodes as a
+  // negative DER INTEGER that Go's crypto/x509 rejects. Clear that bit so the
+  // serial is always non-negative.
+  const serialBytes = forge.random.getBytesSync(16);
+  cert.serialNumber = forge.util.bytesToHex(
+    String.fromCharCode(serialBytes.charCodeAt(0) & 0x7f) + serialBytes.slice(1),
+  );
   const now = new Date();
   cert.validity.notBefore = new Date(now.getTime() - 60 * 60 * 1000);
   cert.validity.notAfter = new Date(now.getTime() + ONE_YEAR_MS);

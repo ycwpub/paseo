@@ -24,7 +24,10 @@ import { ProjectEgressProxyServer } from "./project-call-permissions/project-egr
 import { ManagedModelGateway } from "./project-call-permissions/managed-model-gateway.js";
 import { PROJECT_NETWORK_ENV } from "../utils/project-network-process.js";
 import { MANAGED_CLAUDE_API_KEY_ENV } from "./paseo-env.js";
-import { loadOrCreateMitmCa } from "./project-call-permissions/project-mitm-ca.js";
+import {
+  installMitmCaToMacSystemKeychain,
+  loadOrCreateMitmCa,
+} from "./project-call-permissions/project-mitm-ca.js";
 import { subscribeProjectHttpPolicyChanges } from "./project/project-config-storage.js";
 import { ProjectProxyRecorder } from "./project-call-permissions/project-proxy-recorder.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
@@ -763,6 +766,13 @@ export async function createPaseoDaemon(
     process.platform === "darwin" || process.platform === "linux"
       ? loadOrCreateMitmCa(config.paseoHome)
       : undefined;
+  if (mitm && !installMitmCaToMacSystemKeychain(mitm.certPath)) {
+    logger.warn(
+      "HTTPS inspection CA could not be installed to the macOS system keychain; " +
+        "Go-based agents will not trust the inspection CA. Run Paseo with admin " +
+        "privileges or install the CA into the system keychain manually.",
+    );
+  }
   const initialMutableConfig = createInitialMutableDaemonConfig(config);
   const daemonConfigStore = new DaemonConfigStore(config.paseoHome, initialMutableConfig, logger, {
     externalProxyAvailable: externalProxyCapability.available,

@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { X509Certificate } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rootCertificates } from "node:tls";
@@ -7,9 +9,18 @@ import { expect, it, vi } from "vitest";
 import {
   generateMitmCertificateAuthority,
   httpsInspectionCaEnvironment,
+  installMitmCaToMacSystemKeychain,
   loadOrCreateMitmCa,
   MitmLeafCache,
+  signMitmLeafCertificate,
 } from "./project-mitm-ca.js";
+
+vi.mock("node:child_process", () => ({
+  execFileSync: vi.fn(),
+}));
+
+const require = createRequire(import.meta.url);
+const forge: typeof import("node-forge") = require("node-forge");
 
 it("deduplicates signing, evicts idle hosts, and renews certificates before expiry", async () => {
   let now = 0;
@@ -67,4 +78,51 @@ it("adds the proxy CA to the OpenSSL bundle while retaining existing trust roots
     vi.unstubAllEnvs();
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+it("signs leaf certificates with non-negative serial numbers", () => {
+  const ca = generateMitmCertificateAuthority();
+  for (let i = 0; i < 100; i++) {
+    const leaf = signMitmLeafCertificate(ca, `host-${i}.test`, false);
+    const parsed = forge.pki.certificateFromPem(leaf.certPem);
+    const firstByte = parseInt(parsed.serialNumber.slice(0, 2), 16);
+    expect(firstByte).toBeLessThan(0x80);
+  }
+});
+
+it("installs the MITM CA to the macOS system keychain when absent", () => {
+  const mocked = vi.mocked(execFileSync);
+  mocked.mockReset();
+  // find-certificate throws (not yet installed)
+  mocked.mockImplementationOnce(() => {
+    throw new Error("not found");
+  });
+  // add-trusted-cert succeeds
+  mocked.mockReturnValueOnce(Buffer.from(""));
+
+  expect(installMitmCaToMacSystemKeychain("/tmp/ca.pem")).toBe(true);
+  expect(mocked).toHaveBeenCalledTimes(2);
+  expect(mocked).toHaveBeenNthCalledWith(
+    2,
+    "/usr/bin/security",
+    [
+      "add-trusted-cert",
+      "-d",
+      "-r",
+      "trustRoot",
+      "-k",
+      "/Library/Keychains/System.keychain",
+      "/tmp/ca.pem",
+    ],
+    { stdio: "ignore" },
+  );
+});
+
+it("skips keychain install when the CA is already trusted", () => {
+  const mocked = vi.mocked(execFileSync);
+  mocked.mockReset();
+  mocked.mockReturnValueOnce(Buffer.from("")); // find-certificate succeeds
+
+  expect(installMitmCaToMacSystemKeychain("/tmp/ca.pem")).toBe(true);
+  expect(mocked).toHaveBeenCalledTimes(1);
 });

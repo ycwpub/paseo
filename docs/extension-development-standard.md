@@ -416,6 +416,9 @@ proxy-aware clients; an opaque HTTPS CONNECT records only the destination.
 macOS and supported Linux Hosts can enable HTTPS path capture independently of enforcement.
 A managed CA bundle applies to Project processes independently of Provider.
 `paseo daemon https-trust` reports the local CA certificate path and system trust status.
+On macOS the daemon best-effort installs the public CA into the system keychain
+(`/Library/Keychains/System.keychain`) at startup so Go clients that ignore SSL_CERT_FILE trust it;
+leaf serial numbers clear the high bit to avoid Go `crypto/x509` rejecting a negative serial number.
 Strong control rejects TLS failures. Weak control can authorize a new opaque connection under
 domain rules and records that decision without inventing a URL path. Policy saves revoke affected
 opaque tunnels, and only the client follows a proxied redirect. Responses stream through the

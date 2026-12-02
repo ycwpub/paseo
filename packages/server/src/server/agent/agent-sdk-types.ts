@@ -210,6 +210,8 @@ export type AgentPromptContentBlock =
 export type AgentPromptInput = string | AgentPromptContentBlock[];
 
 export interface AgentRunOptions {
+  /** Manager-owned cancellation through steer/startup admission; accepted turns stay detached. */
+  startupSignal?: AbortSignal;
   invocationAttribution?: import("../usage/agent-invocation-accounting.js").TurnInvocationAttribution;
   outputSchema?: unknown;
   resumeFrom?: AgentPersistenceHandle;

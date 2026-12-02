@@ -53,11 +53,24 @@ test("renders channel queue pushes above the composer and restores the snapshot 
         return;
       }
       const parsed = JSON.parse(message) as {
-        message?: { type?: string; payload?: { status?: LarkChannelStatus } };
+        message?: {
+          type?: string;
+          payload?: { status?: LarkChannelStatus | string; features?: Record<string, boolean> };
+        };
       };
+      // Preserve the display-only compatibility scenario against an older host.
+      if (parsed.message?.type === "status" && parsed.message.payload?.status === "server_info") {
+        parsed.message.payload.features = {
+          ...parsed.message.payload.features,
+          lark_relay_queue_actions: false,
+        };
+        ws.send(JSON.stringify(parsed));
+        return;
+      }
       if (
         parsed.message?.type === "channel.lark.get_status.response" &&
-        parsed.message.payload?.status
+        parsed.message.payload?.status &&
+        typeof parsed.message.payload.status !== "string"
       ) {
         status = parsed.message.payload.status;
         parsed.message.payload.status = { ...status, queuedMessages };

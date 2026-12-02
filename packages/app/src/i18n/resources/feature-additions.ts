@@ -49,6 +49,10 @@ export const featureTranslationAdditions = {
       queue: {
         editing: "Editing queued message",
         larkPending: "Lark · Queued",
+        larkUpgrade: "Update this Host's daemon to edit, remove, steer, or reorder Lark messages.",
+        larkDisconnected: "Host is disconnected. Reconnect to change the Lark queue.",
+        larkActionFailed:
+          "Could not change the Lark queue. Retry or cancel editing to restore your draft.",
         edit: "Edit queued message",
         save: "Save queued message",
         cancelEdit: "Cancel editing queued message",
@@ -3721,6 +3725,9 @@ export const featureTranslationAdditions = {
       queue: {
         editing: "正在编辑排队消息",
         larkPending: "飞书 · 等待处理",
+        larkUpgrade: "请升级此 Host 的 daemon，以编辑、撤销、引导或调整飞书排队消息顺序。",
+        larkDisconnected: "Host 已断开连接。请重新连接后修改飞书队列。",
+        larkActionFailed: "无法修改飞书队列。请重试，或取消编辑以恢复原草稿。",
         edit: "编辑排队消息",
         save: "保存排队消息",
         cancelEdit: "取消编辑排队消息",

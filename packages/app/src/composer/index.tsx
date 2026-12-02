@@ -71,7 +71,8 @@ import {
   type QueuedComposerMessage,
 } from "@/composer/actions";
 import { QueuedMessageEditNotice, QueuedMessageList } from "@/composer/queued-message-list";
-import { LarkRelayQueue } from "@/composer/lark-relay-queue";
+import { LarkRelayQueueView } from "@/composer/lark-relay-queue";
+import { useLarkRelayQueueActions } from "@/composer/use-lark-relay-queue-actions";
 import { useQueuedMessageEdit } from "@/composer/use-queued-message-edit";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
@@ -1232,63 +1233,6 @@ function ComposerContentImpl({
     [onChangeText],
   );
 
-  const runClientSlashCommand = useCallback(
-    (command: ClientSlashCommand): boolean => {
-      if (command.execution !== "immediate" || !onClientSlashCommand) {
-        return false;
-      }
-
-      if (blurOnSubmit) {
-        messageInputRef.current?.blur();
-      }
-      clearDraft("sent");
-      replaceUserInput("");
-      setSelectedAttachments([]);
-      resetSuppression();
-      setSendError(null);
-      setIsProcessing(true);
-      void onClientSlashCommand(command)
-        .catch((error) => {
-          console.error("[Composer] Failed to run client slash command:", error);
-          setSendError(error instanceof Error ? error.message : String(error));
-        })
-        .finally(() => {
-          setIsProcessing(false);
-        });
-      return true;
-    },
-    [
-      blurOnSubmit,
-      clearDraft,
-      onClientSlashCommand,
-      resetSuppression,
-      setSelectedAttachments,
-      replaceUserInput,
-    ],
-  );
-
-  const autocomplete = useAgentAutocomplete({
-    userInput,
-    cursorIndex,
-    setUserInput: replaceUserInput,
-    serverId,
-    agentId,
-    draftConfig: commandDraftConfig,
-    canExecuteClientSlashCommand: buildOutgoingAttachments(attachments).length === 0,
-    onClientSlashCommand: runClientSlashCommand,
-    onAutocompleteApplied: () => {
-      messageInputRef.current?.focus();
-    },
-  });
-  const autocompleteOnKeyPressRef = useRef(autocomplete.onKeyPress);
-  autocompleteOnKeyPressRef.current = autocomplete.onKeyPress;
-  const selectAutocompleteOption = autocomplete.onSelectOption;
-  const handleAutocompleteSelect = useCallback(
-    (option: AutocompleteOption) =>
-      selectAutocompleteOption(option, messageInputRef.current?.getInputSnapshot()),
-    [selectAutocompleteOption],
-  );
-
   // Clear send error when user edits the input
   useEffect(() => {
     setCursorIndex((current) => Math.min(current, userInput.length));
@@ -1465,7 +1409,7 @@ function ComposerContentImpl({
   }, []);
   const {
     isActive: isEditingQueuedMessage,
-    selectedAttachments,
+    selectedAttachments: localSelectedAttachments,
     visibleMessages: visibleQueuedMessages,
     begin: editQueuedMessage,
     cancel: cancelEditingQueuedMessage,
@@ -1487,6 +1431,89 @@ function ComposerContentImpl({
     clearError: clearSendError,
     resumeQueue: resumeQueuedMessages,
   });
+  const larkQueue = useLarkRelayQueueActions({
+    serverId,
+    agentId,
+    text: userInput,
+    attachments,
+    currentDraftAttachments,
+    otherEditActive: isEditingQueuedMessage,
+    disabled:
+      isComposerLocked ||
+      isProcessing ||
+      isUploadingFile ||
+      pendingNativeImagePastes > 0 ||
+      forgeAutoAttach.isResolving,
+    setText: replaceUserInput,
+    setAttachments: setSelectedAttachments,
+    suppressWorkspaceAttachments: beginSubmit,
+    resetWorkspaceAttachmentSuppression: resetSuppression,
+    focusInput,
+  });
+  const submitLarkQueueEdit = larkQueue.submit;
+  const selectedAttachments = useMemo<ComposerAttachment[]>(
+    () => (larkQueue.isEditing ? [] : localSelectedAttachments),
+    [larkQueue.isEditing, localSelectedAttachments],
+  );
+
+  const runClientSlashCommand = useCallback(
+    (command: ClientSlashCommand): boolean => {
+      if (larkQueue.blocksSubmit || command.execution !== "immediate" || !onClientSlashCommand) {
+        return false;
+      }
+
+      if (blurOnSubmit) {
+        messageInputRef.current?.blur();
+      }
+      clearDraft("sent");
+      replaceUserInput("");
+      setSelectedAttachments([]);
+      resetSuppression();
+      setSendError(null);
+      setIsProcessing(true);
+      void onClientSlashCommand(command)
+        .catch((error) => {
+          console.error("[Composer] Failed to run client slash command:", error);
+          setSendError(error instanceof Error ? error.message : String(error));
+        })
+        .finally(() => {
+          setIsProcessing(false);
+        });
+      return true;
+    },
+    [
+      blurOnSubmit,
+      clearDraft,
+      larkQueue.blocksSubmit,
+      onClientSlashCommand,
+      resetSuppression,
+      setSelectedAttachments,
+      replaceUserInput,
+    ],
+  );
+
+  const autocomplete = useAgentAutocomplete({
+    userInput,
+    cursorIndex,
+    setUserInput: replaceUserInput,
+    serverId,
+    agentId,
+    draftConfig: commandDraftConfig,
+    canExecuteClientSlashCommand:
+      !larkQueue.blocksSubmit && buildOutgoingAttachments(attachments).length === 0,
+    onClientSlashCommand: runClientSlashCommand,
+    onAutocompleteApplied: () => {
+      messageInputRef.current?.focus();
+    },
+  });
+  const autocompleteOnKeyPressRef = useRef(autocomplete.onKeyPress);
+  autocompleteOnKeyPressRef.current = autocomplete.onKeyPress;
+  const selectAutocompleteOption = autocomplete.onSelectOption;
+  const handleAutocompleteSelect = useCallback(
+    (option: AutocompleteOption) =>
+      selectAutocompleteOption(option, messageInputRef.current?.getInputSnapshot()),
+    [selectAutocompleteOption],
+  );
 
   const queueMessage = useCallback(
     (queuedMessage: string, queuedAttachments: ComposerAttachment[]) => {
@@ -1581,6 +1608,7 @@ function ComposerContentImpl({
 
   const handleSubmit = useCallback(
     (payload: MessagePayload) => {
+      if (submitLarkQueueEdit(payload.text)) return;
       if (submitEditedQueuedMessage({ text: payload.text })) {
         return;
       }
@@ -1605,6 +1633,7 @@ function ComposerContentImpl({
       runClientSlashCommand,
       sendMessageWithContent,
       submitEditedQueuedMessage,
+      submitLarkQueueEdit,
     ],
   );
 
@@ -1732,6 +1761,7 @@ function ComposerContentImpl({
 
   const handleRemoveAttachment = useCallback(
     (index: number) => {
+      if (larkQueue.blocksSubmit) return;
       if (removeQueuedEditAttachment(index)) {
         return;
       }
@@ -1753,6 +1783,7 @@ function ComposerContentImpl({
       removeQueuedEditAttachment,
       selectedAttachments,
       setSelectedAttachments,
+      larkQueue.blocksSubmit,
     ],
   );
 
@@ -1885,6 +1916,7 @@ function ComposerContentImpl({
 
   const handleQueue = useCallback(
     (payload: MessagePayload) => {
+      if (submitLarkQueueEdit(payload.text)) return;
       if (submitEditedQueuedMessage({ text: payload.text })) {
         return;
       }
@@ -1904,6 +1936,7 @@ function ComposerContentImpl({
       queueMessage,
       runClientSlashCommand,
       submitEditedQueuedMessage,
+      submitLarkQueueEdit,
     ],
   );
 
@@ -2265,7 +2298,7 @@ function ComposerContentImpl({
       visibleQueuedMessages.length > 0 ? (
         <QueuedMessageList
           messages={visibleQueuedMessages}
-          disabled={isEditingQueuedMessage}
+          disabled={isEditingQueuedMessage || larkQueue.blocksSubmit}
           onEdit={editQueuedMessage}
           onMove={handleMoveQueuedMessage}
           onRemove={handleRemoveQueuedMessage}
@@ -2280,19 +2313,26 @@ function ComposerContentImpl({
       handleReorderQueuedMessages,
       handleSteerQueuedMessage,
       isEditingQueuedMessage,
+      larkQueue.blocksSubmit,
       visibleQueuedMessages,
     ],
   );
-  const queueEditNotice = isEditingQueuedMessage ? (
-    <QueuedMessageEditNotice onCancel={cancelEditingQueuedMessage} />
-  ) : null;
+  const queueEditNotice =
+    isEditingQueuedMessage || larkQueue.isEditing ? (
+      <QueuedMessageEditNotice
+        onCancel={isEditingQueuedMessage ? cancelEditingQueuedMessage : larkQueue.cancel}
+        disabled={larkQueue.busy}
+      />
+    ) : null;
 
   const messageInputContainerRef = useRef<View>(null);
 
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
-    isSubmitLoadingVisible || (waitForForgeAutoAttachOnSubmit && forgeAutoAttach.isResolving);
+    isSubmitLoadingVisible ||
+    larkQueue.busy ||
+    (waitForForgeAutoAttachOnSubmit && forgeAutoAttach.isResolving);
 
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
@@ -2303,7 +2343,7 @@ function ComposerContentImpl({
       onGenericFiles: handleGenericFilesDropped,
       onWorkspaceFile: handleWorkspaceFileDropped,
     },
-    { disabled: isSubmitLoadingVisible },
+    { disabled: isSubmitLoadingVisible || larkQueue.blocksSubmit },
   );
 
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint;
@@ -2340,7 +2380,7 @@ function ComposerContentImpl({
         <View style={inputAreaContainerStyle}>
           <View style={styles.inputAreaContent}>
             {queueList}
-            <LarkRelayQueue serverId={serverId} agentId={agentId} />
+            <LarkRelayQueueView queue={larkQueue} />
             {queueEditNotice}
             {sendErrorNode}
 
@@ -2366,20 +2406,24 @@ function ComposerContentImpl({
                   onSubmit={handleSubmit}
                   hasExternalContent={hasExternalContent}
                   allowEmptySubmit={allowEmptySubmit}
-                  submitButtonAccessibilityLabel={submitButtonAccessibilityLabel}
+                  submitButtonAccessibilityLabel={
+                    larkQueue.isEditing ? t("composer.queue.save") : submitButtonAccessibilityLabel
+                  }
                   submitButtonTestID={submitButtonTestID}
                   submitIcon={submitIcon}
                   isSubmitDisabled={isSubmitDisabled}
                   isSubmitLoading={isSubmitLoadingVisible}
-                  preserveHeightOnSubmit={submitBehavior === "preserve-and-lock"}
+                  preserveHeightOnSubmit={
+                    larkQueue.blocksSubmit || submitBehavior === "preserve-and-lock"
+                  }
                   attachments={selectedAttachments}
                   cwd={cwd}
-                  attachmentMenuItems={attachmentMenuItems}
+                  attachmentMenuItems={larkQueue.blocksSubmit ? [] : attachmentMenuItems}
                   onAttachButtonRef={handleAttachButtonRef}
-                  onAddImages={addImages}
-                  onPasteImages={handleNativePasteImages}
+                  onAddImages={larkQueue.blocksSubmit ? undefined : addImages}
+                  onPasteImages={larkQueue.blocksSubmit ? undefined : handleNativePasteImages}
                   client={client}
-                  isReadyForDictation={isDictationReady}
+                  isReadyForDictation={isDictationReady && !larkQueue.blocksSubmit}
                   placeholder={messagePlaceholder}
                   autoFocus={messageInputAutoFocus}
                   autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
@@ -2391,8 +2435,8 @@ function ComposerContentImpl({
                   voiceServerId={serverId}
                   voiceAgentId={agentId}
                   isAgentRunning={isAgentRunning}
-                  defaultSendBehavior={activeSendBehavior}
-                  onQueue={handleQueue}
+                  defaultSendBehavior={larkQueue.isEditing ? "steer" : activeSendBehavior}
+                  onQueue={larkQueue.blocksSubmit ? undefined : handleQueue}
                   onSubmitLoadingPress={submitLoadingPressHandler}
                   onKeyPress={handleCommandKeyPress}
                   onSelectionChange={handleSelectionChange}

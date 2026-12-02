@@ -178,6 +178,16 @@ export class LarkInvocationContextStore {
     return context && context.expiresAt > Date.now() ? context : null;
   }
 
+  restoreCurrent(
+    agentId: string,
+    previous: LarkInvocationContext | null,
+    expectedInvocationId: string,
+  ): void {
+    if (this.currentByAgent.get(agentId)?.invocationId !== expectedInvocationId) return;
+    if (previous) this.currentByAgent.set(agentId, previous);
+    else this.currentByAgent.delete(agentId);
+  }
+
   appendPrompt(prompt: string, context: LarkInvocationContext): string {
     const publicContext = {
       ...context,

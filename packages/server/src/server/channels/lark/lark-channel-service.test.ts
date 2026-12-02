@@ -47,9 +47,9 @@ function makeAgent(
   } as ManagedAgent;
 }
 
-async function* emptyAgentStream(): AsyncGenerator<never, void, unknown> {
-  // Vitest tests only need the run to be accepted; state transitions are
-  // driven explicitly through handleAgentManagerEvent below.
+async function* emptyAgentStream() {
+  // Startup is accepted here; lifecycle transitions are driven explicitly below.
+  yield { type: "turn_started", provider: "claude", turnId: "fixture-turn" } as const;
 }
 
 function botMention(openId = "ou_bot"): NonNullable<NormalizedLarkMessageEvent["mentions"]> {

@@ -27,7 +27,11 @@ test("the wire validator retains the relay queue and accepts older status snapsh
       createdAt: "2026-12-02T08:00:00.000Z",
     },
   ];
-  for (const fields of [{}, { queuedMessages }]) {
+  for (const fields of [
+    {},
+    { queuedMessages },
+    { queuedMessages: [{ ...queuedMessages[0], editing: true }] },
+  ]) {
     const status = LarkChannelStatusSchema.parse({ ...legacyStatus, ...fields });
     const parsed = validateWSOutboundMessage({
       type: "session",
@@ -39,7 +43,7 @@ test("the wire validator retains the relay queue and accepts older status snapsh
       throw new Error("Invalid status event");
     }
     expect(parsed.data.message.payload.status.queuedMessages).toEqual(
-      "queuedMessages" in fields ? queuedMessages : undefined,
+      "queuedMessages" in fields ? fields.queuedMessages : undefined,
     );
   }
 });

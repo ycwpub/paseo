@@ -5,9 +5,30 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { LarkChannelStatus, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { afterEach, expect, test, vi } from "vitest";
 import { mountFeatureServerDataPushRouter } from "@/data/feature-push-router";
-import { LarkRelayQueue } from "./lark-relay-queue";
+import { LarkRelayQueueView } from "./lark-relay-queue";
+import { useLarkRelayQueueActions } from "./use-lark-relay-queue-actions";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+function TestLarkRelayQueue({ serverId, agentId }: { serverId: string; agentId: string }) {
+  const queue = useLarkRelayQueueActions({
+    serverId,
+    agentId,
+    text: "",
+    attachments: [],
+    currentDraftAttachments: [],
+    disabled: false,
+    otherEditActive: false,
+    setText: noop,
+    setAttachments: noop,
+    suppressWorkspaceAttachments: noop,
+    resetWorkspaceAttachmentSuppression: noop,
+    focusInput: noop,
+  });
+  return <LarkRelayQueueView queue={queue} />;
+}
+
+function noop() {}
 
 const runtime = vi.hoisted(() => ({
   client: { getLarkChannelStatus: vi.fn(), sendMessage: vi.fn() },
@@ -86,7 +107,7 @@ test("shows the server queue on mount and removes a dispatched relay after a sta
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <LarkRelayQueue serverId="host" agentId="agent" />
+      <TestLarkRelayQueue serverId="host" agentId="agent" />
     </QueryClientProvider>,
   );
   await screen.findByText("Second forwarded question");
@@ -115,7 +136,7 @@ test("accepts an older status without a relay queue", async () => {
   const queryClient = new QueryClient();
   render(
     <QueryClientProvider client={queryClient}>
-      <LarkRelayQueue serverId="host" agentId="agent" />
+      <TestLarkRelayQueue serverId="host" agentId="agent" />
     </QueryClientProvider>,
   );
   await waitFor(() => expect(runtime.client.getLarkChannelStatus).toHaveBeenCalled());
@@ -128,7 +149,7 @@ test("does not request Lark status when the host has no Lark channel capability"
   const queryClient = new QueryClient();
   render(
     <QueryClientProvider client={queryClient}>
-      <LarkRelayQueue serverId="host" agentId="agent" />
+      <TestLarkRelayQueue serverId="host" agentId="agent" />
     </QueryClientProvider>,
   );
   expect(runtime.client.getLarkChannelStatus).not.toHaveBeenCalled();
@@ -142,7 +163,7 @@ test("refreshes a cached queue after reconnecting or reopening the conversation"
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const composer = () => (
     <QueryClientProvider client={queryClient}>
-      <LarkRelayQueue serverId="host" agentId="agent" />
+      <TestLarkRelayQueue serverId="host" agentId="agent" />
     </QueryClientProvider>
   );
   const first = render(composer());

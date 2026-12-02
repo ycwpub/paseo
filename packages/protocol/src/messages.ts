@@ -3798,6 +3798,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(larkChannel): added in v0.1.108, remove gate after 2027-01-13.
         larkChannel: z.boolean().optional(),
+        // COMPAT(larkRelayQueueActions): added in v0.7.0, remove gate after 2027-06-02.
+        lark_relay_queue_actions: z.boolean().optional(),
         // COMPAT(larkReminders): added on 2026-08-18. Older daemons do not
         // understand the reminder RPCs, so clients must gate the management UI.
         larkReminders: z.boolean().optional(),

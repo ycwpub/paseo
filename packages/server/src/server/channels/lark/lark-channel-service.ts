@@ -1,4 +1,6 @@
 import path from "node:path";
+import { LARK_RELAY_DISPATCH_TIMEOUT_MS } from "@getpaseo/client";
+import { PromptAdmission } from "../../agent/prompt-admission.js";
 import type pino from "pino";
 import {
   getLarkSubstituteGroupScan,
@@ -149,8 +151,13 @@ import {
   LarkInvocationContextStore,
   type LarkInvocationContext,
 } from "./lark-invocation-context.js";
-import { LarkChannelTransport } from "./lark-channel-transport.js";
+import { LarkChannelTransport, type LarkTransportRegistration } from "./lark-channel-transport.js";
 import { snapshotLarkRelayQueue } from "./lark-relay-queue-snapshot.js";
+import { LarkRelayQueueActions, LarkRelayQueueActionError } from "./lark-relay-queue-actions.js";
+import type {
+  LarkRelayQueueMutateRequest,
+  LarkRelayQueueMutateResponse,
+} from "@getpaseo/protocol/messages";
 
 const PAIRING_TTL_MS = 15 * 60 * 1000;
 const RECONNECT_EVENT_GRACE_MS = 5 * 60 * 1000;
@@ -553,8 +560,9 @@ export class LarkChannelService {
   private readonly botIdentities = new Map<string, LarkChannelBotInfo>();
   private readonly botIdentityProbes = new Map<string, Promise<LarkChannelBotInfo>>();
   private readonly pendingRelays = new Map<string, PendingRelay>();
-  private readonly relayPreparations = new Map<string, Promise<void>>();
+  private readonly relayPreparations = new Map<string, Promise<unknown>>();
   private readonly queuedRelays = new Map<string, RelayToExistingAgentInput[]>();
+  private readonly relayQueueActions: LarkRelayQueueActions<RelayToExistingAgentInput>;
   private readonly pendingGroupMessageProcessorRelays = new Map<
     string,
     PendingGroupMessageProcessorRelay
@@ -614,6 +622,15 @@ export class LarkChannelService {
       logger: this.logger,
     });
     this.invocationContexts = new LarkInvocationContextStore(this.paseoHome);
+    this.relayQueueActions = new LarkRelayQueueActions({
+      queues: this.queuedRelays,
+      serialize: (agentId, body) => this.prepareRelay(agentId, body),
+      dispatch: (relay, steer, admission) =>
+        this.dispatchRelayToExistingAgent(relay, steer, admission),
+      isBusy: (agentId) => this.isAgentBusyForRelay(agentId),
+      changed: () => this.emitStatusChanged(),
+      onRemoved: (relay) => this.completeSubstituteTask(relay.substituteTaskId, "skipped"),
+    });
     this.transport = new LarkChannelTransport({
       paseoHome: this.paseoHome,
       adapter: this.adapter,
@@ -750,7 +767,9 @@ export class LarkChannelService {
     this.syncRuntimeBots();
     const status = {
       ...this.store.getStatus({ byBotId: this.runtimes }),
-      queuedMessages: snapshotLarkRelayQueue(this.queuedRelays),
+      queuedMessages: snapshotLarkRelayQueue(this.queuedRelays, (relay) =>
+        this.relayQueueActions.isEditing(relay.agentId, relay),
+      ),
     };
     return this.directoryService
       ? { ...status, directory: this.directoryService.getState() }
@@ -990,6 +1009,7 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    this.relayQueueActions.stop();
     this.reminderService?.stop();
     this.substituteDebouncer.clear();
     this.substitutePrivatePoller?.stop();
@@ -2961,7 +2981,7 @@ export class LarkChannelService {
       // If the agent is still answering a previous question, queue this message
       // instead of interrupting the in-flight turn. Dispatch is serialized here
       // so the busy check and the pendingRelays bookkeeping cannot race.
-      if (this.isAgentBusyForRelay(input.agentId)) {
+      if (this.isAgentBusyForRelay(input.agentId) || this.queuedRelays.get(input.agentId)?.length) {
         this.enqueueRelay(input);
         return;
       }
@@ -2969,8 +2989,41 @@ export class LarkChannelService {
     });
   }
 
-  private async dispatchRelayToExistingAgent(input: RelayToExistingAgentInput): Promise<void> {
-    const lastAssistantMessage = await this.agentManager.getLastAssistantMessage(input.agentId);
+  private async dispatchRelayToExistingAgent(
+    input: RelayToExistingAgentInput,
+    steer = false,
+    requestAdmission?: PromptAdmission,
+  ): Promise<void | "revoked"> {
+    const admission = requestAdmission ?? new PromptAdmission(LARK_RELAY_DISPATCH_TIMEOUT_MS);
+    try {
+      admission.assertActive();
+      return await admission.wait(this.admitRelayToExistingAgent(input, steer, admission));
+    } catch (error) {
+      admission.abort(error);
+      throw error;
+    } finally {
+      if (!requestAdmission) admission.dispose();
+    }
+  }
+
+  private async admitRelayToExistingAgent(
+    input: RelayToExistingAgentInput,
+    steer: boolean,
+    admission: PromptAdmission,
+  ): Promise<void | "revoked"> {
+    if (
+      input.config.appId &&
+      this.transport.sourceRevoked({
+        receivingBotId: input.botId,
+        receivingAppId: input.config.appId,
+        chatId: input.event.chatId,
+        messageId: input.event.messageId,
+      })
+    )
+      return "revoked";
+    const lastAssistantMessage = await admission.wait(
+      this.agentManager.getLastAssistantMessage(input.agentId),
+    );
     const relay: PendingRelay = {
       botId: input.botId,
       agentId: input.agentId,
@@ -2992,53 +3045,108 @@ export class LarkChannelService {
       userId: input.participants.userId,
       title: input.event.topicName,
     };
-    this.pendingRelays.set(input.agentId, relay);
-    if (input.substituteTaskId) {
-      this.substituteTaskStore.attachAgent(
-        input.substituteTaskId,
-        input.agentId,
-        new Date().toISOString(),
-      );
-    }
-    if (!input.createThreadOnReply) {
-      this.store.recordThreadConversation(input.botId, {
-        agentId: input.agentId,
-        chatId: input.event.chatId,
+    const { prompt, invocationContext } = await admission.wait(
+      this.formatEventPromptWithHistory({
+        botId: input.botId,
+        config: input.config,
+        event: input.event,
         threadId: input.threadId,
-        rootMessageId: input.event.rootMessageId ?? input.event.messageId,
-        userId: input.participants.userId,
-        title: input.event.topicName,
-        now: input.nowIso,
-      });
-    }
-    const { prompt, invocationContext } = await this.formatEventPromptWithHistory({
-      botId: input.botId,
-      config: input.config,
-      event: input.event,
-      threadId: input.threadId,
-      previousMentionAt: input.previousMentionAt,
-      participants: input.participants,
-      supplementalEvents: input.supplementalEvents,
-    });
-    if (this.pendingRelays.get(input.agentId) !== relay) return;
-    const boundContext = this.invocationContexts.bind(
-      invocationContext,
-      input.agentId,
-      this.agentManager.getAgent(input.agentId)?.cwd ?? input.config.target.cwd ?? this.paseoHome,
+        previousMentionAt: input.previousMentionAt,
+        participants: input.participants,
+        supplementalEvents: input.supplementalEvents,
+      }),
     );
-    if (!this.registerRelayTransport(boundContext, relay)) {
-      this.pendingRelays.delete(input.agentId);
-      return;
+    admission.assertActive();
+    const previousRelay = this.pendingRelays.get(input.agentId);
+    const previousContext = this.getCurrentLarkInvocationContext(input.agentId);
+    let registration: LarkTransportRegistration | null | undefined;
+    try {
+      this.pendingRelays.set(input.agentId, relay);
+      const boundContext = this.invocationContexts.bind(
+        invocationContext,
+        input.agentId,
+        this.agentManager.getAgent(input.agentId)?.cwd ?? input.config.target.cwd ?? this.paseoHome,
+      );
+      relay.invocationContext = boundContext;
+      registration = this.transport.stage(
+        boundContext,
+        relay.replyMessageId,
+        relay.substituteTrigger ? "oauth" : "sender",
+        (text) => {
+          const reply = this.formatRelayReply(text, relay);
+          return prefixLarkReplyMention(reply.substituteReply, { openId: reply.mentionUserOpenId });
+        },
+        (event) => this.handleAgentManagerEvent(event, true),
+        true,
+      );
+      if (!registration) throw new LarkRelayQueueActionError("Lark source is no longer available");
+      const result = await sendPromptToAgent({
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        agentId: input.agentId,
+        prompt,
+        ...(steer ? { activeTurnBehavior: "steer" as const } : {}),
+        runOptions: { invocationAttribution: this.invocationAttribution(boundContext) },
+        unarchive: true,
+        awaitStartup: true,
+        admission,
+        logger: this.logger,
+      });
+      const acceptSameTurn = result.disposition === "steered";
+      admission.assertActive();
+      if (input.substituteTaskId)
+        this.substituteTaskStore.attachAgent(
+          input.substituteTaskId,
+          input.agentId,
+          new Date().toISOString(),
+        );
+      if (!input.createThreadOnReply)
+        this.store.recordThreadConversation(input.botId, {
+          agentId: input.agentId,
+          chatId: input.event.chatId,
+          threadId: input.threadId,
+          rootMessageId: input.event.rootMessageId ?? input.event.messageId,
+          userId: input.participants.userId,
+          title: input.event.topicName,
+          now: input.nowIso,
+        });
+      if (acceptSameTurn) relay.hasSeenRunning = true;
+      await registration.commit({ acceptSameTurn });
+    } catch (error) {
+      this.restoreRelayAfterRejectedAdmission(
+        input.agentId,
+        relay,
+        previousRelay,
+        admission,
+        registration?.previousTurnCompleted ?? false,
+      );
+      this.invocationContexts.restoreCurrent(
+        input.agentId,
+        previousContext,
+        invocationContext.invocationId,
+      );
+      await registration?.rollback();
+      if (this.transport.sourceRevoked(invocationContext)) return "revoked";
+      throw error;
     }
-    await sendPromptToAgent({
-      agentManager: this.agentManager,
-      agentStorage: this.agentStorage,
-      agentId: input.agentId,
-      prompt,
-      runOptions: { invocationAttribution: this.invocationAttribution(boundContext) },
-      unarchive: true,
-      logger: this.logger,
-    });
+  }
+
+  private restoreRelayAfterRejectedAdmission(
+    agentId: string,
+    candidate: PendingRelay,
+    previous: PendingRelay | undefined,
+    admission: PromptAdmission,
+    previousTurnCompleted: boolean,
+  ): void {
+    if (this.pendingRelays.get(agentId) !== candidate) return;
+    if (previous) {
+      if (
+        !previousTurnCompleted &&
+        (admission.expired || !this.agentManager.getAgent(agentId)?.activeForegroundTurnId)
+      )
+        previous.hasSeenRunning = false;
+      this.pendingRelays.set(agentId, previous);
+    } else this.pendingRelays.delete(agentId);
   }
 
   private async createTopicAgent(input: {
@@ -3427,13 +3535,13 @@ export class LarkChannelService {
     return this.invocationContexts.getCurrentLarkInvocationContext(agentId);
   }
 
-  private async prepareRelay(agentId: string, prepare: () => Promise<void>): Promise<void> {
+  private async prepareRelay<T>(agentId: string, prepare: () => Promise<T>): Promise<T> {
     // Hold ownership through dispatch's internal awaits, but not through answer delivery.
     const previous = this.relayPreparations.get(agentId) ?? Promise.resolve();
     const current = previous.catch(() => {}).then(prepare);
     this.relayPreparations.set(agentId, current);
     try {
-      await current;
+      return await current;
     } finally {
       if (this.relayPreparations.get(agentId) === current) this.relayPreparations.delete(agentId);
     }
@@ -3461,14 +3569,34 @@ export class LarkChannelService {
     this.emitStatusChanged();
   }
 
-  private async dispatchNextQueuedRelay(agentId: string): Promise<void> {
-    const queue = this.queuedRelays.get(agentId);
-    if (!queue || queue.length === 0) return;
-    if (this.isAgentBusyForRelay(agentId)) return;
-    const next = queue.shift()!;
-    if (queue.length === 0) this.queuedRelays.delete(agentId);
-    this.emitStatusChanged();
-    await this.relayToExistingAgent(next);
+  private async dispatchNextQueuedRelay(agentId: string, completedTurn = false): Promise<void> {
+    const drain = completedTurn
+      ? this.relayQueueActions.resumeAfterCompletedTurn(agentId)
+      : this.relayQueueActions.drain(agentId);
+    await drain.catch((err) => {
+      this.logger.warn({ err, agentId }, "Queued Lark admission failed; explicit retry required");
+    });
+  }
+
+  async mutateRelayQueue(
+    request: LarkRelayQueueMutateRequest,
+  ): Promise<LarkRelayQueueMutateResponse["payload"]> {
+    try {
+      const reservation = await this.relayQueueActions.mutate(request.agentId, request.action);
+      return {
+        requestId: request.requestId,
+        status: this.getStatus(),
+        error: null,
+        ...reservation,
+      };
+    } catch (error) {
+      const message =
+        error instanceof LarkRelayQueueActionError
+          ? error.message
+          : "Unable to dispatch queued Lark message";
+      this.logger.warn({ err: error, agentId: request.agentId }, "Lark relay queue action failed");
+      return { requestId: request.requestId, status: this.getStatus(), error: message };
+    }
   }
 
   private registerRelayTransport(context: LarkInvocationContext, relay: PendingRelay): boolean {
@@ -3582,7 +3710,11 @@ export class LarkChannelService {
     return event.rootMessageId ?? event.messageId;
   }
 
-  private async handleAgentManagerEvent(event: AgentManagerEvent): Promise<void> {
+  private async handleAgentManagerEvent(
+    event: AgentManagerEvent,
+    replayingAdmission = false,
+  ): Promise<void> {
+    if (this.transport.bufferStagedEvent(event)) return;
     await this.transport.handleAgentEvent(event);
     if (
       await this.privateSubstituteAnswerWaiter.handle(event, {
@@ -3602,7 +3734,7 @@ export class LarkChannelService {
     if (!relay) {
       // No in-flight Lark relay: a non-Lark turn may have just completed. Drain
       // any queued relay so a message is never lost when the busy agent finishes.
-      if (event.agent.lifecycle === "idle") {
+      if (event.agent.lifecycle === "idle" && !replayingAdmission) {
         await this.dispatchNextQueuedRelay(event.agent.id);
       }
       return;
@@ -3612,22 +3744,28 @@ export class LarkChannelService {
       return;
     }
     if (event.agent.lifecycle === "error") {
+      if (!relay.hasSeenRunning) return;
       await this.handleFailedAgentRelay(event.agent, relay);
-      await this.dispatchNextQueuedRelay(event.agent.id);
+      if (!replayingAdmission) await this.dispatchNextQueuedRelay(event.agent.id);
       return;
     }
     if (event.agent.lifecycle !== "idle" || !relay.hasSeenRunning) return;
-    if (
-      this.agentManager.getPendingPermissions(event.agent.id).length ||
-      event.agent.waitState?.reason === "question" ||
-      event.agent.waitState?.reason === "permission"
-    ) {
+    if (this.agentManager.hasInFlightRun(event.agent.id)) return;
+    if (this.isRelayWaitingForUser(event.agent)) {
       // Approval can emit idle before its follow-up starts; require a resumed run.
       relay.hasSeenRunning = false;
       return;
     }
     await this.handleCompletedAgentRelay(event.agent, relay);
-    await this.dispatchNextQueuedRelay(event.agent.id);
+    const resumption = this.dispatchNextQueuedRelay(event.agent.id, true);
+    if (!replayingAdmission) await resumption;
+  }
+
+  private isRelayWaitingForUser(agent: ManagedAgent): boolean {
+    return (
+      this.agentManager.getPendingPermissions(agent.id).length > 0 ||
+      ["question", "permission"].includes(agent.waitState?.reason ?? "")
+    );
   }
 
   private async handleGroupMessageProcessorAgentEvent(

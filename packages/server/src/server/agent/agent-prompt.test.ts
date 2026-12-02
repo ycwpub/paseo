@@ -676,6 +676,10 @@ async function createRunStartScenario(startDelayMs: number | null): Promise<{
   const agentManager = new AgentManager({
     clients: { codex: client },
     logger: createTestLogger(),
+    turnGitChangeCapture: {
+      captureBaseline: async () => ({ repositories: [] }),
+      captureChanges: async () => ({ repositories: [] }),
+    },
   });
   const snapshot = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,

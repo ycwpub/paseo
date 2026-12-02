@@ -32,16 +32,45 @@ and AI-filtered processor answers remain buffered until policy acceptance.
 
 Busy-agent relays remain in the channel's server-owned FIFO. `getStatus` and
 `channel.lark.status_changed` expose an optional `queuedMessages` snapshot containing only Agent
-ID, bot ID, source message ID, display text, and creation time. Enqueue and dequeue publish the
+ID, bot ID, source message ID, display text, creation time, and an optional editing marker.
+Enqueue, dequeue, and queue mutations publish the
 snapshot. Never expose relay credentials, participants, or invocation prompts.
 
-The composer mounts `LarkRelayQueue` above the input and filters the shared channel snapshot by
+The composer mounts `LarkRelayQueueView` above the input and filters the shared channel snapshot by
 Agent. It shows the message text with a “Lark · Queued” label and removes the row when the server
 dequeues it. Settings and the composer share `useLarkChannelStatus`; reconnecting or mounting a
 conversation refreshes the authoritative snapshot. Older status snapshots without this optional
 field produce an empty list, and hosts without Lark channel support receive no status request.
-These rows do not enter the local composer send queue or expose its edit/reorder/remove/steer
-actions. The server retains FIFO dispatch and invocation attribution.
+Hosts advertising `lark_relay_queue_actions` reuse the local queue's drag handle, edit, remove,
+and steer controls. The rows remain in the server-owned Lark queue. A single
+`channel.lark.queue.mutate` RPC addresses the Agent and the original bot/message identity.
+Editing reserves the item with a bounded, renewable lease before loading its text into the
+composer. Save updates that item; cancel restores the original text. Both restore the previous
+composer draft. A reserved queue head pauses automatic dispatch until save, cancel, or lease
+expiry. Tokens never enter shared status snapshots.
+
+Reordering changes only existing items and preserves concurrent additions. Removing a queued
+item prevents its execution without deleting the original Lark message. Steer dispatches the
+selected item immediately using its original routing and invocation attribution, even when it
+is not the queue head. Providers accepting steer continue the same turn; other providers retain
+the ordinary composer action's replacement behavior. A failed send retains the queued item and
+the previous in-flight reply binding. New and replacement turns must reach provider startup
+acceptance before the item is consumed. Service terminal bookkeeping and state-driven permission
+delivery are staged together with stream delivery until admission commits or rolls back.
+Queue mutations share an absolute 160-second admission deadline starting before serialization,
+covering preparation, history, loading, steer, and startup. Iterator startup is additionally
+limited to 60 seconds or the remaining admission budget. The client RPC allows 180 seconds.
+Late acknowledgements cannot commit attribution or consume the row after admission expires.
+The owned uncertain provider session is quarantined and receives bounded interrupt/close
+requests independently of replacement creation. Failed or stalled recovery cannot reuse that
+session; recovery itself is bounded and late replacements are closed without registration.
+These fences do not undo provider effects that already ran. Failed admission does not cause
+an automatic error-retry loop; a genuine completion of a still-live predecessor resumes FIFO,
+and explicit retry remains available. Recalled source messages are
+removed as terminal skips so surviving queued items continue in order. Late events from a
+replaced turn cannot cancel the new invocation. While editing relay text, immediate composer
+slash commands complete as literal text. Older hosts keep the display-only queue and show an
+upgrade notice for these actions.
 
 `LarkConversationTransport` exposes `send`, `sendText`, `startStream`, `getReceipt`, `revoke`,
 `recoverRevocation`, and `isSourceRevoked`. A delivery target binds bot, app, destination chat,

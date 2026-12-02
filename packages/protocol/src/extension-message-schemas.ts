@@ -129,6 +129,10 @@ import {
   LarkChannelTestConnectionResponseSchema,
 } from "./channel/lark/rpc-schemas.js";
 import {
+  LarkRelayQueueMutateRequestSchema,
+  LarkRelayQueueMutateResponseSchema,
+} from "./channel/lark/queue-rpc-schemas.js";
+import {
   LarkReminderChangedMessageSchema,
   LarkReminderCreateRequestSchema,
   LarkReminderCreateResponseSchema,
@@ -331,6 +335,7 @@ export const ExtensionSessionInboundSchemas = [
   MemoryGetSyncSnapshotRequestSchema,
   MemoryMergeSyncSnapshotRequestSchema,
   LarkChannelGetStatusRequestSchema,
+  LarkRelayQueueMutateRequestSchema,
   LarkChannelApplyBotRequestSchema,
   LarkChannelGetBotApplicationRequestSchema,
   LarkChannelConfigureRequestSchema,
@@ -464,6 +469,7 @@ export const ExtensionSessionOutboundSchemas = [
   MemoryGetSyncSnapshotResponseSchema,
   MemoryMergeSyncSnapshotResponseSchema,
   LarkChannelGetStatusResponseSchema,
+  LarkRelayQueueMutateResponseSchema,
   LarkChannelApplyBotResponseSchema,
   LarkChannelGetBotApplicationResponseSchema,
   LarkChannelConfigureResponseSchema,

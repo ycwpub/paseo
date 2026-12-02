@@ -28,6 +28,7 @@ type LarkChannelResponse = Extract<
   {
     type:
       | "channel.lark.get_status.response"
+      | "channel.lark.queue.mutate.response"
       | "channel.lark.apply_bot.response"
       | "channel.lark.get_bot_application.response"
       | "channel.lark.configure.response"
@@ -163,6 +164,17 @@ export class LarkChannelSession {
   }
 
   async handleRequest(message: LarkChannelSessionRequest): Promise<void> {
+    if (message.type === "channel.lark.queue.mutate.request") {
+      this.emitResponse({
+        type: "channel.lark.queue.mutate.response",
+        payload: await this.service.mutateRelayQueue(message),
+      });
+      return;
+    }
+    await this.handleStandardRequest(message);
+  }
+
+  private async handleStandardRequest(message: LarkChannelSessionRequest): Promise<void> {
     try {
       if (isDirectoryOrOAuthRequest(message)) {
         await this.handleDirectoryOrOAuthRequest(message);

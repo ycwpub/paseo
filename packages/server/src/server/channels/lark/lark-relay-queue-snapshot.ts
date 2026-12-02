@@ -8,8 +8,9 @@ interface QueuedRelay {
 }
 
 // Project only display data. Relay inputs also contain credentials and routing context.
-export function snapshotLarkRelayQueue(
-  queues: ReadonlyMap<string, readonly QueuedRelay[]>,
+export function snapshotLarkRelayQueue<T extends QueuedRelay>(
+  queues: ReadonlyMap<string, readonly T[]>,
+  isEditing: (relay: T) => boolean = () => false,
 ): LarkQueuedMessage[] {
   return Array.from(queues.values()).flatMap((queue) =>
     queue.map((relay) => {
@@ -19,6 +20,7 @@ export function snapshotLarkRelayQueue(
         botId: relay.botId,
         messageId: relay.event.messageId,
         text: relay.event.text,
+        ...(isEditing(relay) ? { editing: true } : {}),
         createdAt: Number.isFinite(createdAt.getTime()) ? createdAt.toISOString() : relay.nowIso,
       };
     }),

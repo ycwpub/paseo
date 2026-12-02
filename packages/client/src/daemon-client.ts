@@ -1288,6 +1288,14 @@ export interface LarkChannelRequestOptions {
   botId?: string;
   requestId?: string;
 }
+export type MutateLarkRelayQueueInput = Omit<
+  Extract<SessionInboundMessage, { type: "channel.lark.queue.mutate.request" }>,
+  "type" | "requestId"
+> & { requestId?: string };
+export type MutateLarkRelayQueueResponse = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.queue.mutate.response" }
+>["payload"];
 export interface ApplyLarkBotOptions {
   name?: string;
   appId?: string;
@@ -7107,6 +7115,12 @@ export class DaemonClient {
     options?: LarkChannelRequestOptions,
   ): Promise<LarkChannelGetStatusPayload> {
     return this.resourceRpc.getLarkChannelStatus(options);
+  }
+
+  async mutateLarkRelayQueue(
+    input: MutateLarkRelayQueueInput,
+  ): Promise<MutateLarkRelayQueueResponse> {
+    return this.resourceRpc.mutateLarkRelayQueue(input);
   }
 
   async applyLarkBot(options: ApplyLarkBotOptions = {}): Promise<LarkChannelApplyBotPayload> {

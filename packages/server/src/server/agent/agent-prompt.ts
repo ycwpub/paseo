@@ -10,6 +10,7 @@ import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import { PromptAdmission } from "./prompt-admission.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -29,6 +30,9 @@ export interface StartAgentRunOptions {
   runOptions?: AgentRunOptions;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
+  /** Wait for this iterator's provider-accepted turn_started, bounded to 60 seconds. */
+  awaitStartup?: boolean;
+  admission?: PromptAdmission;
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
@@ -83,14 +87,60 @@ export async function startAgentRun(
   agentId: string,
   prompt: AgentPromptInput,
   logger: Logger,
-  options?: StartAgentRunOptions,
+  options: StartAgentRunOptions = {},
 ): Promise<{ disposition: PromptDispatchDisposition }> {
   const snapshot = agentManager.getAgent(agentId);
+  logStartAgentRun(agentId, snapshot, prompt, logger, options);
+  // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
+  // in-flight turn. The intercept covers every prompt entrypoint.
+  options.admission?.assertActive();
+  options.runOptions?.startupSignal?.throwIfAborted();
+  if (agentManager.tryRunOutOfBand(agentId, prompt, options.runOptions)) {
+    return { disposition: "out_of_band" };
+  }
+  const admission =
+    options.admission ??
+    (options.awaitStartup
+      ? new PromptAdmission(
+          AGENT_RUN_START_TIMEOUT_MS,
+          `${snapshot?.provider ?? "provider"} run did not start within 60 seconds (phase: run start)`,
+        )
+      : undefined);
+  const dispatchOptions = admission
+    ? { ...options, runOptions: { ...options.runOptions, startupSignal: admission.signal } }
+    : options;
+  try {
+    return await dispatchAdmittedRun(
+      agentManager,
+      agentId,
+      prompt,
+      logger,
+      dispatchOptions,
+      admission,
+    );
+  } catch (error) {
+    admission?.abort(error);
+    throw error;
+  } finally {
+    if (!options.admission) admission?.dispose();
+  }
+}
+
+function logStartAgentRun(
+  agentId: string,
+  snapshot: ReturnType<AgentRunController["getAgent"]>,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options?: StartAgentRunOptions,
+): void {
+  const logContext = {
+    agentId,
+    provider: snapshot?.provider,
+    providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
+  };
   logger.trace(
     {
-      agentId,
-      provider: snapshot?.provider,
-      providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
+      ...logContext,
       turnId: snapshot?.activeForegroundTurnId ?? undefined,
       promptType: typeof prompt === "string" ? "string" : "structured",
       hasRunOptions: Boolean(options?.runOptions),
@@ -98,33 +148,72 @@ export async function startAgentRun(
     },
     "agent.session.start_stream.request",
   );
-  // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
-  // in-flight turn — replaceAgentRun would interrupt the running turn. The
-  // intercept lives at this layer so it covers every prompt entrypoint.
-  if (agentManager.tryRunOutOfBand(agentId, prompt, options?.runOptions)) {
-    return { disposition: "out_of_band" };
-  }
-  const steered = await steerOrReplaceActiveRun(agentManager, agentId, prompt, options);
+}
+
+async function dispatchAdmittedRun(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  dispatchOptions: StartAgentRunOptions | undefined,
+  admission: PromptAdmission | undefined,
+): Promise<{ disposition: PromptDispatchDisposition }> {
+  const snapshot = agentManager.getAgent(agentId);
+  admission?.assertActive();
+  const steerOperation = steerOrReplaceActiveRun(agentManager, agentId, prompt, dispatchOptions);
+  const steered = admission ? await admission.wait(steerOperation) : await steerOperation;
   if (steered?.disposition === "steered") {
     return steered;
   }
-  const { iterator, replaced } = steered
+  const startOperation = steered
     ? { iterator: steered.iterator, replaced: true }
-    : await startOrReplaceRun(agentManager, agentId, prompt, options);
+    : startOrReplaceRun(agentManager, agentId, prompt, dispatchOptions);
+  const { iterator, replaced } = admission
+    ? await admission.wait(Promise.resolve(startOperation))
+    : await startOperation;
   logger.trace(
     {
       agentId,
-      provider: snapshot?.provider,
-      providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
       shouldReplace: replaced,
     },
     "agent.session.start_stream.iterator_returned",
   );
+  await drainAgentRunIterator(iterator, agentId, snapshot, logger, admission);
+  return { disposition: "turn_started" };
+}
+
+async function drainAgentRunIterator(
+  iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>,
+  agentId: string,
+  snapshot: ReturnType<AgentRunController["getAgent"]>,
+  logger: Logger,
+  admission: PromptAdmission | undefined,
+): Promise<void> {
+  let accepted = false;
+  let resolveStartup: (() => void) | undefined;
+  let rejectStartup: ((error: unknown) => void) | undefined;
+  admission?.limitStartup(
+    AGENT_RUN_START_TIMEOUT_MS,
+    `${snapshot?.provider ?? "provider"} run did not start within 60 seconds (phase: run start)`,
+  );
+  const startup = admission
+    ? new Promise<void>((resolve, reject) => {
+        resolveStartup = resolve;
+        rejectStartup = reject;
+      })
+    : undefined;
   void (async () => {
     try {
-      for await (const _ of iterator) {
+      for await (const event of iterator) {
+        if (admission?.signal.aborted) break;
+        if (!accepted && event.type === "turn_started") {
+          accepted = true;
+          resolveStartup?.();
+        }
         // Events are broadcast via AgentManager subscribers.
       }
+      if (!accepted)
+        rejectStartup?.(new Error("Agent stream ended before provider startup acceptance"));
       logger.trace(
         {
           agentId,
@@ -134,6 +223,7 @@ export async function startAgentRun(
         "agent.session.iterator.drained",
       );
     } catch (error) {
+      rejectStartup?.(error);
       logger.trace(
         {
           agentId,
@@ -146,7 +236,14 @@ export async function startAgentRun(
       logger.error({ err: error, agentId }, "Agent stream failed");
     }
   })();
-  return { disposition: "turn_started" };
+  if (startup) {
+    try {
+      await admission!.wait(startup);
+    } catch (error) {
+      void iterator.return(undefined).catch(() => {});
+      throw error;
+    }
+  }
 }
 
 /**
@@ -200,6 +297,9 @@ export interface SendPromptToAgentParams {
   unarchive?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
+  /** See {@link StartAgentRunOptions.awaitStartup}. Ordinary callers remain detached. */
+  awaitStartup?: boolean;
+  admission?: PromptAdmission;
   logger: Logger;
 }
 
@@ -265,22 +365,34 @@ export async function sendPromptToAgent(
 ): Promise<{ disposition: PromptDispatchDisposition }> {
   const unarchive = params.unarchive ?? true;
 
-  const record = await params.agentStorage.get(params.agentId);
+  params.admission?.assertActive();
+  const recordOperation = params.agentStorage.get(params.agentId);
+  const record = params.admission
+    ? await params.admission.wait(recordOperation)
+    : await recordOperation;
   if (record?.archivedAt) {
     if (!unarchive) {
       return { disposition: "turn_started" };
     }
-    await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId);
+    params.admission?.assertActive();
+    const operation = unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId);
+    if (params.admission) await params.admission.wait(operation);
+    else await operation;
   }
 
-  await ensureAgentLoaded(params.agentId, {
+  const loading = ensureAgentLoaded(params.agentId, {
     agentManager: params.agentManager,
     agentStorage: params.agentStorage,
     logger: params.logger,
   });
+  if (params.admission) await params.admission.wait(loading);
+  else await loading;
 
   if (params.sessionMode) {
-    await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+    params.admission?.assertActive();
+    const modeChange = params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+    if (params.admission) await params.admission.wait(modeChange);
+    else await modeChange;
   }
 
   const runOptions = params.messageId
@@ -291,6 +403,8 @@ export async function sendPromptToAgent(
     replaceRunning: true,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,
+    awaitStartup: params.awaitStartup,
+    admission: params.admission,
     runOptions,
   });
 }

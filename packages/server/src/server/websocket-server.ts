@@ -2188,6 +2188,7 @@ export class VoiceAssistantWebSocketServer {
         agentConfigApply: true,
         // COMPAT(larkChannel): added in v0.1.108, remove gate after 2027-01-13.
         larkChannel: true,
+        ...(this.larkChannelService ? { lark_relay_queue_actions: true } : {}),
         larkReminders: true,
         // COMPAT(larkSubstituteModes): added in v0.7.0, remove gate after 2027-09-04.
         larkSubstituteModes: true,

@@ -9,6 +9,7 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
+import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import {
   asUint8Array,
@@ -326,6 +327,7 @@ function createServer(options?: {
   startPaused?: boolean;
   projectExternalProxy?: boolean;
   browserToolsBroker?: BrowserToolsBroker;
+  larkQueueActions?: boolean;
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   let daemonConfigChangeListener: DaemonConfigChangeListener | null = null;
@@ -420,6 +422,8 @@ function createServer(options?: {
     undefined,
     undefined,
     options?.browserToolsBroker,
+    undefined,
+    options?.larkQueueActions ? createStub<LarkChannelService>({}) : undefined,
   );
   return Object.assign(server, {
     setRequireClientApprovalForTest(requireApproval: boolean) {
@@ -1467,7 +1471,7 @@ describe("relay external socket reconnect behavior", () => {
   });
 
   test("advertises current features in initial server_info", async () => {
-    const server = createServer({ projectExternalProxy: true });
+    const server = createServer({ projectExternalProxy: true, larkQueueActions: true });
     const socket = new MockSocket();
 
     const serverInfo = await attachRelayAndHello({
@@ -1485,6 +1489,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.workflowProtocolVersion).toBe(1);
     expect(serverInfo.features?.workflowProtocolRevision).toBe(4);
     expect(serverInfo.features?.larkReminders).toBe(true);
+    expect(serverInfo.features).toMatchObject({ lark_relay_queue_actions: true });
     expect(serverInfo.features?.larkDirectoryGroupUserScan).toBe(true);
     expect(serverInfo.features?.reasoningTranslation).toBe(true);
     expect(serverInfo.features?.plugins).toBe(true);
@@ -1509,6 +1514,7 @@ describe("relay external socket reconnect behavior", () => {
     });
 
     expect(serverInfo.features?.projectExternalProxy).toBeUndefined();
+    expect(serverInfo.features?.lark_relay_queue_actions).toBeUndefined();
     await server.close();
   });
 

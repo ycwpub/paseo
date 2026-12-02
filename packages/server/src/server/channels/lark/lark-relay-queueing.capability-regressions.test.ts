@@ -100,7 +100,9 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
     busy = true;
     agent.lifecycle = "running";
     dispatched.push(prompt);
-    return (async function* () {})();
+    return (async function* () {
+      yield { type: "turn_started", provider: "claude", turnId: "fixture-turn" } as const;
+    })();
   });
 
   const dispatched: string[] = [];
@@ -186,6 +188,7 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
   await emitAgentState("idle");
   await vi.waitFor(() => {
     expect(streamAgent).toHaveBeenCalledTimes(2);
+    expect(service.getStatus().queuedMessages).toEqual([]);
   });
   expect(dispatched.map((prompt) => prompt.includes("Question b"))).toEqual([false, true]);
   expect(service.getStatus().queuedMessages).toEqual([]);

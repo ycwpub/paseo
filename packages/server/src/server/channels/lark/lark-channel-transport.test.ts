@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentManager } from "../../agent/agent-manager.js";
+import type { AgentManager, ManagedAgent } from "../../agent/agent-manager.js";
+import type { AgentPermissionRequest } from "../../agent/agent-sdk-types.js";
 import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkInvocationContext } from "./lark-invocation-context.js";
@@ -48,7 +49,7 @@ function harness() {
   };
   const manager = {
     subscribe: vi.fn(),
-    getPendingPermissions: vi.fn(() => []),
+    getPendingPermissions: vi.fn((): AgentPermissionRequest[] => []),
     getAgent: vi.fn((): { activeForegroundTurnId: string | null } => ({
       activeForegroundTurnId: null,
     })),
@@ -91,6 +92,40 @@ function harness() {
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it.each(["commit", "rollback"] as const)(
+    "defers permission state until staged binding %s",
+    async (outcome) => {
+      const h = harness();
+      h.bridge.register(h.context(), "root", "sender");
+      const previous = h.context();
+      const candidate = {
+        ...previous,
+        invocationId: "candidate",
+        chatId: "other-chat",
+        messageId: "other-source",
+      };
+      const registration = h.bridge.stage(candidate, "other-root", "sender")!;
+      h.manager.getPendingPermissions.mockReturnValue([
+        { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
+      ]);
+      await h.bridge.handleAgentEvent({
+        type: "agent_state",
+        agent: { id: "agent", lifecycle: "running" } as ManagedAgent,
+      });
+      expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+      if (outcome === "commit") await registration.commit({ acceptSameTurn: true });
+      else await registration.rollback();
+      expect(h.adapter.sendMessage).toHaveBeenCalledExactlyOnceWith(
+        h.config,
+        expect.objectContaining({
+          chatId: outcome === "commit" ? "other-chat" : "chat",
+          replyMessageId: outcome === "commit" ? "other-root" : "root",
+          msgType: "interactive",
+        }),
+      );
+      await h.bridge.close();
+    },
+  );
   it("does not discard a replacement stream for an older source", async () => {
     const h = harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);

@@ -52,6 +52,8 @@ import type {
   ListLarkSubstituteTasksOptions,
   ListLarkGroupMessageProcessorTasksOptions,
   LarkChannelRequestOptions,
+  MutateLarkRelayQueueInput,
+  MutateLarkRelayQueueResponse,
   LarkUserOAuthCompleteOptions,
   LarkUserOAuthDisconnectOptions,
   LarkUserOAuthGetStatusOptions,
@@ -88,6 +90,10 @@ type ResponsePayload<TType extends SessionOutboundMessage["type"]> =
   Extract<SessionOutboundMessage, { type: TType }> extends { payload: infer TPayload }
     ? TPayload
     : never;
+
+// 90s production steer + 60s startup + 10s preparation, including serialization wait.
+export const LARK_RELAY_DISPATCH_TIMEOUT_MS = 90_000 + 60_000 + 10_000;
+export const LARK_RELAY_MUTATION_RPC_TIMEOUT_MS = LARK_RELAY_DISPATCH_TIMEOUT_MS + 20_000;
 
 export type FeatureRpcRequest = (params: {
   requestId?: string;
@@ -807,6 +813,19 @@ export class DaemonResourceRpcClient {
       requestId: options?.requestId,
       message: { type: "channel.lark.get_status.request" },
       responseType: "channel.lark.get_status.response",
+    });
+  }
+
+  mutateLarkRelayQueue(input: MutateLarkRelayQueueInput): Promise<MutateLarkRelayQueueResponse> {
+    return this.request({
+      requestId: input.requestId,
+      message: {
+        type: "channel.lark.queue.mutate.request",
+        agentId: input.agentId,
+        action: input.action,
+      },
+      responseType: "channel.lark.queue.mutate.response",
+      timeout: LARK_RELAY_MUTATION_RPC_TIMEOUT_MS,
     });
   }
 

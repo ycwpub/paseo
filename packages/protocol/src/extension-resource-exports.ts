@@ -141,6 +141,7 @@ export * from "./channel/lark/directory-private-user-scan-rpc-schemas.js";
 export * from "./channel/lark/directory-group-user-scan-rpc-schemas.js";
 export * from "./channel/lark/user-oauth-rpc-schemas.js";
 export * from "./channel/lark/queued-message-types.js";
+export * from "./channel/lark/queue-rpc-schemas.js";
 export {
   LarkChannelAuthorizedUserSchema,
   LarkChannelBotSchema,

@@ -39,6 +39,10 @@ import type {
 const DEFAULT_WAIT_FOR_FINISH_MS = 10 * 60_000;
 
 export { DaemonClient, FileExplorerRequestError };
+export {
+  LARK_RELAY_DISPATCH_TIMEOUT_MS,
+  LARK_RELAY_MUTATION_RPC_TIMEOUT_MS,
+} from "./daemon-resource-rpc-client.js";
 export type {
   DaemonClientConfig,
   DaemonEvent,
@@ -48,6 +52,8 @@ export type {
   ClearLarkDirectoryFirstMessagesOptions,
   CreateLarkDirectoryUserOptions,
   ConfigureLarkChannelOptions,
+  MutateLarkRelayQueueInput,
+  MutateLarkRelayQueueResponse,
   AddLarkDirectoryPrivateUserOptions,
   CreateLarkReminderOptions,
   CreateLarkSubstituteModeOptions,

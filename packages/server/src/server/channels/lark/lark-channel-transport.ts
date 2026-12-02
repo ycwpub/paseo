@@ -24,6 +24,22 @@ interface InvocationReply {
   canceled: boolean;
   streamingDisabled: boolean;
   deliveryChatId?: string;
+  stagedEvents?: AgentManagerEvent[];
+}
+
+export interface LarkTransportRegistration {
+  readonly previousTurnCompleted: boolean;
+  commit(options: { acceptSameTurn: boolean }): Promise<void>;
+  rollback(): Promise<void>;
+}
+
+interface AdmissionReplay {
+  accepted: boolean;
+  sameTurn: boolean;
+  previousTurnId?: string;
+  relevantTurnId?: string;
+  seenRelevantTurn: boolean;
+  canceledPrevious: boolean;
 }
 
 export interface LarkChannelTransportOptions {
@@ -96,7 +112,22 @@ export class LarkChannelTransport {
     owner: InvocationReply["owner"],
     formatDraft?: InvocationReply["formatDraft"],
   ): boolean {
-    if (!context.agentId || this.closed) return false;
+    const registration = this.stage(context, replyMessageId, owner, formatDraft);
+    if (!registration) return false;
+    void registration.commit({ acceptSameTurn: false });
+    return true;
+  }
+
+  stage(
+    context: LarkInvocationContext,
+    replyMessageId: string,
+    owner: InvocationReply["owner"],
+    formatDraft?: InvocationReply["formatDraft"],
+    replayEvent: (event: AgentManagerEvent) => Promise<void> = (event) =>
+      this.handleAgentEvent(event),
+    detachReplay = false,
+  ): LarkTransportRegistration | null {
+    if (!context.agentId || this.closed) return null;
     for (const [agentId, entry] of this.invocations) {
       if (entry.context.expiresAt <= Date.now()) {
         this.invocations.delete(agentId);
@@ -112,19 +143,138 @@ export class LarkChannelTransport {
       finishing: false,
       canceled: false,
       streamingDisabled: false,
+      stagedEvents: [],
       // Registration precedes the new prompt, so the foreground turn still belongs to its predecessor.
       previousTurnId:
         this.invocations.get(context.agentId)?.turnId ??
         this.options.agentManager.getAgent(context.agentId)?.activeForegroundTurnId ??
         undefined,
     };
-    if (!this.isLive(reply)) return false;
+    if (!this.isLive(reply)) return null;
     const previous = this.invocations.get(context.agentId);
-    if (previous?.stream) void previous.stream.then((stream) => stream.halt()).catch(() => {});
     if (!previous && this.invocations.size >= 512)
       throw new Error("Lark active invocation limit reached");
     this.invocations.set(context.agentId, reply);
+    const agentId = context.agentId;
+    const previousTurnCompleted = () => {
+      const turnId = reply.previousTurnId ?? previous?.turnId;
+      return (
+        !!turnId &&
+        !!reply.stagedEvents?.some(
+          (event) =>
+            event.type === "agent_stream" &&
+            event.event.type === "turn_completed" &&
+            getAgentStreamEventTurnId(event.event) === turnId,
+        )
+      );
+    };
+    const replay = async (accepted: boolean, sameTurn = false) => {
+      const events = reply.stagedEvents ?? [];
+      // The manager emits idle before the terminal stream event. A genuine completion
+      // in this batch makes that idle eligible without admitting cancellation/failure.
+      const completedPrevious = previousTurnCompleted();
+      const canceledPrevious =
+        !accepted &&
+        !completedPrevious &&
+        events.some(
+          (event) =>
+            event.type === "agent_stream" &&
+            event.event.type === "turn_canceled" &&
+            getAgentStreamEventTurnId(event.event) === (reply.previousTurnId ?? previous?.turnId),
+        );
+      reply.stagedEvents = undefined;
+      const selection: AdmissionReplay = {
+        accepted,
+        sameTurn,
+        previousTurnId: reply.previousTurnId,
+        relevantTurnId:
+          accepted && !sameTurn ? undefined : (reply.previousTurnId ?? previous?.turnId),
+        seenRelevantTurn: sameTurn || (!accepted && completedPrevious),
+        canceledPrevious,
+      };
+      for (const event of events) {
+        if (event.type === "agent_stream") {
+          if (!this.isRelevantAdmissionStream(event, selection)) continue;
+        } else if (event.type === "agent_state") {
+          if (selection.canceledPrevious) {
+            // Retain permission routing, but no activity state from a canceled
+            // predecessor may restore relay liveness or trigger terminal bookkeeping.
+            await this.handleAgentEvent(event);
+            continue;
+          }
+          if (!this.isRelevantAdmissionState(event, selection)) continue;
+        }
+        await replayEvent(event);
+      }
+    };
+    const deliverReplay = async (accepted: boolean, sameTurn = false) => {
+      const delivery = replay(accepted, sameTurn);
+      if (!detachReplay) return delivery;
+      void delivery.catch((err) =>
+        this.options.logger.warn({ err, agentId }, "Lark admission event replay failed"),
+      );
+    };
+    return {
+      get previousTurnCompleted() {
+        return previousTurnCompleted();
+      },
+      commit: async ({ acceptSameTurn }) => {
+        if (this.invocations.get(agentId) !== reply) return;
+        if (acceptSameTurn) {
+          reply.turnId = reply.previousTurnId;
+          reply.previousTurnId = undefined;
+        }
+        if (previous?.stream) void previous.stream.then((stream) => stream.halt()).catch(() => {});
+        await deliverReplay(true, acceptSameTurn);
+      },
+      rollback: async () => {
+        if (this.invocations.get(agentId) !== reply) return;
+        if (previous) this.invocations.set(agentId, previous);
+        else this.invocations.delete(agentId);
+        await deliverReplay(false);
+      },
+    };
+  }
+
+  private isRelevantAdmissionStream(
+    event: Extract<AgentManagerEvent, { type: "agent_stream" }>,
+    replay: AdmissionReplay,
+  ): boolean {
+    if (!replay.accepted && event.event.type === "turn_canceled") return false;
+    const turnId = getAgentStreamEventTurnId(event.event);
+    if (
+      replay.accepted &&
+      !replay.sameTurn &&
+      event.event.type === "turn_started" &&
+      turnId !== replay.previousTurnId
+    )
+      replay.relevantTurnId = turnId;
+    if (turnId && turnId !== replay.relevantTurnId) return false;
+    if (
+      !turnId &&
+      !replay.accepted &&
+      !["permission_requested", "permission_resolved"].includes(event.event.type)
+    )
+      return false;
+    if (turnId && turnId === replay.relevantTurnId) replay.seenRelevantTurn = true;
     return true;
+  }
+
+  private isRelevantAdmissionState(
+    event: Extract<AgentManagerEvent, { type: "agent_state" }>,
+    replay: AdmissionReplay,
+  ): boolean {
+    const turnId = event.agent.activeForegroundTurnId ?? event.agent.activeTurnId;
+    if (turnId && turnId !== replay.relevantTurnId) return false;
+    // Startup failure states have no accepted turn. They must not finalize either binding.
+    if (
+      !turnId &&
+      !replay.seenRelevantTurn &&
+      !event.agent.pendingPermissions.size &&
+      !this.options.agentManager.getPendingPermissions(event.agent.id).length
+    )
+      return false;
+    return replay.accepted || !["error", "closed"].includes(event.agent.lifecycle);
   }
 
   private target(reply: InvocationReply, part = "card"): LarkDeliveryTarget {
@@ -167,7 +317,7 @@ export class LarkChannelTransport {
   }
 
   async handleAgentEvent(event: AgentManagerEvent): Promise<void> {
-    if (this.closed) return;
+    if (this.closed || this.bufferStagedEvent(event)) return;
     try {
       await this.conversation.handleAgentEvent(event);
     } catch {
@@ -199,6 +349,22 @@ export class LarkChannelTransport {
     )
       return;
     await this.updateDraft(reply, event.event.item.text);
+  }
+
+  bufferStagedEvent(event: AgentManagerEvent): boolean {
+    if (event.type !== "agent_stream" && event.type !== "agent_state") return false;
+    const agentId = event.type === "agent_stream" ? event.agentId : event.agent.id;
+    const staged = this.invocations.get(agentId)?.stagedEvents;
+    if (!staged) return false;
+    staged.push(
+      event.type === "agent_state"
+        ? {
+            ...event,
+            agent: { ...event.agent, pendingPermissions: new Map(event.agent.pendingPermissions) },
+          }
+        : event,
+    );
+    return true;
   }
 
   private async updateDraft(reply: InvocationReply, delta: string): Promise<void> {
@@ -251,6 +417,7 @@ export class LarkChannelTransport {
     destination?: { chatId: string; replyMessageId: string },
   ): Promise<{ messageId: string | null; threadId: string | null } | null | undefined> {
     const reply = this.invocations.get(agentId);
+    if (reply?.stagedEvents) return null;
     if (reply && sourceMessageId && reply.context.messageId !== sourceMessageId) return null;
     if (!reply) {
       // Durable delivery requires its original binding; legacy fallback would bypass recall.

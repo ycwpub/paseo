@@ -131,7 +131,7 @@ describe("Bamboo agent runner", () => {
     });
   });
 
-  it("prepares one result through the controlled runner", async () => {
+  it.each(["4086", undefined])("prepares one result with explicit rule ID %s", async (ruleId) => {
     const cwd = await workspace();
     const outputDirectory = path.join(cwd, ".tmp", "prepared");
     const auditFile = path.join(outputDirectory, "prepare-result.json");
@@ -159,7 +159,7 @@ describe("Bamboo agent runner", () => {
     const result = await prepareBambooAgentData(
       {
         config: config(),
-        record: record(),
+        record: { ...record(), taskId: "206849", ruleId },
         workspaceCwd: cwd,
         outputDirectory,
         auditFile,
@@ -176,8 +176,7 @@ describe("Bamboo agent runner", () => {
         "prepare-single-troubleshoot-data",
         "--result-id",
         "19562663",
-        "--expected-rule-id",
-        "4086",
+        ...(ruleId ? ["--expected-rule-id", ruleId] : []),
         "--troubleshooting-sop-doc",
         "https://example.com/wiki/sop",
         "--output-dir",

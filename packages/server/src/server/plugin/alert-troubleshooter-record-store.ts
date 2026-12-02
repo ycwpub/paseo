@@ -163,7 +163,6 @@ export interface AlertTroubleshooterRecordStore {
     recordId: string;
     tableDate: string;
     alarmRecordDetailId: string;
-    taskId: string;
     ruleId: string;
     extra?: Record<string, unknown>;
   }): Promise<void>;
@@ -888,13 +887,11 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     recordId: string;
     tableDate: string;
     alarmRecordDetailId: string;
-    taskId: string;
     ruleId: string;
     extra?: Record<string, unknown>;
   }): Promise<void> {
     return this.update(input.config, input.pluginId, input.tableDate, input.recordId, {
       [BAMBOO_RECORD_FIELDS.alarmRecordDetailId]: input.alarmRecordDetailId,
-      [BAMBOO_RECORD_FIELDS.taskId]: input.taskId,
       [BAMBOO_RECORD_FIELDS.extra]: JSON.stringify({
         ...input.extra,
         rule_id: input.ruleId,

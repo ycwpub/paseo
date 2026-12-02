@@ -675,14 +675,13 @@ describe("LarkAlertTroubleshooterRecordStore result_id debugging", () => {
     );
   });
 
-  it("backfills prepared Bamboo IDs and preserves existing extra metadata", async () => {
+  it("backfills the Bamboo alarm and rule IDs without writing the Base task ID", async () => {
     await createStore().updateBambooPreparedMetadata({
       config: config(),
       pluginId: "bamboo-reconciliation-troubleshooter",
       recordId: "recvuGHvu5oYNh",
       tableDate: "20260908",
       alarmRecordDetailId: "77762173",
-      taskId: "4086",
       ruleId: "4086",
       extra: {
         project_id: "prj_1",
@@ -700,7 +699,6 @@ describe("LarkAlertTroubleshooterRecordStore result_id debugging", () => {
         data: {
           fields: {
             alarm_record_detail_id: "77762173",
-            task_id: "4086",
             extra: JSON.stringify({
               project_id: "prj_1",
               trigger: "schedule",

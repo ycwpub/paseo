@@ -207,7 +207,6 @@ async function createHarness(reviewPasses: readonly boolean[] = [true]) {
       expect(metadata).toEqual({
         resultId: "19562663",
         alarmRecordDetailId: "77762173",
-        taskId: "4086",
         ruleId: "4086",
       });
     }),
@@ -374,6 +373,7 @@ describe("executeBambooAgentPipeline", () => {
 
   it("uses three fresh agents, reviews final audits, and closes through the runner", async () => {
     const harness = await createHarness();
+    harness.input.record.taskId = "206849";
 
     const result = await executeBambooAgentPipeline(harness.input, harness.dependencies);
 
@@ -421,7 +421,12 @@ describe("executeBambooAgentPipeline", () => {
     await expect(readFile(harness.paths.workItem, "utf8")).resolves.toContain(
       '"alarm_record_detail_id": "77762173"',
     );
-    await expect(readFile(harness.paths.workItem, "utf8")).resolves.toContain('"task_id": "4086"');
+    const workItem = JSON.parse(await readFile(harness.paths.workItem, "utf8"));
+    expect(workItem).toMatchObject({
+      task_id: "206849",
+      rule_id: "4086",
+      expected_rule_id: "4086",
+    });
   });
 
   it("marks unsupported rule types without starting agents or running close side effects", async () => {

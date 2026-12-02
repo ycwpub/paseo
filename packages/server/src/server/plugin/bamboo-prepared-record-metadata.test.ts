@@ -45,12 +45,11 @@ describe("Bamboo prepared record metadata", () => {
     expect(metadata).toEqual({
       resultId: "19626626",
       alarmRecordDetailId: "77762173",
-      taskId: "4086",
       ruleId: "4086",
     });
     expect(applyBambooPreparedRecordMetadata(RECORD, metadata)).toMatchObject({
       alarmRecordDetailId: "77762173",
-      taskId: "4086",
+      taskId: "",
       ruleId: "4086",
       extra: {
         trigger: "table",
@@ -58,6 +57,37 @@ describe("Bamboo prepared record metadata", () => {
         rules_id: "4086",
       },
     });
+  });
+
+  it("preserves the Base task ID while validating the independent rule ID", () => {
+    const record = { ...RECORD, resultId: "22635283", taskId: "206849" };
+    const prepared = {
+      result_id: "22635283",
+      rule_id: "3193",
+      work_item: { result_id: "22635283", rule_id: "3193" },
+      inspect_result: {
+        resultId: "22635283",
+        result: { id: 22635283, alarm_detail_id: 97260392, rules_id: 3193 },
+      },
+    };
+    const metadata = resolveBambooPreparedRecordMetadata({
+      resultId: "22635283",
+      record,
+      prepared,
+    });
+    expect(applyBambooPreparedRecordMetadata(record, metadata)).toMatchObject({
+      resultId: "22635283",
+      taskId: "206849",
+      ruleId: "3193",
+      alarmRecordDetailId: "97260392",
+    });
+    expect(() =>
+      resolveBambooPreparedRecordMetadata({
+        resultId: "22635283",
+        record: { ...record, ruleId: "1234" },
+        prepared,
+      }),
+    ).toThrow("Bamboo 记录 rule_id 不一致");
   });
 
   it("rejects a prepared rule ID that conflicts with the Bamboo result", () => {

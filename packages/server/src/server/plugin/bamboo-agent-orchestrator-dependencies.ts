@@ -20,7 +20,6 @@ export function resolveBambooAgentOrchestratorDependencies(input: {
               recordId: execution.record.recordId,
               tableDate: execution.record.tableDate,
               alarmRecordDetailId: metadata.alarmRecordDetailId,
-              taskId: metadata.taskId,
               ruleId: metadata.ruleId,
               extra: execution.record.extra,
             });

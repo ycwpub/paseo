@@ -197,6 +197,8 @@ records; retrying or pausing them must never send their synthetic IDs to the Bas
 Retrying a failed Bamboo message ingestion must replay the exact message from the persisted scan
 audit when available; a later empty scan cannot complete the task. Message and manual-result writes
 must be read back by `unique_id` before the queue can advance to Agent execution.
+Bamboo preparation checks explicit rule IDs against the result's `rules_id` and stores that rule ID
+in `extra`. The Base `task_id` is preserved independently, including when empty.
 When a real queued Base record ID becomes stale after canonical-table migration, the runtime must
 relocate it by `unique_id`, persist the new record reference, and stop with an actionable pending
 error when the record no longer exists.

@@ -201,7 +201,7 @@ export async function prepareBambooAgentData(
 ): Promise<BambooPreparedAgentData> {
   const resultId = input.record.resultId?.trim();
   if (!resultId) throw new Error("Bamboo 排查记录缺少 result_id，无法准备 Agent 输入");
-  const expectedRuleId = input.record.ruleId?.trim() || input.record.taskId?.trim();
+  const expectedRuleId = input.record.ruleId?.trim();
   return runWithAudit({
     subcommand: "prepare-single-troubleshoot-data",
     args: [

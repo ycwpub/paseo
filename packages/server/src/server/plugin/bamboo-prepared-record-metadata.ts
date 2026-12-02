@@ -4,7 +4,6 @@ import type { BambooPreparedAgentData } from "./bamboo-agent-runner.js";
 export interface BambooPreparedRecordMetadata {
   resultId: string;
   alarmRecordDetailId: string;
-  taskId: string;
   ruleId: string;
 }
 
@@ -72,7 +71,6 @@ export function resolveBambooPreparedRecordMetadata(input: {
     assertMatchingId("Bamboo rules_id", ruleId, candidate);
   }
   assertMatchingId("Bamboo 记录 rule_id", ruleId, positiveIntegerString(input.record.ruleId));
-  assertMatchingId("Bamboo 记录 task_id", ruleId, positiveIntegerString(input.record.taskId));
 
   const preparedAlarmRecordDetailId =
     positiveIntegerString(bambooResult.alarm_record_detail_id) ??
@@ -93,7 +91,6 @@ export function resolveBambooPreparedRecordMetadata(input: {
   return {
     resultId: expectedResultId,
     alarmRecordDetailId,
-    taskId: ruleId,
     ruleId,
   };
 }
@@ -106,7 +103,6 @@ export function applyBambooPreparedRecordMetadata(
     ...record,
     resultId: metadata.resultId,
     alarmRecordDetailId: metadata.alarmRecordDetailId,
-    taskId: metadata.taskId,
     ruleId: metadata.ruleId,
     extra: {
       ...record.extra,

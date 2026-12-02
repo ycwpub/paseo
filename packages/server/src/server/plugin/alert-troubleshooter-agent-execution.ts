@@ -28,6 +28,8 @@ export interface AlertTroubleshooterAgentStageInput {
   outputSchema?: Record<string, unknown>;
   labels?: Record<string, string>;
   notifyOnFinish?: boolean;
+  env?: Record<string, string>;
+  cwd?: string;
 }
 
 export interface AlertTroubleshooterAgentStageResult {
@@ -39,6 +41,7 @@ export interface AlertTroubleshooterAgentContinuationInput {
   stage: string;
   prompt: string;
   outputSchema?: Record<string, unknown>;
+  env?: Record<string, string>;
 }
 
 export interface AlertTroubleshooterRecordExecutionInput {

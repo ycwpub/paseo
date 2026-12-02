@@ -16,8 +16,19 @@ import type {
   AlertTroubleshooterRecord,
   AlertTroubleshooterRecordStore,
 } from "./alert-troubleshooter-record-store.js";
+import { AlertTroubleshooterQueueStore } from "./alert-troubleshooter-queue-store.js";
 
 const temporaryHomes: string[] = [];
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
 
 function createAgentLifecycleHarness(input?: {
   initialPromptError?: Error | null;
@@ -68,6 +79,9 @@ function createHarness(input?: {
   records?: AlertTroubleshooterRecord[];
   recordStoreOverrides?: Partial<AlertTroubleshooterRecordStore>;
   waitForAgentCompletion?: (agentId: string) => Promise<{ lastMessage: string | null } | void>;
+  continueAgent?: ConstructorParameters<
+    typeof ProjectAlertTroubleshooterManager
+  >[0]["continueAgent"];
   parseCompletion?: AlertTroubleshooterDefinition["parseCompletion"];
   buildPromptAppendix?: AlertTroubleshooterDefinition["buildPromptAppendix"];
   validateRecord?: AlertTroubleshooterDefinition["validateRecord"];
@@ -75,6 +89,8 @@ function createHarness(input?: {
   executeRecord?: AlertTroubleshooterDefinition["executeRecord"];
   maxAutomaticRetries?: number;
   supportsAgentAutoArchive?: boolean;
+  serializeScansWithExecution?: boolean;
+  resumeExistingTasks?: boolean;
   initialPromptError?: Error | null;
   archiveAgent?: (agentId: string) => Promise<void>;
   matchesAlert?: AlertTroubleshooterDefinition["matchesAlert"];
@@ -160,6 +176,8 @@ function createHarness(input?: {
     logModule: "test-alert-manager",
     agentTitle: "测试报警排查",
     labelKey: "testAlert",
+    serializeScansWithExecution: options.serializeScansWithExecution,
+    resumeExistingTasks: options.resumeExistingTasks,
     ...(options.maxAutomaticRetries === undefined
       ? {}
       : { maxAutomaticRetries: options.maxAutomaticRetries }),
@@ -210,6 +228,7 @@ function createHarness(input?: {
     recordStore,
     createAgent: createAgent as never,
     waitForAgentCompletion: options.waitForAgentCompletion ?? (async () => undefined),
+    continueAgent: options.continueAgent,
     archiveAgent,
     createProjectWorkspace: async () => ({ workspaceId: "ws-1", cwd: "/tmp/project" }),
     logger: createTestLogger(),
@@ -267,6 +286,485 @@ afterEach(() => {
 });
 
 describe("ProjectAlertTroubleshooterManager", () => {
+  it.each(["success", "failure"] as const)(
+    "executes an immediate resumed retry without accepting the old host-verification %s",
+    async (outcome) => {
+      const verificationStarted = deferred<void>();
+      const oldVerification = deferred<void>();
+      const retryCompletion = deferred<void>();
+      const continueAgent = vi.fn(async () => ({ lastMessage: "Resumed original parent" }));
+      const executeRecord = vi.fn<NonNullable<AlertTroubleshooterDefinition["executeRecord"]>>(
+        async (execution) => {
+          if (execution.item.attempts === 1) {
+            const parent = await execution.launchAgent({
+              stage: "parent_orchestration",
+              title: "Original parent",
+              prompt: "Investigate alert",
+            });
+            verificationStarted.resolve();
+            await oldVerification.promise;
+            return {
+              agentId: parent.agentId,
+              completion: { status: "succeeded", summary: "Stale host verification" },
+            };
+          }
+          const parent = await execution.continueAgent(execution.item.agentId!, {
+            stage: "parent_orchestration",
+            prompt: "Retry host verification",
+          });
+          await retryCompletion.promise;
+          return {
+            agentId: parent.agentId,
+            completion: { status: "succeeded", summary: "Retry verified" },
+          };
+        },
+      );
+      const harness = createHarness({
+        config: config({ troubleshootingEnabled: false, autoArchiveAgents: true }),
+        resumeExistingTasks: true,
+        supportsAgentAutoArchive: true,
+        executeRecord,
+        continueAgent,
+      });
+      try {
+        await harness.manager.enqueueResultId("prj_1", "3000");
+        await verificationStarted.promise;
+        const original = harness.manager.listTasks("prj_1")[0]!;
+        expect(original).toMatchObject({ status: "running", attempts: 1, agentId: "agent-1" });
+
+        await harness.manager.pauseTasks("prj_1", [original.id]);
+        await harness.manager.enqueueRecord("prj_1", original.uniqueId);
+        const queued = harness.manager.listTasks("prj_1")[0]!;
+        expect(harness.manager.listTasks("prj_1")).toHaveLength(1);
+        expect(queued).toMatchObject({
+          id: original.id,
+          status: "queued",
+          attempts: 1,
+          agentId: original.agentId,
+          error: null,
+          nextRetryAt: null,
+        });
+        expect(executeRecord).toHaveBeenCalledTimes(1);
+
+        if (outcome === "success") oldVerification.resolve();
+        else oldVerification.reject(new Error("Stale verification failed"));
+        await vi.waitFor(() => expect(continueAgent).toHaveBeenCalledOnce());
+        expect(harness.manager.listTasks("prj_1")).toEqual([
+          expect.objectContaining({
+            id: original.id,
+            status: "running",
+            attempts: 2,
+            agentId: original.agentId,
+            error: null,
+            nextRetryAt: null,
+          }),
+        ]);
+        expect(executeRecord).toHaveBeenCalledTimes(2);
+        expect(harness.createAgent).toHaveBeenCalledOnce();
+        expect(harness.archiveAgent).not.toHaveBeenCalled();
+        expect(harness.recordStore.markOutcome).not.toHaveBeenCalled();
+        expect(harness.recordStore.markSucceeded).not.toHaveBeenCalled();
+        expect(harness.recordStore.markFailed).not.toHaveBeenCalled();
+        expect(harness.recordStore.markPending).not.toHaveBeenCalled();
+        expect(harness.recordStore.markRetryScheduled).not.toHaveBeenCalled();
+        expect(harness.getState().data.alertRuntime).toMatchObject({
+          status: "troubleshooting",
+          activeAgentId: original.agentId,
+          lastError: null,
+        });
+
+        retryCompletion.resolve();
+        await harness.manager.stop();
+        expect(harness.manager.listTasks("prj_1")).toEqual([
+          expect.objectContaining({
+            id: original.id,
+            status: "succeeded",
+            attempts: 2,
+            agentId: original.agentId,
+            error: null,
+          }),
+        ]);
+        expect(harness.recordStore.markOutcome).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ status: "succeeded", summary: "Retry verified" }),
+        );
+        expect(harness.archiveAgent).toHaveBeenCalledExactlyOnceWith(original.agentId);
+        expect(executeRecord).toHaveBeenCalledTimes(2);
+      } finally {
+        oldVerification.resolve();
+        retryCompletion.resolve();
+        await harness.manager.stop();
+      }
+    },
+  );
+
+  it.each(["launch", "continue"] as const)(
+    "rejects stale %s stage callbacks before and after the resumed attempt is claimed",
+    async (stageKind) => {
+      const stageStarted = deferred<void>();
+      const oldStage = deferred<{ lastMessage: string | null }>();
+      const retryCompletion = deferred<void>();
+      const deliveredOldStage = vi.fn();
+      const continueAgent = vi.fn(async (_agentId: string, prompt: string) => {
+        if (prompt === "Original stage") {
+          stageStarted.resolve();
+          return oldStage.promise;
+        }
+        return { lastMessage: "Retry stage" };
+      });
+      const executeRecord = vi.fn<NonNullable<AlertTroubleshooterDefinition["executeRecord"]>>(
+        async (execution) => {
+          if (execution.item.attempts === 1) {
+            const parent =
+              stageKind === "launch"
+                ? await execution.launchAgent({
+                    stage: "parent_orchestration",
+                    title: "Original parent",
+                    prompt: "Original stage",
+                  })
+                : await execution.continueAgent("original-parent", {
+                    stage: "parent_orchestration",
+                    prompt: "Original stage",
+                  });
+            deliveredOldStage();
+            return {
+              agentId: parent.agentId,
+              completion: { status: "succeeded", summary: "Stale stage result" },
+            };
+          }
+          await execution.continueAgent(execution.item.agentId!, {
+            stage: "parent_orchestration",
+            prompt: "Retry stage",
+          });
+          await retryCompletion.promise;
+          return {
+            agentId: execution.item.agentId!,
+            completion: { status: "succeeded", summary: "Retry completed" },
+          };
+        },
+      );
+      const harness = createHarness({
+        config: config({ troubleshootingEnabled: false }),
+        resumeExistingTasks: true,
+        executeRecord,
+        continueAgent,
+        waitForAgentCompletion: async (agentId) => {
+          if (stageKind === "launch" && agentId === "agent-1") {
+            stageStarted.resolve();
+            return oldStage.promise;
+          }
+          return { lastMessage: "Unexpected stale Agent" };
+        },
+      });
+      try {
+        await harness.manager.enqueueResultId("prj_1", "3000");
+        await stageStarted.promise;
+        const original = harness.manager.listTasks("prj_1")[0]!;
+        const obsoleteExecution = executeRecord.mock.calls[0]![0];
+        await harness.manager.pauseTasks("prj_1", [original.id]);
+        await harness.manager.enqueueRecord("prj_1", original.uniqueId);
+        const queued = harness.manager.listTasks("prj_1")[0]!;
+
+        await expect(
+          obsoleteExecution.launchAgent({ stage: "review", title: "Stale", prompt: "Stale" }),
+        ).rejects.toThrow("自动排查任务已停止");
+        await expect(
+          obsoleteExecution.continueAgent("stale-agent", { stage: "review", prompt: "Stale" }),
+        ).rejects.toThrow("自动排查任务已停止");
+        expect(harness.manager.listTasks("prj_1")).toEqual([queued]);
+
+        oldStage.resolve({ lastMessage: "Stale stage completed" });
+        await vi.waitFor(() =>
+          expect(continueAgent).toHaveBeenCalledWith(original.agentId, "Retry stage", undefined),
+        );
+        expect(deliveredOldStage).not.toHaveBeenCalled();
+        const runningRetry = harness.manager.listTasks("prj_1")[0]!;
+        expect(runningRetry).toMatchObject({
+          id: original.id,
+          status: "running",
+          agentId: original.agentId,
+          attempts: 2,
+        });
+        await expect(
+          obsoleteExecution.launchAgent({ stage: "review", title: "Stale", prompt: "Stale" }),
+        ).rejects.toThrow("自动排查任务已停止");
+        await expect(
+          obsoleteExecution.continueAgent("stale-agent", { stage: "review", prompt: "Stale" }),
+        ).rejects.toThrow("自动排查任务已停止");
+        expect(harness.manager.listTasks("prj_1")).toEqual([runningRetry]);
+        expect(harness.createAgent).toHaveBeenCalledTimes(stageKind === "launch" ? 1 : 0);
+        expect(continueAgent).toHaveBeenCalledTimes(stageKind === "launch" ? 1 : 2);
+
+        retryCompletion.resolve();
+        await harness.manager.stop();
+        expect(executeRecord).toHaveBeenCalledTimes(2);
+        expect(harness.recordStore.markOutcome).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ summary: "Retry completed" }),
+        );
+      } finally {
+        oldStage.resolve({ lastMessage: "Cleanup" });
+        retryCompletion.resolve();
+        await harness.manager.stop();
+      }
+    },
+  );
+
+  it("drains a manual resumed retry when automatic troubleshooting was disabled during the old attempt", async () => {
+    const verificationStarted = deferred<void>();
+    const oldVerification = deferred<void>();
+    const continueAgent = vi.fn(async () => ({ lastMessage: "Retry verified" }));
+    const executeRecord = vi.fn<NonNullable<AlertTroubleshooterDefinition["executeRecord"]>>(
+      async (execution) => {
+        if (execution.item.attempts === 1) {
+          const parent = await execution.launchAgent({
+            stage: "parent_orchestration",
+            title: "Original parent",
+            prompt: "Investigate alert",
+          });
+          verificationStarted.resolve();
+          await oldVerification.promise;
+          return {
+            agentId: parent.agentId,
+            completion: { status: "succeeded", summary: "Stale verification" },
+          };
+        }
+        const parent = await execution.continueAgent(execution.item.agentId!, {
+          stage: "parent_orchestration",
+          prompt: "Manual retry",
+        });
+        return {
+          agentId: parent.agentId,
+          completion: { status: "succeeded", summary: parent.lastMessage! },
+        };
+      },
+    );
+    const harness = createHarness({ resumeExistingTasks: true, executeRecord, continueAgent });
+    try {
+      await harness.manager.observeIncomingMessage("bot-1", message());
+      await verificationStarted.promise;
+      const original = harness.manager.listTasks("prj_1")[0]!;
+      harness.getState().data.alertConfig = config({ troubleshootingEnabled: false });
+      await harness.manager.pauseTasks("prj_1", [original.id]);
+      await harness.manager.enqueueRecord("prj_1", original.uniqueId);
+      oldVerification.resolve();
+      await harness.manager.stop();
+
+      expect(harness.manager.listTasks("prj_1")).toEqual([
+        expect.objectContaining({
+          id: original.id,
+          status: "succeeded",
+          attempts: 2,
+          agentId: original.agentId,
+        }),
+      ]);
+      expect(executeRecord).toHaveBeenCalledTimes(2);
+      expect(harness.createAgent).toHaveBeenCalledOnce();
+      expect(continueAgent).toHaveBeenCalledExactlyOnceWith(
+        original.agentId,
+        "Manual retry",
+        undefined,
+      );
+      expect(harness.recordStore.markOutcome).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ summary: "Retry verified" }),
+      );
+    } finally {
+      oldVerification.resolve();
+      await harness.manager.stop();
+    }
+  });
+
+  it("rechecks the attempt after completion persistence settles without consuming the queued resume", async () => {
+    const persistenceStarted = deferred<void>();
+    const oldPersistence = deferred<void>();
+    const markOutcome = vi.fn<NonNullable<AlertTroubleshooterRecordStore["markOutcome"]>>(
+      async ({ summary }) => {
+        if (summary === "Original completion") {
+          persistenceStarted.resolve();
+          await oldPersistence.promise;
+        }
+      },
+    );
+    const continueAgent = vi.fn(async () => ({ lastMessage: "Completed" }));
+    const executeRecord = vi.fn<NonNullable<AlertTroubleshooterDefinition["executeRecord"]>>(
+      async (execution) => {
+        const parent = await execution.continueAgent(execution.item.agentId ?? "original-parent", {
+          stage: "parent_orchestration",
+          prompt: "Verify result",
+        });
+        return {
+          agentId: parent.agentId,
+          completion: {
+            status: "succeeded",
+            summary: execution.item.attempts === 1 ? "Original completion" : "Retry completion",
+          },
+          completionWarning: execution.item.attempts === 1 ? "Stale warning" : undefined,
+        };
+      },
+    );
+    const harness = createHarness({
+      config: config({ troubleshootingEnabled: false }),
+      resumeExistingTasks: true,
+      executeRecord,
+      continueAgent,
+      recordStoreOverrides: { markOutcome },
+    });
+    try {
+      await harness.manager.enqueueResultId("prj_1", "3000");
+      await persistenceStarted.promise;
+      const original = harness.manager.listTasks("prj_1")[0]!;
+      await harness.manager.pauseTasks("prj_1", [original.id]);
+      await harness.manager.enqueueRecord("prj_1", original.uniqueId);
+      oldPersistence.resolve();
+      await harness.manager.stop();
+
+      expect(executeRecord).toHaveBeenCalledTimes(2);
+      expect(harness.manager.listTasks("prj_1")).toEqual([
+        expect.objectContaining({
+          id: original.id,
+          status: "succeeded",
+          attempts: 2,
+          agentId: original.agentId,
+          error: null,
+        }),
+      ]);
+      expect(markOutcome).toHaveBeenCalledTimes(2);
+      expect(markOutcome).toHaveBeenLastCalledWith(
+        expect.objectContaining({ summary: "Retry completion" }),
+      );
+    } finally {
+      oldPersistence.resolve();
+      await harness.manager.stop();
+    }
+  });
+
+  it("keeps the three-argument continuation callback when runtime env is absent", async () => {
+    const continueAgent = vi.fn(async () => ({ lastMessage: "Completed" }));
+    const harness = createHarness({
+      continueAgent,
+      executeRecord: async (execution) => {
+        const resumed = await execution.continueAgent("original-parent", {
+          stage: "review",
+          prompt: "Continue review",
+        });
+        return {
+          agentId: resumed.agentId,
+          completion: { status: "succeeded", summary: resumed.lastMessage! },
+        };
+      },
+    });
+    try {
+      await harness.manager.observeIncomingMessage("bot-1", message());
+      await harness.manager.stop();
+      expect(continueAgent).toHaveBeenCalledExactlyOnceWith(
+        "original-parent",
+        "Continue review",
+        undefined,
+      );
+    } finally {
+      await harness.manager.stop();
+    }
+  });
+
+  it("forwards continuation env as runtime callback options without storing credentials in the task", async () => {
+    const env = { FEISHU_BOT_APP_ID: "selected-bot", FEISHU_BOT_APP_SECRET: "runtime-only-secret" };
+    const outputSchema = { type: "object", properties: { ok: { type: "boolean" } } };
+    const continueAgent = vi.fn(async () => ({ lastMessage: "Original parent completed" }));
+    const harness = createHarness({
+      continueAgent,
+      executeRecord: async (execution) => {
+        const resumed = await execution.continueAgent("original-parent", {
+          stage: "parent_orchestration",
+          prompt: "Resume original artifacts",
+          outputSchema,
+          env,
+        });
+        return {
+          agentId: resumed.agentId,
+          completion: { status: "succeeded", summary: resumed.lastMessage! },
+        };
+      },
+    });
+    try {
+      await harness.manager.observeIncomingMessage("bot-1", message());
+      await harness.manager.stop();
+      expect(continueAgent).toHaveBeenCalledExactlyOnceWith(
+        "original-parent",
+        "Resume original artifacts",
+        outputSchema,
+        env,
+      );
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+        status: "succeeded",
+        agentId: "original-parent",
+      });
+      expect(JSON.stringify(harness.manager.listTasks("prj_1"))).not.toContain(
+        env.FEISHU_BOT_APP_SECRET,
+      );
+    } finally {
+      await harness.manager.stop();
+    }
+  });
+
+  it("defers a claim-producing scan until the active parent finishes", async () => {
+    let release!: () => void;
+    const completion = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const harness = createHarness({
+      serializeScansWithExecution: true,
+      waitForAgentCompletion: () => completion,
+    });
+    try {
+      await harness.manager.observeIncomingMessage("bot-1", message());
+      await vi.waitFor(() => expect(harness.createAgent).toHaveBeenCalledOnce());
+      const scan = harness.manager.scanNow("prj_1", {
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 0,
+      });
+      await Promise.resolve();
+      expect(harness.scanMessages).not.toHaveBeenCalled();
+      release();
+      await scan;
+      expect(harness.scanMessages).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      await harness.manager.stop();
+    }
+  });
+
+  it("keeps realtime requests queued while a claim-producing scan is in flight", async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const scanStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const completion = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const harness = createHarness({
+      serializeScansWithExecution: true,
+      scanMessages: async () => {
+        started();
+        await completion;
+        return { events: [], failures: [], skipTablePoll: true };
+      },
+    });
+    try {
+      const scan = harness.manager.scanNow("prj_1", {
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 0,
+      });
+      await scanStarted;
+      await harness.manager.observeIncomingMessage("bot-1", message());
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      release();
+      await scan;
+      await vi.waitFor(() => expect(harness.createAgent).toHaveBeenCalledOnce());
+    } finally {
+      release();
+      await harness.manager.stop();
+    }
+  });
   it("silently ignores realtime messages that do not match the alert definition", async () => {
     const harness = createHarness({
       matchesAlert: () => false,
@@ -350,6 +848,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     expect(harness.scanMessages).toHaveBeenCalledWith({
+      projectId: "prj_1",
+      enqueueRecord: expect.any(Function),
       config: expect.any(Object),
       cwd: expect.any(String),
       trigger: "manual_scan",
@@ -1196,6 +1696,76 @@ describe("ProjectAlertTroubleshooterManager", () => {
       expect.objectContaining({ recordId: "rec_missing_result" }),
     );
     await harness.manager.stop();
+  });
+
+  it("preserves an exhausted resumable parent for manual retry and archives it only after success", async () => {
+    const record: AlertTroubleshooterRecord = {
+      recordId: "rec_exhausted_parent",
+      uniqueId: "result_id:3000",
+      resultId: "3000",
+      tableDate: "20260906",
+      messageId: null,
+      chatId: "oc_alerts",
+      chatName: "Test alerts",
+      messageText: "Exhausted resumable task",
+      messageTime: "2026-09-06T08:00:00.000Z",
+      trigger: "table",
+    };
+    let failExecution = true;
+    const harness = createHarness({
+      config: config({ autoArchiveAgents: true }),
+      records: [record],
+      supportsAgentAutoArchive: true,
+      resumeExistingTasks: true,
+      maxAutomaticRetries: 3,
+      executeRecord: async (execution) => {
+        if (failExecution) throw new Error("fourth attempt failed");
+        return {
+          agentId: execution.item.agentId!,
+          completion: { status: "succeeded", summary: "Manual retry completed" },
+        };
+      },
+    });
+    const store = new AlertTroubleshooterQueueStore(
+      harness.paseoHome,
+      "test-alert-plugin",
+      () => new Date("2026-09-06T08:00:00.000Z"),
+    );
+    const task = store.enqueue("prj_1", { ...record, trigger: "manual" });
+    const retry = { intervalMinutes: 30, maxAutomaticRetries: 3 };
+    for (let attempts = 1; attempts <= 3; attempts += 1) {
+      expect(store.claimNext("prj_1", retry)?.attempts).toBe(attempts);
+      store.attachAgent("prj_1", task.id, "original-parent");
+      store.fail("prj_1", task.id, `attempt ${attempts} failed`, retry);
+      store.enqueue("prj_1", { ...record, trigger: "manual", force: true, resumeExisting: true });
+    }
+
+    await harness.manager.enqueueRecord("prj_1", record.uniqueId);
+    await harness.manager.stop();
+    expect(harness.manager.listTasks("prj_1")).toEqual([
+      expect.objectContaining({
+        id: task.id,
+        status: "failed",
+        attempts: 4,
+        nextRetryAt: null,
+        agentId: "original-parent",
+      }),
+    ]);
+    expect(harness.archiveAgent).not.toHaveBeenCalled();
+
+    failExecution = false;
+    await harness.manager.enqueueRecord("prj_1", record.uniqueId);
+    await harness.manager.stop();
+    expect(harness.manager.listTasks("prj_1")).toEqual([
+      expect.objectContaining({
+        id: task.id,
+        status: "succeeded",
+        attempts: 5,
+        agentId: "original-parent",
+      }),
+    ]);
+    expect(harness.createAgent).not.toHaveBeenCalled();
+    expect(harness.archiveAgent).toHaveBeenCalledExactlyOnceWith("original-parent");
   });
 
   it("auto-archives the task agent after a successful terminal result", async () => {

@@ -66,9 +66,17 @@ describe("ArgosTroubleshooterManager", () => {
     expect(isArgosAlertMessage("Bamboo 对账报警 result_id=789", "interactive")).toBe(false);
   });
 
-  it("scans the requested historical window and only starts an agent for Argos alerts", async () => {
+  it.each(["schedule", "manual_scan"] as const)("scans only Argos alerts (%s)", async (mode) => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-argos-test-"));
-    let current = state();
+    let current = {
+      ...state(),
+      data: {
+        argosTroubleshooter: {
+          ...CONFIG,
+          troubleshootingEnabled: mode === "schedule",
+        },
+      },
+    };
     const argosMessage = [
       '<card title="[Argos-CRITICAL] 消费积压">',
       "服务: life.settle.demo",
@@ -182,7 +190,11 @@ describe("ArgosTroubleshooterManager", () => {
     });
 
     try {
-      manager.start();
+      if (mode === "schedule") {
+        manager.start();
+      } else {
+        await manager.scanNow("prj_1", { lookbackMinutes: 120, excludeRecentMinutes: 30 });
+      }
       await vi.waitFor(() => expect(createAgent).toHaveBeenCalledTimes(1));
 
       expect(listChatMessages).toHaveBeenCalledWith("bot-1", "oc_alerts", {

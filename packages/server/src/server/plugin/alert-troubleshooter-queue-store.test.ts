@@ -30,6 +30,92 @@ afterEach(() => {
 });
 
 describe("AlertTroubleshooterQueueStore", () => {
+  it.each(["paused", "failed"] as const)(
+    "preserves a manually resumed %s task through retry promotion after four attempts",
+    (status) => {
+      const { store, setNow } = createStore();
+      const retry = { intervalMinutes: 30, maxAutomaticRetries: 3 };
+      const task = store.enqueue("prj_1", {
+        recordId: "bamboo-request:exhausted",
+        trigger: "table",
+      });
+      for (const [at, attempts] of [
+        ["2026-09-06T08:00:00.000Z", 1],
+        ["2026-09-06T08:30:00.000Z", 2],
+        ["2026-09-06T09:00:00.000Z", 3],
+        ["2026-09-06T09:30:00.000Z", 4],
+      ] as const) {
+        setNow(at);
+        store.promoteDueRetries("prj_1", retry);
+        expect(store.claimNext("prj_1", retry)?.attempts).toBe(attempts);
+        store.attachAgent("prj_1", task.id, "original-parent");
+        if (attempts === 4 && status === "paused") {
+          store.pause("prj_1", [task.id]);
+        } else {
+          store.fail("prj_1", task.id, `attempt ${attempts} failed`, retry);
+        }
+      }
+      expect(store.get("prj_1", task.id)).toMatchObject({ status, attempts: 4, nextRetryAt: null });
+
+      store.enqueue("prj_1", {
+        recordId: task.recordId,
+        trigger: "manual",
+        force: true,
+        resumeExisting: true,
+      });
+      expect(store.promoteDueRetries("prj_1", retry)).toBe(0);
+      expect(store.get("prj_1", task.id)).toMatchObject({
+        status: "queued",
+        attempts: 4,
+        agentId: "original-parent",
+        trigger: "manual",
+      });
+      expect(store.claimNext("prj_1", { ...retry, trigger: "manual" })).toMatchObject({
+        id: task.id,
+        status: "running",
+        attempts: 5,
+        agentId: "original-parent",
+      });
+      store.fail("prj_1", task.id, "manual attempt failed", retry);
+      setNow("2026-09-07T09:30:00.000Z");
+      expect(store.promoteDueRetries("prj_1", retry)).toBe(0);
+      expect(store.claimNext("prj_1", retry)).toBeNull();
+      expect(store.list("prj_1")).toHaveLength(1);
+    },
+  );
+
+  it("resumes an explicitly selected paused task with its original Agent and attempt history", () => {
+    const { store } = createStore();
+    const task = store.enqueue("prj_1", {
+      recordId: "bamboo-request:original",
+      trigger: "message",
+    });
+    store.claimNext("prj_1");
+    store.attachAgent("prj_1", task.id, "original-parent");
+    store.pause("prj_1", [task.id]);
+    const resumed = store.enqueue("prj_1", {
+      recordId: task.recordId,
+      trigger: "manual",
+      force: true,
+      resumeExisting: true,
+    });
+    expect(resumed).toMatchObject({
+      id: task.id,
+      status: "queued",
+      agentId: "original-parent",
+      attempts: 1,
+    });
+    expect(store.list("prj_1")).toHaveLength(1);
+    store.claimNext("prj_1");
+    const repeated = store.enqueue("prj_1", {
+      recordId: task.recordId,
+      trigger: "manual",
+      force: true,
+      resumeExisting: true,
+    });
+    expect(repeated.status).toBe("running");
+    expect(store.countQueued("prj_1")).toBe(0);
+  });
   it("persists queued items and deduplicates the same record", () => {
     const { home, store } = createStore();
     const first = store.enqueue("prj_1", {

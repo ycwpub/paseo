@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AlertTroubleshooterConfigSchema } from "@getpaseo/protocol/messages";
 import { writeNodeModeRunnerFixture } from "../../test-utils/node-mode-runner.js";
+import * as runnerContract from "./bamboo-runner-contract.js";
 import {
   publishBambooTroubleshooterDocument,
   type BambooTroubleshooterPublisherDependencies,
@@ -53,6 +54,7 @@ function record() {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   await Promise.all(
     temporaryDirectories
       .splice(0)
@@ -72,7 +74,7 @@ describe("publishBambooTroubleshooterDocument", () => {
       parent_wiki_token: "daily_node",
       target_space_id: "space_1",
     });
-    vi.stubEnv("PASEO_BAMBOO_ALERT_RUNNER_PATH", runnerPath);
+    vi.spyOn(runnerContract, "resolveCompatibleBambooRunnerPath").mockResolvedValue(runnerPath);
 
     const result = await publishBambooTroubleshooterDocument({
       config: config(),

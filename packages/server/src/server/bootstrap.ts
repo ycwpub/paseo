@@ -301,6 +301,7 @@ import { BambooBotCredentialResolver } from "./plugin/bamboo-bot-credential-reso
 import { BambooBotCredentialService } from "./plugin/bamboo-bot-credential-service.js";
 import { waitForAlertTroubleshooterAgent as waitForAlertTroubleshooterAgentWithTimeout } from "./plugin/alert-troubleshooter-agent-wait.js";
 import { PluginWorkflowMemoryStoreWriter } from "./plugin/plugin-workflow-memory-writer.js";
+import { createBambooAgentContinuation } from "./plugin/bamboo-agent-continuation.js";
 import { importProviderResourcesOnStartup } from "./shared-resource-importer.js";
 import { ProjectIndexService } from "./project/project-index-service.js";
 import { ProjectLarkContextService } from "./project/project-lark-context-service.js";
@@ -2230,12 +2231,7 @@ export async function createPaseoDaemon(
     recordStore: alertTroubleshooterRecordStore,
     createAgent,
     waitForAgentCompletion: waitForAlertTroubleshooterAgent,
-    continueAgent: async (agentId, prompt, outputSchema) => {
-      const result = await agentManager.runAgent(agentId, prompt, {
-        outputSchema,
-      });
-      return { lastMessage: result.finalText || null };
-    },
+    continueAgent: createBambooAgentContinuation({ agentManager, agentStorage, logger }),
     cancelAgent: async (agentId) => {
       await cancelAgentRunCommand({ agentManager, logger }, agentId);
     },

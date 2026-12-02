@@ -68,9 +68,31 @@ export class AlertTroubleshooterQueueStore {
       trigger: AlertTroubleshooterQueueTrigger;
       matchedCount?: number;
       force?: boolean;
+      resumeExisting?: boolean;
     },
   ): AlertTroubleshooterQueueItem {
     const state = this.read(projectId);
+    if (input.force && input.resumeExisting) {
+      const existing = state.items
+        .toReversed()
+        .find(
+          (item) =>
+            item.recordId === input.recordId &&
+            ["paused", "pending", "failed", "queued", "running"].includes(item.status),
+        );
+      if (existing) {
+        if (existing.status !== "running") {
+          existing.status = "queued";
+          existing.error = null;
+          existing.nextRetryAt = null;
+          existing.trigger = input.trigger;
+          existing.retryStopped = false;
+          existing.updatedAt = this.now().toISOString();
+          this.write(projectId, state);
+        }
+        return cloneTask(existing);
+      }
+    }
     if (!input.force) {
       const existing = state.items.find((item) => item.recordId === input.recordId);
       if (existing) return existing;
@@ -145,7 +167,8 @@ export class AlertTroubleshooterQueueStore {
     const item = state.items.find(
       (candidate) =>
         candidate.status === "queued" &&
-        candidate.attempts <= (options?.maxAutomaticRetries ?? 0) &&
+        (candidate.trigger === "manual" ||
+          candidate.attempts <= (options?.maxAutomaticRetries ?? 0)) &&
         (options?.trigger === undefined || candidate.trigger === options.trigger) &&
         (options?.triggers === undefined || options.triggers.includes(candidate.trigger)),
     );
@@ -219,7 +242,11 @@ export class AlertTroubleshooterQueueStore {
     let promoted = 0;
     let changed = false;
     for (const item of state.items) {
-      if (item.status === "queued" && item.attempts > retry.maxAutomaticRetries) {
+      if (
+        item.status === "queued" &&
+        item.trigger !== "manual" &&
+        item.attempts > retry.maxAutomaticRetries
+      ) {
         item.status = "failed";
         item.updatedAt = now.toISOString();
         item.nextRetryAt = null;

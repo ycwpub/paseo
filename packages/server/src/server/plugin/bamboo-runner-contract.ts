@@ -1,8 +1,7 @@
 import { constants } from "node:fs";
-import { access, readFile, readdir, realpath } from "node:fs/promises";
+import { access, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
 const REQUIRED_RUNNER_COMMANDS = [
   "prepare-single-troubleshoot-data",
@@ -14,17 +13,34 @@ const REQUIRED_RUNNER_COMMANDS = [
   "auto-troubleshoot-drain",
   "final-drain-check",
   "render-run-report",
+  "prepare-single-alert",
+  "verify-single-alert",
+  "resume-auto-orchestration",
+  "prepare-auto-troubleshoot",
+  "split-work-items",
+  "validate-report-draft",
+  "validate-sop-draft",
+  "merge-published-result",
+  "prepare-review",
+  "finalize-review",
+  "validate-review-binding",
+  "record-agent-state",
+  "close-prepared-work-items",
 ] as const;
 
-function executableCandidates(name: string): string[] {
-  return (process.env.PATH ?? "")
+export interface BambooPublicCliResolutionOptions {
+  env?: NodeJS.ProcessEnv;
+}
+
+function executableCandidates(name: string, env: NodeJS.ProcessEnv): string[] {
+  return (env.PATH ?? "")
     .split(path.delimiter)
     .filter(Boolean)
     .map((directory) => path.join(directory, name));
 }
 
-async function nvmExecutableCandidates(name: string): Promise<string[]> {
-  const versionsRoot = path.join(homedir(), ".nvm", "versions", "node");
+async function nvmExecutableCandidates(name: string, env: NodeJS.ProcessEnv): Promise<string[]> {
+  const versionsRoot = path.join(env.NVM_DIR ?? path.join(homedir(), ".nvm"), "versions", "node");
   try {
     const versions = await readdir(versionsRoot);
     return versions
@@ -40,6 +56,7 @@ async function existingFile(candidates: readonly string[]): Promise<string | nul
     if (!candidate) continue;
     try {
       await access(candidate, constants.R_OK);
+      if (!(await stat(candidate)).isFile()) continue;
       return realpath(candidate);
     } catch {
       // Try the next candidate.
@@ -48,12 +65,31 @@ async function existingFile(candidates: readonly string[]): Promise<string | nul
   return null;
 }
 
-async function runnerFromCliExecutable(): Promise<string | null> {
-  const executable = await existingFile([
-    ...executableCandidates("life-settle-ai-assistant"),
-    ...(await nvmExecutableCandidates("life-settle-ai-assistant")),
-  ]);
-  if (!executable) return null;
+export async function resolvePublicBambooCliExecutable(
+  options: BambooPublicCliResolutionOptions = {},
+): Promise<string> {
+  const env = options.env ?? process.env;
+  const candidates = [
+    ...executableCandidates("life-settle-ai-assistant", env),
+    ...(await nvmExecutableCandidates("life-settle-ai-assistant", env)),
+  ];
+  for (const candidate of candidates) {
+    try {
+      await access(candidate, constants.X_OK);
+      if (!(await stat(candidate)).isFile()) continue;
+      // Preserve the bin symlink so its Node runtime can be added to subprocess PATH.
+      return path.resolve(candidate);
+    } catch {
+      // Try the next public installation.
+    }
+  }
+  throw new Error("Installed public life-settle-ai-assistant CLI not found on PATH or nvm");
+}
+
+async function runnerFromCliExecutable(
+  options: BambooPublicCliResolutionOptions,
+): Promise<string | null> {
+  const executable = await realpath(await resolvePublicBambooCliExecutable(options));
   const packageRoot = path.dirname(path.dirname(executable));
   return existingFile([
     path.join(packageRoot, "skills", "bamboo", "scripts", "bamboo-alert-runner.mjs"),
@@ -78,23 +114,13 @@ export async function assertBambooRunnerContract(runnerPath: string): Promise<vo
   }
 }
 
-export async function resolveCompatibleBambooRunnerPath(): Promise<string> {
-  const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
-  const bundled = await existingFile([
-    process.env.PASEO_BAMBOO_ALERT_RUNNER_PATH ?? "",
-    path.resolve(
-      moduleDirectory,
-      "../skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-runner.mjs",
-    ),
-    path.resolve(
-      moduleDirectory,
-      "../../../../../skills/life-settle-ai-assistant/scripts/bamboo/bamboo-alert-runner.mjs",
-    ),
-  ]);
-  const runnerPath = bundled ?? (await runnerFromCliExecutable());
+export async function resolveCompatibleBambooRunnerPath(
+  options: BambooPublicCliResolutionOptions = {},
+): Promise<string> {
+  const runnerPath = await runnerFromCliExecutable(options);
   if (!runnerPath) {
     throw new Error(
-      "未找到兼容的 Bamboo Runner；请重新安装 Paseo，或安装 life-settle-ai-assistant",
+      "Installed public CLI has no compatible Bamboo Runner; install life-settle-ai-assistant",
     );
   }
   await assertBambooRunnerContract(runnerPath);

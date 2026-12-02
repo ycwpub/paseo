@@ -87,7 +87,7 @@ describe("Bamboo task Agent context", () => {
       };
       const recordStore: AlertTroubleshooterRecordStore = {
         upsertMessage: async () => record,
-        getRecordByUniqueId: async () => record,
+        getRecordByUniqueId: async () => null,
         getRecord: async () => record,
         listUnclaimed: async () => [],
         markRunning: async () => {},
@@ -169,7 +169,7 @@ describe("Bamboo task Agent context", () => {
         now: () => new Date("2026-12-01T00:00:00.000Z"),
       });
       try {
-        expect(await manager.enqueueRecord("project-1", "123")).toBe(true);
+        expect(await manager.enqueueResultId("project-1", "123")).toBe(true);
         await manager.stop();
 
         expect(launches).toHaveLength(3);

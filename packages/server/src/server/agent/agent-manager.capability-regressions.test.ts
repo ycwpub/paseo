@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -416,6 +416,66 @@ test("resumeAgentFromPersistence waits for global cloud knowledge before launchi
   };
   await manager.resumeAgentFromPersistence(handle);
   expect(client.resumeOverrides[0]?.daemonAppendSystemPrompt).toBe("Downloaded global standard.");
+});
+test("resumeAgentFromPersistence supplies runtime env to the provider without persisting credentials", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-resume-env-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const client = new TestAgentClient();
+  const resume = vi.spyOn(client, "resumeSession");
+  const agentId = "00000000-0000-4000-8000-000000000109";
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const env = {
+    FEISHU_BOT_APP_ID: "resume-app",
+    FEISHU_BOT_APP_SECRET: "resume-runtime-only-secret",
+    BYTEDCLI_CONFIG_DIR: join(workdir, "project-auth"),
+  };
+  const handle: AgentPersistenceHandle = {
+    provider: "codex",
+    sessionId: "original-session",
+    metadata: { cwd: workdir },
+  };
+  try {
+    const agent = await manager.resumeAgentFromPersistence(
+      handle,
+      { cwd: workdir, systemPrompt: "Original Project instructions." },
+      agentId,
+      { env, workspaceId: "original-workspace", labels: { task: "original-task" } },
+      { purpose: "history" },
+    );
+    expect(resume).toHaveBeenCalledExactlyOnceWith(
+      handle,
+      expect.objectContaining({ cwd: workdir }),
+      expect.objectContaining({ env: expect.objectContaining(env) }),
+      { purpose: "history" },
+    );
+    expect(agent).toMatchObject({ id: agentId, workspaceId: "original-workspace" });
+    expect(agent.config).not.toHaveProperty("env");
+    expect(env).not.toHaveProperty("PASEO_AGENT_ID");
+    await manager.flush();
+    await storage.flush();
+    const record = await new AgentStorage(storagePath, logger).get(agentId);
+    expect(record).toMatchObject({
+      id: agentId,
+      persistence: handle,
+      workspaceId: "original-workspace",
+      labels: { task: "original-task" },
+    });
+    expect(record).not.toHaveProperty("env");
+    expect(record?.config).not.toHaveProperty("env");
+    const files = readdirSync(storagePath, { recursive: true, withFileTypes: true }).filter(
+      (entry) => entry.isFile() && entry.name.endsWith(".json"),
+    );
+    expect(files).toHaveLength(1);
+    const persisted = readFileSync(join(files[0]!.parentPath, files[0]!.name), "utf8");
+    expect(persisted).not.toContain(env.FEISHU_BOT_APP_SECRET);
+    expect(persisted).not.toContain("FEISHU_BOT_APP_SECRET");
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 test("each completed turn emits attention even when the previous turn is still unread", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-multi-turn-attention-"));

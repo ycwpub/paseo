@@ -136,17 +136,20 @@ export interface AlertTroubleshooterRecordStore {
     chatId: string;
   }): Promise<number | null>;
   getRecord(input: {
+    projectId?: string;
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
     tableDate: string;
   }): Promise<AlertTroubleshooterRecord | null>;
   getRecordByUniqueId(input: {
+    projectId?: string;
     config: AlertTroubleshooterConfig;
     pluginId: string;
     uniqueId: string;
   }): Promise<AlertTroubleshooterRecord | null>;
   relocateRecord?(input: {
+    projectId?: string;
     config: AlertTroubleshooterConfig;
     pluginId: string;
     uniqueId: string;

@@ -75,6 +75,7 @@
 | 字节开发插件           | PRD→方案→指令→开发→Review→部署→测试→发布                                                 | byte-development plugin/workflows/skill                                                  | 保留                               |
 | Meego PRD              | 登录授权、选择 Meego、抓取并回填 PRD                                                     | development Meego client/workflow                                                        | 保留                               |
 | 字节对账插件           | 对话生成/修改对账，测试和比对                                                            | byte-reconciliation plugin/skill                                                         | 保留                               |
+| Bamboo 自动排查        | 单条公开 closed guide、群扫描公开 CLI + 批量 closed guide、原任务恢复与物理核验          | bamboo-troubleshooter-manager / bamboo-public-closed-loop / bamboo-workflow-record-store | 保留；关闭排查时仍可仅收集         |
 | 灵动岛                 | macOS 刘海常驻、未读计数、悬停详情和清除                                                 | desktop dynamic island host                                                              | 保留                               |
 | Aiden Claude 思考翻译  | 仅翻译英文 thinking；中文 text 原样；默认折叠 thinking                                   | provider settings、reasoning translation service、stream renderer                        | 保留                               |
 | 活跃回合恢复           | 心跳或重连不丢首条指令和正在执行的 turn                                                  | agent manager/host runtime                                                               | 保留                               |

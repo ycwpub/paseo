@@ -165,10 +165,12 @@ function writeInspectionTrustBundle(bundlePath: string, certPem: string): void {
   );
   const roots = new Set(
     [
+      // LibreSSL selects the first same-subject issuer, even if its signing key differs.
+      // Prefer this home's CA without discarding any existing trust roots.
+      certPem,
       ...(getCACertificates?.("default") ?? tls.rootCertificates),
       ...(getCACertificates?.("system") ?? []),
       ...[...configuredPaths].flatMap(readConfiguredRoots),
-      certPem,
     ].map((pem) => pem.trim()),
   );
   const tempPath = `${bundlePath}.${randomUUID()}.tmp`;

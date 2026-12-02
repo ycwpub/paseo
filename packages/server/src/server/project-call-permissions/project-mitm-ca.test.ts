@@ -4,10 +4,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rootCertificates } from "node:tls";
+import tls, { rootCertificates } from "node:tls";
+import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import {
   generateMitmCertificateAuthority,
+  createAsyncMitmLeafSigner,
   httpsInspectionCaEnvironment,
   installMitmCaToMacSystemKeychain,
   loadOrCreateMitmCa,
@@ -21,6 +23,53 @@ vi.mock("node:child_process", () => ({
 
 const require = createRequire(import.meta.url);
 const forge: typeof import("node-forge") = require("node-forge");
+
+it.skipIf(process.platform !== "darwin")(
+  "verifies both leaf signers with LibreSSL when a same-subject CA is already trusted",
+  async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-ca-identity-"));
+    const previousRoots = tls.getCACertificates("default");
+    const staleCa = generateMitmCertificateAuthority();
+    // Reproduce a persisted CA created before key identifiers were supported.
+    const legacyCert = forge.pki.certificateFromPem(staleCa.certPem);
+    legacyCert.setExtensions([
+      { name: "basicConstraints", cA: true },
+      { name: "keyUsage", keyCertSign: true, cRLSign: true, digitalSignature: true },
+    ]);
+    legacyCert.sign(forge.pki.privateKeyFromPem(staleCa.keyPem), forge.md.sha256.create());
+    const legacyPem = forge.pki.certificateToPem(legacyCert);
+    const { execFile } =
+      await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    try {
+      tls.setDefaultCACertificates([...previousRoots, legacyPem]);
+      const trust = loadOrCreateMitmCa(home);
+      const bundle = readFileSync(trust.bundlePath, "utf8");
+      const fingerprints = (
+        bundle.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu) ?? []
+      ).map((pem) => new X509Certificate(pem).fingerprint256);
+      expect(fingerprints).toContain(new X509Certificate(legacyPem).fingerprint256);
+      expect(fingerprints).toContain(new X509Certificate(trust.ca.certPem).fingerprint256);
+      const leaves = [
+        signMitmLeafCertificate(trust.ca, "example.test", false),
+        await createAsyncMitmLeafSigner(trust.ca)("example.test", false),
+      ];
+      for (const [index, leaf] of leaves.entries()) {
+        const leafPath = path.join(home, `leaf-${index}.pem`);
+        writeFileSync(leafPath, leaf.certPem);
+        const result = await promisify(execFile)("/usr/bin/openssl", [
+          "verify",
+          "-CAfile",
+          trust.bundlePath,
+          leafPath,
+        ]);
+        expect(result.stdout).toContain(": OK");
+      }
+    } finally {
+      tls.setDefaultCACertificates(previousRoots);
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
 
 it("deduplicates signing, evicts idle hosts, and renews certificates before expiry", async () => {
   let now = 0;

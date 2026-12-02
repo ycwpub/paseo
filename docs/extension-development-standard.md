@@ -417,6 +417,8 @@ proxy-aware clients; an opaque HTTPS CONNECT records only the destination.
 
 macOS and supported Linux Hosts can enable HTTPS path capture independently of enforcement.
 A managed CA bundle applies to Project processes independently of Provider.
+The bundle places the current home's CA first while retaining all other trust roots, so LibreSSL
+does not choose another same-subject CA with a different key.
 `paseo daemon https-trust` reports the local CA certificate path and system trust status.
 On macOS the daemon best-effort installs the public CA into the system keychain
 (`/Library/Keychains/System.keychain`) at startup so Go clients that ignore SSL_CERT_FILE trust it;
@@ -507,7 +509,9 @@ Feature-owned implementation: `server/memory/memory-read-audit.ts` and
 `agent-manager.ts` run-token bind/discard hooks, Bamboo manager/orchestrator/review-stage wiring,
 and `packages/app/src/agent-stream/turn-memory-sources.tsx`. Rebase checks must retain their
 colocated audit/service, lifecycle cancellation, Bamboo context/orchestration and UI feedback
-regressions. The opt-in real Codex test remains separate; local unit checks do not prove live
+regressions. The opt-in real Codex test requests separate single-file memory reads and tolerates
+whitespace wrapping in the complete marker while retaining physical audit and usage assertions.
+It remains separate; local unit checks do not prove live
 model adherence.
 
 ### CLI tool catalog and Git maintenance

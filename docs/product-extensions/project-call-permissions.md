@@ -121,6 +121,8 @@ daemon 启动时会在 macOS 上 best-effort 把公开 CA 以可信根写入系�
 （`/Library/Keychains/System.keychain`，需管理员权限，失败仅告警）；PEM 客户端仍通过注入的
 bundle 信任该 CA。`ca-key.pem` 仅供代理签名；不要分发它，也不要与非信任任务共用文件权限。
 叶子证书序列号高位清零，避免 Go `crypto/x509` 拒绝负序列号。
+bundle 优先放置当前 home 的 CA，保留其余系统及配置的信任根，避免 LibreSSL
+按相同 subject 选中其他 home 的 CA 而导致签名校验失败；持久化 CA 和钥匙串无需轮换。
 
 ## 工具调用 Hook 审核
 

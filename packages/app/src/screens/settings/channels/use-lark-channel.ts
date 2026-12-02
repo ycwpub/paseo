@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type {
   LarkBotApplication,
@@ -12,7 +12,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { ConfigureLarkChannelOptions } from "@getpaseo/client";
 import { larkChannelQueryKey } from "@/data/lark-channel";
-import { useReplicaQuery } from "@/data/query";
+import { useLarkChannelStatus } from "@/data/use-lark-channel-status";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 export interface UseLarkChannelResult {
@@ -86,39 +86,10 @@ export function useLarkChannel(
   const isConnected = useHostRuntimeIsConnected(serverId);
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => larkChannelQueryKey(serverId), [serverId]);
-  const queryEnabled = Boolean((options.enabled ?? true) && client && isConnected);
-  const lastRefreshKeyRef = useRef<string | null>(null);
   const [application, setApplication] = useState<LarkBotApplication | null>(null);
   const [isApplying, setIsApplying] = useState(false);
 
-  const query = useReplicaQuery({
-    queryKey,
-    pushEvent: "channel.lark.status_changed",
-    enabled: queryEnabled,
-    queryFn: async () => {
-      if (!client) {
-        throw new Error("Host is disconnected");
-      }
-      const result = await client.getLarkChannelStatus();
-      if (result.error) {
-        throw new Error(result.error);
-      }
-      return requireStatus(result.status, "Lark channel status is unavailable");
-    },
-  });
-
-  useEffect(() => {
-    if (!queryEnabled) {
-      lastRefreshKeyRef.current = null;
-      return;
-    }
-    const refreshKey = `${serverId}:lark-channel`;
-    if (lastRefreshKeyRef.current === refreshKey) {
-      return;
-    }
-    lastRefreshKeyRef.current = refreshKey;
-    void query.refetch();
-  }, [query, queryEnabled, serverId]);
+  const query = useLarkChannelStatus(serverId, options.enabled ?? true);
 
   const applyStatus = useCallback(
     (status: LarkChannelStatus) => {

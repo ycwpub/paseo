@@ -48,6 +48,7 @@ export const featureTranslationAdditions = {
       },
       queue: {
         editing: "Editing queued message",
+        larkPending: "Lark · Queued",
         edit: "Edit queued message",
         save: "Save queued message",
         cancelEdit: "Cancel editing queued message",
@@ -3719,6 +3720,7 @@ export const featureTranslationAdditions = {
       },
       queue: {
         editing: "正在编辑排队消息",
+        larkPending: "飞书 · 等待处理",
         edit: "编辑排队消息",
         save: "保存排队消息",
         cancelEdit: "取消编辑排队消息",

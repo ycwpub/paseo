@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LarkDirectorySchema } from "./directory-types.js";
+import { LarkQueuedMessageSchema } from "./queued-message-types.js";
 
 export const LarkChannelDomainSchema = z.enum(["feishu", "lark"]);
 export type LarkChannelDomain = z.infer<typeof LarkChannelDomainSchema>;
@@ -123,5 +124,7 @@ export const LarkChannelStatusSchema = LarkChannelBotStatusSchema.omit({
   bots: z.array(LarkChannelBotStatusSchema).default([]),
   // COMPAT(larkDirectory): added in v0.3.2, remove optional parsing after 2027-02-19.
   directory: LarkDirectorySchema.optional(),
+  // COMPAT(larkRelayQueue): added in v0.7.0, remove optional parsing after 2027-06-02.
+  queuedMessages: z.array(LarkQueuedMessageSchema).optional(),
 });
 export type LarkChannelStatus = z.infer<typeof LarkChannelStatusSchema>;

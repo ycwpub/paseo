@@ -71,6 +71,7 @@ import {
   type QueuedComposerMessage,
 } from "@/composer/actions";
 import { QueuedMessageEditNotice, QueuedMessageList } from "@/composer/queued-message-list";
+import { LarkRelayQueue } from "@/composer/lark-relay-queue";
 import { useQueuedMessageEdit } from "@/composer/use-queued-message-edit";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
@@ -2339,6 +2340,7 @@ function ComposerContentImpl({
         <View style={inputAreaContainerStyle}>
           <View style={styles.inputAreaContent}>
             {queueList}
+            <LarkRelayQueue serverId={serverId} agentId={agentId} />
             {queueEditNotice}
             {sendErrorNode}
 

@@ -124,11 +124,12 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
     })),
   } as unknown as LarkChannelClientAdapter;
 
+  const emitStatusChanged = vi.fn();
   const service = new LarkChannelService({
     store,
     adapter,
     logger,
-    host: { emitStatusChanged() {} },
+    host: { emitStatusChanged },
     agentManager: {
       subscribe: (callback: (event: unknown) => void) => {
         subscriptions.push(callback);
@@ -166,6 +167,19 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
   // Question B arrives while A is still answering: it must queue, not interrupt.
   await service.handleIncomingEvent(bot.id, event("b"));
   expect(streamAgent).toHaveBeenCalledTimes(1);
+  const queuedMessage = {
+    agentId: "agent-shared",
+    botId: bot.id,
+    messageId: "om_b",
+    text: "Question b",
+    createdAt: new Date(event("b").createTime!).toISOString(),
+  };
+  expect(service.getStatus().queuedMessages).toEqual([queuedMessage]);
+  expect(emitStatusChanged).toHaveBeenLastCalledWith(
+    expect.objectContaining({ queuedMessages: [queuedMessage] }),
+  );
+  expect(JSON.stringify(service.getStatus().queuedMessages)).not.toContain("source-secret");
+  expect(service.getStatus().queuedMessages?.[0]).not.toHaveProperty("config");
 
   // A finishes: its idle transition must drain B and dispatch it.
   await emitAgentState("running");
@@ -174,4 +188,12 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
     expect(streamAgent).toHaveBeenCalledTimes(2);
   });
   expect(dispatched.map((prompt) => prompt.includes("Question b"))).toEqual([false, true]);
+  expect(service.getStatus().queuedMessages).toEqual([]);
+  expect(emitStatusChanged).toHaveBeenLastCalledWith(
+    expect.objectContaining({ queuedMessages: [] }),
+  );
+  await emitAgentState("running");
+  await emitAgentState("idle");
+  await vi.waitFor(() => expect(service["pendingRelays"].size).toBe(0));
+  expect(streamAgent).toHaveBeenCalledTimes(2);
 });

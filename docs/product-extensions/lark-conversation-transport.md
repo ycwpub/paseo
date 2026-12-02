@@ -30,6 +30,19 @@ and AI-filtered processor answers remain buffered until policy acceptance.
 
 ## Recovery
 
+Busy-agent relays remain in the channel's server-owned FIFO. `getStatus` and
+`channel.lark.status_changed` expose an optional `queuedMessages` snapshot containing only Agent
+ID, bot ID, source message ID, display text, and creation time. Enqueue and dequeue publish the
+snapshot. Never expose relay credentials, participants, or invocation prompts.
+
+The composer mounts `LarkRelayQueue` above the input and filters the shared channel snapshot by
+Agent. It shows the message text with a “Lark · Queued” label and removes the row when the server
+dequeues it. Settings and the composer share `useLarkChannelStatus`; reconnecting or mounting a
+conversation refreshes the authoritative snapshot. Older status snapshots without this optional
+field produce an empty list, and hosts without Lark channel support receive no status request.
+These rows do not enter the local composer send queue or expose its edit/reorder/remove/steer
+actions. The server retains FIFO dispatch and invocation attribution.
+
 `LarkConversationTransport` exposes `send`, `sendText`, `startStream`, `getReceipt`, `revoke`,
 `recoverRevocation`, and `isSourceRevoked`. A delivery target binds bot, app, destination chat,
 stable delivery ID, original source message and, for relay delivery, original source chat.

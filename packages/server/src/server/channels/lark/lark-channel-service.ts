@@ -150,6 +150,7 @@ import {
   type LarkInvocationContext,
 } from "./lark-invocation-context.js";
 import { LarkChannelTransport } from "./lark-channel-transport.js";
+import { snapshotLarkRelayQueue } from "./lark-relay-queue-snapshot.js";
 
 const PAIRING_TTL_MS = 15 * 60 * 1000;
 const RECONNECT_EVENT_GRACE_MS = 5 * 60 * 1000;
@@ -747,7 +748,10 @@ export class LarkChannelService {
   getStatus(): LarkChannelStatus {
     this.store.cleanupExpiredPairings(new Date().toISOString());
     this.syncRuntimeBots();
-    const status = this.store.getStatus({ byBotId: this.runtimes });
+    const status = {
+      ...this.store.getStatus({ byBotId: this.runtimes }),
+      queuedMessages: snapshotLarkRelayQueue(this.queuedRelays),
+    };
     return this.directoryService
       ? { ...status, directory: this.directoryService.getState() }
       : status;
@@ -3454,6 +3458,7 @@ export class LarkChannelService {
     } else {
       this.queuedRelays.set(input.agentId, [input]);
     }
+    this.emitStatusChanged();
   }
 
   private async dispatchNextQueuedRelay(agentId: string): Promise<void> {
@@ -3462,6 +3467,7 @@ export class LarkChannelService {
     if (this.isAgentBusyForRelay(agentId)) return;
     const next = queue.shift()!;
     if (queue.length === 0) this.queuedRelays.delete(agentId);
+    this.emitStatusChanged();
     await this.relayToExistingAgent(next);
   }
 

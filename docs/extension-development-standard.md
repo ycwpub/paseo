@@ -307,6 +307,10 @@ TRAE sessions must not inherit shared MCP entries whose stdio command, arguments
 points into Codex desktop bundles; those entries can invoke Codex LaunchServices from a TRAE
 conversation. Explicit per-agent MCP configuration remains available, while shared Codex-only
 resources stay provider-scoped.
+Shared MCP imports must honor an explicit source `enabled=false` on first discovery for TOML,
+JSON, and YAML configurations. Missing enabled state defaults to enabled. Repeated imports preserve
+the existing Paseo enabled/disabled choice while refreshing source metadata; disabled entries must
+remain excluded from shared agent configuration.
 The native App entrypoint must install the React Native `navigator` shape before importing Expo
 Router. Android route evaluation can load `@xterm/headless` before `_layout` runs, and its platform
 probe calls `navigator.userAgent.includes`; a late polyfill crashes the release App at startup.

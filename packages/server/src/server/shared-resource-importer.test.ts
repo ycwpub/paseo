@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { createTestLogger } from "../test-utils/test-logger.js";
+import { withSharedMcpServers } from "./agent/shared-agent-resources.js";
 import { McpStore } from "./mcp/mcp-store.js";
 import { SkillStore } from "./skill/skill-store.js";
 import {
@@ -127,6 +128,121 @@ describe("importProviderResourcesOnStartup", () => {
       expect(JSON.parse(server.originalJson).__paseoImported).toBe(true);
     }
   });
+
+  test.each([
+    {
+      format: "TOML",
+      configPath: ".codex/config.toml",
+      content: [
+        "[mcp_servers.disabled]",
+        'command = "disabled-server"',
+        "enabled = false # Keep disabled on import",
+        "[mcp_servers.enabled]",
+        'command = "enabled-server"',
+        "enabled = true",
+        "[mcp_servers.default]",
+        'command = "default-server"',
+      ].join("\n"),
+    },
+    {
+      format: "JSON",
+      configPath: ".claude/settings.json",
+      content: JSON.stringify({
+        mcpServers: {
+          disabled: { url: "https://example.test/disabled", enabled: false },
+          enabled: { url: "https://example.test/enabled", enabled: true },
+          default: { url: "https://example.test/default" },
+        },
+      }),
+    },
+    {
+      format: "YAML",
+      configPath: ".trae-cn/traecli.yaml",
+      content: [
+        "mcpServers:",
+        "  disabled:",
+        "    command: disabled-server",
+        "    enabled: false",
+        "  enabled:",
+        "    command: enabled-server",
+        "    enabled: true",
+        "  default:",
+        "    command: default-server",
+      ].join("\n"),
+    },
+  ])("respects source enabled state on first $format import", ({ configPath, content }) => {
+    tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-enabled-"));
+    const homeDir = path.join(tempRoot, "home");
+    const codexHome = path.join(homeDir, ".codex");
+    const paseoHome = path.join(tempRoot, "paseo-home");
+    const logger = createTestLogger();
+    const sourcePath = path.join(homeDir, configPath);
+    mkdirSync(path.dirname(sourcePath), { recursive: true });
+    writeFileSync(sourcePath, content, "utf8");
+
+    const mcpStore = new McpStore({ paseoHome, logger });
+    const skillStore = new SkillStore({ paseoHome, logger });
+    const result = importProviderResourcesOnStartup({
+      paseoHome,
+      mcpStore,
+      skillStore,
+      logger,
+      homeDir,
+      codexHome,
+    });
+
+    expect(result.mcpServersImported).toBe(3);
+    const persistedStore = new McpStore({ paseoHome, logger });
+    expect(
+      Object.fromEntries(persistedStore.list().map((server) => [server.name, server.enabled])),
+    ).toEqual({ disabled: false, enabled: true, default: true });
+    const config = withSharedMcpServers({ provider: "codex", cwd: homeDir }, persistedStore.list());
+    expect(Object.keys(config.mcpServers ?? {}).sort()).toEqual(["default", "enabled"]);
+  });
+
+  test.each([true, false])(
+    "preserves a manual enabled=%s choice when imported metadata changes",
+    (enabled) => {
+      tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-choice-"));
+      const homeDir = path.join(tempRoot, "home");
+      const codexHome = path.join(homeDir, ".codex");
+      const paseoHome = path.join(tempRoot, "paseo-home");
+      const logger = createTestLogger();
+      const sourcePath = path.join(codexHome, "config.toml");
+      mkdirSync(codexHome, { recursive: true });
+      const sourceConfig = [
+        "[mcp_servers.tool]",
+        'command = "old-server"',
+        `enabled = ${!enabled}`,
+      ].join("\n");
+      writeFileSync(sourcePath, sourceConfig, "utf8");
+      const mcpStore = new McpStore({ paseoHome, logger });
+      const options = {
+        paseoHome,
+        mcpStore,
+        skillStore: new SkillStore({ paseoHome, logger }),
+        logger,
+        homeDir,
+        codexHome,
+      };
+      importProviderResourcesOnStartup(options);
+      const server = mcpStore.list()[0]!;
+      expect(server.enabled).toBe(!enabled);
+      mcpStore.update({ id: server.id, enabled });
+
+      writeFileSync(sourcePath, sourceConfig.replace("old-server", "new-server"), "utf8");
+      const reloadedStore = new McpStore({ paseoHome, logger });
+      importProviderResources({ ...options, mcpStore: reloadedStore });
+
+      const persistedServers = new McpStore({ paseoHome, logger }).list();
+      expect(persistedServers).toHaveLength(1);
+      expect(persistedServers[0]).toMatchObject({
+        id: server.id,
+        enabled,
+        transport: { type: "stdio", command: "new-server" },
+      });
+    },
+  );
 
   test("preserves disabled imported resources on later startup imports", () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-preserve-"));

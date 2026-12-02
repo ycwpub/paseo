@@ -500,7 +500,7 @@ function toMcpCreateInput(server: DiscoveredMcpServer): McpServerCreateInput {
   return {
     name: server.name,
     description: server.description ?? `Imported from ${server.provider}`,
-    enabled: true,
+    enabled: server.rawConfig.enabled !== false,
     transport: server.transport,
     originalJson: JSON.stringify(
       {

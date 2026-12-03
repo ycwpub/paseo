@@ -1,5 +1,6 @@
 export const UPSTREAM_BASELINE_SHA = "463415ae846cbcfef0df691e413a1a73a9213757";
-export const LEGACY_CONFLICT_FILE_CEILING = 264;
+// Owner-authorized on 2026-12-03: freeze current debt while cleanup is deferred.
+export const LEGACY_CONFLICT_FILE_CEILING = 273;
 
 export function parseNameStatus(output) {
   const fields = output.split("\0");

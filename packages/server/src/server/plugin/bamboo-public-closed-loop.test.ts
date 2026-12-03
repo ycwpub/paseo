@@ -42,6 +42,7 @@ if (process.argv[3] === "guide") {
   console.log(JSON.stringify({args: process.argv.slice(2), cwd: process.cwd(),
     bot: process.env.FEISHU_BOT_APP_ID, secret: process.env.FEISHU_BOT_APP_SECRET,
     electron: process.env.ELECTRON_RUN_AS_NODE, home: process.env.HOME,
+    legacyUserToken: process.env.PASEO_BAMBOO_BYTEDCLI_PROFILE && process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN ? "present" : undefined,
     auth: process.env.BYTEDCLI_CONFIG_DIR, bashEnv: process.env.BASH_ENV}));
 }
 `,
@@ -58,6 +59,7 @@ const option = (name) => args[args.indexOf(name) + 1];
 await appendFile(${JSON.stringify(path.join(cwd, "host-verification.jsonl"))},
   JSON.stringify({ args, cwd: process.cwd(), node: process.release.name,
     bot: process.env.FEISHU_BOT_APP_ID, home: process.env.HOME,
+    legacyUserToken: process.env.PASEO_BAMBOO_BYTEDCLI_PROFILE && process.env.LARKSUITE_CLI_USER_ACCESS_TOKEN ? "present" : undefined,
     auth: process.env.BYTEDCLI_CONFIG_DIR, electron: process.env.ELECTRON_RUN_AS_NODE,
     bashEnv: process.env.BASH_ENV }) + "\\n");
 if (!["verify-single-alert", "final-drain-check", "render-run-report"].includes(args[0])) {
@@ -340,6 +342,22 @@ describe("public Bamboo command boundary", () => {
     expect(output).toMatchObject({ home: process.env.HOME, auth: process.env.BYTEDCLI_CONFIG_DIR });
     expect(output).not.toHaveProperty("electron");
     expect(output).not.toHaveProperty("bashEnv");
+  });
+
+  it("keeps a selected bot isolated when the daemon has an unrelated user token", async () => {
+    vi.stubEnv("LARKSUITE_CLI_USER_ACCESS_TOKEN", "unrelated-user-token");
+    const h = await harness();
+    delete h.input.commandEnvironment!.LARKSUITE_CLI_USER_ACCESS_TOKEN;
+    h.input.commandEnvironment!.PASEO_BAMBOO_BYTEDCLI_PROFILE = "paseo-bamboo-selected";
+    const output = JSON.parse(
+      await publicLoop.runPublicBambooCommand(["bamboo", "fixture"], {
+        cwd: h.cwd,
+        env: h.input.commandEnvironment,
+      }),
+    );
+    expect(output).not.toHaveProperty("legacyUserToken");
+    expect(output.bot).toBe("selected-app");
+    expect(output.home).toBe(process.env.HOME);
   });
 
   it("preserves explicit original dates over config and scan end", () => {
@@ -962,6 +980,28 @@ describe("executeBambooPublicClosedLoop", () => {
       BYTEDCLI_CONFIG_DIR: process.env.BYTEDCLI_CONFIG_DIR,
     });
     expect(h.launchAgent.mock.calls[0]?.[0].env).not.toHaveProperty("BASH_ENV");
+  });
+
+  it("keeps the parent and host verifier isolated from unrelated daemon credentials", async () => {
+    vi.stubEnv("LARKSUITE_CLI_USER_ACCESS_TOKEN", "unrelated-user-token");
+    vi.stubEnv("LARKSUITE_CLI_APP_ID", "unrelated-app");
+    const h = await harness();
+    delete h.input.commandEnvironment!.LARKSUITE_CLI_USER_ACCESS_TOKEN;
+    delete h.input.commandEnvironment!.LARKSUITE_CLI_APP_ID;
+    h.input.commandEnvironment!.PASEO_BAMBOO_BYTEDCLI_PROFILE = "paseo-bamboo-selected";
+    h.launchAgent.mockImplementationOnce(async () => {
+      await writeAudit(h.resultDirectory, "single-summary.json", singleAudit());
+      return { agentId: "parent-1", lastMessage: "Done" };
+    });
+    await publicLoop.executeBambooPublicClosedLoop(h.input);
+    const env = h.launchAgent.mock.calls[0]![0].env!;
+    expect(env.LARKSUITE_CLI_USER_ACCESS_TOKEN).toBe("");
+    expect(env.LARKSUITE_CLI_APP_ID).toBe("");
+    expect(env.FEISHU_BOT_APP_ID).toBe("selected-app");
+    const verification = JSON.parse(
+      (await readFile(path.join(h.cwd, "host-verification.jsonl"), "utf8")).trim(),
+    );
+    expect(verification).not.toHaveProperty("legacyUserToken");
   });
 
   it.each(["single", "batch"] as const)(

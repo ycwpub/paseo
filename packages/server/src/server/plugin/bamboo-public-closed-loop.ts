@@ -19,6 +19,7 @@ import {
 } from "./bamboo-runner-contract.js";
 import { BAMBOO_TASK_MEMORY_CHECK_PROMPT } from "./bamboo-task-memory-check.js";
 import { bambooDateKeys } from "./bamboo-date-range.js";
+import { BAMBOO_UNRELATED_CREDENTIAL_ENV_KEYS } from "./bamboo-bot-credential-resolver.js";
 
 export interface BambooPublicWorkflow {
   mode: "single" | "batch";
@@ -167,11 +168,22 @@ function originalScopeContext(
   };
 }
 
+function bambooExecutionEnvironment(overrides: NodeJS.ProcessEnv = {}) {
+  const env = createExternalProcessEnv(
+    createStringCommandShellEnv(createExternalProcessEnv(process.env, overrides)),
+  );
+  if (env.PASEO_BAMBOO_BYTEDCLI_PROFILE) {
+    // Blank overrides survive downstream Agent environment merges; bytedcli treats them as unset.
+    for (const key of BAMBOO_UNRELATED_CREDENTIAL_ENV_KEYS) env[key] = "";
+  }
+  return env;
+}
+
 export async function runPublicBambooCommand(
   args: readonly string[],
   options: BambooPublicCommandOptions,
 ): Promise<string> {
-  const env = createStringCommandShellEnv(createExternalProcessEnv(process.env, options.env ?? {}));
+  const env = bambooExecutionEnvironment(options.env);
   const executable = await resolvePublicBambooCliExecutable({ env });
   env.PATH = [path.dirname(executable), env.PATH].filter(Boolean).join(path.delimiter);
   const { stdout } = await execFileAsync(executable, [...args], {
@@ -562,11 +574,7 @@ export async function executeBambooPublicClosedLoop(
   if (workflow.legacyRecovery) {
     await assertLegacySingleArtifacts(prepareFile!, workItemsFile, input.record);
   }
-  const env = createExternalProcessEnv(
-    createStringCommandShellEnv(
-      createExternalProcessEnv(process.env, input.commandEnvironment ?? {}),
-    ),
-  );
+  const env = bambooExecutionEnvironment(input.commandEnvironment);
   const executable = await resolvePublicBambooCliExecutable({ env });
   env.PATH = [path.dirname(executable), env.PATH].filter(Boolean).join(path.delimiter);
   const runner = await resolveCompatibleBambooRunnerPath({ env });

@@ -11,6 +11,14 @@ export interface ResolvedBambooBotCredential {
   config: StoredLarkChannelConfig;
 }
 
+export const BAMBOO_UNRELATED_CREDENTIAL_ENV_KEYS = [
+  "LARKSUITE_CLI_APP_ID",
+  "LARKSUITE_CLI_APP_SECRET",
+  "LARKSUITE_CLI_BRAND",
+  "LARKSUITE_CLI_USER_ACCESS_TOKEN",
+  "LARKSUITE_CLI_TENANT_ACCESS_TOKEN",
+] as const;
+
 function customChannelConfig(appId: string, appSecret: string): StoredLarkChannelConfig {
   return {
     enabled: true,
@@ -71,11 +79,7 @@ export class BambooBotCredentialResolver {
     const env = { ...base };
     delete env.BYTEDCLI_PROFILE;
     delete env.PASEO_BAMBOO_BYTEDCLI_PROFILE;
-    delete env.LARKSUITE_CLI_APP_ID;
-    delete env.LARKSUITE_CLI_APP_SECRET;
-    delete env.LARKSUITE_CLI_BRAND;
-    delete env.LARKSUITE_CLI_USER_ACCESS_TOKEN;
-    delete env.LARKSUITE_CLI_TENANT_ACCESS_TOKEN;
+    for (const key of BAMBOO_UNRELATED_CREDENTIAL_ENV_KEYS) delete env[key];
     env.LARKSUITE_CLI_STRICT_MODE = "off";
     env.FEISHU_BOT_APP_ID = credential.appId ?? "";
     env.FEISHU_BOT_APP_SECRET = credential.appSecret ?? "";

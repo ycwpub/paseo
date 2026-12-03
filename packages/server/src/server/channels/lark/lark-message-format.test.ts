@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   extractLarkUserMentionDirective,
   filterLarkTopicHistoryMessages,
+  formatLarkAttachmentsHint,
   formatLarkCollaborationPrompt,
   formatLarkSubstitutePrompt,
   formatLarkSubstituteReply,
@@ -95,9 +96,91 @@ describe("lark-message-format", () => {
       ],
     });
     expect(normalizePostPair(content).map((event) => event?.text)).toEqual([
-      "Read [the docs](https://example.test/docs?q=1&x=2) and https://example.test/plain.\n[image: img_post_key] [image]",
-      "Read [the docs](https://example.test/docs?q=1&x=2) and https://example.test/plain.\n[image: img_post_key] [image]",
+      "Read [the docs](https://example.test/docs?q=1&x=2) and https://example.test/plain.\n[图片 1] [图片]",
+      "Read [the docs](https://example.test/docs?q=1&x=2) and https://example.test/plain.\n[图片 1] [图片]",
     ]);
+    for (const event of normalizePostPair(content)) {
+      expect(event?.resources).toEqual([
+        { type: "image", key: "img_post_key", name: "img_post_key.jpg" },
+      ]);
+    }
+  });
+
+  function normalizeResourcePair(messageType: string, content: string) {
+    const message = {
+      message_id: "om_res",
+      chat_id: "oc_res",
+      chat_type: "group",
+    };
+    return [
+      normalizeLarkMessageEvent({
+        event_id: "evt_res",
+        message: { ...message, message_type: messageType, content },
+      }),
+      normalizeLarkApiMessage(
+        { ...message, msg_type: messageType, body: { content } },
+        "oc_fallback",
+      ),
+    ];
+  }
+
+  test("extracts image message resources and renders a numbered placeholder", () => {
+    const content = JSON.stringify({ image_key: "img_1" });
+    for (const event of normalizeResourcePair("image", content)) {
+      expect(event?.text).toBe("[图片 1]");
+      expect(event?.resources).toEqual([{ type: "image", key: "img_1", name: "img_1.jpg" }]);
+    }
+  });
+
+  test("extracts file message resources with the supplied file name", () => {
+    const content = JSON.stringify({ file_key: "file_1", file_name: "report.pdf" });
+    for (const event of normalizeResourcePair("file", content)) {
+      expect(event?.text).toBe("[文件 1: report.pdf]");
+      expect(event?.resources).toEqual([{ type: "file", key: "file_1", name: "report.pdf" }]);
+    }
+  });
+
+  test("classifies video files and renders media placeholders without the name", () => {
+    const content = JSON.stringify({ file_key: "vid_1", file_name: "clip.mp4" });
+    for (const event of normalizeResourcePair("media", content)) {
+      expect(event?.text).toBe("[视频 1]");
+      expect(event?.resources).toEqual([{ type: "video", key: "vid_1", name: "clip.mp4" }]);
+    }
+  });
+
+  test("extracts post file and media nodes with independent per-type numbering", () => {
+    const content = JSON.stringify({
+      content: [
+        [{ tag: "file", file_key: "f1", file_name: "a.txt" }],
+        [{ tag: "media", file_key: "v1", file_name: "b.mp4" }],
+        [{ tag: "img", image_key: "i1" }],
+      ],
+    });
+    for (const event of normalizePostPair(content)) {
+      expect(event?.text).toBe("[文件 1: a.txt]\n[视频 1]\n[图片 1]");
+      expect(event?.resources).toEqual([
+        { type: "file", key: "f1", name: "a.txt" },
+        { type: "video", key: "v1", name: "b.mp4" },
+        { type: "image", key: "i1", name: "i1.jpg" },
+      ]);
+    }
+  });
+
+  test("renders the attachment hint with per-type numbering and escaped paths", () => {
+    const hint = formatLarkAttachmentsHint([
+      { type: "image", path: "/tmp/a&b.jpg", mimeType: "image/jpeg" },
+      { type: "file", path: "/tmp/report.pdf" },
+      { type: "image", path: "/tmp/c.png" },
+    ]);
+    expect(hint).toBe(
+      [
+        '<attachments hint="使用 Read 工具查看，序号与正文中的 [图片 N] / [文件 N] / [视频 N] 占位符对应">',
+        '  <image n="1" path="/tmp/a&amp;b.jpg" mime_type="image/jpeg" />',
+        '  <file n="1" path="/tmp/report.pdf" />',
+        '  <image n="2" path="/tmp/c.png" />',
+        "</attachments>",
+      ].join("\n"),
+    );
   });
 
   test("merges explicit post mentions with at tags using exact identities, not names", () => {
@@ -337,6 +420,47 @@ describe("lark-message-format", () => {
       quotedMessageId: "quoted-parent",
     });
   });
+
+  test("unwraps <p>-wrapped text edited by the rich-text editor in both paths", () => {
+    const wrapped = JSON.stringify({ text: "<p>第一段</p><p>第二段</p>" });
+    const live = normalizeLarkMessageEvent({
+      event_id: "evt_p",
+      message: {
+        message_id: "om_p",
+        chat_id: "oc_p",
+        message_type: "text",
+        content: wrapped,
+      },
+    });
+    const api = normalizeLarkApiMessage(
+      { message_id: "om_p", chat_id: "oc_p", msg_type: "text", body: { content: wrapped } },
+      "oc_fallback",
+    );
+    expect(live?.text).toBe("第一段\n第二段");
+    expect(api?.text).toBe("第一段\n第二段");
+  });
+
+  test("leaves plain text and partial <p> content untouched", () => {
+    const cases = [
+      JSON.stringify({ text: "plain text" }),
+      JSON.stringify({ text: "前缀<p>段落</p>后缀" }),
+      JSON.stringify({ text: "<p>只有开始标签" }),
+    ];
+    const results = cases.map(
+      (content) =>
+        normalizeLarkMessageEvent({
+          event_id: "evt_plain",
+          message: {
+            message_id: "om_plain",
+            chat_id: "oc_plain",
+            message_type: "text",
+            content,
+          },
+        })?.text,
+    );
+    expect(results).toEqual(["plain text", "前缀<p>段落</p>后缀", "<p>只有开始标签"]);
+  });
+
   test("normalizes message id, thread id, and topic name", () => {
     const event = normalizeLarkMessageEvent({
       event_id: "evt_1",

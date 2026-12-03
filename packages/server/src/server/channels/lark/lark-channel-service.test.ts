@@ -273,6 +273,7 @@ describe("LarkChannelService", () => {
       agentManager,
       agentStorage,
       agents,
+      logger,
       botId: bot.id,
       createAgent,
       directoryStore,
@@ -304,6 +305,52 @@ describe("LarkChannelService", () => {
       displayName: "Alice",
     } as NormalizedLarkMessageEvent;
   }
+
+  test.each([232011, 99991679])(
+    "classifies bot discovery API error %s without leaking credentials",
+    async (code) => {
+      const h = await createHarness();
+      const warn = vi.spyOn(h.logger, "warn");
+      const debug = vi.spyOn(h.logger, "debug");
+      vi.mocked(h.adapter.listChatBots).mockRejectedValue({
+        response: { data: { code, msg: "SECRET", log_id: "log-discovery" } },
+        config: { headers: { Authorization: "SECRET" } },
+      });
+      const bots = await (
+        h.service as unknown as {
+          listAvailableChatBots(input: {
+            botId: string;
+            config: unknown;
+            event: NormalizedLarkMessageEvent;
+          }): Promise<unknown[]>;
+        }
+      ).listAvailableChatBots({
+        botId: h.botId,
+        config: h.store.getBots()[0]!.config,
+        event: transportIncoming(),
+      });
+      expect(bots).toEqual([]);
+      if (code === 232011) {
+        expect(warn).not.toHaveBeenCalled();
+        expect(debug).toHaveBeenCalledWith(
+          expect.objectContaining({
+            botId: h.botId,
+            chatId: "oc_1",
+            err: expect.objectContaining({ code }),
+          }),
+          expect.any(String),
+        );
+      } else {
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            err: expect.objectContaining({ code, logId: "log-discovery" }),
+          }),
+          "Failed to discover Lark bots in chat",
+        );
+      }
+      expect(JSON.stringify([...warn.mock.calls, ...debug.mock.calls])).not.toContain("SECRET");
+    },
+  );
 
   function userMentionEvent(messageId = "om_user_mention"): NormalizedLarkMessageEvent {
     return {

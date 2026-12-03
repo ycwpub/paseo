@@ -10,6 +10,7 @@ const sdk = vi.hoisted(() => ({
   dispatchers: [] as Record<string, unknown>[],
   handlers: {} as Record<string, (event: unknown) => Promise<unknown>>,
   request: vi.fn(),
+  messageResourceGet: vi.fn(),
 }));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   withUserAccessToken: (token: string) => ({ userAccessToken: token }),
@@ -19,6 +20,13 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
   LoggerLevel: { info: 2 },
   Client: class {
     request = sdk.request;
+    im = {
+      v1: {
+        messageResource: {
+          get: sdk.messageResourceGet,
+        },
+      },
+    };
     constructor(options: Record<string, unknown>) {
       sdk.clients.push(options);
     }
@@ -46,6 +54,7 @@ beforeEach(() => {
   sdk.request
     .mockReset()
     .mockResolvedValue({ code: 0, data: { message_id: "om-1", card_id: "card-1" } });
+  sdk.messageResourceGet.mockReset();
 });
 function adapter() {
   return new OfficialLarkChannelClientAdapter({ logger: pino({ level: "silent" }) });
@@ -205,6 +214,17 @@ describe("Official adapter transport and callback wiring", () => {
     });
     await sdk.handlers["card.action.trigger"]!({ ...raw, header: { app_id: "other" } });
     expect(onCardAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("downloads message resources through the SDK resource stream", async () => {
+    const readable = { destroy: vi.fn() };
+    sdk.messageResourceGet.mockResolvedValue({ getReadableStream: () => readable });
+    const stream = await adapter().downloadResource(config, "om-1", "file-1", "file");
+    expect(stream).toBe(readable);
+    expect(sdk.messageResourceGet).toHaveBeenCalledWith({
+      path: { message_id: "om-1", file_key: "file-1" },
+      params: { type: "file" },
+    });
   });
 
   it("normalizes SDK-flat and raw WS recall events and binds them to the receiving app", async () => {

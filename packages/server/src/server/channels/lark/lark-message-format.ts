@@ -20,6 +20,8 @@ export interface NormalizedLarkMessageEvent {
   text: string;
   createTime: number | null;
   mentions?: NormalizedLarkMention[];
+  /** Structured image/file/video attachments carried by the message. */
+  resources?: LarkMessageResource[];
   /**
    * Internal-only reply recipient used when Paseo relays a message between two
    * locally configured Lark bots. The value is already scoped to the receiving
@@ -48,6 +50,12 @@ export interface NormalizedLarkMention {
   userId: string | null;
   appId: string | null;
   idType: string | null;
+}
+
+export interface LarkMessageResource {
+  type: "image" | "file" | "video";
+  key: string;
+  name: string;
 }
 
 export interface LarkBotMentionIdentity {
@@ -160,6 +168,18 @@ function getStringByKeys(root: Record<string, unknown>, keys: string[]): string 
   return null;
 }
 
+function unwrapParagraphWrappedText(text: string): string {
+  if (!text.includes("<p>")) {
+    return text;
+  }
+  const paragraphs = [...text.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((match) => match[1] ?? "");
+  const residual = text.replace(/<p>[\s\S]*?<\/p>/g, "").trim();
+  if (paragraphs.length === 0 || residual !== "") {
+    return text;
+  }
+  return paragraphs.join("\n");
+}
+
 function parseContentText(raw: string | null): string | null {
   if (!raw) {
     return null;
@@ -170,7 +190,8 @@ function parseContentText(raw: string | null): string | null {
     if (!record) {
       return null;
     }
-    return getString(record, "text")?.trim() ?? null;
+    const text = getString(record, "text");
+    return text ? unwrapParagraphWrappedText(text) : null;
   } catch {
     return raw.trim().length > 0 ? raw.trim() : null;
   }
@@ -196,6 +217,186 @@ function getPostRecords(raw: unknown): Record<string, unknown>[] {
 interface NormalizedLarkMessageContent {
   text: string;
   mentions: NormalizedLarkMention[] | undefined;
+  resources?: LarkMessageResource[];
+}
+
+const VIDEO_FILE_NAME = /\.(mp4|m4v|mov|webm|mkv|avi|flv|3gp|wmv|mts)$/i;
+
+interface LarkResourceNumberer {
+  assign(key: string): { num: number; isNew: boolean };
+}
+
+/** Per-message numbering so `[图片 N]` placeholders stay aligned with the
+ *  resource list. Image/file/video counters are independent. */
+function createLarkResourceNumberer(): LarkResourceNumberer {
+  const assigned = new Map<string, number>();
+  let imageCounter = 0;
+  let fileCounter = 0;
+  let videoCounter = 0;
+  return {
+    assign(key) {
+      const existing = assigned.get(key);
+      if (existing !== undefined) return { num: existing, isNew: false };
+      let num: number;
+      if (key.startsWith("file:")) {
+        num = ++fileCounter;
+      } else if (key.startsWith("video:")) {
+        num = ++videoCounter;
+      } else {
+        num = ++imageCounter;
+      }
+      assigned.set(key, num);
+      return { num, isNew: true };
+    },
+  };
+}
+
+function fileResource(node: Record<string, unknown>): LarkMessageResource | null {
+  const key = getString(node, "file_key");
+  if (!key) return null;
+  const name = getString(node, "file_name") ?? key;
+  return { type: VIDEO_FILE_NAME.test(name) ? "video" : "file", key, name };
+}
+
+function mediaResource(node: Record<string, unknown>): LarkMessageResource | null {
+  const fileKey = getString(node, "file_key");
+  if (fileKey) {
+    return { type: "video", key: fileKey, name: getString(node, "file_name") ?? `${fileKey}.mp4` };
+  }
+  const imageKey = getString(node, "image_key");
+  if (imageKey) return { type: "image", key: imageKey, name: `${imageKey}.jpg` };
+  return null;
+}
+
+function pushResource(
+  resources: LarkMessageResource[],
+  numberer: LarkResourceNumberer,
+  resource: LarkMessageResource,
+): void {
+  if (numberer.assign(`${resource.type}:${resource.key}`).isNew) resources.push(resource);
+}
+
+function resourceLabel(type: LarkMessageResource["type"]): string {
+  if (type === "image") return "图片";
+  if (type === "video") return "视频";
+  return "文件";
+}
+
+function resourcePlaceholder(
+  resource: LarkMessageResource,
+  numberer: LarkResourceNumberer,
+  includeName = false,
+): string {
+  const index = ` ${numberer.assign(`${resource.type}:${resource.key}`).num}`;
+  const name = includeName ? `: ${resource.name}` : "";
+  return `[${resourceLabel(resource.type)}${index}${name}]`;
+}
+
+function walkCardImages(
+  value: unknown,
+  resources: LarkMessageResource[],
+  numberer: LarkResourceNumberer,
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) walkCardImages(item, resources, numberer);
+    return;
+  }
+  const record = asRecord(value);
+  if (!record) return;
+  const key = getString(record, "image_key") ?? getString(record, "img_key");
+  if ((record.tag === "img" || record.tag === "image") && key) {
+    pushResource(resources, numberer, { type: "image", key, name: `${key}.jpg` });
+  }
+  if (record.extra) walkCardImages(record.extra, resources, numberer);
+  if (Array.isArray(record.columns)) {
+    for (const column of record.columns) {
+      const columnRecord = asRecord(column);
+      if (columnRecord && Array.isArray(columnRecord.elements)) {
+        for (const child of columnRecord.elements) walkCardImages(child, resources, numberer);
+      }
+    }
+  }
+  if (Array.isArray(record.elements)) {
+    for (const child of record.elements) walkCardImages(child, resources, numberer);
+  }
+}
+
+function parseLarkResourceContent(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === "string") {
+    try {
+      return asRecord(JSON.parse(raw));
+    } catch {
+      return null;
+    }
+  }
+  return asRecord(raw);
+}
+
+function collectPostNodeResource(
+  node: unknown,
+  resources: LarkMessageResource[],
+  numberer: LarkResourceNumberer,
+): void {
+  const record = asRecord(node);
+  if (!record) return;
+  if (record.tag === "media") {
+    const resource = mediaResource(record);
+    if (resource) pushResource(resources, numberer, resource);
+  } else if (record.tag === "img") {
+    const key = getString(record, "image_key");
+    if (key) pushResource(resources, numberer, { type: "image", key, name: `${key}.jpg` });
+  } else if (record.tag === "file") {
+    const resource = fileResource(record);
+    if (resource) pushResource(resources, numberer, resource);
+  }
+}
+
+function extractPostResources(
+  raw: unknown,
+  parsed: Record<string, unknown>,
+  resources: LarkMessageResource[],
+  numberer: LarkResourceNumberer,
+): void {
+  for (const post of getPostRecords(raw)) {
+    const blocks = Array.isArray(post.content) ? post.content : [];
+    for (const block of blocks) {
+      const nodes = Array.isArray(block) ? block : [block];
+      for (const node of nodes) collectPostNodeResource(node, resources, numberer);
+    }
+    for (const file of [parsed.files, post.files].flat()) {
+      const record = asRecord(file);
+      if (record && getString(record, "file_key")) {
+        const resource = fileResource(record);
+        if (resource) pushResource(resources, numberer, resource);
+      }
+    }
+  }
+}
+
+function extractResources(
+  msgType: string,
+  raw: unknown,
+): { resources: LarkMessageResource[]; numberer: LarkResourceNumberer } {
+  const numberer = createLarkResourceNumberer();
+  const resources: LarkMessageResource[] = [];
+  const parsed = parseLarkResourceContent(raw);
+  if (!parsed) return { resources, numberer };
+
+  if (msgType === "image") {
+    const key = getString(parsed, "image_key");
+    if (key) pushResource(resources, numberer, { type: "image", key, name: `${key}.jpg` });
+  } else if (msgType === "file") {
+    const resource = fileResource(parsed);
+    if (resource) pushResource(resources, numberer, resource);
+  } else if (msgType === "media") {
+    const resource = mediaResource(parsed);
+    if (resource) pushResource(resources, numberer, resource);
+  } else if (msgType === "post") {
+    extractPostResources(raw, parsed, resources, numberer);
+  } else if (msgType === "interactive") {
+    walkCardImages(parsed, resources, numberer);
+  }
+  return { resources, numberer };
 }
 
 function parsePostAtText(
@@ -232,7 +433,11 @@ function parsePostAtText(
   return label.startsWith("@") ? label : `@${label}`;
 }
 
-function parsePostNodeText(node: unknown, mentions: NormalizedLarkMention[]): string {
+function parsePostNodeText(
+  node: unknown,
+  mentions: NormalizedLarkMention[],
+  numberer: LarkResourceNumberer,
+): string {
   const record = asRecord(node);
   if (!record) return "";
   const text = typeof record.text === "string" ? record.text : "";
@@ -245,19 +450,35 @@ function parsePostNodeText(node: unknown, mentions: NormalizedLarkMention[]): st
   }
   if (record.tag === "img") {
     const imageKey = getString(record, "image_key");
-    return imageKey ? `[image: ${imageKey}]` : "[image]";
+    return imageKey
+      ? resourcePlaceholder({ type: "image", key: imageKey, name: `${imageKey}.jpg` }, numberer)
+      : "[图片]";
+  }
+  if (record.tag === "file") {
+    const resource = fileResource(record);
+    if (resource) return resourcePlaceholder(resource, numberer, resource.name !== resource.key);
+    const fileName = getString(record, "file_name");
+    return fileName ? `[文件: ${fileName}]` : "[文件]";
+  }
+  if (record.tag === "media") {
+    const resource = mediaResource(record);
+    return resource ? resourcePlaceholder(resource, numberer) : "[视频]";
   }
   return "";
 }
 
-function renderPostText(post: Record<string, unknown>, mentions: NormalizedLarkMention[]): string {
+function renderPostText(
+  post: Record<string, unknown>,
+  mentions: NormalizedLarkMention[],
+  numberer: LarkResourceNumberer,
+): string {
   const lines: string[] = [];
   const title = getString(post, "title");
   if (title) lines.push(title);
   if (Array.isArray(post.content)) {
     for (const row of post.content) {
       if (!Array.isArray(row)) continue;
-      const text = row.map((node) => parsePostNodeText(node, mentions)).join("");
+      const text = row.map((node) => parsePostNodeText(node, mentions, numberer)).join("");
       lines.push(text);
     }
   }
@@ -269,14 +490,19 @@ function parsePostContent(
   raw: unknown,
 ): NormalizedLarkMessageContent {
   const explicitMentions = getMentions(message);
+  const { resources, numberer } = extractResources("post", raw);
   for (const post of getPostRecords(raw)) {
     const mentions = [...(explicitMentions ?? [])];
-    const text = renderPostText(post, mentions);
+    const text = renderPostText(post, mentions, numberer);
     if (text.trim()) {
-      return { text, mentions: explicitMentions || mentions.length > 0 ? mentions : undefined };
+      return {
+        text,
+        mentions: explicitMentions || mentions.length > 0 ? mentions : undefined,
+        resources: resources.length > 0 ? resources : undefined,
+      };
     }
   }
-  return { text: "[post]", mentions: explicitMentions };
+  return { text: "[post]", mentions: explicitMentions, resources: undefined };
 }
 
 function truncateTopicName(text: string): string {
@@ -403,6 +629,51 @@ function getMentions(message: Record<string, unknown>): NormalizedLarkMention[] 
     .filter((mention): mention is NormalizedLarkMention => mention !== null);
 }
 
+const SUPPORTED_LARK_MESSAGE_TYPES = new Set([
+  "text",
+  "post",
+  "interactive",
+  "merge_forward",
+  "image",
+  "file",
+  "media",
+]);
+
+function parseEventMessageContent(
+  message: Record<string, unknown>,
+  messageType: string | null,
+  rawContent: string | null,
+): {
+  text: string | null;
+  mentions: NormalizedLarkMention[] | undefined;
+  resources?: LarkMessageResource[];
+} {
+  if (messageType === "post") {
+    return parsePostContent(message, message.content);
+  }
+  if (messageType === "interactive") {
+    const extracted = extractResources("interactive", rawContent);
+    return {
+      text: parseLarkInteractiveCardText(rawContent),
+      mentions: getMentions(message),
+      resources: extracted.resources.length > 0 ? extracted.resources : undefined,
+    };
+  }
+  if (messageType === "image" || messageType === "file" || messageType === "media") {
+    const extracted = extractResources(messageType, rawContent);
+    return {
+      text: resourceMessageText(messageType, extracted.resources, extracted.numberer),
+      mentions: getMentions(message),
+      resources: extracted.resources.length > 0 ? extracted.resources : undefined,
+    };
+  }
+  return {
+    text:
+      parseContentText(rawContent) ?? (messageType === "merge_forward" ? "[merge_forward]" : null),
+    mentions: getMentions(message),
+  };
+}
+
 export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessageEvent | null {
   const root = asRecord(event);
   if (!root) {
@@ -414,28 +685,13 @@ export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessage
     return null;
   }
   const messageType = getStringByKeys(message, ["message_type", "messageType"]);
-  if (
-    messageType &&
-    messageType !== "text" &&
-    messageType !== "post" &&
-    messageType !== "interactive" &&
-    messageType !== "merge_forward"
-  ) {
+  if (messageType && !SUPPORTED_LARK_MESSAGE_TYPES.has(messageType)) {
     return null;
   }
   const identity = getMessageIdentity(message);
   const rawContent = getString(message, "content");
-  const postContent = messageType === "post" ? parsePostContent(message, message.content) : null;
-  let text: string | null;
-  if (postContent) {
-    text = postContent.text;
-  } else if (messageType === "interactive") {
-    text = parseLarkInteractiveCardText(rawContent);
-  } else {
-    text =
-      parseContentText(rawContent) ?? (messageType === "merge_forward" ? "[merge_forward]" : null);
-  }
-  if (!identity.chatId || !identity.messageId || !text) {
+  const content = parseEventMessageContent(message, messageType, rawContent);
+  if (!identity.chatId || !identity.messageId || !content.text) {
     return null;
   }
   const sender = getSenderParts(root);
@@ -454,10 +710,11 @@ export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessage
     senderAppId: getStringByKeys(sender.senderId, ["app_id", "appId"]),
     senderType: sender.senderType,
     displayName: sender.displayName,
-    topicName: getTopicName(message, text),
-    text,
+    topicName: getTopicName(message, content.text),
+    text: content.text,
     createTime: getNumberByKeys(message, ["create_time", "createTime"]),
-    mentions: postContent ? postContent.mentions : getMentions(message),
+    mentions: content.mentions,
+    resources: content.resources,
   };
 }
 
@@ -812,6 +1069,36 @@ export function formatLarkUserPrompt(event: NormalizedLarkMessageEvent): string 
   return `Message from Lark user ${event.displayName} in chat ${event.chatId} (${event.topicName}):\n\n${event.text}`;
 }
 
+export interface LarkAttachmentHint {
+  type: "image" | "file" | "video";
+  path: string;
+  mimeType?: string;
+}
+
+/** Emit the downloaded-attachment block whose per-type numbering matches the
+ *  `[图片 N]` / `[文件 N]` / `[视频 N]` placeholders already rendered in the text. */
+export function formatLarkAttachmentsHint(attachments: LarkAttachmentHint[]): string {
+  if (attachments.length === 0) {
+    return "";
+  }
+  let imageN = 0;
+  let fileN = 0;
+  let videoN = 0;
+  const items = attachments.map((attachment) => {
+    let n: number;
+    if (attachment.type === "image") {
+      n = ++imageN;
+    } else if (attachment.type === "video") {
+      n = ++videoN;
+    } else {
+      n = ++fileN;
+    }
+    const mime = attachment.mimeType ? ` mime_type="${xmlEscape(attachment.mimeType)}"` : "";
+    return `  <${attachment.type} n="${n}" path="${xmlEscape(attachment.path)}"${mime} />`;
+  });
+  return `<attachments hint="使用 Read 工具查看，序号与正文中的 [图片 N] / [文件 N] / [视频 N] 占位符对应">\n${items.join("\n")}\n</attachments>`;
+}
+
 export function formatLarkCollaborationPrompt(input: LarkCollaborationPromptInput): string {
   const addressedBots = input.addressedBots ?? [];
   const currentBotName = input.currentBotName
@@ -1054,22 +1341,51 @@ function createTimeOf(message: Record<string, unknown>): number | null {
   return getNumberByKeys(message, ["create_time", "createTime"]);
 }
 
+function resourceMessageText(
+  msgType: string,
+  resources: LarkMessageResource[],
+  numberer: LarkResourceNumberer,
+): string {
+  const resource = resources[0];
+  if (msgType === "image") return resource ? resourcePlaceholder(resource, numberer) : "[图片]";
+  if (msgType === "media") return resource ? resourcePlaceholder(resource, numberer) : "[视频]";
+  if (msgType === "file") {
+    return resource
+      ? resourcePlaceholder(resource, numberer, resource.name !== resource.key)
+      : "[文件]";
+  }
+  return "";
+}
+
 function parseApiMessageContent(message: Record<string, unknown>): NormalizedLarkMessageContent {
   const msgType = getStringByKeys(message, ["msg_type", "message_type", "messageType"]) ?? "text";
   const body = getRecord(message, "body") ?? {};
   const rawContent = getString(body, "content") ?? getString(message, "content");
   const mentions = getMentions(message);
   if (msgType === "interactive") {
-    return { text: parseLarkInteractiveCardText(rawContent), mentions };
+    const { resources } = extractResources("interactive", rawContent);
+    return {
+      text: parseLarkInteractiveCardText(rawContent),
+      mentions,
+      resources: resources.length > 0 ? resources : undefined,
+    };
   }
   if (msgType === "post") {
     return parsePostContent(message, body.content ?? message.content);
+  }
+  if (msgType === "image" || msgType === "file" || msgType === "media") {
+    const { resources, numberer } = extractResources(msgType, rawContent);
+    return {
+      text: resourceMessageText(msgType, resources, numberer),
+      mentions,
+      resources: resources.length > 0 ? resources : undefined,
+    };
   }
   const text = parseContentText(rawContent);
   if (text) {
     return { text, mentions };
   }
-  return { text: `[${msgType}]`, mentions };
+  return { text: `[${msgType}]`, mentions, resources: undefined };
 }
 
 function parseApiMessageText(message: Record<string, unknown>): string {
@@ -1084,7 +1400,7 @@ export function normalizeLarkApiMessage(
   if (!message) return null;
   const identity = getMessageIdentity(message);
   const messageId = identity.messageId ?? messageIdOf(message);
-  const { text, mentions } = parseApiMessageContent(message);
+  const { text, mentions, resources } = parseApiMessageContent(message);
   if (!messageId || !text) return null;
   const sender = getRecord(message, "sender") ?? {};
   const senderId = getRecord(sender, "sender_id") ?? getRecord(sender, "senderId") ?? {};
@@ -1118,6 +1434,7 @@ export function normalizeLarkApiMessage(
     text,
     createTime: createTimeOf(message),
     mentions,
+    resources,
   };
 }
 

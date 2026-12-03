@@ -1,4 +1,7 @@
 import path from "node:path";
+import type { Readable } from "node:stream";
+import { writePrivateFileAtomicSync } from "../../private-files.js";
+import { safeLarkTransportError } from "./lark-sdk-logger.js";
 import { LARK_RELAY_DISPATCH_TIMEOUT_MS } from "@getpaseo/client";
 import { PromptAdmission } from "../../agent/prompt-admission.js";
 import type pino from "pino";
@@ -52,6 +55,7 @@ import {
 import {
   enrichLarkMessageEventFromApiMessage,
   extractLarkUserMentionDirective,
+  formatLarkAttachmentsHint,
   formatLarkCollaborationPrompt,
   formatLarkSubstitutePrompt,
   formatLarkSubstituteReply,
@@ -63,6 +67,7 @@ import {
   routeLarkReplyBotMentions,
   splitLarkText,
   type LarkAddressedBot,
+  type LarkAttachmentHint,
   type LarkChatBot,
   type LarkSubstituteTrigger,
   type NormalizedLarkMessageEvent,
@@ -167,6 +172,7 @@ import type {
 const PAIRING_TTL_MS = 15 * 60 * 1000;
 const RECONNECT_EVENT_GRACE_MS = 5 * 60 * 1000;
 const THREAD_ACK_TEXT = "收到消息，处理中";
+const MAX_LARK_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const LARK_CHANNEL_SYSTEM_PROMPT = [
   "You are responding through Paseo's Lark channel.",
   "A user turn may contain an application-authored <lark_substitute_trigger> marker.",
@@ -180,6 +186,52 @@ function formatLarkProcessingError(error: unknown): string {
     return error.message;
   }
   return String(error);
+}
+
+function sniffImageMimeType(bytes: Buffer): string | undefined {
+  if (
+    bytes.length >= 8 &&
+    bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  ) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (bytes.length >= 6 && ["GIF87a", "GIF89a"].includes(bytes.toString("ascii", 0, 6))) {
+    return "image/gif";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.toString("ascii", 0, 4) === "RIFF" &&
+    bytes.toString("ascii", 8, 12) === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return undefined;
+}
+
+function safeLarkAttachmentFileName(name: string, key: string): string {
+  const sanitized = path
+    .basename(name)
+    .replace(/[\\/:*?"<>|\p{Cc}]/gu, "_")
+    .slice(0, 120)
+    .trim();
+  return sanitized || `${key}.bin`;
+}
+
+async function readLarkAttachmentStream(stream: Readable): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+    size += bytes.byteLength;
+    if (size > MAX_LARK_ATTACHMENT_BYTES) {
+      throw new Error(`Lark attachment exceeds the ${MAX_LARK_ATTACHMENT_BYTES} byte limit`);
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks);
 }
 
 export type LarkChannelRequest = Extract<
@@ -3064,8 +3116,17 @@ export class LarkChannelService {
     try {
       return await this.adapter.listChatBots(input.config, input.event.chatId);
     } catch (error) {
+      const err = safeLarkTransportError(error);
+      // User mention discovery can inspect a group before the bot is invited.
+      if (err.code === 232011) {
+        this.logger.debug(
+          { err, botId: input.botId, chatId: input.event.chatId },
+          "Lark bot discovery unavailable before joining chat",
+        );
+        return [];
+      }
       this.logger.warn(
-        { err: error, botId: input.botId, chatId: input.event.chatId },
+        { err, botId: input.botId, chatId: input.event.chatId },
         "Failed to discover Lark bots in chat",
       );
       return [];
@@ -3739,6 +3800,55 @@ export class LarkChannelService {
     }
   }
 
+  private async downloadLarkEventAttachments(
+    config: StoredLarkChannelConfig,
+    event: NormalizedLarkMessageEvent,
+  ): Promise<LarkAttachmentHint[]> {
+    const resources = event.resources ?? [];
+    if (resources.length === 0 || !this.adapter.downloadResource) return [];
+    const directory = path.join(
+      this.paseoHome,
+      "cache",
+      "lark-attachments",
+      config.appId ?? "unknown",
+      event.messageId,
+    );
+    const attachments: LarkAttachmentHint[] = [];
+    for (const resource of resources) {
+      try {
+        const apiType = resource.type === "video" ? "file" : resource.type;
+        const stream = await this.adapter.downloadResource(
+          config,
+          event.messageId,
+          resource.key,
+          apiType,
+        );
+        const bytes = await readLarkAttachmentStream(stream);
+        const filePath = path.join(
+          directory,
+          safeLarkAttachmentFileName(resource.name, resource.key),
+        );
+        writePrivateFileAtomicSync(filePath, bytes);
+        attachments.push({
+          type: resource.type,
+          path: filePath,
+          mimeType: resource.type === "image" ? sniffImageMimeType(bytes) : undefined,
+        });
+      } catch (error) {
+        this.logger.info(
+          {
+            messageId: event.messageId,
+            key: resource.key,
+            type: resource.type,
+            err: formatLarkProcessingError(error),
+          },
+          "Lark attachment download failed",
+        );
+      }
+    }
+    return attachments;
+  }
+
   private async formatEventPromptWithHistory(
     input: LarkEventPromptInput,
   ): Promise<{ prompt: string; invocationContext: LarkInvocationContext }> {
@@ -3781,12 +3891,15 @@ export class LarkChannelService {
       invocationContext,
       historyPrompt,
     );
+    const attachmentsHint = formatLarkAttachmentsHint(
+      await this.downloadLarkEventAttachments(input.config, input.event),
+    );
+    const finalPrompt = [this.addCollaborationPrompt(prompt, input), attachmentsHint]
+      .filter(Boolean)
+      .join("\n\n");
     return {
       invocationContext,
-      prompt: this.invocationContexts.appendPrompt(
-        this.addCollaborationPrompt(prompt, input),
-        invocationContext,
-      ),
+      prompt: this.invocationContexts.appendPrompt(finalPrompt, invocationContext),
     };
   }
 

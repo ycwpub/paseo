@@ -1,5 +1,6 @@
 import * as lark from "@larksuiteoapi/node-sdk";
 import { randomUUID } from "node:crypto";
+import type { Readable } from "node:stream";
 import type pino from "pino";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import {
@@ -147,6 +148,12 @@ export interface LarkChannelClientAdapter extends LarkTransportClientFeatures {
     messageId: string,
     options?: LarkMessageGetOptions,
   ): Promise<unknown[]>;
+  downloadResource?(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    key: string,
+    type: "file" | "image",
+  ): Promise<Readable>;
   listThreadMessages(
     config: StoredLarkChannelConfig,
     threadId: string,
@@ -893,6 +900,20 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     );
     assertSuccess(result);
     return messageListItems(result);
+  }
+
+  async downloadResource(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    key: string,
+    type: "file" | "image",
+  ): Promise<Readable> {
+    const client = createClient(config);
+    const result = await client.im.v1.messageResource.get({
+      path: { message_id: messageId, file_key: key },
+      params: { type },
+    });
+    return result.getReadableStream();
   }
 
   async listThreadMessages(

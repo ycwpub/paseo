@@ -125,8 +125,10 @@ function getLatestUnansweredMessages(
   return result;
 }
 
-function relayChatName(mode: LarkSubstituteMode, peerName: string): string {
-  return `${mode.name} · ${peerName || "私聊用户"}`.slice(0, 100);
+function relayChatName(substituteName: string | null, peerName: string): string {
+  const substitute = substituteName?.trim() || "替身用户";
+  const peer = peerName?.trim() || "私聊用户";
+  return `${substitute}, ${peer}`.slice(0, 100);
 }
 
 function formatPrivateScanFailure(error: unknown): string {
@@ -350,7 +352,16 @@ export class LarkSubstitutePrivatePoller {
       now: this.now(),
     });
     if (!matched) throw new Error("原消息不再命中当前替身名单或时间段配置");
-    await this.relayPrivateMessage(bot.config, mode, matched, oauth.openId, event, [], task.id);
+    await this.relayPrivateMessage(
+      bot.config,
+      mode,
+      matched,
+      oauth.openId,
+      oauth.displayName,
+      event,
+      [],
+      task.id,
+    );
   }
 
   private async observePrivateMessages(
@@ -403,6 +414,7 @@ export class LarkSubstitutePrivatePoller {
           mode,
           matched,
           authorizedUser.openId,
+          authorizedUser.name,
           candidate.latest,
           candidate.context,
         );
@@ -447,6 +459,7 @@ export class LarkSubstitutePrivatePoller {
     mode: LarkSubstituteMode,
     matchedMode: MatchedLarkSubstituteMode,
     authorizedUserOpenId: string,
+    authorizedName: string | null,
     source: NormalizedLarkMessageEvent,
     context: NormalizedLarkMessageEvent[],
     taskId?: string,
@@ -483,7 +496,14 @@ export class LarkSubstitutePrivatePoller {
         relay = null;
       }
       if (!relay) {
-        relay = await this.createRelay(config, mode, authorizedUserOpenId, source, token);
+        relay = await this.createRelay(
+          config,
+          mode,
+          authorizedUserOpenId,
+          authorizedName,
+          source,
+          token,
+        );
       }
       const send = this.options.adapter.sendTextWithResult;
       if (!send) throw new Error("当前飞书连接不支持创建替身私聊话题");
@@ -497,7 +517,14 @@ export class LarkSubstitutePrivatePoller {
         );
       } catch {
         this.store.remove(mode.id, source.openId);
-        relay = await this.createRelay(config, mode, authorizedUserOpenId, source, token);
+        relay = await this.createRelay(
+          config,
+          mode,
+          authorizedUserOpenId,
+          authorizedName,
+          source,
+          token,
+        );
         forwarded = await send.call(
           this.options.adapter,
           config,
@@ -522,6 +549,7 @@ export class LarkSubstitutePrivatePoller {
     config: StoredLarkChannelConfig,
     mode: LarkSubstituteMode,
     authorizedUserOpenId: string,
+    authorizedName: string | null,
     source: NormalizedLarkMessageEvent,
     token: string,
   ) {
@@ -531,7 +559,7 @@ export class LarkSubstitutePrivatePoller {
     const chatId = await this.options.adapter.createSubstituteRelayChat(
       config,
       {
-        name: relayChatName(mode, source.displayName),
+        name: relayChatName(authorizedName, source.displayName),
         authorizedUserOpenId,
         peerOpenId: source.openId,
         botAppId: config.appId,

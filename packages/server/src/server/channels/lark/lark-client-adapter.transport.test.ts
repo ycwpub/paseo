@@ -11,6 +11,8 @@ const sdk = vi.hoisted(() => ({
   handlers: {} as Record<string, (event: unknown) => Promise<unknown>>,
   request: vi.fn(),
   messageResourceGet: vi.fn(),
+  chatCreate: vi.fn(),
+  chatMembersCreate: vi.fn(),
 }));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   withUserAccessToken: (token: string) => ({ userAccessToken: token }),
@@ -22,6 +24,8 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
     request = sdk.request;
     im = {
       v1: {
+        chat: { create: sdk.chatCreate },
+        chatMembers: { create: sdk.chatMembersCreate },
         messageResource: {
           get: sdk.messageResourceGet,
         },
@@ -55,12 +59,103 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ code: 0, data: { message_id: "om-1", card_id: "card-1" } });
   sdk.messageResourceGet.mockReset();
+  sdk.chatCreate.mockReset().mockResolvedValue({ code: 0, data: { chat_id: "oc-created" } });
+  sdk.chatMembersCreate.mockReset().mockResolvedValue({ code: 0 });
 });
 function adapter() {
   return new OfficialLarkChannelClientAdapter({ logger: pino({ level: "silent" }) });
 }
 
 describe("Official adapter transport and callback wiring", () => {
+  const relayInput = {
+    name: "袁昌旺, 王旭宇",
+    authorizedUserOpenId: "ou-owner",
+    peerOpenId: "ou-peer",
+    botAppId: "app-1",
+  };
+
+  it("复用分页查询中双方用户均匹配的同名群，不重新创建", async () => {
+    sdk.request
+      .mockResolvedValueOnce({
+        code: 0,
+        data: {
+          items: [{ chat_id: "oc-other-name", name: "袁昌旺, 王旭宇 工作群" }],
+          has_more: true,
+          page_token: "next",
+        },
+      })
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ chat_id: "oc-existing", name: relayInput.name }], has_more: false },
+      })
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ member_id: "ou-owner" }], has_more: true, page_token: "members-next" },
+      })
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ member_id: "ou-peer" }], has_more: false },
+      });
+    expect(await adapter().createSubstituteRelayChat(config, relayInput, "user-token")).toBe(
+      "oc-existing",
+    );
+    expect(sdk.chatCreate).not.toHaveBeenCalled();
+    expect(sdk.request.mock.calls[1]![0].params).toMatchObject({ page_token: "next" });
+    expect(sdk.request.mock.calls[3]![0].params).toMatchObject({ page_token: "members-next" });
+    expect(sdk.request.mock.calls.every((call) => call[1]?.userAccessToken === "user-token")).toBe(
+      true,
+    );
+    expect(sdk.chatMembersCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: { chat_id: "oc-existing" },
+        data: { id_list: ["app-1"] },
+      }),
+      { userAccessToken: "user-token" },
+    );
+  });
+
+  it("同名群成员不匹配时创建新群，并保留指定名称与话题模式", async () => {
+    sdk.request
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ chat_id: "oc-wrong-peer", name: relayInput.name }], has_more: false },
+      })
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ member_id: "ou-owner" }, { member_id: "ou-other" }], has_more: false },
+      });
+    expect(await adapter().createSubstituteRelayChat(config, relayInput, "user-token")).toBe(
+      "oc-created",
+    );
+    expect(sdk.chatCreate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ name: relayInput.name, group_message_type: "thread" }),
+      }),
+      { userAccessToken: "user-token" },
+    );
+    expect(sdk.chatMembersCreate).not.toHaveBeenCalled();
+  });
+
+  it("查找群失败时不创建新群", async () => {
+    sdk.request.mockResolvedValue({ code: 99991679, msg: "permission denied" });
+    await expect(
+      adapter().createSubstituteRelayChat(config, relayInput, "user-token"),
+    ).rejects.toThrow();
+    expect(sdk.chatCreate).not.toHaveBeenCalled();
+  });
+
+  it("同一对用户并发请求只查找和创建一次", async () => {
+    sdk.request.mockResolvedValue({ code: 0, data: { items: [], has_more: false } });
+    const client = adapter();
+    const chats = await Promise.all([
+      client.createSubstituteRelayChat(config, relayInput, "user-token"),
+      client.createSubstituteRelayChat(config, relayInput, "user-token"),
+    ]);
+    expect(chats).toEqual(["oc-created", "oc-created"]);
+    expect(sdk.request).toHaveBeenCalledTimes(1);
+    expect(sdk.chatCreate).toHaveBeenCalledTimes(1);
+  });
+
   it("binds mention search and source recovery to the same application's user token", async () => {
     const source = { message_id: "om-user", chat_id: "oc-new" };
     sdk.request.mockImplementation(async (input: { url: string }) => ({

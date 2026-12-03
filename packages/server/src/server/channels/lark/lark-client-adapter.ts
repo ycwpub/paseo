@@ -20,6 +20,7 @@ import {
 import { resolveLarkDirectoryUserIdentity } from "./lark-directory-user-resolution.js";
 import { collectLarkPrivateMessageIds } from "./lark-private-message-search-windows.js";
 import { searchLarkUserMentions } from "./lark-user-mention-search.js";
+import { LarkSubstituteRelayChats } from "./lark-substitute-relay-chat.js";
 import { createLarkSdkLogger, safeLarkTransportError } from "./lark-sdk-logger.js";
 import { createLarkSdkHttp } from "./lark-sdk-http.js";
 import {
@@ -288,6 +289,8 @@ function messageListItems(result: { data?: { items?: unknown[] } }): unknown[] {
 }
 
 export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapter {
+  private readonly substituteRelayChats = new LarkSubstituteRelayChats();
+
   private readonly logger: pino.Logger;
 
   constructor(options: { logger: pino.Logger }) {
@@ -544,30 +547,12 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     },
     userAccessToken: string,
   ): Promise<string> {
-    const client = createClient(config);
-    try {
-      const result = await client.im.v1.chat.create(
-        {
-          params: {
-            user_id_type: "open_id",
-          },
-          data: {
-            name: input.name,
-            owner_id: input.authorizedUserOpenId,
-            user_id_list: [input.authorizedUserOpenId, input.peerOpenId],
-            bot_id_list: [input.botAppId],
-            group_message_type: "thread",
-          },
-        },
-        lark.withUserAccessToken(userAccessToken),
-      );
-      assertSuccess(result);
-      const chatId = result.data?.chat_id?.trim();
-      if (!chatId) throw new Error("飞书创建替身私聊转发群未返回 chat_id");
-      return chatId;
-    } catch (error) {
-      throw describeLarkError(error);
-    }
+    return this.substituteRelayChats.resolve(
+      createClient(config),
+      input,
+      userAccessToken,
+      config.domain,
+    );
   }
 
   async searchGroupMentionsAsUser(

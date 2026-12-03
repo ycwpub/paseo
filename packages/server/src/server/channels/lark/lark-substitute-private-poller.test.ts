@@ -167,6 +167,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     expect(adapter.createSubstituteRelayChat).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
+        name: "授权用户, 咨询用户",
         authorizedUserOpenId: "ou_owner",
         peerOpenId: "ou_peer",
         botAppId: "cli_test",

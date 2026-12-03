@@ -55,6 +55,10 @@ export class LarkSubstituteDebouncer {
     }
   }
 
+  hasTask(taskId: string): boolean {
+    return [...this.pending.values()].some((pending) => pending.taskId === taskId);
+  }
+
   cancelMode(modeId: string): void {
     for (const [key, pending] of this.pending) {
       if (!key.startsWith(`${modeId}:`)) continue;

@@ -92,6 +92,36 @@ function harness() {
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it("holds drafts and permissions until a substitute answer is accepted for delivery", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "oauth", (text) => text, true);
+    h.manager.getPendingPermissions.mockReturnValue([
+      { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
+    ]);
+    await h.bridge.handleAgentEvent({
+      type: "agent_state",
+      agent: { id: "agent", lifecycle: "running" } as ManagedAgent,
+    });
+    await h.timeline("candidate answer");
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+    expect(h.adapter.createCard).not.toHaveBeenCalled();
+    expect(await h.bridge.complete("agent", "accepted answer", "source")).toMatchObject({
+      messageId: "owned",
+    });
+    expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+    await h.bridge.close();
+  });
+
+  it("discards a rejected substitute without delivering its draft or permissions", async () => {
+    const h = harness();
+    h.bridge.register(h.context(), "root", "oauth", (text) => text, true);
+    await h.timeline("partial answer");
+    await h.bridge.discard("agent", false, "source");
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+    expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
+    await h.bridge.close();
+  });
+
   it.each(["commit", "rollback"] as const)(
     "defers permission state until staged binding %s",
     async (outcome) => {

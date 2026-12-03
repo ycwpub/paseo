@@ -23,6 +23,7 @@ interface InvocationReply {
   finishing: boolean;
   canceled: boolean;
   streamingDisabled: boolean;
+  deliveryDeferred: boolean;
   deliveryChatId?: string;
   stagedEvents?: AgentManagerEvent[];
 }
@@ -82,7 +83,7 @@ export class LarkChannelTransport {
       },
       resolveBindings: (agentId) => {
         const reply = this.invocations.get(agentId);
-        if (!reply || reply.finishing || !this.isLive(reply)) return [];
+        if (!reply || reply.finishing || reply.deliveryDeferred || !this.isLive(reply)) return [];
         const config = options.config(reply.context.receivingBotId);
         const userOpenId = options.authorizedOpenId(reply.context, reply.owner);
         return config &&
@@ -111,8 +112,17 @@ export class LarkChannelTransport {
     replyMessageId: string,
     owner: InvocationReply["owner"],
     formatDraft?: InvocationReply["formatDraft"],
+    deliveryDeferred = false,
   ): boolean {
-    const registration = this.stage(context, replyMessageId, owner, formatDraft);
+    const registration = this.stage(
+      context,
+      replyMessageId,
+      owner,
+      formatDraft,
+      undefined,
+      false,
+      deliveryDeferred,
+    );
     if (!registration) return false;
     void registration.commit({ acceptSameTurn: false });
     return true;
@@ -126,6 +136,7 @@ export class LarkChannelTransport {
     replayEvent: (event: AgentManagerEvent) => Promise<void> = (event) =>
       this.handleAgentEvent(event),
     detachReplay = false,
+    deliveryDeferred = false,
   ): LarkTransportRegistration | null {
     if (!context.agentId || this.closed) return null;
     for (const [agentId, entry] of this.invocations) {
@@ -143,6 +154,7 @@ export class LarkChannelTransport {
       finishing: false,
       canceled: false,
       streamingDisabled: false,
+      deliveryDeferred,
       stagedEvents: [],
       // Registration precedes the new prompt, so the foreground turn still belongs to its predecessor.
       previousTurnId:
@@ -345,6 +357,7 @@ export class LarkChannelTransport {
       event.event.type !== "timeline" ||
       event.event.item.type !== "assistant_message" ||
       !reply.formatDraft ||
+      reply.deliveryDeferred ||
       reply.streamingDisabled
     )
       return;
@@ -426,6 +439,7 @@ export class LarkChannelTransport {
       return context && this.sourceRevoked(context) ? null : undefined;
     }
     reply.finishing = true;
+    reply.deliveryDeferred = false;
     if (destination) {
       reply.deliveryChatId = destination.chatId;
       reply.replyMessageId = destination.replyMessageId;

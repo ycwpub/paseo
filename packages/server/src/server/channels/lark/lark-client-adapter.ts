@@ -18,6 +18,7 @@ import {
 } from "./lark-api-request.js";
 import { resolveLarkDirectoryUserIdentity } from "./lark-directory-user-resolution.js";
 import { collectLarkPrivateMessageIds } from "./lark-private-message-search-windows.js";
+import { searchLarkUserMentions } from "./lark-user-mention-search.js";
 import { createLarkSdkLogger, safeLarkTransportError } from "./lark-sdk-logger.js";
 import { createLarkSdkHttp } from "./lark-sdk-http.js";
 import {
@@ -125,10 +126,21 @@ export interface LarkChannelClientAdapter extends LarkTransportClientFeatures {
     options: LarkUserMessageSearchOptions,
     userAccessToken: string,
   ): Promise<unknown[]>;
+  searchGroupMentionsAsUser?(
+    config: StoredLarkChannelConfig,
+    options: LarkUserMessageSearchOptions,
+    authorizedUserOpenId: string,
+    userAccessToken: string,
+  ): Promise<unknown[]>;
   getMessage(
     config: StoredLarkChannelConfig,
     messageId: string,
     options?: LarkMessageGetOptions,
+  ): Promise<unknown | null>;
+  getMessageAsUser?(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    userAccessToken: string,
   ): Promise<unknown | null>;
   getMessageItems?(
     config: StoredLarkChannelConfig,
@@ -551,6 +563,24 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     }
   }
 
+  async searchGroupMentionsAsUser(
+    config: StoredLarkChannelConfig,
+    options: LarkUserMessageSearchOptions,
+    authorizedUserOpenId: string,
+    userAccessToken: string,
+  ): Promise<unknown[]> {
+    const client = createClient(config);
+    try {
+      return await searchLarkUserMentions(
+        (input) => client.request(input, lark.withUserAccessToken(userAccessToken)),
+        options,
+        authorizedUserOpenId,
+      );
+    } catch (error) {
+      throw describeLarkError(error);
+    }
+  }
+
   async searchPrivateMessagesAsUser(
     config: StoredLarkChannelConfig,
     options: LarkUserMessageSearchOptions,
@@ -827,6 +857,29 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     return (await this.getMessageItems(config, messageId, options))[0] ?? null;
   }
 
+  async getMessageAsUser(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    userAccessToken: string,
+  ): Promise<unknown | null> {
+    const client = createClient(config);
+    try {
+      return await withLarkRateLimitRetry(async () => {
+        const result = await client.request(
+          {
+            method: "GET",
+            url: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
+            params: { user_id_type: "open_id", with_sender_name: true },
+          },
+          lark.withUserAccessToken(userAccessToken),
+        );
+        assertSuccess(result);
+        return messageListItems(result)[0] ?? null;
+      });
+    } catch (error) {
+      throw describeLarkError(error);
+    }
+  }
   async getMessageItems(
     config: StoredLarkChannelConfig,
     messageId: string,

@@ -12,6 +12,7 @@ const sdk = vi.hoisted(() => ({
   request: vi.fn(),
 }));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
+  withUserAccessToken: (token: string) => ({ userAccessToken: token }),
   defaultHttpInstance: { request: sdk.request },
   Domain: { Feishu: "feishu", Lark: "lark" },
   AppType: { SelfBuild: 0 },
@@ -51,6 +52,45 @@ function adapter() {
 }
 
 describe("Official adapter transport and callback wiring", () => {
+  it("binds mention search and source recovery to the same application's user token", async () => {
+    const source = { message_id: "om-user", chat_id: "oc-new" };
+    sdk.request.mockImplementation(async (input: { url: string }) => ({
+      code: 0,
+      data: { items: input.url.endsWith("/search") ? [{ id: "om-user" }] : [source] },
+    }));
+    const client = adapter();
+    expect(
+      await client.searchGroupMentionsAsUser(
+        config,
+        { startTime: 1000, endTime: 2000 },
+        "ou-me",
+        "user-token",
+      ),
+    ).toEqual([source]);
+    expect(await client.getMessageAsUser(config, "om-user", "user-token")).toEqual(source);
+    expect(sdk.request).toHaveBeenCalledTimes(3);
+    expect(sdk.request.mock.calls.every((call) => call[1]?.userAccessToken === "user-token")).toBe(
+      true,
+    );
+    expect(sdk.clients.every((options) => options.appId === config.appId)).toBe(true);
+  });
+
+  it("sanitizes source recovery failures before they reach task diagnostics", async () => {
+    sdk.request.mockRejectedValue({
+      response: { status: 401, data: { code: 99991672, msg: "Authorization Bearer TOKEN_VALUE" } },
+      config: { headers: { Authorization: "Bearer TOKEN_VALUE" } },
+    });
+    let failure: unknown;
+    try {
+      await adapter().getMessageAsUser(config, "om-user", "user-token");
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect(JSON.stringify(failure)).not.toContain("TOKEN_VALUE");
+    expect(String(failure)).not.toContain("TOKEN_VALUE");
+  });
+
   it("honors descending recent-history order for both containers", async () => {
     sdk.request.mockResolvedValue({ code: 0, data: { items: [] } });
     const client = adapter();

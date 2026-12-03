@@ -176,6 +176,109 @@ function parseContentText(raw: string | null): string | null {
   }
 }
 
+function getPostRecords(raw: unknown): Record<string, unknown>[] {
+  let parsed: unknown = raw;
+  try {
+    if (typeof raw === "string") parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const record = asRecord(parsed);
+  if (!record) return [];
+  const post = getRecord(record, "post") ?? record;
+  if (getString(post, "title") || Array.isArray(post.content)) return [post];
+  const locales = Object.keys(post).filter((key) => /^[a-z]{2}_[a-z]{2}$/i.test(key));
+  return [...new Set(["zh_cn", "en_us", ...locales])]
+    .map((locale) => getRecord(post, locale))
+    .filter((candidate): candidate is Record<string, unknown> => candidate !== null);
+}
+
+interface NormalizedLarkMessageContent {
+  text: string;
+  mentions: NormalizedLarkMention[] | undefined;
+}
+
+function parsePostAtText(
+  record: Record<string, unknown>,
+  mentions: NormalizedLarkMention[],
+): string {
+  const id = getString(record, "user_id");
+  const name = getString(record, "user_name");
+  const suppliedIdType = getStringByKeys(record, ["id_type", "idType"]);
+  let idType = suppliedIdType;
+  if (!idType && id?.startsWith("ou_")) idType = "open_id";
+  const hasIdentity =
+    id &&
+    id !== "all" &&
+    !id.startsWith("@") &&
+    ["open_id", "user_id", "app_id"].includes(idType ?? "");
+  const candidate = hasIdentity ? normalizeMention({ id, id_type: idType, name }) : null;
+  const mention =
+    mentions.find(
+      (item) =>
+        (id !== null && item.key === id) ||
+        (!suppliedIdType &&
+          id !== null &&
+          (item.openId === id || item.userId === id || item.appId === id)) ||
+        (candidate?.openId && item.openId === candidate.openId) ||
+        (candidate?.userId && item.userId === candidate.userId) ||
+        (candidate?.appId && item.appId === candidate.appId),
+    ) ?? candidate;
+  if (mention && !mentions.includes(mention)) {
+    mentions.push(mention);
+  }
+  const label = name ?? mention?.name ?? id;
+  if (!label) return "";
+  return label.startsWith("@") ? label : `@${label}`;
+}
+
+function parsePostNodeText(node: unknown, mentions: NormalizedLarkMention[]): string {
+  const record = asRecord(node);
+  if (!record) return "";
+  const text = typeof record.text === "string" ? record.text : "";
+  if (record.tag === "text") return text;
+  if (record.tag === "at") return parsePostAtText(record, mentions);
+  if (record.tag === "a") {
+    const href = getString(record, "href");
+    if (!href) return text;
+    return text ? `[${text}](${href})` : href;
+  }
+  if (record.tag === "img") {
+    const imageKey = getString(record, "image_key");
+    return imageKey ? `[image: ${imageKey}]` : "[image]";
+  }
+  return "";
+}
+
+function renderPostText(post: Record<string, unknown>, mentions: NormalizedLarkMention[]): string {
+  const lines: string[] = [];
+  const title = getString(post, "title");
+  if (title) lines.push(title);
+  if (Array.isArray(post.content)) {
+    for (const row of post.content) {
+      if (!Array.isArray(row)) continue;
+      const text = row.map((node) => parsePostNodeText(node, mentions)).join("");
+      lines.push(text);
+    }
+  }
+  return lines.join("\n");
+}
+
+function parsePostContent(
+  message: Record<string, unknown>,
+  raw: unknown,
+): NormalizedLarkMessageContent {
+  const explicitMentions = getMentions(message);
+  for (const post of getPostRecords(raw)) {
+    const mentions = [...(explicitMentions ?? [])];
+    const text = renderPostText(post, mentions);
+    if (text.trim()) {
+      return { text, mentions: explicitMentions || mentions.length > 0 ? mentions : undefined };
+    }
+  }
+  return { text: "[post]", mentions: explicitMentions };
+}
+
 function truncateTopicName(text: string): string {
   const singleLine = text.replace(/\s+/g, " ").trim();
   if (singleLine.length <= MAX_TOPIC_NAME_CHARS) {
@@ -314,6 +417,7 @@ export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessage
   if (
     messageType &&
     messageType !== "text" &&
+    messageType !== "post" &&
     messageType !== "interactive" &&
     messageType !== "merge_forward"
   ) {
@@ -321,11 +425,16 @@ export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessage
   }
   const identity = getMessageIdentity(message);
   const rawContent = getString(message, "content");
-  const text =
-    messageType === "interactive"
-      ? parseLarkInteractiveCardText(rawContent)
-      : (parseContentText(rawContent) ??
-        (messageType === "merge_forward" ? "[merge_forward]" : null));
+  const postContent = messageType === "post" ? parsePostContent(message, message.content) : null;
+  let text: string | null;
+  if (postContent) {
+    text = postContent.text;
+  } else if (messageType === "interactive") {
+    text = parseLarkInteractiveCardText(rawContent);
+  } else {
+    text =
+      parseContentText(rawContent) ?? (messageType === "merge_forward" ? "[merge_forward]" : null);
+  }
   if (!identity.chatId || !identity.messageId || !text) {
     return null;
   }
@@ -348,7 +457,7 @@ export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessage
     topicName: getTopicName(message, text),
     text,
     createTime: getNumberByKeys(message, ["create_time", "createTime"]),
-    mentions: getMentions(message),
+    mentions: postContent ? postContent.mentions : getMentions(message),
   };
 }
 
@@ -945,18 +1054,26 @@ function createTimeOf(message: Record<string, unknown>): number | null {
   return getNumberByKeys(message, ["create_time", "createTime"]);
 }
 
-function parseApiMessageText(message: Record<string, unknown>): string {
+function parseApiMessageContent(message: Record<string, unknown>): NormalizedLarkMessageContent {
   const msgType = getStringByKeys(message, ["msg_type", "message_type", "messageType"]) ?? "text";
   const body = getRecord(message, "body") ?? {};
   const rawContent = getString(body, "content") ?? getString(message, "content");
+  const mentions = getMentions(message);
   if (msgType === "interactive") {
-    return parseLarkInteractiveCardText(rawContent);
+    return { text: parseLarkInteractiveCardText(rawContent), mentions };
+  }
+  if (msgType === "post") {
+    return parsePostContent(message, body.content ?? message.content);
   }
   const text = parseContentText(rawContent);
   if (text) {
-    return text;
+    return { text, mentions };
   }
-  return `[${msgType}]`;
+  return { text: `[${msgType}]`, mentions };
+}
+
+function parseApiMessageText(message: Record<string, unknown>): string {
+  return parseApiMessageContent(message).text;
 }
 
 export function normalizeLarkApiMessage(
@@ -967,7 +1084,7 @@ export function normalizeLarkApiMessage(
   if (!message) return null;
   const identity = getMessageIdentity(message);
   const messageId = identity.messageId ?? messageIdOf(message);
-  const text = parseApiMessageText(message);
+  const { text, mentions } = parseApiMessageContent(message);
   if (!messageId || !text) return null;
   const sender = getRecord(message, "sender") ?? {};
   const senderId = getRecord(sender, "sender_id") ?? getRecord(sender, "senderId") ?? {};
@@ -1000,7 +1117,7 @@ export function normalizeLarkApiMessage(
     topicName: getTopicName(message, text),
     text,
     createTime: createTimeOf(message),
-    mentions: getMentions(message),
+    mentions,
   };
 }
 

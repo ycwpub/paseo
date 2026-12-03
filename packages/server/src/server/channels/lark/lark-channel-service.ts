@@ -94,6 +94,10 @@ import {
   selectLarkSubstituteSupplementalEvents,
 } from "./lark-substitute-message-context.js";
 import {
+  collectLarkSubstituteGroupCategoryContext,
+  appendLarkSubstituteGroupCategoryContext,
+} from "./lark-substitute-group-category-context.js";
+import {
   matchLarkSubstituteMode,
   type MatchedLarkSubstituteMode,
 } from "./lark-substitute-rule-matcher.js";
@@ -109,6 +113,7 @@ import {
   type LarkPrivateSubstituteReplyPreparationInput,
 } from "./lark-substitute-private-poller.js";
 import { LarkSubstituteGroupPoller } from "./lark-substitute-group-poller.js";
+import { LarkSubstituteUserMentionPoller } from "./lark-substitute-user-mention-poller.js";
 import {
   hasGroupSubstituteAudienceAllowlist,
   hasPrivateSubstituteAudienceAllowlist,
@@ -296,6 +301,16 @@ interface PreparedLarkIncomingEvent {
   effectiveConfig: StoredLarkChannelConfig;
   botMentioned: boolean;
   substituteTrigger: LarkSubstituteTrigger | null;
+}
+
+interface LarkEventPromptInput {
+  botId: string;
+  config: StoredLarkChannelConfig;
+  event: NormalizedLarkMessageEvent;
+  threadId: string;
+  previousMentionAt: string | null;
+  participants: LarkMessageParticipants;
+  supplementalEvents: NormalizedLarkMessageEvent[];
 }
 
 function getSupplementalEvents(
@@ -552,6 +567,7 @@ export class LarkChannelService {
   private readonly privateSubstituteAnswerWaiter = new LarkPrivateSubstituteAnswerWaiter();
   private readonly substitutePrivatePoller: LarkSubstitutePrivatePoller | null;
   private readonly substituteGroupPoller: LarkSubstituteGroupPoller;
+  private readonly substituteUserMentionPoller: LarkSubstituteUserMentionPoller | null;
   private readonly incomingMessageObserver:
     | ((botId: string, event: NormalizedLarkMessageEvent) => Promise<void> | void)
     | null;
@@ -672,6 +688,69 @@ export class LarkChannelService {
       },
     });
     this.substituteReplySender = new LarkSubstituteReplySender(this.adapter);
+    this.substituteUserMentionPoller =
+      this.userOAuthService && this.adapter.searchGroupMentionsAsUser
+        ? new LarkSubstituteUserMentionPoller({
+            paseoHome: this.paseoHome,
+            logger: this.logger,
+            getAppId: (botId) => {
+              const config = this.store.getBot(botId)?.config;
+              return config?.enabled ? config.appId : null;
+            },
+            getAuthorizedUserOpenId: (botId) => {
+              const appId = this.store.getBot(botId)?.config.appId;
+              const status = appId ? this.userOAuthService?.getStatus(appId) : null;
+              return status?.authorized && status.appId === appId ? status.openId : null;
+            },
+            search: async (botId, window, openId) => {
+              const config = this.requireStoredBot(botId).config;
+              const token = await this.userOAuthService!.getValidUserAccessToken(config.appId!, [
+                "search:message",
+                "im:message:readonly",
+                "im:message.group_msg:get_as_user",
+              ]);
+              const messages = await this.adapter.searchGroupMentionsAsUser!(
+                config,
+                {
+                  startTime: Math.floor(window.start.getTime() / 1000),
+                  endTime: Math.ceil(window.end.getTime() / 1000),
+                },
+                openId,
+                token,
+              );
+              return messages.flatMap((message) => {
+                if (
+                  !message ||
+                  typeof message !== "object" ||
+                  !("chat_id" in message) ||
+                  typeof message.chat_id !== "string"
+                )
+                  throw new Error("群 @ 消息缺少 chat_id");
+                const event = normalizeLarkApiMessage(message, message.chat_id);
+                return event ? [{ ...event, chatType: "group" }] : [];
+              });
+            },
+            onMessage: (botId, event) =>
+              this.handleIncomingEvent(botId, event, { bypassReconnectCutoff: true }),
+            onFailure: (botIds, error) => {
+              for (const mode of this.listSubstituteModes()) {
+                if (!mode.enabled || !botIds.includes(mode.botId)) continue;
+                this.substituteTaskStore.recordOperationalFailure(
+                  {
+                    modeId: mode.id,
+                    modeName: mode.name,
+                    botId: mode.botId,
+                    source: "group_listener",
+                    stage: "group_scan",
+                    chatName: "授权用户群 @ 消息持续发现",
+                    error,
+                  },
+                  new Date().toISOString(),
+                );
+              }
+            },
+          })
+        : null;
     this.substituteGroupPoller = new LarkSubstituteGroupPoller({
       logger: this.logger,
       listChatMessages: (botId, chatId, window) => this.listChatMessages(botId, chatId, window),
@@ -962,6 +1041,7 @@ export class LarkChannelService {
     await this.userOAuthService.completeAuthorization(appId, codeOrCallbackUrl, state);
     const status = await this.hydrateUserOAuthStatus(appId);
     if (status.authorized) {
+      this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
       for (const mode of this.substituteModeStore.list()) {
         const bot = this.store.getBot(mode.botId);
         if (bot?.config.appId !== appId || !mode.enabled) continue;
@@ -993,6 +1073,8 @@ export class LarkChannelService {
     this.syncSubstituteProjectSkills();
     this.substitutePrivatePoller?.sync(this.substituteModeStore.list());
     this.substituteGroupPoller.sync(this.substituteModeStore.list());
+    this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
+    await this.restoreScheduledGroupSubstituteTasks();
     this.syncGroupMessageProcessorPolling();
     if (bots.length === 0) {
       this.emitStatusChanged();
@@ -1014,6 +1096,7 @@ export class LarkChannelService {
     this.substituteDebouncer.clear();
     this.substitutePrivatePoller?.stop();
     this.substituteGroupPoller.stop();
+    this.substituteUserMentionPoller?.stop();
     this.stopGroupMessageProcessorPolling();
     for (const subscription of this.subscriptions.values()) {
       subscription.close();
@@ -1037,6 +1120,7 @@ export class LarkChannelService {
     input: ConfigureLarkChannelStoreInput,
   ): Promise<ReturnType<LarkChannelService["getStatus"]>> {
     const storedBot = this.store.configure(input);
+    this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
     await this.startBot(storedBot);
     await this.refreshDirectoryUsers([storedBot]);
     await this.refreshDirectoryChats([storedBot]);
@@ -1087,6 +1171,7 @@ export class LarkChannelService {
     botId?: string,
   ): Promise<ReturnType<LarkChannelService["getStatus"]>> {
     const storedBot = this.store.setEnabled(botId, enabled);
+    this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
     if (!enabled) {
       this.closeSubscription(storedBot.id);
       this.setRuntime(storedBot.id, {
@@ -1099,6 +1184,7 @@ export class LarkChannelService {
     }
     if (!this.hasCredentials(storedBot.config)) {
       const disabledBot = this.store.setEnabled(storedBot.id, false);
+      this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
       this.closeSubscription(storedBot.id);
       this.setRuntime(storedBot.id, {
         connectionStatus: "error",
@@ -1333,8 +1419,36 @@ export class LarkChannelService {
             }),
           ),
         getAgent: (currentAgentId) => this.agentStorage.get(currentAgentId),
-        send: ({ botId, config, replyMessageId, text: replyText, mentionOpenId }) => {
-          if (!task || task.botId !== botId) return Promise.resolve(null);
+        send: async ({ botId, config, replyMessageId, text: replyText, mentionOpenId }) => {
+          if (!task || task.botId !== botId) return null;
+          const mode = this.substituteModeStore.get(task.modeId);
+          const authority = this.resolveSubstituteRedeliveryAuthority(task, config);
+          const canDeliver = () =>
+            !!mode &&
+            !!authority &&
+            this.hasSubstituteAuthority(
+              botId,
+              authority.appId,
+              mode.id,
+              authority.openId,
+              task.status !== "completed",
+            ) &&
+            !this.transport.sourceRevoked({
+              receivingBotId: botId,
+              receivingAppId: authority.appId,
+              chatId: task.chatId,
+              messageId: task.messageId,
+            });
+          // Initial decisions finish through handleCompletedAgentRelay. This command is redelivery.
+          if (
+            (task.status !== "completed" &&
+              !(task.status === "failed" && task.failureStage === "reply")) ||
+            !canDeliver()
+          )
+            return null;
+          if (task.source !== "private_scan" && authority?.chatType !== "p2p")
+            await this.ensureSubstituteBotInGroup(config, task.chatId, canDeliver);
+          if (!canDeliver()) return null;
           return this.transport.sendSubstituteReply(
             {
               botId,
@@ -1354,6 +1468,18 @@ export class LarkChannelService {
     );
     this.substituteAgentRedelivery.noteDelivered(agentId);
     return reply;
+  }
+
+  private resolveSubstituteRedeliveryAuthority(
+    task: LarkSubstituteTask,
+    config: StoredLarkChannelConfig,
+  ): { appId: string; openId: string; chatType?: "group" | "p2p" } | null {
+    const authority = this.substituteTaskStore.getDeliveryAuthority(task.id);
+    if (authority) return authority;
+    // Legacy completed tasks predate authority records; preserve their explicit resend.
+    if (task.status !== "completed" || !config.appId) return null;
+    const status = this.userOAuthService?.getStatus(config.appId);
+    return status?.openId ? { appId: config.appId, openId: status.openId } : null;
   }
 
   async scanSubstituteTasksNow(
@@ -1454,17 +1580,76 @@ export class LarkChannelService {
 
     const storedBot = this.store.getBot(task.botId);
     if (!storedBot) throw new Error("替身绑定的飞书机器人不存在");
-    const rawMessage = await this.adapter.getMessage(storedBot.config, task.messageId);
-    const event =
-      normalizeLarkApiMessage(rawMessage, `substitute-retry:${task.id}`) ??
-      createLarkSubstituteRetryEvent(task);
-    await this.handleIncomingEvent(task.botId, event, {
-      bypassSubstituteDelay: true,
-      bypassEventDedupe: true,
-      bypassReconnectCutoff: true,
-      modeId: task.modeId,
-      substituteTaskId: task.id,
-    });
+    const rawMessage =
+      task.source === "group_listener"
+        ? await this.readGroupSubstituteTaskMessage(storedBot.config, task.messageId)
+        : await this.adapter.getMessage(storedBot.config, task.messageId);
+    let event =
+      normalizeLarkApiMessage(rawMessage, task.chatId) ?? createLarkSubstituteRetryEvent(task);
+    const authority = this.substituteTaskStore.getDeliveryAuthority(task.id);
+    if (authority?.chatType) event = { ...event, chatType: authority.chatType };
+    await this.handleIncomingEvent(
+      task.botId,
+      task.source === "group_listener"
+        ? { ...event, eventId: `user-mention:${event.messageId}` }
+        : event,
+      {
+        bypassSubstituteDelay: true,
+        bypassEventDedupe: true,
+        bypassReconnectCutoff: true,
+        modeId: task.modeId,
+        substituteTaskId: task.id,
+      },
+    );
+  }
+
+  private async readGroupSubstituteTaskMessage(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+  ): Promise<unknown> {
+    if (!config.appId || !this.userOAuthService || !this.adapter.getMessageAsUser)
+      throw new Error("授权用户群消息恢复不可用");
+    const token = await this.userOAuthService.getValidUserAccessToken(config.appId, [
+      "im:message:readonly",
+      "im:message.group_msg:get_as_user",
+    ]);
+    const message = await this.adapter.getMessageAsUser(config, messageId, token);
+    if (!message) throw new Error("原群 @ 消息不可用");
+    return message;
+  }
+
+  private async restoreScheduledGroupSubstituteTasks(): Promise<void> {
+    for (const task of this.substituteTaskStore.list()) {
+      if (
+        task.source !== "group_listener" ||
+        task.status !== "pending" ||
+        !task.scheduledAt ||
+        this.substituteDebouncer.hasTask(task.id)
+      )
+        continue;
+      const mode = this.substituteModeStore.get(task.modeId);
+      const bot = this.store.getBot(task.botId);
+      if (!mode?.enabled || !bot?.config.enabled) continue;
+      try {
+        const raw = await this.readGroupSubstituteTaskMessage(bot.config, task.messageId);
+        const event = normalizeLarkApiMessage(raw, task.chatId);
+        if (!event) throw new Error("原群 @ 消息无法解析");
+        await this.handleIncomingEvent(
+          task.botId,
+          { ...event, eventId: `user-mention:${event.messageId}` },
+          {
+            bypassReconnectCutoff: true,
+          },
+        );
+      } catch (error) {
+        this.completeSubstituteTask(
+          task.id,
+          "failed",
+          formatLarkProcessingError(error),
+          "processing",
+        );
+      }
+    }
   }
 
   private async retrySubstituteOperationalFailure(
@@ -1475,6 +1660,9 @@ export class LarkChannelService {
     if (task.source === "private_scan") {
       if (!this.substitutePrivatePoller) throw new Error("替身私聊扫描不可用");
       await this.substitutePrivatePoller.runMode(mode);
+    } else if (task.source === "group_listener") {
+      if (!this.substituteUserMentionPoller) throw new Error("授权用户群 @ 消息持续发现不可用");
+      await this.substituteUserMentionPoller.runBot(mode.botId);
     } else {
       await this.substituteGroupPoller.runMode(mode);
     }
@@ -1573,78 +1761,17 @@ export class LarkChannelService {
       matchedMode,
       substituteTaskId,
       effectiveConfig,
-      botMentioned,
       substituteTrigger,
     } = prepared;
-    if (await this.enqueueGroupMessageProcessorEvents(botId, enrichedEvent, "listener")) {
+    if (
+      !enrichedEvent.eventId.startsWith("user-mention:") &&
+      (await this.enqueueGroupMessageProcessorEvents(botId, enrichedEvent, "listener"))
+    ) {
       return;
     }
-    if (
-      this.shouldIgnoreLarkRouting({
-        botId,
-        config: effectiveConfig,
-        event: enrichedEvent,
-        botIdentity,
-        botMentioned,
-        substituteTrigger,
-      })
-    ) {
+    if (this.shouldSkipPreparedEvent(botId, prepared, internal)) {
       this.completeSubstituteTask(substituteTaskId, "skipped");
       return;
-    }
-    const dedupeKey = getLarkEventDedupeKey(enrichedEvent);
-    if (
-      !internal.bypassEventDedupe &&
-      !this.store.claimIncomingEvent(botId, dedupeKey, new Date(now).toISOString())
-    ) {
-      this.logger.debug(
-        {
-          botId,
-          eventId: enrichedEvent.eventId,
-          messageId: enrichedEvent.messageId,
-        },
-        "Ignoring duplicate Lark message event",
-      );
-      this.completeSubstituteTask(substituteTaskId, "skipped");
-      return;
-    }
-    if (
-      !internal.bypassReconnectCutoff &&
-      this.reconnectEventCutoff !== null &&
-      enrichedEvent.createTime !== null &&
-      enrichedEvent.createTime < this.reconnectEventCutoff
-    ) {
-      this.logger.info(
-        {
-          botId,
-          eventId: enrichedEvent.eventId,
-          messageId: enrichedEvent.messageId,
-          createTime: enrichedEvent.createTime,
-          reconnectEventCutoff: this.reconnectEventCutoff,
-        },
-        "Ignoring stale Lark message replayed after reconnect",
-      );
-      this.completeSubstituteTask(substituteTaskId, "skipped");
-      return;
-    }
-    if (substituteTrigger && isLarkBotAuthoredMessage(enrichedEvent)) {
-      const claim = this.substituteBotLoopGuard.claimBotReply(enrichedEvent, now);
-      if (!claim.allowed) {
-        this.logger.warn(
-          {
-            botId,
-            chatId: enrichedEvent.chatId,
-            threadId: enrichedEvent.threadId,
-            rootMessageId: enrichedEvent.rootMessageId,
-            messageId: enrichedEvent.messageId,
-            botReplyCount: claim.count,
-            maxBotReplies: claim.maxReplies,
-          },
-          "Ignoring Lark substitute bot message because the reply chain reached its limit",
-        );
-        this.completeSubstituteTask(substituteTaskId, "skipped");
-        return;
-      }
     }
     const user = this.store.findAuthorizedUser(botId, {
       openId: enrichedEvent.openId,
@@ -1661,6 +1788,10 @@ export class LarkChannelService {
       trustedSubstituteRelay: internal.trustedSubstituteRelay === true,
     });
     if (!participants) {
+      if (substituteTrigger) {
+        this.completeSubstituteTask(substituteTaskId, "failed", "替身授权身份不可用", "processing");
+        return;
+      }
       const createdAt = new Date(now).toISOString();
       const expiresAt = new Date(now + PAIRING_TTL_MS).toISOString();
       const pairing = this.store.upsertPendingPairing(botId, {
@@ -1699,13 +1830,14 @@ export class LarkChannelService {
     }
     const { threadId, replyMessageId, createThreadOnReply } = thread;
     if (!this.isTargetConfigured(effectiveConfig)) {
-      await this.sendThreadTextSafe(
-        botId,
-        effectiveConfig,
-        replyMessageId,
-        "Lark is connected, but provider and workspace are not configured. Open Paseo Settings > Channels to choose a provider, model, and workspace.",
-        { mention: { openId: participants.mentionUserOpenId } },
-      );
+      if (!substituteTrigger)
+        await this.sendThreadTextSafe(
+          botId,
+          effectiveConfig,
+          replyMessageId,
+          "Lark is connected, but provider and workspace are not configured. Open Paseo Settings > Channels to choose a provider, model, and workspace.",
+          { mention: { openId: participants.mentionUserOpenId } },
+        );
       this.completeSubstituteTask(
         substituteTaskId,
         "failed",
@@ -1771,14 +1903,83 @@ export class LarkChannelService {
         bot: this.ensureRuntime(botId, config).bot,
       });
       this.emitStatusChanged();
-      await this.sendThreadTextSafe(
-        botId,
-        config,
-        replyMessageId,
-        `Paseo failed to process this message: ${message}`,
-        { mention: { openId: participants.mentionUserOpenId } },
-      );
+      if (!substituteTrigger)
+        await this.sendThreadTextSafe(
+          botId,
+          config,
+          replyMessageId,
+          `Paseo failed to process this message: ${message}`,
+          { mention: { openId: participants.mentionUserOpenId } },
+        );
     }
+  }
+
+  private shouldSkipPreparedEvent(
+    botId: string,
+    prepared: PreparedLarkIncomingEvent,
+    internal: LarkIncomingEventInternalOptions,
+  ): boolean {
+    const { event, botIdentity, botMentioned, substituteTrigger, effectiveConfig, receivedAt } =
+      prepared;
+    if (
+      this.shouldIgnoreLarkRouting({
+        botId,
+        config: effectiveConfig,
+        event,
+        botIdentity,
+        botMentioned,
+        substituteTrigger,
+      })
+    )
+      return true;
+    if (
+      !internal.bypassEventDedupe &&
+      !this.store.claimIncomingEvent(
+        botId,
+        getLarkEventDedupeKey(event),
+        new Date(receivedAt).toISOString(),
+      )
+    ) {
+      this.logger.debug(
+        { botId, eventId: event.eventId, messageId: event.messageId },
+        "Ignoring duplicate Lark message event",
+      );
+      return true;
+    }
+    if (
+      !internal.bypassReconnectCutoff &&
+      this.reconnectEventCutoff !== null &&
+      event.createTime !== null &&
+      event.createTime < this.reconnectEventCutoff
+    ) {
+      this.logger.info(
+        {
+          botId,
+          eventId: event.eventId,
+          messageId: event.messageId,
+          createTime: event.createTime,
+          reconnectEventCutoff: this.reconnectEventCutoff,
+        },
+        "Ignoring stale Lark message replayed after reconnect",
+      );
+      return true;
+    }
+    if (!substituteTrigger || !isLarkBotAuthoredMessage(event)) return false;
+    const claim = this.substituteBotLoopGuard.claimBotReply(event, receivedAt);
+    if (claim.allowed) return false;
+    this.logger.warn(
+      {
+        botId,
+        chatId: event.chatId,
+        threadId: event.threadId,
+        rootMessageId: event.rootMessageId,
+        messageId: event.messageId,
+        botReplyCount: claim.count,
+        maxBotReplies: claim.maxReplies,
+      },
+      "Ignoring Lark substitute bot message because the reply chain reached its limit",
+    );
+    return true;
   }
 
   private async preparePrivateSubstituteReply(
@@ -2333,13 +2534,25 @@ export class LarkChannelService {
       return null;
     }
     this.substituteBotLoopGuard.resetForHumanMessage(enrichedEvent);
-    const matchedMode = this.resolveMatchedSubstituteMode({
+    let matchedMode = this.resolveMatchedSubstituteMode({
       modeId: internal.modeId,
       matchedMode: internal.matchedSubstituteMode,
       botId,
       appId: config.appId,
       event: enrichedEvent,
     });
+    if (enrichedEvent.eventId.startsWith("user-mention:") && !matchedMode) return null;
+    if (matchedMode && !internal.substituteTaskId) {
+      const admission = this.claimSubstituteSource(
+        botId,
+        enrichedEvent,
+        matchedMode,
+        internal,
+        receivedAt,
+      );
+      if (!admission) return null;
+      ({ matchedMode, internal } = admission);
+    }
     const substituteTaskId =
       internal.substituteTaskId ??
       (matchedMode
@@ -2362,7 +2575,6 @@ export class LarkChannelService {
       this.substituteTaskStore.markRunning(substituteTaskId, new Date().toISOString());
     }
     const effectiveConfig = matchedMode ? withSubstituteModeTarget(config, matchedMode) : config;
-    await this.ensureSubstituteBotInGroupForEvent(config, enrichedEvent, matchedMode);
     const botMentioned = isLarkBotMentionEvent(enrichedEvent, botIdentity);
     const substituteTrigger = matchedMode
       ? createModeSubstituteTrigger(matchedMode, enrichedEvent)
@@ -2385,6 +2597,40 @@ export class LarkChannelService {
       effectiveConfig,
       botMentioned,
       substituteTrigger,
+    };
+  }
+
+  private claimSubstituteSource(
+    botId: string,
+    event: NormalizedLarkMessageEvent,
+    matchedMode: MatchedLarkSubstituteMode,
+    internal: LarkIncomingEventInternalOptions,
+    receivedAt: number,
+  ): { matchedMode: MatchedLarkSubstituteMode; internal: LarkIncomingEventInternalOptions } | null {
+    const existing = this.listSubstituteTasks(matchedMode.mode.id).find(
+      (task) => task.messageId === event.messageId,
+    );
+    if (!existing) {
+      return this.store.claimIncomingEvent(
+        botId,
+        `substitute:${event.messageId}`,
+        new Date(receivedAt).toISOString(),
+      )
+        ? { matchedMode, internal }
+        : null;
+    }
+    if (existing.status !== "pending" || this.substituteDebouncer.hasTask(existing.id)) return null;
+    // A persisted pending task has no timer after restart. Retain its original deadline.
+    const remainingSeconds = Math.max(
+      0,
+      ((existing.scheduledAt ? Date.parse(existing.scheduledAt) : receivedAt) - receivedAt) / 1000,
+    );
+    return {
+      matchedMode: {
+        ...matchedMode,
+        mode: { ...matchedMode.mode, delaySeconds: remainingSeconds },
+      },
+      internal: { ...internal, substituteTaskId: existing.id, bypassEventDedupe: true },
     };
   }
 
@@ -2537,6 +2783,9 @@ export class LarkChannelService {
             matchedSubstituteMode: matchedMode,
             supplementalEvents,
             substituteTaskId,
+            bypassReconnectCutoff:
+              internal.bypassReconnectCutoff ||
+              message.latestEvent.eventId.startsWith("user-mention:"),
           });
         } catch (error) {
           const failure = formatLarkProcessingError(error);
@@ -2579,6 +2828,13 @@ export class LarkChannelService {
       },
       now.toISOString(),
     );
+    const appId = this.store.getBot(botId)?.config.appId;
+    if (appId)
+      this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
+        appId,
+        openId: matchedMode.substituteUser.openId,
+        chatType: event.chatType?.toLowerCase() === "p2p" ? "p2p" : "group",
+      });
     return task.id;
   }
 
@@ -2741,7 +2997,15 @@ export class LarkChannelService {
       !canProcessLarkMessageParticipant(
         input.authorizedUser,
         senderBot,
-        input.trustedSubstituteRelay,
+        input.trustedSubstituteRelay ||
+          (!!input.substituteTrigger &&
+            !!input.config.appId &&
+            this.hasSubstituteAuthority(
+              input.botId,
+              input.config.appId,
+              input.substituteTrigger.modeId ?? "",
+              input.substituteTrigger.configuredTarget.openId,
+            )),
       )
     ) {
       return null;
@@ -2755,7 +3019,7 @@ export class LarkChannelService {
       addressedBots,
       userId: resolveLarkParticipantUserId(user, senderBot, input.event),
       userName: user?.displayName ?? input.event.displayName ?? null,
-      mentionUserOpenId,
+      mentionUserOpenId: input.substituteTrigger ? input.event.openId : mentionUserOpenId,
       userUnionId: user?.unionId ?? null,
       substituteTrigger: input.substituteTrigger,
     };
@@ -3078,6 +3342,7 @@ export class LarkChannelService {
         },
         (event) => this.handleAgentManagerEvent(event, true),
         true,
+        !!relay.substituteTrigger,
       );
       if (!registration) throw new LarkRelayQueueActionError("Lark source is no longer available");
       const result = await sendPromptToAgent({
@@ -3181,13 +3446,14 @@ export class LarkChannelService {
     };
     const target = this.resolveTarget(input.config, input.event, prompt, baseLabels);
     if (!target) {
-      await this.sendThreadTextSafe(
-        input.botId,
-        input.config,
-        input.replyMessageId,
-        "Lark is connected, but the selected assistant or workspace target is not available. Open Paseo Settings > Channels to update the bot binding.",
-        { mention: { openId: input.participants.mentionUserOpenId } },
-      );
+      if (!input.participants.substituteTrigger)
+        await this.sendThreadTextSafe(
+          input.botId,
+          input.config,
+          input.replyMessageId,
+          "Lark is connected, but the selected assistant or workspace target is not available. Open Paseo Settings > Channels to update the bot binding.",
+          { mention: { openId: input.participants.mentionUserOpenId } },
+        );
       this.completeSubstituteTask(
         input.substituteTaskId,
         "failed",
@@ -3382,6 +3648,8 @@ export class LarkChannelService {
     config: StoredLarkChannelConfig,
     event: NormalizedLarkMessageEvent,
   ): Promise<NormalizedLarkMessageEvent> {
+    // Search and recovery already loaded the source body using user OAuth.
+    if (event.eventId.startsWith("user-mention:")) return event;
     if (
       event.chatType &&
       event.threadId &&
@@ -3471,15 +3739,9 @@ export class LarkChannelService {
     }
   }
 
-  private async formatEventPromptWithHistory(input: {
-    botId: string;
-    config: StoredLarkChannelConfig;
-    event: NormalizedLarkMessageEvent;
-    threadId: string;
-    previousMentionAt: string | null;
-    participants: LarkMessageParticipants;
-    supplementalEvents: NormalizedLarkMessageEvent[];
-  }): Promise<{ prompt: string; invocationContext: LarkInvocationContext }> {
+  private async formatEventPromptWithHistory(
+    input: LarkEventPromptInput,
+  ): Promise<{ prompt: string; invocationContext: LarkInvocationContext }> {
     const origin = input.event.localRelay;
     const historyBotId = origin?.sourceBotId ?? input.botId;
     const historyConfig = origin
@@ -3513,15 +3775,12 @@ export class LarkChannelService {
       previousMentionAt: origin ? null : input.previousMentionAt,
       logger: this.logger,
     });
-    const prompt = appendLarkSubstituteMessageContext({
-      prompt: historyPrompt,
-      latestEvent: input.event,
-      supplementalEvents: filterLarkSupplementalHistory(
-        input.supplementalEvents,
-        historyEvent,
-        invocationContext.historyScope,
-      ),
-    });
+    const prompt = await this.buildSubstituteContextPrompt(
+      input,
+      historyEvent,
+      invocationContext,
+      historyPrompt,
+    );
     return {
       invocationContext,
       prompt: this.invocationContexts.appendPrompt(
@@ -3529,6 +3788,75 @@ export class LarkChannelService {
         invocationContext,
       ),
     };
+  }
+
+  private async buildSubstituteContextPrompt(
+    input: LarkEventPromptInput,
+    historyEvent: NormalizedLarkMessageEvent,
+    invocationContext: LarkInvocationContext,
+    historyPrompt: string,
+  ): Promise<string> {
+    let supplementalEvents = input.supplementalEvents;
+    let supplementalHistoryUnavailable = false;
+    const modeId = input.participants.substituteTrigger?.modeId;
+    const mode = modeId ? this.substituteModeStore.get(modeId) : null;
+    if (mode && !supplementalEvents.length && !input.event.localRelay) {
+      try {
+        supplementalEvents = await collectLarkSubstituteMessageContext({
+          latestEvent: input.event,
+          bufferedEvents: [],
+          limits: getLarkSubstituteMessageContext(mode),
+          listChatMessages: (window) =>
+            this.listChatMessages(input.botId, input.event.chatId, window),
+        });
+      } catch {
+        // Keep the source question and disclose unavailable context.
+        supplementalEvents = [];
+        supplementalHistoryUnavailable = true;
+      }
+    }
+    const contextPrompt = appendLarkSubstituteMessageContext({
+      prompt: historyPrompt,
+      latestEvent: input.event,
+      supplementalEvents: filterLarkSupplementalHistory(
+        supplementalEvents,
+        historyEvent,
+        invocationContext.historyScope,
+      ),
+    });
+    const prompt = supplementalHistoryUnavailable
+      ? `${contextPrompt}\n<lark_history_status>surrounding_history_unavailable</lark_history_status>\nDo not assume missing context is empty. If the decision depends on it, skip the substitute answer.`
+      : contextPrompt;
+    return mode ? this.appendGroupCategoryContext(input, prompt) : prompt;
+  }
+
+  private async appendGroupCategoryContext(
+    input: LarkEventPromptInput,
+    prompt: string,
+  ): Promise<string> {
+    const trigger = input.participants.substituteTrigger;
+    if (
+      !input.event.localRelay &&
+      ((trigger?.groupAllowRules?.length ?? 0) > 0 || (trigger?.groupDenyRules?.length ?? 0) > 0)
+    ) {
+      const categoryContext = await collectLarkSubstituteGroupCategoryContext({
+        latestEvent: input.event,
+        listChatMessages: async ({ chatId, options }) => {
+          if (!input.config.appId || !this.userOAuthService || !this.adapter.listChatMessagesAsUser)
+            throw new Error("授权用户群分类上下文不可用");
+          const token = await this.userOAuthService.getValidUserAccessToken(input.config.appId, [
+            "im:message.group_msg:get_as_user",
+          ]);
+          return this.adapter.listChatMessagesAsUser(input.config, chatId, options, token);
+        },
+      });
+      return appendLarkSubstituteGroupCategoryContext({
+        prompt,
+        latestEvent: input.event,
+        context: categoryContext,
+      });
+    }
+    return prompt;
   }
 
   getCurrentLarkInvocationContext(agentId: string): LarkInvocationContext | null {
@@ -3610,6 +3938,7 @@ export class LarkChannelService {
         const reply = this.formatRelayReply(text, relay);
         return prefixLarkReplyMention(reply.substituteReply, { openId: reply.mentionUserOpenId });
       },
+      !!relay.substituteTrigger,
     );
   }
 
@@ -3867,6 +4196,10 @@ export class LarkChannelService {
     this.pendingRelays.delete(agent.id);
     const error = agent.lastError ?? "Paseo agent failed.";
     this.completeSubstituteTask(relay.substituteTaskId, "failed", error, "processing");
+    if (relay.substituteTrigger) {
+      await this.transport.discard(agent.id, false, relay.sourceMessageId);
+      return;
+    }
     const storedBot = this.store.getBot(relay.botId);
     if (!storedBot) return;
     const delivered = await this.transport.complete(
@@ -3905,6 +4238,7 @@ export class LarkChannelService {
       this.completeSubstituteTask(relay.substituteTaskId, "failed", "飞书机器人不存在", "reply");
       return;
     }
+    if (!(await this.prepareSubstituteDelivery(agent.id, relay, storedBot.config, text))) return;
     const delivered = await this.transport.complete(
       agent.id,
       prefixLarkReplyMention(substituteReply, { openId: mentionUserOpenId }),
@@ -3973,6 +4307,54 @@ export class LarkChannelService {
     if (sent) {
       await this.autoArchiveSubstituteAgent(relay.substituteTaskId, agent.id);
     }
+  }
+
+  private async prepareSubstituteDelivery(
+    agentId: string,
+    relay: PendingRelay,
+    config: StoredLarkChannelConfig,
+    text: string,
+  ): Promise<boolean> {
+    const trigger = relay.substituteTrigger;
+    if (!trigger) return true;
+    const expectedAppId = relay.invocationContext?.receivingAppId ?? config.appId;
+    const canDeliver = () =>
+      !!expectedAppId &&
+      this.hasSubstituteAuthority(
+        relay.botId,
+        expectedAppId,
+        trigger.modeId ?? "",
+        trigger.configuredTarget.openId,
+      ) &&
+      !this.transport.sourceRevoked({
+        receivingBotId: relay.botId,
+        receivingAppId: expectedAppId,
+        chatId: relay.chatId,
+        messageId: relay.sourceMessageId,
+      });
+    if (!canDeliver() || !text.trim()) {
+      await this.transport.discard(agentId, false, relay.sourceMessageId);
+      this.completeSubstituteTask(relay.substituteTaskId, "skipped");
+      return false;
+    }
+    try {
+      if (trigger.source !== "private_message")
+        await this.ensureSubstituteBotInGroup(config, relay.chatId, canDeliver);
+    } catch (error) {
+      await this.transport.release(agentId, relay.sourceMessageId);
+      const authorized = canDeliver();
+      this.completeSubstituteTask(
+        relay.substituteTaskId,
+        authorized ? "failed" : "skipped",
+        authorized ? formatLarkProcessingError(error) : null,
+        authorized ? "reply" : null,
+      );
+      return false;
+    }
+    if (canDeliver()) return true;
+    await this.transport.discard(agentId, false, relay.sourceMessageId);
+    this.completeSubstituteTask(relay.substituteTaskId, "skipped");
+    return false;
   }
 
   private async sendTextSafe(
@@ -4510,16 +4892,45 @@ export class LarkChannelService {
     return bot;
   }
 
+  private hasSubstituteAuthority(
+    botId: string,
+    appId: string,
+    modeId: string,
+    openId: string,
+    requireModeEnabled = true,
+  ): boolean {
+    const bot = this.store.getBot(botId);
+    const mode = this.substituteModeStore.get(modeId);
+    const status = this.userOAuthService?.getStatus(appId);
+    return (
+      !!mode &&
+      (!requireModeEnabled || mode.enabled) &&
+      mode.botId === botId &&
+      !!bot?.config.enabled &&
+      bot.config.appId === appId &&
+      !!status?.authorized &&
+      status.appId === appId &&
+      status.openId === openId
+    );
+  }
+
   private async ensureSubstituteBotInGroup(
     config: StoredLarkChannelConfig,
     chatId: string,
+    canDeliver: () => boolean = () => true,
   ): Promise<void> {
+    const assertAuthority = () => {
+      if (!canDeliver()) throw new Error("替身发送权限已变化");
+    };
+    assertAuthority();
     if (!config.appId || !this.userOAuthService || !this.adapter.addBotToChat) {
       throw new Error("替身模式自动邀请机器人入群需要先完成飞书用户 OAuth 授权");
     }
     const identity = await this.adapter.testConnection(config);
+    assertAuthority();
     try {
       const bots = await this.adapter.listChatBots(config, chatId);
+      assertAuthority();
       if (bots.some((bot) => bot.openId === identity.openId)) return;
     } catch (error) {
       this.logger.debug(
@@ -4527,17 +4938,10 @@ export class LarkChannelService {
         "Unable to inspect group bots before substitute invitation",
       );
     }
+    assertAuthority();
     const token = await this.userOAuthService.getValidUserAccessToken(config.appId);
+    assertAuthority();
     await this.adapter.addBotToChat(config, chatId, config.appId, token);
-  }
-
-  private async ensureSubstituteBotInGroupForEvent(
-    config: StoredLarkChannelConfig,
-    event: NormalizedLarkMessageEvent,
-    matchedMode: MatchedLarkSubstituteMode | null,
-  ): Promise<void> {
-    if (!matchedMode || event.chatType?.toLowerCase() === "p2p") return;
-    await this.ensureSubstituteBotInGroup(config, event.chatId);
   }
 
   private isTargetConfigured(config: StoredLarkChannelConfig): boolean {
@@ -4559,6 +4963,7 @@ export class LarkChannelService {
     const modes = this.substituteModeStore.list();
     this.substitutePrivatePoller?.sync(modes);
     this.substituteGroupPoller.sync(modes);
+    this.substituteUserMentionPoller?.sync(modes);
     this.host.emitSubstituteModesChanged?.(modes);
   }
 

@@ -855,3 +855,25 @@ is hydrated. `EditingTextInput` intentionally owns in-progress text to preserve 
 so changing its `initialValue` alone does not update the visible value. Key the prompt editor to the
 form reset identity rather than converting it to a controlled input. Tests must model this
 initial-value behavior so an empty prompt regression cannot be hidden by a controlled textarea mock.
+
+## Lark authorized user mention discovery
+
+- Enabled substitute modes discover explicit group mentions of the same application's authorized
+  OAuth user through an independent 30-second search poller. Discovery does not depend on the bot
+  already being a group member, the contact directory, or scheduled group/private scan toggles.
+- The user-mention search and poller modules own bounded overlapping windows, persisted cursors,
+  pagination, retry progress, same-user mention validation, and bot-author exclusion.
+- Discovered messages enter the existing audience, category, working-hours, debounce, and task
+  pipeline through the Lark channel service. Only an accepted final answer may invite the bot through
+  the same application's user identity and then send a bot reply. Skip decisions, drafts, pairing
+  prompts, permission cards, and preparation errors must not produce group messages.
+- Group task delivery authority binds the original app, OAuth user, source message, and chat type in
+  private task metadata. Pending deadlines survive restart; invitation failures can reread the source
+  as the user before retrying. Reauthorization must not let a new user deliver an old user's task.
+- Group classification may read the first accessible ticket card among the oldest 50 messages as
+  category evidence only; it must not widen the answer's conversation history.
+- Realtime and historical rich-text posts share parsing for text, links, explicit mentions, and image
+  hints. Realtime private replies keep their existing delivery behavior without group invitations.
+- Feature-owned search, poller, and category-context tests accompany channel service, transport,
+  adapter, message-format, and task-store regressions. The implementation and executable acceptance
+  procedure live in `docs/superpowers/plans/2026-12-03-lark-user-mentions*.md`.

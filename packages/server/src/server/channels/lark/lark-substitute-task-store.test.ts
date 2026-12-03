@@ -23,6 +23,57 @@ const input = {
 };
 
 describe("LarkSubstituteTaskStore", () => {
+  it("persists delivery identity with the task and removes it when the task is deleted", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-authority-"));
+    const store = new LarkSubstituteTaskStore(home);
+    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    store.bindDeliveryAuthority(task.id, task.messageId, { appId: "app-a", openId: "ou-a" });
+    const restarted = new LarkSubstituteTaskStore(home);
+    expect(restarted.getDeliveryAuthority(task.id)).toEqual({ appId: "app-a", openId: "ou-a" });
+    restarted.deleteMany([task.id]);
+    expect(restarted.getDeliveryAuthority(task.id)).toBeNull();
+    expect(new LarkSubstituteTaskStore(home).getDeliveryAuthority(task.id)).toBeNull();
+  });
+
+  it("never applies an earlier message's delivery identity to a coalesced replacement", () => {
+    const store = createStore();
+    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    store.bindDeliveryAuthority(task.id, task.messageId, { appId: "app-a", openId: "ou-a" });
+    store.enqueue({ ...input, messageId: "om_2" }, "2026-09-07T06:01:00.000Z");
+    expect(store.getDeliveryAuthority(task.id)).toBeNull();
+    expect(() =>
+      store.bindDeliveryAuthority(task.id, "om_1", { appId: "app-a", openId: "ou-a" }),
+    ).toThrow();
+    store.bindDeliveryAuthority(task.id, "om_2", { appId: "app-a", openId: "ou-b" });
+    expect(store.getDeliveryAuthority(task.id)?.openId).toBe("ou-b");
+  });
+
+  it("keeps the existing restart failure behavior for delayed live private tasks", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-private-restart-"));
+    const store = new LarkSubstituteTaskStore(home);
+    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    store.bindDeliveryAuthority(task.id, task.messageId, {
+      appId: "app-a",
+      openId: "ou-a",
+      chatType: "p2p",
+    });
+    expect(new LarkSubstituteTaskStore(home).get(task.id)?.status).toBe("failed");
+  });
+  it("retains delayed group listener tasks across restart without resetting the deadline", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-pending-restart-"));
+    const store = new LarkSubstituteTaskStore(home);
+    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const restarted = new LarkSubstituteTaskStore(home);
+    expect(restarted.get(task.id)).toMatchObject({
+      status: "pending",
+      scheduledAt: input.scheduledAt,
+      agentId: null,
+    });
+    const persisted = JSON.parse(
+      readFileSync(path.join(home, "channels/lark-substitute-tasks.json"), "utf8"),
+    );
+    expect(persisted.tasks[0].status).toBe("pending");
+  });
   it("updates the pending task when a newer matched message arrives in the same group", () => {
     const store = createStore();
     const first = store.enqueue(input, "2026-09-07T06:00:00.000Z");

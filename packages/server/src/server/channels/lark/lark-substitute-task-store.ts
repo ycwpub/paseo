@@ -17,6 +17,17 @@ const MAX_STORED_TASKS = 2_000;
 const LarkSubstituteTaskStorePayloadSchema = z.object({
   version: z.literal(LARK_SUBSTITUTE_TASK_STORE_VERSION),
   tasks: z.array(LarkSubstituteTaskSchema),
+  deliveryAuthorities: z
+    .record(
+      z.string(),
+      z.object({
+        messageId: z.string().min(1),
+        appId: z.string().min(1),
+        openId: z.string().min(1),
+        chatType: z.enum(["group", "p2p"]).optional(),
+      }),
+    )
+    .default({}),
 });
 
 type LarkSubstituteTaskStorePayload = z.infer<typeof LarkSubstituteTaskStorePayloadSchema>;
@@ -60,6 +71,7 @@ export class LarkSubstituteTaskStore {
   private payload: LarkSubstituteTaskStorePayload = {
     version: LARK_SUBSTITUTE_TASK_STORE_VERSION,
     tasks: [],
+    deliveryAuthorities: {},
   };
 
   constructor(paseoHome: string) {
@@ -84,6 +96,29 @@ export class LarkSubstituteTaskStore {
     return this.payload.tasks.some(
       (task) => task.modeId === modeId && task.messageId === messageId,
     );
+  }
+
+  bindDeliveryAuthority(
+    taskId: string,
+    messageId: string,
+    authority: { appId: string; openId: string; chatType?: "group" | "p2p" },
+  ): void {
+    this.ensureLoaded();
+    const task = this.get(taskId);
+    if (!task || task.messageId !== messageId) throw new Error("替身任务发送身份与源消息不匹配");
+    this.payload.deliveryAuthorities[taskId] = { messageId, ...authority };
+    this.persistTasks(this.payload.tasks);
+  }
+
+  getDeliveryAuthority(
+    taskId: string,
+  ): { appId: string; openId: string; chatType?: "group" | "p2p" } | null {
+    this.ensureLoaded();
+    const task = this.get(taskId);
+    const authority = this.payload.deliveryAuthorities[taskId];
+    if (!task || authority?.messageId !== task.messageId) return null;
+    const { messageId: _messageId, ...identity } = authority;
+    return identity;
   }
 
   enqueue(input: EnqueueLarkSubstituteTaskInput, now: string): LarkSubstituteTask {
@@ -331,7 +366,14 @@ export class LarkSubstituteTaskStore {
       );
       const now = new Date().toISOString();
       const tasks = parsed.tasks.map((task) =>
-        task.status === "pending" || task.status === "running"
+        task.status === "running" ||
+        (task.status === "pending" &&
+          !(
+            task.source === "group_listener" &&
+            task.scheduledAt &&
+            !task.agentId &&
+            parsed.deliveryAuthorities[task.id]?.chatType !== "p2p"
+          ))
           ? LarkSubstituteTaskSchema.parse({
               ...task,
               status: "failed",
@@ -342,7 +384,7 @@ export class LarkSubstituteTaskStore {
             })
           : task,
       );
-      this.payload = { version: LARK_SUBSTITUTE_TASK_STORE_VERSION, tasks };
+      this.payload = { ...parsed, tasks };
       if (tasks.some((task, index) => task !== parsed.tasks[index])) {
         this.persistTasks(tasks);
       }
@@ -357,6 +399,12 @@ export class LarkSubstituteTaskStore {
     const payload = LarkSubstituteTaskStorePayloadSchema.parse({
       version: LARK_SUBSTITUTE_TASK_STORE_VERSION,
       tasks: limited,
+      deliveryAuthorities: Object.fromEntries(
+        limited.flatMap((task) => {
+          const authority = this.payload.deliveryAuthorities[task.id];
+          return authority?.messageId === task.messageId ? [[task.id, authority]] : [];
+        }),
+      ),
     });
     writePrivateFileAtomicSync(this.filePath, JSON.stringify(payload, null, 2));
     this.payload = payload;

@@ -16,6 +16,309 @@ import {
 } from "./lark-message-format.js";
 
 describe("lark-message-format", () => {
+  function normalizePostPair(content: unknown, mentions?: unknown[]) {
+    const message = {
+      message_id: "om_post",
+      chat_id: "oc_post",
+      chat_type: "group",
+      mentions,
+    };
+    return [
+      normalizeLarkMessageEvent({
+        event_id: "evt_post",
+        message: { ...message, message_type: "post", content },
+      }),
+      normalizeLarkApiMessage({ ...message, msg_type: "post", body: { content } }, "oc_fallback"),
+    ];
+  }
+
+  test("normalizes direct post titles and text identically in live and API messages", () => {
+    const content = JSON.stringify({
+      title: "Release notes",
+      content: [
+        [
+          { tag: "text", text: "Keep  spaces " },
+          { tag: "text", text: "and repeated text" },
+        ],
+        [{ tag: "text", text: "and repeated text\nwith a newline" }],
+      ],
+    });
+    for (const event of normalizePostPair(content)) {
+      expect(event).toMatchObject({
+        messageType: "post",
+        text: "Release notes\nKeep  spaces and repeated text\nand repeated text\nwith a newline",
+        mentions: undefined,
+      });
+    }
+  });
+
+  test.each([
+    {
+      name: "localized JSON preferring zh_cn",
+      content: JSON.stringify({
+        en_us: { title: "English", content: [[{ tag: "text", text: "Translation" }]] },
+        zh_cn: { title: "Original", content: [[{ tag: "text", text: "Body" }]] },
+      }),
+    },
+    {
+      name: "localized object",
+      content: { en_us: { title: "Original", content: [[{ tag: "text", text: "Body" }]] } },
+    },
+    {
+      name: "wrapped localized JSON",
+      content: JSON.stringify({
+        post: { ja_jp: { title: "Original", content: [[{ tag: "text", text: "Body" }]] } },
+      }),
+    },
+    {
+      name: "direct object",
+      content: { title: "Original", content: [[{ tag: "text", text: "Body" }]] },
+    },
+  ])("normalizes $name posts in both paths without duplicate translations", ({ content }) => {
+    expect(normalizePostPair(content).map((event) => event?.text)).toEqual([
+      "Original\nBody",
+      "Original\nBody",
+    ]);
+  });
+
+  test("renders post links and image markers without losing surrounding text", () => {
+    const content = JSON.stringify({
+      content: [
+        [
+          { tag: "text", text: "Read " },
+          { tag: "a", text: "the docs", href: "https://example.test/docs?q=1&x=2" },
+          { tag: "text", text: " and " },
+          { tag: "a", href: "https://example.test/plain" },
+          { tag: "text", text: "." },
+        ],
+        [{ tag: "img", image_key: "img_post_key" }, { tag: "text", text: " " }, { tag: "img" }],
+      ],
+    });
+    expect(normalizePostPair(content).map((event) => event?.text)).toEqual([
+      "Read [the docs](https://example.test/docs?q=1&x=2) and https://example.test/plain.\n[image: img_post_key] [image]",
+      "Read [the docs](https://example.test/docs?q=1&x=2) and https://example.test/plain.\n[image: img_post_key] [image]",
+    ]);
+  });
+
+  test("merges explicit post mentions with at tags using exact identities, not names", () => {
+    const content = JSON.stringify({
+      content: [
+        [
+          { tag: "at", user_id: "@_user_1" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "ou_existing", user_name: "Post label" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "ou_new", user_name: "Same name" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "ou_new", user_name: "Repeated label" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "ou_other_scope", user_name: "Same name" },
+        ],
+      ],
+    });
+    const mentions = [
+      { key: "@_user_1", name: "Same name", id: { open_id: "ou_existing" } },
+      { key: "@_user_2", name: "Unrendered bot", id: "cli_bot", id_type: "app_id" },
+    ];
+    for (const event of normalizePostPair(content, mentions)) {
+      expect(event?.text).toBe("@Same name @Post label @Same name @Repeated label @Same name");
+      expect(event?.mentions).toEqual([
+        {
+          key: "@_user_1",
+          name: "Same name",
+          openId: "ou_existing",
+          userId: null,
+          appId: null,
+          idType: null,
+        },
+        {
+          key: "@_user_2",
+          name: "Unrendered bot",
+          openId: null,
+          userId: null,
+          appId: "cli_bot",
+          idType: "app_id",
+        },
+        {
+          key: null,
+          name: "Same name",
+          openId: "ou_new",
+          userId: null,
+          appId: null,
+          idType: "open_id",
+        },
+        {
+          key: null,
+          name: "Same name",
+          openId: "ou_other_scope",
+          userId: null,
+          appId: null,
+          idType: "open_id",
+        },
+      ]);
+    }
+  });
+
+  test("preserves post at ID namespaces and leaves unresolved labels non-routable", () => {
+    const content = {
+      content: [
+        [
+          { tag: "at", user_id: "ou_target" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "ou_employee", id_type: "user_id", user_name: "Employee" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "typed_open_id", id_type: "open_id", user_name: "Typed" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "all", user_name: "Everyone" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "@_user_99" },
+          { tag: "text", text: " " },
+          { tag: "at", user_name: "Same name" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "on_union" },
+        ],
+      ],
+    };
+    for (const event of normalizePostPair(content)) {
+      expect(event?.text).toBe(
+        "@ou_target @Employee @Typed @Everyone @_user_99 @Same name @on_union",
+      );
+      expect(event?.mentions).toEqual([
+        {
+          key: null,
+          name: null,
+          openId: "ou_target",
+          userId: null,
+          appId: null,
+          idType: "open_id",
+        },
+        {
+          key: null,
+          name: "Employee",
+          openId: null,
+          userId: "ou_employee",
+          appId: null,
+          idType: "user_id",
+        },
+        {
+          key: null,
+          name: "Typed",
+          openId: "typed_open_id",
+          userId: null,
+          appId: null,
+          idType: "open_id",
+        },
+      ]);
+      expect(isLarkBotMentionEvent(event!, { openId: "ou_employee", appId: null })).toBe(false);
+      expect(
+        resolveLarkSubstituteTrigger(event!, { enabled: true, openId: "ou_target", name: "Target" })
+          ?.source,
+      ).toBe("configured_target");
+    }
+  });
+
+  test("falls back from an empty preferred post locale without importing other locale mentions", () => {
+    const content = {
+      zh_cn: { title: " ", content: [null, [{ tag: "text", text: 42 }]] },
+      en_us: { content: [[{ tag: "at", user_id: "ou_selected" }]] },
+      ja_jp: { content: [[{ tag: "at", user_id: "ou_unselected" }]] },
+    };
+    for (const event of normalizePostPair(content)) {
+      expect(event?.text).toBe("@ou_selected");
+      expect(event?.mentions?.map((mention) => mention.openId)).toEqual(["ou_selected"]);
+    }
+  });
+
+  test("resolves untyped post at IDs through exact explicit metadata before prefix inference", () => {
+    const content = {
+      content: [
+        [
+          { tag: "at", user_id: "opaque_id" },
+          { tag: "text", text: " " },
+          { tag: "at", user_id: "ou_employee" },
+        ],
+      ],
+    };
+    const metadata = [
+      { name: "Opaque", id: "opaque_id", id_type: "open_id" },
+      { name: "Employee", id: "ou_employee", id_type: "user_id" },
+    ];
+    for (const event of normalizePostPair(content, metadata)) {
+      expect(event?.text).toBe("@Opaque @Employee");
+      expect(event?.mentions).toEqual([
+        {
+          key: null,
+          name: "Opaque",
+          openId: "opaque_id",
+          userId: null,
+          appId: null,
+          idType: "open_id",
+        },
+        {
+          key: null,
+          name: "Employee",
+          openId: null,
+          userId: "ou_employee",
+          appId: null,
+          idType: "user_id",
+        },
+      ]);
+    }
+  });
+
+  test.each([
+    undefined,
+    null,
+    "",
+    " ",
+    "{invalid JSON",
+    "null",
+    "[]",
+    "42",
+    "{}",
+    { title: 42, content: "invalid" },
+    { title: " ", content: [null, [], [{ tag: "text", text: null }, { tag: "at" }]] },
+    { zh_cn: null },
+  ])("handles empty or malformed post payload %j safely in both paths", (content) => {
+    const mentions = [{ key: "@_user_1", name: "Target", id: { open_id: "ou_target" } }];
+    for (const event of normalizePostPair(content, mentions)) {
+      expect(event?.text).toBe("[post]");
+      expect(event?.mentions).toEqual([
+        {
+          key: "@_user_1",
+          name: "Target",
+          openId: "ou_target",
+          userId: null,
+          appId: null,
+          idType: null,
+        },
+      ]);
+    }
+  });
+
+  test("ignores malformed post children while retaining valid text and blank lines", () => {
+    const content = {
+      title: "Title",
+      content: [
+        null,
+        { tag: "text", text: "not a row" },
+        [
+          null,
+          42,
+          { tag: "text", text: "Keep" },
+          { tag: "a", text: " label", href: {} },
+          { tag: "unknown", text: "not supported", user_id: "ou_fake" },
+        ],
+        [],
+        [{ tag: "text", text: "Final" }],
+      ],
+    };
+    expect(normalizePostPair(content).map((event) => event?.text)).toEqual([
+      "Title\nKeep label\n\nFinal",
+      "Title\nKeep label\n\nFinal",
+    ]);
+  });
+
   test("preserves an unresolved parent instead of inventing a topic root", () => {
     const event = normalizeLarkMessageEvent({
       event_id: "parent-only",

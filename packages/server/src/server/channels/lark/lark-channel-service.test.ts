@@ -81,6 +81,7 @@ describe("LarkChannelService", () => {
     options: {
       withDirectory?: boolean;
       withPrivatePoller?: boolean;
+      withUserMentionSource?: boolean;
       userOAuthStatus?: LarkUserOAuthStatus;
       userOAuthStatuses?: Record<string, LarkUserOAuthStatus>;
     } = {},
@@ -188,8 +189,13 @@ describe("LarkChannelService", () => {
       ]),
       addBotToChat: vi.fn(async () => undefined),
       getMessage: vi.fn(async () => null),
+      getMessageAsUser: vi.fn(async () => null),
       listChatMessages: vi.fn(async () => []),
+      listChatMessagesAsUser: vi.fn(async () => []),
       listThreadMessages: vi.fn(async () => []),
+      ...(options.withUserMentionSource
+        ? { searchGroupMentionsAsUser: vi.fn(async () => []) }
+        : {}),
     };
     const directoryStore = new LarkDirectoryStore({ paseoHome, logger });
     const directoryService = options.withDirectory
@@ -233,7 +239,7 @@ describe("LarkChannelService", () => {
       get: vi.fn(() => null),
     } as unknown as TeamStore;
     const service = new LarkChannelService({
-      ...(options.withPrivatePoller ? { paseoHome } : {}),
+      ...(options.withPrivatePoller || options.withUserMentionSource ? { paseoHome } : {}),
       store,
       adapter,
       agentManager,
@@ -265,6 +271,7 @@ describe("LarkChannelService", () => {
     return {
       adapter,
       agentManager,
+      agentStorage,
       agents,
       botId: bot.id,
       createAgent,
@@ -276,6 +283,7 @@ describe("LarkChannelService", () => {
       store,
       assistantStore,
       teamStore,
+      userOAuthService,
     };
   }
 
@@ -296,6 +304,445 @@ describe("LarkChannelService", () => {
       displayName: "Alice",
     } as NormalizedLarkMessageEvent;
   }
+
+  function userMentionEvent(messageId = "om_user_mention"): NormalizedLarkMessageEvent {
+    return {
+      ...transportIncoming(),
+      eventId: `user-mention:${messageId}`,
+      messageId,
+      chatId: "oc_new_group",
+      threadId: null,
+      rootMessageId: null,
+      createTime: Date.now(),
+      text: "@张三 帮忙排查结算问题",
+      mentions: [
+        {
+          key: "@_user_1",
+          name: "张三",
+          openId: "ou_substitute",
+          userId: null,
+          appId: null,
+          idType: "open_id",
+        },
+      ],
+    };
+  }
+  function userMentionMode(
+    h: ReturnType<typeof createHarness>,
+    delaySeconds = 0,
+    groupCategory = false,
+  ) {
+    return h.service.createSubstituteMode({
+      name: "oncall",
+      botId: h.botId,
+      enabled: true,
+      delaySeconds,
+      privateScan: {
+        enabled: false,
+        intervalMinutes: 30,
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 10,
+      },
+      groupScan: {
+        enabled: false,
+        intervalMinutes: 30,
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 10,
+      },
+      disclosure: { enabled: true, prompt: "【替身回复】" },
+      customPrompt: "",
+      activeTimeRanges: [],
+      audienceAllowlist: groupCategory
+        ? [{ id: "group-ai", type: "group_ai_category", description: "结算 oncall 群" }]
+        : [{ id: "group", type: "group", chatId: "oc_new_group", groupId: null, name: "新群" }],
+      audienceDenylist: [],
+      questionAllowlist: [],
+      questionDenylist: [],
+      allowlist: [],
+      denylist: [],
+      target: {
+        kind: "workspace",
+        provider: "claude",
+        model: null,
+        cwd: "/repo",
+        workspaceId: null,
+        projectId: "prj-support",
+      },
+    });
+  }
+  test("discovers a mention in an unknown group with both backfills disabled", async () => {
+    vi.useFakeTimers();
+    const h = createHarness({ withUserMentionSource: true });
+    vi.mocked(h.adapter.searchGroupMentionsAsUser!).mockResolvedValue([
+      {
+        message_id: "om_discovered",
+        chat_id: "oc_new_group",
+        msg_type: "text",
+        sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
+        create_time: String(Date.now()),
+        body: { content: '{"text":"@_user_1 帮忙排查"}' },
+        mentions: [{ key: "@_user_1", name: "张三", id: { open_id: "ou_substitute" } }],
+      },
+    ]);
+    userMentionMode(h, 600);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.adapter.searchGroupMentionsAsUser).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: "cli_test" }),
+      expect.anything(),
+      "ou_substitute",
+      "u-token",
+    );
+    expect(h.service.listSubstituteTasks()).toEqual([
+      expect.objectContaining({
+        messageId: "om_discovered",
+        source: "group_listener",
+        status: "pending",
+      }),
+    ]);
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+  test("does not keep extending delay when overlapping discovery repeats buffered mentions", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    userMentionMode(h, 60);
+    const first = userMentionEvent("om_first");
+    const second = userMentionEvent("om_second");
+    await h.service.handleIncomingEvent(h.botId, first);
+    await h.service.handleIncomingEvent(h.botId, second);
+    await vi.advanceTimersByTimeAsync(30000);
+    await h.service.handleIncomingEvent(h.botId, first);
+    await h.service.handleIncomingEvent(h.botId, second);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    expect(h.service.listSubstituteTasks()[0]?.messageId).toBe("om_second");
+    await h.service.stop();
+  });
+  test("never invites or replies when a group substitute answer rejects the question", async () => {
+    const h = createHarness();
+    vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
+    userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    h.lastMessages.set("agent-created", "<paseo-no-substitute-answer />");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    expect(h.service.listSubstituteTasks()[0]?.status).toBe("skipped");
+    await h.service.stop();
+  });
+  test("does not invite after the mode is disabled while an answer is being prepared", async () => {
+    const h = createHarness();
+    vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
+    const mode = userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    h.service.setSubstituteModeEnabled(mode.id, false);
+    h.lastMessages.set("agent-created", "已定位原因。");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("uses OAuth mention authority for an unpaired sender without publishing pairing or errors", async () => {
+    const h = createHarness();
+    userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, {
+      ...userMentionEvent(),
+      openId: "ou_unpaired",
+      displayName: "New sender",
+    });
+    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    expect(h.adapter.sendText).not.toHaveBeenCalled();
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("does not publish preparation errors for a group substitute", async () => {
+    const h = createHarness();
+    userMentionMode(h);
+    vi.mocked(h.createAgent).mockRejectedValueOnce(new Error("provider unavailable"));
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    expect(h.service.listSubstituteTasks()[0]).toMatchObject({
+      status: "failed",
+      failureStage: "processing",
+    });
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("does not invite using a changed OAuth user while an answer is running", async () => {
+    const h = createHarness();
+    userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    vi.mocked(h.userOAuthService.getStatus).mockReturnValue({
+      ...h.userOAuthService.getStatus("cli_test"),
+      openId: "ou_other",
+    });
+    h.lastMessages.set("agent-created", "accepted answer");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    expect(h.service.listSubstituteTasks()[0]?.status).toBe("skipped");
+    await h.service.stop();
+  });
+
+  test("rechecks mode authority after awaiting group membership before invitation", async () => {
+    const h = createHarness();
+    const mode = userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    vi.mocked(h.adapter.listChatBots).mockImplementationOnce(async () => {
+      h.service.setSubstituteModeEnabled(mode.id, false);
+      return [];
+    });
+    h.lastMessages.set("agent-created", "accepted answer");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("starts and stops user discovery when a configured bot is enabled and disabled", async () => {
+    vi.useFakeTimers();
+    const h = createHarness({ withUserMentionSource: true });
+    await h.service.setEnabled(false, h.botId);
+    userMentionMode(h, 600);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.adapter.searchGroupMentionsAsUser).not.toHaveBeenCalled();
+    await h.service.setEnabled(true, h.botId);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.adapter.searchGroupMentionsAsUser).toHaveBeenCalledTimes(1);
+    await h.service.setEnabled(false, h.botId);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(h.adapter.searchGroupMentionsAsUser).toHaveBeenCalledTimes(1);
+    await h.service.stop();
+  });
+
+  test("blocks explicit reply tools until the initial substitute decision finishes", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, {
+      ...userMentionEvent(),
+      threadId: "omt_1",
+      rootMessageId: "om_root",
+    });
+    await expect(
+      h.service.replyToSubstituteConversation("agent-created", "premature answer"),
+    ).rejects.toThrow();
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(transport.sent).toHaveLength(0);
+    h.lastMessages.set("agent-created", "accepted answer");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.service.listSubstituteTasks()[0]?.status).toBe("completed");
+    expect(transport.sent).toHaveLength(1);
+    await h.service.stop();
+  });
+
+  test("includes the earliest work-order card through user OAuth only as group classification evidence", async () => {
+    const h = createHarness();
+    userMentionMode(h, 0, true);
+    const event = {
+      ...userMentionEvent(),
+      threadId: "omt_current",
+      rootMessageId: "om_current_root",
+    };
+    vi.mocked(h.adapter.listChatMessagesAsUser!).mockResolvedValue([
+      {
+        message_id: "om_first_card",
+        chat_id: event.chatId,
+        msg_type: "interactive",
+        thread_id: "omt_other",
+        root_id: "om_first_card",
+        create_time: String(Date.now() - 7200000),
+        body: {
+          content: JSON.stringify({
+            elements: [{ tag: "markdown", content: "结算 oncall 工单：自动结算延迟" }],
+          }),
+        },
+        sender: { id: "ou_oncall_bot", id_type: "open_id", sender_type: "app" },
+      },
+    ]);
+    await h.service.handleIncomingEvent(h.botId, event);
+    const prompt = vi.mocked(h.agentManager.streamAgent).mock.calls[0]?.[1];
+    expect(prompt).toContain('purpose="group_classification_only"');
+    expect(prompt).toContain("结算 oncall 工单：自动结算延迟");
+    expect(h.adapter.listChatMessagesAsUser).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: "cli_test" }),
+      event.chatId,
+      expect.objectContaining({ pageSize: 50, sortType: "ByCreateTimeAsc" }),
+      "u-token",
+    );
+    expect(prompt?.split("<lark_substitute_group_category_context")[0]).not.toContain(
+      "om_first_card",
+    );
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("restores a persisted delayed mention at startup and preserves its reconnect exemption", async () => {
+    vi.useFakeTimers();
+    const h = createHarness();
+    userMentionMode(h, 1200);
+    const event = userMentionEvent();
+    await h.service.handleIncomingEvent(h.botId, event);
+    const task = h.service.listSubstituteTasks()[0]!;
+    await h.service.stop();
+    await vi.advanceTimersByTimeAsync(600000);
+    vi.mocked(h.adapter.getMessageAsUser!).mockResolvedValue({
+      message_id: event.messageId,
+      chat_id: event.chatId,
+      msg_type: "text",
+      create_time: String(event.createTime),
+      body: { content: '{"text":"@_user_1 help"}' },
+      sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
+      mentions: [{ key: "@_user_1", id: { open_id: "ou_substitute" } }],
+    });
+    const service = new LarkChannelService({
+      paseoHome,
+      store: new LarkChannelStore({ paseoHome, logger: pino({ level: "silent" }) }),
+      adapter: h.adapter,
+      agentManager: h.agentManager,
+      agentStorage: h.agentStorage,
+      createAgent: h.createAgent,
+      assistantStore: h.assistantStore,
+      teamStore: h.teamStore,
+      userOAuthService: h.userOAuthService,
+      logger: pino({ level: "silent" }),
+      host: { emitStatusChanged: vi.fn() },
+    });
+    await service.start();
+    expect(service.listSubstituteTasks()[0]).toMatchObject({
+      id: task.id,
+      status: "pending",
+      scheduledAt: task.scheduledAt,
+    });
+    await vi.advanceTimersByTimeAsync(599999);
+    expect(h.createAgent).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    expect(service.listSubstituteTasks()[0]?.status).toBe("running");
+    await service.stop();
+  });
+
+  test("retries a failed invitation with user credentials while the bot remains outside the group", async () => {
+    const h = createHarness();
+    enableTransport(h);
+    userMentionMode(h);
+    const event = { ...userMentionEvent(), threadId: "omt_1", rootMessageId: "om_root" };
+    await h.service.handleIncomingEvent(h.botId, event);
+    vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
+    vi.mocked(h.adapter.addBotToChat).mockRejectedValueOnce(new Error("invitation unavailable"));
+    h.lastMessages.set("agent-created", "accepted answer");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    const task = h.service.listSubstituteTasks()[0]!;
+    expect(task).toMatchObject({ status: "failed", failureStage: "reply" });
+    vi.mocked(h.adapter.getMessage).mockRejectedValue(
+      new Error("Bot/User can NOT be out of the chat"),
+    );
+    vi.mocked(h.adapter.getMessageAsUser!).mockResolvedValue({
+      message_id: event.messageId,
+      chat_id: event.chatId,
+      msg_type: "text",
+      thread_id: event.threadId,
+      root_id: event.rootMessageId,
+      create_time: String(event.createTime),
+      body: { content: '{"text":"@_user_1 help"}' },
+      sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
+      mentions: [{ key: "@_user_1", id: { open_id: "ou_substitute" } }],
+    });
+    expect(h.service.retrySubstituteTasks([task.id])).toEqual([task.id]);
+    await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(2));
+    expect(h.adapter.getMessageAsUser).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: "cli_test" }),
+      event.messageId,
+      "u-token",
+    );
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.service.listSubstituteTasks()).toEqual([
+      expect.objectContaining({
+        id: task.id,
+        status: "completed",
+      }),
+    ]);
+    await h.service.stop();
+  });
+
+  test("refuses redelivery under a replacement OAuth identity after invitation failed", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, {
+      ...userMentionEvent(),
+      threadId: "omt_1",
+      rootMessageId: "om_root",
+    });
+    vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
+    vi.mocked(h.adapter.addBotToChat).mockRejectedValueOnce(new Error("invitation unavailable"));
+    h.lastMessages.set("agent-created", "accepted answer");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    vi.mocked(h.userOAuthService.getStatus).mockReturnValue({
+      ...h.userOAuthService.getStatus("cli_test"),
+      openId: "ou_other",
+    });
+    vi.mocked(h.adapter.addBotToChat).mockClear();
+    await expect(
+      h.service.replyToSubstituteConversation("agent-created", "redeliver answer"),
+    ).rejects.toThrow();
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(transport.sent).toHaveLength(0);
+    await h.service.stop();
+  });
+
+  test("delivers a live private substitute answer without group invitation", async () => {
+    const h = createHarness();
+    const transport = enableTransport(h);
+    const mode = userMentionMode(h);
+    h.service.updateSubstituteMode(mode.id, {
+      ...mode,
+      audienceAllowlist: [],
+      audienceAllowRuleGroups: [
+        {
+          id: "private",
+          conversationRules: [{ id: "private", type: "private" }],
+          userRules: [
+            { id: "sender", type: "user_open_id", openId: "ou_1", name: "Alice", email: null },
+          ],
+        },
+      ],
+    });
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      eventId: "private-event",
+      messageId: "om_private",
+      chatType: "p2p",
+      threadId: null,
+      rootMessageId: null,
+      text: "help",
+      mentions: [],
+    });
+    vi.mocked(h.adapter.listChatBots).mockRejectedValue(new Error("not a group"));
+    vi.mocked(h.adapter.addBotToChat).mockRejectedValue(new Error("not a group"));
+    h.lastMessages.set("agent-created", "accepted private answer");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(transport.sent).toHaveLength(1);
+    expect(h.service.listSubstituteTasks()[0]?.status).toBe("completed");
+    await h.service.replyToSubstituteConversation("agent-created", "improved private answer");
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(transport.sent).toHaveLength(2);
+    await h.service.stop();
+  });
 
   function enableTransport(h: ReturnType<typeof createHarness>) {
     const sent: LarkSendMessageInput[] = [];
@@ -3146,12 +3593,7 @@ describe("LarkChannelService", () => {
         config: expect.objectContaining({ model: "gpt-5.5" }),
       }),
     );
-    expect(harness.adapter.addBotToChat).toHaveBeenCalledWith(
-      expect.objectContaining({ appId: "cli_test" }),
-      "oc_1",
-      "cli_test",
-      "u-token",
-    );
+    expect(harness.adapter.addBotToChat).not.toHaveBeenCalled();
     expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
     expect(harness.adapter.replyInThread).not.toHaveBeenCalled();
     const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls.at(-1)?.[1];
@@ -3170,6 +3612,12 @@ describe("LarkChannelService", () => {
     harness.lastMessages.set("agent-created", "发布前已核对。");
     await harness.emitAgentState("agent-created", "running");
     await harness.emitAgentState("agent-created", "idle");
+    expect(harness.adapter.addBotToChat).toHaveBeenCalledWith(
+      expect.objectContaining({ appId: "cli_test" }),
+      "oc_1",
+      "cli_test",
+      "u-token",
+    );
     expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om_root",
@@ -3894,7 +4342,7 @@ describe("LarkChannelService", () => {
     );
   });
 
-  test("still requires authorization for substitute-triggered messages", async () => {
+  test("processes an unpaired sender only through the OAuth-authorized substitute", async () => {
     vi.useFakeTimers();
     const harness = createHarness();
     harness.store.configure({
@@ -3932,12 +4380,9 @@ describe("LarkChannelService", () => {
     } satisfies NormalizedLarkMessageEvent);
     await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
 
-    expect(harness.createAgent).not.toHaveBeenCalled();
-    expect(harness.adapter.sendText).toHaveBeenCalledWith(
-      expect.anything(),
-      "oc_untrusted",
-      expect.stringContaining("Pairing requested"),
-    );
+    expect(harness.createAgent).toHaveBeenCalledTimes(1);
+    expect(harness.adapter.sendText).not.toHaveBeenCalled();
+    await harness.service.stop();
   });
 
   test("ignores group messages that mention a different bot", async () => {

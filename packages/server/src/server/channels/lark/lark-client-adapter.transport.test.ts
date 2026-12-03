@@ -95,16 +95,19 @@ describe("Official adapter transport and callback wiring", () => {
       .mockResolvedValueOnce({
         code: 0,
         data: { items: [{ member_id: "ou-peer" }], has_more: false },
-      });
+      })
+      .mockResolvedValueOnce({ code: 0, data: { is_in_chat: false } })
+      .mockResolvedValueOnce({ code: 0, data: { is_in_chat: true } });
     expect(await adapter().createSubstituteRelayChat(config, relayInput, "user-token")).toBe(
       "oc-existing",
     );
     expect(sdk.chatCreate).not.toHaveBeenCalled();
     expect(sdk.request.mock.calls[1]![0].params).toMatchObject({ page_token: "next" });
     expect(sdk.request.mock.calls[3]![0].params).toMatchObject({ page_token: "members-next" });
-    expect(sdk.request.mock.calls.every((call) => call[1]?.userAccessToken === "user-token")).toBe(
-      true,
-    );
+    expect(
+      sdk.request.mock.calls.slice(0, 4).every((call) => call[1]?.userAccessToken === "user-token"),
+    ).toBe(true);
+    expect(sdk.request.mock.calls.slice(4).every((call) => call[1] === undefined)).toBe(true);
     expect(sdk.chatMembersCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         path: { chat_id: "oc-existing" },
@@ -154,6 +157,66 @@ describe("Official adapter transport and callback wiring", () => {
     expect(chats).toEqual(["oc-created", "oc-created"]);
     expect(sdk.request).toHaveBeenCalledTimes(1);
     expect(sdk.chatCreate).toHaveBeenCalledTimes(1);
+  });
+
+  function existingRelay(members = ["ou-owner", "ou-peer"], name = relayInput.name) {
+    sdk.request
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ chat_id: "oc-existing", name }], has_more: false },
+      })
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: members.map((member_id) => ({ member_id })), has_more: false },
+      });
+  }
+
+  it("不向包含第三位真人的同名群转发私聊", async () => {
+    existingRelay(["ou-owner", "ou-peer", "ou-other"]);
+    expect(await adapter().createSubstituteRelayChat(config, relayInput, "user-token")).toBe(
+      "oc-created",
+    );
+    expect(sdk.chatCreate).toHaveBeenCalledTimes(1);
+    expect(sdk.chatMembersCreate).not.toHaveBeenCalled();
+  });
+
+  it("群名超过 64 字符时仍可找到并复用已有群", async () => {
+    const name = `${"袁".repeat(65)}, 王旭宇`;
+    existingRelay(undefined, name);
+    sdk.request.mockResolvedValueOnce({ code: 0, data: { is_in_chat: true } });
+    expect(
+      await adapter().createSubstituteRelayChat(config, { ...relayInput, name }, "user-token"),
+    ).toBe("oc-existing");
+    expect(sdk.request.mock.calls[0]![0].params.query).toBe(name.slice(0, 64));
+    expect(sdk.chatCreate).not.toHaveBeenCalled();
+    expect(sdk.chatMembersCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(["invalid_id_list", "not_existed_id_list", "pending_approval_id_list"])(
+    "机器人出现在 %s 时不把复用群当作可发送",
+    async (failureList) => {
+      existingRelay();
+      sdk.request.mockResolvedValueOnce({ code: 0, data: { is_in_chat: false } });
+      sdk.chatMembersCreate.mockResolvedValueOnce({
+        code: 0,
+        data: { [failureList]: [relayInput.botAppId] },
+      });
+      await expect(
+        adapter().createSubstituteRelayChat(config, relayInput, "user-token"),
+      ).rejects.toThrow();
+      expect(sdk.chatCreate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("入群接口成功但机器人仍未在群内时保留失败，不创建替代群", async () => {
+    existingRelay();
+    sdk.request
+      .mockResolvedValueOnce({ code: 0, data: { is_in_chat: false } })
+      .mockResolvedValueOnce({ code: 0, data: { is_in_chat: false } });
+    await expect(
+      adapter().createSubstituteRelayChat(config, relayInput, "user-token"),
+    ).rejects.toThrow();
+    expect(sdk.chatCreate).not.toHaveBeenCalled();
   });
 
   it("binds mention search and source recovery to the same application's user token", async () => {

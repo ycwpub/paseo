@@ -54,7 +54,56 @@ async function containsRelayUsers(
     }
     pageToken = nextPage(members);
   } while (pageToken);
-  return memberIds.has(input.authorizedUserOpenId) && memberIds.has(input.peerOpenId);
+  return (
+    memberIds.size === 2 &&
+    memberIds.has(input.authorizedUserOpenId) &&
+    memberIds.has(input.peerOpenId)
+  );
+}
+
+async function isBotInChat(client: lark.Client, chatId: string): Promise<boolean> {
+  return withLarkRateLimitRetry(async () => {
+    // 使用当前应用的机器人身份确认，用户身份只能证明授权用户在群内。
+    const result = await client.request<{
+      code?: number;
+      msg?: string;
+      data?: { is_in_chat?: boolean };
+    }>({
+      method: "GET",
+      url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/is_in_chat`,
+    });
+    assertSuccess(result);
+    return result.data?.is_in_chat === true;
+  });
+}
+
+async function ensureRelayBot(
+  client: lark.Client,
+  chatId: string,
+  botAppId: string,
+  token: string,
+): Promise<void> {
+  if (await isBotInChat(client, chatId)) return;
+  const added = await client.im.v1.chatMembers.create(
+    {
+      path: { chat_id: chatId },
+      params: { member_id_type: "app_id", succeed_type: 1 },
+      data: { id_list: [botAppId] },
+    },
+    lark.withUserAccessToken(token),
+  );
+  assertSuccess(added);
+  const failures = [
+    added.data?.invalid_id_list,
+    added.data?.not_existed_id_list,
+    added.data?.pending_approval_id_list,
+  ];
+  if (failures.some((ids) => ids?.includes(botAppId))) {
+    throw new Error("飞书机器人未能加入已有替身群，可能不可用或需要审批");
+  }
+  if (!(await isBotInChat(client, chatId))) {
+    throw new Error("飞书入群请求成功，但尚未确认机器人在已有替身群内");
+  }
 }
 
 export class LarkSubstituteRelayChats {
@@ -103,7 +152,7 @@ export class LarkSubstituteRelayChats {
     let pageToken: string | undefined;
     do {
       const chats = await get("/open-apis/im/v1/chats/search", {
-        query: input.name,
+        query: input.name.slice(0, 64),
         user_id_type: "open_id",
         page_size: 100,
         ...(pageToken ? { page_token: pageToken } : {}),
@@ -115,15 +164,7 @@ export class LarkSubstituteRelayChats {
         }
         // 姓名可能重复，复用前必须核对双方在当前应用下的真实用户 ID。
         if (!(await containsRelayUsers(get, chatId, input))) continue;
-        const added = await client.im.v1.chatMembers.create(
-          {
-            path: { chat_id: chatId },
-            params: { member_id_type: "app_id", succeed_type: 1 },
-            data: { id_list: [input.botAppId] },
-          },
-          requestOptions,
-        );
-        assertSuccess(added);
+        await ensureRelayBot(client, chatId, input.botAppId, token);
         return chatId;
       }
       pageToken = nextPage(chats);

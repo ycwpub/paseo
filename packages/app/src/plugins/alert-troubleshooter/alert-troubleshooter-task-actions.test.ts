@@ -50,17 +50,19 @@ describe("alert troubleshooter task actions", () => {
     await expect(
       retryAlertTroubleshooterTask(
         { enqueueAlertTroubleshooterRecord, deleteAlertTroubleshooterTasks },
-        request,
+        { ...request, pluginId: "argos-alert-troubleshooter" },
         task("old"),
       ),
     ).resolves.toEqual(remaining);
 
     expect(enqueueAlertTroubleshooterRecord).toHaveBeenCalledWith({
       ...request,
+      pluginId: "argos-alert-troubleshooter",
       uniqueId: "record_id:20260908:rec_old",
     });
     expect(deleteAlertTroubleshooterTasks).toHaveBeenCalledWith({
       ...request,
+      pluginId: "argos-alert-troubleshooter",
       taskIds: ["old"],
     });
     expect(enqueueAlertTroubleshooterRecord.mock.invocationCallOrder[0]).toBeLessThan(
@@ -77,9 +79,17 @@ describe("alert troubleshooter task actions", () => {
       tasks: [],
       error: null,
     }));
+    const listAlertTroubleshooterTasks = vi.fn(async () => ({
+      tasks: [],
+      error: null,
+    }));
 
     await retryAlertTroubleshooterTask(
-      { enqueueAlertTroubleshooterRecord, deleteAlertTroubleshooterTasks },
+      {
+        enqueueAlertTroubleshooterRecord,
+        deleteAlertTroubleshooterTasks,
+        listAlertTroubleshooterTasks,
+      },
       request,
       task("old", { resultId: "987654" }),
     );
@@ -88,6 +98,7 @@ describe("alert troubleshooter task actions", () => {
       ...request,
       resultId: "987654",
     });
+    expect(deleteAlertTroubleshooterTasks).not.toHaveBeenCalled();
   });
 
   it("deletes every loaded execution record in protocol-sized batches", async () => {

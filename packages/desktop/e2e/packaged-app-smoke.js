@@ -676,6 +676,9 @@ async function smokeColdCliDaemonStart({ appPath }) {
   const pidPath = path.join(home, "paseo.pid");
   const port = await reserveLocalTcpPort();
   const listen = `127.0.0.1:${port}`;
+  // Early supervisor PID receipts do not yet include listen. Keep stop/status scoped
+  // to this cold daemon even before its worker reports the resolved address.
+  configureIsolatedDaemonHome(home, listen);
   const env = createDefaultDaemonEnv();
 
   try {

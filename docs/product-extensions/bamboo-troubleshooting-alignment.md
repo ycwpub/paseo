@@ -45,6 +45,16 @@ The Agent performs LLM orchestration; CLI commands remain deterministic steps.
   claimed batches. Parent guide stages handle report and SOP publication with
   physical readback, frozen independent review, Base close and notifications.
 - Resume interrupted work instead of scanning, claiming or publishing again.
+  Directory polling reuses an unfinished request for the same Project, directory
+  and original dates, preferring the batch with original claimed work items.
+  Pending, paused and failed tasks stay in that state until explicitly resumed;
+  polling cannot create a replacement parent to bypass their recovery gate.
+  The console distinguishes authorization, evidence and existing-processing
+  blockers, and provides “继续原任务” for pending tasks. Batch scan titles do not
+  treat the queue's default match count as a real scanned-message count.
+  Resuming a Bamboo task refreshes the task list without deleting its original
+  queue item. Structured audit classification ignores repair-policy instructions
+  while retaining actual authorization blockers and notification failures.
   Manual retry of a paused/pending/failed task reuses the original task and parent
   Agent. Restore its persisted session before continuing after a daemon restart.
   An immediate pause/resume invalidates outcomes from the previous execution

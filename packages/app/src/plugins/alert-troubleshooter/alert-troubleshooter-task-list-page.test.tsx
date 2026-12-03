@@ -5,6 +5,7 @@ import React, { type ReactNode } from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AlertTroubleshooterTaskListPage } from "./alert-troubleshooter-task-list-page";
+import { retryAlertTroubleshooterTask } from "./alert-troubleshooter-task-actions";
 
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -167,6 +168,76 @@ function renderPage() {
 }
 
 describe("AlertTroubleshooterTaskListPage manual scan", () => {
+  it("shows a blocked batch as evidence repair and offers original-task continuation", async () => {
+    client.listAlertTroubleshooterTasks.mockResolvedValueOnce({
+      tasks: [
+        {
+          id: "blocked-task",
+          recordId: "bamboo-directory:original",
+          uniqueId: "bamboo-directory:original",
+          resultId: null,
+          tableDate: "20261203",
+          messageId: null,
+          trigger: "schedule",
+          status: "pending",
+          matchedCount: 1,
+          attempts: 1,
+          queuedAt: "2026-12-03T04:00:00Z",
+          updatedAt: "2026-12-03T04:10:00Z",
+          agentId: "original-parent",
+          nextRetryAt: null,
+          error: "[evidence_validation] Bamboo closed-loop audit not ready: processing=1/init=8",
+        },
+      ],
+      error: null,
+    } as never);
+    renderPage();
+    expect(await screen.findByText(/状态：等待补充证据/)).toBeTruthy();
+    expect(screen.getByText("群扫描闭环")).toBeTruthy();
+    expect(screen.queryByText(/扫描到 1 条消息/)).toBeNull();
+    expect(screen.getByRole("button", { name: "继续原任务" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "继续原任务" }));
+    await waitFor(() =>
+      expect(retryAlertTroubleshooterTask).toHaveBeenCalledWith(
+        client,
+        {
+          pluginId: "bamboo-reconciliation-troubleshooter",
+          appId: "bamboo-troubleshooter-console",
+          projectId: "prj_1",
+        },
+        expect.objectContaining({ id: "blocked-task", agentId: "original-parent" }),
+      ),
+    );
+  });
+
+  it("keeps real authorization pending distinct from evidence repair", async () => {
+    client.listAlertTroubleshooterTasks.mockResolvedValueOnce({
+      tasks: [
+        {
+          id: "auth-task",
+          recordId: "rec-auth",
+          uniqueId: "123",
+          resultId: "123",
+          tableDate: "20261203",
+          messageId: null,
+          trigger: "manual",
+          status: "pending",
+          matchedCount: 1,
+          attempts: 1,
+          queuedAt: "2026-12-03T04:00:00Z",
+          updatedAt: "2026-12-03T04:10:00Z",
+          agentId: "parent",
+          nextRetryAt: null,
+          error: "[authorization] 缺少 base:record:read 权限",
+        },
+      ],
+      error: null,
+    } as never);
+    renderPage();
+    expect(await screen.findByText(/状态：等待授权/)).toBeTruthy();
+    expect(screen.queryByText(/状态：等待补充证据/)).toBeNull();
+  });
+
   it("executes a one-off scan with the entered time range", async () => {
     renderPage();
 

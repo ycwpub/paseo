@@ -3,7 +3,10 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import type { AlertTroubleshooterConfig } from "@getpaseo/protocol/messages";
+import type {
+  AlertTroubleshooterConfig,
+  AlertTroubleshooterTask,
+} from "@getpaseo/protocol/messages";
 import type { AlertScanWindow } from "./alert-troubleshooter-manager.js";
 import type {
   AlertTroubleshooterRecord,
@@ -13,6 +16,7 @@ import type { AlertTroubleshooterQueueTrigger } from "./alert-troubleshooter-que
 import { parseAlertMessageDescriptor } from "./alert-troubleshooter-record-profile.js";
 import { bambooDateKeys } from "./bamboo-date-range.js";
 import { AlertTroubleshooterPendingError } from "./alert-troubleshooter-failure-policy.js";
+import { findUnfinishedBambooDirectoryRequest } from "./bamboo-directory-poll.js";
 
 const EntrySchema = z.object({
   projectId: z.string(),
@@ -137,6 +141,9 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
     private readonly paseoHome: string,
     private readonly collection: AlertTroubleshooterRecordStore,
     private readonly now: () => Date = () => new Date(),
+    private readonly listTasks: (
+      projectId: string,
+    ) => readonly AlertTroubleshooterTask[] = () => [],
   ) {
     this.file = path.join(
       paseoHome,
@@ -341,6 +348,14 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
   }
   async listUnclaimed(input: Parameters<AlertTroubleshooterRecordStore["listUnclaimed"]>[0]) {
     if (!input.config.troubleshootingEnabled) return [];
+    const original = findUnfinishedBambooDirectoryRequest({
+      projectId: input.projectId,
+      target: target(input.config),
+      dateKeys: bambooDateKeys(input.config.dateLookbackDays, this.now()),
+      requests: this.read(),
+      tasks: this.listTasks(input.projectId),
+    });
+    if (original) return [original];
     return [this.createBatchRequest({ ...input, trigger: "table" })];
   }
   async getRecord(

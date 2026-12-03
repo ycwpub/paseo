@@ -21,6 +21,17 @@ import {
   type LarkMessageDeletedEvent,
 } from "./lark-transport-types.js";
 import type { LarkTransportClientFeatures } from "./lark-transport-types.js";
+import { safeLarkTransportError } from "./lark-sdk-logger.js";
+
+export function larkAgentEventLogContext(event: AgentManagerEvent) {
+  if (event.type === "agent_state") {
+    return { eventType: event.type, agentId: event.agent.id };
+  }
+  if ("agentId" in event) {
+    return { eventType: event.type, agentId: event.agentId };
+  }
+  return { eventType: event.type };
+}
 
 export interface LarkConversationBinding extends LarkInteractionBinding {
   config: StoredLarkChannelConfig;
@@ -78,9 +89,12 @@ export class LarkConversationTransport {
         ? () => {}
         : options.agentManager.subscribe(
             (event) => {
-              void this.handleAgentEvent(event).catch(() => {
+              void this.handleAgentEvent(event).catch((error) => {
                 options.logger.warn(
-                  { eventType: event.type },
+                  {
+                    ...larkAgentEventLogContext(event),
+                    err: safeLarkTransportError(error),
+                  },
                   "Lark interaction event delivery failed",
                 );
               });
@@ -188,6 +202,8 @@ export class LarkConversationTransport {
       return;
     }
     if (event.type === "agent_state") {
+      // The manager removes closed runtimes before publishing their final state.
+      if (event.agent.lifecycle === "closed") return;
       await this.publishPending(event.agent.id);
       return;
     }
@@ -224,12 +240,10 @@ export class LarkConversationTransport {
 
   async publishPending(agentId: string): Promise<void> {
     if (this.closed) return;
+    const bindings = this.options.resolveBindings(agentId);
+    if (!bindings.length) return;
     for (const request of this.options.agentManager.getPendingPermissions(agentId)) {
-      await Promise.all(
-        this.options
-          .resolveBindings(agentId)
-          .map((binding) => this.interactions.publish(binding, request)),
-      );
+      await Promise.all(bindings.map((binding) => this.interactions.publish(binding, request)));
     }
   }
 

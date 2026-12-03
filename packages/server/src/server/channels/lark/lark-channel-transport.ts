@@ -6,7 +6,11 @@ import { getAgentStreamEventTurnId } from "../../agent/agent-sdk-types.js";
 import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkInvocationContext } from "./lark-invocation-context.js";
-import { LarkConversationTransport } from "./lark-conversation-transport.js";
+import {
+  LarkConversationTransport,
+  larkAgentEventLogContext,
+} from "./lark-conversation-transport.js";
+import { safeLarkTransportError } from "./lark-sdk-logger.js";
 import type { LarkCardStream } from "./lark-card-stream.js";
 import type { LarkDeliveryTarget, LarkMessageDeletedEvent } from "./lark-transport-types.js";
 import { splitLarkText } from "./lark-message-format.js";
@@ -332,8 +336,14 @@ export class LarkChannelTransport {
     if (this.closed || this.bufferStagedEvent(event)) return;
     try {
       await this.conversation.handleAgentEvent(event);
-    } catch {
-      this.options.logger.warn({ eventType: event.type }, "Lark permission card delivery failed");
+    } catch (error) {
+      this.options.logger.warn(
+        {
+          ...larkAgentEventLogContext(event),
+          err: safeLarkTransportError(error),
+        },
+        "Lark permission card delivery failed",
+      );
     }
     if (event.type !== "agent_stream") return;
     const reply = this.invocations.get(event.agentId);

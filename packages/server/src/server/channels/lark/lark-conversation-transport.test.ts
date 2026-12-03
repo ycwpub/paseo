@@ -63,7 +63,7 @@ function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunO
       agentHandler = handler;
       return unsubscribe;
     }),
-    getPendingPermissions: () => [request],
+    getPendingPermissions: vi.fn(() => [request]),
     respondToPermission: response,
     getAgent: () => null,
     tryRunOutOfBand: () => false,
@@ -72,18 +72,22 @@ function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunO
     steerOrReplaceActiveTurn: vi.fn(),
     streamAgent: stream,
   };
+  const logger = pino({ level: "silent" });
+  const resolveBindings = vi.fn(() => [{ ...binding, config }]);
   const transport = new LarkConversationTransport({
     adapter: api,
     agentManager: manager,
-    logger: pino({ level: "silent" }),
+    logger,
     receiptsPath: path.join(dir, "receipts.json"),
-    resolveBindings: () => [{ ...binding, config }],
+    resolveBindings,
     permissionRunOptions: () => runOptions,
   });
   return {
     transport,
     api,
     manager,
+    logger,
+    resolveBindings,
     sent,
     stream,
     unsubscribe,
@@ -94,6 +98,56 @@ function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunO
 }
 
 describe("Lark runnable conversation facade", () => {
+  it("ignores closed agents after the manager has removed their runtime", async () => {
+    const h = harness();
+    h.manager.getPendingPermissions.mockImplementation(() => {
+      throw new Error("Unknown agent");
+    });
+    await expect(
+      h.transport.handleAgentEvent({
+        type: "agent_state",
+        agent: { id: "agent", lifecycle: "closed" } as Extract<
+          AgentManagerEvent,
+          { type: "agent_state" }
+        >["agent"],
+      }),
+    ).resolves.toBeUndefined();
+    expect(h.manager.getPendingPermissions).not.toHaveBeenCalled();
+    expect(h.api.sendMessage).not.toHaveBeenCalled();
+    await h.transport.close();
+  });
+
+  it("does not query permissions for agents without an authorized Lark binding", async () => {
+    const h = harness();
+    h.resolveBindings.mockReturnValue([]);
+    await h.transport.publishPending("unrelated-agent");
+    expect(h.manager.getPendingPermissions).not.toHaveBeenCalled();
+    expect(h.api.sendMessage).not.toHaveBeenCalled();
+    await h.transport.close();
+  });
+
+  it("reports safe request diagnostics when an active permission card fails", async () => {
+    const h = harness();
+    const warn = vi.spyOn(h.logger, "warn");
+    h.api.sendMessage.mockRejectedValue({
+      response: { data: { code: 99991679, msg: "SECRET", log_id: "log-123" } },
+      config: { headers: { Authorization: "SECRET" } },
+    });
+    h.emit({
+      type: "agent_stream",
+      agentId: "agent",
+      event: { type: "permission_requested", provider: "claude", request },
+    });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(warn.mock.calls[0]![0]).toMatchObject({
+      agentId: "agent",
+      eventType: "agent_stream",
+      err: { code: 99991679, logId: "log-123" },
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("SECRET");
+    await h.transport.close();
+  });
+
   it("attributes permission follow-ups to the same immutable invocation", async () => {
     const options = {
       invocationAttribution: {

@@ -56,11 +56,12 @@ function harness() {
     cancelAgentRun: vi.fn(async () => {}),
   };
   const onCancelled = vi.fn();
+  const logger = pino({ level: "silent" });
   const bridge = new LarkChannelTransport({
     paseoHome: home,
     adapter: adapter as unknown as LarkChannelClientAdapter,
     agentManager: manager as unknown as AgentManager,
-    logger: pino({ level: "silent" }),
+    logger,
     currentContext: () => current,
     config: () => config,
     authorizedOpenId: () => "ou-user",
@@ -81,6 +82,7 @@ function harness() {
     bridge,
     adapter,
     manager,
+    logger,
     onCancelled,
     config,
     context: () => current,
@@ -92,6 +94,38 @@ function harness() {
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it("retains safe agent and API context when a permission delivery fails", async () => {
+    const h = harness();
+    await h.bridge.stage(h.context(), "root", "oauth")!.commit({ acceptSameTurn: false });
+    const warn = vi.spyOn(h.logger, "warn");
+    h.adapter.sendMessage.mockRejectedValue({
+      response: { data: { code: 99991679, msg: "SECRET", log_id: "log-card" } },
+      config: { headers: { Authorization: "SECRET" } },
+    });
+    h.manager.getPendingPermissions.mockReturnValue([
+      { id: "req", provider: "claude", kind: "tool", name: "Run" },
+    ]);
+    await h.bridge.handleAgentEvent({
+      type: "agent_stream",
+      agentId: "agent",
+      event: {
+        type: "permission_requested",
+        provider: "claude",
+        request: { id: "req", provider: "claude", kind: "tool", name: "Run" },
+      },
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "agent",
+        eventType: "agent_stream",
+        err: expect.objectContaining({ code: 99991679, logId: "log-card" }),
+      }),
+      "Lark permission card delivery failed",
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("SECRET");
+    await h.bridge.close();
+  });
+
   it("holds drafts and permissions until a substitute answer is accepted for delivery", async () => {
     const h = harness();
     h.bridge.register(h.context(), "root", "oauth", (text) => text, true);

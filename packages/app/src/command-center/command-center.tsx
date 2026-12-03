@@ -150,6 +150,7 @@ function useBuiltInRows(open: boolean): {
             kind: "workspace",
             id: `workspace:${host.serverId}:${workspace.id}`,
             title: workspace.title ?? workspace.name,
+            ...(workspace.firstPrompt ? { firstPrompt: workspace.firstPrompt } : {}),
             subtitle: joinSubtitleParts([
               showHost ? host.serverName : null,
               project.projectName,

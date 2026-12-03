@@ -99,6 +99,7 @@ async function createPaseoWorktreeWithPriority(
       branch: createdWorktree.worktree.branchName || null,
       baseBranch: resolveIntentBaseBranch(createdWorktree.intent),
       title: input.title?.trim() || resolveFirstAgentPromptTitle(input.firstAgentContext),
+      firstPrompt: input.firstAgentContext?.prompt ?? null,
       expectsInitialAgent: Boolean(input.firstAgentContext),
     });
 

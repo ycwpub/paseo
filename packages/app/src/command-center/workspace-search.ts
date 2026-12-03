@@ -30,7 +30,10 @@ interface ScoredWorkspace {
 }
 
 function searchFields(workspace: CommandCenterWorkspaceResult) {
-  return { visible: [workspace.title, workspace.subtitle], hidden: [] };
+  return {
+    visible: [workspace.title, workspace.subtitle],
+    hidden: workspace.firstPrompt ? [workspace.firstPrompt] : [],
+  };
 }
 
 function compareScoredWorkspaces(

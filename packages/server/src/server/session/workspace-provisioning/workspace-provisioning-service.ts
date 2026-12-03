@@ -23,6 +23,8 @@ export interface ResolveOrCreateWorkspaceIdInput {
   requestedWorkspaceId?: string;
   cwd: string;
   initialTitle: string | null;
+  /** Full first user input, persisted for command-center search. */
+  firstPrompt?: string | null;
 }
 
 export interface ImportWorkspaceInput {
@@ -44,6 +46,8 @@ export interface CreateWorktreeWorkspaceInput {
   branch: string | null;
   baseBranch: string | null;
   title: string | null;
+  /** Full first user input, persisted for command-center search. */
+  firstPrompt?: string | null;
   expectsInitialAgent?: boolean;
 }
 
@@ -59,6 +63,7 @@ export interface WorkspaceProvisioningService {
     title?: string | null,
     projectId?: string,
     context?: { expectsInitialAgent?: boolean },
+    firstPrompt?: string | null,
   ): Promise<PersistedWorkspaceRecord>;
   createWorkspaceForWorktree(
     input: CreateWorktreeWorkspaceInput,
@@ -214,6 +219,7 @@ export function createWorkspaceProvisioningService(deps: {
     title?: string | null,
     projectId?: string,
     context?: { expectsInitialAgent?: boolean },
+    firstPrompt?: string | null,
   ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
@@ -227,6 +233,7 @@ export function createWorkspaceProvisioningService(deps: {
       projectId: project.projectId,
       ...initialWorkspacePlacement({ source: "checkout", cwd: normalizedCwd, checkout }),
       title: title?.trim() || null,
+      firstPrompt: firstPrompt?.trim() || null,
       createdAt: timestamp,
       updatedAt: timestamp,
     });
@@ -259,6 +266,7 @@ export function createWorkspaceProvisioningService(deps: {
         mainRepoRoot: repoRoot,
       }),
       title: input.title,
+      firstPrompt: input.firstPrompt ?? null,
       createdAt: timestamp,
       updatedAt: timestamp,
     });
@@ -344,9 +352,15 @@ export function createWorkspaceProvisioningService(deps: {
     if (input.createdWorktree) return input.createdWorktree.workspace.workspaceId;
     if (input.requestedWorkspaceId) return input.requestedWorkspaceId;
     return (
-      await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
-        expectsInitialAgent: true,
-      })
+      await createWorkspaceForDirectory(
+        input.cwd,
+        input.initialTitle,
+        undefined,
+        {
+          expectsInitialAgent: true,
+        },
+        input.firstPrompt ?? null,
+      )
     ).workspaceId;
   }
 

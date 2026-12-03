@@ -62,6 +62,13 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  // Full text of the first user input, persisted verbatim so command-center
+  // search can match the workspace on words beyond the truncated title.
+  firstPrompt: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
   // The worktree's git branch. Decoupled from displayName/title by construction:
   // displayName holds the human name (title), branch holds the git branch. Only
   // worktree workspaces carry a branch; directory/local_checkout leave it null.
@@ -750,6 +757,7 @@ export function createPersistedWorkspaceRecord(input: {
   kind: PersistedWorkspaceKind;
   displayName: string;
   title?: string | null;
+  firstPrompt?: string | null;
   branch?: string | null;
   worktreeRoot?: string | null;
   baseBranch?: string | null;
@@ -765,6 +773,7 @@ export function createPersistedWorkspaceRecord(input: {
   return PersistedWorkspaceRecordSchema.parse({
     ...input,
     title: input.title ?? null,
+    firstPrompt: input.firstPrompt ?? null,
     branch: input.branch ?? null,
     worktreeRoot: input.worktreeRoot ?? null,
     baseBranch: input.baseBranch ?? null,

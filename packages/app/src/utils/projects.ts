@@ -7,6 +7,8 @@ export interface WorkspaceSummary {
   id: string;
   name: string;
   title?: string;
+  /** Full first user input, for command-center search. */
+  firstPrompt?: string;
   workspaceKind: WorkspaceDescriptor["workspaceKind"];
   status: WorkspaceDescriptor["status"];
   currentBranch: string | null;
@@ -173,6 +175,7 @@ function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
     id: workspace.id,
     name: workspace.name,
     ...(workspace.title ? { title: workspace.title } : {}),
+    ...(workspace.firstPrompt ? { firstPrompt: workspace.firstPrompt } : {}),
     workspaceKind: workspace.workspaceKind,
     status: workspace.status,
     currentBranch: currentBranch && currentBranch !== "HEAD" ? currentBranch : null,

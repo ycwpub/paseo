@@ -13,6 +13,7 @@ import type {
   AlertTroubleshooterRecordExecutionResult,
 } from "./alert-troubleshooter-agent-execution.js";
 import { AlertTroubleshooterPendingError } from "./alert-troubleshooter-failure-policy.js";
+import { BambooClosedLoopAuditPendingError } from "./bamboo-failure-taxonomy.js";
 import {
   resolveCompatibleBambooRunnerPath,
   resolvePublicBambooCliExecutable,
@@ -373,8 +374,9 @@ function assertReady(audit: Record<string, unknown>, file: string): void {
     object(audit.notification_close)?.success === false ||
     (Array.isArray(audit.blockers) && audit.blockers.length > 0)
   ) {
-    pending(
+    throw new BambooClosedLoopAuditPendingError(
       `Bamboo closed-loop audit not ready: ${file}; ${auditReasons(audit) || "no ready signal"}`,
+      audit,
     );
   }
 }
@@ -455,7 +457,10 @@ async function completionFromArtifacts(input: {
     assertReady(summary, summaryFile);
     await assertDirectoryScope(summary, input.resultDirectory, summaryFile);
     if (object(summary.final_drain)?.ready_to_report_complete !== true) {
-      pending(`Bamboo final-drain not ready: ${summaryFile}; ${auditReasons(summary)}`);
+      throw new BambooClosedLoopAuditPendingError(
+        `Bamboo final-drain not ready: ${summaryFile}; ${auditReasons(summary)}`,
+        summary,
+      );
     }
   }
   return {

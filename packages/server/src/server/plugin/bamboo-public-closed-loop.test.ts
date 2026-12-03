@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AlertTroubleshooterConfigSchema } from "@getpaseo/protocol/messages";
 import type { AlertTroubleshooterRecordExecutionInput } from "./alert-troubleshooter-agent-execution.js";
 import { AlertTroubleshooterPendingError } from "./alert-troubleshooter-failure-policy.js";
+import {
+  BambooClosedLoopAuditPendingError,
+  classifyBambooFailureCategory,
+} from "./bamboo-failure-taxonomy.js";
 import { bambooDateKeys } from "./bamboo-date-range.js";
 import { bambooAgentArtifactPaths } from "./bamboo-agent-artifact-store.js";
 import { BambooWorkflowRecordStore } from "./bamboo-workflow-record-store.js";
@@ -693,6 +697,37 @@ describe("executeBambooPublicClosedLoop", () => {
       "Authority read denied",
     );
   });
+
+  it.each(["single", "batch"] as const)(
+    "retains structured permission failures from the authoritative %s audit",
+    async (mode) => {
+      const h = await harness(mode);
+      const audit = {
+        ...singleAudit(),
+        ready_to_report_complete: false,
+        notification_close: { success: false, error: "缺少 im:message:send_as_bot 权限" },
+      };
+      await writeAudit(
+        h.resultDirectory,
+        mode === "single" ? "single-summary.json" : "run-report.json",
+        audit,
+      );
+      if (mode === "batch") {
+        await writeAudit(h.resultDirectory, "run-summary.json", {
+          ready_to_report_complete: true,
+          final_drain: { ready_to_report_complete: true },
+        });
+      }
+      const failure = await publicLoop
+        .executeBambooPublicClosedLoop(h.input)
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(BambooClosedLoopAuditPendingError);
+      expect((failure as BambooClosedLoopAuditPendingError).audit).toEqual(audit);
+      expect(classifyBambooFailureCategory(failure, (failure as Error).message)).toBe(
+        "authorization",
+      );
+    },
+  );
 
   it("rejects corrupt JSON even if the parent claims it finished", async () => {
     const h = await harness();

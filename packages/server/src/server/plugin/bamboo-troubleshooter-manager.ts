@@ -99,6 +99,7 @@ export class BambooTroubleshooterManager {
       options.paseoHome,
       options.recordStore,
       options.now,
+      (projectId) => this.manager.listTasks(projectId),
     );
     this.manager = new ProjectAlertTroubleshooterManager({
       ...options,

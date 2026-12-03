@@ -30,6 +30,9 @@ import {
 } from "./alert-troubleshooter-manual-scan-range";
 
 function triggerLabel(task: AlertTroubleshooterTask): string {
+  if (task.recordId.startsWith("bamboo-directory:")) {
+    return task.trigger === "table" ? "日报目录排查" : "群扫描闭环";
+  }
   if (task.uniqueId.startsWith("table_poll:")) return "从日报表轮询认领";
   if (task.uniqueId.startsWith("scan:")) return "扫描飞书群消息";
   if (task.recordId.startsWith("local:") && task.uniqueId.startsWith("message_id:")) {
@@ -44,12 +47,21 @@ function triggerLabel(task: AlertTroubleshooterTask): string {
   return "从日报表轮询认领";
 }
 
-function statusLabel(status: AlertTroubleshooterTaskStatus): string {
+function statusLabel(status: AlertTroubleshooterTaskStatus, error: string | null): string {
   if (status === "queued") return "等待执行";
   if (status === "running") return "执行中";
   if (status === "paused") return "已暂停";
   if (status === "succeeded") return "已完成";
-  if (status === "pending") return "等待授权或人工处理";
+  if (status === "pending") {
+    if (error?.startsWith("[authorization]")) return "等待授权";
+    if (/existing_processing_records|base_status_processing_remaining/u.test(error ?? "")) {
+      return "等待原排查任务完成";
+    }
+    if (error?.startsWith("[evidence_validation]")) return "等待补充证据";
+    if (error?.startsWith("[record_contract]")) return "等待修复记录";
+    if (error?.startsWith("[review_rework_exhausted]")) return "等待审核返工";
+    return "排查受阻";
+  }
   if (status === "not_support") return "暂不支持";
   return "执行失败";
 }
@@ -109,7 +121,7 @@ function TaskRow({
 }) {
   const canPause =
     task.status === "queued" || task.status === "running" || Boolean(task.nextRetryAt);
-  const canRetry = task.status === "failed" || task.status === "paused";
+  const canRetry = ["failed", "paused", "pending"].includes(task.status);
   return (
     <View style={styles.taskCard}>
       <View style={styles.rowBetween}>
@@ -124,7 +136,8 @@ function TaskRow({
             </Text>
           ) : null}
           <Text selectable style={styles.meta}>
-            日报：{task.tableDate} · 状态：{statusLabel(task.status)} · 尝试：{task.attempts}
+            日报：{task.tableDate} · 状态：{statusLabel(task.status, task.error)} · 尝试：
+            {task.attempts}
           </Text>
           {task.nextRetryAt ? (
             <Text selectable style={styles.meta}>
@@ -187,7 +200,7 @@ function TaskRow({
               disabled={busy}
               onPress={() => void onRetry(task)}
             >
-              重新执行
+              {task.status === "pending" ? "继续原任务" : "重新执行"}
             </Button>
           ) : null}
           {canPause ? (

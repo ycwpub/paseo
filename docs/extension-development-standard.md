@@ -501,6 +501,11 @@ for platform support, settings, and limits.
 
 ### Memory retrieval and Bamboo stage context
 
+Bamboo task recovery preserves the original task, parent session and work items after enqueue.
+Directory polling reuses unfinished requests for the same Project, directory and dates. The task
+console distinguishes authorization, evidence and processing blockers and supports explicit pending
+continuation; batch request counters do not imply messages were scanned or written.
+
 Preserve the Memory row's scope and management behavior. Project work first checks the Agent's
 visible total index and relevant overviews, then selects details; historical clues require current
 evidence. Bamboo investigation, SOP, review and rework retain their own scoped memory controls.

@@ -8,6 +8,28 @@ export type BambooFailureCategory =
   | "transient_external"
   | "fatal_runtime";
 
+export class BambooClosedLoopAuditPendingError extends AlertTroubleshooterPendingError {
+  constructor(
+    message: string,
+    public readonly audit: Record<string, unknown>,
+  ) {
+    super(message, "public_closed_loop_audit_blocked");
+    this.name = "BambooClosedLoopAuditPendingError";
+  }
+}
+
+function auditFailureText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(auditFailureText).join("\n");
+  if (value && typeof value === "object") {
+    return Object.entries(value)
+      .filter(([key]) => key !== "policy")
+      .map(([, entry]) => auditFailureText(entry))
+      .join("\n");
+  }
+  return "";
+}
+
 const AUTHORIZATION_FAILURE =
   /(?:权限|授权|permission|authorization|999916(?:63|68|72|79)|missing[_ ]scope)/iu;
 const RECORD_CONTRACT_FAILURE =
@@ -26,6 +48,21 @@ export function classifyBambooFailureCategory(
     error.reasonCode === "review_rework_exhausted"
   ) {
     return "review_rework_exhausted";
+  }
+  if (error instanceof BambooClosedLoopAuditPendingError) {
+    // Inspect actual failure values, excluding repair-policy instructions and JSON field names.
+    const audit = error.audit;
+    const failures = [
+      audit.ready_to_report_complete_reason,
+      audit.reason,
+      audit.next_action,
+      audit.blockers,
+      audit.business_close,
+      audit.notification_close,
+      audit.final_drain,
+    ];
+    if (AUTHORIZATION_FAILURE.test(auditFailureText(failures))) return "authorization";
+    return "evidence_validation";
   }
   if (AUTHORIZATION_FAILURE.test(message)) return "authorization";
   if (RECORD_CONTRACT_FAILURE.test(message)) return "record_contract";

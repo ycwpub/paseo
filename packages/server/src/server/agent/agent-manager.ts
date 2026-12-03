@@ -3376,7 +3376,13 @@ export class AgentManager {
           return true;
         }
 
-        if (current.lifecycle === "error" && !currentPendingRun?.started) {
+        // A retry clears lastError before its provider starts, while lifecycle may still
+        // describe the previous turn. Only a new error can fail that pending retry.
+        if (
+          current.lifecycle === "error" &&
+          !currentPendingRun?.started &&
+          (!currentPendingRun || current.lastError !== undefined)
+        ) {
           finishErr(new Error(current.lastError ?? `Agent ${agentId} failed to start`));
           return true;
         }

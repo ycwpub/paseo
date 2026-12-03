@@ -5613,6 +5613,105 @@ test("waitForAgentRunStart resolves while a foreground run is still only pending
   expect(manager.getAgent(snapshot.id)?.lifecycle).toBe("idle");
 });
 
+test.each([
+  {
+    retryOutcome: "success",
+    expectedStart: "started",
+    expectedDrain: "completed",
+    lifecycle: "idle",
+  },
+  {
+    retryOutcome: "failure",
+    expectedStart: "retry startup failure",
+    expectedDrain: "retry startup failure",
+    lifecycle: "error",
+  },
+])(
+  "waitForAgentRunStart waits for a retry after an error: $retryOutcome",
+  async ({ retryOutcome, expectedStart, expectedDrain, lifecycle }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-retry-start-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const retryEntered = deferred<void>();
+    const releaseRetry = deferred<void>();
+
+    class RetrySession extends TestAgentSession {
+      private attempt = 0;
+
+      override async startTurn(): Promise<{ turnId: string }> {
+        this.attempt += 1;
+        if (this.attempt === 1) {
+          throw new Error("initial startup failure");
+        }
+        retryEntered.resolve();
+        await releaseRetry.promise;
+        if (retryOutcome === "failure") {
+          throw new Error("retry startup failure");
+        }
+        return super.startTurn();
+      }
+    }
+
+    class RetryClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new RetrySession(config);
+      }
+    }
+
+    const manager = new AgentManager({
+      clients: { codex: new RetryClient() },
+      registry: storage,
+      logger,
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    let drainResult: Promise<string> | undefined;
+
+    try {
+      await expect(manager.runAgent(agent.id, "fail once")).rejects.toThrow(
+        "initial startup failure",
+      );
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("error");
+
+      const retry = manager.streamAgent(agent.id, "retry");
+      const drained = (async () => {
+        for await (const _event of retry) {
+          // Consume the provider turn through the normal manager lifecycle.
+        }
+      })();
+      drainResult = drained.then(
+        () => "completed",
+        (error: Error) => error.message,
+      );
+      let startResult = "pending";
+      const started = manager.waitForAgentRunStart(agent.id).then(
+        () => {
+          startResult = "started";
+          return startResult;
+        },
+        (error: Error) => {
+          startResult = error.message;
+          return startResult;
+        },
+      );
+
+      await retryEntered.promise;
+      expect(startResult).toBe("pending");
+      expect(manager.getAgent(agent.id)?.lastError).toBeUndefined();
+      releaseRetry.resolve();
+
+      expect(await started).toBe(expectedStart);
+      expect(await drainResult).toBe(expectedDrain);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe(lifecycle);
+    } finally {
+      releaseRetry.resolve();
+      await drainResult;
+      await manager.closeAgent(agent.id);
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("replaceAgentRun does not emit idle or resolve waiters between interrupted and replacement runs", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-replace-run-"));
   const storagePath = join(workdir, "agents");

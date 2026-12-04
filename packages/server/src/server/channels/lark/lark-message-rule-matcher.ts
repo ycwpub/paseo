@@ -3,9 +3,99 @@ import type {
   LarkSubstituteAudienceConversationRule,
   LarkSubstituteAudienceRuleGroup,
   LarkSubstituteAudienceUserRule,
+  LarkSubstituteMessageRule,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { evaluateLarkPythonPredicate } from "./lark-python-predicate.js";
+
+export type LarkPythonPredicate = (script: string, input: string) => boolean;
+
+export interface LarkMessageRuleEvaluation {
+  aiAllowRules: string[];
+  aiDenyRules: string[];
+  staticAllow: boolean;
+  staticDeny: boolean;
+  allowExists: boolean;
+}
+
+function testMessageRegex(pattern: string, text: string): boolean {
+  try {
+    return new RegExp(pattern, "u").test(text);
+  } catch {
+    return false;
+  }
+}
+
+function testStaticMessageRule(
+  rule: Exclude<LarkSubstituteMessageRule, { type: "ai" }>,
+  text: string,
+  python: LarkPythonPredicate,
+): boolean {
+  switch (rule.type) {
+    case "regex":
+      return testMessageRegex(rule.pattern, text);
+    case "python":
+      return python(rule.script, text);
+    case "equals":
+      return text === rule.value;
+    case "contains":
+      return text.includes(rule.value);
+    case "starts_with":
+      return text.startsWith(rule.value);
+    case "ends_with":
+      return text.endsWith(rule.value);
+  }
+}
+
+export function evaluateLarkMessageRules(
+  allow: readonly LarkSubstituteMessageRule[],
+  deny: readonly LarkSubstituteMessageRule[],
+  text: string,
+  python: LarkPythonPredicate = evaluateLarkPythonPredicate,
+): LarkMessageRuleEvaluation {
+  const aiAllowRules: string[] = [];
+  const aiDenyRules: string[] = [];
+  let staticAllow = false;
+  let staticDeny = false;
+  for (const rule of deny) {
+    if (rule.type === "ai") {
+      aiDenyRules.push(rule.description);
+    } else {
+      staticDeny ||= testStaticMessageRule(rule, text, python);
+    }
+  }
+  for (const rule of allow) {
+    if (rule.type === "ai") {
+      aiAllowRules.push(rule.description);
+    } else {
+      staticAllow ||= testStaticMessageRule(rule, text, python);
+    }
+  }
+  return { aiAllowRules, aiDenyRules, staticAllow, staticDeny, allowExists: allow.length > 0 };
+}
+
+export interface LarkMessageRuleDecision {
+  proceed: boolean;
+  aiAllowRules: string[];
+  aiDenyRules: string[];
+}
+
+export function resolveLarkMessageRuleDecision(
+  evaluation: LarkMessageRuleEvaluation,
+): LarkMessageRuleDecision {
+  if (evaluation.staticDeny) {
+    return { proceed: false, aiAllowRules: [], aiDenyRules: [] };
+  }
+  if (evaluation.allowExists && !evaluation.staticAllow && evaluation.aiAllowRules.length === 0) {
+    return { proceed: false, aiAllowRules: [], aiDenyRules: [] };
+  }
+  return {
+    proceed: true,
+    aiAllowRules: evaluation.staticAllow ? [] : evaluation.aiAllowRules,
+    aiDenyRules: evaluation.aiDenyRules,
+  };
+}
 
 function getLocalTimeParts(date: Date, timezone: string) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -73,6 +163,7 @@ function matchesUserRule(
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
+  python: LarkPythonPredicate,
 ): boolean {
   const botSender = isBotSender(event);
   if (rule.type === "all") return true;
@@ -86,6 +177,7 @@ function matchesUserRule(
   if (botSender) return false;
   if (rule.type === "all_users") return true;
   if (rule.type === "user_open_id") return rule.openId === event.openId;
+  if (rule.type === "python") return python(rule.script, event.openId ?? "");
   if (rule.openId && rule.openId === event.openId) return true;
   const user = findDirectoryUser(event, directory, appId);
   if (rule.type === "user_email") {
@@ -101,6 +193,7 @@ function matchesConversationRule(
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
+  python: LarkPythonPredicate,
 ): boolean {
   const group = isGroup(event);
   if (rule.type === "all") return true;
@@ -108,6 +201,7 @@ function matchesConversationRule(
   if (rule.type === "private") return !group && !isBotSender(event);
   if (!group) return false;
   if (rule.type === "all_groups") return true;
+  if (rule.type === "python") return python(rule.script, event.chatId);
   const chat = directory?.chats.find(
     (entry) => entry.appId === appId && entry.chatId === event.chatId,
   );
@@ -129,8 +223,9 @@ function matchesRuleGroupUser(
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
+  python: LarkPythonPredicate,
 ): boolean {
-  return group.userRules.some((rule) => matchesUserRule(rule, event, directory, appId));
+  return group.userRules.some((rule) => matchesUserRule(rule, event, directory, appId, python));
 }
 
 function isGroup(event: NormalizedLarkMessageEvent): boolean {
@@ -147,6 +242,7 @@ function evaluateRuleGroupConversation(
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
+  python: LarkPythonPredicate,
 ): AudienceGroupEvaluation {
   const staticMatch = group.conversationRules
     .filter(
@@ -155,7 +251,7 @@ function evaluateRuleGroupConversation(
       ): rule is Exclude<LarkSubstituteAudienceConversationRule, { type: "group_ai_category" }> =>
         rule.type !== "group_ai_category",
     )
-    .some((rule) => matchesConversationRule(rule, event, directory, appId));
+    .some((rule) => matchesConversationRule(rule, event, directory, appId, python));
   const aiRules = isGroup(event)
     ? group.conversationRules.flatMap((rule) =>
         rule.type === "group_ai_category" ? [rule.description] : [],
@@ -169,12 +265,13 @@ function evaluateRuleGroups(
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
+  python: LarkPythonPredicate,
 ): { hasStaticMatch: boolean; aiRules: string[] } {
   let hasStaticMatch = false;
   const aiRules: string[] = [];
   for (const group of groups) {
-    if (!matchesRuleGroupUser(group, event, directory, appId)) continue;
-    const conversation = evaluateRuleGroupConversation(group, event, directory, appId);
+    if (!matchesRuleGroupUser(group, event, directory, appId, python)) continue;
+    const conversation = evaluateRuleGroupConversation(group, event, directory, appId, python);
     hasStaticMatch ||= conversation.staticMatch;
     aiRules.push(...conversation.aiRules);
   }
@@ -189,12 +286,13 @@ export function evaluateLarkMessageAudienceRules(
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
+  python: LarkPythonPredicate = evaluateLarkPythonPredicate,
 ): { passes: boolean; groupAllowRules: string[]; groupDenyRules: string[] } {
-  const deny = evaluateRuleGroups(rules.audienceDenyRuleGroups, event, directory, appId);
+  const deny = evaluateRuleGroups(rules.audienceDenyRuleGroups, event, directory, appId, python);
   if (deny.hasStaticMatch) {
     return { passes: false, groupAllowRules: [], groupDenyRules: [] };
   }
-  const allow = evaluateRuleGroups(rules.audienceAllowRuleGroups, event, directory, appId);
+  const allow = evaluateRuleGroups(rules.audienceAllowRuleGroups, event, directory, appId, python);
   if (!allow.hasStaticMatch && allow.aiRules.length === 0) {
     return { passes: false, groupAllowRules: [], groupDenyRules: [] };
   }

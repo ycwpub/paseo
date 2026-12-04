@@ -2,9 +2,9 @@ import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
   LarkSubstituteAudienceRuleGroup,
+  LarkSubstituteMessageRule,
   LarkSubstituteMode,
   LarkSubstituteModeCreateInput,
-  LarkSubstituteQuestionRule,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import {
@@ -60,8 +60,8 @@ export interface LarkSubstituteModeFormState {
   timezone: string;
   audienceAllowRuleGroups: LarkSubstituteAudienceRuleGroup[];
   audienceDenyRuleGroups: LarkSubstituteAudienceRuleGroup[];
-  questionAllowlist: LarkSubstituteQuestionRule[];
-  questionDenylist: LarkSubstituteQuestionRule[];
+  messageAllowlist: LarkSubstituteMessageRule[];
+  messageDenylist: LarkSubstituteMessageRule[];
   targetSelection: string;
   provider: string | null;
   model: string | null;
@@ -190,8 +190,8 @@ function createModeBehaviorFields(
   | "autoArchiveAgent"
   | "audienceAllowRuleGroups"
   | "audienceDenyRuleGroups"
-  | "questionAllowlist"
-  | "questionDenylist"
+  | "messageAllowlist"
+  | "messageDenylist"
 > {
   const groupScan = getLarkSubstituteGroupScan(mode);
   const messageContext = getLarkSubstituteMessageContext(mode);
@@ -355,8 +355,8 @@ export function buildSubstituteModeInput(input: {
   const ruleLists = validateSubstituteRuleFormLists({
     audienceAllowRuleGroups: form.audienceAllowRuleGroups,
     audienceDenyRuleGroups: form.audienceDenyRuleGroups,
-    questionAllowlist: form.questionAllowlist,
-    questionDenylist: form.questionDenylist,
+    messageAllowlist: form.messageAllowlist,
+    messageDenylist: form.messageDenylist,
   });
   const privateScanLookbackMinutes = parseScanMinutes(
     form.privateScanLookbackMinutes,

@@ -3,18 +3,20 @@ import type {
   LarkSubstituteAudienceRule,
   LarkSubstituteAudienceRuleGroup,
   LarkSubstituteAudienceUserRule,
+  LarkSubstituteMessageRule,
   LarkSubstituteMode,
   LarkSubstituteQuestionRule,
 } from "@getpaseo/protocol/messages";
 
 export type LarkSubstituteConversationRuleType = LarkSubstituteAudienceConversationRule["type"];
 export type LarkSubstituteUserRuleType = LarkSubstituteAudienceUserRule["type"];
+export type LarkSubstituteMessageRuleType = LarkSubstituteMessageRule["type"];
 
 export interface LarkSubstituteRuleFormLists {
   audienceAllowRuleGroups: LarkSubstituteAudienceRuleGroup[];
   audienceDenyRuleGroups: LarkSubstituteAudienceRuleGroup[];
-  questionAllowlist: LarkSubstituteQuestionRule[];
-  questionDenylist: LarkSubstituteQuestionRule[];
+  messageAllowlist: LarkSubstituteMessageRule[];
+  messageDenylist: LarkSubstituteMessageRule[];
 }
 
 let nextRuleSequence = 0;
@@ -28,10 +30,23 @@ function legacyAudienceRules(rules: LarkSubstituteMode["allowlist"]): LarkSubsti
   return rules.filter((rule): rule is LarkSubstituteAudienceRule => rule.type !== "question_type");
 }
 
-function legacyQuestionRules(rules: LarkSubstituteMode["allowlist"]): LarkSubstituteQuestionRule[] {
+function legacyQuestionRules(rules: LarkSubstituteMode["allowlist"]): LarkSubstituteMessageRule[] {
   return rules.flatMap((rule) =>
-    rule.type === "question_type" ? [{ id: rule.id, description: rule.description }] : [],
+    rule.type === "question_type"
+      ? [{ id: rule.id, type: "ai" as const, description: rule.description }]
+      : [],
   );
+}
+
+/** @deprecated Compatibility mapping for rules saved before message rules gained match types. */
+export function questionRulesToMessageRules(
+  rules: readonly LarkSubstituteQuestionRule[] | undefined,
+): LarkSubstituteMessageRule[] | undefined {
+  return rules?.map((rule) => ({
+    id: rule.id,
+    type: "ai" as const,
+    description: rule.description,
+  }));
 }
 
 function convertLegacyAudienceRule(
@@ -97,8 +112,8 @@ export function createSubstituteRuleFormLists(
     return {
       audienceAllowRuleGroups: [],
       audienceDenyRuleGroups: [],
-      questionAllowlist: [],
-      questionDenylist: [],
+      messageAllowlist: [],
+      messageDenylist: [],
     };
   }
   const legacyAllowlist = mode.audienceAllowlist ?? legacyAudienceRules(mode.allowlist);
@@ -112,8 +127,16 @@ export function createSubstituteRuleFormLists(
     audienceDenyRuleGroups: migrateAudienceRuleGroups(
       mode.audienceDenyRuleGroups ?? convertLegacyAudienceRules(legacyDenylist, "deny"),
     ),
-    questionAllowlist: [...(mode.questionAllowlist ?? legacyQuestionRules(mode.allowlist))],
-    questionDenylist: [...(mode.questionDenylist ?? legacyQuestionRules(mode.denylist))],
+    messageAllowlist: [
+      ...(mode.messageAllowlist ??
+        questionRulesToMessageRules(mode.questionAllowlist) ??
+        legacyQuestionRules(mode.allowlist)),
+    ],
+    messageDenylist: [
+      ...(mode.messageDenylist ??
+        questionRulesToMessageRules(mode.questionDenylist) ??
+        legacyQuestionRules(mode.denylist)),
+    ],
   };
 }
 
@@ -154,6 +177,8 @@ export function createConversationRule(
       return { id, type };
     case "all_groups":
       return { id, type };
+    case "python":
+      return { id, type, script: "" };
   }
 }
 
@@ -176,6 +201,8 @@ export function createUserRule(
       return { id, type, openId: "", name: null, email: null };
     case "user_email":
       return { id, type, email: "", openId: null, name: null };
+    case "python":
+      return { id, type, script: "" };
   }
 }
 
@@ -187,8 +214,23 @@ export function createAudienceRuleGroup(): LarkSubstituteAudienceRuleGroup {
   };
 }
 
-export function createQuestionRule(): LarkSubstituteQuestionRule {
-  return { id: createRuleId("question"), description: "" };
+export function createMessageRule(
+  type: LarkSubstituteMessageRuleType = "ai",
+): LarkSubstituteMessageRule {
+  const id = createRuleId("message");
+  switch (type) {
+    case "ai":
+      return { id, type, description: "" };
+    case "regex":
+      return { id, type, pattern: "" };
+    case "python":
+      return { id, type, script: "" };
+    case "equals":
+    case "contains":
+    case "starts_with":
+    case "ends_with":
+      return { id, type, value: "" };
+  }
 }
 
 function validateConversationRule(
@@ -222,6 +264,11 @@ function validateConversationRule(
       if (!description) throw new Error(`${location}请输入群 AI 分类描述`);
       return { ...rule, description };
     }
+    case "python": {
+      const script = rule.script.trim();
+      if (!script) throw new Error(`${location}请输入 Python 脚本`);
+      return { ...rule, script };
+    }
     case "private":
     case "bot":
     case "all":
@@ -238,6 +285,11 @@ function validateUserRule(
 ): LarkSubstituteAudienceUserRule {
   const location = `${listLabel}第 ${groupIndex + 1} 个名单的第二层第 ${ruleIndex + 1} 行`;
   if (rule.type === "all_users" || rule.type === "all_bots" || rule.type === "all") return rule;
+  if (rule.type === "python") {
+    const script = rule.script.trim();
+    if (!script) throw new Error(`${location}请输入 Python 脚本`);
+    return { ...rule, script };
+  }
   if (rule.type === "bot_app_id") {
     const appId = rule.appId.trim();
     if (!appId) throw new Error(`${location}请输入机器人 app_id`);
@@ -313,16 +365,35 @@ function validateAudienceRuleGroups(
   });
 }
 
-function validateQuestionRules(
-  rules: readonly LarkSubstituteQuestionRule[],
+function validateMessageRules(
+  rules: readonly LarkSubstituteMessageRule[],
   listLabel: string,
-): LarkSubstituteQuestionRule[] {
+): LarkSubstituteMessageRule[] {
   return rules.map((rule, index) => {
-    const description = rule.description.trim();
-    if (!description) {
-      throw new Error(`${listLabel}第 ${index + 1} 行请输入问题类型`);
+    const location = `${listLabel}第 ${index + 1} 行`;
+    if (rule.type === "ai") {
+      const description = rule.description.trim();
+      if (!description) throw new Error(`${location}请输入 AI 描述`);
+      return { ...rule, description };
     }
-    return { ...rule, description };
+    if (rule.type === "regex") {
+      const pattern = rule.pattern.trim();
+      if (!pattern) throw new Error(`${location}请输入正则表达式`);
+      try {
+        RegExp(pattern, "u");
+      } catch {
+        throw new Error(`${location}的正则表达式无效`);
+      }
+      return { ...rule, pattern };
+    }
+    if (rule.type === "python") {
+      const script = rule.script.trim();
+      if (!script) throw new Error(`${location}请输入 Python 脚本`);
+      return { ...rule, script };
+    }
+    const value = rule.value.trim();
+    if (!value) throw new Error(`${location}请输入匹配内容`);
+    return { ...rule, value };
   });
 }
 
@@ -338,7 +409,7 @@ export function validateSubstituteRuleFormLists(
       lists.audienceDenyRuleGroups,
       "用户/群黑名单",
     ),
-    questionAllowlist: validateQuestionRules(lists.questionAllowlist, "问题白名单"),
-    questionDenylist: validateQuestionRules(lists.questionDenylist, "问题黑名单"),
+    messageAllowlist: validateMessageRules(lists.messageAllowlist, "消息白名单"),
+    messageDenylist: validateMessageRules(lists.messageDenylist, "消息黑名单"),
   };
 }

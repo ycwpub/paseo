@@ -1,6 +1,5 @@
 import type {
   LarkGroupMessageProcessor,
-  LarkGroupMessageProcessorFilter,
   LarkDirectory,
   LarkSubstituteAudienceConversationRule,
 } from "@getpaseo/protocol/messages";
@@ -8,8 +7,13 @@ import type {
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import {
   evaluateLarkMessageAudienceRules,
+  evaluateLarkMessageRules,
   isLarkMessageActiveTime,
+  resolveLarkMessageRuleDecision,
+  type LarkPythonPredicate,
 } from "./lark-message-rule-matcher.js";
+import { evaluateLarkPythonPredicate } from "./lark-python-predicate.js";
+import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
 
 export function getLarkGroupMessageProcessorAudience(input: {
   processor: LarkGroupMessageProcessor;
@@ -17,6 +21,7 @@ export function getLarkGroupMessageProcessorAudience(input: {
   chatName: string | null;
   directory?: LarkDirectory | null;
   appId?: string | null;
+  python?: LarkPythonPredicate;
 }) {
   const { processor, event } = input;
   const appId = input.appId ?? "";
@@ -55,54 +60,13 @@ export function getLarkGroupMessageProcessorAudience(input: {
     event,
     resolvedDirectory,
     appId,
+    input.python ?? evaluateLarkPythonPredicate,
   );
 }
 
 function isBotMessage(event: NormalizedLarkMessageEvent): boolean {
   const senderType = event.senderType?.trim().toLowerCase();
   return senderType === "app" || senderType === "bot";
-}
-
-function normalize(value: string | null | undefined): string {
-  return value?.trim().toLocaleLowerCase() ?? "";
-}
-
-function filterValue(
-  filter: LarkGroupMessageProcessorFilter,
-  event: NormalizedLarkMessageEvent,
-  chatName: string | null,
-): string {
-  switch (filter.field) {
-    case "group_chat_id":
-      return event.chatId;
-    case "group_name":
-      return chatName ?? "";
-    case "sender_open_id":
-      return event.openId ?? "";
-    case "sender_name":
-      return event.displayName;
-    case "message_content":
-      return event.text;
-  }
-}
-
-function matchesFilter(
-  filter: LarkGroupMessageProcessorFilter,
-  event: NormalizedLarkMessageEvent,
-  chatName: string | null,
-): boolean {
-  const actual = filterValue(filter, event, chatName);
-  if (filter.operator === "equals") {
-    return normalize(actual) === normalize(filter.value);
-  }
-  if (filter.operator === "contains") {
-    return normalize(actual).includes(normalize(filter.value));
-  }
-  try {
-    return new RegExp(filter.value, "iu").test(actual);
-  } catch {
-    return false;
-  }
 }
 
 export function matchLarkGroupMessageProcessor(input: {
@@ -112,6 +76,7 @@ export function matchLarkGroupMessageProcessor(input: {
   directory?: LarkDirectory | null;
   appId?: string | null;
   now?: Date;
+  python?: LarkPythonPredicate;
 }): boolean {
   if (
     !input.processor.enabled ||
@@ -122,26 +87,16 @@ export function matchLarkGroupMessageProcessor(input: {
   ) {
     return false;
   }
-  const excludes = input.processor.filters.filter((filter) => filter.effect === "exclude");
-  if (excludes.some((filter) => matchesFilter(filter, input.event, input.chatName))) {
-    return false;
-  }
-  const includesByField = new Map<
-    LarkGroupMessageProcessorFilter["field"],
-    LarkGroupMessageProcessorFilter[]
-  >();
-  for (const filter of input.processor.filters) {
-    if (filter.effect !== "include") continue;
-    const fieldFilters = includesByField.get(filter.field) ?? [];
-    fieldFilters.push(filter);
-    includesByField.set(filter.field, fieldFilters);
-  }
-  for (const filters of includesByField.values()) {
-    if (!filters.some((filter) => matchesFilter(filter, input.event, input.chatName))) {
-      return false;
-    }
-  }
-  return true;
+  const { allow, deny } = resolveMessageRuleLists(input.processor);
+  const decision = resolveLarkMessageRuleDecision(
+    evaluateLarkMessageRules(
+      allow,
+      deny,
+      input.event.text,
+      input.python ?? evaluateLarkPythonPredicate,
+    ),
+  );
+  return decision.proceed;
 }
 
 function matchesScanChat(

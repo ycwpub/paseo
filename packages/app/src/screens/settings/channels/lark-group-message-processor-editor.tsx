@@ -7,7 +7,6 @@ import type {
   LarkDirectoryChat,
   LarkDirectoryUser,
   LarkGroupMessageProcessor,
-  LarkGroupMessageProcessorFilter,
 } from "@getpaseo/protocol/messages";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Button } from "@/components/ui/button";
@@ -49,34 +48,6 @@ import {
   LarkGroupMessageProcessorRulesFields,
   LarkGroupMessageProcessorPromptHelp,
 } from "./lark-group-message-processor-rules-fields";
-
-const filterFieldOptions: SelectFieldOption<LarkGroupMessageProcessorFilter["field"]>[] = [
-  { id: "group_name", value: "group_name", label: "群名称", description: "机器人所在群名称" },
-  { id: "group_chat_id", value: "group_chat_id", label: "指定群", description: "oc_xxx" },
-  { id: "sender_name", value: "sender_name", label: "发送人名称", description: "飞书显示名称" },
-  { id: "sender_open_id", value: "sender_open_id", label: "发送人 open_id", description: "ou_xxx" },
-  {
-    id: "message_content",
-    value: "message_content",
-    label: "消息内容",
-    description: "原始文本内容",
-  },
-];
-
-const includeExcludeOptions: SelectFieldOption<"include" | "exclude">[] = [
-  { id: "include", value: "include", label: "包含", description: "命中后允许" },
-  { id: "exclude", value: "exclude", label: "排除", description: "命中后跳过" },
-];
-
-const exactOperatorOptions: SelectFieldOption<"equals">[] = [
-  { id: "equals", value: "equals", label: "精确匹配", description: "完全相同" },
-];
-
-const textOperatorOptions: SelectFieldOption<"equals" | "contains" | "regex">[] = [
-  { id: "equals", value: "equals", label: "精确匹配", description: "完全相同" },
-  { id: "contains", value: "contains", label: "包含", description: "包含文本" },
-  { id: "regex", value: "regex", label: "正则", description: "正则表达式" },
-];
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -180,86 +151,6 @@ function ProcessorSwitchRow({
     <View style={styles.switchRow}>
       <Text style={settingsStyles.rowTitle}>{label}</Text>
       <Switch value={value} onValueChange={onValueChange} />
-    </View>
-  );
-}
-
-function ProcessorFilterRow({
-  index,
-  filter,
-  changeFilter,
-  removeFilter,
-}: {
-  index: number;
-  filter: LarkGroupMessageProcessorFilter;
-  changeFilter: (index: number, filter: LarkGroupMessageProcessorFilter) => void;
-  removeFilter: (index: number) => void;
-}) {
-  const onChange = useCallback(
-    (next: LarkGroupMessageProcessorFilter) => changeFilter(index, next),
-    [changeFilter, index],
-  );
-  const onRemove = useCallback(() => removeFilter(index), [index, removeFilter]);
-  const setEffect = useCallback(
-    (effect: "include" | "exclude") => onChange({ ...filter, effect }),
-    [filter, onChange],
-  );
-  const setField = useCallback(
-    (field: LarkGroupMessageProcessorFilter["field"]) => {
-      const operator =
-        field === "group_chat_id" || field === "sender_open_id" ? "equals" : "contains";
-      onChange({ ...filter, field, operator } as LarkGroupMessageProcessorFilter);
-    },
-    [filter, onChange],
-  );
-  const setOperator = useCallback(
-    (operator: "equals" | "contains" | "regex") =>
-      onChange({ ...filter, operator } as LarkGroupMessageProcessorFilter),
-    [filter, onChange],
-  );
-  const setValue = useCallback(
-    (value: string) => onChange({ ...filter, value }),
-    [filter, onChange],
-  );
-  const operators =
-    filter.field === "group_chat_id" || filter.field === "sender_open_id"
-      ? exactOperatorOptions
-      : textOperatorOptions;
-  return (
-    <View style={styles.filterRow}>
-      <SelectField
-        label="作用"
-        value={filter.effect}
-        selectedDisplay={null}
-        options={includeExcludeOptions}
-        onChange={setEffect}
-        placeholder="选择作用"
-        emptyText="暂无作用类型"
-      />
-      <SelectField
-        label="字段"
-        value={filter.field}
-        selectedDisplay={null}
-        options={filterFieldOptions}
-        onChange={setField}
-        placeholder="选择字段"
-        emptyText="暂无字段"
-      />
-      <SelectField
-        label="匹配"
-        value={filter.operator}
-        selectedDisplay={null}
-        options={operators}
-        onChange={setOperator}
-        placeholder="选择匹配方式"
-        emptyText="暂无匹配方式"
-      />
-      <Field label="值">
-        <FormTextInput value={filter.value} onChangeText={setValue} />
-      </Field>
-      <Button size="sm" variant="destructive" onPress={onRemove}>
-        删除规则
-      </Button>
     </View>
   );
 }
@@ -380,34 +271,6 @@ export function LarkGroupMessageProcessorEditor({
     },
     [newProjectNameEdited, updateText],
   );
-  const addFilter = useCallback(() => {
-    setForm((current) => ({
-      ...current,
-      filters: [
-        ...current.filters,
-        {
-          id: `filter-${Date.now()}-${current.filters.length}`,
-          effect: "include",
-          field: "message_content",
-          operator: "contains",
-          value: "",
-        },
-      ],
-    }));
-  }, []);
-  const changeFilter = useCallback((index: number, filter: LarkGroupMessageProcessorFilter) => {
-    setForm((current) => {
-      const filters = [...current.filters];
-      filters[index] = filter;
-      return { ...current, filters };
-    });
-  }, []);
-  const removeFilter = useCallback((index: number) => {
-    setForm((current) => ({
-      ...current,
-      filters: current.filters.filter((_, currentIndex) => currentIndex !== index),
-    }));
-  }, []);
   const updateModel = useCallback((model: string) => updateText("model", model), [updateText]);
   const save = useCallback(async () => {
     let createdProjectId: string | null = null;
@@ -609,29 +472,6 @@ export function LarkGroupMessageProcessorEditor({
           disabled={processors.isMutating}
           onChange={updateRules}
         />
-        <Text style={settingsStyles.rowTitle}>附加过滤规则（兼容旧配置）</Text>
-        <Text style={settingsStyles.rowHint}>
-          排除规则优先；相同字段的包含规则满足任意一条即可，不同字段必须同时满足。
-        </Text>
-        {form.filters.map((filter, index) => (
-          <ProcessorFilterRow
-            key={filter.id}
-            index={index}
-            filter={filter}
-            changeFilter={changeFilter}
-            removeFilter={removeFilter}
-          />
-        ))}
-        <Button size="sm" variant="outline" onPress={addFilter}>
-          增加过滤规则
-        </Button>
-        <ProcessorTextField
-          label="AI 过滤提示词（可选）"
-          field="aiFilterPrompt"
-          value={form.aiFilterPrompt}
-          update={updateText}
-          multiline
-        />
         <ProcessorTextField
           label="回答提示词"
           field="replyPrompt"
@@ -667,10 +507,4 @@ const styles = StyleSheet.create((theme) => ({
   content: { gap: theme.spacing[3] },
   switchRow: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
   inlineFields: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[3] },
-  filterRow: {
-    backgroundColor: theme.colors.surface2,
-    borderRadius: theme.borderRadius.md,
-    gap: theme.spacing[2],
-    padding: theme.spacing[3],
-  },
 }));

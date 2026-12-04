@@ -592,8 +592,6 @@ vi.mock("./lark-group-message-processor-section", () => ({
         realtime: { enabled: true, delaySeconds: 60 },
         scan: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
         context: { previousMessageCount: 10, followingMessageCount: 10 },
-        filters: [],
-        aiFilterPrompt: "",
         replyPrompt: "回答问题",
         autoArchiveAgent: true,
         target: makeBot().target,

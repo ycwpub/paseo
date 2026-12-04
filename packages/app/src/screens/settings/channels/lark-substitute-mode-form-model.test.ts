@@ -146,8 +146,8 @@ describe("createSubstituteModeFormState", () => {
         userRules: [{ id: "all-users", type: "all_users" }],
       },
     ];
-    form.questionAllowlist = [{ id: "question-allow", description: "研发问题" }];
-    form.questionDenylist = [{ id: "question-deny", description: "人事问题" }];
+    form.messageAllowlist = [{ id: "question-allow", type: "ai", description: "研发问题" }];
+    form.messageDenylist = [{ id: "question-deny", type: "ai", description: "人事问题" }];
     const selectedBot = {
       id: "bot-1",
       appId: "cli_test",
@@ -162,8 +162,12 @@ describe("createSubstituteModeFormState", () => {
     expect(input.audienceDenyRuleGroups).toEqual(form.audienceDenyRuleGroups);
     expect(input.audienceAllowlist).toEqual([]);
     expect(input.audienceDenylist).toEqual([]);
-    expect(input.questionAllowlist).toEqual([{ id: "question-allow", description: "研发问题" }]);
-    expect(input.questionDenylist).toEqual([{ id: "question-deny", description: "人事问题" }]);
+    expect(input.messageAllowlist).toEqual([
+      { id: "question-allow", type: "ai", description: "研发问题" },
+    ]);
+    expect(input.messageDenylist).toEqual([
+      { id: "question-deny", type: "ai", description: "人事问题" },
+    ]);
     expect(input.autoArchiveAgent).toBe(true);
     expect(input.messageContext).toEqual({
       privatePreviousMessageCount: 10,

@@ -6,13 +6,13 @@ import {
 } from "@getpaseo/protocol/messages";
 import {
   formatLarkGroupCategoryPolicy,
-  formatLarkQuestionTypePolicy,
+  formatLarkMessageTypePolicy,
   formatLarkUserPrompt,
   type NormalizedLarkMessageEvent,
 } from "./lark-message-format.js";
+import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
 import { appendLarkSubstituteMessageContext } from "./lark-substitute-message-context.js";
 import { getLarkGroupMessageProcessorAudience } from "./lark-group-message-processor-matcher.js";
-import { LARK_SUBSTITUTE_SKIP_ANSWER } from "./lark-private-substitute-answer.js";
 import { resolveLarkTargetProjectId } from "./lark-project-target.js";
 import { readProjectConfigForProject } from "../../project/project-config-storage.js";
 import { FileBackedProjectRegistry } from "../../workspace-registry.js";
@@ -102,30 +102,25 @@ export function formatLarkGroupMessageProcessorPrompt(input: {
     processor_name: processor.name,
     context,
   };
-  const aiFilter = renderLarkGroupMessageProcessorTemplate(
-    processor.aiFilterPrompt.trim(),
-    variables,
-  );
   const replyPrompt = renderLarkGroupMessageProcessorTemplate(
     processor.replyPrompt.trim(),
     variables,
   );
+  const { allow, deny } = resolveMessageRuleLists(processor);
   return [
     context,
     "",
     "<lark_group_message_processor>",
-    ...formatLarkQuestionTypePolicy({
-      questionAllowRules: processor.questionAllowlist?.map((rule) => rule.description),
-      questionDenyRules: processor.questionDenylist?.map((rule) => rule.description),
+    ...formatLarkMessageTypePolicy({
+      messageAllowRules: allow.filter((rule) => rule.type === "ai").map((rule) => rule.description),
+      messageDenyRules: deny.filter((rule) => rule.type === "ai").map((rule) => rule.description),
     }),
     ...formatLarkGroupCategoryPolicy({
       groupAllowRules: input.audience.groupAllowRules,
       groupDenyRules: input.audience.groupDenyRules,
       groupContext: { chatId: event.chatId, name: input.chatName },
     }),
-    aiFilter
-      ? `先判断是否需要处理当前消息。判断规则：${aiFilter}。若无需处理，只输出 ${LARK_SUBSTITUTE_SKIP_ANSWER}。`
-      : "请处理当前群消息。",
+    "请处理当前群消息。",
     `回答要求：${replyPrompt}`,
     "如需回答，直接输出最终面向群成员的回答，不要描述处理过程。",
     "</lark_group_message_processor>",

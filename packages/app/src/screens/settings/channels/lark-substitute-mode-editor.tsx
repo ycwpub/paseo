@@ -45,7 +45,7 @@ import {
 } from "./lark-substitute-timing-copy";
 import {
   LarkSubstituteAudienceRuleListEditor,
-  LarkSubstituteQuestionRuleListEditor,
+  LarkSubstituteMessageRuleListEditor,
 } from "./lark-substitute-rule-list-editor";
 import {
   resolveSubstituteModeProject,
@@ -263,14 +263,14 @@ function useSubstituteModeForm(
       updateField("audienceDenyRuleGroups", value),
     [updateField],
   );
-  const setQuestionAllowlist = useCallback(
-    (value: LarkSubstituteModeFormState["questionAllowlist"]) =>
-      updateField("questionAllowlist", value),
+  const setMessageAllowlist = useCallback(
+    (value: LarkSubstituteModeFormState["messageAllowlist"]) =>
+      updateField("messageAllowlist", value),
     [updateField],
   );
-  const setQuestionDenylist = useCallback(
-    (value: LarkSubstituteModeFormState["questionDenylist"]) =>
-      updateField("questionDenylist", value),
+  const setMessageDenylist = useCallback(
+    (value: LarkSubstituteModeFormState["messageDenylist"]) =>
+      updateField("messageDenylist", value),
     [updateField],
   );
   const setTargetSelection = useCallback(
@@ -310,8 +310,8 @@ function useSubstituteModeForm(
     setTimezone,
     setAudienceAllowRuleGroups,
     setAudienceDenyRuleGroups,
-    setQuestionAllowlist,
-    setQuestionDenylist,
+    setMessageAllowlist,
+    setMessageDenylist,
     setTargetSelection,
     setProvider,
     setModel,
@@ -508,7 +508,7 @@ export function LarkSubstituteModeEditor({
           <View style={styles.switchRow}>
             <View style={settingsStyles.rowContent}>
               <Text style={settingsStyles.rowTitle}>启用替身模式</Text>
-              <Text style={settingsStyles.rowHint}>仅在时间、名单和问题类型规则均通过时回答。</Text>
+              <Text style={settingsStyles.rowHint}>仅在时间、名单和消息规则均通过时回答。</Text>
             </View>
             <Switch
               value={form.enabled}
@@ -759,17 +759,17 @@ export function LarkSubstituteModeEditor({
             disabled={ruleEditingDisabled}
             onChange={controller.setAudienceDenyRuleGroups}
           />
-          <LarkSubstituteQuestionRuleListEditor
-            label="问题白名单"
-            hint="配置后问题必须由 Agent 语义判断命中至少一条。"
-            rules={form.questionAllowlist}
-            onChange={controller.setQuestionAllowlist}
+          <LarkSubstituteMessageRuleListEditor
+            label="消息白名单"
+            hint="配置后消息必须命中至少一条（AI 语义 / 正则 / Python 脚本）；空列表不限制。"
+            rules={form.messageAllowlist}
+            onChange={controller.setMessageAllowlist}
           />
-          <LarkSubstituteQuestionRuleListEditor
-            label="问题黑名单"
-            hint="Agent 语义判断命中任意一条即不回答，优先级高于问题白名单。"
-            rules={form.questionDenylist}
-            onChange={controller.setQuestionDenylist}
+          <LarkSubstituteMessageRuleListEditor
+            label="消息黑名单"
+            hint="命中任意一条即不回答，优先级高于消息白名单。"
+            rules={form.messageDenylist}
+            onChange={controller.setMessageDenylist}
           />
           <SelectField
             label="模型提供方"

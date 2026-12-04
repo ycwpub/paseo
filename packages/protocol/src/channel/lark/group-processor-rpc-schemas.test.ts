@@ -15,8 +15,6 @@ describe("Lark group message processor RPC schemas", () => {
           name: "研发群自动答疑",
           enabled: true,
           botId: "bot-1",
-          filters: [],
-          aiFilterPrompt: "仅处理明确的工作问题",
           replyPrompt: "直接回答问题",
           target: {
             kind: "workspace",

@@ -7,7 +7,7 @@ import type {
   LarkSubstituteAudienceConversationRule,
   LarkSubstituteAudienceRuleGroup,
   LarkSubstituteAudienceUserRule,
-  LarkSubstituteQuestionRule,
+  LarkSubstituteMessageRule,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -23,9 +23,10 @@ import { LarkUserDirectoryPicker } from "./lark-user-directory-picker";
 import {
   createAudienceRuleGroup,
   createConversationRule,
-  createQuestionRule,
+  createMessageRule,
   createUserRule,
   type LarkSubstituteConversationRuleType,
+  type LarkSubstituteMessageRuleType,
   type LarkSubstituteUserRuleType,
 } from "./lark-substitute-rule-form-model";
 import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
@@ -125,6 +126,12 @@ function ConversationRuleRow({
     },
     [onChange, rule],
   );
+  const handleScriptChange = useCallback(
+    (script: string) => {
+      if (rule.type === "python") onChange({ ...rule, script });
+    },
+    [onChange, rule],
+  );
   return (
     <View style={styles.ruleRow}>
       <View style={styles.ruleContent}>
@@ -166,6 +173,20 @@ function ConversationRuleRow({
               value={rule.pattern}
               onChangeText={handlePatternChange}
               placeholder="例如：^研发.*群$"
+              editable={!disabled}
+            />
+          </Field>
+        ) : null}
+        {rule.type === "python" ? (
+          <Field
+            label="Python 脚本"
+            hint="脚本经 stdin 接收群 chat_id 字符串到变量 value，需给 result 赋布尔值"
+          >
+            <FormTextInput
+              value={rule.script}
+              onChangeText={handleScriptChange}
+              placeholder="例如：result = value.startswith('oc_')"
+              multiline
               editable={!disabled}
             />
           </Field>
@@ -400,6 +421,12 @@ function UserRuleRow({
     },
     [onChange, rule],
   );
+  const handleScriptChange = useCallback(
+    (script: string) => {
+      if (rule.type === "python") onChange({ ...rule, script });
+    },
+    [onChange, rule],
+  );
   return (
     <View style={styles.ruleRow}>
       <View style={styles.ruleContent}>
@@ -440,6 +467,20 @@ function UserRuleRow({
               value={rule.name}
               onChangeText={handleBotNameChange}
               placeholder="例如：袁昌旺的 paseo_mac"
+              editable={!disabled}
+            />
+          </Field>
+        ) : null}
+        {rule.type === "python" ? (
+          <Field
+            label="Python 脚本"
+            hint="脚本经 stdin 接收发送人 open_id 字符串到变量 value，需给 result 赋布尔值"
+          >
+            <FormTextInput
+              value={rule.script}
+              onChangeText={handleScriptChange}
+              placeholder="例如：result = value.startswith('ou_')"
+              multiline
               editable={!disabled}
             />
           </Field>
@@ -757,21 +798,58 @@ export function LarkSubstituteAudienceRuleListEditor({
   );
 }
 
-function QuestionRuleRow({
+function isValueMessageRule(
+  rule: LarkSubstituteMessageRule,
+): rule is Extract<LarkSubstituteMessageRule, { value: string }> {
+  return (
+    rule.type === "equals" ||
+    rule.type === "contains" ||
+    rule.type === "starts_with" ||
+    rule.type === "ends_with"
+  );
+}
+
+function MessageRuleRow({
   rule,
   index,
   rules,
   disabled,
   onChange,
 }: {
-  rule: LarkSubstituteQuestionRule;
+  rule: LarkSubstituteMessageRule;
   index: number;
-  rules: LarkSubstituteQuestionRule[];
+  rules: LarkSubstituteMessageRule[];
   disabled: boolean;
-  onChange: (rules: LarkSubstituteQuestionRule[]) => void;
+  onChange: (rules: LarkSubstituteMessageRule[]) => void;
 }) {
+  const options = getLarkSubstituteRuleListOptions().message;
+  const handleTypeChange = useCallback(
+    (type: LarkSubstituteMessageRuleType) =>
+      onChange(replaceRule(rules, { ...createMessageRule(type), id: rule.id })),
+    [onChange, rule.id, rules],
+  );
   const handleDescriptionChange = useCallback(
-    (description: string) => onChange(replaceRule(rules, { ...rule, description })),
+    (description: string) => {
+      if (rule.type === "ai") onChange(replaceRule(rules, { ...rule, description }));
+    },
+    [onChange, rule, rules],
+  );
+  const handlePatternChange = useCallback(
+    (pattern: string) => {
+      if (rule.type === "regex") onChange(replaceRule(rules, { ...rule, pattern }));
+    },
+    [onChange, rule, rules],
+  );
+  const handleScriptChange = useCallback(
+    (script: string) => {
+      if (rule.type === "python") onChange(replaceRule(rules, { ...rule, script }));
+    },
+    [onChange, rule, rules],
+  );
+  const handleValueChange = useCallback(
+    (value: string) => {
+      if (isValueMessageRule(rule)) onChange(replaceRule(rules, { ...rule, value }));
+    },
     [onChange, rule, rules],
   );
   const handleRemove = useCallback(
@@ -781,13 +859,60 @@ function QuestionRuleRow({
   return (
     <View style={styles.questionRow}>
       <View style={styles.questionInput}>
-        <FormTextInput
-          value={rule.description}
-          onChangeText={handleDescriptionChange}
-          placeholder={`问题类型 ${index + 1}，例如：研发和代码问题`}
-          multiline
-          editable={!disabled}
+        <SelectField
+          field={false}
+          label="匹配方式"
+          value={rule.type}
+          selectedDisplay={optionDisplay(options, rule.type)}
+          options={options}
+          onChange={handleTypeChange}
+          placeholder="选择匹配方式"
+          emptyText="暂无匹配方式"
+          disabled={disabled}
         />
+        {rule.type === "ai" ? (
+          <FormTextInput
+            value={rule.description}
+            onChangeText={handleDescriptionChange}
+            placeholder={`AI 描述 ${index + 1}，例如：研发和代码问题`}
+            multiline
+            editable={!disabled}
+          />
+        ) : null}
+        {rule.type === "regex" ? (
+          <Field label="正则表达式">
+            <FormTextInput
+              value={rule.pattern}
+              onChangeText={handlePatternChange}
+              placeholder="例如：^研发.*问题$"
+              editable={!disabled}
+            />
+          </Field>
+        ) : null}
+        {rule.type === "python" ? (
+          <Field
+            label="Python 脚本"
+            hint="脚本经 stdin 接收消息文本字符串到变量 value，需给 result 赋布尔值"
+          >
+            <FormTextInput
+              value={rule.script}
+              onChangeText={handleScriptChange}
+              placeholder="例如：result = '结算' in value"
+              multiline
+              editable={!disabled}
+            />
+          </Field>
+        ) : null}
+        {isValueMessageRule(rule) ? (
+          <Field label="匹配内容">
+            <FormTextInput
+              value={rule.value}
+              onChangeText={handleValueChange}
+              placeholder="输入要匹配的文本"
+              editable={!disabled}
+            />
+          </Field>
+        ) : null}
       </View>
       <Button size="sm" variant="ghost" onPress={handleRemove} disabled={disabled}>
         删除
@@ -796,7 +921,7 @@ function QuestionRuleRow({
   );
 }
 
-export function LarkSubstituteQuestionRuleListEditor({
+export function LarkSubstituteMessageRuleListEditor({
   label,
   hint,
   rules,
@@ -805,11 +930,11 @@ export function LarkSubstituteQuestionRuleListEditor({
 }: {
   label: string;
   hint: string;
-  rules: LarkSubstituteQuestionRule[];
+  rules: LarkSubstituteMessageRule[];
   disabled?: boolean;
-  onChange: (rules: LarkSubstituteQuestionRule[]) => void;
+  onChange: (rules: LarkSubstituteMessageRule[]) => void;
 }) {
-  const addRule = useCallback(() => onChange([...rules, createQuestionRule()]), [onChange, rules]);
+  const addRule = useCallback(() => onChange([...rules, createMessageRule()]), [onChange, rules]);
   return (
     <View style={styles.listSection}>
       <View style={styles.listHeading}>
@@ -825,7 +950,7 @@ export function LarkSubstituteQuestionRuleListEditor({
         <Text style={settingsStyles.rowHint}>未配置规则。</Text>
       ) : (
         rules.map((rule, index) => (
-          <QuestionRuleRow
+          <MessageRuleRow
             key={rule.id}
             rule={rule}
             index={index}

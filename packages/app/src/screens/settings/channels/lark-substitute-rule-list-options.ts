@@ -1,6 +1,7 @@
 import type { SelectFieldOption } from "@/components/ui/select-field";
 import type {
   LarkSubstituteConversationRuleType,
+  LarkSubstituteMessageRuleType,
   LarkSubstituteUserRuleType,
 } from "./lark-substitute-rule-form-model";
 
@@ -31,6 +32,12 @@ const CONVERSATION_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteConversationRul
     value: "all",
     label: "全部（群+用户+机器人）",
     description: "匹配群、用户私聊和机器人消息",
+  },
+  {
+    id: "python",
+    value: "python",
+    label: "Python 脚本",
+    description: "脚本接收群 chat_id 字符串，返回布尔表示是否命中",
   },
 ];
 
@@ -67,10 +74,61 @@ const USER_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteUserRuleType>[] = [
   },
   { id: "all_bots", value: "all_bots", label: "全部机器人", description: "匹配全部机器人发送者" },
   { id: "all", value: "all", label: "全部（机器人+用户）", description: "匹配机器人和用户发送者" },
+  {
+    id: "python",
+    value: "python",
+    label: "Python 脚本",
+    description: "脚本接收发送人 open_id 字符串，返回布尔表示是否命中",
+  },
+];
+
+const MESSAGE_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteMessageRuleType>[] = [
+  {
+    id: "ai",
+    value: "ai",
+    label: "AI 语义",
+    description: "由 Agent 根据消息内容语义判断是否命中",
+  },
+  {
+    id: "regex",
+    value: "regex",
+    label: "正则表达式",
+    description: "使用正则表达式匹配消息内容",
+  },
+  {
+    id: "python",
+    value: "python",
+    label: "Python 脚本",
+    description: "脚本接收消息文本字符串，返回布尔表示是否命中",
+  },
+  {
+    id: "equals",
+    value: "equals",
+    label: "完全相等",
+    description: "消息文本与匹配内容完全相同",
+  },
+  {
+    id: "contains",
+    value: "contains",
+    label: "包含",
+    description: "消息文本包含匹配内容",
+  },
+  {
+    id: "starts_with",
+    value: "starts_with",
+    label: "固定开头",
+    description: "消息文本以匹配内容开头",
+  },
+  {
+    id: "ends_with",
+    value: "ends_with",
+    label: "固定结尾",
+    description: "消息文本以匹配内容结尾",
+  },
 ];
 
 const GROUP_CONVERSATION_OPTIONS = CONVERSATION_TYPE_OPTIONS.filter((option) =>
-  ["group", "group_ai_category", "group_name_regex", "all_groups"].includes(option.value),
+  ["group", "group_ai_category", "group_name_regex", "all_groups", "python"].includes(option.value),
 );
 
 export function getLarkSubstituteRuleListOptions({
@@ -79,5 +137,6 @@ export function getLarkSubstituteRuleListOptions({
   return {
     conversation: groupOnly ? GROUP_CONVERSATION_OPTIONS : CONVERSATION_TYPE_OPTIONS,
     user: USER_TYPE_OPTIONS,
+    message: MESSAGE_TYPE_OPTIONS,
   };
 }

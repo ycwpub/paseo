@@ -30,8 +30,8 @@ function mode(): LarkSubstituteMode {
     activeTimeRanges: [],
     audienceAllowlist: [],
     audienceDenylist: [],
-    questionAllowlist: [],
-    questionDenylist: [],
+    messageAllowlist: [],
+    messageDenylist: [],
     allowlist: [],
     denylist: [],
     target: {

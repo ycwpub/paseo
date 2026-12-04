@@ -44,8 +44,8 @@ function RulesHarness({ legacy = false }: { legacy?: boolean }) {
     if (legacy) {
       delete initial.audienceAllowRuleGroups;
       delete initial.audienceDenyRuleGroups;
-      delete initial.questionAllowlist;
-      delete initial.questionDenylist;
+      delete initial.messageAllowlist;
+      delete initial.messageDenylist;
       delete initial.activeTimeRanges;
     }
     return initial;
@@ -148,9 +148,9 @@ test("renders group-only lists and time controls and saves their scope without c
   await page.getByPlaceholder("输入用户名称").fill("Blocked sender");
 
   await page.getByRole("button", { name: "添加规则", exact: true }).nth(0).click();
-  await page.getByPlaceholder("问题类型 1，例如：研发和代码问题").fill("研发问题");
+  await page.getByPlaceholder("AI 描述 1，例如：研发和代码问题").fill("研发问题");
   await page.getByRole("button", { name: "添加规则", exact: true }).nth(1).click();
-  await page.getByPlaceholder("问题类型 1，例如：研发和代码问题").nth(1).fill("人事问题");
+  await page.getByPlaceholder("AI 描述 1，例如：研发和代码问题").nth(1).fill("人事问题");
   await page.getByRole("button", { name: "添加时间段", exact: true }).click();
   await page.getByPlaceholder("09:00").fill("22:00");
   await page.getByPlaceholder("18:00").fill("06:00");
@@ -174,8 +174,8 @@ test("renders group-only lists and time controls and saves their scope without c
         userRules: [{ type: "user_name", name: "Blocked sender" }],
       },
     ],
-    questionAllowlist: [{ description: "研发问题" }],
-    questionDenylist: [{ description: "人事问题" }],
+    messageAllowlist: [{ type: "ai", description: "研发问题" }],
+    messageDenylist: [{ type: "ai", description: "人事问题" }],
     activeTimeRanges: [
       {
         weekdays: [1, 2, 3, 4, 5],
@@ -200,7 +200,7 @@ test("keeps legacy lists absent on save until the user explicitly enables a list
   await page.getByRole("button", { name: "Save Scope", exact: true }).click();
   await expect.poll(savedPayload).toHaveProperty("audienceAllowRuleGroups", []);
   await expect.poll(savedPayload).not.toHaveProperty("audienceDenyRuleGroups");
-  await expect.poll(savedPayload).not.toHaveProperty("questionAllowlist");
+  await expect.poll(savedPayload).not.toHaveProperty("messageAllowlist");
 });
 
 test("shows invalid timezone feedback and allows saving after correction", async () => {

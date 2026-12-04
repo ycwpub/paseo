@@ -60,6 +60,60 @@ export const LarkSubstituteAudienceRuleSchema = z.discriminatedUnion("type", [
 ]);
 export type LarkSubstituteAudienceRule = z.infer<typeof LarkSubstituteAudienceRuleSchema>;
 
+const LarkSubstituteMessageAiRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("ai"),
+  description: z.string().trim().min(1),
+});
+
+const LarkSubstituteMessageRegexRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("regex"),
+  pattern: z.string().trim().min(1),
+});
+
+const LarkSubstituteMessagePythonRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("python"),
+  script: z.string().trim().min(1),
+});
+
+const LarkSubstituteMessageEqualsRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("equals"),
+  value: z.string().trim().min(1),
+});
+
+const LarkSubstituteMessageContainsRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("contains"),
+  value: z.string().trim().min(1),
+});
+
+const LarkSubstituteMessageStartsWithRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("starts_with"),
+  value: z.string().trim().min(1),
+});
+
+const LarkSubstituteMessageEndsWithRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("ends_with"),
+  value: z.string().trim().min(1),
+});
+
+export const LarkSubstituteMessageRuleSchema = z.discriminatedUnion("type", [
+  LarkSubstituteMessageAiRuleSchema,
+  LarkSubstituteMessageRegexRuleSchema,
+  LarkSubstituteMessagePythonRuleSchema,
+  LarkSubstituteMessageEqualsRuleSchema,
+  LarkSubstituteMessageContainsRuleSchema,
+  LarkSubstituteMessageStartsWithRuleSchema,
+  LarkSubstituteMessageEndsWithRuleSchema,
+]);
+export type LarkSubstituteMessageRule = z.infer<typeof LarkSubstituteMessageRuleSchema>;
+
+/** @deprecated Compatibility type for substitute modes saved before message rules gained types. */
 export const LarkSubstituteQuestionRuleSchema = z.object({
   id: z.string().min(1),
   description: z.string().trim().min(1),
@@ -221,6 +275,9 @@ export const LarkSubstituteModeSchema = z.object({
   audienceAllowRuleGroups: z.array(LarkSubstituteAudienceRuleGroupSchema).max(200).optional(),
   // COMPAT(larkSubstituteAudienceRuleGroups): added in v0.7.0, optional for older app/daemon pairs.
   audienceDenyRuleGroups: z.array(LarkSubstituteAudienceRuleGroupSchema).max(200).optional(),
+  messageAllowlist: z.array(LarkSubstituteMessageRuleSchema).max(200).optional(),
+  messageDenylist: z.array(LarkSubstituteMessageRuleSchema).max(200).optional(),
+  /** @deprecated Compatibility fields for modes saved before message rules gained match types. */
   questionAllowlist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
   questionDenylist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
   /** @deprecated Compatibility fields for substitute modes created before split rule lists. */

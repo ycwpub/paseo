@@ -89,8 +89,8 @@ describe("group message processor form", () => {
     expect(form).toMatchObject({
       audienceAllowRuleGroups: [],
       audienceDenyRuleGroups: [],
-      questionAllowlist: [],
-      questionDenylist: [],
+      messageAllowlist: [],
+      messageDenylist: [],
       activeTimeRanges: [],
       scanEnabled: true,
       scanIntervalMinutes: "30",
@@ -112,14 +112,14 @@ describe("group message processor form", () => {
     expect(input).toMatchObject({
       audienceAllowRuleGroups: [],
       audienceDenyRuleGroups: [],
-      questionAllowlist: [],
-      questionDenylist: [],
+      messageAllowlist: [],
+      messageDenylist: [],
       activeTimeRanges: [],
       scan: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
     });
   });
 
-  test("round trips grouped lists, semantic question rules, and multiple time ranges", () => {
+  test("round trips grouped lists, semantic message rules, and multiple time ranges", () => {
     const processor = storedProcessor();
     processor.audienceAllowRuleGroups = [
       {
@@ -137,8 +137,8 @@ describe("group message processor form", () => {
         ],
       },
     ];
-    processor.questionAllowlist = [{ id: "allow-question", description: "研发问题" }];
-    processor.questionDenylist = [{ id: "deny-question", description: "人事问题" }];
+    processor.messageAllowlist = [{ id: "allow-question", type: "ai", description: "研发问题" }];
+    processor.messageDenylist = [{ id: "deny-question", type: "ai", description: "人事问题" }];
     processor.activeTimeRanges = [
       {
         id: "weekday",
@@ -159,48 +159,38 @@ describe("group message processor form", () => {
     expect(saveForm(form)).toMatchObject({
       audienceAllowRuleGroups: processor.audienceAllowRuleGroups,
       audienceDenyRuleGroups: processor.audienceDenyRuleGroups,
-      questionAllowlist: processor.questionAllowlist,
-      questionDenylist: processor.questionDenylist,
+      messageAllowlist: processor.messageAllowlist,
+      messageDenylist: processor.messageDenylist,
       activeTimeRanges: processor.activeTimeRanges,
     });
   });
 
-  test("leaves legacy fields absent until explicitly configured and preserves static filters", () => {
+  test("leaves legacy fields absent until explicitly configured", () => {
     const processor = storedProcessor();
     delete processor.audienceAllowRuleGroups;
     delete processor.audienceDenyRuleGroups;
-    delete processor.questionAllowlist;
-    delete processor.questionDenylist;
+    delete processor.messageAllowlist;
+    delete processor.messageDenylist;
     delete processor.activeTimeRanges;
-    processor.filters = [
-      {
-        id: "static",
-        effect: "include",
-        field: "message_content",
-        operator: "contains",
-        value: "alert",
-      },
-    ];
     const form = formFromProcessor(processor, []);
     const input = saveForm({ ...form, name: "renamed" });
     for (const field of [
       "audienceAllowRuleGroups",
       "audienceDenyRuleGroups",
-      "questionAllowlist",
-      "questionDenylist",
+      "messageAllowlist",
+      "messageDenylist",
       "activeTimeRanges",
     ]) {
       expect(Object.hasOwn(form, field)).toBe(false);
       expect(Object.hasOwn(input, field)).toBe(false);
     }
-    expect(input.filters).toEqual(processor.filters);
     const enabled = saveForm({ ...form, audienceAllowRuleGroups: [], audienceDenyRuleGroups: [] });
     expect(enabled.audienceAllowRuleGroups).toEqual([]);
     expect(enabled.audienceDenyRuleGroups).toEqual([]);
-    expect(Object.hasOwn(enabled, "questionAllowlist")).toBe(false);
+    expect(Object.hasOwn(enabled, "messageAllowlist")).toBe(false);
   });
 
-  test("validates grouped rules with the substitute validator and trims question descriptions", () => {
+  test("validates grouped rules with the substitute validator and trims message descriptions", () => {
     const form = validForm();
     form.audienceAllowRuleGroups = [
       {
@@ -211,10 +201,12 @@ describe("group message processor form", () => {
     ];
     expect(() => validateProcessorForm(form, "existing")).toThrow("请选择群");
     form.audienceAllowRuleGroups = [];
-    form.questionAllowlist = [{ id: "question", description: "  研发问题  " }];
-    expect(saveForm(form).questionAllowlist).toEqual([{ id: "question", description: "研发问题" }]);
-    form.questionDenylist = [{ id: "question", description: " " }];
-    expect(() => validateProcessorForm(form, "existing")).toThrow("请输入问题类型");
+    form.messageAllowlist = [{ id: "question", type: "ai", description: "  研发问题  " }];
+    expect(saveForm(form).messageAllowlist).toEqual([
+      { id: "question", type: "ai", description: "研发问题" },
+    ]);
+    form.messageDenylist = [{ id: "question", type: "ai", description: " " }];
+    expect(() => validateProcessorForm(form, "existing")).toThrow("请输入 AI 描述");
   });
 
   test.each([

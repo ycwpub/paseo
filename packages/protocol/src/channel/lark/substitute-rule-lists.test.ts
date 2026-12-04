@@ -76,6 +76,44 @@ describe("Lark substitute split rule lists", () => {
     ]);
   });
 
+  test("parses typed message allowlist/denylist and python audience rules", () => {
+    const mode = LarkSubstituteModeCreateInputSchema.parse({
+      name: "研发替身",
+      enabled: true,
+      botId: "bot-1",
+      disclosure: { enabled: true, prompt: "【机器人代答】" },
+      messageAllowlist: [
+        { id: "a", type: "ai", description: "工作问题" },
+        { id: "r", type: "regex", pattern: "^bug" },
+        { id: "p", type: "python", script: "result = '结算' in value" },
+      ],
+      messageDenylist: [{ id: "d", type: "regex", pattern: "闲聊" }],
+      audienceAllowRuleGroups: [
+        {
+          id: "g",
+          conversationRules: [{ id: "cp", type: "python", script: "result = '研发' in value" }],
+          userRules: [{ id: "up", type: "python", script: "result = value.startswith('ou_')" }],
+        },
+      ],
+      audienceDenyRuleGroups: [],
+      allowlist: [],
+      denylist: [],
+      target: {
+        kind: "workspace",
+        provider: "aiden_codex",
+        model: "gpt-5.6",
+        cwd: "/repo",
+        workspaceId: null,
+      },
+    });
+    expect(mode.messageAllowlist).toHaveLength(3);
+    expect(mode.messageDenylist).toEqual([{ id: "d", type: "regex", pattern: "闲聊" }]);
+    expect(mode.audienceAllowRuleGroups?.[0]?.conversationRules[0]).toMatchObject({
+      type: "python",
+    });
+    expect(mode.audienceAllowRuleGroups?.[0]?.userRules[0]).toMatchObject({ type: "python" });
+  });
+
   test("defaults the substitute prompt and automatic answer delay", () => {
     const mode = LarkSubstituteModeCreateInputSchema.parse({
       name: "研发替身",

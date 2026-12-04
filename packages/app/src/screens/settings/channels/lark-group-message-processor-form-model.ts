@@ -3,7 +3,6 @@ import type {
   LarkChannelTarget,
   LarkGroupMessageProcessor,
   LarkGroupMessageProcessorCreateInput,
-  LarkGroupMessageProcessorFilter,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import {
@@ -11,7 +10,10 @@ import {
   DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
 } from "@getpaseo/protocol/messages";
 import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
-import { validateSubstituteRuleFormLists } from "./lark-substitute-rule-form-model";
+import {
+  questionRulesToMessageRules,
+  validateSubstituteRuleFormLists,
+} from "./lark-substitute-rule-form-model";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
@@ -21,8 +23,8 @@ export type ProcessorRuleFields = Pick<
   LarkGroupMessageProcessorCreateInput,
   | "audienceAllowRuleGroups"
   | "audienceDenyRuleGroups"
-  | "questionAllowlist"
-  | "questionDenylist"
+  | "messageAllowlist"
+  | "messageDenylist"
   | "activeTimeRanges"
 >;
 
@@ -38,7 +40,6 @@ export interface ProcessorForm extends ProcessorRuleFields {
   scanExcludeRecentMinutes: string;
   previousMessageCount: string;
   followingMessageCount: string;
-  aiFilterPrompt: string;
   replyPrompt: string;
   maxBotDialogueRounds: string;
   autoArchiveAgent: boolean;
@@ -46,7 +47,6 @@ export interface ProcessorForm extends ProcessorRuleFields {
   provider: string;
   model: string;
   targetSelection: string;
-  filters: LarkGroupMessageProcessorFilter[];
 }
 
 export type TextFormField =
@@ -57,7 +57,6 @@ export type TextFormField =
   | "scanExcludeRecentMinutes"
   | "previousMessageCount"
   | "followingMessageCount"
-  | "aiFilterPrompt"
   | "replyPrompt"
   | "maxBotDialogueRounds"
   | "cwd"
@@ -107,16 +106,14 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     scanExcludeRecentMinutes: "10",
     previousMessageCount: "10",
     followingMessageCount: "10",
-    aiFilterPrompt: "",
     replyPrompt: DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
     maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     autoArchiveAgent: true,
     ...targetFormValues(target),
-    filters: [],
     audienceAllowRuleGroups: [],
     audienceDenyRuleGroups: [],
-    questionAllowlist: [],
-    questionDenylist: [],
+    messageAllowlist: [],
+    messageDenylist: [],
     activeTimeRanges: [],
   };
 }
@@ -137,15 +134,13 @@ function storedProcessorForm(
     scanExcludeRecentMinutes: String(processor.scan.excludeRecentMinutes),
     previousMessageCount: String(processor.context.previousMessageCount),
     followingMessageCount: String(processor.context.followingMessageCount),
-    aiFilterPrompt: processor.aiFilterPrompt,
     replyPrompt: processor.replyPrompt,
     maxBotDialogueRounds: String(
       processor.maxBotDialogueRounds ?? DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
     ),
     autoArchiveAgent: processor.autoArchiveAgent,
     ...targetFormValues(target),
-    filters: processor.filters,
-    ...processorRuleFields(processor),
+    ...storedProcessorRuleFields(processor),
   };
 }
 
@@ -241,8 +236,6 @@ export function buildProcessorInput(input: {
     },
     scan: input.scan,
     context: input.context,
-    filters: input.form.filters.filter((filter) => filter.value.trim()),
-    aiFilterPrompt: input.form.aiFilterPrompt.trim(),
     replyPrompt: input.form.replyPrompt,
     maxBotDialogueRounds: toInteger(input.form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100),
     autoArchiveAgent: input.form.autoArchiveAgent,
@@ -268,11 +261,29 @@ function processorRuleFields(
     ...(form.audienceDenyRuleGroups === undefined
       ? {}
       : { audienceDenyRuleGroups: values.audienceDenyRuleGroups }),
-    ...(form.questionAllowlist === undefined
-      ? {}
-      : { questionAllowlist: values.questionAllowlist }),
-    ...(form.questionDenylist === undefined ? {} : { questionDenylist: values.questionDenylist }),
+    ...(form.messageAllowlist === undefined ? {} : { messageAllowlist: values.messageAllowlist }),
+    ...(form.messageDenylist === undefined ? {} : { messageDenylist: values.messageDenylist }),
     ...(form.activeTimeRanges === undefined ? {} : { activeTimeRanges: values.activeTimeRanges }),
+  };
+}
+
+function storedProcessorRuleFields(processor: LarkGroupMessageProcessor): ProcessorRuleFields {
+  const messageAllowlist =
+    processor.messageAllowlist ?? questionRulesToMessageRules(processor.questionAllowlist);
+  const messageDenylist =
+    processor.messageDenylist ?? questionRulesToMessageRules(processor.questionDenylist);
+  return {
+    ...(processor.audienceAllowRuleGroups === undefined
+      ? {}
+      : { audienceAllowRuleGroups: processor.audienceAllowRuleGroups }),
+    ...(processor.audienceDenyRuleGroups === undefined
+      ? {}
+      : { audienceDenyRuleGroups: processor.audienceDenyRuleGroups }),
+    ...(messageAllowlist === undefined ? {} : { messageAllowlist }),
+    ...(messageDenylist === undefined ? {} : { messageDenylist }),
+    ...(processor.activeTimeRanges === undefined
+      ? {}
+      : { activeTimeRanges: processor.activeTimeRanges }),
   };
 }
 
@@ -280,8 +291,8 @@ function validateProcessorRuleFields(form: ProcessorRuleFields): ProcessorRuleFi
   const lists = validateSubstituteRuleFormLists({
     audienceAllowRuleGroups: form.audienceAllowRuleGroups ?? [],
     audienceDenyRuleGroups: form.audienceDenyRuleGroups ?? [],
-    questionAllowlist: form.questionAllowlist ?? [],
-    questionDenylist: form.questionDenylist ?? [],
+    messageAllowlist: form.messageAllowlist ?? [],
+    messageDenylist: form.messageDenylist ?? [],
   });
   return processorRuleFields(form, {
     ...lists,

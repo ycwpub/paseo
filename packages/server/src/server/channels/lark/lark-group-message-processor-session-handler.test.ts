@@ -12,8 +12,6 @@ const input: LarkGroupMessageProcessorCreateInput = {
   name: "研发群自动答疑",
   enabled: true,
   botId: "bot-1",
-  filters: [],
-  aiFilterPrompt: "",
   replyPrompt: "回答问题",
   target: {
     kind: "workspace",

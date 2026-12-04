@@ -7,7 +7,7 @@ import {
   selectLarkGroupMessageProcessorScanChats,
 } from "./lark-group-message-processor-matcher.js";
 
-function processor(filters: LarkGroupMessageProcessor["filters"]): LarkGroupMessageProcessor {
+function processor(): LarkGroupMessageProcessor {
   return {
     id: "processor-1",
     name: "研发群自动答疑",
@@ -21,8 +21,6 @@ function processor(filters: LarkGroupMessageProcessor["filters"]): LarkGroupMess
       excludeRecentMinutes: 10,
     },
     context: { previousMessageCount: 10, followingMessageCount: 10 },
-    filters,
-    aiFilterPrompt: "",
     replyPrompt: "回答问题",
     autoArchiveAgent: true,
     target: {
@@ -59,37 +57,29 @@ function event(overrides: Partial<NormalizedLarkMessageEvent> = {}): NormalizedL
 }
 
 describe("matchLarkGroupMessageProcessor", () => {
-  test("requires every configured field while allowing alternatives within one field", () => {
-    const value = processor([
-      {
-        id: "group-1",
-        effect: "include",
-        field: "group_name",
-        operator: "regex",
-        value: "研发|技术",
-      },
-      {
-        id: "group-2",
-        effect: "include",
-        field: "group_name",
-        operator: "equals",
-        value: "支付群",
-      },
-      {
-        id: "sender-1",
-        effect: "include",
-        field: "sender_open_id",
-        operator: "equals",
-        value: "ou_alice",
-      },
-      {
-        id: "content-1",
-        effect: "include",
-        field: "message_content",
-        operator: "contains",
-        value: "失败",
-      },
-    ]);
+  test("applies regex message deny rules before processing", () => {
+    const value = processor();
+    value.messageDenylist = [{ id: "d", type: "regex", pattern: "失败" }];
+
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event(),
+        chatName: "支付研发群",
+      }),
+    ).toBe(false);
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ text: "发布计划" }),
+        chatName: "支付研发群",
+      }),
+    ).toBe(true);
+  });
+
+  test("requires a matching message whitelist when only static rules exist", () => {
+    const value = processor();
+    value.messageAllowlist = [{ id: "a", type: "regex", pattern: "^线上" }];
 
     expect(
       matchLarkGroupMessageProcessor({
@@ -101,41 +91,38 @@ describe("matchLarkGroupMessageProcessor", () => {
     expect(
       matchLarkGroupMessageProcessor({
         processor: value,
-        event: event({ openId: "ou_bob" }),
+        event: event({ text: "闲聊一下" }),
         chatName: "支付研发群",
       }),
     ).toBe(false);
   });
 
-  test("lets an exclude rule override includes", () => {
-    const value = processor([
-      {
-        id: "include-1",
-        effect: "include",
-        field: "message_content",
-        operator: "contains",
-        value: "失败",
-      },
-      {
-        id: "exclude-1",
-        effect: "exclude",
-        field: "sender_name",
-        operator: "regex",
-        value: "^测试",
-      },
-    ]);
+  test("evaluates python message rules through the injected predicate", () => {
+    const value = processor();
+    value.messageAllowlist = [{ id: "p", type: "python", script: "result = '支付' in value" }];
+    const python = (script: string, input: string) =>
+      script === "result = '支付' in value" && input.includes("支付");
 
     expect(
       matchLarkGroupMessageProcessor({
         processor: value,
-        event: event({ displayName: "测试机器人" }),
+        event: event(),
         chatName: "支付研发群",
+        python,
+      }),
+    ).toBe(true);
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ text: "今天天气" }),
+        chatName: "支付研发群",
+        python,
       }),
     ).toBe(false);
   });
 
   test("ignores private and bot-authored messages", () => {
-    const value = processor([]);
+    const value = processor();
 
     expect(
       matchLarkGroupMessageProcessor({
@@ -154,7 +141,7 @@ describe("matchLarkGroupMessageProcessor", () => {
   });
 
   test("accepts explicitly whitelisted bots and still applies bot blacklists", () => {
-    const value = processor([]);
+    const value = processor();
     const botEvent = event({ senderType: "app", senderAppId: "cli_b" });
     value.audienceAllowRuleGroups = [
       {
@@ -174,7 +161,7 @@ describe("matchLarkGroupMessageProcessor", () => {
   });
 
   test("keeps legacy scope but requires an explicit audience whitelist when configured", () => {
-    const value = processor([]);
+    const value = processor();
     const input = { processor: value, event: event(), chatName: "支付研发群" };
     expect(matchLarkGroupMessageProcessor(input)).toBe(true);
     value.audienceAllowRuleGroups = [];
@@ -199,7 +186,7 @@ describe("matchLarkGroupMessageProcessor", () => {
   });
 
   test("shares group regex and overnight active-time matching with substitute", () => {
-    const value = processor([]);
+    const value = processor();
     value.audienceAllowRuleGroups = [
       {
         id: "allow",
@@ -229,7 +216,7 @@ describe("matchLarkGroupMessageProcessor", () => {
   });
 
   test("narrows scan chats without dropping a chat because one user is blacklisted", () => {
-    const value = processor([]);
+    const value = processor();
     value.audienceAllowRuleGroups = [
       {
         id: "allow",

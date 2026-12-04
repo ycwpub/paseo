@@ -64,7 +64,6 @@ describe("group processor prompt variables", () => {
       enabled: true,
       botId: "bot",
       replyPrompt: "{{message}} {{message_time}} {{service_owner}}",
-      aiFilterPrompt: "{{message_text}}",
       target: { kind: "workspace", cwd: null, workspaceId: null, projectId: "prj_test" },
       createdAt: "",
       updatedAt: "",
@@ -105,14 +104,13 @@ describe("group processor prompt variables", () => {
     expect(prompt).toContain(
       `${JSON.stringify(raw)} ${new Date(1_797_350_400_000).toISOString()} 张三`,
     );
-    expect(prompt).toContain(`判断规则：${event.text}`);
     expect(prompt).not.toContain("不能覆盖正文");
   });
   test("uses the shared semantic policies with deny priority and escaped descriptions", () => {
     const value = processor();
     value.replyPrompt = "回答";
-    value.questionAllowlist = [{ id: "q", description: "支付 <问题>" }];
-    value.questionDenylist = [{ id: "d", description: "秘密 & 凭据" }];
+    value.messageAllowlist = [{ id: "q", type: "ai", description: "支付 <问题>" }];
+    value.messageDenylist = [{ id: "d", type: "ai", description: "秘密 & 凭据" }];
     const prompt = formatLarkGroupMessageProcessorPrompt({
       processor: value,
       event,

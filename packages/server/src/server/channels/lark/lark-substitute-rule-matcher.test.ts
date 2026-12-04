@@ -135,8 +135,8 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).toMatchObject({
       mode: { id: "mode-1" },
-      questionAllowRules: ["研发和代码问题"],
-      questionDenyRules: ["人事和薪酬问题"],
+      messageAllowRules: ["研发和代码问题"],
+      messageDenyRules: ["人事和薪酬问题"],
     });
 
     expect(
@@ -312,8 +312,8 @@ describe("matchLarkSubstituteMode", () => {
         directory,
       }),
     ).toMatchObject({
-      questionAllowRules: ["研发问题"],
-      questionDenyRules: ["薪酬问题"],
+      messageAllowRules: ["研发问题"],
+      messageDenyRules: ["薪酬问题"],
       groupAllowRules: ["研发协作群"],
       groupDenyRules: ["闲聊群"],
       groupContext: { chatId: "oc_group", name: "研发一群" },

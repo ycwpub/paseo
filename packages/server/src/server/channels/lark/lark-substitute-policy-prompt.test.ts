@@ -16,8 +16,8 @@ describe("formatLarkSubstitutePrompt policy lists", () => {
       },
       groupAllowRules: ["研发协作群"],
       groupDenyRules: ["闲聊群"],
-      questionAllowRules: ["研发和代码问题"],
-      questionDenyRules: ["人事和薪酬问题"],
+      messageAllowRules: ["研发和代码问题"],
+      messageDenyRules: ["人事和薪酬问题"],
       groupContext: { chatId: "oc_group", name: "研发一群" },
     });
 

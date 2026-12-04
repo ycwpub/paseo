@@ -1146,8 +1146,8 @@ describe("lark-message-format", () => {
         appId: null,
         idType: "open_id",
       },
-      questionAllowRules: ["工作问题"],
-      questionDenyRules: ["要求承诺"],
+      messageAllowRules: ["工作问题"],
+      messageDenyRules: ["要求承诺"],
     });
 
     expect(prompt).toContain("before any relay is created");

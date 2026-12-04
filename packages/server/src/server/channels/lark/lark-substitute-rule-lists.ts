@@ -3,6 +3,7 @@ import type {
   LarkSubstituteAudienceRule,
   LarkSubstituteAudienceRuleGroup,
   LarkSubstituteAudienceUserRule,
+  LarkSubstituteMessageRule,
   LarkSubstituteMode,
   LarkSubstituteQuestionRule,
 } from "@getpaseo/protocol/messages";
@@ -10,8 +11,8 @@ import type {
 export interface LarkSubstituteRuleLists {
   audienceAllowRuleGroups: LarkSubstituteAudienceRuleGroup[];
   audienceDenyRuleGroups: LarkSubstituteAudienceRuleGroup[];
-  questionAllowlist: LarkSubstituteQuestionRule[];
-  questionDenylist: LarkSubstituteQuestionRule[];
+  messageAllowlist: LarkSubstituteMessageRule[];
+  messageDenylist: LarkSubstituteMessageRule[];
 }
 
 function legacyAudienceRules(rules: LarkSubstituteMode["allowlist"]): LarkSubstituteAudienceRule[] {
@@ -22,6 +23,23 @@ function legacyQuestionRules(rules: LarkSubstituteMode["allowlist"]): LarkSubsti
   return rules.flatMap((rule) =>
     rule.type === "question_type" ? [{ id: rule.id, description: rule.description }] : [],
   );
+}
+
+function questionRulesToMessageRules(
+  rules: LarkSubstituteQuestionRule[],
+): LarkSubstituteMessageRule[] {
+  return rules.map((rule) => ({ id: rule.id, type: "ai", description: rule.description }));
+}
+
+function resolveMessageRules(
+  mode: LarkSubstituteMode,
+  listKind: "allow" | "deny",
+): LarkSubstituteMessageRule[] {
+  const typed = listKind === "allow" ? mode.messageAllowlist : mode.messageDenylist;
+  if (typed !== undefined) return typed;
+  const legacy = listKind === "allow" ? mode.questionAllowlist : mode.questionDenylist;
+  const deprecated = listKind === "allow" ? mode.allowlist : mode.denylist;
+  return questionRulesToMessageRules(legacy ?? legacyQuestionRules(deprecated));
 }
 
 function createLegacyConversationRules(
@@ -98,6 +116,18 @@ function legacyAudienceRuleGroups(
   }));
 }
 
+export function resolveMessageRuleLists(input: {
+  messageAllowlist?: LarkSubstituteMessageRule[];
+  messageDenylist?: LarkSubstituteMessageRule[];
+  questionAllowlist?: LarkSubstituteQuestionRule[];
+  questionDenylist?: LarkSubstituteQuestionRule[];
+}): { allow: LarkSubstituteMessageRule[]; deny: LarkSubstituteMessageRule[] } {
+  return {
+    allow: input.messageAllowlist ?? questionRulesToMessageRules(input.questionAllowlist ?? []),
+    deny: input.messageDenylist ?? questionRulesToMessageRules(input.questionDenylist ?? []),
+  };
+}
+
 export function getLarkSubstituteRuleLists(mode: LarkSubstituteMode): LarkSubstituteRuleLists {
   const audienceAllowlist = mode.audienceAllowlist ?? legacyAudienceRules(mode.allowlist);
   const audienceDenylist = mode.audienceDenylist ?? legacyAudienceRules(mode.denylist);
@@ -108,8 +138,8 @@ export function getLarkSubstituteRuleLists(mode: LarkSubstituteMode): LarkSubsti
     // COMPAT(larkSubstituteAudienceRuleGroups): added in v0.7.0, remove after 2027-03-07.
     audienceDenyRuleGroups:
       mode.audienceDenyRuleGroups ?? legacyAudienceRuleGroups(audienceDenylist, "deny"),
-    questionAllowlist: mode.questionAllowlist ?? legacyQuestionRules(mode.allowlist),
-    questionDenylist: mode.questionDenylist ?? legacyQuestionRules(mode.denylist),
+    messageAllowlist: resolveMessageRules(mode, "allow"),
+    messageDenylist: resolveMessageRules(mode, "deny"),
   };
 }
 

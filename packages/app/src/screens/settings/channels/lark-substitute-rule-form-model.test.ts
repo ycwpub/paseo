@@ -3,6 +3,7 @@ import type { LarkSubstituteMode } from "@getpaseo/protocol/messages";
 import {
   createAudienceRuleGroup,
   createConversationRule,
+  createMessageRule,
   createSubstituteRuleFormLists,
   createUserRule,
   validateSubstituteRuleFormLists,
@@ -41,7 +42,7 @@ function mode(overrides: Partial<LarkSubstituteMode> = {}): LarkSubstituteMode {
 }
 
 describe("Lark substitute rule form model", () => {
-  test("splits legacy audience and question rules into four lists", () => {
+  test("splits legacy audience and message rules into four lists", () => {
     const lists = createSubstituteRuleFormLists(
       mode({
         allowlist: [
@@ -79,8 +80,12 @@ describe("Lark substitute rule form model", () => {
         userRules: [{ id: "group-all-senders", type: "all" }],
       },
     ]);
-    expect(lists.questionAllowlist).toEqual([{ id: "question", description: "研发问题" }]);
-    expect(lists.questionDenylist).toEqual([{ id: "question-deny", description: "薪酬问题" }]);
+    expect(lists.messageAllowlist).toEqual([
+      { id: "question", type: "ai", description: "研发问题" },
+    ]);
+    expect(lists.messageDenylist).toEqual([
+      { id: "question-deny", type: "ai", description: "薪酬问题" },
+    ]);
   });
 
   test("creates all conversation and sender types", () => {
@@ -97,6 +102,7 @@ describe("Lark substitute rule form model", () => {
       type: "group_name_regex",
       pattern: "",
     });
+    expect(createConversationRule("python")).toMatchObject({ type: "python", script: "" });
     expect(createUserRule("all_users")).toMatchObject({ type: "all_users" });
     expect(createUserRule("user_name")).toMatchObject({ type: "user_name", name: "" });
     expect(createUserRule("user_open_id")).toMatchObject({
@@ -107,6 +113,14 @@ describe("Lark substitute rule form model", () => {
     expect(createUserRule("bot_name")).toMatchObject({ type: "bot_name", name: "" });
     expect(createUserRule("all_bots")).toMatchObject({ type: "all_bots" });
     expect(createUserRule("all")).toMatchObject({ type: "all" });
+    expect(createUserRule("python")).toMatchObject({ type: "python", script: "" });
+    expect(createMessageRule("ai")).toMatchObject({ type: "ai", description: "" });
+    expect(createMessageRule("regex")).toMatchObject({ type: "regex", pattern: "" });
+    expect(createMessageRule("python")).toMatchObject({ type: "python", script: "" });
+    expect(createMessageRule("equals")).toMatchObject({ type: "equals", value: "" });
+    expect(createMessageRule("contains")).toMatchObject({ type: "contains", value: "" });
+    expect(createMessageRule("starts_with")).toMatchObject({ type: "starts_with", value: "" });
+    expect(createMessageRule("ends_with")).toMatchObject({ type: "ends_with", value: "" });
     expect(createAudienceRuleGroup()).toMatchObject({
       conversationRules: [{ type: "group" }],
       userRules: [{ type: "all_users" }],
@@ -154,8 +168,8 @@ describe("Lark substitute rule form model", () => {
           },
         ],
         audienceDenyRuleGroups: [],
-        questionAllowlist: [],
-        questionDenylist: [],
+        messageAllowlist: [],
+        messageDenylist: [],
       }),
     ).toThrow("至少需要一条第二层规则");
 
@@ -169,8 +183,8 @@ describe("Lark substitute rule form model", () => {
           },
         ],
         audienceDenyRuleGroups: [],
-        questionAllowlist: [],
-        questionDenylist: [],
+        messageAllowlist: [],
+        messageDenylist: [],
       }),
     ).toThrow("正则表达式无效");
 
@@ -192,8 +206,8 @@ describe("Lark substitute rule form model", () => {
           },
         ],
         audienceDenyRuleGroups: [],
-        questionAllowlist: [],
-        questionDenylist: [],
+        messageAllowlist: [],
+        messageDenylist: [],
       }),
     ).toThrow("有效的用户邮箱");
 
@@ -207,8 +221,8 @@ describe("Lark substitute rule form model", () => {
           },
         ],
         audienceDenyRuleGroups: [],
-        questionAllowlist: [],
-        questionDenylist: [],
+        messageAllowlist: [],
+        messageDenylist: [],
       }),
     ).toThrow("请输入机器人 app_id");
 
@@ -224,9 +238,60 @@ describe("Lark substitute rule form model", () => {
           },
         ],
         audienceDenyRuleGroups: [],
-        questionAllowlist: [],
-        questionDenylist: [],
+        messageAllowlist: [],
+        messageDenylist: [],
       }),
     ).toThrow("请选择用户或输入用户 open_id");
+  });
+
+  test("validates ai, regex, and python message rules", () => {
+    expect(() =>
+      validateSubstituteRuleFormLists({
+        audienceAllowRuleGroups: [],
+        audienceDenyRuleGroups: [],
+        messageAllowlist: [{ id: "ai", type: "ai", description: " " }],
+        messageDenylist: [],
+      }),
+    ).toThrow("请输入 AI 描述");
+
+    expect(() =>
+      validateSubstituteRuleFormLists({
+        audienceAllowRuleGroups: [],
+        audienceDenyRuleGroups: [],
+        messageAllowlist: [{ id: "regex", type: "regex", pattern: "[" }],
+        messageDenylist: [],
+      }),
+    ).toThrow("正则表达式无效");
+
+    expect(() =>
+      validateSubstituteRuleFormLists({
+        audienceAllowRuleGroups: [],
+        audienceDenyRuleGroups: [],
+        messageAllowlist: [{ id: "python", type: "python", script: " " }],
+        messageDenylist: [],
+      }),
+    ).toThrow("请输入 Python 脚本");
+
+    expect(() =>
+      validateSubstituteRuleFormLists({
+        audienceAllowRuleGroups: [],
+        audienceDenyRuleGroups: [],
+        messageAllowlist: [{ id: "equals", type: "equals", value: " " }],
+        messageDenylist: [],
+      }),
+    ).toThrow("请输入匹配内容");
+  });
+
+  test("migrates deprecated question rules to ai message rules", () => {
+    const lists = createSubstituteRuleFormLists(
+      mode({
+        questionAllowlist: [{ id: "old", description: "研发问题" }],
+        questionDenylist: [{ id: "old-deny", description: "薪酬问题" }],
+      }),
+    );
+    expect(lists.messageAllowlist).toEqual([{ id: "old", type: "ai", description: "研发问题" }]);
+    expect(lists.messageDenylist).toEqual([
+      { id: "old-deny", type: "ai", description: "薪酬问题" },
+    ]);
   });
 });

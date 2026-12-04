@@ -6,7 +6,7 @@ import type {
   LarkDirectoryChat,
   LarkDirectoryUser,
   LarkSubstituteAudienceRuleGroup,
-  LarkSubstituteQuestionRule,
+  LarkSubstituteMessageRule,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { settingsStyles } from "@/styles/settings";
 import type { ProcessorRuleFields } from "./lark-group-message-processor-form-model";
 import {
   LarkSubstituteAudienceRuleListEditor,
-  LarkSubstituteQuestionRuleListEditor,
+  LarkSubstituteMessageRuleListEditor,
 } from "./lark-substitute-rule-list-editor";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
 
@@ -35,7 +35,7 @@ interface RulesFieldsProps {
 }
 
 type AudienceField = "audienceAllowRuleGroups" | "audienceDenyRuleGroups";
-type QuestionField = "questionAllowlist" | "questionDenylist";
+type MessageField = "messageAllowlist" | "messageDenylist";
 
 interface ListCopy<T> {
   field: T;
@@ -55,16 +55,16 @@ const AUDIENCE_FIELDS: ListCopy<AudienceField>[] = [
     hint: "任一名单同时命中群范围和用户范围即不处理，优先级高于白名单。",
   },
 ];
-const QUESTION_FIELDS: ListCopy<QuestionField>[] = [
+const MESSAGE_FIELDS: ListCopy<MessageField>[] = [
   {
-    field: "questionAllowlist",
-    label: "问题白名单",
-    hint: "配置后问题必须由 Agent 语义判断命中至少一条；空列表不限制问题类型。",
+    field: "messageAllowlist",
+    label: "消息白名单",
+    hint: "配置后消息必须命中至少一条（AI 语义 / 正则 / Python 脚本）；空列表不限制。",
   },
   {
-    field: "questionDenylist",
-    label: "问题黑名单",
-    hint: "Agent 语义判断命中任意一条即不处理，优先级高于问题白名单。",
+    field: "messageDenylist",
+    label: "消息黑名单",
+    hint: "命中任意一条即不处理，优先级高于消息白名单。",
   },
 ];
 
@@ -113,16 +113,16 @@ function AudienceListField({
   );
 }
 
-function QuestionListField({
+function MessageListField({
   copy,
   props,
 }: {
-  copy: ListCopy<QuestionField>;
+  copy: ListCopy<MessageField>;
   props: RulesFieldsProps;
 }) {
   const { onChange } = props;
   const change = useCallback(
-    (rules: LarkSubstituteQuestionRule[]) => onChange({ [copy.field]: rules }),
+    (rules: LarkSubstituteMessageRule[]) => onChange({ [copy.field]: rules }),
     [copy.field, onChange],
   );
   const enable = useCallback(() => change([]), [change]);
@@ -139,7 +139,7 @@ function QuestionListField({
     );
   }
   return (
-    <LarkSubstituteQuestionRuleListEditor
+    <LarkSubstituteMessageRuleListEditor
       label={copy.label}
       hint={copy.hint}
       rules={rules}
@@ -248,8 +248,8 @@ export function LarkGroupMessageProcessorRulesFields(props: RulesFieldsProps) {
       {AUDIENCE_FIELDS.map((copy) => (
         <AudienceListField key={copy.field} copy={copy} props={props} />
       ))}
-      {QUESTION_FIELDS.map((copy) => (
-        <QuestionListField key={copy.field} copy={copy} props={props} />
+      {MESSAGE_FIELDS.map((copy) => (
+        <MessageListField key={copy.field} copy={copy} props={props} />
       ))}
       <Text style={settingsStyles.rowTitle}>生效时间段（未配置表示全天）</Text>
       {ranges.map((range) => (

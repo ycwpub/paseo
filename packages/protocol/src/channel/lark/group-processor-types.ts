@@ -4,6 +4,7 @@ import { LarkChannelTargetSchema } from "./types.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import {
   LarkBotDialogueRoundsSchema,
+  LarkSubstituteMessageRuleSchema,
   LarkSubstituteQuestionRuleSchema,
   LarkSubstituteTimeRangeSchema,
 } from "./substitute-types.js";
@@ -27,31 +28,6 @@ const ProcessorTimeRangeSchema = LarkSubstituteTimeRangeSchema.refine(
   },
   { message: "请输入有效时区，例如 Asia/Shanghai", path: ["timezone"] },
 );
-
-const FilterBaseSchema = z.object({
-  id: z.string().min(1),
-  effect: z.enum(["include", "exclude"]),
-  value: z.string().trim().min(1).max(2_000),
-});
-
-const ExactFilterSchema = FilterBaseSchema.extend({
-  field: z.enum(["group_chat_id", "sender_open_id"]),
-  operator: z.literal("equals"),
-});
-
-const TextFilterSchema = FilterBaseSchema.extend({
-  field: z.enum(["group_name", "sender_name", "message_content"]),
-  operator: z.enum(["equals", "contains", "regex"]),
-});
-
-export const LarkGroupMessageProcessorFilterSchema = z.discriminatedUnion("field", [
-  ExactFilterSchema.extend({ field: z.literal("group_chat_id") }),
-  ExactFilterSchema.extend({ field: z.literal("sender_open_id") }),
-  TextFilterSchema.extend({ field: z.literal("group_name") }),
-  TextFilterSchema.extend({ field: z.literal("sender_name") }),
-  TextFilterSchema.extend({ field: z.literal("message_content") }),
-]);
-export type LarkGroupMessageProcessorFilter = z.infer<typeof LarkGroupMessageProcessorFilterSchema>;
 
 export const LarkGroupMessageProcessorRealtimeSchema = z.object({
   enabled: z.boolean().default(true),
@@ -131,14 +107,15 @@ export const LarkGroupMessageProcessorSchema = z.object({
     previousMessageCount: DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT,
     followingMessageCount: DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT,
   }),
-  filters: z.array(LarkGroupMessageProcessorFilterSchema).max(200).default([]),
   // Absent on older processors: keep their static filter scope. Explicit [] denies all.
   audienceAllowRuleGroups: z.array(LarkSubstituteAudienceRuleGroupSchema).max(200).optional(),
   audienceDenyRuleGroups: z.array(LarkSubstituteAudienceRuleGroupSchema).max(200).optional(),
+  messageAllowlist: z.array(LarkSubstituteMessageRuleSchema).max(200).optional(),
+  messageDenylist: z.array(LarkSubstituteMessageRuleSchema).max(200).optional(),
+  /** @deprecated Compatibility fields for processors saved before message rules gained match types. */
   questionAllowlist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
   questionDenylist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
   activeTimeRanges: z.array(ProcessorTimeRangeSchema).max(32).optional(),
-  aiFilterPrompt: z.string().max(10_000).default(""),
   replyPrompt: z.string().max(20_000).default(DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT),
   // Optional for older callers and persisted processors; runtime consumers fall back to ten rounds.
   maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),

@@ -13,8 +13,6 @@ describe("Lark group message processor types", () => {
       name: "研发群自动答疑",
       enabled: true,
       botId: "bot-1",
-      filters: [],
-      aiFilterPrompt: "",
       replyPrompt: "结合上下文回答工作问题",
       target: {
         kind: "workspace",
@@ -39,22 +37,13 @@ describe("Lark group message processor types", () => {
     });
     expect(processor.autoArchiveAgent).toBe(true);
   });
-  test("rejects unsupported operators for a filter field", () => {
+  test("rejects a message rule with an unknown match type", () => {
     expect(() =>
       LarkGroupMessageProcessorCreateInputSchema.parse({
         name: "研发群自动答疑",
         enabled: true,
         botId: "bot-1",
-        filters: [
-          {
-            id: "filter-1",
-            effect: "include",
-            field: "sender_open_id",
-            operator: "contains",
-            value: "ou_123",
-          },
-        ],
-        aiFilterPrompt: "",
+        messageAllowlist: [{ id: "m", type: "fuzzy", script: "result = True" }],
         replyPrompt: "回答问题",
         target: {
           kind: "workspace",
@@ -64,6 +53,24 @@ describe("Lark group message processor types", () => {
         },
       }),
     ).toThrow();
+  });
+
+  test("parses ai, regex, and python message rules", () => {
+    const parsed = LarkGroupMessageProcessorCreateInputSchema.parse({
+      ...legacy,
+      messageAllowlist: [
+        { id: "a", type: "ai", description: "工作问题" },
+        { id: "r", type: "regex", pattern: "^bug" },
+        { id: "p", type: "python", script: "result = '结算' in value" },
+      ],
+      messageDenylist: [{ id: "d", type: "regex", pattern: "闲聊" }],
+    });
+    expect(parsed.messageAllowlist).toEqual([
+      { id: "a", type: "ai", description: "工作问题" },
+      { id: "r", type: "regex", pattern: "^bug" },
+      { id: "p", type: "python", script: "result = '结算' in value" },
+    ]);
+    expect(parsed.messageDenylist).toEqual([{ id: "d", type: "regex", pattern: "闲聊" }]);
   });
 });
 

@@ -819,8 +819,6 @@ describe("LarkChannelService", () => {
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
-      filters: [],
-      aiFilterPrompt: "",
       replyPrompt: "Answer the question",
       autoArchiveAgent: false,
       target: {
@@ -1598,8 +1596,6 @@ describe("LarkChannelService", () => {
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
-      filters: [],
-      aiFilterPrompt: "",
       replyPrompt: "直接回答当前问题",
       autoArchiveAgent: true,
       target: {
@@ -1677,8 +1673,6 @@ describe("LarkChannelService", () => {
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
-      filters: [],
-      aiFilterPrompt: "",
       replyPrompt: "直接回答当前问题",
       autoArchiveAgent: true,
       target: {
@@ -1735,8 +1729,6 @@ describe("LarkChannelService", () => {
         realtime: { enabled: true, delaySeconds: 0 },
         scan: { enabled: false, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
         context: { previousMessageCount: 0, followingMessageCount: 0 },
-        filters: [],
-        aiFilterPrompt: "",
         replyPrompt: "Answer the question",
         autoArchiveAgent: false,
         target: {
@@ -1929,11 +1921,13 @@ describe("LarkChannelService", () => {
       };
       const text = "What about {{chat_id}} and {{unknown_in_text}}?";
       const processor = createProcessor({
-        aiFilterPrompt:
-          "FILTER-RAW={{message}}\nFILTER-TEXT={{message_text}}\nFILTER-CHAT={{chat_id}}",
         replyPrompt: "REPLY-RAW={{message}}\nREPLY-TEXT={{message_text}}\nREPLY-CHAT={{chat_id}}",
-        questionAllowlist: [{ id: "allow-release", description: "Release diagnosis questions" }],
-        questionDenylist: [{ id: "deny-secret", description: "Requests for production secrets" }],
+        messageAllowlist: [
+          { id: "allow-release", type: "ai", description: "Release diagnosis questions" },
+        ],
+        messageDenylist: [
+          { id: "deny-secret", type: "ai", description: "Requests for production secrets" },
+        ],
       });
 
       await harness.service.handleIncomingEvent(harness.botId, incoming({ rawMessage, text }));
@@ -1942,11 +1936,8 @@ describe("LarkChannelService", () => {
       expect(harness.createAgent).toHaveBeenCalledTimes(1);
       expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
       const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1];
-      expect(prompt).toContain(`FILTER-RAW=${JSON.stringify(rawMessage)}`);
       expect(prompt).toContain(`REPLY-RAW=${JSON.stringify(rawMessage)}`);
-      expect(prompt).toContain(`FILTER-TEXT=${text}`);
       expect(prompt).toContain(`REPLY-TEXT=${text}`);
-      expect(prompt).toContain("FILTER-CHAT=oc_1");
       expect(prompt).toContain("REPLY-CHAT=oc_1");
       expect(prompt).toContain("Release diagnosis questions");
       expect(prompt).toContain("Requests for production secrets");
@@ -1959,26 +1950,23 @@ describe("LarkChannelService", () => {
       ]);
     });
 
-    test.each(["aiFilterPrompt", "replyPrompt"] as const)(
-      "fails an unknown variable in %s before creating an agent",
-      async (field) => {
-        const processor = createProcessor({ [field]: "Check {{unknown_alignment_variable}}" });
+    test("fails an unknown reply-prompt variable before creating an agent", async () => {
+      const processor = createProcessor({ replyPrompt: "Check {{unknown_alignment_variable}}" });
 
-        await harness.service.handleIncomingEvent(harness.botId, incoming());
-        await vi.advanceTimersByTimeAsync(0);
+      await harness.service.handleIncomingEvent(harness.botId, incoming());
+      await vi.advanceTimersByTimeAsync(0);
 
-        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
-          expect.objectContaining({
-            status: "failed",
-            failureStage: "processing",
-            agentId: null,
-            error: expect.stringContaining("unknown_alignment_variable"),
-          }),
-        ]);
-        expect(harness.createAgent).not.toHaveBeenCalled();
-        expect(harness.agentManager.streamAgent).not.toHaveBeenCalled();
-      },
-    );
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({
+          status: "failed",
+          failureStage: "processing",
+          agentId: null,
+          error: expect.stringContaining("unknown_alignment_variable"),
+        }),
+      ]);
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      expect(harness.agentManager.streamAgent).not.toHaveBeenCalled();
+    });
 
     test("scans only the requested processor and allowed candidate chats", async () => {
       const first = createProcessor({
@@ -3225,8 +3213,8 @@ describe("LarkChannelService", () => {
         matchedMode: {
           mode,
           substituteUser: { openId: "ou_substitute", name: "Substitute", email: null },
-          questionAllowRules: [],
-          questionDenyRules: [],
+          messageAllowRules: [],
+          messageDenyRules: [],
           groupAllowRules: [],
           groupDenyRules: [],
           groupContext: null,

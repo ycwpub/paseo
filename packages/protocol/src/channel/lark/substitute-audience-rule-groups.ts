@@ -40,6 +40,12 @@ const LarkSubstituteAudienceAllConversationsRuleSchema = z.object({
   type: z.literal("all"),
 });
 
+const LarkSubstituteAudienceConversationPythonRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("python"),
+  script: z.string().trim().min(1),
+});
+
 export const LarkSubstituteAudienceConversationRuleSchema = z.discriminatedUnion("type", [
   LarkSubstituteAudienceGroupRuleSchema,
   LarkSubstituteAudienceGroupAiCategoryRuleSchema,
@@ -48,6 +54,7 @@ export const LarkSubstituteAudienceConversationRuleSchema = z.discriminatedUnion
   LarkSubstituteAudienceBotRuleSchema,
   LarkSubstituteAudienceAllGroupsRuleSchema,
   LarkSubstituteAudienceAllConversationsRuleSchema,
+  LarkSubstituteAudienceConversationPythonRuleSchema,
 ]);
 export type LarkSubstituteAudienceConversationRule = z.infer<
   typeof LarkSubstituteAudienceConversationRuleSchema
@@ -104,6 +111,12 @@ const LarkSubstituteAudienceUserOpenIdRuleSchema = z.object({
   email: z.string().trim().nullable().default(null),
 });
 
+const LarkSubstituteAudienceUserPythonRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("python"),
+  script: z.string().trim().min(1),
+});
+
 export const LarkSubstituteAudienceUserRuleSchema = z.discriminatedUnion("type", [
   LarkSubstituteAudienceAllUsersRuleSchema,
   LarkSubstituteAudienceBotAppRuleSchema,
@@ -112,6 +125,7 @@ export const LarkSubstituteAudienceUserRuleSchema = z.discriminatedUnion("type",
   LarkSubstituteAudienceAllSendersRuleSchema,
   LarkSubstituteAudienceUserNameRuleSchema,
   LarkSubstituteAudienceUserOpenIdRuleSchema,
+  LarkSubstituteAudienceUserPythonRuleSchema,
   // COMPAT(larkSubstituteUserEmailRule): keep parsing old saved modes.
   LarkSubstituteAudienceUserEmailRuleSchema,
 ]);

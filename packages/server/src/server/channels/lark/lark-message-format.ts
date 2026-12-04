@@ -84,8 +84,8 @@ export interface LarkSubstituteTrigger {
     prompt: string;
   };
   customPrompt?: string;
-  questionAllowRules?: string[];
-  questionDenyRules?: string[];
+  messageAllowRules?: string[];
+  messageDenyRules?: string[];
   groupAllowRules?: string[];
   groupDenyRules?: string[];
   groupContext?: {
@@ -813,7 +813,7 @@ export function formatLarkSubstitutePrompt(
     ? ` name="${xmlEscape(trigger.observedMention.name)}"`
     : "";
   const triggerDescription = getSubstituteTriggerDescription(trigger.source);
-  const questionRules = formatLarkQuestionTypePolicy(trigger);
+  const questionRules = formatLarkMessageTypePolicy(trigger);
   const groupRules = formatLarkGroupCategoryPolicy(trigger);
   return [
     prompt,
@@ -837,21 +837,21 @@ export function formatLarkSubstitutePrompt(
   ].join("\n");
 }
 
-export function formatLarkQuestionTypePolicy(
-  trigger: Pick<LarkSubstituteTrigger, "questionAllowRules" | "questionDenyRules">,
+export function formatLarkMessageTypePolicy(
+  trigger: Pick<LarkSubstituteTrigger, "messageAllowRules" | "messageDenyRules">,
 ): string[] {
   if (
-    (trigger.questionAllowRules?.length ?? 0) === 0 &&
-    (trigger.questionDenyRules?.length ?? 0) === 0
+    (trigger.messageAllowRules?.length ?? 0) === 0 &&
+    (trigger.messageDenyRules?.length ?? 0) === 0
   ) {
     return [];
   }
   return [
-    "  <question_type_policy>",
-    ...(trigger.questionAllowRules ?? []).map((rule) => `    <allow>${xmlEscape(rule)}</allow>`),
-    ...(trigger.questionDenyRules ?? []).map((rule) => `    <deny>${xmlEscape(rule)}</deny>`),
-    "    Classify the current question semantically. If it matches any deny rule, or allow rules exist and it matches none of them, reply with exactly <paseo-no-substitute-answer /> and nothing else.",
-    "  </question_type_policy>",
+    "  <message_type_policy>",
+    ...(trigger.messageAllowRules ?? []).map((rule) => `    <allow>${xmlEscape(rule)}</allow>`),
+    ...(trigger.messageDenyRules ?? []).map((rule) => `    <deny>${xmlEscape(rule)}</deny>`),
+    "    Classify the current message semantically. If it matches any deny rule, or allow rules exist and it matches none of them, reply with exactly <paseo-no-substitute-answer /> and nothing else.",
+    "  </message_type_policy>",
   ];
 }
 

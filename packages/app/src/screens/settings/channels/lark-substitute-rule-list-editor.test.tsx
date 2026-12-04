@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   LarkSubstituteAudienceRuleListEditor,
-  LarkSubstituteQuestionRuleListEditor,
+  LarkSubstituteMessageRuleListEditor,
 } from "./lark-substitute-rule-list-editor";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -172,18 +172,18 @@ describe("Lark substitute rule list editors", () => {
     });
   });
 
-  test("adds independent question rows instead of a shared text area", () => {
+  test("adds independent message rows with an ai matcher by default", () => {
     const onChange = vi.fn();
     render(
-      <LarkSubstituteQuestionRuleListEditor
-        label="问题白名单"
-        hint="由 Agent 语义匹配"
+      <LarkSubstituteMessageRuleListEditor
+        label="消息白名单"
+        hint="命中即处理"
         rules={[]}
         onChange={onChange}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
-    expect(onChange.mock.calls[0]?.[0]).toHaveLength(1);
+    expect(onChange.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ type: "ai" })]);
   });
 
   test("selects a user whitelist entry from the current bot contact directory", () => {

@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { page } from "vitest/browser";
 import { afterEach, expect, test } from "vitest";
-import { LarkTaskMessageContent } from "./lark-task-message-content";
+import { LarkTaskMessageContent } from "@/screens/settings/channels/lark-task-message-content";
 
 const messageEnd = "原始消息最后一行 END-OF-ORIGINAL-MESSAGE";
 const longMessage = [

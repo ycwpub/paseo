@@ -41,4 +41,4 @@ npm exec --no -- vitest run --config vitest.lark-group-processor.config.ts --bai
 npm exec --no -- vitest run --config vitest.lark-task-message.config.ts --bail=1
 ```
 
-上述测试使用独立的主题与 JSX 配置，因此仅从默认 browser 项目的发现范围排除。它们验证名单选择、时间设置、保存数据、可见错误，以及原消息展开、收起和选择复制；完整 app 布局、原生界面及真实飞书投递需要另行验收。
+上述测试使用独立的主题与 JSX 配置，位于 `e2e/browser/` 并由两个专用配置显式发现，默认测试配置保持不变。它们验证名单选择、时间设置、保存数据、可见错误，以及原消息展开、收起和选择复制；完整 app 布局、原生界面及真实飞书投递需要另行验收。

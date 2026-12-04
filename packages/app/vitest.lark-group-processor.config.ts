@@ -28,9 +28,8 @@ export default defineConfig({
     projects: undefined,
     setupFiles: [],
     globalSetup: [],
-    include: [
-      "src/screens/settings/channels/lark-group-message-processor-rules-fields.browser.test.tsx",
-    ],
+    include: ["e2e/browser/lark-group-message-processor-rules-fields.browser.test.tsx"],
+    exclude: [],
     browser: {
       enabled: true,
       provider: playwright(),

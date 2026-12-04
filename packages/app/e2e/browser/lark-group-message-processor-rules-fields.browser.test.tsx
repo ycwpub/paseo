@@ -11,11 +11,11 @@ import {
   formFromProcessor,
   validateProcessorForm,
   type ProcessorRuleFields,
-} from "./lark-group-message-processor-form-model";
+} from "@/screens/settings/channels/lark-group-message-processor-form-model";
 import {
   LarkGroupMessageProcessorPromptHelp,
   LarkGroupMessageProcessorRulesFields,
-} from "./lark-group-message-processor-rules-fields";
+} from "@/screens/settings/channels/lark-group-message-processor-rules-fields";
 
 const directory: LarkDirectory = {
   users: [],

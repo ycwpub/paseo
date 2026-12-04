@@ -28,7 +28,8 @@ export default defineConfig({
     projects: undefined,
     setupFiles: [],
     globalSetup: [],
-    include: ["src/screens/settings/channels/lark-task-message-content.browser.test.tsx"],
+    include: ["e2e/browser/lark-task-message-content.browser.test.tsx"],
+    exclude: [],
     browser: {
       enabled: true,
       provider: playwright(),

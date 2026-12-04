@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
@@ -7,6 +7,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { LarkTaskMessageContent } from "./lark-task-message-content";
+import { LarkTaskSelection } from "./lark-task-selection";
 import { useLarkGroupMessageProcessorTasks } from "./use-lark-group-message-processor-tasks";
 
 function formatDate(value: string | null): string {
@@ -29,14 +30,12 @@ function TaskRow({
   const toggle = useCallback(() => onToggle(task.id), [onToggle, task.id]);
   return (
     <View style={styles.row}>
-      <Button
-        size="sm"
-        variant={selected ? "default" : "outline"}
+      <LarkTaskSelection
+        selected={selected}
         disabled={disabled}
         onPress={toggle}
-      >
-        {selected ? "已选" : "选择"}
-      </Button>
+        label={`选择群消息任务 ${task.id}`}
+      />
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>
           {task.status} · {task.source === "listener" ? "群消息监听" : "群消息扫描"}
@@ -76,6 +75,14 @@ export function LarkGroupMessageProcessorTaskListPage({
     [selectedIds, state.tasks],
   );
   const isBusy = state.isMutating || state.isScanning;
+  const allSelected = state.tasks.length > 0 && selectedTasks.length === state.tasks.length;
+  useEffect(() => {
+    const availableIds = new Set(state.tasks.map((task) => task.id));
+    setSelectedIds((current) => {
+      const retained = new Set([...current].filter((taskId) => availableIds.has(taskId)));
+      return retained.size === current.size ? current : retained;
+    });
+  }, [state.tasks]);
   const scan = useCallback(() => {
     const lookback = Number(lookbackMinutes);
     const exclude = Number(excludeRecentMinutes);
@@ -99,6 +106,7 @@ export function LarkGroupMessageProcessorTaskListPage({
   const pause = useCallback(() => {
     const ids = selectedTasks.filter((task) => task.status === "pending").map((task) => task.id);
     if (ids.length === 0) return;
+    setError(null);
     void state
       .pauseTasks(ids)
       .then(() => setSelectedIds(new Set()))
@@ -109,6 +117,7 @@ export function LarkGroupMessageProcessorTaskListPage({
   const retry = useCallback(() => {
     const ids = selectedTasks.filter((task) => task.status === "failed").map((task) => task.id);
     if (ids.length === 0) return;
+    setError(null);
     void state
       .retryTasks(ids)
       .then(() => setSelectedIds(new Set()))
@@ -126,6 +135,7 @@ export function LarkGroupMessageProcessorTaskListPage({
       destructive: true,
     });
     if (!confirmed) return;
+    setError(null);
     try {
       await state.deleteTasks(selectedTasks.map((task) => task.id));
       setSelectedIds(new Set());
@@ -142,6 +152,9 @@ export function LarkGroupMessageProcessorTaskListPage({
       return next;
     });
   }, []);
+  const toggleAll = useCallback(() => {
+    setSelectedIds(allSelected ? new Set() : new Set(state.tasks.map((task) => task.id)));
+  }, [allSelected, state.tasks]);
 
   return (
     <View>
@@ -174,9 +187,19 @@ export function LarkGroupMessageProcessorTaskListPage({
         </Button>
       </View>
       <View style={styles.toolbar}>
-        <Text style={settingsStyles.rowHint}>
-          {selectedIds.size > 0 ? `已选择 ${selectedIds.size} 项` : `共 ${state.tasks.length} 项`}
-        </Text>
+        <View style={styles.selectAll}>
+          <LarkTaskSelection
+            selected={allSelected}
+            disabled={isBusy || state.tasks.length === 0}
+            onPress={toggleAll}
+            label="选择全部群消息任务"
+          />
+          <Text style={settingsStyles.rowHint}>
+            {selectedTasks.length > 0
+              ? `已选择 ${selectedTasks.length} 项`
+              : `共 ${state.tasks.length} 项`}
+          </Text>
+        </View>
         <View style={styles.actions}>
           <Button
             size="sm"
@@ -251,6 +274,7 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[3],
   },
   actions: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+  selectAll: { alignItems: "center", flexDirection: "row", gap: theme.spacing[2] },
   row: {
     alignItems: "flex-start",
     flexDirection: "row",

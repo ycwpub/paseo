@@ -523,6 +523,9 @@ for platform support, settings, and limits.
 群处理器仅通过显式机器人发送者白名单接收机器人消息，当前机器人消息始终忽略。
 默认提示词禁止隐私泄露和代替用户作出承诺，保留用户编辑内容；两个任务列表均可展开
 完整正文并选择复制。计数为 daemon 内存状态，24 小时无活动后过期，重启后重置。
+群消息处理任务列表与替身任务列表复用 `lark-task-selection.tsx`，支持逐项选择、
+全选和取消全选；批量暂停仅处理待执行任务，批量重试仅处理失败任务，批量删除需确认。
+任务刷新后移除失效选择，操作成功清空选择，失败保留选择并展示错误。
 
 接线点：`lark-substitute-bot-loop-guard.ts`、`lark-channel-service.ts`、两个协议和表单模型、
 `lark-task-message-content.tsx` 与对应任务列表；验收见

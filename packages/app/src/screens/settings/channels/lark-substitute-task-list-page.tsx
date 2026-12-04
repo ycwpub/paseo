@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
   LarkChannelBotStatus,
@@ -13,6 +13,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { LarkTaskMessageContent } from "./lark-task-message-content";
+import { LarkTaskSelection } from "./lark-task-selection";
 import {
   getLarkSubstituteManualScanRangeDefaults,
   parseLarkSubstituteManualScanRange,
@@ -75,36 +76,6 @@ function scanResultMessage(summary: {
   return "当前没有已启用的替身模式。";
 }
 
-function TaskSelection({
-  selected,
-  disabled = false,
-  onPress,
-  label,
-}: {
-  selected: boolean;
-  disabled?: boolean;
-  onPress: () => void;
-  label: string;
-}) {
-  const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
-  return (
-    <Pressable
-      accessibilityRole="checkbox"
-      accessibilityLabel={label}
-      accessibilityState={accessibilityState}
-      disabled={disabled}
-      onPress={onPress}
-      style={[
-        styles.checkbox,
-        selected && styles.checkboxSelected,
-        disabled && styles.checkboxDisabled,
-      ]}
-    >
-      {selected ? <Text style={styles.checkmark}>✓</Text> : null}
-    </Pressable>
-  );
-}
-
 function TaskRow({
   serverId,
   botAppId,
@@ -130,7 +101,7 @@ function TaskRow({
     : (task.senderOpenId ?? "未知发送人");
   return (
     <View style={styles.taskRow}>
-      <TaskSelection
+      <LarkTaskSelection
         selected={selected}
         disabled={disabled}
         onPress={toggle}
@@ -348,7 +319,7 @@ export function LarkSubstituteTaskListPage({
       </View>
       <View style={styles.toolbar}>
         <View style={styles.selectAll}>
-          <TaskSelection
+          <LarkTaskSelection
             selected={allSelected}
             disabled={isBusy || tasks.tasks.length === 0}
             onPress={handleToggleAll}
@@ -457,26 +428,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: theme.spacing[2],
-  },
-  checkbox: {
-    alignItems: "center",
-    borderColor: theme.colors.foregroundExtraMuted,
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: 1,
-    height: 16,
-    justifyContent: "center",
-    width: 16,
-  },
-  checkboxSelected: {
-    backgroundColor: theme.colors.primary,
-    borderColor: theme.colors.primary,
-  },
-  checkboxDisabled: {
-    opacity: 0.5,
-  },
-  checkmark: {
-    color: theme.colors.primaryForeground,
-    fontSize: theme.fontSize.sm,
   },
   taskRow: {
     alignItems: "flex-start",

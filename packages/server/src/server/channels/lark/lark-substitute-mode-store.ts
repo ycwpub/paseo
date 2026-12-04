@@ -92,9 +92,10 @@ export class LarkSubstituteModeStore {
 
   list(): LarkSubstituteMode[] {
     this.ensureLoaded();
+    // Switching or editing a mode must not move another mode under the pointer.
     return this.payload.modes
       .map(cloneMode)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }
 
   get(id: string): LarkSubstituteMode | null {

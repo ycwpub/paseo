@@ -57,6 +57,45 @@ afterEach(() => {
 });
 
 describe("LarkSubstituteModeStore", () => {
+  test("keeps each mode in place across toggles, edits and restart", () => {
+    const home = createTempDir();
+    const store = new LarkSubstituteModeStore(home);
+    const modes = [0, 1, 2].map((index) =>
+      store.create(
+        {
+          name: `mode-${index}`,
+          enabled: true,
+          botId: "bot-1",
+          disclosure: { enabled: true, prompt: "【替身回复】" },
+          target: { kind: "workspace", cwd: "/repo", workspaceId: null },
+        },
+        `2026-12-04T00:00:0${index}.000Z`,
+      ),
+    );
+    const initial = store.list();
+    const target = initial[1]!;
+    expect(initial.map((mode) => mode.id)).toEqual(modes.toReversed().map((mode) => mode.id));
+
+    for (const [index, enabled] of [false, true, false].entries()) {
+      store.setEnabled(store.list()[1]!.id, enabled, `2026-12-04T01:00:0${index}.000Z`);
+      expect(store.list()).toEqual(
+        initial.map((mode) =>
+          mode.id === target.id
+            ? { ...mode, enabled, updatedAt: `2026-12-04T01:00:0${index}.000Z` }
+            : mode,
+        ),
+      );
+    }
+    const edited = store.update(
+      target.id,
+      { ...store.get(target.id)!, name: "edited" },
+      "2026-12-04T02:00:00.000Z",
+    );
+    const expected = initial.map((mode) => (mode.id === target.id ? edited : mode));
+    expect(store.list()).toEqual(expected);
+    expect(new LarkSubstituteModeStore(home).list()).toEqual(expected);
+  });
+
   test("migrates each legacy bot configuration exactly once", () => {
     const paseoHome = createTempDir();
     const store = new LarkSubstituteModeStore(paseoHome);

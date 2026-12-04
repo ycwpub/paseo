@@ -43,9 +43,10 @@ export class LarkReminderStore {
 
   list(): LarkReminder[] {
     this.ensureLoaded();
+    // State and delivery updates must not move another reminder under the pointer.
     return this.payload.reminders
       .map(cloneReminder)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }
 
   get(id: string): LarkReminder | null {

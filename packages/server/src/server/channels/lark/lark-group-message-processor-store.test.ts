@@ -24,6 +24,41 @@ const processorInput = {
 };
 
 describe("Lark group message processor stores", () => {
+  test("keeps each processor in place across toggles, edits and restart", () => {
+    const home = createHome();
+    const store = new LarkGroupMessageProcessorStore(home);
+    const processors = [0, 1, 2].map((index) =>
+      store.create(
+        { ...processorInput, name: `processor-${index}` },
+        `2026-12-04T00:00:0${index}.000Z`,
+      ),
+    );
+    const initial = store.list();
+    const target = initial[1]!;
+    expect(initial.map((processor) => processor.id)).toEqual(
+      processors.toReversed().map((processor) => processor.id),
+    );
+
+    for (const [index, enabled] of [false, true, false].entries()) {
+      store.setEnabled(store.list()[1]!.id, enabled, `2026-12-04T01:00:0${index}.000Z`);
+      expect(store.list()).toEqual(
+        initial.map((processor) =>
+          processor.id === target.id
+            ? { ...processor, enabled, updatedAt: `2026-12-04T01:00:0${index}.000Z` }
+            : processor,
+        ),
+      );
+    }
+    const edited = store.update(
+      target.id,
+      { ...store.get(target.id)!, name: "edited" },
+      "2026-12-04T02:00:00.000Z",
+    );
+    const expected = initial.map((processor) => (processor.id === target.id ? edited : processor));
+    expect(store.list()).toEqual(expected);
+    expect(new LarkGroupMessageProcessorStore(home).list()).toEqual(expected);
+  });
+
   test("persists processor defaults and state changes", () => {
     const home = createHome();
     const store = new LarkGroupMessageProcessorStore(home);

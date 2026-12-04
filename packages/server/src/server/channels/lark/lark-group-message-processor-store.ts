@@ -35,9 +35,10 @@ export class LarkGroupMessageProcessorStore {
 
   list(): LarkGroupMessageProcessor[] {
     this.ensureLoaded();
+    // Switching or editing a processor must not move another one under the pointer.
     return this.payload.processors
       .map(cloneProcessor)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }
 
   get(id: string): LarkGroupMessageProcessor | null {

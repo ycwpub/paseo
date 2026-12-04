@@ -345,7 +345,7 @@ export function LarkGroupMessageProcessorEditor({
         <SelectField
           label="飞书机器人"
           value={form.botId}
-          selectedDisplay={null}
+          selectedDisplay={optionDisplay(botOptions, form.botId)}
           options={botOptions}
           onChange={updateBotId}
           placeholder="选择机器人"

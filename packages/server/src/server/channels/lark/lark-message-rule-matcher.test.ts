@@ -62,4 +62,14 @@ describe("evaluateLarkMessageRules", () => {
       aiDenyRules: [],
     });
   });
+
+  test("proceeds and replies to all messages when allow and deny lists are both empty", () => {
+    const evaluation = evaluateLarkMessageRules([], [], text);
+    expect(evaluation.allowExists).toBe(false);
+    expect(resolveLarkMessageRuleDecision(evaluation)).toEqual({
+      proceed: true,
+      aiAllowRules: [],
+      aiDenyRules: [],
+    });
+  });
 });

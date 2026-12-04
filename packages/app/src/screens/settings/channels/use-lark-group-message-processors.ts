@@ -83,16 +83,30 @@ export function useLarkGroupMessageProcessors(serverId: string, enabled = true) 
   const setEnabled = useCallback(
     async (processorId: string, nextEnabled: boolean) => {
       if (!client) throw new Error("主机未连接");
-      await mutation.mutateAsync(async () => {
-        const result = await client.setLarkGroupMessageProcessorEnabled({
-          processorId,
-          enabled: nextEnabled,
+      const previous = queryClient.getQueryData<LarkGroupMessageProcessor[]>(key);
+      if (previous) {
+        queryClient.setQueryData(
+          key,
+          previous.map((processor) =>
+            processor.id === processorId ? { ...processor, enabled: nextEnabled } : processor,
+          ),
+        );
+      }
+      try {
+        await mutation.mutateAsync(async () => {
+          const result = await client.setLarkGroupMessageProcessorEnabled({
+            processorId,
+            enabled: nextEnabled,
+          });
+          if (result.error) throw new Error(result.error);
+          return result.processors;
         });
-        if (result.error) throw new Error(result.error);
-        return result.processors;
-      });
+      } catch (error) {
+        if (previous) queryClient.setQueryData(key, previous);
+        throw error;
+      }
     },
-    [client, mutation],
+    [client, mutation, queryClient, key],
   );
 
   const deleteProcessor = useCallback(

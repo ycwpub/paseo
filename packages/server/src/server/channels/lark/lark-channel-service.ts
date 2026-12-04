@@ -2659,7 +2659,6 @@ export class LarkChannelService {
         timer,
         fingerprint: JSON.stringify(processor),
       });
-      void this.scanGroupMessageProcessor(processor);
     }
   }
 

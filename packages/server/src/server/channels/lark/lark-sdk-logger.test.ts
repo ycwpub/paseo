@@ -1,8 +1,36 @@
 import { describe, expect, it } from "vitest";
 import pino from "pino";
-import { createLarkSdkLogger } from "./lark-sdk-logger.js";
+import { createLarkSdkLogger, safeLarkTransportError } from "./lark-sdk-logger.js";
 
 describe("Lark SDK logging isolation", () => {
+  it("preserves safe DNS diagnostics through repeated SDK and adapter wrapping", () => {
+    const raw = Object.assign(new Error("getaddrinfo ENOTFOUND secret-host Bearer SECRET"), {
+      code: "ENOTFOUND",
+      config: { data: "private prompt" },
+    });
+    const error = safeLarkTransportError(safeLarkTransportError(raw));
+    expect(error).toMatchObject({ transportCode: "ENOTFOUND", httpStatus: null, code: null });
+    expect(error.message).toContain("DNS");
+    expect(error.message).toContain("ENOTFOUND");
+    expect(error.message).not.toContain("secret-host");
+    expect(JSON.stringify(error)).not.toContain("SECRET");
+    expect(error.cause).toBeUndefined();
+  });
+
+  it("keeps safe HTTP status and log ID but excludes response messages", () => {
+    const error = safeLarkTransportError({
+      response: {
+        status: 503,
+        data: { msg: "private prompt" },
+        headers: { "x-tt-logid": "log-123", authorization: "Bearer SECRET" },
+      },
+    });
+    expect(error).toMatchObject({ httpStatus: 503, logId: "log-123" });
+    expect(error.message).toContain("HTTP 503");
+    expect(error.message).not.toContain("private prompt");
+    expect(JSON.stringify(error)).not.toContain("SECRET");
+  });
+
   it("only logs numeric summaries, never SDK strings, payloads, headers or errors", () => {
     const lines: string[] = [];
     const logger = pino({ level: "trace" }, { write: (line) => lines.push(line) });

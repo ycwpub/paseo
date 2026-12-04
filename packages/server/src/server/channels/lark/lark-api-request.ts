@@ -2,6 +2,38 @@ const LARK_RATE_LIMIT_CODE = 99991400;
 const DEFAULT_RATE_LIMIT_RETRY_DELAY_MS = 1_000;
 const MIN_RATE_LIMIT_RETRY_DELAY_MS = 100;
 const MAX_RATE_LIMIT_RETRY_DELAY_MS = 120_000;
+const TRANSIENT_TRANSPORT_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ERR_NETWORK",
+  "ERR_SOCKET_CONNECTION_TIMEOUT",
+]);
+const SAFE_TRANSPORT_CODES = new Set([
+  ...TRANSIENT_TRANSPORT_CODES,
+  "ERR_CANCELED",
+  "CERT_HAS_EXPIRED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+const TRANSIENT_HTTP_STATUSES = new Set([408, 502, 503, 504]);
+
+function safeTransportCode(value: unknown): string | null {
+  return typeof value === "string" && SAFE_TRANSPORT_CODES.has(value) ? value : null;
+}
+
+function safeHttpStatus(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599
+    ? value
+    : null;
+}
 
 function redactSensitiveText(value: string): string {
   return value
@@ -16,12 +48,16 @@ interface LarkApiErrorDetails {
   code: number | null;
   logId: string | null;
   retryAfterMs: number | null;
+  transportCode?: string | null;
+  httpStatus?: number | null;
 }
 
 export class LarkApiError extends Error {
   readonly code: number | null;
   readonly logId: string | null;
   readonly retryAfterMs: number | null;
+  readonly transportCode: string | null;
+  readonly httpStatus: number | null;
 
   constructor(message: string, details: LarkApiErrorDetails) {
     super(message);
@@ -29,6 +65,8 @@ export class LarkApiError extends Error {
     this.code = details.code;
     this.logId = details.logId;
     this.retryAfterMs = details.retryAfterMs;
+    this.transportCode = safeTransportCode(details.transportCode);
+    this.httpStatus = safeHttpStatus(details.httpStatus);
   }
 }
 
@@ -96,9 +134,20 @@ export function parseLarkRateLimitReset(
   return Number.isFinite(timestamp) ? normalizeRetryDelay(timestamp - nowMs) : null;
 }
 
+function transportErrorDetails(record: Record<string, unknown> | null) {
+  const response = asRecord(record?.response);
+  // Axios can wrap the Node error (e.g. ENOTFOUND) in cause with a generic outer code.
+  const cause = asRecord(record?.cause);
+  return {
+    transportCode: safeTransportCode(cause?.code) ?? safeTransportCode(record?.code),
+    httpStatus: safeHttpStatus(response?.status) ?? safeHttpStatus(record?.status),
+  };
+}
+
 export function describeLarkApiError(error: unknown, nowMs: number = Date.now()): LarkApiError {
   if (error instanceof LarkApiError) return error;
-  const response = asRecord(asRecord(error)?.response);
+  const record = asRecord(error);
+  const response = asRecord(record?.response);
   const data = asRecord(response?.data);
   const headers = response?.headers;
   const code = recordNumber(data, "code");
@@ -117,7 +166,7 @@ export function describeLarkApiError(error: unknown, nowMs: number = Date.now())
       code !== null ? ` (code: ${code})` : "",
       logId ? ` log_id=${logId}` : "",
     ].join(""),
-    { code, logId, retryAfterMs },
+    { code, logId, retryAfterMs, ...transportErrorDetails(record) },
   );
 }
 
@@ -141,6 +190,39 @@ export function isLarkRateLimitError(error: unknown): boolean {
     described.code === LARK_RATE_LIMIT_CODE ||
     described.message.includes("request trigger frequency limit")
   );
+}
+
+function isTransientLarkReadError(error: LarkApiError): boolean {
+  if (error.code !== null) return false;
+  const transientTransport =
+    error.transportCode !== null && TRANSIENT_TRANSPORT_CODES.has(error.transportCode);
+  if (error.transportCode !== null && !transientTransport) return false;
+  // An explicit HTTP failure takes precedence (e.g. 401); successful headers do
+  // not rule out a connection reset while Axios is still reading the body.
+  if (error.httpStatus !== null && error.httpStatus >= 400) {
+    return TRANSIENT_HTTP_STATUSES.has(error.httpStatus);
+  }
+  return transientTransport;
+}
+
+/** Only use for reads: a connection failure may leave a remote write already committed. */
+export async function withLarkReadRetry<T>(
+  operation: () => Promise<T>,
+  options: { sleep?: (delayMs: number) => Promise<void> } = {},
+): Promise<T> {
+  const sleep =
+    options.sleep ??
+    ((delayMs: number) => new Promise<void>((resolve) => setTimeout(resolve, delayMs)));
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      const described = describeLarkApiError(error);
+      if (!isTransientLarkReadError(described) || attempt === 3) throw described;
+      await sleep(500 * attempt);
+    }
+  }
+  throw new Error("Unreachable Lark read retry state");
 }
 
 export async function withLarkRateLimitRetry<T>(

@@ -940,3 +940,17 @@ initial-value behavior so an empty prompt regression cannot be hidden by a contr
 - Feature-owned search, poller, and category-context tests accompany channel service, transport,
   adapter, message-format, and task-store regressions. The implementation and executable acceptance
   procedure live in `docs/superpowers/plans/2026-12-03-lark-user-mentions*.md`.
+
+## Lark read request recovery
+
+- `channels/lark/lark-api-request.ts` retains safe transport code and HTTP status metadata and owns
+  a three-attempt transient read retry with 500/1,000 ms backoff. The adapter's generic GET boundary
+  covers group discovery, source recovery, and message pagination, including read token acquisition.
+- `lark-sdk-logger.ts` preserves that metadata through repeated error sanitization while excluding
+  provider response messages, Axios payloads, credentials, and raw error causes. SDK logging stays
+  numeric-only; request failures distinguish DNS, timeout, connection, and HTTP failure.
+- Do not add automatic write retries or reinterpret business, authorization, cancellation,
+  certificate, or rate-limit failures as transient read transport failures.
+- Run the API request, SDK logger, SDK HTTP, and adapter transport tests. Live verification must
+  read real groups/messages and inject a DNS failure into an isolated Node request transport to
+  prove both token and message read recovery and the three-attempt failure limit.

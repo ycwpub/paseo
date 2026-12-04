@@ -5,9 +5,29 @@ export function safeLarkTransportError(error: unknown): LarkApiError {
   const described = describeLarkApiError(error);
   const logId =
     described.logId && /^[a-zA-Z0-9_-]{1,128}$/u.test(described.logId) ? described.logId : null;
+  const transportCode = described.transportCode;
+  let transportDescription = "连接失败";
+  if (transportCode === "ENOTFOUND" || transportCode === "EAI_AGAIN") {
+    transportDescription = "DNS 解析失败";
+  } else if (transportCode === "ETIMEDOUT" || transportCode === "ECONNABORTED") {
+    transportDescription = "请求超时";
+  }
+  const transportDetail =
+    transportCode === null ? "" : `: ${transportDescription} (${transportCode})`;
   return new LarkApiError(
-    `Lark request failed${described.code === null ? "" : ` (code: ${described.code})`}`,
-    { code: described.code, logId, retryAfterMs: described.retryAfterMs },
+    [
+      "Lark request failed",
+      transportDetail,
+      described.httpStatus === null ? "" : ` (HTTP ${described.httpStatus})`,
+      described.code === null ? "" : ` (code: ${described.code})`,
+    ].join(""),
+    {
+      code: described.code,
+      logId,
+      retryAfterMs: described.retryAfterMs,
+      transportCode,
+      httpStatus: described.httpStatus,
+    },
   );
 }
 

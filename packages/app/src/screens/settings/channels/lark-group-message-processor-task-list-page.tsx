@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { LarkTaskMessageContent } from "./lark-task-message-content";
 import { useLarkGroupMessageProcessorTasks } from "./use-lark-group-message-processor-tasks";
 
 function formatDate(value: string | null): string {
@@ -43,9 +44,7 @@ function TaskRow({
         <Text style={settingsStyles.rowHint}>
           {task.chatName ?? task.chatId} · {task.senderName ?? task.senderOpenId ?? "未知发送人"}
         </Text>
-        <Text style={styles.message} numberOfLines={3}>
-          {task.content || "（无文本内容）"}
-        </Text>
+        <LarkTaskMessageContent content={task.content} />
         <Text style={settingsStyles.rowHint}>
           创建：{formatDate(task.createdAt)}
           {task.agentId ? ` · Agent：${task.agentId}` : ""}
@@ -258,5 +257,4 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[3],
     padding: theme.spacing[4],
   },
-  message: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
 }));

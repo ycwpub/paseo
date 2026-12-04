@@ -1,0 +1,153 @@
+import React from "react";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+import { page } from "vitest/browser";
+import { afterEach, expect, test } from "vitest";
+import { LarkTaskMessageContent } from "./lark-task-message-content";
+
+const messageEnd = "原始消息最后一行 END-OF-ORIGINAL-MESSAGE";
+const longMessage = [
+  "  原始消息：保留开头空格",
+  "第一行  两个空格\t制表符",
+  "",
+  ...Array.from({ length: 10 }, (_, index) => `消息第 ${index + 1} 段`),
+  messageEnd,
+  "  ",
+].join("\n");
+
+let root: Root | null = null;
+let container: HTMLDivElement | null = null;
+
+function mountContent(children: React.ReactNode, width = 360) {
+  container = document.createElement("div");
+  container.style.width = `${width}px`;
+  document.body.appendChild(container);
+  root = createRoot(container);
+  flushSync(() => root?.render(children));
+}
+
+function messageText() {
+  return page.getByTestId("lark-task-message-text").element();
+}
+
+function messageEndIsVisible() {
+  const text = messageText();
+  const node = text.firstChild;
+  if (!node) throw new Error("Missing message text");
+  const start = longMessage.indexOf(messageEnd);
+  const range = document.createRange();
+  range.setStart(node, start);
+  range.setEnd(node, start + messageEnd.length);
+  const endBounds = range.getBoundingClientRect();
+  const textBounds = text.getBoundingClientRect();
+  return (
+    endBounds.height > 0 &&
+    endBounds.top >= textBounds.top &&
+    endBounds.bottom <= textBounds.bottom &&
+    endBounds.bottom <= window.innerHeight
+  );
+}
+
+afterEach(() => {
+  window.getSelection()?.removeAllRanges();
+  flushSync(() => root?.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+});
+
+test("expands the visible message end without truncation and collapses to three lines", async () => {
+  await page.viewport(800, 900);
+  mountContent(<LarkTaskMessageContent content={longMessage} />);
+  expect(messageText().textContent).toBe(longMessage);
+  expect(messageEndIsVisible()).toBe(false);
+  expect(getComputedStyle(messageText()).webkitLineClamp).toBe("3");
+
+  const expand = page.getByRole("button", { name: "查看原始消息", exact: true });
+  await expect.element(expand).toBeVisible();
+  await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+  await expand.click();
+
+  const collapse = page.getByRole("button", { name: "收起原始消息", exact: true });
+  await expect.element(collapse).toBeVisible();
+  await expect.element(collapse).toHaveAttribute("aria-expanded", "true");
+  expect(messageEndIsVisible()).toBe(true);
+  expect(messageText().textContent).toBe(longMessage);
+  expect(getComputedStyle(messageText()).webkitLineClamp).toBe("none");
+  expect(getComputedStyle(messageText()).whiteSpace).toBe("pre-wrap");
+  expect(getComputedStyle(messageText()).userSelect).toBe("text");
+  window.getSelection()?.selectAllChildren(messageText());
+  expect(window.getSelection()?.toString()).toBe(longMessage);
+
+  await collapse.click();
+  await expect.element(expand).toBeVisible();
+  await expect.element(collapse).not.toBeInTheDocument();
+  expect(messageEndIsVisible()).toBe(false);
+  expect(getComputedStyle(messageText()).webkitLineClamp).toBe("3");
+});
+
+test("shows the empty-content placeholder without an expand control", async () => {
+  mountContent(<LarkTaskMessageContent content="" />);
+  await expect.element(page.getByText("（无文本内容）", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "查看原始消息", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .not.toBeInTheDocument();
+});
+
+test("preserves whitespace-only original content rather than treating it as empty", async () => {
+  const whitespace = "  \n\t\n  ";
+  mountContent(<LarkTaskMessageContent content={whitespace} />);
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .toBeVisible();
+  expect(messageText().textContent).toBe(whitespace);
+  window.getSelection()?.selectAllChildren(messageText());
+  expect(window.getSelection()?.toString()).toBe(whitespace);
+});
+
+test("wraps long unbroken original text within a narrow content column", async () => {
+  await page.viewport(390, 900);
+  const unbrokenMessage = `${"message".repeat(60)} END`;
+  mountContent(<LarkTaskMessageContent content={unbrokenMessage} />, 240);
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .toBeVisible();
+  expect(messageText().textContent).toBe(unbrokenMessage);
+  expect(messageText().scrollWidth).toBeLessThanOrEqual(messageText().clientWidth);
+  expect(messageText().scrollHeight).toBeLessThanOrEqual(messageText().clientHeight);
+});
+
+test("keeps expansion independent for multiple task messages", async () => {
+  mountContent(
+    <>
+      <LarkTaskMessageContent content={longMessage} />
+      <LarkTaskMessageContent content="另一条任务消息" />
+    </>,
+  );
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).nth(0).click();
+  await expect
+    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "查看原始消息", exact: true }))
+    .toBeVisible();
+  expect(
+    getComputedStyle(page.getByTestId("lark-task-message-text").nth(1).element()).webkitLineClamp,
+  ).toBe("3");
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "收起原始消息", exact: true }).nth(1))
+    .toBeVisible();
+  await page.getByRole("button", { name: "收起原始消息", exact: true }).nth(0).click();
+  await expect
+    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .toBeVisible();
+  expect(
+    getComputedStyle(page.getByTestId("lark-task-message-text").nth(1).element()).webkitLineClamp,
+  ).toBe("none");
+});

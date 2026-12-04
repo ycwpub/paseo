@@ -193,6 +193,8 @@ export {
   type LarkSubstituteAudienceUserRule,
 } from "./channel/lark/substitute-audience-rule-groups.js";
 export {
+  DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
+  LarkBotDialogueRoundsSchema,
   DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
   DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS,
   DEFAULT_LARK_SUBSTITUTE_GROUP_FOLLOWING_MESSAGE_COUNT,
@@ -243,6 +245,7 @@ export {
 } from "./channel/lark/substitute-task-types.js";
 export * from "./channel/lark/substitute-task-rpc-schemas.js";
 export {
+  DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
   DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT,
   DEFAULT_LARK_GROUP_PROCESSOR_DELAY_SECONDS,
   DEFAULT_LARK_GROUP_PROCESSOR_SCAN_EXCLUDE_RECENT_MINUTES,

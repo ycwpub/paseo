@@ -1,0 +1,320 @@
+import type {
+  LarkChannelBotStatus,
+  LarkChannelTarget,
+  LarkGroupMessageProcessor,
+  LarkGroupMessageProcessorCreateInput,
+  LarkGroupMessageProcessorFilter,
+  LarkSubstituteTimeRange,
+} from "@getpaseo/protocol/messages";
+import {
+  DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
+  DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
+} from "@getpaseo/protocol/messages";
+import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
+import { validateSubstituteRuleFormLists } from "./lark-substitute-rule-form-model";
+
+export const TARGET_WORKSPACE = "workspace";
+export const TARGET_ASSISTANT_PREFIX = "assistant:";
+export const TARGET_TEAM_PREFIX = "team:";
+
+export type ProcessorRuleFields = Pick<
+  LarkGroupMessageProcessorCreateInput,
+  | "audienceAllowRuleGroups"
+  | "audienceDenyRuleGroups"
+  | "questionAllowlist"
+  | "questionDenylist"
+  | "activeTimeRanges"
+>;
+
+export interface ProcessorForm extends ProcessorRuleFields {
+  name: string;
+  enabled: boolean;
+  botId: string;
+  realtimeEnabled: boolean;
+  delaySeconds: string;
+  scanEnabled: boolean;
+  scanIntervalMinutes: string;
+  scanLookbackMinutes: string;
+  scanExcludeRecentMinutes: string;
+  previousMessageCount: string;
+  followingMessageCount: string;
+  aiFilterPrompt: string;
+  replyPrompt: string;
+  maxBotDialogueRounds: string;
+  autoArchiveAgent: boolean;
+  cwd: string;
+  provider: string;
+  model: string;
+  targetSelection: string;
+  filters: LarkGroupMessageProcessorFilter[];
+}
+
+export type TextFormField =
+  | "name"
+  | "delaySeconds"
+  | "scanIntervalMinutes"
+  | "scanLookbackMinutes"
+  | "scanExcludeRecentMinutes"
+  | "previousMessageCount"
+  | "followingMessageCount"
+  | "aiFilterPrompt"
+  | "replyPrompt"
+  | "maxBotDialogueRounds"
+  | "cwd"
+  | "provider"
+  | "model"
+  | "targetSelection";
+
+export type BooleanFormField = "enabled" | "realtimeEnabled" | "scanEnabled" | "autoArchiveAgent";
+
+function toInteger(value: string, label: string, min: number, max: number): number {
+  const number = Number(value.trim());
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw new Error(`${label}必须是 ${min} 到 ${max} 的整数`);
+  }
+  return number;
+}
+
+function targetSelectionFor(target: LarkChannelTarget | null): string {
+  if (target?.kind === "assistant" && target.assistantId) {
+    return `${TARGET_ASSISTANT_PREFIX}${target.assistantId}`;
+  }
+  if (target?.kind === "team" && target.teamId) {
+    return `${TARGET_TEAM_PREFIX}${target.teamId}`;
+  }
+  return TARGET_WORKSPACE;
+}
+
+function targetFormValues(target: LarkChannelTarget | null) {
+  return {
+    cwd: target?.cwd ?? "",
+    provider: target?.provider ?? "",
+    model: target?.model ?? "",
+    targetSelection: targetSelectionFor(target),
+  };
+}
+
+function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): ProcessorForm {
+  return {
+    name: "",
+    enabled: true,
+    botId,
+    realtimeEnabled: true,
+    delaySeconds: "60",
+    scanEnabled: true,
+    scanIntervalMinutes: "30",
+    scanLookbackMinutes: "60",
+    scanExcludeRecentMinutes: "10",
+    previousMessageCount: "10",
+    followingMessageCount: "10",
+    aiFilterPrompt: "",
+    replyPrompt: DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
+    maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
+    autoArchiveAgent: true,
+    ...targetFormValues(target),
+    filters: [],
+    audienceAllowRuleGroups: [],
+    audienceDenyRuleGroups: [],
+    questionAllowlist: [],
+    questionDenylist: [],
+    activeTimeRanges: [],
+  };
+}
+
+function storedProcessorForm(
+  processor: LarkGroupMessageProcessor,
+  target: LarkChannelTarget | null,
+): ProcessorForm {
+  return {
+    name: processor.name,
+    enabled: processor.enabled,
+    botId: processor.botId,
+    realtimeEnabled: processor.realtime.enabled,
+    delaySeconds: String(processor.realtime.delaySeconds),
+    scanEnabled: processor.scan.enabled,
+    scanIntervalMinutes: String(processor.scan.intervalMinutes),
+    scanLookbackMinutes: String(processor.scan.lookbackMinutes),
+    scanExcludeRecentMinutes: String(processor.scan.excludeRecentMinutes),
+    previousMessageCount: String(processor.context.previousMessageCount),
+    followingMessageCount: String(processor.context.followingMessageCount),
+    aiFilterPrompt: processor.aiFilterPrompt,
+    replyPrompt: processor.replyPrompt,
+    maxBotDialogueRounds: String(
+      processor.maxBotDialogueRounds ?? DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
+    ),
+    autoArchiveAgent: processor.autoArchiveAgent,
+    ...targetFormValues(target),
+    filters: processor.filters,
+    ...processorRuleFields(processor),
+  };
+}
+
+export function formFromProcessor(
+  processor: LarkGroupMessageProcessor | null | undefined,
+  bots: readonly LarkChannelBotStatus[],
+): ProcessorForm {
+  const target = processor?.target ?? bots[0]?.target ?? null;
+  if (!processor) {
+    return defaultProcessorForm(target, bots[0]?.id ?? "");
+  }
+  return storedProcessorForm(processor, target);
+}
+
+function buildTarget(input: {
+  targetSelection: string;
+  provider: string;
+  model: string;
+  cwd: string;
+  projectId: string | null;
+}): LarkChannelTarget {
+  const shared = {
+    provider: input.provider || null,
+    model: input.model || null,
+    cwd: input.cwd,
+    workspaceId: null,
+    projectId: input.projectId,
+  };
+  if (input.targetSelection.startsWith(TARGET_ASSISTANT_PREFIX)) {
+    return {
+      kind: "assistant",
+      assistantId: input.targetSelection.slice(TARGET_ASSISTANT_PREFIX.length) || null,
+      ...shared,
+    };
+  }
+  if (input.targetSelection.startsWith(TARGET_TEAM_PREFIX)) {
+    return {
+      kind: "team",
+      teamId: input.targetSelection.slice(TARGET_TEAM_PREFIX.length) || null,
+      ...shared,
+    };
+  }
+  return { kind: "workspace", ...shared };
+}
+
+export function validateProcessorForm(
+  form: ProcessorForm,
+  projectMode: LarkProjectBindingMode,
+): {
+  scan: LarkGroupMessageProcessorCreateInput["scan"];
+  context: LarkGroupMessageProcessorCreateInput["context"];
+} {
+  if (!form.name.trim()) throw new Error("请输入处理器名称");
+  if (!form.botId) throw new Error("请选择飞书机器人");
+  if (!form.provider.trim()) throw new Error("请选择模型提供方");
+  if (projectMode === "existing" && !form.cwd.trim()) {
+    throw new Error("请选择已有 Project");
+  }
+  validateProcessorRuleFields(form);
+  toInteger(form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100);
+  const scan = {
+    enabled: form.scanEnabled,
+    intervalMinutes: toInteger(form.scanIntervalMinutes, "扫描间隔", 1, 1440),
+    lookbackMinutes: toInteger(form.scanLookbackMinutes, "扫描范围", 1, 10080),
+    excludeRecentMinutes: toInteger(form.scanExcludeRecentMinutes, "排除最近", 0, 10079),
+  };
+  if (scan.excludeRecentMinutes >= scan.lookbackMinutes) {
+    throw new Error("排除最近时间必须小于扫描范围");
+  }
+  return {
+    scan,
+    context: {
+      previousMessageCount: toInteger(form.previousMessageCount, "前文消息数量", 0, 100),
+      followingMessageCount: toInteger(form.followingMessageCount, "后文消息数量", 0, 100),
+    },
+  };
+}
+
+export function buildProcessorInput(input: {
+  form: ProcessorForm;
+  scan: LarkGroupMessageProcessorCreateInput["scan"];
+  context: LarkGroupMessageProcessorCreateInput["context"];
+  cwd: string;
+  projectId: string | null;
+}): LarkGroupMessageProcessorCreateInput {
+  return {
+    name: input.form.name.trim(),
+    enabled: input.form.enabled,
+    botId: input.form.botId,
+    realtime: {
+      enabled: input.form.realtimeEnabled,
+      delaySeconds: toInteger(input.form.delaySeconds, "实时等待时间", 0, 3600),
+    },
+    scan: input.scan,
+    context: input.context,
+    filters: input.form.filters.filter((filter) => filter.value.trim()),
+    aiFilterPrompt: input.form.aiFilterPrompt.trim(),
+    replyPrompt: input.form.replyPrompt,
+    maxBotDialogueRounds: toInteger(input.form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100),
+    autoArchiveAgent: input.form.autoArchiveAgent,
+    ...validateProcessorRuleFields(input.form),
+    target: buildTarget({
+      targetSelection: input.form.targetSelection,
+      provider: input.form.provider.trim(),
+      model: input.form.model.trim(),
+      cwd: input.cwd,
+      projectId: input.projectId,
+    }),
+  };
+}
+
+function processorRuleFields(
+  form: ProcessorRuleFields,
+  values: ProcessorRuleFields = form,
+): ProcessorRuleFields {
+  return {
+    ...(form.audienceAllowRuleGroups === undefined
+      ? {}
+      : { audienceAllowRuleGroups: values.audienceAllowRuleGroups }),
+    ...(form.audienceDenyRuleGroups === undefined
+      ? {}
+      : { audienceDenyRuleGroups: values.audienceDenyRuleGroups }),
+    ...(form.questionAllowlist === undefined
+      ? {}
+      : { questionAllowlist: values.questionAllowlist }),
+    ...(form.questionDenylist === undefined ? {} : { questionDenylist: values.questionDenylist }),
+    ...(form.activeTimeRanges === undefined ? {} : { activeTimeRanges: values.activeTimeRanges }),
+  };
+}
+
+function validateProcessorRuleFields(form: ProcessorRuleFields): ProcessorRuleFields {
+  const lists = validateSubstituteRuleFormLists({
+    audienceAllowRuleGroups: form.audienceAllowRuleGroups ?? [],
+    audienceDenyRuleGroups: form.audienceDenyRuleGroups ?? [],
+    questionAllowlist: form.questionAllowlist ?? [],
+    questionDenylist: form.questionDenylist ?? [],
+  });
+  return processorRuleFields(form, {
+    ...lists,
+    activeTimeRanges: form.activeTimeRanges?.map(validateTimeRange),
+  });
+}
+
+function validateTimeRange(range: LarkSubstituteTimeRange): LarkSubstituteTimeRange {
+  const weekdays = [...new Set(range.weekdays)].sort((left, right) => left - right);
+  if (
+    weekdays.length === 0 ||
+    weekdays.some((weekday) => !Number.isInteger(weekday) || weekday < 1 || weekday > 7)
+  ) {
+    throw new Error("请至少选择一个星期，星期范围为 1 到 7");
+  }
+  const startTime = range.startTime.trim();
+  const endTime = range.endTime.trim();
+  if (!startTime || !endTime) throw new Error("开始时间和结束时间必须同时填写");
+  const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/u;
+  if (!timePattern.test(startTime) || !timePattern.test(endTime)) {
+    throw new Error("开始时间和结束时间必须使用 HH:mm 格式");
+  }
+  const timezone = range.timezone.trim() || "Asia/Shanghai";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(0);
+  } catch {
+    throw new Error("请输入有效时区，例如 Asia/Shanghai 或 UTC");
+  }
+  return {
+    ...range,
+    weekdays,
+    startTime,
+    endTime,
+    timezone,
+  };
+}

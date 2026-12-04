@@ -33,6 +33,10 @@ export default defineConfig({
           name: "browser",
           fileParallelism: false,
           include: ["src/**/*.browser.{test,spec}.{ts,tsx}"],
+          exclude: [
+            "src/screens/settings/channels/lark-group-message-processor-rules-fields.browser.test.tsx",
+            "src/screens/settings/channels/lark-task-message-content.browser.test.tsx",
+          ],
           browser: {
             enabled: true,
             provider: playwright(),

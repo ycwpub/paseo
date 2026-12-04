@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { LarkTaskMessageContent } from "./lark-task-message-content";
 import {
   getLarkSubstituteManualScanRangeDefaults,
   parseLarkSubstituteManualScanRange,
@@ -144,9 +145,7 @@ function TaskRow({
         <Text style={settingsStyles.rowHint}>
           {chat} · {sender}
         </Text>
-        <Text style={styles.messageText} numberOfLines={3}>
-          {task.content || "（无文本内容）"}
-        </Text>
+        <LarkTaskMessageContent content={task.content} />
         <Text style={styles.metaText}>
           创建：{formatDate(task.createdAt)}
           {task.scheduledAt ? ` · 计划执行：${formatDate(task.scheduledAt)}` : ""}
@@ -509,11 +508,6 @@ const styles = StyleSheet.create((theme) => ({
   sourceBadge: {
     color: theme.colors.primary,
     fontSize: theme.fontSize.sm,
-  },
-  messageText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    lineHeight: 20,
   },
   metaText: {
     color: theme.colors.foregroundMuted,

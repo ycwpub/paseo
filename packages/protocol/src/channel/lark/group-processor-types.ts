@@ -1,12 +1,32 @@
 import { z } from "zod";
 
 import { LarkChannelTargetSchema } from "./types.js";
+import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
+import {
+  LarkBotDialogueRoundsSchema,
+  LarkSubstituteQuestionRuleSchema,
+  LarkSubstituteTimeRangeSchema,
+} from "./substitute-types.js";
 
 export const DEFAULT_LARK_GROUP_PROCESSOR_DELAY_SECONDS = 60;
 export const DEFAULT_LARK_GROUP_PROCESSOR_SCAN_INTERVAL_MINUTES = 30;
 export const DEFAULT_LARK_GROUP_PROCESSOR_SCAN_LOOKBACK_MINUTES = 60;
 export const DEFAULT_LARK_GROUP_PROCESSOR_SCAN_EXCLUDE_RECENT_MINUTES = 10;
 export const DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT = 10;
+export const DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT =
+  "结合群聊上下文，直接回答当前工作问题。仅回答工作相关问题；禁止泄露隐私信息；禁止代替用户做承诺。";
+
+const ProcessorTimeRangeSchema = LarkSubstituteTimeRangeSchema.refine(
+  (range) => {
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: range.timezone }).format(0);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: "请输入有效时区，例如 Asia/Shanghai", path: ["timezone"] },
+);
 
 const FilterBaseSchema = z.object({
   id: z.string().min(1),
@@ -112,8 +132,16 @@ export const LarkGroupMessageProcessorSchema = z.object({
     followingMessageCount: DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT,
   }),
   filters: z.array(LarkGroupMessageProcessorFilterSchema).max(200).default([]),
+  // Absent on older processors: keep their static filter scope. Explicit [] denies all.
+  audienceAllowRuleGroups: z.array(LarkSubstituteAudienceRuleGroupSchema).max(200).optional(),
+  audienceDenyRuleGroups: z.array(LarkSubstituteAudienceRuleGroupSchema).max(200).optional(),
+  questionAllowlist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
+  questionDenylist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
+  activeTimeRanges: z.array(ProcessorTimeRangeSchema).max(32).optional(),
   aiFilterPrompt: z.string().max(10_000).default(""),
-  replyPrompt: z.string().trim().min(1).max(20_000),
+  replyPrompt: z.string().max(20_000).default(DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT),
+  // Optional for older callers and persisted processors; runtime consumers fall back to ten rounds.
+  maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),
   autoArchiveAgent: z.boolean().default(true),
   target: LarkChannelTargetSchema,
   createdAt: z.string(),

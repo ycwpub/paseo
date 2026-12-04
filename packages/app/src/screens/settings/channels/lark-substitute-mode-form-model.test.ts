@@ -8,11 +8,85 @@ import {
   DEFAULT_LARK_SUBSTITUTE_PRIVATE_PREVIOUS_MESSAGE_COUNT,
   DEFAULT_LARK_SUBSTITUTE_PRIVATE_SCAN_EXCLUDE_RECENT_MINUTES,
   type LarkChannelBotStatus,
+  type LarkSubstituteMode,
 } from "@getpaseo/protocol/messages";
 import {
   buildSubstituteModeInput,
   createSubstituteModeFormState,
+  type LarkSubstituteModeFormState,
 } from "./lark-substitute-mode-form-model";
+
+const testBot = { id: "bot", appId: "app" } as LarkChannelBotStatus;
+
+function validForm() {
+  return {
+    ...createSubstituteModeFormState(null, []),
+    name: "工作替身",
+    botId: "bot",
+    provider: "codex",
+    model: "gpt",
+    cwd: "/repo",
+  };
+}
+
+function saveForm(form: LarkSubstituteModeFormState) {
+  return buildSubstituteModeInput({
+    form,
+    selectedBot: testBot,
+  });
+}
+
+function storedMode(): LarkSubstituteMode {
+  return {
+    ...saveForm(validForm()),
+    autoArchiveAgent: false,
+    id: "mode",
+    createdAt: "2026-12-04",
+    updatedAt: "2026-12-04",
+  };
+}
+
+describe("substitute dialogue limits and editable prompts", () => {
+  test("starts new modes at ten rounds and saves the numeric limit", () => {
+    const form = validForm();
+    expect(form.maxBotDialogueRounds).toBe("10");
+    expect(saveForm(form).maxBotDialogueRounds).toBe(10);
+  });
+
+  test("loads legacy modes with a ten-round fallback", () => {
+    const mode = storedMode();
+    delete mode.maxBotDialogueRounds;
+    const form = createSubstituteModeFormState(mode, [testBot]);
+    expect(form.maxBotDialogueRounds).toBe("10");
+    expect(saveForm(form).maxBotDialogueRounds).toBe(10);
+  });
+
+  test.each([1, 10, 100])("loads and saves %s configured rounds", (rounds) => {
+    const mode = { ...storedMode(), maxBotDialogueRounds: rounds };
+    const form = createSubstituteModeFormState(mode, [testBot]);
+    expect(form.maxBotDialogueRounds).toBe(String(rounds));
+    expect(saveForm(form).maxBotDialogueRounds).toBe(rounds);
+  });
+
+  test.each(["", " ", "0", "101", "1.5", "not-a-number", "Infinity"])(
+    "rejects invalid rounds %j",
+    (rounds) => {
+      expect(() => saveForm({ ...validForm(), maxBotDialogueRounds: rounds })).toThrow(
+        "机器人最大对话轮次必须是 1 到 100 的整数",
+      );
+    },
+  );
+
+  test.each(["", "自定义回答", "  保留格式\n", "仅回答工作相关问题，避免代替用户做承诺"])(
+    "preserves the stored custom prompt %j without migration",
+    (prompt) => {
+      const mode = { ...storedMode(), customPrompt: prompt };
+      const form = createSubstituteModeFormState(mode, [testBot]);
+      expect(form.customPrompt).toBe(prompt);
+      expect(saveForm(form).customPrompt).toBe(prompt);
+    },
+  );
+});
 
 describe("createSubstituteModeFormState", () => {
   test("uses the substitute mode defaults for new modes", () => {

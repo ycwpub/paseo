@@ -17,6 +17,7 @@
 - [会话上下文与交互增强](./conversation-upgrades.md)
 - [飞书历史上下文边界](./lark-history-context.md)
 - [飞书交互与投递契约](./lark-conversation-transport.md)
+- [群消息自动处理](./lark-group-message-processors.md)
 - [本地文件预览](./local-file-preview.md)
 - [会话增强验收记录](./conversation-upgrades-acceptance.md)
 - [Argos 排查流程对齐规范](./argos-troubleshooting-alignment.md)

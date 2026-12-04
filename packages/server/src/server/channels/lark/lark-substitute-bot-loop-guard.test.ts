@@ -47,8 +47,9 @@ describe("LarkSubstituteBotLoopGuard", () => {
     expect(isLarkMessageFromCurrentBot(event(), currentBot, null)).toBe(false);
   });
 
-  test("allows at most five bot reply attempts in one message chain", () => {
+  test("allows at most ten bot reply attempts in one message chain by default", () => {
     const guard = new LarkSubstituteBotLoopGuard();
+    expect(MAX_LARK_SUBSTITUTE_BOT_REPLIES).toBe(10);
     for (let count = 1; count <= MAX_LARK_SUBSTITUTE_BOT_REPLIES; count += 1) {
       expect(guard.claimBotReply(event({ messageId: `om-${count}` }), count)).toEqual({
         allowed: true,
@@ -57,7 +58,7 @@ describe("LarkSubstituteBotLoopGuard", () => {
       });
     }
     expect(
-      guard.claimBotReply(event({ messageId: "om-6" }), MAX_LARK_SUBSTITUTE_BOT_REPLIES + 1),
+      guard.claimBotReply(event({ messageId: "om-11" }), MAX_LARK_SUBSTITUTE_BOT_REPLIES + 1),
     ).toEqual({
       allowed: false,
       count: MAX_LARK_SUBSTITUTE_BOT_REPLIES,
@@ -68,9 +69,125 @@ describe("LarkSubstituteBotLoopGuard", () => {
   test("starts a new reply chain after a human message", () => {
     const guard = new LarkSubstituteBotLoopGuard();
     for (let count = 0; count < MAX_LARK_SUBSTITUTE_BOT_REPLIES; count += 1) {
-      guard.claimBotReply(event(), count);
+      guard.claimBotReply(event({ messageId: `exhaust-${count}` }), count);
     }
-    guard.resetForHumanMessage(event({ senderType: "user", senderAppId: null, openId: "ou_user" }));
+    guard.resetForHumanMessage(
+      event({
+        messageId: "human-new",
+        senderType: "user",
+        senderAppId: null,
+        openId: "ou_user",
+        createTime: 20,
+      }),
+      10,
+    );
     expect(guard.claimBotReply(event(), 10)).toMatchObject({ allowed: true, count: 1 });
+  });
+
+  test("limits ordinary bot conversations even when every message has a new id", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const ordinary = { rootMessageId: null, threadId: null };
+    for (let index = 0; index < 3; index++) {
+      expect(
+        guard.claimBotReply(event({ ...ordinary, messageId: `ordinary-${index}` }), index, {
+          botId: "receiver-a",
+          maxReplies: 3,
+        }).allowed,
+      ).toBe(true);
+    }
+    expect(
+      guard.claimBotReply(event({ ...ordinary, messageId: "ordinary-overflow" }), 4, {
+        botId: "receiver-a",
+        maxReplies: 3,
+      }),
+    ).toMatchObject({ allowed: false, count: 3, maxReplies: 3 });
+  });
+
+  test("keeps bot pairs and receiving identities separate while sharing duplicate claims", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const options = { botId: "receiver-a", maxReplies: 1 };
+    expect(guard.claimBotReply(event(), 1, options).allowed).toBe(true);
+    expect(guard.claimBotReply(event(), 2, options)).toMatchObject({ allowed: true, count: 1 });
+    expect(guard.claimBotReply(event({ messageId: "second" }), 3, options).allowed).toBe(false);
+    expect(
+      guard.claimBotReply(event({ messageId: "second", senderAppId: "cli_third" }), 4, options)
+        .allowed,
+    ).toBe(true);
+    expect(guard.claimBotReply(event(), 5, { botId: "receiver-b", maxReplies: 1 }).allowed).toBe(
+      true,
+    );
+  });
+
+  test("does not let replayed human messages reset an active bot conversation", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const human = event({ senderType: "user", messageId: "human", createTime: 100 });
+    const options = { maxReplies: 1 };
+    guard.resetForHumanMessage(human, 100);
+    guard.claimBotReply(event(), 101, options);
+    guard.resetForHumanMessage(human, 102);
+    expect(guard.claimBotReply(event({ messageId: "second" }), 103, options).allowed).toBe(false);
+    guard.resetForHumanMessage(event({ ...human, messageId: "older", createTime: 99 }), 104);
+    expect(guard.claimBotReply(event({ messageId: "third" }), 105, options).allowed).toBe(false);
+  });
+
+  test("stops both directions of an alternating A/B bot conversation", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    for (let index = 0; index < 4; index++) {
+      const source = index % 2 === 0 ? "a" : "b";
+      const receiver = source === "a" ? "b" : "a";
+      expect(
+        guard.claimBotReply(
+          event({
+            rootMessageId: null,
+            threadId: null,
+            messageId: `alternating-${index}`,
+            senderAppId: `cli_${source}`,
+          }),
+          index,
+          { botId: `cli_${receiver}`, maxReplies: 2 },
+        ).allowed,
+      ).toBe(true);
+    }
+    for (const source of ["a", "b"]) {
+      expect(
+        guard.claimBotReply(
+          event({
+            rootMessageId: null,
+            threadId: null,
+            messageId: `over-${source}`,
+            senderAppId: `cli_${source}`,
+          }),
+          10,
+          { botId: `cli_${source === "a" ? "b" : "a"}`, maxReplies: 2 },
+        ).allowed,
+      ).toBe(false);
+    }
+  });
+
+  test("shares the cap across feature task claims and ignores stale humans before rejected traffic", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const options = { botId: "receiver", maxReplies: 2 };
+    guard.claimBotReply(event({ createTime: 10 }), 10, { ...options, claimId: "substitute-task" });
+    guard.claimBotReply(event({ createTime: 11 }), 11, { ...options, claimId: "processor-task" });
+    expect(
+      guard.claimBotReply(event({ messageId: "blocked", createTime: 20 }), 20, options).allowed,
+    ).toBe(false);
+    guard.resetForHumanMessage(
+      event({ messageId: "old-human", senderType: "user", createTime: 15 }),
+      21,
+    );
+    expect(
+      guard.claimBotReply(event({ messageId: "still-blocked", createTime: 22 }), 22, options)
+        .allowed,
+    ).toBe(false);
+  });
+
+  test("expires inactive chains and refuses new chains at capacity without evicting active ones", () => {
+    const guard = new LarkSubstituteBotLoopGuard({ maxChains: 1, ttlMs: 100 });
+    const options = { maxReplies: 1 };
+    expect(guard.claimBotReply(event(), 0, options).allowed).toBe(true);
+    expect(guard.claimBotReply(event({ chatId: "other" }), 1, options).allowed).toBe(false);
+    expect(guard.claimBotReply(event({ messageId: "second" }), 2, options).allowed).toBe(false);
+    expect(guard.claimBotReply(event({ chatId: "other" }), 103, options).allowed).toBe(true);
   });
 });

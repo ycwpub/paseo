@@ -356,6 +356,18 @@ The editor selects a Provider/model and an optional Assistant or Team, then bind
 Project or creates a directoryless Project named after the processor; failed saves roll back that
 new Project. Group scan and context-read failures are persisted as failed tasks instead of being
 left only in logs.
+Processors reuse the substitute audience rule groups, question allow/deny policies, and active
+time ranges. Group and user blacklists take precedence; configured audience whitelists must
+match both conversation and sender rules. New processors start with an explicit empty audience
+whitelist, while saved processors without these optional fields retain their static-filter
+scope. Question policies are evaluated semantically by the Agent using the shared skip marker.
+Scans select allowed bot-joined groups, dispatch only to their own processor, prevent overlapping
+scans, and reload edited configuration. Sender-specific blacklists apply per message.
+Both prompt fields replace `{{variable}}` once before Agent creation. `{{message}}` contains the
+original Feishu message object as JSON, and `{{message_text}}` contains normalized text. Message,
+chat, sender, context, processor-name, and Project variables are available; built-in values take
+precedence. Unknown variables fail visibly without creating an Agent. Listener, scan, and retry
+retain original message payloads, and retries retain the source chat when an API payload omits it.
 The protocol, channel session route, Server capability gates, bot capability registry, processor
 and task stores, matcher, scheduler, Agent lifecycle bridge, channel settings UI, and focused
 regression tests are changed together.
@@ -502,6 +514,19 @@ for platform support, settings, and limits.
 | Lark conversation transport             | Permission and question cards answer the original Agent request with bot/chat/user/request/nonce correlation. Group plan checkpoints wait for the resumed run. Ordered CardKit streams fall back to legacy cards; stable delivery UUIDs and persisted receipts retain recall intent. Delayed cleanup preserves replacement turns.                                                                                                                                                                                                                                                                                                                                         | Owned `channels/lark/lark-channel-transport.ts`, `lark-conversation-transport.ts`, `lark-interaction-service.ts`, `lark-card-stream.ts`, `lark-delivery-service.ts`, and SDK transport/logger adapters. Shared wiring: channel lifecycle and client adapter. Run callback, checkpoint, replacement, stream, receipt, recall and SDK regressions. [Transport contract](./product-extensions/lark-conversation-transport.md).                                                                                                                                                                                                                                                           |
 | Lark relay queue visibility and actions | Follow-up Lark messages queued while an Agent runs appear above its composer with source text and a Lark pending label. Capable hosts reuse ordinary queue controls for editing, removal, immediate steering, and drag reordering through one server queue mutation RPC. Bounded edit leases pause the reserved head; save/cancel restore the previous composer draft. Failed steering preserves the item and previous reply binding. Server snapshots and mutation pushes restore visibility on mount/reconnect without adding the relay to the local send queue. Dispatch and original invocation attribution remain server-owned; old status payloads remain accepted. | Owned `channel/lark/queued-message-types.ts`, `channel/lark/queue-rpc-schemas.ts`, `channels/lark/lark-relay-queue-actions.ts`, `channels/lark/lark-relay-queue-snapshot.ts`, `data/use-lark-channel-status.ts`, and `composer/lark-relay-queue.tsx`. Thin composer, client RPC, session, and capability wiring. Verify relay enqueue/dequeue, lease expiry and stale identity rejection, ordering with concurrent additions, same-turn steering and failure rollback, wire compatibility, composer draft restoration/push/reconnect, no duplicate sends, and existing settings/local queue behavior. [Queue contract](./product-extensions/lark-conversation-transport.md#recovery). |
 | Invocation accounting                   | Durable records attribute Provider calls to Agent, session, bot, user and workspace. Atomic admission checks enforce call-count limits; cancellation before Provider start releases reservations, while started failed/canceled calls count. The same local CLI reads records and manages limits.                                                                                                                                                                                                                                                                                                                                                                         | Owned server `usage/`, protocol `tools/usage-cli-tool.ts`, and CLI `commands/tool/usage.ts`. Shared wiring: AgentManager run/cleanup, channel invocation options and tool catalog. Run ledger/process-lock, accounting, startup/terminal cleanup and CLI persistence regressions.                                                                                                                                                                                                                                                                                                                                                                                                     |
+
+### Lark automatic reply limits and original messages
+
+替身与群消息处理器共享按群、消息链和双方机器人身份隔离的自动回复计数，
+支持 `maxBotDialogueRounds`（1–100，默认 10）。普通群消息没有 root/thread 时仍连续计数，
+同一任务重试不重复认领，越限任务跳过；新真人消息开启新对话，重放不重置。
+群处理器仅通过显式机器人发送者白名单接收机器人消息，当前机器人消息始终忽略。
+默认提示词禁止隐私泄露和代替用户作出承诺，保留用户编辑内容；两个任务列表均可展开
+完整正文并选择复制。计数为 daemon 内存状态，24 小时无活动后过期，重启后重置。
+
+接线点：`lark-substitute-bot-loop-guard.ts`、`lark-channel-service.ts`、两个协议和表单模型、
+`lark-task-message-content.tsx` 与对应任务列表；验收见
+[群消息自动处理](product-extensions/lark-group-message-processors.md)。
 
 ### Bamboo native ingestion and configurable prompts
 

@@ -39,6 +39,40 @@ describe("Lark group message processor stores", () => {
     });
     expect(store.setEnabled(created.id, false, "2026-10-13T00:01:00.000Z")?.enabled).toBe(false);
     expect(new LarkGroupMessageProcessorStore(home).get(created.id)?.enabled).toBe(false);
+    expect(created.audienceAllowRuleGroups).toBeUndefined();
+  });
+
+  test("preserves new rules across update and restart without changing legacy absence", () => {
+    const home = createHome();
+    const store = new LarkGroupMessageProcessorStore(home);
+    const created = store.create(
+      {
+        ...processorInput,
+        audienceAllowRuleGroups: [],
+        audienceDenyRuleGroups: [],
+        questionAllowlist: [{ id: "q", description: "支付问题" }],
+        questionDenylist: [{ id: "d", description: "私人问题" }],
+        activeTimeRanges: [
+          {
+            id: "t",
+            weekdays: [1],
+            startTime: "09:00",
+            endTime: "18:00",
+            timezone: "Asia/Shanghai",
+          },
+        ],
+      },
+      "2026-12-04T00:00:00Z",
+    );
+    store.setEnabled(created.id, false, "2026-12-04T00:01:00Z");
+    expect(new LarkGroupMessageProcessorStore(home).get(created.id)).toMatchObject({
+      enabled: false,
+      audienceAllowRuleGroups: [],
+      audienceDenyRuleGroups: [],
+      questionAllowlist: [{ id: "q", description: "支付问题" }],
+      questionDenylist: [{ id: "d", description: "私人问题" }],
+      activeTimeRanges: created.activeTimeRanges,
+    });
   });
 
   test("deduplicates tasks by processor and message across restarts", () => {

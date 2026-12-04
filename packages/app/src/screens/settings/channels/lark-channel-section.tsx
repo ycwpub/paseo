@@ -2172,6 +2172,9 @@ function LarkChannelLoadedContent({
           key="create-group-processor"
           serverId={serverId}
           bots={botStatuses}
+          directory={directory}
+          resolveDirectoryUsers={channel.resolveDirectoryUsers}
+          resolveDirectoryChats={channel.resolveDirectoryChats}
           onSaved={handleGroupMessageProcessorSaved}
         />
       </View>
@@ -2186,6 +2189,9 @@ function LarkChannelLoadedContent({
           serverId={serverId}
           bots={botStatuses}
           processor={editingGroupMessageProcessor}
+          directory={directory}
+          resolveDirectoryUsers={channel.resolveDirectoryUsers}
+          resolveDirectoryChats={channel.resolveDirectoryChats}
           onSaved={handleGroupMessageProcessorSaved}
         />
       </View>

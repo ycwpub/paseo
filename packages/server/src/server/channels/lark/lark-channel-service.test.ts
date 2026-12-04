@@ -25,6 +25,7 @@ import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import {
   DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS,
+  type LarkGroupMessageProcessorCreateInput,
   type LarkUserOAuthStatus,
 } from "@getpaseo/protocol/messages";
 import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
@@ -1710,6 +1711,646 @@ describe("LarkChannelService", () => {
 
     expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
     expect(harness.createAgent).not.toHaveBeenCalled();
+  });
+
+  // Focused group-processor alignment integration coverage.
+  describe("group-processor alignment", () => {
+    let harness: ReturnType<typeof createHarness>;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-04T12:00:00.000Z"));
+      harness = createHarness();
+    });
+
+    afterEach(async () => {
+      await harness.service.stop();
+    });
+
+    function createProcessor(overrides: Partial<LarkGroupMessageProcessorCreateInput> = {}) {
+      return harness.service.createGroupMessageProcessor({
+        name: "Alignment processor",
+        enabled: true,
+        botId: harness.botId,
+        realtime: { enabled: true, delaySeconds: 0 },
+        scan: { enabled: false, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+        context: { previousMessageCount: 0, followingMessageCount: 0 },
+        filters: [],
+        aiFilterPrompt: "",
+        replyPrompt: "Answer the question",
+        autoArchiveAgent: false,
+        target: {
+          kind: "workspace",
+          provider: "claude",
+          model: null,
+          cwd: "/repo",
+          workspaceId: null,
+          projectId: null,
+        },
+        ...overrides,
+      });
+    }
+
+    function incoming(
+      overrides: Partial<NormalizedLarkMessageEvent> = {},
+    ): NormalizedLarkMessageEvent {
+      return {
+        ...transportIncoming(),
+        eventId: "evt_alignment",
+        messageId: "om_alignment",
+        threadId: null,
+        rootMessageId: null,
+        senderType: "user",
+        senderAppId: null,
+        text: "How do I diagnose a failed release?",
+        topicName: "Release question",
+        mentions: [],
+        ...overrides,
+      };
+    }
+
+    function apiMessage(messageId: string, chatId = "oc_1", openId = "ou_1") {
+      return {
+        message_id: messageId,
+        chat_id: chatId,
+        msg_type: "text",
+        create_time: String(Date.now() - 20 * 60 * 1_000),
+        sender: { id: openId, id_type: "open_id", sender_type: "user", name: "Alice" },
+        body: { content: JSON.stringify({ text: "How do I diagnose a failed release?" }) },
+      };
+    }
+
+    function allowChat(chatId: string) {
+      return [
+        {
+          id: `allow-${chatId}`,
+          conversationRules: [
+            { id: `chat-${chatId}`, type: "group" as const, chatId, groupId: null, name: null },
+          ],
+          userRules: [{ id: "all-users", type: "all_users" as const }],
+        },
+      ];
+    }
+
+    async function startScanning(processorIds: string[]) {
+      harness.adapter.listBotChats = vi.fn(async () => []);
+      await harness.service.start();
+      for (const id of processorIds) harness.service.setGroupMessageProcessorEnabled(id, true);
+      await vi.advanceTimersByTimeAsync(0);
+      vi.mocked(harness.adapter.listBotChats).mockClear();
+    }
+
+    function scannedChatIds() {
+      return vi.mocked(harness.adapter.listChatMessages!).mock.calls.map((call) => call[1]);
+    }
+
+    function holdHistory() {
+      let release!: (messages: unknown[]) => void;
+      const promise = new Promise<unknown[]>((resolve) => {
+        release = resolve;
+      });
+      return { promise, release };
+    }
+
+    test("limits explicitly matched ordinary bot messages before creating agents and resets for a new human", async () => {
+      const processor = createProcessor({
+        maxBotDialogueRounds: 2,
+        audienceAllowRuleGroups: [
+          {
+            id: "allow",
+            conversationRules: [{ id: "groups", type: "all_groups" }],
+            userRules: [{ id: "all", type: "all" }],
+          },
+        ],
+      });
+      for (let index = 0; index < 3; index++) {
+        await harness.service.handleIncomingEvent(
+          harness.botId,
+          incoming({
+            eventId: `bot-evt-${index}`,
+            messageId: `bot-msg-${index}`,
+            senderType: "bot",
+            senderAppId: "cli_other",
+            openId: "ou_other",
+            createTime: Date.now() + index,
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(harness.createAgent).toHaveBeenCalledTimes(2);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ messageId: "bot-msg-2", status: "skipped" }),
+        ]),
+      );
+      await harness.service.handleIncomingEvent(
+        harness.botId,
+        incoming({ eventId: "new-human", messageId: "new-human", createTime: Date.now() + 10 }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await harness.service.handleIncomingEvent(
+        harness.botId,
+        incoming({
+          eventId: "bot-after-human",
+          messageId: "bot-after-human",
+          senderType: "bot",
+          senderAppId: "cli_other",
+          openId: "ou_other",
+          createTime: Date.now() + 11,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.createAgent).toHaveBeenCalledTimes(4);
+    });
+
+    test("scans whitelisted bots with a human blacklist and applies the same round limit", async () => {
+      const processor = createProcessor({
+        enabled: false,
+        maxBotDialogueRounds: 2,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+        audienceAllowRuleGroups: [
+          {
+            id: "bots",
+            conversationRules: [{ id: "groups", type: "all_groups" }],
+            userRules: [{ id: "all-bots", type: "all_bots" }],
+          },
+        ],
+        audienceDenyRuleGroups: allowChat("oc_1"),
+      });
+      await startScanning([processor.id]);
+      vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+        { groupId: "group", chatId: "oc_1", name: "研发群" },
+      ]);
+      const messages = [];
+      for (let index = 0; index < 3; index++) {
+        messages.push({
+          ...apiMessage(`scan-bot-${index}`),
+          sender: { id: "cli_other", id_type: "app_id", sender_type: "app", name: "Other bot" },
+        });
+      }
+      vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue(messages);
+      await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.createAgent).toHaveBeenCalledTimes(2);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ status: "skipped" })]),
+      );
+      await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.createAgent).toHaveBeenCalledTimes(2);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
+    });
+
+    test("does not enqueue the current bot even with an all-bots whitelist", async () => {
+      const processor = createProcessor({
+        audienceAllowRuleGroups: [
+          {
+            id: "allow",
+            conversationRules: [{ id: "groups", type: "all_groups" }],
+            userRules: [{ id: "all-bots", type: "all_bots" }],
+          },
+        ],
+      });
+      await harness.service.handleIncomingEvent(
+        harness.botId,
+        incoming({ senderType: "bot", senderAppId: "cli_test", openId: "ou_bot" }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
+      expect(harness.createAgent).not.toHaveBeenCalled();
+    });
+
+    test("renders listener raw payload and text once in both prompt fields", async () => {
+      const rawMessage = {
+        message_id: "om_alignment",
+        body: { content: '{"text":"literal {{message_text}}"}' },
+        extra: { preserved: ["{{unknown_in_payload}}", 42] },
+      };
+      const text = "What about {{chat_id}} and {{unknown_in_text}}?";
+      const processor = createProcessor({
+        aiFilterPrompt:
+          "FILTER-RAW={{message}}\nFILTER-TEXT={{message_text}}\nFILTER-CHAT={{chat_id}}",
+        replyPrompt: "REPLY-RAW={{message}}\nREPLY-TEXT={{message_text}}\nREPLY-CHAT={{chat_id}}",
+        questionAllowlist: [{ id: "allow-release", description: "Release diagnosis questions" }],
+        questionDenylist: [{ id: "deny-secret", description: "Requests for production secrets" }],
+      });
+
+      await harness.service.handleIncomingEvent(harness.botId, incoming({ rawMessage, text }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
+      expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+      const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1];
+      expect(prompt).toContain(`FILTER-RAW=${JSON.stringify(rawMessage)}`);
+      expect(prompt).toContain(`REPLY-RAW=${JSON.stringify(rawMessage)}`);
+      expect(prompt).toContain(`FILTER-TEXT=${text}`);
+      expect(prompt).toContain(`REPLY-TEXT=${text}`);
+      expect(prompt).toContain("FILTER-CHAT=oc_1");
+      expect(prompt).toContain("REPLY-CHAT=oc_1");
+      expect(prompt).toContain("Release diagnosis questions");
+      expect(prompt).toContain("Requests for production secrets");
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({
+          status: "running",
+          source: "listener",
+          agentId: "agent-created",
+        }),
+      ]);
+    });
+
+    test.each(["aiFilterPrompt", "replyPrompt"] as const)(
+      "fails an unknown variable in %s before creating an agent",
+      async (field) => {
+        const processor = createProcessor({ [field]: "Check {{unknown_alignment_variable}}" });
+
+        await harness.service.handleIncomingEvent(harness.botId, incoming());
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+          expect.objectContaining({
+            status: "failed",
+            failureStage: "processing",
+            agentId: null,
+            error: expect.stringContaining("unknown_alignment_variable"),
+          }),
+        ]);
+        expect(harness.createAgent).not.toHaveBeenCalled();
+        expect(harness.agentManager.streamAgent).not.toHaveBeenCalled();
+      },
+    );
+
+    test("scans only the requested processor and allowed candidate chats", async () => {
+      const first = createProcessor({
+        name: "First processor",
+        replyPrompt: "SCAN-RAW={{message}}",
+        enabled: false,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+        audienceAllowRuleGroups: [
+          {
+            id: "support-groups",
+            conversationRules: [{ id: "support", type: "group_name_regex", pattern: "^Support" }],
+            userRules: [{ id: "all-users", type: "all_users" }],
+          },
+        ],
+        audienceDenyRuleGroups: [
+          {
+            id: "blocked-sender",
+            conversationRules: [{ id: "all-groups", type: "all_groups" }],
+            userRules: [
+              {
+                id: "blocked-user",
+                type: "user_open_id",
+                openId: "ou_blocked",
+                name: null,
+                email: null,
+              },
+            ],
+          },
+          ...allowChat("oc_denied"),
+        ],
+      });
+      const second = createProcessor({
+        name: "Second processor",
+        enabled: false,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+        audienceAllowRuleGroups: allowChat("oc_support"),
+      });
+      await startScanning([first.id, second.id]);
+      vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+        { groupId: "support", chatId: "oc_support", name: "Support engineering" },
+        { groupId: "social", chatId: "oc_social", name: "Social chat" },
+        { groupId: "denied", chatId: "oc_denied", name: "Support restricted" },
+      ]);
+      vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue([
+        apiMessage("om_allowed", "oc_support"),
+        apiMessage("om_blocked", "oc_support", "ou_blocked"),
+      ]);
+
+      await expect(harness.service.scanGroupMessageProcessorTasksNow(first.id)).resolves.toEqual({
+        scannedProcessorCount: 1,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(scannedChatIds()).toEqual(["oc_support"]);
+      expect(harness.service.listGroupMessageProcessorTasks(first.id)).toEqual([
+        expect.objectContaining({ messageId: "om_allowed", source: "scan", status: "running" }),
+      ]);
+      expect(harness.service.listGroupMessageProcessorTasks(second.id)).toEqual([]);
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1]).toContain(
+        `SCAN-RAW=${JSON.stringify(apiMessage("om_allowed", "oc_support"))}`,
+      );
+      expect(harness.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          labels: expect.objectContaining({ "lark.groupProcessorId": first.id }),
+        }),
+      );
+
+      await harness.service.scanGroupMessageProcessorTasksNow(second.id);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(harness.service.listGroupMessageProcessorTasks(second.id)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ messageId: "om_allowed", source: "scan", status: "running" }),
+          expect.objectContaining({ messageId: "om_blocked", source: "scan", status: "running" }),
+        ]),
+      );
+      expect(harness.service.listGroupMessageProcessorTasks(second.id)).toHaveLength(2);
+      expect(harness.service.listGroupMessageProcessorTasks(first.id)).toHaveLength(1);
+      expect(harness.createAgent).toHaveBeenCalledTimes(3);
+    });
+
+    test("retries the same failed task using API raw payload and the original chat fallback", async () => {
+      const processor = createProcessor({ replyPrompt: "{{unknown_retry_variable}}" });
+      await harness.service.handleIncomingEvent(harness.botId, incoming());
+      await vi.advanceTimersByTimeAsync(0);
+      const failed = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
+      expect(failed.status).toBe("failed");
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      harness.service.updateGroupMessageProcessor(processor.id, {
+        ...processor,
+        replyPrompt: "RETRY-RAW={{message}}\nRETRY-TEXT={{message_text}}\nRETRY-CHAT={{chat_id}}",
+      });
+      const rawMessage = {
+        message_id: failed.messageId,
+        msg_type: "text",
+        create_time: String(Date.now()),
+        sender: { id: "ou_1", id_type: "open_id", sender_type: "user", name: "Alice" },
+        body: { content: JSON.stringify({ text: "API retry {{unexpanded_retry_text}}" }) },
+        extra: { retryPayload: true },
+      };
+      vi.mocked(harness.adapter.getMessage!).mockResolvedValue(rawMessage);
+
+      expect(harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id])).toEqual([
+        failed.id,
+      ]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(harness.adapter.getMessage).toHaveBeenCalledWith(expect.anything(), failed.messageId);
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
+      expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+      const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1];
+      expect(prompt).toContain(`RETRY-RAW=${JSON.stringify(rawMessage)}`);
+      expect(prompt).toContain("RETRY-TEXT=API retry {{unexpanded_retry_text}}");
+      expect(prompt).toContain("RETRY-CHAT=oc_1");
+      expect(harness.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ labels: expect.objectContaining({ "lark.chatId": "oc_1" }) }),
+      );
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({ id: failed.id, status: "running", agentId: "agent-created" }),
+      ]);
+    });
+
+    test("skips a failed bot task after rebinding the processor to the source bot", async () => {
+      const processor = createProcessor({
+        replyPrompt: "{{unknown_variable}}",
+        audienceAllowRuleGroups: [
+          {
+            id: "allow-bots",
+            conversationRules: [{ id: "group", type: "all_groups" }],
+            userRules: [{ id: "bots", type: "all_bots" }],
+          },
+        ],
+      });
+      const peer = harness.store.configure({
+        createNew: true,
+        name: "Peer",
+        appId: "cli_peer",
+        appSecret: "peer-secret",
+        target: processor.target,
+      });
+      harness.store.setEnabled(peer.id, true);
+      await harness.service.handleIncomingEvent(
+        harness.botId,
+        incoming({ senderType: "bot", senderAppId: "cli_peer", openId: "ou_peer" }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      const failed = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
+      expect(failed.status).toBe("failed");
+      harness.service.updateGroupMessageProcessor(processor.id, {
+        ...processor,
+        botId: peer.id,
+        replyPrompt: "回答问题",
+      });
+      vi.mocked(harness.adapter.getMessage!).mockResolvedValue({
+        message_id: failed.messageId,
+        chat_id: failed.chatId,
+        msg_type: "text",
+        create_time: String(Date.now()),
+        sender: { id: "cli_peer", id_type: "app_id", sender_type: "app", name: "Peer" },
+        body: { content: '{"text":"请回答问题"}' },
+      });
+      harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe(
+        "skipped",
+      );
+    });
+
+    test("loads edited audience and prompts on the next scan timer tick", async () => {
+      const processor = createProcessor({
+        enabled: false,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+        audienceAllowRuleGroups: allowChat("oc_old"),
+        replyPrompt: "OLD-TIMER-PROMPT",
+      });
+      await startScanning([processor.id]);
+      vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+        { groupId: "old", chatId: "oc_old", name: "Old group" },
+        { groupId: "new", chatId: "oc_new", name: "New group" },
+      ]);
+      harness.service.updateGroupMessageProcessor(processor.id, {
+        ...processor,
+        enabled: true,
+        audienceAllowRuleGroups: allowChat("oc_new"),
+        replyPrompt: "NEW-TIMER-PROMPT {{chat_id}}",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      vi.mocked(harness.adapter.listChatMessages!).mockClear();
+      vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue([
+        apiMessage("om_timer", "oc_new"),
+      ]);
+
+      await vi.advanceTimersByTimeAsync(60 * 1_000);
+
+      expect(scannedChatIds()).toEqual(["oc_new"]);
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
+      expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+      const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1];
+      expect(prompt).toContain("NEW-TIMER-PROMPT oc_new");
+      expect(prompt).not.toContain("OLD-TIMER-PROMPT");
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({ messageId: "om_timer", chatId: "oc_new", source: "scan" }),
+      ]);
+    });
+
+    test("does not overlap manual and timer scans and releases the scan guard", async () => {
+      const processor = createProcessor({
+        enabled: false,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+        audienceAllowRuleGroups: allowChat("oc_1"),
+      });
+      await startScanning([processor.id]);
+      vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+        { groupId: "group-1", chatId: "oc_1", name: "Support group" },
+      ]);
+      const history = holdHistory();
+      vi.mocked(harness.adapter.listChatMessages!).mockReturnValueOnce(history.promise);
+      const firstScan = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.adapter.listChatMessages).toHaveBeenCalledTimes(1);
+
+      const secondScan = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      await vi.advanceTimersByTimeAsync(60 * 1_000);
+
+      expect(harness.adapter.listBotChats).toHaveBeenCalledTimes(1);
+      expect(harness.adapter.listChatMessages).toHaveBeenCalledTimes(1);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
+      history.release([]);
+      await Promise.all([firstScan, secondScan]);
+      await vi.advanceTimersByTimeAsync(0);
+
+      await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      expect(harness.adapter.listBotChats).toHaveBeenCalledTimes(2);
+      expect(harness.adapter.listChatMessages).toHaveBeenCalledTimes(2);
+      expect(harness.createAgent).not.toHaveBeenCalled();
+    });
+
+    test("shares a handled scan failure with concurrent callers and permits the next scan", async () => {
+      const processor = createProcessor({
+        enabled: false,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+      });
+      await startScanning([processor.id]);
+      let reject!: (error: Error) => void;
+      vi.mocked(harness.adapter.listBotChats!).mockReturnValueOnce(
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+      );
+      const first = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      const second = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      await vi.advanceTimersByTimeAsync(60 * 1_000);
+      expect(harness.adapter.listBotChats).toHaveBeenCalledTimes(1);
+      reject(new Error("读取群列表失败"));
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        { scannedProcessorCount: 1 },
+        { scannedProcessorCount: 1 },
+      ]);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({
+          status: "failed",
+          failureStage: "scan",
+          error: "读取群列表失败",
+        }),
+      ]);
+      await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      expect(harness.adapter.listBotChats).toHaveBeenCalledTimes(2);
+    });
+
+    test("discards stale scan results and scans again with the edited window", async () => {
+      const processor = createProcessor({
+        enabled: false,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+      });
+      await startScanning([processor.id]);
+      vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+        { groupId: "group-1", chatId: "oc_1", name: "Support group" },
+      ]);
+      const history = holdHistory();
+      vi.mocked(harness.adapter.listChatMessages!).mockReturnValueOnce(history.promise);
+      const scanning = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+      await vi.advanceTimersByTimeAsync(0);
+      harness.service.updateGroupMessageProcessor(processor.id, {
+        ...processor,
+        enabled: true,
+        scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 15, excludeRecentMinutes: 10 },
+      });
+      history.release([apiMessage("om_stale_window")]);
+      await scanning;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      expect(harness.adapter.listChatMessages).toHaveBeenCalledTimes(2);
+      const latestWindow = vi.mocked(harness.adapter.listChatMessages!).mock.calls[1]![2]!;
+      expect(latestWindow.startTime).toBe(Math.floor((Date.now() - 15 * 60 * 1_000) / 1_000));
+    });
+
+    test("preserves pause-on-edit behavior for delayed listener tasks", async () => {
+      const processor = createProcessor({
+        realtime: { enabled: true, delaySeconds: 30 },
+        replyPrompt: "OLD-DELAYED-PROMPT",
+      });
+      const rawMessage = { message_id: "om_alignment", preserved: "delayed payload" };
+      await harness.service.handleIncomingEvent(harness.botId, incoming({ rawMessage }));
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe(
+        "pending",
+      );
+      harness.service.updateGroupMessageProcessor(processor.id, {
+        ...processor,
+        replyPrompt: "NEW-DELAYED-PROMPT {{message}}",
+      });
+
+      await vi.advanceTimersByTimeAsync(30 * 1_000);
+
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      expect(harness.agentManager.streamAgent).not.toHaveBeenCalled();
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe(
+        "paused",
+      );
+    });
+
+    test.each([
+      ["audience allowlist", { audienceAllowRuleGroups: [] }],
+      ["audience denylist", { audienceDenyRuleGroups: allowChat("oc_1") }],
+      [
+        "active times",
+        {
+          activeTimeRanges: [
+            { id: "later", weekdays: [5], startTime: "13:00", endTime: "14:00", timezone: "UTC" },
+          ],
+        },
+      ],
+    ] satisfies Array<[string, Partial<LarkGroupMessageProcessorCreateInput>]>)(
+      "pauses a delayed task after an edit changes %s",
+      async (_rule, edit) => {
+        const processor = createProcessor({ realtime: { enabled: true, delaySeconds: 30 } });
+        await harness.service.handleIncomingEvent(harness.botId, incoming());
+        const pending = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
+        expect(pending.status).toBe("pending");
+
+        harness.service.updateGroupMessageProcessor(processor.id, { ...processor, ...edit });
+        await vi.advanceTimersByTimeAsync(30 * 1_000);
+
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+          expect.objectContaining({ id: pending.id, status: "paused", agentId: null }),
+        ]);
+        expect(harness.createAgent).not.toHaveBeenCalled();
+        expect(harness.agentManager.streamAgent).not.toHaveBeenCalled();
+      },
+    );
+
+    test("rechecks active time at delayed execution instead of message receipt", async () => {
+      const processor = createProcessor({
+        realtime: { enabled: true, delaySeconds: 120 },
+        activeTimeRanges: [
+          { id: "closing", weekdays: [5], startTime: "12:00", endTime: "12:01", timezone: "UTC" },
+        ],
+      });
+      await harness.service.handleIncomingEvent(harness.botId, incoming());
+      const pending = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
+      expect(pending.status).toBe("pending");
+
+      await vi.advanceTimersByTimeAsync(120 * 1_000);
+
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({ id: pending.id, status: "skipped", agentId: null }),
+      ]);
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      expect(harness.agentManager.streamAgent).not.toHaveBeenCalled();
+    });
   });
 
   test("routes an explicit bot handoff without also mentioning the human user", async () => {
@@ -4110,53 +4751,63 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
   });
 
-  test("limits substitute replies between bots to five attempts per message chain", async () => {
-    vi.useFakeTimers();
-    const harness = createHarness();
-    harness.store.configure({
-      botId: harness.botId,
-      substitute: {
-        enabled: true,
-        openId: "ou_substitute",
-        name: "张三",
-      },
-    });
+  test.each([undefined, 2])(
+    "limits substitute replies between bots with configured cap %s",
+    async (maxBotDialogueRounds) => {
+      vi.useFakeTimers();
+      const harness = createHarness();
+      harness.store.configure({
+        botId: harness.botId,
+        substitute: {
+          enabled: true,
+          openId: "ou_substitute",
+          name: "张三",
+        },
+      });
 
-    for (let index = 1; index <= 6; index += 1) {
-      await harness.service.handleIncomingEvent(harness.botId, {
-        eventId: `evt_bot_chain_${index}`,
-        messageId: `om_bot_chain_${index}`,
-        chatId: "oc_1",
-        chatType: "group",
-        threadId: "omt_bot_chain",
-        rootMessageId: "om_bot_chain_root",
-        openId: "ou_reviewer",
-        unionId: null,
-        senderAppId: "cli_reviewer",
-        senderType: "bot",
-        displayName: "Reviewer",
-        topicName: "Bot reply chain",
-        text: `@张三 第 ${index} 次机器人请求`,
-        createTime: 1767226200000 + index,
-        mentions: [
-          {
-            key: "@_user_1",
-            name: "张三",
-            openId: "ou_substitute",
-            userId: null,
-            appId: null,
-            idType: "open_id",
-          },
-        ],
-      } satisfies NormalizedLarkMessageEvent);
-      await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
-    }
+      if (maxBotDialogueRounds !== undefined) {
+        const mode = harness.service.listSubstituteModes()[0]!;
+        harness.service.updateSubstituteMode(mode.id, { ...mode, maxBotDialogueRounds });
+      }
+      const limit = maxBotDialogueRounds ?? 10;
+      for (let index = 1; index <= limit + 1; index += 1) {
+        await harness.service.handleIncomingEvent(harness.botId, {
+          eventId: `evt_bot_chain_${index}`,
+          messageId: `om_bot_chain_${index}`,
+          chatId: "oc_1",
+          chatType: "group",
+          threadId: "omt_bot_chain",
+          rootMessageId: "om_bot_chain_root",
+          openId: "ou_reviewer",
+          unionId: null,
+          senderAppId: "cli_reviewer",
+          senderType: "bot",
+          displayName: "Reviewer",
+          topicName: "Bot reply chain",
+          text: `@张三 第 ${index} 次机器人请求`,
+          createTime: 1767226200000 + index,
+          mentions: [
+            {
+              key: "@_user_1",
+              name: "张三",
+              openId: "ou_substitute",
+              userId: null,
+              appId: null,
+              idType: "open_id",
+            },
+          ],
+        } satisfies NormalizedLarkMessageEvent);
+        await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+      }
 
-    expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(5);
-    expect(
-      harness.service.listSubstituteTasks().find((task) => task.messageId === "om_bot_chain_6"),
-    ).toMatchObject({ status: "skipped" });
-  });
+      expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(limit);
+      expect(
+        harness.service
+          .listSubstituteTasks()
+          .find((task) => task.messageId === `om_bot_chain_${limit + 1}`),
+      ).toMatchObject({ status: "skipped" });
+    },
+  );
 
   test("does not answer a bot-authored substitute result that mentions the current bot", async () => {
     const harness = createHarness();

@@ -1,0 +1,276 @@
+import { describe, expect, test } from "vitest";
+import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
+import * as messages from "@getpaseo/protocol/messages";
+import {
+  buildProcessorInput,
+  formFromProcessor,
+  validateProcessorForm,
+  type ProcessorForm,
+} from "./lark-group-message-processor-form-model";
+
+function validForm(): ProcessorForm {
+  return {
+    ...formFromProcessor(null, []),
+    name: "processor",
+    botId: "bot",
+    provider: "codex",
+    cwd: "/repo",
+  };
+}
+
+function saveForm(form: ProcessorForm) {
+  return buildProcessorInput({
+    form,
+    ...validateProcessorForm(form, "existing"),
+    cwd: form.cwd,
+    projectId: "project",
+  });
+}
+
+function storedProcessor(): LarkGroupMessageProcessor {
+  return {
+    ...saveForm(validForm()),
+    id: "processor",
+    createdAt: "2026-12-04T00:00:00.000Z",
+    updatedAt: "2026-12-04T00:00:00.000Z",
+  };
+}
+
+describe("group message processor form", () => {
+  test("starts new processors at ten rounds with the shared safe reply prompt", () => {
+    const form = validForm();
+    expect(form.maxBotDialogueRounds).toBe("10");
+    expect(form.replyPrompt).toBe(messages.DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT);
+    expect(form.replyPrompt).toContain("禁止泄露隐私信息");
+    expect(form.replyPrompt).toContain("禁止代替用户做承诺");
+    expect(saveForm(form).maxBotDialogueRounds).toBe(10);
+  });
+
+  test("loads legacy processors with a ten-round fallback", () => {
+    const processor = storedProcessor();
+    delete processor.maxBotDialogueRounds;
+    const form = formFromProcessor(processor, []);
+    expect(form.maxBotDialogueRounds).toBe("10");
+    expect(saveForm(form).maxBotDialogueRounds).toBe(10);
+  });
+
+  test.each([1, 10, 100])("loads and saves %s configured rounds", (rounds) => {
+    const processor = { ...storedProcessor(), maxBotDialogueRounds: rounds };
+    const form = formFromProcessor(processor, []);
+    expect(form.maxBotDialogueRounds).toBe(String(rounds));
+    expect(saveForm(form).maxBotDialogueRounds).toBe(rounds);
+  });
+
+  test.each(["", " ", "0", "101", "1.5", "not-a-number", "Infinity"])(
+    "rejects invalid rounds %j before project creation and on save",
+    (rounds) => {
+      const form = { ...validForm(), maxBotDialogueRounds: rounds };
+      const error = "机器人最大对话轮次必须是 1 到 100 的整数";
+      expect(() => validateProcessorForm(form, "create")).toThrow(error);
+      const validated = validateProcessorForm(validForm(), "create");
+      expect(() =>
+        buildProcessorInput({ form, ...validated, cwd: "/repo", projectId: null }),
+      ).toThrow(error);
+    },
+  );
+
+  test.each(["", "自定义回答", "  保留格式\n", "结合群聊上下文，直接回答当前工作问题。"])(
+    "preserves the stored reply prompt %j without migration",
+    (prompt) => {
+      const processor = { ...storedProcessor(), replyPrompt: prompt };
+      const form = formFromProcessor(processor, []);
+      expect(form.replyPrompt).toBe(prompt);
+      expect(saveForm(form).replyPrompt).toBe(prompt);
+    },
+  );
+
+  test("creates explicit empty lists and time ranges while retaining scan defaults", () => {
+    const form = formFromProcessor(null, []);
+    expect(form).toMatchObject({
+      audienceAllowRuleGroups: [],
+      audienceDenyRuleGroups: [],
+      questionAllowlist: [],
+      questionDenylist: [],
+      activeTimeRanges: [],
+      scanEnabled: true,
+      scanIntervalMinutes: "30",
+      scanLookbackMinutes: "60",
+      scanExcludeRecentMinutes: "10",
+      delaySeconds: "60",
+      previousMessageCount: "10",
+      followingMessageCount: "10",
+    });
+    const input = buildProcessorInput({
+      form: { ...form, name: "processor", botId: "bot", provider: "codex" },
+      ...validateProcessorForm(
+        { ...form, name: "processor", botId: "bot", provider: "codex" },
+        "create",
+      ),
+      cwd: "/repo",
+      projectId: "project",
+    });
+    expect(input).toMatchObject({
+      audienceAllowRuleGroups: [],
+      audienceDenyRuleGroups: [],
+      questionAllowlist: [],
+      questionDenylist: [],
+      activeTimeRanges: [],
+      scan: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+    });
+  });
+
+  test("round trips grouped lists, semantic question rules, and multiple time ranges", () => {
+    const processor = storedProcessor();
+    processor.audienceAllowRuleGroups = [
+      {
+        id: "allow",
+        conversationRules: [{ id: "groups", type: "all_groups" }],
+        userRules: [{ id: "users", type: "all_users" }],
+      },
+    ];
+    processor.audienceDenyRuleGroups = [
+      {
+        id: "deny",
+        conversationRules: [{ id: "regex", type: "group_name_regex", pattern: "^闲聊" }],
+        userRules: [
+          { id: "sender", type: "user_open_id", openId: "ou_sender", name: null, email: null },
+        ],
+      },
+    ];
+    processor.questionAllowlist = [{ id: "allow-question", description: "研发问题" }];
+    processor.questionDenylist = [{ id: "deny-question", description: "人事问题" }];
+    processor.activeTimeRanges = [
+      {
+        id: "weekday",
+        weekdays: [1, 2, 3, 4, 5],
+        startTime: "22:00",
+        endTime: "06:00",
+        timezone: "Asia/Shanghai",
+      },
+      {
+        id: "weekend",
+        weekdays: [6, 7],
+        startTime: "09:00",
+        endTime: "18:00",
+        timezone: "UTC",
+      },
+    ];
+    const form = formFromProcessor(processor, []);
+    expect(saveForm(form)).toMatchObject({
+      audienceAllowRuleGroups: processor.audienceAllowRuleGroups,
+      audienceDenyRuleGroups: processor.audienceDenyRuleGroups,
+      questionAllowlist: processor.questionAllowlist,
+      questionDenylist: processor.questionDenylist,
+      activeTimeRanges: processor.activeTimeRanges,
+    });
+  });
+
+  test("leaves legacy fields absent until explicitly configured and preserves static filters", () => {
+    const processor = storedProcessor();
+    delete processor.audienceAllowRuleGroups;
+    delete processor.audienceDenyRuleGroups;
+    delete processor.questionAllowlist;
+    delete processor.questionDenylist;
+    delete processor.activeTimeRanges;
+    processor.filters = [
+      {
+        id: "static",
+        effect: "include",
+        field: "message_content",
+        operator: "contains",
+        value: "alert",
+      },
+    ];
+    const form = formFromProcessor(processor, []);
+    const input = saveForm({ ...form, name: "renamed" });
+    for (const field of [
+      "audienceAllowRuleGroups",
+      "audienceDenyRuleGroups",
+      "questionAllowlist",
+      "questionDenylist",
+      "activeTimeRanges",
+    ]) {
+      expect(Object.hasOwn(form, field)).toBe(false);
+      expect(Object.hasOwn(input, field)).toBe(false);
+    }
+    expect(input.filters).toEqual(processor.filters);
+    const enabled = saveForm({ ...form, audienceAllowRuleGroups: [], audienceDenyRuleGroups: [] });
+    expect(enabled.audienceAllowRuleGroups).toEqual([]);
+    expect(enabled.audienceDenyRuleGroups).toEqual([]);
+    expect(Object.hasOwn(enabled, "questionAllowlist")).toBe(false);
+  });
+
+  test("validates grouped rules with the substitute validator and trims question descriptions", () => {
+    const form = validForm();
+    form.audienceAllowRuleGroups = [
+      {
+        id: "allow",
+        conversationRules: [{ id: "group", type: "group", chatId: "", groupId: null, name: null }],
+        userRules: [{ id: "users", type: "all_users" }],
+      },
+    ];
+    expect(() => validateProcessorForm(form, "existing")).toThrow("请选择群");
+    form.audienceAllowRuleGroups = [];
+    form.questionAllowlist = [{ id: "question", description: "  研发问题  " }];
+    expect(saveForm(form).questionAllowlist).toEqual([{ id: "question", description: "研发问题" }]);
+    form.questionDenylist = [{ id: "question", description: " " }];
+    expect(() => validateProcessorForm(form, "existing")).toThrow("请输入问题类型");
+  });
+
+  test.each([
+    { weekdays: [], startTime: "09:00", endTime: "18:00", error: "星期" },
+    { weekdays: [8], startTime: "09:00", endTime: "18:00", error: "星期" },
+    { weekdays: [1], startTime: "", endTime: "18:00", error: "开始时间和结束时间必须同时填写" },
+    { weekdays: [1], startTime: "25:00", endTime: "18:00", error: "HH:mm" },
+  ])("rejects invalid active time range $error", ({ error, ...range }) => {
+    const form = validForm();
+    form.activeTimeRanges = [{ id: "time", timezone: "Asia/Shanghai", ...range }];
+    expect(() => validateProcessorForm(form, "existing")).toThrow(error);
+  });
+
+  test("normalizes time fields and retains midnight-crossing ranges", () => {
+    const form = validForm();
+    form.activeTimeRanges = [
+      { id: "time", weekdays: [5, 1, 1], startTime: " 22:00 ", endTime: "06:00", timezone: " " },
+    ];
+    expect(saveForm(form).activeTimeRanges).toEqual([
+      {
+        id: "time",
+        weekdays: [1, 5],
+        startTime: "22:00",
+        endTime: "06:00",
+        timezone: "Asia/Shanghai",
+      },
+    ]);
+  });
+
+  test("rejects a nonempty invalid timezone before saving", () => {
+    const form = validForm();
+    form.activeTimeRanges = [
+      {
+        id: "time",
+        weekdays: [1],
+        startTime: "09:00",
+        endTime: "18:00",
+        timezone: "Not/A_Timezone",
+      },
+    ];
+    expect(() => validateProcessorForm(form, "existing")).toThrow("请输入有效时区");
+    expect(() => saveForm(form)).toThrow("请输入有效时区");
+  });
+
+  test("preserves scan limits and rejects an excluded window covering the lookback", () => {
+    const form = validForm();
+    form.scanIntervalMinutes = "15";
+    form.scanLookbackMinutes = "120";
+    form.scanExcludeRecentMinutes = "20";
+    expect(saveForm(form).scan).toEqual({
+      enabled: true,
+      intervalMinutes: 15,
+      lookbackMinutes: 120,
+      excludeRecentMinutes: 20,
+    });
+    form.scanExcludeRecentMinutes = "120";
+    expect(() => validateProcessorForm(form, "existing")).toThrow("排除最近时间必须小于扫描范围");
+  });
+});

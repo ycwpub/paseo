@@ -219,6 +219,10 @@ function useSubstituteModeForm(
     (value: string) => updateField("customPrompt", value),
     [updateField],
   );
+  const setMaxBotDialogueRounds = useCallback(
+    (value: string) => updateField("maxBotDialogueRounds", value),
+    [updateField],
+  );
   const setDelaySeconds = useCallback(
     (value: string) => updateField("delaySeconds", value),
     [updateField],
@@ -294,6 +298,7 @@ function useSubstituteModeForm(
     setDisclosureEnabled,
     setDisclosurePrompt,
     setCustomPrompt,
+    setMaxBotDialogueRounds,
     setDelaySeconds,
     setPrivatePreviousMessageCount,
     setGroupPreviousMessageCount,
@@ -647,6 +652,17 @@ export function LarkSubstituteModeEditor({
               onChangeText={controller.setCustomPrompt}
               placeholder={DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT}
               multiline
+            />
+          </Field>
+          <Field
+            label="机器人最大对话轮次"
+            hint="本机器人每次自动回复计一轮，达到上限后停止；新真人消息可开启新对话。"
+          >
+            <FormTextInput
+              value={form.maxBotDialogueRounds}
+              onChangeText={controller.setMaxBotDialogueRounds}
+              keyboardType="number-pad"
+              accessibilityLabel="机器人最大对话轮次"
             />
           </Field>
           <Field

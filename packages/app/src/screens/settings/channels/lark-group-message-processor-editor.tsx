@@ -3,9 +3,10 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
   LarkChannelBotStatus,
-  LarkChannelTarget,
+  LarkDirectory,
+  LarkDirectoryChat,
+  LarkDirectoryUser,
   LarkGroupMessageProcessor,
-  LarkGroupMessageProcessorCreateInput,
   LarkGroupMessageProcessorFilter,
 } from "@getpaseo/protocol/messages";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
@@ -33,49 +34,21 @@ import {
   type LarkProjectBindingMode,
 } from "./lark-project-binding-fields";
 import { useLarkGroupMessageProcessors } from "./use-lark-group-message-processors";
-
-const TARGET_WORKSPACE = "workspace";
-const TARGET_ASSISTANT_PREFIX = "assistant:";
-const TARGET_TEAM_PREFIX = "team:";
-
-interface ProcessorForm {
-  name: string;
-  enabled: boolean;
-  botId: string;
-  realtimeEnabled: boolean;
-  delaySeconds: string;
-  scanEnabled: boolean;
-  scanIntervalMinutes: string;
-  scanLookbackMinutes: string;
-  scanExcludeRecentMinutes: string;
-  previousMessageCount: string;
-  followingMessageCount: string;
-  aiFilterPrompt: string;
-  replyPrompt: string;
-  autoArchiveAgent: boolean;
-  cwd: string;
-  provider: string;
-  model: string;
-  targetSelection: string;
-  filters: LarkGroupMessageProcessorFilter[];
-}
-
-type TextFormField =
-  | "name"
-  | "delaySeconds"
-  | "scanIntervalMinutes"
-  | "scanLookbackMinutes"
-  | "scanExcludeRecentMinutes"
-  | "previousMessageCount"
-  | "followingMessageCount"
-  | "aiFilterPrompt"
-  | "replyPrompt"
-  | "cwd"
-  | "provider"
-  | "model"
-  | "targetSelection";
-
-type BooleanFormField = "enabled" | "realtimeEnabled" | "scanEnabled" | "autoArchiveAgent";
+import {
+  buildProcessorInput,
+  formFromProcessor,
+  validateProcessorForm,
+  TARGET_WORKSPACE,
+  TARGET_ASSISTANT_PREFIX,
+  TARGET_TEAM_PREFIX,
+  type BooleanFormField,
+  type TextFormField,
+  type ProcessorRuleFields,
+} from "./lark-group-message-processor-form-model";
+import {
+  LarkGroupMessageProcessorRulesFields,
+  LarkGroupMessageProcessorPromptHelp,
+} from "./lark-group-message-processor-rules-fields";
 
 const filterFieldOptions: SelectFieldOption<LarkGroupMessageProcessorFilter["field"]>[] = [
   { id: "group_name", value: "group_name", label: "群名称", description: "机器人所在群名称" },
@@ -104,89 +77,6 @@ const textOperatorOptions: SelectFieldOption<"equals" | "contains" | "regex">[] 
   { id: "contains", value: "contains", label: "包含", description: "包含文本" },
   { id: "regex", value: "regex", label: "正则", description: "正则表达式" },
 ];
-
-function toInteger(value: string, label: string, min: number, max: number): number {
-  const number = Number(value.trim());
-  if (!Number.isInteger(number) || number < min || number > max) {
-    throw new Error(`${label}必须是 ${min} 到 ${max} 的整数`);
-  }
-  return number;
-}
-
-function targetSelectionFor(target: LarkChannelTarget | null): string {
-  if (target?.kind === "assistant" && target.assistantId) {
-    return `${TARGET_ASSISTANT_PREFIX}${target.assistantId}`;
-  }
-  if (target?.kind === "team" && target.teamId) {
-    return `${TARGET_TEAM_PREFIX}${target.teamId}`;
-  }
-  return TARGET_WORKSPACE;
-}
-
-function targetFormValues(target: LarkChannelTarget | null) {
-  return {
-    cwd: target?.cwd ?? "",
-    provider: target?.provider ?? "",
-    model: target?.model ?? "",
-    targetSelection: targetSelectionFor(target),
-  };
-}
-
-function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): ProcessorForm {
-  return {
-    name: "",
-    enabled: true,
-    botId,
-    realtimeEnabled: true,
-    delaySeconds: "60",
-    scanEnabled: true,
-    scanIntervalMinutes: "30",
-    scanLookbackMinutes: "60",
-    scanExcludeRecentMinutes: "10",
-    previousMessageCount: "10",
-    followingMessageCount: "10",
-    aiFilterPrompt: "",
-    replyPrompt: "结合群聊上下文，直接回答当前工作问题。",
-    autoArchiveAgent: true,
-    ...targetFormValues(target),
-    filters: [],
-  };
-}
-
-function storedProcessorForm(
-  processor: LarkGroupMessageProcessor,
-  target: LarkChannelTarget | null,
-): ProcessorForm {
-  return {
-    name: processor.name,
-    enabled: processor.enabled,
-    botId: processor.botId,
-    realtimeEnabled: processor.realtime.enabled,
-    delaySeconds: String(processor.realtime.delaySeconds),
-    scanEnabled: processor.scan.enabled,
-    scanIntervalMinutes: String(processor.scan.intervalMinutes),
-    scanLookbackMinutes: String(processor.scan.lookbackMinutes),
-    scanExcludeRecentMinutes: String(processor.scan.excludeRecentMinutes),
-    previousMessageCount: String(processor.context.previousMessageCount),
-    followingMessageCount: String(processor.context.followingMessageCount),
-    aiFilterPrompt: processor.aiFilterPrompt,
-    replyPrompt: processor.replyPrompt,
-    autoArchiveAgent: processor.autoArchiveAgent,
-    ...targetFormValues(target),
-    filters: processor.filters,
-  };
-}
-
-function formFromProcessor(
-  processor: LarkGroupMessageProcessor | null | undefined,
-  bots: readonly LarkChannelBotStatus[],
-): ProcessorForm {
-  const target = processor?.target ?? bots[0]?.target ?? null;
-  if (!processor) {
-    return defaultProcessorForm(target, bots[0]?.id ?? "");
-  }
-  return storedProcessorForm(processor, target);
-}
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -244,101 +134,9 @@ function buildTargetOptions(
   ];
 }
 
-function buildTarget(input: {
-  targetSelection: string;
-  provider: string;
-  model: string;
-  cwd: string;
-  projectId: string | null;
-}): LarkChannelTarget {
-  const shared = {
-    provider: input.provider || null,
-    model: input.model || null,
-    cwd: input.cwd,
-    workspaceId: null,
-    projectId: input.projectId,
-  };
-  if (input.targetSelection.startsWith(TARGET_ASSISTANT_PREFIX)) {
-    return {
-      kind: "assistant",
-      assistantId: input.targetSelection.slice(TARGET_ASSISTANT_PREFIX.length) || null,
-      ...shared,
-    };
-  }
-  if (input.targetSelection.startsWith(TARGET_TEAM_PREFIX)) {
-    return {
-      kind: "team",
-      teamId: input.targetSelection.slice(TARGET_TEAM_PREFIX.length) || null,
-      ...shared,
-    };
-  }
-  return { kind: "workspace", ...shared };
-}
-
-function validateProcessorForm(
-  form: ProcessorForm,
-  projectMode: LarkProjectBindingMode,
-): {
-  scan: LarkGroupMessageProcessorCreateInput["scan"];
-  context: LarkGroupMessageProcessorCreateInput["context"];
-} {
-  if (!form.name.trim()) throw new Error("请输入处理器名称");
-  if (!form.botId) throw new Error("请选择飞书机器人");
-  if (!form.provider.trim()) throw new Error("请选择模型提供方");
-  if (projectMode === "existing" && !form.cwd.trim()) {
-    throw new Error("请选择已有 Project");
-  }
-  const scan = {
-    enabled: form.scanEnabled,
-    intervalMinutes: toInteger(form.scanIntervalMinutes, "扫描间隔", 1, 1440),
-    lookbackMinutes: toInteger(form.scanLookbackMinutes, "扫描范围", 1, 10080),
-    excludeRecentMinutes: toInteger(form.scanExcludeRecentMinutes, "排除最近", 0, 10079),
-  };
-  if (scan.excludeRecentMinutes >= scan.lookbackMinutes) {
-    throw new Error("排除最近时间必须小于扫描范围");
-  }
-  return {
-    scan,
-    context: {
-      previousMessageCount: toInteger(form.previousMessageCount, "前文消息数量", 0, 100),
-      followingMessageCount: toInteger(form.followingMessageCount, "后文消息数量", 0, 100),
-    },
-  };
-}
-
-function buildProcessorInput(input: {
-  form: ProcessorForm;
-  scan: LarkGroupMessageProcessorCreateInput["scan"];
-  context: LarkGroupMessageProcessorCreateInput["context"];
-  cwd: string;
-  projectId: string | null;
-}): LarkGroupMessageProcessorCreateInput {
-  return {
-    name: input.form.name.trim(),
-    enabled: input.form.enabled,
-    botId: input.form.botId,
-    realtime: {
-      enabled: input.form.realtimeEnabled,
-      delaySeconds: toInteger(input.form.delaySeconds, "实时等待时间", 0, 3600),
-    },
-    scan: input.scan,
-    context: input.context,
-    filters: input.form.filters.filter((filter) => filter.value.trim()),
-    aiFilterPrompt: input.form.aiFilterPrompt.trim(),
-    replyPrompt: input.form.replyPrompt.trim(),
-    autoArchiveAgent: input.form.autoArchiveAgent,
-    target: buildTarget({
-      targetSelection: input.form.targetSelection,
-      provider: input.form.provider.trim(),
-      model: input.form.model.trim(),
-      cwd: input.cwd,
-      projectId: input.projectId,
-    }),
-  };
-}
-
 function ProcessorTextField({
   label,
+  hint,
   field,
   value,
   update,
@@ -346,6 +144,7 @@ function ProcessorTextField({
   keyboardType,
 }: {
   label: string;
+  hint?: string;
   field: TextFormField;
   value: string;
   update: (field: TextFormField, value: string) => void;
@@ -354,7 +153,7 @@ function ProcessorTextField({
 }) {
   const onChangeText = useCallback((next: string) => update(field, next), [field, update]);
   return (
-    <Field label={label}>
+    <Field label={label} hint={hint}>
       <FormTextInput
         value={value}
         onChangeText={onChangeText}
@@ -469,11 +268,17 @@ export function LarkGroupMessageProcessorEditor({
   serverId,
   bots,
   processor,
+  directory,
+  resolveDirectoryUsers,
+  resolveDirectoryChats,
   onSaved,
 }: {
   serverId: string;
   bots: readonly LarkChannelBotStatus[];
   processor?: LarkGroupMessageProcessor | null;
+  directory: LarkDirectory | null;
+  resolveDirectoryUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
+  resolveDirectoryChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   onSaved: () => void;
 }) {
   const processors = useLarkGroupMessageProcessors(serverId);
@@ -542,6 +347,10 @@ export function LarkGroupMessageProcessorEditor({
   const updateBoolean = useCallback((field: BooleanFormField, value: boolean) => {
     setForm((current) => ({ ...current, [field]: value }));
   }, []);
+  const updateRules = useCallback((fields: ProcessorRuleFields) => {
+    setForm((current) => ({ ...current, ...fields }));
+  }, []);
+  const selectedBotAppId = bots.find((bot) => bot.id === form.botId)?.appId ?? "";
   const updateBotId = useCallback((botId: string) => {
     setForm((current) => ({ ...current, botId }));
   }, []);
@@ -791,7 +600,16 @@ export function LarkGroupMessageProcessorEditor({
             keyboardType="number-pad"
           />
         </View>
-        <Text style={settingsStyles.rowTitle}>过滤规则</Text>
+        <LarkGroupMessageProcessorRulesFields
+          fields={form}
+          appId={selectedBotAppId}
+          directory={directory}
+          resolveDirectoryUsers={resolveDirectoryUsers}
+          resolveDirectoryChats={resolveDirectoryChats}
+          disabled={processors.isMutating}
+          onChange={updateRules}
+        />
+        <Text style={settingsStyles.rowTitle}>附加过滤规则（兼容旧配置）</Text>
         <Text style={settingsStyles.rowHint}>
           排除规则优先；相同字段的包含规则满足任意一条即可，不同字段必须同时满足。
         </Text>
@@ -821,6 +639,15 @@ export function LarkGroupMessageProcessorEditor({
           update={updateText}
           multiline
         />
+        <ProcessorTextField
+          label="机器人最大对话轮次"
+          hint="本机器人每次自动回复计一轮，达到上限后停止；新真人消息可开启新对话。"
+          field="maxBotDialogueRounds"
+          value={form.maxBotDialogueRounds}
+          update={updateText}
+          keyboardType="number-pad"
+        />
+        <LarkGroupMessageProcessorPromptHelp />
         <ProcessorSwitchRow
           label="回答后自动归档 Agent"
           field="autoArchiveAgent"

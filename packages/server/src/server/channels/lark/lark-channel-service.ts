@@ -149,7 +149,16 @@ import { readLarkChatHistoryWithIdentityFallback } from "./lark-chat-history-rea
 import { archiveAgentCommand } from "../../agent/lifecycle-command.js";
 import { LarkGroupMessageProcessorStore } from "./lark-group-message-processor-store.js";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
-import { matchLarkGroupMessageProcessor } from "./lark-group-message-processor-matcher.js";
+import {
+  getLarkGroupMessageProcessorAudience,
+  matchLarkGroupMessageProcessor,
+  selectLarkGroupMessageProcessorScanChats,
+} from "./lark-group-message-processor-matcher.js";
+import { isLarkMessageActiveTime } from "./lark-message-rule-matcher.js";
+import {
+  formatLarkGroupMessageProcessorPrompt,
+  readLarkGroupMessageProcessorProjectVariables,
+} from "./lark-group-message-processor-prompt.js";
 import {
   buildLarkEventHistoryPrompt,
   filterLarkSupplementalHistory,
@@ -615,7 +624,7 @@ export class LarkChannelService {
   private readonly substituteDebouncer = new LarkSubstituteDebouncer();
   private readonly substituteReplySender: LarkSubstituteReplySender;
   private readonly substituteAgentRedelivery: LarkSubstituteAgentRedelivery;
-  private readonly substituteBotLoopGuard = new LarkSubstituteBotLoopGuard();
+  private readonly botLoopGuard = new LarkSubstituteBotLoopGuard();
   private readonly privateSubstituteAnswerWaiter = new LarkPrivateSubstituteAnswerWaiter();
   private readonly substitutePrivatePoller: LarkSubstitutePrivatePoller | null;
   private readonly substituteGroupPoller: LarkSubstituteGroupPoller;
@@ -639,6 +648,7 @@ export class LarkChannelService {
     string,
     { timer: ReturnType<typeof setInterval>; fingerprint: string }
   >();
+  private readonly groupMessageProcessorScans = new Map<string, Promise<void>>();
   private readonly scheduledGroupMessageProcessorTasks = new Map<
     string,
     ReturnType<typeof setTimeout>
@@ -1819,6 +1829,7 @@ export class LarkChannelService {
       !enrichedEvent.eventId.startsWith("user-mention:") &&
       (await this.enqueueGroupMessageProcessorEvents(botId, enrichedEvent, "listener"))
     ) {
+      this.completeSubstituteTask(substituteTaskId, "skipped");
       return;
     }
     if (this.shouldSkipPreparedEvent(botId, prepared, internal)) {
@@ -2017,7 +2028,11 @@ export class LarkChannelService {
       return true;
     }
     if (!substituteTrigger || !isLarkBotAuthoredMessage(event)) return false;
-    const claim = this.substituteBotLoopGuard.claimBotReply(event, receivedAt);
+    const claim = this.botLoopGuard.claimBotReply(event, receivedAt, {
+      botId: effectiveConfig.appId ?? botId,
+      maxReplies: prepared.matchedMode?.mode.maxBotDialogueRounds,
+      claimId: prepared.substituteTaskId ?? event.messageId,
+    });
     if (claim.allowed) return false;
     this.logger.warn(
       {
@@ -2222,16 +2237,36 @@ export class LarkChannelService {
     botId: string,
     event: NormalizedLarkMessageEvent,
     source: "listener" | "scan",
+    processorId?: string,
+    fallbackChatName: string | null = null,
   ): Promise<boolean> {
     const bot = this.store.getBot(botId);
     if (!bot) return false;
-    const chatName = this.findGroupMessageProcessorChatName(bot.config.appId, event.chatId);
+    if (
+      isLarkBotAuthoredMessage(event) &&
+      isLarkMessageFromCurrentBot(
+        event,
+        await this.resolveBotIdentityForEvent(botId, bot.config, event),
+        bot.config.appId,
+      )
+    )
+      return false;
+    this.botLoopGuard.resetForHumanMessage(event);
+    const chatName =
+      this.findGroupMessageProcessorChatName(bot.config.appId, event.chatId) ?? fallbackChatName;
     const processors = this.listGroupMessageProcessors().filter(
       (processor) =>
         processor.botId === botId &&
+        (!processorId || processor.id === processorId) &&
         processor.enabled &&
         (source === "listener" ? processor.realtime.enabled : processor.scan.enabled) &&
-        matchLarkGroupMessageProcessor({ processor, event, chatName }),
+        matchLarkGroupMessageProcessor({
+          processor,
+          event,
+          chatName,
+          appId: bot.config.appId,
+          directory: this.directoryService?.getState() ?? null,
+        }),
     );
     for (const processor of processors) {
       if (this.groupMessageProcessorTaskStore.hasMessage(processor.id, event.messageId)) continue;
@@ -2291,28 +2326,86 @@ export class LarkChannelService {
     this.scheduledGroupMessageProcessorTasks.set(task.id, timer);
   }
 
+  private prepareGroupMessageProcessorTask(
+    task: LarkGroupMessageProcessorTask,
+    event: NormalizedLarkMessageEvent,
+  ) {
+    const current = this.groupMessageProcessorTaskStore.get(task.id);
+    if (!current || current.status !== "pending") return null;
+    const processor = this.groupMessageProcessorStore.get(task.processorId);
+    if (!processor) return null;
+    const bot = this.store.getBot(processor.botId);
+    if (!bot) throw new Error("群消息处理器绑定的飞书机器人不存在");
+    const chatName =
+      this.findGroupMessageProcessorChatName(bot.config.appId, event.chatId) ?? task.chatName;
+    const ruleInput = {
+      processor,
+      event,
+      chatName,
+      appId: bot.config.appId,
+      directory: this.directoryService?.getState() ?? null,
+    };
+    if (
+      isLarkMessageFromCurrentBot(
+        event,
+        this.botIdentities.get(processor.botId) ?? null,
+        bot.config.appId,
+      ) ||
+      !matchLarkGroupMessageProcessor(ruleInput)
+    ) {
+      this.groupMessageProcessorTaskStore.markCompleted(
+        task.id,
+        "skipped",
+        new Date().toISOString(),
+      );
+      return null;
+    }
+    if (
+      isLarkBotAuthoredMessage(event) &&
+      !this.botLoopGuard.claimBotReply(event, Date.now(), {
+        botId: bot.config.appId ?? processor.botId,
+        maxReplies: processor.maxBotDialogueRounds,
+        claimId: task.id,
+      }).allowed
+    ) {
+      this.groupMessageProcessorTaskStore.markCompleted(
+        task.id,
+        "skipped",
+        new Date().toISOString(),
+        "机器人对话已达到最大轮次",
+      );
+      return null;
+    }
+    return { processor, bot, chatName, ruleInput };
+  }
+
   private async executeGroupMessageProcessorTask(
     task: LarkGroupMessageProcessorTask,
     processor: LarkGroupMessageProcessor,
     event: NormalizedLarkMessageEvent,
   ): Promise<void> {
-    const current = this.groupMessageProcessorTaskStore.get(task.id);
-    if (!current || current.status !== "pending" || !processor.enabled) return;
-    const bot = this.store.getBot(processor.botId);
-    if (!bot) throw new Error("群消息处理器绑定的飞书机器人不存在");
+    const prepared = this.prepareGroupMessageProcessorTask(task, event);
+    if (!prepared) return;
+    processor = prepared.processor;
+    const { bot, chatName, ruleInput } = prepared;
     this.groupMessageProcessorTaskStore.markRunning(task.id, new Date().toISOString());
     let supplementalEvents: NormalizedLarkMessageEvent[] = [];
     try {
-      supplementalEvents = await collectLarkSubstituteMessageContext({
-        latestEvent: event,
-        bufferedEvents: [],
-        limits: {
-          privatePreviousMessageCount: 0,
-          groupPreviousMessageCount: processor.context.previousMessageCount,
-          groupFollowingMessageCount: processor.context.followingMessageCount,
-        },
-        listChatMessages: (window) => this.listChatMessages(processor.botId, event.chatId, window),
-      });
+      supplementalEvents =
+        processor.context.previousMessageCount === 0 &&
+        processor.context.followingMessageCount === 0
+          ? []
+          : await collectLarkSubstituteMessageContext({
+              latestEvent: event,
+              bufferedEvents: [],
+              limits: {
+                privatePreviousMessageCount: 0,
+                groupPreviousMessageCount: processor.context.previousMessageCount,
+                groupFollowingMessageCount: processor.context.followingMessageCount,
+              },
+              listChatMessages: (window) =>
+                this.listChatMessages(processor.botId, event.chatId, window),
+            });
     } catch (error) {
       this.logger.warn(
         { err: error, processorId: processor.id, messageId: event.messageId },
@@ -2327,6 +2420,18 @@ export class LarkChannelService {
       );
       return;
     }
+    const formattedPrompt = formatLarkGroupMessageProcessorPrompt({
+      processor,
+      event,
+      supplementalEvents,
+      chatName,
+      audience: getLarkGroupMessageProcessorAudience(ruleInput),
+      projectVariables: await readLarkGroupMessageProcessorProjectVariables({
+        processor,
+        paseoHome: this.paseoHome,
+        logger: this.logger,
+      }),
+    });
     const invocationContext = this.invocationContexts.create({
       receivingBotId: processor.botId,
       receivingAppId: bot.config.appId ?? "",
@@ -2342,10 +2447,7 @@ export class LarkChannelService {
       quotedMessageId: event.quotedMessageId ?? null,
       beforeTime: event.createTime,
     });
-    const prompt = this.invocationContexts.appendPrompt(
-      this.formatGroupMessageProcessorPrompt(processor, event, supplementalEvents),
-      invocationContext,
-    );
+    const prompt = this.invocationContexts.appendPrompt(formattedPrompt, invocationContext);
     const targetConfig: StoredLarkChannelConfig = { ...bot.config, target: processor.target };
     const target = this.resolveTarget(targetConfig, event, prompt, {
       channel: "lark",
@@ -2413,38 +2515,20 @@ export class LarkChannelService {
     });
   }
 
-  private formatGroupMessageProcessorPrompt(
-    processor: LarkGroupMessageProcessor,
-    event: NormalizedLarkMessageEvent,
-    supplementalEvents: readonly NormalizedLarkMessageEvent[],
-  ): string {
-    const prompt = appendLarkSubstituteMessageContext({
-      prompt: formatLarkUserPrompt(event),
-      latestEvent: event,
-      supplementalEvents,
-    });
-    const aiFilter = processor.aiFilterPrompt.trim();
-    return [
-      prompt,
-      "",
-      "<lark_group_message_processor>",
-      aiFilter
-        ? `先判断是否需要处理当前消息。判断规则：${aiFilter}。若无需处理，只输出 ${LARK_SUBSTITUTE_SKIP_ANSWER}。`
-        : "请处理当前群消息。",
-      `回答要求：${processor.replyPrompt.trim()}`,
-      "如需回答，直接输出最终面向群成员的回答，不要描述处理过程。",
-      "</lark_group_message_processor>",
-    ].join("\n");
-  }
-
   private async retryGroupMessageProcessorTask(task: LarkGroupMessageProcessorTask): Promise<void> {
     const processor = this.groupMessageProcessorStore.get(task.processorId);
     if (!processor?.enabled) throw new Error("群消息处理器不存在或已停用");
     const bot = this.store.getBot(task.botId);
     if (!bot) throw new Error("群消息处理器绑定的飞书机器人不存在");
     const rawMessage = await this.adapter.getMessage(bot.config, task.messageId);
-    const event = normalizeLarkApiMessage(rawMessage, `group-processor-retry:${task.id}`);
+    const event = normalizeLarkApiMessage(rawMessage, task.chatId);
     if (!event) throw new Error("无法读取原始飞书群消息");
+    if (isLarkBotAuthoredMessage(event)) {
+      const receivingBot = this.store.getBot(processor.botId);
+      if (receivingBot) {
+        await this.resolveBotIdentityForEvent(processor.botId, receivingBot.config, event);
+      }
+    }
     await this.executeGroupMessageProcessorTask(task, processor, event);
   }
 
@@ -2452,9 +2536,62 @@ export class LarkChannelService {
     processor: LarkGroupMessageProcessor,
     scanRange?: LarkGroupMessageProcessorTaskScanRange,
   ): Promise<void> {
+    const running = this.groupMessageProcessorScans.get(processor.id);
+    if (running) return running;
+    const current = this.groupMessageProcessorStore.get(processor.id);
+    if (
+      !current?.enabled ||
+      !current.scan.enabled ||
+      !isLarkMessageActiveTime(current.activeTimeRanges ?? [], new Date())
+    )
+      return;
+    const scan = this.runGroupMessageProcessorScan(current, scanRange);
+    this.groupMessageProcessorScans.set(current.id, scan);
+    await scan;
+  }
+
+  private async runGroupMessageProcessorScan(
+    current: LarkGroupMessageProcessor,
+    scanRange?: LarkGroupMessageProcessorTaskScanRange,
+  ): Promise<void> {
+    try {
+      await this.performGroupMessageProcessorScan(current, scanRange);
+    } catch (error) {
+      this.groupMessageProcessorTaskStore.recordOperationalFailure(
+        {
+          processorId: current.id,
+          processorName: current.name,
+          botId: current.botId,
+          source: "scan",
+          stage: "scan",
+          error: formatLarkProcessingError(error),
+        },
+        new Date().toISOString(),
+      );
+    } finally {
+      this.groupMessageProcessorScans.delete(current.id);
+    }
+    const latest = this.groupMessageProcessorStore.get(current.id);
+    if (latest && JSON.stringify(latest) !== JSON.stringify(current)) {
+      await this.scanGroupMessageProcessor(latest, scanRange);
+    }
+  }
+
+  private isGroupMessageProcessorScanCurrent(processor: LarkGroupMessageProcessor): boolean {
+    return (
+      JSON.stringify(this.groupMessageProcessorStore.get(processor.id)) ===
+      JSON.stringify(processor)
+    );
+  }
+
+  private async performGroupMessageProcessorScan(
+    processor: LarkGroupMessageProcessor,
+    scanRange?: LarkGroupMessageProcessorTaskScanRange,
+  ): Promise<void> {
     const bot = this.store.getBot(processor.botId);
     if (!bot || !this.adapter.listBotChats) return;
     const chats = await this.adapter.listBotChats(bot.config);
+    if (!this.isGroupMessageProcessorScanCurrent(processor)) return;
     if (bot.config.appId) this.directoryService?.observeChats(bot.config.appId, chats);
     const now = Date.now();
     const scan = processor.scan;
@@ -2464,14 +2601,17 @@ export class LarkChannelService {
       start: new Date(now - lookbackMinutes * 60 * 1_000),
       end: new Date(now - excludeRecentMinutes * 60 * 1_000),
     };
-    for (const chat of chats) {
+    for (const chat of selectLarkGroupMessageProcessorScanChats(processor, chats)) {
       try {
         const events = await this.listChatMessages(processor.botId, chat.chatId, window);
         for (const event of events) {
+          if (!this.isGroupMessageProcessorScanCurrent(processor)) return;
           await this.enqueueGroupMessageProcessorEvents(
             processor.botId,
             { ...event, eventId: `group-processor-scan:${event.messageId}`, chatType: "group" },
             "scan",
+            processor.id,
+            chat.name,
           );
         }
       } catch (error) {
@@ -2504,7 +2644,7 @@ export class LarkChannelService {
     );
     for (const [processorId, scheduled] of this.groupMessageProcessorTimers) {
       const processor = active.get(processorId);
-      const fingerprint = processor ? JSON.stringify(processor.scan) : null;
+      const fingerprint = processor ? JSON.stringify(processor) : null;
       if (fingerprint === scheduled.fingerprint) continue;
       clearInterval(scheduled.timer);
       this.groupMessageProcessorTimers.delete(processorId);
@@ -2517,7 +2657,7 @@ export class LarkChannelService {
       );
       this.groupMessageProcessorTimers.set(processor.id, {
         timer,
-        fingerprint: JSON.stringify(processor.scan),
+        fingerprint: JSON.stringify(processor),
       });
       void this.scanGroupMessageProcessor(processor);
     }
@@ -2585,7 +2725,7 @@ export class LarkChannelService {
       );
       return null;
     }
-    this.substituteBotLoopGuard.resetForHumanMessage(enrichedEvent);
+    this.botLoopGuard.resetForHumanMessage(enrichedEvent);
     let matchedMode = this.resolveMatchedSubstituteMode({
       modeId: internal.modeId,
       matchedMode: internal.matchedSubstituteMode,

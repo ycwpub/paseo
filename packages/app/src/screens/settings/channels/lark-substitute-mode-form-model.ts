@@ -8,6 +8,7 @@ import type {
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import {
+  DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
   DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
   DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS,
   DEFAULT_LARK_SUBSTITUTE_GROUP_SCAN_EXCLUDE_RECENT_MINUTES,
@@ -21,6 +22,7 @@ import {
   DEFAULT_LARK_SUBSTITUTE_PRIVATE_PREVIOUS_MESSAGE_COUNT,
   getLarkSubstituteMessageContext,
   getLarkSubstituteGroupScan,
+  LarkBotDialogueRoundsSchema,
 } from "@getpaseo/protocol/messages";
 import {
   createSubstituteRuleFormLists,
@@ -46,6 +48,7 @@ export interface LarkSubstituteModeFormState {
   disclosureEnabled: boolean;
   disclosurePrompt: string;
   customPrompt: string;
+  maxBotDialogueRounds: string;
   delaySeconds: string;
   privatePreviousMessageCount: string;
   groupPreviousMessageCount: string;
@@ -135,6 +138,7 @@ function createDefaultFormState(
     disclosureEnabled: true,
     disclosurePrompt: "【机器人代答】",
     customPrompt: DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
+    maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     delaySeconds: String(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS),
     privatePreviousMessageCount: String(DEFAULT_LARK_SUBSTITUTE_PRIVATE_PREVIOUS_MESSAGE_COUNT),
     groupPreviousMessageCount: String(DEFAULT_LARK_SUBSTITUTE_GROUP_PREVIOUS_MESSAGE_COUNT),
@@ -178,6 +182,7 @@ function createModeBehaviorFields(
   | "disclosureEnabled"
   | "disclosurePrompt"
   | "customPrompt"
+  | "maxBotDialogueRounds"
   | "delaySeconds"
   | "privatePreviousMessageCount"
   | "groupPreviousMessageCount"
@@ -202,6 +207,7 @@ function createModeBehaviorFields(
     disclosureEnabled: mode.disclosure.enabled,
     disclosurePrompt: mode.disclosure.prompt,
     customPrompt: mode.customPrompt,
+    maxBotDialogueRounds: String(mode.maxBotDialogueRounds ?? DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     delaySeconds: String(mode.delaySeconds),
     privatePreviousMessageCount: String(messageContext.privatePreviousMessageCount),
     groupPreviousMessageCount: String(messageContext.groupPreviousMessageCount),
@@ -263,6 +269,14 @@ function parseMessageCount(value: string, label: string): number {
     throw new Error(`${label}必须是 0 到 100 的整数`);
   }
   return parsed;
+}
+
+function parseBotDialogueRounds(value: string): number {
+  const result = LarkBotDialogueRoundsSchema.safeParse(Number(value));
+  if (!result.success) {
+    throw new Error("机器人最大对话轮次必须是 1 到 100 的整数");
+  }
+  return result.data;
 }
 
 function validateWeekdays(value: readonly number[]): number[] {
@@ -390,7 +404,8 @@ export function buildSubstituteModeInput(input: {
       enabled: form.disclosureEnabled,
       prompt: form.disclosurePrompt.trim() || "【机器人代答】",
     },
-    customPrompt: form.customPrompt.trim(),
+    customPrompt: form.customPrompt,
+    maxBotDialogueRounds: parseBotDialogueRounds(form.maxBotDialogueRounds),
     delaySeconds: parseDelaySeconds(form.delaySeconds),
     messageContext: {
       privatePreviousMessageCount: parseMessageCount(

@@ -81,7 +81,10 @@ export const LarkSubstituteDisclosureSchema = z.object({
 });
 export type LarkSubstituteDisclosure = z.infer<typeof LarkSubstituteDisclosureSchema>;
 
-export const DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT = "仅回答工作相关问题，避免代替用户做承诺";
+export const DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT =
+  "仅回答工作相关问题；禁止泄露隐私信息；禁止代替用户做承诺。";
+export const DEFAULT_LARK_BOT_DIALOGUE_ROUNDS = 10;
+export const LarkBotDialogueRoundsSchema = z.number().int().min(1).max(100);
 export const DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS = 10 * 60;
 export const DEFAULT_LARK_SUBSTITUTE_PRIVATE_SCAN_INTERVAL_MINUTES = 30;
 export const DEFAULT_LARK_SUBSTITUTE_PRIVATE_SCAN_LOOKBACK_MINUTES = 60;
@@ -202,6 +205,8 @@ export const LarkSubstituteModeSchema = z.object({
   groupScan: LarkSubstituteGroupScanSchema.optional(),
   disclosure: LarkSubstituteDisclosureSchema,
   customPrompt: z.string().max(10_000).default(DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT),
+  // Optional for older callers and persisted modes; runtime consumers fall back to ten rounds.
+  maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),
   delaySeconds: z.number().int().min(0).max(3_600).default(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS),
   /**
    * Optional for persisted modes created before configurable context windows.

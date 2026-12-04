@@ -22,6 +22,8 @@ export interface NormalizedLarkMessageEvent {
   mentions?: NormalizedLarkMention[];
   /** Structured image/file/video attachments carried by the message. */
   resources?: LarkMessageResource[];
+  /** Original Feishu message object, retained independently of normalized text. */
+  rawMessage?: Record<string, unknown>;
   /**
    * Internal-only reply recipient used when Paseo relays a message between two
    * locally configured Lark bots. The value is already scoped to the receiving
@@ -715,6 +717,7 @@ export function normalizeLarkMessageEvent(event: unknown): NormalizedLarkMessage
     createTime: getNumberByKeys(message, ["create_time", "createTime"]),
     mentions: content.mentions,
     resources: content.resources,
+    rawMessage: message,
   };
 }
 
@@ -810,8 +813,8 @@ export function formatLarkSubstitutePrompt(
     ? ` name="${xmlEscape(trigger.observedMention.name)}"`
     : "";
   const triggerDescription = getSubstituteTriggerDescription(trigger.source);
-  const questionRules = formatQuestionTypePolicy(trigger);
-  const groupRules = formatGroupCategoryPolicy(trigger);
+  const questionRules = formatLarkQuestionTypePolicy(trigger);
+  const groupRules = formatLarkGroupCategoryPolicy(trigger);
   return [
     prompt,
     "",
@@ -834,7 +837,9 @@ export function formatLarkSubstitutePrompt(
   ].join("\n");
 }
 
-function formatQuestionTypePolicy(trigger: LarkSubstituteTrigger): string[] {
+export function formatLarkQuestionTypePolicy(
+  trigger: Pick<LarkSubstituteTrigger, "questionAllowRules" | "questionDenyRules">,
+): string[] {
   if (
     (trigger.questionAllowRules?.length ?? 0) === 0 &&
     (trigger.questionDenyRules?.length ?? 0) === 0
@@ -850,7 +855,9 @@ function formatQuestionTypePolicy(trigger: LarkSubstituteTrigger): string[] {
   ];
 }
 
-function formatGroupCategoryPolicy(trigger: LarkSubstituteTrigger): string[] {
+export function formatLarkGroupCategoryPolicy(
+  trigger: Pick<LarkSubstituteTrigger, "groupAllowRules" | "groupDenyRules" | "groupContext">,
+): string[] {
   if ((trigger.groupAllowRules?.length ?? 0) === 0 && (trigger.groupDenyRules?.length ?? 0) === 0) {
     return [];
   }
@@ -1435,6 +1442,7 @@ export function normalizeLarkApiMessage(
     createTime: createTimeOf(message),
     mentions,
     resources,
+    rawMessage: message,
   };
 }
 

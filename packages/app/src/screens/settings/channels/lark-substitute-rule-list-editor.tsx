@@ -28,86 +28,7 @@ import {
   type LarkSubstituteConversationRuleType,
   type LarkSubstituteUserRuleType,
 } from "./lark-substitute-rule-form-model";
-
-const CONVERSATION_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteConversationRuleType>[] = [
-  { id: "group", value: "group", label: "群", description: "选择一个具体群" },
-  {
-    id: "group_ai_category",
-    value: "group_ai_category",
-    label: "群 AI 分类",
-    description: "由 Agent 根据群名称和消息内容进行语义分类",
-  },
-  {
-    id: "group_name_regex",
-    value: "group_name_regex",
-    label: "群名称正则表达式",
-    description: "使用正则表达式匹配群名称",
-  },
-  { id: "private", value: "private", label: "私聊", description: "匹配授权用户收到的私聊" },
-  {
-    id: "bot",
-    value: "bot",
-    label: "机器人",
-    description: "匹配由飞书机器人发送的消息",
-  },
-  {
-    id: "all_groups",
-    value: "all_groups",
-    label: "全部群",
-    description: "匹配机器人可访问的全部群聊",
-  },
-  {
-    id: "all",
-    value: "all",
-    label: "全部（群+用户+机器人）",
-    description: "匹配群、用户私聊和机器人消息",
-  },
-];
-
-const USER_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteUserRuleType>[] = [
-  {
-    id: "all_users",
-    value: "all_users",
-    label: "全部用户",
-    description: "匹配会话范围内的全部发言用户",
-  },
-  {
-    id: "user_name",
-    value: "user_name",
-    label: "用户名称",
-    description: "按通讯录名称或消息发送者名称匹配",
-  },
-  {
-    id: "user_open_id",
-    value: "user_open_id",
-    label: "用户 open_id",
-    description: "根据用户名、邮箱或 ou_xxx 搜索并保存唯一 open_id",
-  },
-  {
-    id: "bot_app_id",
-    value: "bot_app_id",
-    label: "机器人 app_id",
-    description: "按发送机器人的 app_id 精确匹配",
-  },
-  {
-    id: "bot_name",
-    value: "bot_name",
-    label: "机器人名称",
-    description: "按消息发送机器人的名称匹配",
-  },
-  {
-    id: "all_bots",
-    value: "all_bots",
-    label: "全部机器人",
-    description: "匹配全部机器人发送者",
-  },
-  {
-    id: "all",
-    value: "all",
-    label: "全部（机器人+用户）",
-    description: "匹配机器人和用户发送者",
-  },
-];
+import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -171,6 +92,7 @@ function ConversationRuleRow({
   appId,
   chats,
   disabled,
+  groupOnly,
   resolveChats,
   onChange,
   onRemove,
@@ -179,10 +101,12 @@ function ConversationRuleRow({
   appId: string;
   chats: readonly LarkDirectoryChat[];
   disabled: boolean;
+  groupOnly: boolean;
   resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   onChange: (rule: LarkSubstituteAudienceConversationRule) => void;
   onRemove: () => void;
 }) {
+  const options = getLarkSubstituteRuleListOptions({ groupOnly }).conversation;
   const handleTypeChange = useCallback(
     (type: LarkSubstituteConversationRuleType) => {
       onChange({ ...createConversationRule(type), id: rule.id });
@@ -208,8 +132,8 @@ function ConversationRuleRow({
           field={false}
           label="会话范围类型"
           value={rule.type}
-          selectedDisplay={optionDisplay(CONVERSATION_TYPE_OPTIONS, rule.type)}
-          options={CONVERSATION_TYPE_OPTIONS}
+          selectedDisplay={optionDisplay(options, rule.type)}
+          options={options}
           onChange={handleTypeChange}
           placeholder="选择会话范围"
           emptyText="暂无会话范围类型"
@@ -443,6 +367,7 @@ function UserRuleRow({
   appId,
   users,
   disabled,
+  groupOnly,
   resolveUsers,
   onChange,
   onRemove,
@@ -451,10 +376,12 @@ function UserRuleRow({
   appId: string;
   users: readonly LarkDirectoryUser[];
   disabled: boolean;
+  groupOnly: boolean;
   resolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   onChange: (rule: LarkSubstituteAudienceUserRule) => void;
   onRemove: () => void;
 }) {
+  const options = getLarkSubstituteRuleListOptions({ groupOnly }).user;
   const handleTypeChange = useCallback(
     (type: LarkSubstituteUserRuleType) => {
       onChange({ ...createUserRule(type), id: rule.id });
@@ -480,8 +407,8 @@ function UserRuleRow({
           field={false}
           label="用户/机器人范围类型"
           value={rule.type}
-          selectedDisplay={optionDisplay(USER_TYPE_OPTIONS, rule.type)}
-          options={USER_TYPE_OPTIONS}
+          selectedDisplay={optionDisplay(options, rule.type)}
+          options={options}
           onChange={handleTypeChange}
           placeholder="选择用户或机器人范围"
           emptyText="暂无用户或机器人范围类型"
@@ -532,6 +459,7 @@ function AudienceRuleGroupCard({
   users,
   chats,
   disabled,
+  groupOnly,
   resolveUsers,
   resolveChats,
   onChange,
@@ -543,6 +471,7 @@ function AudienceRuleGroupCard({
   users: readonly LarkDirectoryUser[];
   chats: readonly LarkDirectoryChat[];
   disabled: boolean;
+  groupOnly: boolean;
   resolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   onChange: (group: LarkSubstituteAudienceRuleGroup) => void;
@@ -586,6 +515,7 @@ function AudienceRuleGroupCard({
             appId={appId}
             chats={chats}
             disabled={disabled}
+            groupOnly={groupOnly}
             resolveChats={resolveChats}
             onChange={onChange}
           />
@@ -612,6 +542,7 @@ function AudienceRuleGroupCard({
             appId={appId}
             users={users}
             disabled={disabled}
+            groupOnly={groupOnly}
             resolveUsers={resolveUsers}
             onChange={onChange}
           />
@@ -627,6 +558,7 @@ function ConversationRuleListItem({
   appId,
   chats,
   disabled,
+  groupOnly,
   resolveChats,
   onChange,
 }: {
@@ -635,6 +567,7 @@ function ConversationRuleListItem({
   appId: string;
   chats: readonly LarkDirectoryChat[];
   disabled: boolean;
+  groupOnly: boolean;
   resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   onChange: (group: LarkSubstituteAudienceRuleGroup) => void;
 }) {
@@ -660,6 +593,7 @@ function ConversationRuleListItem({
       appId={appId}
       chats={chats}
       disabled={disabled}
+      groupOnly={groupOnly}
       resolveChats={resolveChats}
       onChange={changeRule}
       onRemove={removeCurrentRule}
@@ -673,6 +607,7 @@ function UserRuleListItem({
   appId,
   users,
   disabled,
+  groupOnly,
   resolveUsers,
   onChange,
 }: {
@@ -681,6 +616,7 @@ function UserRuleListItem({
   appId: string;
   users: readonly LarkDirectoryUser[];
   disabled: boolean;
+  groupOnly: boolean;
   resolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   onChange: (group: LarkSubstituteAudienceRuleGroup) => void;
 }) {
@@ -699,6 +635,7 @@ function UserRuleListItem({
       appId={appId}
       users={users}
       disabled={disabled}
+      groupOnly={groupOnly}
       resolveUsers={resolveUsers}
       onChange={changeRule}
       onRemove={removeCurrentRule}
@@ -714,6 +651,7 @@ function AudienceRuleGroupListItem({
   users,
   chats,
   disabled,
+  groupOnly,
   resolveUsers,
   resolveChats,
   onChange,
@@ -725,6 +663,7 @@ function AudienceRuleGroupListItem({
   users: readonly LarkDirectoryUser[];
   chats: readonly LarkDirectoryChat[];
   disabled: boolean;
+  groupOnly: boolean;
   resolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   onChange: (groups: LarkSubstituteAudienceRuleGroup[]) => void;
@@ -745,6 +684,7 @@ function AudienceRuleGroupListItem({
       users={users}
       chats={chats}
       disabled={disabled}
+      groupOnly={groupOnly}
       resolveUsers={resolveUsers}
       resolveChats={resolveChats}
       onChange={changeGroup}
@@ -763,6 +703,7 @@ export function LarkSubstituteAudienceRuleListEditor({
   resolveUsers,
   resolveChats,
   disabled = false,
+  groupOnly = false,
   onChange,
 }: {
   label: string;
@@ -774,6 +715,7 @@ export function LarkSubstituteAudienceRuleListEditor({
   resolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   disabled?: boolean;
+  groupOnly?: boolean;
   onChange: (groups: LarkSubstituteAudienceRuleGroup[]) => void;
 }) {
   const addGroup = useCallback(
@@ -804,6 +746,7 @@ export function LarkSubstituteAudienceRuleListEditor({
             users={users}
             chats={chats}
             disabled={disabled}
+            groupOnly={groupOnly}
             resolveUsers={resolveUsers}
             resolveChats={resolveChats}
             onChange={onChange}

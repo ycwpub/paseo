@@ -43,6 +43,52 @@ export interface BambooAlertRecordData {
   extra: string;
 }
 
+export class BambooAlertMetadataError extends Error {
+  constructor(
+    public readonly reasonCode: "SINGLE_ALERT_SCOPE_INVALID" | "SINGLE_ALERT_METADATA_REQUIRED",
+    detail: string,
+  ) {
+    super(`${reasonCode}: ${detail}`);
+    this.name = "BambooAlertMetadataError";
+  }
+}
+
+export function isPositiveBambooId(value: string): boolean {
+  return /^[1-9]\d*$/u.test(value);
+}
+
+function consistentId(values: string[]): string {
+  if (values.some((value) => !isPositiveBambooId(value)) || new Set(values).size > 1) {
+    throw new BambooAlertMetadataError("SINGLE_ALERT_SCOPE_INVALID", "Conflicting or invalid ID");
+  }
+  return values[0] ?? "";
+}
+
+export function parseBambooResultUrl(value: string): {
+  url: URL;
+  resultId: string;
+  ruleId: string;
+} {
+  let url: URL;
+  try {
+    url = new URL(value.replaceAll("&amp;", "&"));
+  } catch {
+    throw new BambooAlertMetadataError("SINGLE_ALERT_SCOPE_INVALID", "Invalid Bamboo result URL");
+  }
+  const validOrigin = url.protocol === "https:" && url.host === "bamboo.bytedance.net";
+  const path = /^\/result-manage\/([^/]+)\/?$/u.exec(url.pathname);
+  if (!validOrigin || !path || url.username || url.password) {
+    throw new BambooAlertMetadataError("SINGLE_ALERT_SCOPE_INVALID", "Invalid Bamboo result URL");
+  }
+  const resultId = consistentId(url.searchParams.getAll("id"));
+  if (!resultId) {
+    throw new BambooAlertMetadataError("SINGLE_ALERT_SCOPE_INVALID", "Missing Bamboo result ID");
+  }
+  const ruleIds = url.searchParams.getAll("task_id");
+  if (isPositiveBambooId(path[1]!)) ruleIds.push(path[1]!);
+  return { url, resultId, ruleId: consistentId(ruleIds) };
+}
+
 function firstMatch(text: string, patterns: readonly RegExp[]): string {
   for (const pattern of patterns) {
     const match = pattern.exec(text)?.[1]?.trim();
@@ -78,53 +124,45 @@ export function normalizeBambooTaskTime(value: unknown): string {
     /(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:?\d{2})?)/u.exec(
       value,
     )?.[1] ?? "";
-  return Number.isFinite(Date.parse(match)) ? match : "";
+  if (!Number.isFinite(Date.parse(match))) return "";
+  const calendarDate = match.slice(0, 10);
+  const normalizedDate = new Date(`${calendarDate}T00:00:00Z`).toISOString().slice(0, 10);
+  return calendarDate === normalizedDate ? match : "";
 }
 
 export function parseBambooAlertRecord(
   event: NormalizedLarkMessageEvent,
 ): BambooAlertRecordData | null {
-  const resultId = normalizeBambooUniqueId(
-    firstMatch(event.text, [
-      /\bresult[_\s-]*id\s*[:=：]\s*([a-zA-Z0-9_-]+)/iu,
-      /(?:[?&]|&amp;)id=([a-zA-Z0-9_-]+)/iu,
-    ]),
+  const urls = [
+    ...event.text.matchAll(/https:\/\/bamboo\.bytedance\.net\/result-manage\/[^\s)"'<>]+/giu),
+  ].map((match) => parseBambooResultUrl(match[0]));
+  const resultIds = [...event.text.matchAll(/\bresult[_\s-]*id\s*[:=：]\s*([^\s"'<>*,]+)/giu)].map(
+    (match) => match[1]!,
   );
+  const resultId = consistentId([...resultIds, ...urls.map((scope) => scope.resultId)]);
   if (!resultId) return null;
 
-  const firstLine =
-    event.text
-      .split(/\r?\n/u)
-      .find((line) => line.trim())
-      ?.trim() ?? "";
-  const rawTitle =
-    firstMatch(event.text, [
-      /(?:^|\n)\s*(【数据监控-bamboo[^】]*】[^\n]*)/iu,
-      /"title"\s*:\s*"([^"]+)"/iu,
-      /(?:^|\n)\s*#+\s*([^\n]+)/u,
-    ]) ||
-    (firstLine.includes("bamboo") || firstLine.includes("Bamboo") ? firstLine : "") ||
-    event.topicName ||
-    firstLine ||
-    `Bamboo result_id ${resultId}`;
+  const rawTitle = firstMatch(event.text, [
+    /(?:^|\n)\s*((?:【已确认】)?【数据监控-bamboo[^】]*】[^\n]*)/iu,
+    /"title"\s*:\s*"([^"]+)"/iu,
+    /<card\b[^>]*\btitle="([^"]+)"/iu,
+    /(?:^|\n)\s*#+\s*([^\n]+)/u,
+    /\btask_name\s*[:=：]\s*([^\n]+)/iu,
+  ]);
   const timestamp = eventTimestamp(event);
   const messageSentAt = timestamp === null ? null : new Date(timestamp).toISOString();
-  const taskTime =
-    normalizeBambooTaskTime(
-      firstMatch(event.text, [
-        /告警时间\s*[:：]\s*([^\n]+)/iu,
-        /\btask_time\s*[:=："'\s]+\s*([^\n]+)/iu,
-      ]),
-    ) ||
-    messageSentAt ||
-    "";
-  const bambooUrl = firstMatch(event.text, [
-    /(https:\/\/bamboo\.bytedance\.net\/result-manage\/[^\s)"']+)/iu,
-  ]);
-  const taskId = firstMatch(event.text, [
-    /\btask[_\s-]*id\s*[:=：]\s*([a-zA-Z0-9_-]+)/iu,
-    /(?:[?&]|&amp;)task_id=([a-zA-Z0-9_-]+)/iu,
-  ]);
+  const taskTime = normalizeBambooTaskTime(
+    firstMatch(event.text, [
+      /告警时间\s*[:：]\s*([^\n]+)/iu,
+      /\btask_time\s*[:=："'\s]+\s*([^\n]+)/iu,
+    ]),
+  );
+  const bambooUrl = urls[0]?.url.href ?? "";
+  const taskIds = [...event.text.matchAll(/\btask[_\s-]*id\s*[:=：]\s*([^\s"'<>*,&]+)/giu)].map(
+    (match) => match[1]!,
+  );
+  const urlRuleIds = urls.map((scope) => scope.ruleId).filter(Boolean);
+  const taskId = consistentId([...taskIds, ...urlRuleIds]);
   const taskResultNum = firstMatch(event.text, [
     /\btask_result_num\s*[:=："'\s]+\s*(\d+)/iu,
     /\bfalse_data_length\s*[:=："'\s]+\s*(\d+)/iu,
@@ -136,7 +174,7 @@ export function parseBambooAlertRecord(
     resultId,
     uniqueId: resultId,
     taskId,
-    taskName: normalizeBambooTaskName(rawTitle) || rawTitle,
+    taskName: normalizeBambooTaskName(rawTitle),
     taskTime,
     bambooUrl,
     taskResultNum: taskResultNum || "0",
@@ -144,6 +182,7 @@ export function parseBambooAlertRecord(
       chat_id: event.chatId,
       group_id: event.chatId,
       message_id: event.messageId,
+      message_text: event.text,
       topic_id: topicId,
       message_sent_at_ms: timestamp,
       message_sent_at: messageSentAt,

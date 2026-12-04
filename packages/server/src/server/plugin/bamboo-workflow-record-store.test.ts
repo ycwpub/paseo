@@ -30,6 +30,15 @@ function harness() {
     listUnclaimed: vi.fn(),
     getRecord: vi.fn(async () => null),
     getRecordByUniqueId: vi.fn(async () => null),
+    resolveExecutionContext: vi.fn(async () => ({
+      wikiTarget: { spaceId: "space_native", parentNodeToken: "wiki_daily" },
+      closeContext: {
+        baseToken: "base_native",
+        tableId: "table_native",
+        parentWikiToken: "wiki_daily",
+        targetSpaceId: "space_native",
+      },
+    })),
     markRunning: vi.fn(),
     markSucceeded: vi.fn(),
     markPaused: vi.fn(),
@@ -117,6 +126,190 @@ function legacyFixture(h: ReturnType<typeof harness>) {
   return { record, workspace, paths, workItem, json, lookup };
 }
 describe("BambooWorkflowRecordStore", () => {
+  it("reuses the original batch owner when one of its Base records is replayed", async () => {
+    const h = harness();
+    const f = legacyFixture(h);
+    rmSync(f.paths.runDirectory, { recursive: true });
+    const directory = path.join(f.workspace.cwd, ".tmp", "original-batch");
+    const batch = h.store.createBatchRequest({
+      config,
+      projectId: "prj_1",
+      trigger: "manual_scan",
+      cwd: f.workspace.cwd,
+      workspaceId: f.workspace.workspaceId,
+      resultDirectory: directory,
+    });
+    f.json(path.join(directory, "work-items.json"), [f.workItem]);
+    h.collection.upsertMessage.mockResolvedValue(f.record);
+    const restored = new BambooWorkflowRecordStore(h.home, h.collection);
+    const replayed = await restored.upsertMessage({
+      config,
+      projectId: "prj_1",
+      pluginId: "bamboo",
+      trigger: "message",
+      event,
+    });
+    expect(replayed).toEqual(batch);
+    expect(restored.resolveWorkspace(replayed)).toEqual({
+      cwd: f.workspace.cwd,
+      workspaceId: f.workspace.workspaceId,
+    });
+    const state = JSON.parse(
+      readFileSync(
+        path.join(h.home, "plugins/bamboo-reconciliation-troubleshooter/workflow-requests.json"),
+        "utf8",
+      ),
+    );
+    expect(state.nativeReferences).toEqual([]);
+    const fresh = { ...f.record, recordId: "rec_new", resultId: "456", uniqueId: "456" };
+    h.collection.listUnclaimed.mockResolvedValue([f.record, fresh]);
+    expect(
+      (
+        await restored.listUnclaimed({
+          config,
+          projectId: "prj_1",
+          pluginId: "bamboo",
+          limit: 20,
+        })
+      ).map((record) => record.recordId),
+    ).toEqual([batch.recordId, fresh.recordId]);
+  });
+  it("keeps conflicting batch ownership pending instead of choosing a new single", async () => {
+    const h = harness();
+    const f = legacyFixture(h);
+    rmSync(f.paths.runDirectory, { recursive: true });
+    const directory = path.join(f.workspace.cwd, ".tmp", "conflicting-batch");
+    h.store.createBatchRequest({
+      config,
+      projectId: "prj_1",
+      trigger: "table",
+      cwd: f.workspace.cwd,
+      resultDirectory: directory,
+    });
+    f.json(path.join(directory, "work-items.json"), [{ ...f.workItem, record_id: "rec_other" }]);
+    h.collection.upsertMessage.mockResolvedValue(f.record);
+    await expect(
+      h.store.upsertMessage({
+        config,
+        projectId: "prj_1",
+        pluginId: "bamboo",
+        trigger: "message",
+        event,
+      }),
+    ).rejects.toBeInstanceOf(AlertTroubleshooterPendingError);
+  });
+  it("recovers existing physical legacy attempts even when queue and snapshots are absent", async () => {
+    const h = harness();
+    const f = legacyFixture(h);
+    h.collection.upsertMessage.mockResolvedValue(f.record);
+    const record = await h.store.upsertMessage({
+      config,
+      projectId: "prj_1",
+      pluginId: "bamboo",
+      trigger: "message",
+      event,
+    });
+    expect(record.extra?.paseoWorkflow).toMatchObject({
+      legacyRecovery: true,
+      resultDirectory: f.paths.runDirectory,
+    });
+  });
+  it("never promotes an old Base snapshot to a native new claim after queue deletion", async () => {
+    const h = harness();
+    const f = legacyFixture(h);
+    rmSync(f.paths.runDirectory, { recursive: true });
+    f.json(
+      path.join(h.home, "plugins/bamboo-reconciliation-troubleshooter/workflow-requests.json"),
+      {
+        version: 1,
+        entries: [{ projectId: "prj_1", target: config.attributionRecordRoot, record: f.record }],
+      },
+    );
+    h.collection.upsertMessage.mockResolvedValue(f.record);
+    await expect(
+      h.store.upsertMessage({
+        config,
+        projectId: "prj_1",
+        pluginId: "bamboo",
+        trigger: "message",
+        event,
+      }),
+    ).rejects.toBeInstanceOf(AlertTroubleshooterPendingError);
+    expect(
+      JSON.parse(
+        readFileSync(
+          path.join(h.home, "plugins/bamboo-reconciliation-troubleshooter/workflow-requests.json"),
+          "utf8",
+        ),
+      ).nativeReferences ?? [],
+    ).toEqual([]);
+  });
+  it("returns unrelated new records when one old record cannot recover", async () => {
+    const h = harness();
+    const f = legacyFixture(h);
+    rmSync(f.paths.runDirectory, { recursive: true });
+    f.json(
+      path.join(h.home, "plugins/bamboo-reconciliation-troubleshooter/workflow-requests.json"),
+      {
+        version: 1,
+        entries: [{ projectId: "prj_1", target: config.attributionRecordRoot, record: f.record }],
+      },
+    );
+    const record = {
+      recordId: "rec_new",
+      resultId: "456",
+      uniqueId: "456",
+      tableDate: "20261202",
+    } as AlertTroubleshooterRecord;
+    h.collection.listUnclaimed.mockResolvedValue([f.record, record]);
+    const records = await h.store.listUnclaimed({
+      config,
+      projectId: "prj_1",
+      pluginId: "bamboo",
+      limit: 20,
+    });
+    expect(records.map((item) => item.recordId)).toEqual([f.record.recordId, record.recordId]);
+    expect(records[1]?.extra?.paseoWorkflow).toMatchObject({ mode: "single" });
+    await expect(h.store.getRecord(f.lookup)).rejects.toBeInstanceOf(
+      AlertTroubleshooterPendingError,
+    );
+  });
+  it("resolves Wiki context only for the exact native project and record", async () => {
+    const h = harness();
+    const record = {
+      recordId: "rec_native",
+      resultId: "123",
+      uniqueId: "123",
+      tableDate: "20261202",
+    } as AlertTroubleshooterRecord;
+    h.collection.upsertMessage.mockResolvedValue(record);
+    await h.store.upsertMessage({
+      config,
+      projectId: "prj_1",
+      pluginId: "bamboo",
+      trigger: "message",
+      event,
+    });
+    const input = {
+      config,
+      pluginId: "bamboo",
+      tableDate: "20261202",
+      projectId: "prj_other",
+      recordId: record.recordId,
+    };
+    await expect(h.store.resolveExecutionContext(input)).resolves.toBeUndefined();
+    await expect(
+      h.store.resolveExecutionContext({
+        ...input,
+        projectId: "prj_1",
+        recordId: "bamboo-request:manual",
+      }),
+    ).resolves.toBeUndefined();
+    expect(h.collection.resolveExecutionContext).not.toHaveBeenCalled();
+    await expect(
+      h.store.resolveExecutionContext({ ...input, projectId: "prj_1" }),
+    ).resolves.toMatchObject({ wikiTarget: { parentNodeToken: "wiki_daily" } });
+  });
   it("persists immutable nonsecret batch scope across same-window config changes and reloads", () => {
     const h = harness();
     const window = {
@@ -165,8 +358,22 @@ describe("BambooWorkflowRecordStore", () => {
     expect(persisted).not.toContain("original-bot");
     expect(persisted).not.toContain("botAppSecret");
   });
-  it("persists only a local single request and keeps the original execution directory on retry", async () => {
+  it("writes messages to Base before persisting execution refs and reads fresh fields on retry", async () => {
     const { store, home, collection } = harness();
+    const base = {
+      recordId: "rec_native",
+      uniqueId: "123",
+      resultId: "123",
+      tableDate: "20261202",
+      messageId: event.messageId,
+      chatId: event.chatId,
+      chatName: null,
+      messageText: event.text,
+      messageTime: "2026-12-02T12:00:00Z",
+      trigger: "message",
+    } as AlertTroubleshooterRecord;
+    collection.upsertMessage.mockResolvedValue(base);
+    collection.getRecord.mockResolvedValue(base as never);
     const record = await store.upsertMessage({
       config,
       projectId: "prj_1",
@@ -175,18 +382,34 @@ describe("BambooWorkflowRecordStore", () => {
       event,
     });
     expect(record.resultId).toBe("123");
-    expect(collection.upsertMessage).not.toHaveBeenCalled();
-    const bound = store.bindExecutionWorkspace(record, "/tmp/original-workspace");
+    expect(record.recordId).toBe("rec_native");
+    expect(collection.upsertMessage).toHaveBeenCalledOnce();
+    const bound = store.bindExecutionWorkspace(record, "/tmp/original-workspace", {
+      config,
+      projectId: "prj_1",
+      workspaceId: "ws_native",
+    });
     const restored = new BambooWorkflowRecordStore(home, collection);
+    collection.getRecord.mockResolvedValue({ ...base, taskName: "Updated in Base" } as never);
     const loaded = await restored.getRecord({
       config,
+      projectId: "prj_1",
       pluginId: "bamboo",
       recordId: record.recordId,
       tableDate: record.tableDate,
     });
-    expect(loaded).toEqual(bound);
+    expect(loaded).toMatchObject({ taskName: "Updated in Base", extra: bound.extra });
+    const persisted = readFileSync(
+      path.join(home, "plugins/bamboo-reconciliation-troubleshooter/workflow-requests.json"),
+      "utf8",
+    );
+    expect(persisted).not.toContain(event.text);
     expect(
-      restored.bindExecutionWorkspace(loaded!, "/tmp/new-workspace").extra?.paseoWorkflow,
+      restored.bindExecutionWorkspace(loaded!, "/tmp/new-workspace", {
+        config,
+        projectId: "prj_1",
+        workspaceId: "new",
+      }).extra?.paseoWorkflow,
     ).toEqual(bound.extra?.paseoWorkflow);
     await store.markRunning();
     await store.markFailed();
@@ -197,7 +420,12 @@ describe("BambooWorkflowRecordStore", () => {
   });
   it("keeps disabled troubleshooting in collection-only mode", async () => {
     const { store, collection } = harness();
-    collection.upsertMessage.mockResolvedValue({ recordId: "collected" } as never);
+    collection.upsertMessage.mockResolvedValue({
+      recordId: "collected",
+      resultId: "123",
+      uniqueId: "123",
+      tableDate: "20261202",
+    } as never);
     await store.upsertMessage({
       config: { ...config, troubleshootingEnabled: false },
       projectId: "prj_1",
@@ -227,25 +455,17 @@ describe("BambooWorkflowRecordStore", () => {
     expect(collection.upsertMessage).not.toHaveBeenCalled();
     expect(JSON.stringify(record)).not.toContain("work_item");
   });
-  it("polls through a directory request and isolates project references", async () => {
+  it("polls native unclaimed records without allocating new directory requests", async () => {
     const { store, collection } = harness();
-    const [record] = await store.listUnclaimed({
+    collection.listUnclaimed.mockResolvedValue([]);
+    const records = await store.listUnclaimed({
       config,
       projectId: "prj_1",
       pluginId: "bamboo",
       limit: 20,
     });
-    expect(record?.extra?.paseoWorkflow).toMatchObject({ mode: "batch" });
-    expect(collection.listUnclaimed).not.toHaveBeenCalled();
-    expect(
-      await store.getRecord({
-        config,
-        projectId: "prj_other",
-        pluginId: "bamboo",
-        recordId: record!.recordId,
-        tableDate: record!.tableDate,
-      }),
-    ).toBeNull();
+    expect(records).toEqual([]);
+    expect(collection.listUnclaimed).toHaveBeenCalledOnce();
   });
   it("does not look up a local batch through a changed directory target", async () => {
     const h = harness();
@@ -264,6 +484,37 @@ describe("BambooWorkflowRecordStore", () => {
       }),
     ).toBeNull();
     expect(h.collection.getRecord).not.toHaveBeenCalled();
+  });
+  it("keeps an unfinished legacy batch without starving new native records", async () => {
+    const h = harness();
+    const tasks: Array<{ recordId: string; status: string; queuedAt: string }> = [];
+    const store = new BambooWorkflowRecordStore(
+      h.home,
+      h.collection,
+      () => new Date("2026-12-02T12:00:00Z"),
+      () => tasks as never,
+    );
+    const original = store.createBatchRequest({ config, projectId: "prj_1", trigger: "table" });
+    tasks.push({
+      recordId: original.recordId,
+      status: "pending",
+      queuedAt: "2026-12-02T12:00:00Z",
+    });
+    const record = {
+      recordId: "rec_new",
+      resultId: "456",
+      uniqueId: "456",
+      tableDate: "20261202",
+    } as AlertTroubleshooterRecord;
+    h.collection.listUnclaimed.mockResolvedValue([record]);
+    const records = await store.listUnclaimed({
+      config,
+      projectId: "prj_1",
+      pluginId: "bamboo",
+      limit: 20,
+    });
+    expect(records.map((item) => item.recordId)).toEqual([original.recordId, record.recordId]);
+    expect(records[1]?.extra?.paseoWorkflow).toMatchObject({ mode: "single" });
   });
   it("recovers real legacy Base refs from the registered original workspace without shadowing business data", async () => {
     const h = harness();

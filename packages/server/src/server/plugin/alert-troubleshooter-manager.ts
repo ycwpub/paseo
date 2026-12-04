@@ -1012,6 +1012,8 @@ export class ProjectAlertTroubleshooterManager {
         ));
       this.assertQueueItemRunning(state.projectId, activeItem);
       const executionContext = await this.options.recordStore.resolveExecutionContext?.({
+        projectId: state.projectId,
+        recordId: record.recordId,
         config,
         pluginId: this.options.definition.pluginId,
         tableDate: activeItem.tableDate,

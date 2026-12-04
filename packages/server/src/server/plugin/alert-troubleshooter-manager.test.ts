@@ -1310,7 +1310,11 @@ describe("ProjectAlertTroubleshooterManager", () => {
       status: "succeeded",
     });
     expect(harness.recordStore.resolveExecutionContext).toHaveBeenCalledWith(
-      expect.objectContaining({ tableDate: "20260907" }),
+      expect.objectContaining({
+        projectId: "prj_1",
+        recordId: "rec_current",
+        tableDate: "20260907",
+      }),
     );
     await harness.manager.stop();
   });

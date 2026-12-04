@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import path from "node:path";
 import {
   BAMBOO_TROUBLESHOOTER_APP_ID,
   BAMBOO_TROUBLESHOOTER_CONFIG_DATA_KEY,
@@ -33,8 +30,6 @@ import type {
 } from "./bamboo-agent-orchestrator.js";
 import {
   executeBambooPublicClosedLoop,
-  runPublicBambooCommand,
-  buildOriginalBambooGroupScanArgs,
   originalBambooBatchConfig,
   type BambooPublicWorkflow,
 } from "./bamboo-public-closed-loop.js";
@@ -85,14 +80,6 @@ export class BambooTroubleshooterManager {
       projectNetworkEnforcer?: Pick<ProjectNetworkEnforcer, "prepareExecutionEnvironment">;
       credentialResolver?: Pick<BambooBotCredentialResolver, "resolve">;
       startBotEvents?: LarkChannelClientAdapter["startEvents"];
-      scanPublicGroups?: (input: {
-        config: AlertTroubleshooterConfig;
-        window: AlertScanWindow;
-        cwd: string;
-        resultDirectory: string;
-        dateKeys?: string[];
-        commandEnvironment?: NodeJS.ProcessEnv;
-      }) => Promise<Record<string, unknown>>;
     },
   ) {
     const workflows = new BambooWorkflowRecordStore(
@@ -135,124 +122,8 @@ export class BambooTroubleshooterManager {
         },
         resolveWorkspace: (record) => workflows.resolveWorkspace(record),
         matchesAlert: (event) => isBambooAlertMessage(event.text, event.messageType),
-        scanMessages: async ({ config, window, cwd, projectId, trigger, enqueueRecord }) => {
-          if (!config.troubleshootingEnabled) {
-            return collectScheduledBambooAlerts(options.listChatMessages, config, window, cwd);
-          }
-          const project = await options.projectRegistry.get(projectId);
-          if (!project || project.archivedAt) throw new Error(`Project ${projectId} 不存在`);
-          let workspace = await options.createProjectWorkspace(project, "Bamboo 群扫描闭环");
-          const suffix = createHash("sha256")
-            .update(`${window.start.toISOString()}:${window.end.toISOString()}`)
-            .digest("hex")
-            .slice(0, 16);
-          let resultDirectory = path.join(
-            workspace.cwd,
-            ".tmp",
-            "bamboo-public-closed-loop",
-            `groups-${suffix}`,
-          );
-          let scanOutputFile = path.join(resultDirectory, "group-scan.json");
-          const record = workflows.createBatchRequest({
-            config,
-            projectId,
-            trigger,
-            window,
-            ...workspace,
-            resultDirectory,
-            scanOutputFile,
-          });
-          const original = record.extra!.paseoWorkflow as unknown as BambooPublicWorkflow;
-          workspace = workflows.resolveWorkspace(record) ?? workspace;
-          resultDirectory = original.resultDirectory;
-          scanOutputFile = original.scanOutputFile!;
-          enqueueRecord?.(record);
-          await mkdir(resultDirectory, { recursive: true });
-          const commandEnvironment = {
-            ...options.resolveCommandEnvironment?.(config),
-            ...(await options.projectNetworkEnforcer?.prepareExecutionEnvironment(
-              workspace.workspaceId,
-              "plugin_process",
-            )),
-          };
-          let scan: Record<string, unknown>;
-          try {
-            scan = JSON.parse(await readFile(scanOutputFile, "utf8")) as Record<string, unknown>;
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-            try {
-              const checkpointFile = path.join(resultDirectory, "auto-orchestrator-state.json");
-              const checkpoint = await stat(checkpointFile).catch((checkpointError: unknown) => {
-                if ((checkpointError as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-                throw checkpointError;
-              });
-              if (checkpoint) {
-                throw new Error(
-                  `Original Bamboo checkpoint exists: ${checkpointFile}; consume resume-auto-orchestration instead of scanning again`,
-                  { cause: error },
-                );
-              }
-              const args = buildOriginalBambooGroupScanArgs(original, config);
-              const scanInput = {
-                config: originalBambooBatchConfig(original, config),
-                window: {
-                  start: new Date(original.scanWindow!.start),
-                  end: new Date(original.scanWindow!.end),
-                },
-                cwd: workspace.cwd,
-                resultDirectory,
-                dateKeys: original.dateKeys,
-                commandEnvironment,
-              };
-              scan = options.scanPublicGroups
-                ? await options.scanPublicGroups(scanInput)
-                : (JSON.parse(
-                    await runPublicBambooCommand(args, {
-                      cwd: workspace.cwd,
-                      env: commandEnvironment,
-                    }),
-                  ) as Record<string, unknown>);
-            } catch (scanError) {
-              scan = {
-                host_error: scanError instanceof Error ? scanError.message : String(scanError),
-              };
-            }
-          }
-          await writeFile(scanOutputFile, JSON.stringify(scan, null, 2), { mode: 0o600 });
-          const groups =
-            (
-              scan.scan as
-                | {
-                    groups?: Array<{
-                      scan_status?: string;
-                      inserted?: number;
-                      skipped?: number;
-                      error?: string;
-                      group_id?: string;
-                    }>;
-                  }
-                | undefined
-            )?.groups ?? [];
-          const failures = groups
-            .filter((group) => group.scan_status === "failed")
-            .map((group) => ({
-              chatId: group.group_id ?? "",
-              error: group.error ?? "公开群扫描失败",
-            }));
-          if (scan.host_error) failures.push({ chatId: "", error: String(scan.host_error) });
-          return {
-            events: [],
-            failures,
-            records: [record],
-            auditFile: scanOutputFile,
-            matchedCount: groups.reduce(
-              (sum, group) => sum + (group.inserted ?? 0) + (group.skipped ?? 0),
-              0,
-            ),
-            skipTablePoll: true,
-            failuresHandled: true,
-          };
-        },
+        scanMessages: ({ config, window, cwd }) =>
+          collectScheduledBambooAlerts(options.listChatMessages, config, window, cwd),
         recoverScannedMessage: ({ cwd, messageId }) =>
           recoverBambooMessageFromScanAudit({ cwd, messageId }),
         buildDefaultPrompt: ({ config, trigger, record, wikiTarget }) =>

@@ -414,6 +414,22 @@ describe("public Bamboo command boundary", () => {
 });
 
 describe("executeBambooPublicClosedLoop", () => {
+  it.each([false, true])(
+    "leads actual parent instructions with the configured prompt on resume=%s",
+    async (resume) => {
+      const h = await harness();
+      await writeAudit(h.resultDirectory, "single-summary.json", singleAudit());
+      h.input.prompt = "处理 result_id=123，按项目 settlement 的 SOP 查询真实证据。";
+      if (resume) h.input.item.agentId = "parent-1";
+      await publicLoop.executeBambooPublicClosedLoop(h.input);
+      const prompt = resume
+        ? h.continueAgent.mock.calls[0]?.[1].prompt
+        : h.launchAgent.mock.calls[0]?.[0].prompt;
+      expect(prompt?.startsWith(h.input.prompt)).toBe(true);
+      expect(prompt).toContain("resume-auto-orchestration");
+      expect(prompt).toContain(h.resultDirectory);
+    },
+  );
   it("executes a recovered legacy Base record using original workspace, prepare and work-items refs", async () => {
     const h = await legacyHarness();
     const before = await readFile(h.paths.workItems, "utf8");

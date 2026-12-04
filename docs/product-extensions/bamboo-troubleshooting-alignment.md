@@ -1,133 +1,84 @@
-# Bamboo troubleshooting alignment
+# Bamboo 对账排查分层
 
-The installed public `life-settle-ai-assistant` CLI and its Runner own Bamboo
-business states, original work items, evidence gates, publication/readback,
-independent review, close and recovery. Paseo owns listening, local scheduling,
-Agent lifecycle and the Project console.
+Paseo 负责监听、群消息扫描、归因记录入表、持久队列和 Agent 生命周期。
+安装的 `life-settle-ai-assistant` 公共 Runner 负责业务认领、排查准备、发布回读、
+独立审核、关闭通知及原始产物恢复。LLM 编排保留在 Agent 会话中。
 
-## Entrypoints
+## 入口
 
-| Trigger                                     | Entry                                                                                                           | Scope                                                                                            |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Realtime matched message / manual result ID | Parent consumes `bamboo guide alarm-troubleshoot-closed`                                                        | Precisely prepare/claim one result, then `verify-single-alert`; no group scan or directory drain |
-| Scheduled / manual group scan               | Installed `bamboo groups-scan-and-troubleshoot`, then parent consumes `bamboo guide alarms-troubleshoot-closed` | Original group plan, work items, directory and date keys                                         |
-| Directory polling                           | Parent consumes `bamboo guide alarms-troubleshoot-closed`                                                       | Configured directory and date lookback; no repeated group scan                                   |
-| Interrupted or paused task                  | Original parent consumes `resume-auto-orchestration`                                                            | Original Workspace, result directory, work items and completed stages                            |
+| 触发方式          | 采集与入表                                      | AI 执行                                                    |
+| ----------------- | ----------------------------------------------- | ---------------------------------------------------------- |
+| 实时报警          | Paseo 飞书事件监听 → 原生归因记录存储           | 单条父 Agent 使用 `bamboo guide alarm-troubleshoot-closed` |
+| 定时 / 手动群扫描 | Paseo `listChatMessages` → 同一原生归因记录存储 | 每条真实 Base 记录进入单条持久队列                         |
+| 未认领记录轮询    | 查询配置日期范围内的真实归因表                  | 单条队列，继承同一执行引用                                 |
+| 手动 result_id    | 保留公共单条入口                                | 明确选中的 result_id 可在自动排查关闭时执行                |
+| 旧批量 / 中断任务 | 保留原请求、扫描审计、工作目录和 work items     | 消费原始 `resume-auto-orchestration`；不重新认领           |
 
-The two closed-loop names are guides, not executable all-in-one CLI commands.
-The Agent performs LLM orchestration; CLI commands remain deterministic steps.
+`alarm-troubleshoot-closed`、`alarms-troubleshoot-closed` 是 guide 名称。
+新消息采集不再调用 `groups-scan-and-troubleshoot`，也不生成新的目录批量任务。
+旧批量任务仍使用安装的批量 guide 恢复原来的执行范围。
 
-## Execution contract
+## 采集契约
 
-- Resolve the public installed CLI on the process PATH or nvm. Resolve the Runner
-  from that same installation and validate its command contract. Do not prefer
-  Paseo's bundled copies or replace the installed upstream CLI.
-- Store only local requests and artifact references in
-  `$PASEO_HOME/plugins/bamboo-reconciliation-troubleshooter/workflow-requests.json`.
-  A request is not a Base claim. The shared persistent task queue remains the
-  sole Paseo lifecycle owner; the Runner owns external business states.
-- Realtime messages do not write/claim Base before the single parent runs.
-  Existing Base record lookups are read-only inputs to the public workflow.
-- Persist and enqueue a group request before invoking the public scanner, so
-  daemon interruption cannot orphan its original claim/scan checkpoint.
-  Keep the original public stdout in the task Workspace `.tmp` and expose its
-  path as the latest scan audit. Persist non-secret original scan inputs,
-  including groups, directory, SOP, exact start/end times and date keys.
-  Configuration edits must not change a recovery scan's inputs. If neither an
-  original plan/checkpoint nor original scan inputs exist, leave recovery pending.
-  Use supported `--scan-minutes`, `--end-time`, `--result-dir` and repeated
-  `--date-key`, not invented flags.
-- Serialize group scans with active Project execution. Realtime listeners may
-  enqueue requests during scanning but cannot start a competing claim. Manual
-  scans wait for active execution; concurrent scans return an actionable busy
-  error. This prevents queued claims from blocking the active batch's drain.
-- Use Runner-created work items without reconstructing or filtering already
-  claimed batches. Parent guide stages handle report and SOP publication with
-  physical readback, frozen independent review, Base close and notifications.
-- Resume interrupted work instead of scanning, claiming or publishing again.
-  Directory polling reuses an unfinished request for the same Project, directory
-  and original dates, preferring the batch with original claimed work items.
-  Pending, paused and failed tasks stay in that state until explicitly resumed;
-  polling cannot create a replacement parent to bypass their recovery gate.
-  The console distinguishes authorization, evidence and existing-processing
-  blockers, and provides “继续原任务” for pending tasks. Batch scan titles do not
-  treat the queue's default match count as a real scanned-message count.
-  Resuming a Bamboo task refreshes the task list without deleting its original
-  queue item. Structured audit classification ignores repair-policy instructions
-  while retaining actual authorization blockers and notification failures.
-  Manual retry of a paused/pending/failed task reuses the original task and parent
-  Agent. Restore its persisted session before continuing after a daemon restart.
-  An immediate pause/resume invalidates outcomes from the previous execution
-  attempt; late verification success or failure cannot overwrite its queued retry.
-  Keep recoverable parent Agents available until recovery completes, including
-  tasks that exhausted automatic retries. An explicit manual retry remains
-  eligible through scheduler retry promotion; it does not raise automatic limits.
-  Legacy tasks without trustworthy original Workspace/claim/artifact references
-  remain pending instead of preparing a replacement claim.
-- Final completion requires the host's deterministic Runner verification and
-  physical final artifacts, not an Assistant message or model-written ready flag.
-  Single completion needs its scoped `single-summary.json`; batch completion
-  needs `run-report.json` and both original drain ready flags. Missing, conflicting,
-  unreadable or not-ready artifacts leave the local task pending.
-- Preserve full Runner reports on tasks: metrics, daily Bases, consistency,
-  business/notification close, production recovery and audit paths. Notification
-  failure must remain visible and cannot imply completed closure.
-- Use the configured existing or Project-dedicated bot credentials and Project
-  network environment for host commands and parent Agents. Never place secrets
-  in prompts. Do not switch every operation to user identity.
-- Actual host receipts bind investigators and reviewers. State the real review
-  mode and isolation. Prompt restrictions alone are `instruction_only`; they do
-  not prove `tool_enforced` isolation.
+- 监听和群扫描共用 `LarkAlertTroubleshooterRecordStore.upsertMessage`。
+  先核对消息和 Bamboo URL 的 result_id，并使用公共只读能力获取结果元数据。
+  对齐现有单条转换口径：核验规则 ID，标题优先使用原始报警卡片、缺失时从结果补齐，
+  任务时间优先使用真实结果的检查时间；任务时间决定日报日期。
+  元数据缺失或冲突时记录具体失败，不使用扫描时刻填充业务时间。
+- 原生表存储负责日报解析和创建、字段规范、`unique_id=result_id` 去重、
+  标准 UUID v4 `client_token`、新增后的真实回读验证。回读通过后才持久化执行引用、
+  入队和启动 AI；失败不会启动该记录的 Agent。
+- 群扫描保留完整配置窗口及重叠补偿，不根据最新已入表消息缩短窗口。
+  分群读取失败不阻断其他群，消息转换失败不阻断其他消息。
+  扫描审计保留在工作目录 `.tmp`，可用于恢复失败消息。
+- 群读取使用配置的 bot；只有明确的 `230002` 才允许使用同一 App 的受管用户身份回退。
+  身份和权限失败必须保留真实错误及恢复路径。
+- 监听、定时扫描、自动排查三个开关独立。关闭自动排查仍采集入表；
+  开启后处理持久队列。手动选择 result_id 保持显式执行能力。
 
-## Product adaptations
+## 提示词与执行引用
 
-- The three switches remain independent: realtime listening, scheduled scanning
-  and automatic troubleshooting. Disabling troubleshooting keeps existing
-  collection-only listening/scanning. The current upstream public group command
-  always prepares claims and has no scan-only option, so that disabled mode
-  intentionally retains Paseo's existing collection adapter.
-- Parent task Agents use normal persisted Agent memory and the selected
-  Assistant/Team identity. Each investigator/reviewer checks its own visible
-  total index and relevant level overviews before declaring memory irrelevant,
-  opens details on demand and validates history against current evidence.
-  Do not copy another Agent's memory bodies or scope. Memory checks do not expand
-  read, publication or close authority. See [memory](../memory.md).
-- Argos retains its existing pipeline and separate
-  [alignment contract](./argos-troubleshooting-alignment.md).
+- 插件 `promptTemplate` 通过共享模板渲染器替换内置变量和 Project 变量。
+  例如 `{{record_id}}` 使用真实 Base ID，`{{result_id}}` 使用真实报警 ID，
+  `{{owner_name}}` 可来自 Project 的 `ownerName`。未知变量在 Agent 创建前报错。
+- 替换后的处理提示词位于父 Agent 的实际首条/续跑提示词前部，随后附加公共 guide、
+  精确结果范围、SOP、原产物路径、恢复与完成条件。提示词中不保存凭证。
+- `workflow-requests.json` 中新消息只保存 Base 身份和执行引用，不保存业务字段快照，
+  不承担第二套 Base 状态机。执行前回读真实 Base；重启后复用原工作目录和产物路径。
+- 公共 Runner 仍是业务认领及结果写入的唯一所有者，Paseo 的队列生命周期回调不再
+  提前写入 `processing`。每个新任务仅处理指定结果，不执行群扫描或目录 drain。
 
-## Acceptance
+## 恢复与完成条件
 
-1. Open Project → Bamboo 对账自动排查, select its bot and configure the attribution
-   directory, SOP, groups and date lookback. Enable listening and troubleshooting.
-   Deliver one matching alarm through that bot. The local task must start one
-   parent with `alarm-troubleshoot-closed`; Runner must precisely claim its result.
-2. Disable scheduled scanning and use the console's manual scan with a lookback
-   and exclusion window. Verify the public scan audit contains that exact window
-   and groups, and that the batch parent consumes the original plan. No SDK
-   per-message ingestion or pre-claim may run in this mode.
-   Retry a scan with missing stdout before any checkpoint exists after changing
-   the configured groups/SOP. Recovery must retain the original arguments or
-   remain pending when original inputs are unavailable.
-3. Pause after prepare/publication, then retry the task. Verify unchanged task
-   ID, parent Agent, Workspace, result directory and claim files. Completed
-   stages must not be resent; scope recovery must not become a new scan.
-   Repeat after restarting the test daemon and after exhausting automatic
-   retries. The original provider session must resume with the selected bot and
-   Project execution environment; manual retry must survive the next scheduler tick.
-   For legacy tasks, verify original `bamboo-agent-runs` references are reused.
-   Missing or ambiguous references must yield pending without a new claim.
-   Pause while host verification is still pending and immediately retry. Let
-   the old verifier succeed or fail; the queued retry must still run and advance
-   its attempt count instead of accepting the old outcome.
-4. Turn troubleshooting off. Listening and manual/scheduled collection may write
-   collected records; no group closed-loop command or parent may automatically
-   start. Turn listening off independently and verify history scanning still works.
-5. Inspect physical final audits. A single task can complete while unrelated
-   directory records remain init/processing. A batch can complete only when its
-   final physical drain/report pass. Missing report, forged ready flag, wrong
-   result/directory, review/readback blocker or notification failure must remain
-   pending with the concrete failure.
+- 不删除或迁移旧 `bamboo-request:*`、`bamboo-directory:*`、legacy references。
+  已有认领继续使用原 work items、prepare 文件、父 Agent 与工作目录。
+  旧批量 work items 中的报警再次入表时复用原批量执行引用，归属冲突保持 pending。
+  不根据最新时间猜选旧 attempt；缺失或歧义的可信引用保持 pending。
+- 暂停、失败和 pending 任务必须显式继续，轮询不得新建父任务绕过门禁。
+  同一记录重新投递不重复执行；任务配置变更不改写已有原始产物引用。
+- 父 Agent 退出或文本宣称完成不足以关闭任务。宿主运行确定性的公共 Runner 核验，
+  并检查物理 `single-summary.json`；旧批量需要原 drain 与 `run-report.json` 的完成条件。
+  缺失、冲突、伪造 ready、审核/回读阻断或通知失败保持具体失败原因。
+- 使用配置的机器人和 Project 网络执行环境。独立 investigator/reviewer 的实际创建
+  和审核回执决定隔离模式；提示词限制只能说明 `instruction_only`。
+  自动归档仍在整次队列执行终态后处理，不改变任务结果或自动重试限制。
 
-These steps require configured business resources and actual authorized writes.
-Unit/fixture tests and CLI guide/help checks do not constitute business acceptance
-or installation of a new desktop build.
+## 验收路径
+
+1. Project → Bamboo 对账自动排查，配置机器人、群、归因目录、SOP 和处理提示词；
+   填入 `result={{result_id}} record={{record_id}}`，开启监听和排查。
+   投递一个新的真实报警：先看到归因表记录，随后任务显示该真实记录 ID，父 Agent
+   首条提示词必须包含替换后的 ID，且只认领指定结果。
+2. 使用手动扫描的回溯/排除窗口。审计必须包含准确群与窗口；
+   监听和扫描重复命中同一 result_id 时，表记录和执行任务各只有一条。
+3. 关闭自动排查，监听及扫描仍入表，任务保持 queued，不启动 Agent。
+   手动选定另一 result_id 仍可执行；分别关闭监听与定时扫描验证互不替代。
+4. 将提示词改成未知变量，或使元数据查询/入表回读失败；
+   对应任务保留具体错误，该记录不得启动 Agent，其他有效记录继续处理。
+5. 暂停已准备的任务并继续，再在测试 daemon 重启后继续：
+   task、Base record、工作目录和原始认领文件保持一致，已完成发布/通知不重放。
+   旧批量/legacy 文件缺失或冲突时保持 pending，不创建替代认领。
+6. 检查最终物理审核、关闭、通知和宿主验证产物，确认完成状态与真实结果一致。
+
+单元与本地 CLI fixture 测试只验证程序契约，不代表业务资源实测或新版桌面应用已安装。
+Argos 保持其独立[契约](./argos-troubleshooting-alignment.md)。

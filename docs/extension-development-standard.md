@@ -503,6 +503,27 @@ for platform support, settings, and limits.
 | Lark relay queue visibility and actions | Follow-up Lark messages queued while an Agent runs appear above its composer with source text and a Lark pending label. Capable hosts reuse ordinary queue controls for editing, removal, immediate steering, and drag reordering through one server queue mutation RPC. Bounded edit leases pause the reserved head; save/cancel restore the previous composer draft. Failed steering preserves the item and previous reply binding. Server snapshots and mutation pushes restore visibility on mount/reconnect without adding the relay to the local send queue. Dispatch and original invocation attribution remain server-owned; old status payloads remain accepted. | Owned `channel/lark/queued-message-types.ts`, `channel/lark/queue-rpc-schemas.ts`, `channels/lark/lark-relay-queue-actions.ts`, `channels/lark/lark-relay-queue-snapshot.ts`, `data/use-lark-channel-status.ts`, and `composer/lark-relay-queue.tsx`. Thin composer, client RPC, session, and capability wiring. Verify relay enqueue/dequeue, lease expiry and stale identity rejection, ordering with concurrent additions, same-turn steering and failure rollback, wire compatibility, composer draft restoration/push/reconnect, no duplicate sends, and existing settings/local queue behavior. [Queue contract](./product-extensions/lark-conversation-transport.md#recovery). |
 | Invocation accounting                   | Durable records attribute Provider calls to Agent, session, bot, user and workspace. Atomic admission checks enforce call-count limits; cancellation before Provider start releases reservations, while started failed/canceled calls count. The same local CLI reads records and manages limits.                                                                                                                                                                                                                                                                                                                                                                         | Owned server `usage/`, protocol `tools/usage-cli-tool.ts`, and CLI `commands/tool/usage.ts`. Shared wiring: AgentManager run/cleanup, channel invocation options and tool catalog. Run ledger/process-lock, accounting, startup/terminal cleanup and CLI persistence regressions.                                                                                                                                                                                                                                                                                                                                                                                                     |
 
+### Bamboo native ingestion and configurable prompts
+
+Bamboo realtime messages and scheduled/manual group scans share Paseo's native Lark reader and
+`LarkAlertTroubleshooterRecordStore` conversion, daily-table resolution, idempotent insertion and
+physical readback. Metadata is checked against the public Bamboo result before selecting the daily
+table. Only verified real Base records enter the persistent queue. New scans no longer call the
+public groups scan or allocate batch directory requests; existing batch and legacy claims preserve
+their original recovery references.
+
+`BambooWorkflowRecordStore` persists native Base identities and original execution directories,
+then reads current Base fields for every attempt. The configured plugin prompt renders Project
+and record variables, including the real daily Wiki target, before Agent creation and leads both
+the initial and continued parent instructions. Unknown variables prevent Agent creation. Public
+Runner ownership of claims, review, publication, close and final host verification is unchanged.
+
+Integration points: `alert-troubleshooter-manager.ts`, `bamboo-troubleshooter-manager.ts`, `bamboo-workflow-record-store.ts`,
+`alert-troubleshooter-record-store.ts`, `bamboo-alert-record-contract.ts`, `bamboo-result-metadata.ts`,
+`bamboo-attribution-record.ts`, `bamboo-public-closed-loop.ts`, and their colocated tests. The current
+entrypoint and acceptance contract is
+[`product-extensions/bamboo-troubleshooting-alignment.md`](./product-extensions/bamboo-troubleshooting-alignment.md).
+
 ### Bamboo public CLI bot isolation
 
 The public scanner, parent Agent and host verifier retain the selected bot's isolated profile.

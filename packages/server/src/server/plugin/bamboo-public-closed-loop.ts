@@ -612,6 +612,7 @@ export async function executeBambooPublicClosedLoop(
         });
   const scopeContext = originalScopeContext(workflow, input.config);
   const prompt = [
+    input.prompt,
     `You are the Bamboo closed-loop parent orchestrator. Consume installed bamboo guide ${guideName}.`,
     BAMBOO_TASK_MEMORY_CHECK_PROMPT,
     `Original project command cwd: ${cwd}\nOriginal task workspace: ${input.workspace.cwd}\nStable original result directory: ${resultDirectory}\nOriginal work-items path (runner creates this; never handbuild it): ${workItemsFile}`,
@@ -628,7 +629,6 @@ export async function executeBambooPublicClosedLoop(
       : "For a new request only, follow the scope entry above; retain the runner's exact original prepare/work items for recovery.",
     "Execute the guide's shared parent stages, not a custom Paseo business stage loop. Query real host lifecycle and reviewer delivery receipts. Prefer actually created fresh-context investigators and reviewers; absent tool isolation use instruction_only with its real reason. Only actual creation failures or missing creation APIs permit inherited_context/same_session downgrade with reason. Never fabricate tool_enforced isolation, reviewer IDs, receipts or review success.",
     `Persist the final physical ${workflow.mode === "single" ? "single-summary.json" : "run-summary.json and run-report.json"} in ${resultDirectory}. Assistant lastMessage, workItems=[], close success or URL existence alone cannot complete this task.`,
-    `Original processing instructions:\n${input.prompt}`,
     `Original alert message:\n${input.record.messageText}`,
     `Original enhancement skills: ${JSON.stringify(input.config.troubleshootingSkills)}\nOriginal reference documents: ${JSON.stringify(input.config.referenceFeishuDocs)}`,
     "Installed guide (all runner paths below refer to the installed package; keep commands at original project cwd):",

@@ -14,6 +14,7 @@ import {
 import { createLarkRecordClientToken } from "./lark-record-client-token.js";
 import {
   BAMBOO_RECORD_FIELDS,
+  BambooAlertMetadataError,
   bambooMessageSentAtMs,
   normalizeBambooUniqueId,
   parseBambooAlertRecord,
@@ -26,6 +27,11 @@ import {
   type BitableWritableFields,
 } from "./bamboo-attribution-record.js";
 import { BAMBOO_ATTRIBUTION_FIELD_NAMES } from "./bamboo-attribution-table.js";
+import {
+  enrichBambooAlertRecord,
+  fetchPublicBambooResult,
+  type BambooResultReader,
+} from "./bamboo-result-metadata.js";
 import type { BambooBotCredentialResolver } from "./bamboo-bot-credential-resolver.js";
 import { isMissingAlertTroubleshooterRecordError } from "./alert-troubleshooter-task-reference.js";
 import { isStaleAlertTroubleshooterTableLocation } from "./alert-troubleshooter-table-location-error.js";
@@ -44,6 +50,7 @@ import {
   latestMessageSearchData,
   outcomeRecordFields,
   parseAlertMessageDescriptor,
+  type AlertMessageDescriptor,
   pausedRecordFields,
   pendingRecordFields,
   recordCanonicalTimeField,
@@ -100,18 +107,23 @@ export interface AlertTroubleshooterRecord {
 
 export interface AlertTroubleshooterRecordStore {
   resolveExecutionContext?(input: {
+    projectId?: string;
+    recordId?: string;
     config: AlertTroubleshooterConfig;
     pluginId: string;
     tableDate: string;
-  }): Promise<{
-    wikiTarget: { spaceId: string; parentNodeToken: string };
-    closeContext: {
-      baseToken: string;
-      tableId: string;
-      parentWikiToken: string;
-      targetSpaceId: string;
-    };
-  }>;
+  }): Promise<
+    | {
+        wikiTarget: { spaceId: string; parentNodeToken: string };
+        closeContext: {
+          baseToken: string;
+          tableId: string;
+          parentWikiToken: string;
+          targetSpaceId: string;
+        };
+      }
+    | undefined
+  >;
   resolveWikiTarget?(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
@@ -360,7 +372,11 @@ function toRecord(
     chatId: firstText(record.fields[FIELDS.chatId], extra.chat_id, extra.group_id),
     chatName: firstText(record.fields[FIELDS.chatName], extra.chat_name),
     messageText:
-      firstText(record.fields[FIELDS.content], record.fields[BAMBOO_RECORD_FIELDS.taskName]) ?? "",
+      firstText(
+        record.fields[FIELDS.content],
+        extra.message_text,
+        record.fields[BAMBOO_RECORD_FIELDS.taskName],
+      ) ?? "",
     messageTime: firstText(
       record.fields[FIELDS.messageTime],
       extra.message_sent_at,
@@ -470,6 +486,7 @@ function messageRecordFields(input: {
 export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRecordStore {
   private readonly locations = new Map<string, AlertTroubleshooterTableLocation>();
   private readonly credentialResolver: Pick<BambooBotCredentialResolver, "resolve">;
+  private readonly fetchBambooResult: BambooResultReader;
 
   constructor(
     resolverOrChannelStore:
@@ -480,7 +497,9 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
           } | null;
         },
     _legacyOauthService?: unknown,
+    options: { fetchBambooResult?: BambooResultReader } = {},
   ) {
+    this.fetchBambooResult = options.fetchBambooResult ?? fetchPublicBambooResult;
     this.credentialResolver =
       "resolve" in resolverOrChannelStore
         ? resolverOrChannelStore
@@ -543,7 +562,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     trigger: AlertTroubleshooterQueueTrigger;
     event: NormalizedLarkMessageEvent;
   }): Promise<AlertTroubleshooterRecord> {
-    const descriptor = parseAlertMessageDescriptor(input.pluginId, input.event);
+    const descriptor = await this.messageDescriptor(input.pluginId, input.event);
     const tableDate = alertTableDateKey(descriptor.recordDate);
     const { api, location, primaryField } = await this.context(
       input.config,
@@ -602,6 +621,37 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
       uniqueId: descriptor.uniqueId,
       messageId: input.event.messageId,
     });
+  }
+
+  private async messageDescriptor(
+    pluginId: string,
+    event: NormalizedLarkMessageEvent,
+  ): Promise<AlertMessageDescriptor> {
+    if (alertRecordKind(pluginId) !== "bamboo") return parseAlertMessageDescriptor(pluginId, event);
+    const parsed = parseBambooAlertRecord(event);
+    if (!parsed) {
+      throw new Error(`Bamboo 报警消息 ${event.messageId} 无法提取 result_id，已跳过入表`);
+    }
+    const bambooRecord = enrichBambooAlertRecord(
+      parsed,
+      await this.fetchBambooResult(parsed.resultId),
+    );
+    const taskTime = bambooTaskTimeMs(bambooRecord);
+    if (taskTime === null) {
+      throw new BambooAlertMetadataError(
+        "SINGLE_ALERT_METADATA_REQUIRED",
+        "Invalid Bamboo task time",
+      );
+    }
+    return {
+      kind: "bamboo",
+      canonical: true,
+      bambooRecord,
+      argosRecord: null,
+      resultId: bambooRecord.resultId,
+      uniqueId: bambooRecord.uniqueId,
+      recordDate: new Date(taskTime),
+    };
   }
 
   private async backfillBambooTaskTime(input: {
@@ -1111,6 +1161,16 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
       { identity: "bot", requiredScopes: ["base:record:read"] },
     );
     const record = (result.data?.items?.[0] ?? null) as LarkRecord | null;
+    if (record && isBambooPlugin(pluginId)) {
+      const returnedUniqueId = textValue(record.fields[BAMBOO_RECORD_FIELDS.uniqueId]);
+      const returnedResultId = textValue(record.fields[BAMBOO_RECORD_FIELDS.resultId]);
+      if (returnedUniqueId !== uniqueId || returnedResultId !== normalizeBambooUniqueId(uniqueId)) {
+        throw new BambooAlertMetadataError(
+          "SINGLE_ALERT_SCOPE_INVALID",
+          "Base result_id readback mismatch",
+        );
+      }
+    }
     return record ? toRecord(record, location.dateKey, pluginId) : null;
   }
 

@@ -3,6 +3,7 @@ import {
   AlertTroubleshooterConfigSchema,
   type AlertTroubleshooterConfig,
 } from "@getpaseo/protocol/messages";
+import type { NormalizedLarkMessageEvent } from "../channels/lark/lark-message-format.js";
 
 const mocks = vi.hoisted(() => {
   const bambooFields = [
@@ -122,7 +123,38 @@ function config(): AlertTroubleshooterConfig {
   });
 }
 
-function createStore(): LarkAlertTroubleshooterRecordStore {
+function ingestionInput(text = "result_id=19562663") {
+  const event: NormalizedLarkMessageEvent = {
+    eventId: "evt_1",
+    messageId: "om_1",
+    chatId: "oc_alerts",
+    chatType: "group",
+    messageType: "interactive",
+    threadId: "omt_1",
+    rootMessageId: null,
+    openId: null,
+    unionId: null,
+    displayName: "Bamboo",
+    topicName: "Unrelated topic",
+    text,
+    createTime: Date.parse("2026-09-08T11:18:16.000Z"),
+  };
+  return {
+    config: config(),
+    projectId: "prj_1",
+    pluginId: "bamboo-reconciliation-troubleshooter",
+    trigger: "schedule" as const,
+    event,
+  };
+}
+
+function createStore(
+  resultMetadata: unknown = {
+    rules_id: "888",
+    task_name: "Bill mismatch",
+    task_time: "2026-09-09T14:41:59.230",
+  },
+): LarkAlertTroubleshooterRecordStore {
   return new LarkAlertTroubleshooterRecordStore(
     {
       getBot: () =>
@@ -137,6 +169,7 @@ function createStore(): LarkAlertTroubleshooterRecordStore {
     {
       getValidUserAccessToken: mocks.getValidUserAccessToken,
     },
+    { fetchBambooResult: async () => resultMetadata },
   );
 }
 
@@ -161,6 +194,131 @@ describe("LarkAlertTroubleshooterRecordStore result_id debugging", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each([
+    {},
+    { rules_id: "888", task_name: "Bill mismatch" },
+    { rules_id: "888", task_time: "2026-09-07T12:00:00Z" },
+    { rules_id: "888", task_name: "Bill mismatch", task_time: "invalid" },
+    {
+      id: 19562664,
+      rules_id: "888",
+      task_name: "Bill mismatch",
+      task_time: "2026-09-07T12:00:00Z",
+    },
+  ])("rejects invalid Bamboo metadata before resolving or writing a Base %#", async (payload) => {
+    await expect(createStore(payload).upsertMessage(ingestionInput())).rejects.toThrow(
+      /SINGLE_ALERT_(?:METADATA_REQUIRED|SCOPE_INVALID)/u,
+    );
+    expect(mocks.resolveDailyAlertTable).not.toHaveBeenCalled();
+    expect(mocks.listFields).not.toHaveBeenCalled();
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects mismatched result_id on duplicate readback before any backfill", async () => {
+    mocks.search.mockResolvedValue({
+      code: 0,
+      data: {
+        items: [
+          {
+            record_id: "rec_wrong",
+            fields: { unique_id: "19562663", result_id: "19562664", status: "init" },
+          },
+        ],
+      },
+    });
+    await expect(createStore().upsertMessage(ingestionInput())).rejects.toThrow(
+      "SINGLE_ALERT_SCOPE_INVALID",
+    );
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+  it("reads a legacy prefixed unique_id while verifying its normalized result_id", async () => {
+    mocks.search.mockImplementation(
+      async ({ data }: { data: { filter: { conditions: Array<{ value: string[] }> } } }) => ({
+        code: 0,
+        data: {
+          items:
+            data.filter.conditions[0]?.value[0] === "result_id:123"
+              ? [
+                  {
+                    record_id: "rec_legacy",
+                    fields: { unique_id: "result_id:123", result_id: "123", status: "init" },
+                  },
+                ]
+              : [],
+        },
+      }),
+    );
+    await expect(
+      createStore().getRecordByUniqueId({
+        config: config(),
+        pluginId: "bamboo-reconciliation-troubleshooter",
+        uniqueId: "123",
+      }),
+    ).resolves.toMatchObject({
+      recordId: "rec_legacy",
+      uniqueId: "result_id:123",
+      resultId: "123",
+    });
+  });
+
+  it("enriches before selecting a daily Base and preserves original message provenance", async () => {
+    mocks.search.mockResolvedValue({ code: 0, data: { items: [] } });
+    mocks.create.mockImplementation(async ({ data }: { data: { fields: object } }) => {
+      mocks.search.mockResolvedValue({
+        code: 0,
+        data: { items: [{ record_id: "rec_authoritative", fields: data.fields }] },
+      });
+      return { code: 0, data: { record: { record_id: "rec_authoritative" } } };
+    });
+    const record = await createStore({
+      id: 19562663,
+      result_id: 2,
+      rules_id: 888,
+      task_name: "Bill mismatch",
+      task_time: "2026-09-07T12:00:00+08:00",
+    }).upsertMessage({
+      config: config(),
+      projectId: "prj_1",
+      pluginId: "bamboo-reconciliation-troubleshooter",
+      trigger: "schedule",
+      event: {
+        eventId: "evt_1",
+        messageId: "om_1",
+        chatId: "oc_alerts",
+        chatType: "group",
+        messageType: "interactive",
+        threadId: "omt_1",
+        rootMessageId: null,
+        openId: null,
+        unionId: null,
+        displayName: "Bamboo",
+        topicName: "Not a rule title",
+        text: "result_id=19562663",
+        createTime: Date.parse("2026-09-08T11:18:16.000Z"),
+      },
+    });
+    expect(record).toMatchObject({
+      resultId: "19562663",
+      tableDate: "20260907",
+      taskId: "888",
+      taskName: "Bill mismatch",
+      taskTime: "2026-09-07T04:00:00.000Z",
+      messageText: "result_id=19562663",
+      extra: {
+        message_id: "om_1",
+        topic_id: "omt_1",
+        message_sent_at: "2026-09-08T11:18:16.000Z",
+        bamboo_check_time: "2026-09-07T12:00:00+08:00",
+      },
+    });
+    expect(mocks.resolveDailyAlertTable).toHaveBeenCalledWith(
+      expect.objectContaining({ dateKey: "20260907" }),
+    );
   });
 
   it("uses the matching daily Base Wiki node as the document parent", async () => {
@@ -497,7 +655,7 @@ describe("LarkAlertTroubleshooterRecordStore result_id debugging", () => {
                 unique_id: "19630485",
                 result_id: "19630485",
                 task_name: "触发单未按时生成父分账单",
-                task_time: Date.parse("2026-09-09T14:41:59.230"),
+                task_time: Date.parse("2026-09-09T14:41:59.230+08:00"),
                 status: "init",
               },
             },
@@ -539,11 +697,11 @@ describe("LarkAlertTroubleshooterRecordStore result_id debugging", () => {
       },
       data: {
         fields: {
-          task_time: Date.parse("2026-09-09T14:41:59.230"),
+          task_time: Date.parse("2026-09-09T14:41:59.230+08:00"),
         },
       },
     });
-    expect(record.taskTime).toBe(new Date("2026-09-09T14:41:59.230").toISOString());
+    expect(record.taskTime).toBe(new Date("2026-09-09T14:41:59.230+08:00").toISOString());
     expect(mocks.create).not.toHaveBeenCalled();
   });
 

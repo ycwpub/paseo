@@ -33,17 +33,13 @@ export function bambooStatusFields(status: BambooRecordStatus): BitableWritableF
 
 export function bambooTaskTimeMs(record: BambooAlertRecordData): number | null {
   const extra = parseBambooExtra(record.extra);
-  const candidates = [
-    record.taskTime,
-    extra.bamboo_check_time,
-    extra.message_sent_at,
-    extra.message_sent_at_ms,
-  ];
+  const candidates = [record.taskTime, extra.bamboo_check_time];
   for (const candidate of candidates) {
     if (typeof candidate === "number" && Number.isFinite(candidate)) return candidate;
     const normalized = normalizeBambooTaskTime(candidate);
     if (!normalized) continue;
-    const parsed = Date.parse(normalized);
+    const hasTimeZone = /(?:Z|[+-]\d{2}:?\d{2})$/iu.test(normalized);
+    const parsed = Date.parse(hasTimeZone ? normalized : `${normalized}+08:00`);
     if (Number.isFinite(parsed)) return parsed;
   }
   return null;

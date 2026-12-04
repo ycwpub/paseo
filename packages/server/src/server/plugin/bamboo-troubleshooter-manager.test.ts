@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
-import type { PluginAppState } from "@getpaseo/protocol/messages";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BambooTroubleshooterConfigSchema, type PluginAppState } from "@getpaseo/protocol/messages";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
   BambooTroubleshooterManager,
@@ -10,90 +10,110 @@ import {
   buildScheduledBambooScanWindow,
   isBambooAlertMessage,
 } from "./bamboo-troubleshooter-manager.js";
-import type { AlertTroubleshooterRecordStore } from "./alert-troubleshooter-record-store.js";
+import type {
+  AlertTroubleshooterRecord,
+  AlertTroubleshooterRecordStore,
+} from "./alert-troubleshooter-record-store.js";
 import type { BambooAgentOrchestrator } from "./bamboo-agent-orchestrator.js";
+import type { NormalizedLarkMessageEvent } from "../channels/lark/lark-message-format.js";
+import * as publicLoop from "./bamboo-public-closed-loop.js";
 
+const directories: string[] = [];
+const managers: BambooTroubleshooterManager[] = [];
+afterEach(async () => {
+  await Promise.all(managers.splice(0).map((manager) => manager.stop()));
+  directories.splice(0).forEach((directory) => rmSync(directory, { recursive: true, force: true }));
+  vi.restoreAllMocks();
+});
 const CONFIG = {
   version: 3 as const,
   enabled: true,
   listenEnabled: true,
   troubleshootingEnabled: true,
   botId: "bot-1",
-  chats: [{ chatId: "oc_alerts", name: "结算报警群", groupId: "123" }],
+  chats: [{ chatId: "oc_alerts", name: "结算报警群" }],
   target: { kind: "default" as const },
   troubleshootingSopDoc: "https://example.com/wiki/sop",
   attributionRecordRoot: "https://example.com/wiki/records",
-  recordTableUrl: "https://example.com/base/alerts?table=tbl_alerts",
   promptTemplate: "",
   queuePollIntervalMinutes: 5,
-  schedule: {
-    enabled: true,
-    intervalMinutes: 30,
-    lookbackMinutes: 120,
-    excludeRecentMinutes: 30,
-  },
+  schedule: { enabled: true, intervalMinutes: 30, lookbackMinutes: 120, excludeRecentMinutes: 30 },
 };
-
-function state(): PluginAppState {
+function event(resultId = "123", messageId = "om-1"): NormalizedLarkMessageEvent {
   return {
-    pluginId: "bamboo-reconciliation-troubleshooter",
-    appId: "bamboo-troubleshooter-console",
-    projectId: "prj_1",
-    defaultAgent: { provider: "codex", model: "gpt-5.6" },
-    knowledge: "",
-    data: { bambooTroubleshooter: CONFIG },
-    document: null,
-    conversation: [],
-    createdAt: "2026-09-04T00:00:00.000Z",
-    updatedAt: "2026-09-04T00:00:00.000Z",
-  };
-}
-
-function taskStatusAndError(task: ReturnType<BambooTroubleshooterManager["listTasks"]>[number]) {
-  return { status: task.status, error: task.error };
-}
-
-function createCollectionOnlyHarness(paseoHome: string, troubleshootingEnabled = false) {
-  let current = {
-    ...state(),
-    data: { bambooTroubleshooter: { ...CONFIG, troubleshootingEnabled } },
-  };
-  const event = {
-    eventId: "history:om-collection",
-    messageId: "om-collection",
+    eventId: `event:${messageId}`,
+    messageId,
     chatId: "oc_alerts",
-    chatType: "group" as const,
+    chatType: "group",
     messageType: "interactive",
     threadId: null,
     rootMessageId: null,
     openId: null,
     unionId: null,
-    text: "Bamboo 对账报警 result_id=123",
-    createTime: Date.parse("2026-09-04T07:00:00.000Z"),
+    text: `Bamboo 对账报警 result_id=${resultId}`,
+    createTime: Date.parse("2026-09-04T07:00:00Z"),
   };
-  const record = {
-    recordId: "rec_collection",
-    uniqueId: "123",
-    resultId: "123",
+}
+function baseRecord(message = event()): AlertTroubleshooterRecord {
+  const resultId = message.text.match(/result_id=(\d+)/u)?.[1] ?? "123";
+  return {
+    recordId: `rec_${resultId}`,
+    uniqueId: resultId,
+    resultId,
     tableDate: "20260904",
-    messageId: event.messageId,
-    chatId: event.chatId,
+    messageId: message.messageId,
+    chatId: message.chatId,
     chatName: "结算报警群",
-    messageText: event.text,
-    messageTime: "2026-09-04T07:00:00.000Z",
-    trigger: "manual_scan" as const,
+    messageText: message.text,
+    messageTime: "2026-09-04T07:00:00Z",
+    trigger: "message",
   };
+}
+function harness(troubleshootingEnabled = true) {
+  const home = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-native-"));
+  directories.push(home);
+  let current: PluginAppState = {
+    pluginId: "bamboo-reconciliation-troubleshooter",
+    appId: "bamboo-troubleshooter-console",
+    projectId: "prj_1",
+    defaultAgent: { provider: "codex", model: "gpt-5.6" },
+    knowledge: "",
+    data: { bambooTroubleshooter: { ...CONFIG, troubleshootingEnabled } },
+    document: null,
+    conversation: [],
+    createdAt: "2026-09-04T00:00:00Z",
+    updatedAt: "2026-09-04T00:00:00Z",
+  };
+  const records = new Map<string, AlertTroubleshooterRecord>();
   const recordStore: AlertTroubleshooterRecordStore = {
-    upsertMessage: vi.fn(async () => record),
+    upsertMessage: vi.fn(async ({ event: message, trigger }) => {
+      const candidate = baseRecord(message);
+      const record = records.get(candidate.recordId) ?? { ...candidate, trigger };
+      records.set(record.recordId, record);
+      return record;
+    }),
     listUnclaimed: vi.fn(async () => []),
-    getRecord: vi.fn(async () => record),
+    getRecord: vi.fn(async ({ recordId }) => records.get(recordId) ?? null),
+    getRecordByUniqueId: vi.fn(
+      async ({ uniqueId }) =>
+        [...records.values()].find((record) => record.uniqueId === uniqueId) ?? null,
+    ),
+    resolveExecutionContext: vi.fn(async () => ({
+      wikiTarget: { spaceId: "space_native", parentNodeToken: "wiki_daily" },
+      closeContext: {
+        baseToken: "base_native",
+        tableId: "table_native",
+        parentWikiToken: "wiki_daily",
+        targetSpaceId: "space_native",
+      },
+    })),
     markRunning: vi.fn(async () => undefined),
     markSucceeded: vi.fn(async () => undefined),
     markFailed: vi.fn(async () => undefined),
   };
-  const createAgent = vi.fn(async () => ({
-    snapshot: { id: "manual-parent" },
-    liveSnapshot: { id: "manual-parent" },
+  const createAgent = vi.fn(async (_input: { initialPrompt: string }) => ({
+    snapshot: { id: "parent-1" },
+    liveSnapshot: { id: "parent-1" },
     background: true,
     initialPromptStarted: true,
     initialPromptError: null,
@@ -101,20 +121,19 @@ function createCollectionOnlyHarness(paseoHome: string, troubleshootingEnabled =
   const agentOrchestrator = vi.fn<BambooAgentOrchestrator>(async (input) => {
     const agent = await input.launchAgent({
       stage: "parent_orchestration",
-      title: "Bamboo manual parent",
+      title: "Bamboo",
       prompt: input.prompt,
     });
-    return {
-      agentId: agent.agentId,
-      completion: { status: "succeeded" as const, summary: "Done" },
-    };
+    return { agentId: agent.agentId, completion: { status: "succeeded", summary: "Done" } };
   });
-  const listChatMessages = vi.fn(async () => [event]);
-  const scanPublicGroups = vi.fn<
-    NonNullable<ConstructorParameters<typeof BambooTroubleshooterManager>[0]["scanPublicGroups"]>
-  >(async () => ({}));
+  const listChatMessages = vi.fn(async (_bot: unknown, _chat: string, _window: unknown) => [
+    event(),
+  ]);
+  const publicCommand = vi
+    .spyOn(publicLoop, "runPublicBambooCommand")
+    .mockRejectedValue(new Error("Unexpected public group scan"));
   const manager = new BambooTroubleshooterManager({
-    paseoHome,
+    paseoHome: home,
     pluginService: {
       listAppProjects: () => [current],
       configureApp: (_pluginId, _appId, _projectId, _defaultAgent, data) => {
@@ -125,15 +144,15 @@ function createCollectionOnlyHarness(paseoHome: string, troubleshootingEnabled =
     projectRegistry: {
       get: async () => ({
         projectId: "prj_1",
-        rootPath: paseoHome,
+        rootPath: home,
         kind: "non_git",
-        displayName: "Collection test",
+        displayName: "结算项目",
         projectKey: null,
         customName: null,
         customIconRevision: null,
         parentProjectId: null,
-        createdAt: "2026-09-04T00:00:00.000Z",
-        updatedAt: "2026-09-04T00:00:00.000Z",
+        createdAt: "2026-09-04T00:00:00Z",
+        updatedAt: "2026-09-04T00:00:00Z",
         archivedAt: null,
       }),
     },
@@ -141,533 +160,174 @@ function createCollectionOnlyHarness(paseoHome: string, troubleshootingEnabled =
     teamStore: { get: () => null },
     recordStore,
     createAgent: createAgent as never,
-    createProjectWorkspace: async () => ({ workspaceId: "ws-1", cwd: paseoHome }),
+    createProjectWorkspace: async () => ({ workspaceId: "ws-1", cwd: home }),
     logger: createTestLogger(),
-    now: () => new Date("2026-09-04T08:00:00.000Z"),
+    now: () => new Date("2026-09-04T08:00:00Z"),
     agentOrchestrator,
     listChatMessages,
-    scanPublicGroups,
   });
+  managers.push(manager);
   return {
+    home,
     manager,
+    records,
     recordStore,
     createAgent,
     agentOrchestrator,
     listChatMessages,
-    scanPublicGroups,
-    updateConfig: (value: Record<string, unknown>) => {
+    publicCommand,
+    updateConfig: (patch: Record<string, unknown>) => {
       current = {
         ...current,
-        data: { bambooTroubleshooter: { ...current.data.bambooTroubleshooter, ...value } },
+        data: { bambooTroubleshooter: { ...current.data.bambooTroubleshooter, ...patch } },
       };
     },
   };
 }
-
+const range = { lookbackMinutes: 120, excludeRecentMinutes: 30 };
 describe("BambooTroubleshooterManager", () => {
-  it("uses persisted original scope for same-window initial scans after config changes", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-original-scan-"));
-    const h = createCollectionOnlyHarness(paseoHome, true);
-    try {
-      const request = { lookbackMinutes: 120, excludeRecentMinutes: 30 };
-      await h.manager.scanNow("prj_1", request);
-      await h.manager.stop();
-      const first = h.scanPublicGroups.mock.calls[0]![0];
-      rmSync(path.join(first.resultDirectory, "group-scan.json"));
-      h.updateConfig({
-        chats: [{ chatId: "oc_changed", name: "Changed group" }],
-        troubleshootingSopDoc: "https://example.com/wiki/changed-sop",
-        dateLookbackDays: 9,
-      });
-      await h.manager.scanNow("prj_1", request);
-      await h.manager.stop();
-      expect(h.scanPublicGroups).toHaveBeenCalledTimes(2);
-      const second = h.scanPublicGroups.mock.calls[1]![0];
-      expect(second.window).toEqual(first.window);
-      expect(second.dateKeys).toEqual(first.dateKeys);
-      expect(second.cwd).toBe(first.cwd);
-      expect(second.resultDirectory).toBe(first.resultDirectory);
-      expect(second.config.chats.map((chat) => chat.chatId)).toEqual(["oc_alerts"]);
-      expect(second.config.troubleshootingSopDoc).toBe(CONFIG.troubleshootingSopDoc);
-      expect(second.config.attributionRecordRoot).toBe(CONFIG.attributionRecordRoot);
-    } finally {
-      await h.manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
+  it("uses native scan and verified Base ids before launching AI", async () => {
+    const h = harness();
+    const summary = await h.manager.scanNow("prj_1", range);
+    await h.manager.stop();
+    expect(summary).toMatchObject({ matchedCount: 1, failureCount: 0 });
+    expect(h.listChatMessages).toHaveBeenCalledWith("bot-1", "oc_alerts", {
+      start: new Date("2026-09-04T06:00:00Z"),
+      end: new Date("2026-09-04T07:30:00Z"),
+    });
+    expect(h.recordStore.upsertMessage).toHaveBeenCalledOnce();
+    expect(h.publicCommand).not.toHaveBeenCalled();
+    expect(h.manager.listTasks("prj_1")).toEqual([
+      expect.objectContaining({ recordId: "rec_123", resultId: "123", status: "succeeded" }),
+    ]);
+    expect(h.agentOrchestrator.mock.calls[0]?.[0].record.recordId).toBe("rec_123");
+    expect(h.recordStore.markRunning).not.toHaveBeenCalled();
   });
-  it("hands missing stdout with an original checkpoint to recovery without scanning again", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-checkpoint-scan-"));
-    const h = createCollectionOnlyHarness(paseoHome, true);
-    try {
-      const request = { lookbackMinutes: 120, excludeRecentMinutes: 30 };
-      await h.manager.scanNow("prj_1", request);
-      await h.manager.stop();
-      const first = h.scanPublicGroups.mock.calls[0]![0];
-      rmSync(path.join(first.resultDirectory, "group-scan.json"));
-      writeFileSync(
-        path.join(first.resultDirectory, "auto-orchestrator-state.json"),
-        JSON.stringify({ next_action: "dispatch_required" }),
-      );
-      h.updateConfig({
-        chats: [{ chatId: "oc_changed" }],
-        troubleshootingSopDoc: "https://example.com/wiki/changed-sop",
-      });
-      await h.manager.scanNow("prj_1", request);
-      await h.manager.stop();
-      expect(h.scanPublicGroups).toHaveBeenCalledOnce();
-      expect(
-        JSON.parse(readFileSync(path.join(first.resultDirectory, "group-scan.json"), "utf8")),
-      ).toHaveProperty("host_error");
-    } finally {
-      await h.manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
-  });
-  it("never guesses missing original inputs for an old same-window batch", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-old-scan-"));
-    const h = createCollectionOnlyHarness(paseoHome, true);
-    try {
-      const request = { lookbackMinutes: 120, excludeRecentMinutes: 30 };
-      await h.manager.scanNow("prj_1", request);
-      await h.manager.stop();
-      const first = h.scanPublicGroups.mock.calls[0]![0];
-      rmSync(path.join(first.resultDirectory, "group-scan.json"));
-      const file = path.join(
-        paseoHome,
-        "plugins/bamboo-reconciliation-troubleshooter/workflow-requests.json",
-      );
-      const stored = JSON.parse(readFileSync(file, "utf8"));
-      delete stored.entries[0].record.extra.paseoWorkflow.scanInputs;
-      writeFileSync(file, JSON.stringify(stored));
-      h.updateConfig({
-        chats: [{ chatId: "oc_changed" }],
-        troubleshootingSopDoc: "https://example.com/wiki/changed-sop",
-      });
-      await h.manager.scanNow("prj_1", request);
-      await h.manager.stop();
-      expect(h.scanPublicGroups).toHaveBeenCalledOnce();
-      expect(
-        JSON.parse(readFileSync(path.join(first.resultDirectory, "group-scan.json"), "utf8")),
-      ).toMatchObject({ host_error: expect.stringContaining("original paseoWorkflow.scanInputs") });
-    } finally {
-      await h.manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
-  });
-  it("keeps parent prompts on original scope while new-window scans use new groups normally", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-new-groups-"));
-    const h = createCollectionOnlyHarness(paseoHome, true);
-    try {
-      h.scanPublicGroups.mockImplementationOnce(async () => {
-        h.updateConfig({
-          chats: [{ chatId: "oc_changed" }],
-          troubleshootingSopDoc: "https://example.com/wiki/changed-sop",
-        });
-        return {};
-      });
-      await h.manager.scanNow("prj_1", { lookbackMinutes: 120, excludeRecentMinutes: 30 });
-      await h.manager.stop();
-      const prompt = (
-        h.createAgent.mock.calls as unknown as Array<[{ initialPrompt: string }]>
-      )[0]![0].initialPrompt;
-      expect(prompt).toContain(CONFIG.troubleshootingSopDoc);
-      expect(prompt).toContain("oc_alerts");
-      expect(prompt).not.toContain("oc_changed");
-      expect(prompt).not.toContain("changed-sop");
-      await h.manager.scanNow("prj_1", { lookbackMinutes: 60, excludeRecentMinutes: 30 });
-      await h.manager.stop();
-      expect(h.scanPublicGroups).toHaveBeenCalledTimes(2);
-      const second = h.scanPublicGroups.mock.calls[1]![0];
-      expect(second.config.chats.map((chat) => chat.chatId)).toEqual(["oc_changed"]);
-      expect(second.config.troubleshootingSopDoc).toBe("https://example.com/wiki/changed-sop");
-      expect(second.resultDirectory).not.toBe(h.scanPublicGroups.mock.calls[0]![0].resultDirectory);
-    } finally {
-      await h.manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
-  });
-  it("keeps a manual group scan collection-only when automatic troubleshooting is disabled", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-collection-"));
-    const harness = createCollectionOnlyHarness(paseoHome);
-    try {
-      const summary = await harness.manager.scanNow("prj_1", {
-        lookbackMinutes: 120,
-        excludeRecentMinutes: 30,
-      });
-      await harness.manager.stop();
-      expect(summary).toMatchObject({ matchedCount: 1, failureCount: 0 });
-      expect(harness.recordStore.upsertMessage).toHaveBeenCalledWith(
-        expect.objectContaining({ trigger: "manual_scan" }),
-      );
-      expect(harness.listChatMessages).toHaveBeenCalledOnce();
-      expect(harness.scanPublicGroups).not.toHaveBeenCalled();
-      expect(harness.agentOrchestrator).not.toHaveBeenCalled();
-      expect(harness.createAgent).not.toHaveBeenCalled();
-      expect(harness.manager.listTasks("prj_1")).toEqual([
-        expect.objectContaining({ status: "queued", trigger: "manual_scan", attempts: 0 }),
-      ]);
-    } finally {
-      await harness.manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
-  });
-
-  it("still launches an explicitly selected result with automatic troubleshooting disabled", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-manual-result-"));
-    const harness = createCollectionOnlyHarness(paseoHome);
-    try {
-      await harness.manager.scanNow("prj_1", { lookbackMinutes: 120, excludeRecentMinutes: 30 });
-      await harness.manager.stop();
-      expect(await harness.manager.enqueueResultId("prj_1", "456")).toBe(true);
-      await harness.manager.stop();
-      expect(harness.createAgent).toHaveBeenCalledOnce();
-      expect(harness.agentOrchestrator).toHaveBeenCalledWith(
-        expect.objectContaining({
-          record: expect.objectContaining({ resultId: "456" }),
-          item: expect.objectContaining({ trigger: "manual" }),
-        }),
-        undefined,
-      );
-      expect(harness.listChatMessages).toHaveBeenCalledOnce();
-      expect(harness.scanPublicGroups).not.toHaveBeenCalled();
-      expect(harness.manager.listTasks("prj_1")).toHaveLength(2);
-      expect(harness.manager.listTasks("prj_1")).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ resultId: "456", status: "succeeded", trigger: "manual" }),
-          expect.objectContaining({
-            resultId: "123",
-            status: "queued",
-            trigger: "manual_scan",
-            attempts: 0,
-          }),
-        ]),
-      );
-    } finally {
-      await harness.manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
-  });
-
-  it("builds the requested two-hour window while excluding the newest half hour", () => {
-    const now = new Date("2026-09-04T08:00:00.000Z");
-    const window = buildScheduledBambooScanWindow(now, CONFIG);
-    expect(window.start.toISOString()).toBe("2026-09-04T06:00:00.000Z");
-    expect(window.end.toISOString()).toBe("2026-09-04T07:30:00.000Z");
-  });
-
-  it("recognizes interactive Bamboo alarm cards", () => {
-    expect(isBambooAlertMessage("Bamboo 对账报警 result_id=123", "interactive")).toBe(true);
-    expect(isBambooAlertMessage("离线数据质量告警", "interactive")).toBe(true);
-    expect(isBambooAlertMessage("普通聊天消息", "text")).toBe(false);
-  });
-
-  it("routes realtime cards locally and queues the original public group plan without SDK claims", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-test-"));
-    let current = state();
-    const workspaceCwd = path.join(paseoHome, "project");
-    const scanPublicGroups = vi.fn(async () => ({
-      success: true,
-      scan: {
-        groups: [{ group_id: "oc_alerts", scan_status: "succeeded", inserted: 1, skipped: 0 }],
-      },
-      troubleshoot: { awaiting_model_results: [{ result_id: "456" }] },
-    }));
-    const listChatMessages = vi.fn(async () => [
+  it("deduplicates realtime and scanned messages for the same result", async () => {
+    const h = harness();
+    await h.manager.observeIncomingMessage("bot-1", event());
+    await h.manager.stop();
+    h.listChatMessages.mockResolvedValue([
+      event("123", "om-resend"),
+      event("456", "om-2"),
       {
-        eventId: "history:om-2",
-        messageId: "om-2",
-        chatId: "oc_alerts",
-        chatType: "group" as const,
-        messageType: "interactive",
-        threadId: null,
-        rootMessageId: null,
-        openId: null,
-        unionId: null,
-        senderType: "app",
-        displayName: "Bamboo",
-        topicName: "报警",
-        text: "Bamboo 对账报警 result_id=456",
-        createTime: Date.parse("2026-09-04T07:30:00.000Z"),
-      },
-      {
-        eventId: "history:om-unrelated",
-        messageId: "om-unrelated",
-        chatId: "oc_alerts",
-        chatType: "group" as const,
-        messageType: "interactive",
-        threadId: null,
-        rootMessageId: null,
-        openId: null,
-        unionId: null,
-        senderType: "app",
-        displayName: "其他系统",
-        topicName: "报警",
-        text: "其他系统报警，请及时处理",
-        createTime: Date.parse("2026-09-04T07:29:00.000Z"),
+        ...event("789", "om-unrelated"),
+        text: "其他系统报警",
       },
     ]);
-    const createAgent = vi.fn(async () => ({
-      snapshot: { id: "agent-1" },
-      liveSnapshot: { id: "agent-1" },
-      background: true,
-      initialPromptStarted: true,
-      initialPromptError: null,
-    }));
-    const records = new Map<
-      string,
-      Awaited<ReturnType<AlertTroubleshooterRecordStore["getRecord"]>>
-    >();
-    const recordStore: AlertTroubleshooterRecordStore = {
-      upsertMessage: vi.fn(async ({ event, trigger }) => {
-        const resultId = event.text.match(/result_id=(\d+)/u)?.[1] ?? null;
-        const record = {
-          recordId: `rec_${event.messageId}`,
-          uniqueId: resultId ?? `message_id:${event.messageId}`,
-          resultId,
-          tableDate: "20260904",
-          messageId: event.messageId,
-          chatId: event.chatId,
-          chatName: "结算报警群",
-          messageText: event.text,
-          messageTime: new Date(event.createTime ?? 0).toISOString(),
-          trigger,
-        };
-        records.set(record.recordId, record);
-        return record;
-      }),
-      listUnclaimed: vi.fn(async () => []),
-      getRecord: vi.fn(async ({ recordId }) => records.get(recordId) ?? null),
-      markRunning: vi.fn(async () => undefined),
-      markSucceeded: vi.fn(async () => undefined),
-      markFailed: vi.fn(async () => undefined),
-    };
-    const manager = new BambooTroubleshooterManager({
-      paseoHome,
-      pluginService: {
-        listAppProjects: () => [current],
-        configureApp: (_pluginId, _appId, _projectId, _defaultAgent, data) => {
-          current = { ...current, data: { ...current.data, ...data } };
-          return current;
-        },
-      },
-      projectRegistry: {
-        get: async () => ({
-          projectId: "prj_1",
-          rootPath: "/tmp/project",
-          kind: "non_git",
-          displayName: "结算项目",
-          projectKey: null,
-          customName: null,
-          customIconRevision: null,
-          parentProjectId: null,
-          createdAt: "2026-09-04T00:00:00.000Z",
-          updatedAt: "2026-09-04T00:00:00.000Z",
-          archivedAt: null,
-        }),
-      },
-      assistantStore: { get: () => null },
-      teamStore: { get: () => null },
-      recordStore,
-      agentOrchestrator: async (input) => {
-        const agent = await input.launchAgent({
-          stage: "parent_orchestration",
-          title: "Bamboo 对账自动排查",
-          prompt: input.prompt,
-          notifyOnFinish: true,
-          env: input.commandEnvironment as Record<string, string>,
-        });
-        return {
-          agentId: agent.agentId,
-          completion: {
-            status: "succeeded",
-            summary: "排查完成",
-            documentUrl: "https://example.com/wiki/result",
-          },
-        };
-      },
-      createAgent: createAgent as never,
-      waitForAgentCompletion: async () => ({
-        lastMessage:
-          '{"status":"succeeded","summary":"排查完成","feishu_doc_url":"https://example.com/wiki/result"}',
-      }),
-      createProjectWorkspace: async () => ({ workspaceId: "ws-1", cwd: workspaceCwd }),
-      logger: createTestLogger(),
-      now: () => new Date("2026-09-04T08:00:00.000Z"),
-      listChatMessages,
-      scanPublicGroups,
-      resolveCommandEnvironment: () => ({
-        LARK_CLI_APP_ID: "selected-bot",
-        LARK_CLI_APP_SECRET: "test-secret",
-      }),
-    });
-
-    const event = {
-      eventId: "evt-1",
-      messageId: "om-1",
-      chatId: "oc_alerts",
-      chatType: "group",
-      messageType: "interactive",
-      threadId: null,
-      rootMessageId: null,
-      openId: null,
-      unionId: null,
-      senderType: "app",
-      displayName: "Bamboo",
-      topicName: "报警",
-      text: "Bamboo 对账报警 result_id=123",
-      createTime: Date.parse("2026-09-04T07:59:00.000Z"),
-    };
-    try {
-      await manager.observeIncomingMessage("bot-1", {
-        ...event,
-        eventId: "evt-unrelated",
-        messageId: "om-unrelated-realtime",
-        displayName: "其他系统",
-        text: "其他系统报警，请及时处理",
-      });
-      await manager.observeIncomingMessage("bot-1", event);
-      await vi.waitFor(() => expect(createAgent).toHaveBeenCalledTimes(1));
-      await manager.observeIncomingMessage("bot-1", event);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      expect(recordStore.upsertMessage).not.toHaveBeenCalled();
-      expect(recordStore.markRunning).not.toHaveBeenCalled();
-      expect(createAgent).toHaveBeenCalledTimes(1);
-      expect(createAgent.mock.calls[0]?.[0]).toMatchObject({
-        provider: "codex/gpt-5.6",
-        cwd: workspaceCwd,
-        workspaceId: "ws-1",
-        background: true,
-        notifyOnFinish: true,
-        env: { LARK_CLI_APP_ID: "selected-bot", LARK_CLI_APP_SECRET: "test-secret" },
-      });
-      const realtime = buildRealtimeBambooScanWindow(
-        new Date("2026-09-04T08:00:00.000Z"),
-        event.createTime,
-      );
-      expect(realtime.start.toISOString()).toBe("2026-09-04T07:49:00.000Z");
-      expect(realtime.end.toISOString()).toBe("2026-09-04T08:00:00.000Z");
-
-      manager.start();
-      await vi.waitFor(() =>
-        expect(manager.listTasks("prj_1").map(taskStatusAndError)).toEqual([
-          { status: "succeeded", error: null },
-          { status: "succeeded", error: null },
-        ]),
-      );
-      expect(createAgent).toHaveBeenCalledTimes(2);
-      expect(scanPublicGroups).toHaveBeenCalledOnce();
-      expect(scanPublicGroups).toHaveBeenCalledWith(
-        expect.objectContaining({
-          cwd: workspaceCwd,
-          window: {
-            start: new Date("2026-09-04T06:00:00.000Z"),
-            end: new Date("2026-09-04T07:30:00.000Z"),
-          },
-          commandEnvironment: {
-            LARK_CLI_APP_ID: "selected-bot",
-            LARK_CLI_APP_SECRET: "test-secret",
-          },
-        }),
-      );
-      expect(listChatMessages).not.toHaveBeenCalled();
-      expect(recordStore.upsertMessage).not.toHaveBeenCalled();
-      expect(recordStore.listUnclaimed).not.toHaveBeenCalled();
-      expect(recordStore.markRunning).not.toHaveBeenCalled();
-      const parentInput = createAgent.mock.calls[1]?.[0] as { initialPrompt?: string } | undefined;
-      const parentPrompt = parentInput?.initialPrompt ?? "";
-      expect(parentPrompt).toContain("guide alarms-troubleshoot-closed");
-      expect(parentPrompt).not.toContain("test-secret");
-    } finally {
-      await manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
+    await h.manager.scanNow("prj_1", range);
+    await h.manager.stop();
+    expect(h.records.size).toBe(2);
+    expect(h.createAgent).toHaveBeenCalledTimes(2);
+    expect(h.manager.listTasks("prj_1")).toHaveLength(2);
+    expect(h.publicCommand).not.toHaveBeenCalled();
   });
-
-  it("keeps an overlapping scan window so newer records cannot hide an older missed alert", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-bamboo-scan-test-"));
-    let current = {
-      ...state(),
-      data: {
-        bambooTroubleshooter: {
-          ...CONFIG,
-          troubleshootingEnabled: false,
-          chats: [
-            { chatId: "oc_failed", name: "失败群" },
-            { chatId: "oc_ok", name: "正常群" },
-          ],
-        },
-      },
-    };
-    const listChatMessages = vi.fn(async (_botId: string, chatId: string) => {
-      if (chatId === "oc_failed") throw new Error("临时网络错误");
-      return [];
+  it("never starts AI after a Base insertion or readback failure", async () => {
+    const h = harness();
+    vi.mocked(h.recordStore.upsertMessage).mockRejectedValue(new Error("Base readback failed"));
+    const summary = await h.manager.scanNow("prj_1", range);
+    await h.manager.stop();
+    expect(summary.failureCount).toBe(1);
+    expect(h.createAgent).not.toHaveBeenCalled();
+    expect(h.agentOrchestrator).not.toHaveBeenCalled();
+    expect(h.manager.listTasks("prj_1")).toEqual([
+      expect.objectContaining({
+        status: "failed",
+        error: expect.stringContaining("Base readback failed"),
+      }),
+    ]);
+  });
+  it("substitutes plugin and Project variables in the actual Agent prompt", async () => {
+    const h = harness();
+    const configDirectory = path.join(h.home, "projects", "prj_1");
+    mkdirSync(configDirectory, { recursive: true });
+    writeFileSync(
+      path.join(configDirectory, "paseo.json"),
+      JSON.stringify({ project: { variables: { ownerName: "settlement" } } }),
+    );
+    h.updateConfig({
+      promptTemplate:
+        "owner={{owner_name}} project={{project_id}} record={{record_id}} result={{result_id}} chat={{chat_name}} message={{message_text}} SOP={{troubleshooting_sop_doc}} space={{target_space_id}} parent={{parent_wiki_token}}",
     });
-    const recordStore = {
-      upsertMessage: vi.fn(),
-      listUnclaimed: vi.fn(async () => []),
-      getRecord: vi.fn(),
-      getRecordByUniqueId: vi.fn(),
-      markRunning: vi.fn(),
-      markSucceeded: vi.fn(),
-      markPaused: vi.fn(),
-      markFailed: vi.fn(),
-      getLatestMessageTimeByChat: vi.fn(async ({ chatId }: { chatId: string }) =>
-        chatId === "oc_ok" ? Date.parse("2026-09-04T07:00:00.000Z") : null,
-      ),
-    } satisfies AlertTroubleshooterRecordStore;
-    const manager = new BambooTroubleshooterManager({
-      paseoHome,
-      pluginService: {
-        listAppProjects: () => [current],
-        configureApp: (_pluginId, _appId, _projectId, _defaultAgent, data) => {
-          current = { ...current, data: { ...current.data, ...data } };
-          return current;
-        },
-      },
-      projectRegistry: {
-        get: async () => ({
-          projectId: "prj_1",
-          rootPath: "/tmp/project",
-          kind: "non_git",
-          displayName: "结算项目",
-          projectKey: null,
-          customName: null,
-          customIconRevision: null,
-          parentProjectId: null,
-          createdAt: "2026-09-04T00:00:00.000Z",
-          updatedAt: "2026-09-04T00:00:00.000Z",
-          archivedAt: null,
-        }),
-      },
-      assistantStore: { get: () => null },
-      teamStore: { get: () => null },
-      recordStore,
-      createAgent: vi.fn() as never,
-      createProjectWorkspace: async () => ({ workspaceId: "ws-1", cwd: "/tmp/project" }),
-      logger: createTestLogger(),
-      now: () => new Date("2026-09-04T08:00:00.000Z"),
-      listChatMessages,
+    await h.manager.scanNow("prj_1", range);
+    await h.manager.stop();
+    const prompt = h.createAgent.mock.calls[0]?.[0].initialPrompt;
+    expect(prompt).toContain(
+      "owner=settlement project=prj_1 record=rec_123 result=123 chat=结算报警群",
+    );
+    expect(prompt).toContain(CONFIG.troubleshootingSopDoc);
+    expect(prompt).toContain("space=space_native parent=wiki_daily");
+    expect(prompt).not.toContain("{{");
+  });
+  it("rejects unknown prompt variables before launching AI", async () => {
+    const h = harness();
+    h.updateConfig({ promptTemplate: "处理 {{missing_variable}}" });
+    await h.manager.scanNow("prj_1", range);
+    await h.manager.stop();
+    expect(h.createAgent).not.toHaveBeenCalled();
+    expect(h.manager.listTasks("prj_1")).toEqual([
+      expect.objectContaining({
+        error: expect.stringContaining("missing_variable"),
+      }),
+    ]);
+  });
+  it("collects without automatic execution when troubleshooting is disabled", async () => {
+    const h = harness(false);
+    await h.manager.scanNow("prj_1", range);
+    await h.manager.stop();
+    expect(h.recordStore.upsertMessage).toHaveBeenCalledOnce();
+    expect(h.createAgent).not.toHaveBeenCalled();
+    expect(h.manager.listTasks("prj_1")).toEqual([
+      expect.objectContaining({ status: "queued", attempts: 0 }),
+    ]);
+    expect(await h.manager.enqueueResultId("prj_1", "456")).toBe(true);
+    await h.manager.stop();
+    expect(h.createAgent).toHaveBeenCalledOnce();
+    expect(h.agentOrchestrator.mock.calls[0]?.[0].record.resultId).toBe("456");
+  });
+  it("uses native reads for scheduled scans with an overlapping missed-message window", async () => {
+    const h = harness(false);
+    h.recordStore.getLatestMessageTimeByChat = vi.fn(async () =>
+      Date.parse("2026-09-04T07:20:00Z"),
+    );
+    h.manager.start();
+    await vi.waitFor(() => expect(h.listChatMessages).toHaveBeenCalledOnce());
+    await h.manager.stop();
+    expect(h.listChatMessages.mock.calls[0]?.[2]).toEqual({
+      start: new Date("2026-09-04T06:00:00Z"),
+      end: new Date("2026-09-04T07:30:00Z"),
     });
-
-    try {
-      manager.start();
-      await vi.waitFor(() => expect(listChatMessages).toHaveBeenCalledTimes(2));
-      expect(listChatMessages).toHaveBeenCalledWith("bot-1", "oc_ok", {
-        start: new Date("2026-09-04T06:00:00.000Z"),
-        end: new Date("2026-09-04T07:30:00.000Z"),
-      });
-      expect(recordStore.getLatestMessageTimeByChat).not.toHaveBeenCalled();
-      expect(manager.listTasks("prj_1")).toEqual([
-        expect.objectContaining({
-          trigger: "schedule",
-          status: "failed",
-          error: "扫描飞书群 失败群 失败：临时网络错误",
-        }),
-      ]);
-    } finally {
-      await manager.stop();
-      rmSync(paseoHome, { recursive: true, force: true });
-    }
+    expect(h.createAgent).not.toHaveBeenCalled();
+  });
+  it("polls actual unclaimed Base records as single tasks", async () => {
+    const h = harness();
+    const record = baseRecord(event("456"));
+    h.records.set(record.recordId, record);
+    vi.mocked(h.recordStore.listUnclaimed).mockResolvedValue([record]);
+    h.updateConfig({ schedule: { ...CONFIG.schedule, enabled: false } });
+    h.manager.start();
+    await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledOnce());
+    await h.manager.stop();
+    expect(h.agentOrchestrator.mock.calls[0]?.[0].record).toMatchObject({
+      recordId: "rec_456",
+      resultId: "456",
+    });
+    expect(h.listChatMessages).not.toHaveBeenCalled();
+    expect(h.publicCommand).not.toHaveBeenCalled();
+  });
+  it("builds scheduled and realtime windows and recognizes Bamboo cards", () => {
+    const now = new Date("2026-09-04T08:00:00Z");
+    expect(
+      buildScheduledBambooScanWindow(now, BambooTroubleshooterConfigSchema.parse(CONFIG)),
+    ).toEqual({
+      start: new Date("2026-09-04T06:00:00Z"),
+      end: new Date("2026-09-04T07:30:00Z"),
+    });
+    expect(buildRealtimeBambooScanWindow(now, Date.parse("2026-09-04T07:59:00Z"))).toEqual({
+      start: new Date("2026-09-04T07:49:00Z"),
+      end: now,
+    });
+    expect(isBambooAlertMessage("Bamboo 对账报警 result_id=123", "interactive")).toBe(true);
+    expect(isBambooAlertMessage("其他系统报警", "interactive")).toBe(false);
   });
 });

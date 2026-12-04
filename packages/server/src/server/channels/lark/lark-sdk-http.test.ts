@@ -3,6 +3,17 @@ import type { HttpInstance } from "@larksuiteoapi/node-sdk";
 import { createLarkSdkHttp } from "./lark-sdk-http.js";
 
 describe("Lark isolated SDK HTTP boundary", () => {
+  it("keeps a token acquisition DNS failure diagnosable without retrying POST", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error("private credentials"), { code: "ENOTFOUND" }));
+    const http = createLarkSdkHttp({ request });
+    await expect(http.post("/auth/token", { app_secret: "SECRET" })).rejects.toMatchObject({
+      transportCode: "ENOTFOUND",
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it("removes Axios payload/config from errors before generated SDK helpers can log or propagate them", async () => {
     const unsafe = Object.assign(new Error("Authorization Bearer SECRET private prompt"), {
       config: { data: "private prompt", headers: { Authorization: "Bearer SECRET" } },

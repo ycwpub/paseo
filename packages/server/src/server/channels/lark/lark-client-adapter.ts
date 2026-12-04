@@ -16,6 +16,7 @@ import {
   larkApiResultError,
   mapLarkRequestsWithConcurrency,
   withLarkRateLimitRetry,
+  withLarkReadRetry,
 } from "./lark-api-request.js";
 import { resolveLarkDirectoryUserIdentity } from "./lark-directory-user-resolution.js";
 import { collectLarkPrivateMessageIds } from "./lark-private-message-search-windows.js";
@@ -260,22 +261,24 @@ async function larkGet(
   // Feishu gateways reject that before the OpenAPI handler runs. Use the SDK's
   // generic request path, matching botmux, so GETs are sent without a body while
   // still using the SDK token/cache/auth plumbing.
-  try {
-    return (await (
-      client as unknown as {
-        request(input: unknown, options?: unknown): Promise<unknown>;
-      }
-    ).request(
-      {
-        method: "GET",
-        url,
-        params,
-      },
-      requestOptions,
-    )) as LarkGetResult;
-  } catch (error) {
-    throw describeLarkError(error);
-  }
+  return withLarkReadRetry(async () => {
+    try {
+      return (await (
+        client as unknown as {
+          request(input: unknown, options?: unknown): Promise<unknown>;
+        }
+      ).request(
+        {
+          method: "GET",
+          url,
+          params,
+        },
+        requestOptions,
+      )) as LarkGetResult;
+    } catch (error) {
+      throw describeLarkError(error);
+    }
+  });
 }
 
 function getPageSize(pageSize: number, unlimited: boolean): number {
@@ -857,12 +860,10 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     const client = createClient(config);
     try {
       return await withLarkRateLimitRetry(async () => {
-        const result = await client.request(
-          {
-            method: "GET",
-            url: `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
-            params: { user_id_type: "open_id", with_sender_name: true },
-          },
+        const result = await larkGet(
+          client,
+          `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
+          { user_id_type: "open_id", with_sender_name: true },
           lark.withUserAccessToken(userAccessToken),
         );
         assertSuccess(result);

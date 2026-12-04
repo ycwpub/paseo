@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { OfficialLarkChannelClientAdapter } from "./lark-client-adapter.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
@@ -65,8 +65,113 @@ beforeEach(() => {
 function adapter() {
   return new OfficialLarkChannelClientAdapter({ logger: pino({ level: "silent" }) });
 }
+afterEach(() => vi.useRealTimers());
 
 describe("Official adapter transport and callback wiring", () => {
+  it("recovers user source-message reads without changing their authorization", async () => {
+    vi.useFakeTimers();
+    const source = { message_id: "om-user", chat_id: "oc-1" };
+    sdk.request
+      .mockRejectedValueOnce(Object.assign(new Error("getaddrinfo failed"), { code: "ENOTFOUND" }))
+      .mockResolvedValueOnce({ code: 0, data: { items: [source] } });
+    const result = adapter()
+      .getMessageAsUser(config, "om-user", "user-token")
+      .catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toEqual(source);
+    expect(sdk.request).toHaveBeenCalledTimes(2);
+    expect(sdk.request.mock.calls.every((call) => call[1]?.userAccessToken === "user-token")).toBe(
+      true,
+    );
+    expect(sdk.request.mock.calls[1]![0]).toMatchObject({
+      method: "GET",
+      url: "/open-apis/im/v1/messages/om-user",
+      params: { user_id_type: "open_id", with_sender_name: true },
+    });
+  });
+
+  it("preserves provider reset waiting when a user source-message read is rate limited", async () => {
+    vi.useFakeTimers();
+    const source = { message_id: "om-user" };
+    sdk.request
+      .mockRejectedValueOnce({
+        response: {
+          data: { code: 99991400 },
+          headers: { "x-ogw-ratelimit-reset": "2" },
+        },
+      })
+      .mockResolvedValueOnce({ code: 0, data: { items: [source] } });
+    const result = adapter()
+      .getMessageAsUser(config, "om-user", "user-token")
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(sdk.request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual(source);
+    expect(sdk.request).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers a bot group listing after transient DNS failure", async () => {
+    vi.useFakeTimers();
+    sdk.request
+      .mockRejectedValueOnce(Object.assign(new Error("getaddrinfo failed"), { code: "ENOTFOUND" }))
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ chat_id: "oc-1", name: "group" }] },
+      });
+    const result = adapter()
+      .listBotChats(config)
+      .catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toEqual([{ chatId: "oc-1", groupId: "oc-1", name: "group" }]);
+    expect(sdk.request).toHaveBeenCalledTimes(2);
+    expect(sdk.request.mock.calls[1]![0]).toMatchObject({
+      method: "GET",
+      url: "/open-apis/im/v1/chats",
+    });
+    expect(sdk.request.mock.calls[1]![0]).not.toHaveProperty("data");
+  });
+
+  it("retries only the failed message page and keeps the same user identity", async () => {
+    vi.useFakeTimers();
+    sdk.request
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { items: [{ message_id: "om-1" }], page_token: "next" },
+      })
+      .mockRejectedValueOnce(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }))
+      .mockResolvedValueOnce({ code: 0, data: { items: [{ message_id: "om-2" }] } });
+    const result = adapter()
+      .listChatMessagesAsUser(config, "oc-1", { pageSize: 0 }, "user-token")
+      .catch((error: unknown) => error);
+    await vi.runAllTimersAsync();
+    expect(await result).toEqual([{ message_id: "om-1" }, { message_id: "om-2" }]);
+    expect(sdk.request).toHaveBeenCalledTimes(3);
+    expect(sdk.request.mock.calls.map((call) => call[0].params.page_token)).toEqual([
+      undefined,
+      "next",
+      "next",
+    ]);
+    expect(sdk.request.mock.calls.every((call) => call[1]?.userAccessToken === "user-token")).toBe(
+      true,
+    );
+  });
+
+  it("does not retry a message send after an uncertain connection reset", async () => {
+    sdk.request.mockRejectedValue(
+      Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+    );
+    await expect(
+      adapter().sendMessage(config, {
+        chatId: "oc-1",
+        msgType: "text",
+        content: "private prompt",
+        uuid: "stable-uuid",
+      }),
+    ).rejects.toMatchObject({ transportCode: "ECONNRESET" });
+    expect(sdk.request).toHaveBeenCalledTimes(1);
+  });
+
   const relayInput = {
     name: "袁昌旺, 王旭宇",
     authorizedUserOpenId: "ou-owner",

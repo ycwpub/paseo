@@ -98,6 +98,16 @@ replacement-safe policy skips, stream cleanup, and sensitive SDK logging.
 SDK `Client`, `WSClient`, and `EventDispatcher` use isolated loggers with numeric-only summaries and
 a per-client HTTP error sanitizer. The SDK's shared HTTP object is never mutated.
 
+The sanitizer retains only allowlisted transport error codes, valid HTTP status, numeric Lark API
+code, bounded log ID, and retry timing. DNS failures show `DNS 解析失败 (ENOTFOUND)` rather than an
+undifferentiated `Lark request failed`; raw Axios requests, response messages, credentials, and
+causes remain excluded. Repeated SDK/adapter wrapping preserves these diagnostic fields.
+The adapter's generic GET boundary retries transient DNS, connection, timeout, and HTTP
+408/502/503/504 failures at most three times, waiting 500 then 1,000 ms. Each retry repeats only the
+failed page with the original request identity and includes token acquisition for that read.
+Known API failures, authorization failures, cancellation, and certificate errors are not retried.
+Write operations retain their existing delivery and retry semantics.
+
 Live Lark CardKit scopes, card form rendering, recall delivery and remote UUID deduplication still
 require an opt-in real bot test; unit tests use the transport boundary, not a remote Lark account.
 This work does not restart the daemon.

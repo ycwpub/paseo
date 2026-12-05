@@ -72,11 +72,11 @@ substantially changed.
 ## Upstream-owned file budget
 
 The branch target is at most 100 conflict-bearing paths that already existed at the fixed upstream
-baseline `c174f475c8157f9b19e3427cf3a313b4837f4fd4`.
+baseline `b1bb1611334f399a45c3d3fc4df34083d22ec955`.
 
 The overlay migration exposed 264 legacy conflict-bearing paths. On 2026-12-03, the repository
 owner explicitly authorized continuing at the existing 273-path debt and deferring consolidated
-cleanup. On 2026-12-05, after merging main (`c174f475c`) into `feature_paseo`, the owner authorized
+cleanup. On 2026-12-05, after merging main (`b1bb16113`) into `feature_paseo`, the owner authorized
 freezing the debt at 356 conflict-bearing paths and deferring consolidated cleanup. The checker
 therefore uses 356 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the existing debt; new upstream-owned paths must still

@@ -2490,7 +2490,7 @@ export class LarkChannelService {
       workspaceId: target.workspaceId ?? undefined,
       projectId: target.projectId ?? undefined,
       labels: target.labels,
-      background: true,
+      background: false,
       notifyOnFinish: false,
       promptFailure: "throw",
     });

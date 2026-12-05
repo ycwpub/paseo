@@ -358,6 +358,9 @@ The editor selects a Provider/model and an optional Assistant or Team, then bind
 Project or creates a directoryless Project named after the processor; failed saves roll back that
 new Project. Group scan and context-read failures are persisted as failed tasks instead of being
 left only in logs.
+Listener, scan, and retry Agents and newly created workspaces are foreground by default, so the
+selected Project shows them without background discovery. Existing workspace visibility and
+historical background Agent flags remain unchanged.
 Processors reuse the substitute audience rule groups, question allow/deny policies, and active
 time ranges. Group and user blacklists take precedence; configured audience whitelists must
 match both conversation and sender rules. New processors start with an explicit empty audience

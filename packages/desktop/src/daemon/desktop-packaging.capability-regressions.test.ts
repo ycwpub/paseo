@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +16,10 @@ function writeExecutable(filePath: string, contents: string): void {
   writeFileSync(filePath, contents, "utf8");
   chmodSync(filePath, 0o755);
 }
-function createFakeMacBundle(options: { includeHelper: boolean; appName?: string }): {
+function createFakeMacBundle(options: {
+  includeHelper: boolean;
+  appName?: string;
+}): {
   root: string;
   shimPath: string;
 } {
@@ -26,7 +36,7 @@ function createFakeMacBundle(options: { includeHelper: boolean; appName?: string
     `${appName} Helper (Plugin).app`,
     "Contents",
     "MacOS",
-    `${appName} Helper (Plugin)`,
+    `${appName} Helper (Plugin)`
   );
   mkdirSync(dirname(shimPath), { recursive: true });
   mkdirSync(dirname(mainPath), { recursive: true });
@@ -42,7 +52,7 @@ function createFakeMacBundle(options: { includeHelper: boolean; appName?: string
         'printf "helper env=%s/%s cli=%s\\n" "$ELECTRON_RUN_AS_NODE" "$PASEO_NODE_ENV" "$PASEO_CLI"',
         'printf "args=%s\\n" "$*"',
         "",
-      ].join("\n"),
+      ].join("\n")
     );
   }
   return { root, shimPath };
@@ -50,9 +60,14 @@ function createFakeMacBundle(options: { includeHelper: boolean; appName?: string
 describe("desktop packaging", () => {
   it("launches the packaged macOS CLI through a product-name-specific Plugin Helper", () => {
     if (process.platform === "win32") return;
-    const bundle = createFakeMacBundle({ includeHelper: true, appName: "Paseo-Feishu-Test" });
+    const bundle = createFakeMacBundle({
+      includeHelper: true,
+      appName: "Paseo-Feishu-Test",
+    });
     try {
-      const result = spawnSync(bundle.shimPath, ["--version"], { encoding: "utf8" });
+      const result = spawnSync(bundle.shimPath, ["--version"], {
+        encoding: "utf8",
+      });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("helper env=1/production");
       expect(result.stdout).toContain("@getpaseo/cli/dist/index.js");

@@ -1,5 +1,6 @@
 import { execSync } from "child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -506,7 +507,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     larkChannelService: options.larkChannelService,
     bytedcliLarkAuthService: options.bytedcliLarkAuthService,
-    scopes: options.scopes ?? ["*"],
+    scopes: options.scopes,
   };
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
@@ -624,6 +625,62 @@ describe("Lark substitute mode main Session routing", () => {
 });
 
 describe("session authorization scopes", () => {
+  test("scope changes preserve semantic permissions and source-targeted denial replies", async () => {
+    const source = {};
+    const messages: SessionOutboundMessage[] = [];
+    const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+    const session = createSessionForTest({
+      messages,
+      targetedMessages,
+      permissions: ["hub.execute"],
+      scopes: [],
+    });
+    const ping = { type: "ping", requestId: "scope-denied", clientSentAt: 1 } as const;
+
+    await session.handleMessage(ping, source);
+    session.setScopes(["*"]);
+    await session.handleMessage({ ...ping, requestId: "permission-denied" }, source);
+    expect(messages).toEqual([]);
+    expect(targetedMessages).toEqual(
+      ["scope-denied", "permission-denied"].map((requestId) => ({
+        source,
+        message: {
+          type: "rpc_error",
+          payload: {
+            requestId,
+            requestType: "ping",
+            error: "Session is not authorized for ping",
+            code: "access_denied",
+          },
+        },
+      })),
+    );
+
+    session.setPermissions(OWNER_PERMISSIONS);
+    session.setScopes(["ping"]);
+    targetedMessages.length = 0;
+    await session.handleMessage({ ...ping, requestId: "response-denied" }, source);
+    expect(targetedMessages).toEqual([]);
+    session.setScopes(["ping", "pong"]);
+    await session.handleMessage({ ...ping, requestId: "allowed" }, source);
+    expect(targetedMessages).toEqual([
+      {
+        source,
+        message: {
+          type: "pong",
+          payload: {
+            requestId: "allowed",
+            clientSentAt: 1,
+            serverReceivedAt: expect.any(Number),
+            serverSentAt: expect.any(Number),
+          },
+        },
+      },
+    ]);
+    expect(messages).toEqual([]);
+    await session.cleanup();
+  });
+
   test("routes named-agent validation through the session source", async () => {
     const messages: SessionOutboundMessage[] = [];
     const providers = createProviderSnapshotManagerStub();
@@ -1745,6 +1802,7 @@ test("push token registration can be revoked by the connected client", async () 
     type: "client_heartbeat",
     deviceType: "mobile",
     focusedAgentId: null,
+      focusedTerminalId: null,
     lastActivityAt: "2026-08-10T00:00:00.000Z",
     appVisible: false,
   });
@@ -1785,6 +1843,7 @@ test("push token revocation only acknowledges durable removal", async () => {
     type: "client_heartbeat",
     deviceType: "mobile",
     focusedAgentId: null,
+      focusedTerminalId: null,
     lastActivityAt: "2026-08-10T00:00:00.000Z",
     appVisible: false,
   });
@@ -2007,6 +2066,7 @@ function createWorkspaceGitSnapshot(
     },
     forge: {
       featuresEnabled: false,
+      authState: "authenticated",
       pullRequest: null,
       error: null,
       ...overrides?.forge,
@@ -3096,11 +3156,11 @@ describe("session checkout pull request merge", () => {
     const github = {
       invalidate: vi.fn(),
       mergePullRequest: vi.fn(
-        async (input: { status?: { forgeSpecific?: { mergeStateStatus?: string | null } } }) => {
+        async (input: Parameters<GitHubService["mergePullRequest"]>[0]) => {
           if (input.status?.forgeSpecific?.mergeStateStatus === "BLOCKED") {
             throw new Error("GitHub does not report this pull request as ready for direct merge");
           }
-          return { success: true };
+          return { success: true as const };
         },
       ),
     };
@@ -3310,9 +3370,9 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      enablePullRequestAutoMerge: vi.fn(async (input) => {
+      enablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["enablePullRequestAutoMerge"]>[0]) => {
         assertPullRequestAutoMergeEnableReady(input);
-        return { success: true };
+        return { success: true as const };
       }),
     };
     const workspaceGitService = {
@@ -3372,9 +3432,9 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      disablePullRequestAutoMerge: vi.fn(async (input) => {
+      disablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
         assertPullRequestAutoMergeDisableReady(input);
-        return { success: true };
+        return { success: true as const };
       }),
     };
     const workspaceGitService = {
@@ -3487,9 +3547,9 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      enablePullRequestAutoMerge: vi.fn(async (input) => {
+      enablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["enablePullRequestAutoMerge"]>[0]) => {
         assertPullRequestAutoMergeEnableReady(input);
-        return { success: true };
+        return { success: true as const };
       }),
     };
     const workspaceGitService = {
@@ -3548,9 +3608,9 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      disablePullRequestAutoMerge: vi.fn(async (input) => {
+      disablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
         assertPullRequestAutoMergeDisableReady(input);
-        return { success: true };
+        return { success: true as const };
       }),
     };
     const workspaceGitService = {
@@ -3608,9 +3668,9 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      disablePullRequestAutoMerge: vi.fn(async (input) => {
+      disablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
         assertPullRequestAutoMergeDisableReady(input);
-        return { success: true };
+        return { success: true as const };
       }),
     };
     const workspaceGitService = {
@@ -3824,7 +3884,11 @@ describe("session checkout status handling", () => {
         aheadBehind: { ahead: 2, behind: 1 },
         aheadOfOrigin: 2,
         behindOfOrigin: 1,
-        upstreamRef: null,
+        upstreamRef: "origin/feature/service",
+        upstreamState: "tracked",
+        pullRemote: "origin",
+        pushRemote: "origin",
+        firstPushRemote: "origin",
         hasRemote: true,
         remoteUrl: "https://github.com/getpaseo/paseo.git",
         isPaseoOwnedWorktree: false,
@@ -4950,13 +5014,7 @@ describe("session pull request timeline handling", () => {
 
   test("emits GitHub check details responses", async () => {
     const messages: unknown[] = [];
-    const checkDetailRequests: Array<{
-      cwd: string;
-      repoOwner: string;
-      repoName: string;
-      checkRunId: number;
-      workflowRunId?: number;
-    }> = [];
+    const checkDetailRequests: Array<Parameters<ForgeService["getCheckDetails"]>[0]> = [];
     const checkDetails: CheckDetails = {
       checkRunId: 12345,
       workflowRunId: 456,
@@ -4976,13 +5034,7 @@ describe("session pull request timeline handling", () => {
         return true;
       },
       async getCheckDetails(request) {
-        checkDetailRequests.push({
-          cwd: request.cwd,
-          repoOwner: request.repoOwner,
-          repoName: request.repoName,
-          checkRunId: request.checkRunId,
-          workflowRunId: request.workflowRunId,
-        });
+        checkDetailRequests.push(request);
         return checkDetails;
       },
     };
@@ -5090,7 +5142,7 @@ describe("schedule dispatch routing", () => {
       .filter(
         (m): m is Extract<SessionOutboundMessage, { type: "rpc_error" }> => m.type === "rpc_error",
       )
-      .find((m) => m.payload.requestId === msg.requestId);
+      .find((m) => "requestId" in msg && m.payload.requestId === msg.requestId);
     expect(routed, `${msg.type} did not route to a handler (silent no-op)`).toBeDefined();
     expect(routed?.payload.code).toBe(code);
   });
@@ -5732,7 +5784,8 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     enabled: true,
     status: "running" as const,
   };
-  const pluginRuntime: NonNullable<SessionOptions["pluginRuntime"]> = {
+  const pluginRuntime = createStub<NonNullable<SessionOptions["pluginRuntime"]>>({
+    subscribeSettings: undefined,
     before: async (_name, request) => {
       return request;
     },
@@ -5764,7 +5817,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     invokePluginRpc: async () => ({ ok: true }),
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
-  };
+  } satisfies Partial<NonNullable<SessionOptions["pluginRuntime"]>>);
   const session = createSessionForTest({ messages, pluginRuntime });
 
   await session.handleMessage({
@@ -5773,7 +5826,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     events: ["status.plugin_catalog_changed"],
   });
   messages.length = 0;
-  await session.handleMessage({ type: "plugin.list.request", requestId: "list" });
+  await session.handleMessage({ type: "plugin.runtime.list.request", requestId: "list" });
   await session.handleMessage({
     type: "plugin.logs.get.request",
     requestId: "logs",
@@ -5802,7 +5855,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
   for (const listener of listeners) listener("example");
 
   expect(messages.map((message) => message.type)).toEqual([
-    "plugin.list.response",
+    "plugin.runtime.list.response",
     "plugin.logs.get.response",
     "plugin.directory.install.response",
     "plugin.reload.response",
@@ -5921,7 +5974,7 @@ test("losing daemon.manage during a plugin RPC withholds its JSON and binary res
 
 test("leaves out the client bundles a catalog request already holds", async () => {
   const messages: SessionOutboundMessage[] = [];
-  const pluginRuntime: NonNullable<SessionOptions["pluginRuntime"]> = {
+  const pluginRuntime = createStub<NonNullable<SessionOptions["pluginRuntime"]>>({
     before: async (_name, request) => request,
     emit: () => {},
     hasWorktreeManager: () => false,
@@ -5953,7 +6006,7 @@ test("leaves out the client bundles a catalog request already holds", async () =
     invokePluginRpc: async () => null,
     listUsageReports: async () => [],
     listLegacyUsage: async () => ({ fetchedAt: "2026-01-01T00:00:00.000Z", providers: [] }),
-  };
+  } satisfies Partial<NonNullable<SessionOptions["pluginRuntime"]>>);
   const session = createSessionForTest({ messages, pluginRuntime });
 
   await session.handleMessage({
@@ -6376,18 +6429,23 @@ describe("project config RPC authorization", () => {
 
   test("write_project_config_request emits stale and write-failed inline domain failures", async () => {
     const staleRoot = makeRoot();
+    const paseoHome = makeRoot();
     writeFileSync(join(staleRoot, "paseo.json"), JSON.stringify({ worktree: { setup: "old" } }));
-    const writeFailedRoot = join(makeRoot(), "not-a-directory");
-    writeFileSync(writeFailedRoot, "file");
+    const writeFailedRoot = makeRoot();
+    const staleProject = createProjectRecord(staleRoot);
+    const writeFailedProject = createProjectRecord(writeFailedRoot);
+    const managedWriteRoot = resolveManagedProjectStorageRoot(paseoHome, writeFailedProject.projectId);
+    mkdirSync(managedWriteRoot, { recursive: true });
     const messages: unknown[] = [];
     const session = createSessionForTest({
       messages,
+      paseoHome,
       projectRegistry: {
         list: vi
           .fn()
           .mockResolvedValue([
-            createProjectRecord(staleRoot),
-            createProjectRecord(writeFailedRoot),
+            staleProject,
+            writeFailedProject,
           ]),
       },
     });
@@ -6399,20 +6457,25 @@ describe("project config RPC authorization", () => {
       config: { worktree: { setup: "new" } },
       expectedRevision: { mtimeMs: 1, size: 1 },
     });
-    await session.handleMessage({
-      type: "write_project_config_request",
-      requestId: "write-failed-1",
-      repoRoot: writeFailedRoot,
-      config: { worktree: { setup: "new" } },
-      expectedRevision: null,
-    });
+    chmodSync(managedWriteRoot, 0o555);
+    try {
+      await session.handleMessage({
+        type: "write_project_config_request",
+        requestId: "write-failed-1",
+        repoRoot: writeFailedRoot,
+        config: { worktree: { setup: "new" } },
+        expectedRevision: null,
+      });
+    } finally {
+      chmodSync(managedWriteRoot, 0o755);
+    }
 
     expect(messages).toEqual([
       {
         type: "write_project_config_response",
         payload: {
           requestId: "stale-1",
-          repoRoot: staleRoot,
+          repoRoot: resolveManagedProjectStorageRoot(paseoHome, staleProject.projectId),
           ok: false,
           error: {
             code: "stale_project_config",
@@ -6427,7 +6490,7 @@ describe("project config RPC authorization", () => {
         type: "write_project_config_response",
         payload: {
           requestId: "write-failed-1",
-          repoRoot: writeFailedRoot,
+          repoRoot: managedWriteRoot,
           ok: false,
           error: { code: "write_failed" },
         },

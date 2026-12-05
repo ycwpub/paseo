@@ -19,6 +19,9 @@ export function toPersistedAgentRecord(
   options?: PersistedAgentProjectionOptions,
 ): StoredAgentRecord {
   const record = toStoredAgentRecord(agent, options);
+  if (agent.features) record.features = agent.features;
+  if (agent.config.featureValues)
+    record.config = { ...record.config, featureValues: agent.config.featureValues };
   const { writableProjectDirectories, readOnlyProjectDirectories } =
     readProjectDirectoryAgentConfig(agent.config);
 

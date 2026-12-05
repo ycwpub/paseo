@@ -3,6 +3,7 @@ import type {
   DiffCell,
   DiffCharacterPosition,
   DiffDocumentModel,
+  DiffFragment,
   DiffHit,
   DiffSelection,
 } from "./types";
@@ -33,12 +34,7 @@ export function hitTestDiffDocument(input: {
     localX - file.gutterWidth - CODE_LEFT_PADDING + input.horizontalOffset,
   );
   const textY = input.documentY - row.top;
-  const sourceOffset = characterOffsetAtPoint({
-    cell,
-    x: contentX,
-    y: textY,
-    lineHeight: input.model.lineHeight,
-  });
+  const point = { cell, x: contentX, y: textY, lineHeight: input.model.lineHeight };
   return {
     kind: "cell",
     target: cell.reviewTarget,
@@ -47,8 +43,9 @@ export function hitTestDiffDocument(input: {
       rowIndex: row.index,
       cellIndex,
       side: cell.reviewTarget?.side ?? (cellIndex === 0 ? "old" : "new"),
-      sourceOffset,
+      sourceOffset: characterOffsetAtPoint(point),
     },
+    graphemeOffset: graphemeOffsetAtPoint(point),
   };
 }
 
@@ -58,11 +55,7 @@ export function characterOffsetAtPoint(input: {
   y: number;
   lineHeight: number;
 }): number {
-  const fragmentIndex = Math.min(
-    input.cell.fragments.length - 1,
-    Math.max(0, Math.floor(input.y / input.lineHeight)),
-  );
-  const fragment = input.cell.fragments[fragmentIndex];
+  const fragment = fragmentAtPoint(input);
   if (!fragment) return 0;
   let width = 0;
   for (const grapheme of fragment.graphemes) {
@@ -70,6 +63,36 @@ export function characterOffsetAtPoint(input: {
     width += grapheme.width;
   }
   return fragment.end;
+}
+
+/** The grapheme under the pointer, unlike `characterOffsetAtPoint`, which snaps to the nearest caret. */
+export function graphemeOffsetAtPoint(input: {
+  cell: DiffCell;
+  x: number;
+  y: number;
+  lineHeight: number;
+}): number {
+  const fragment = fragmentAtPoint(input);
+  if (!fragment) return 0;
+  let width = 0;
+  for (const grapheme of fragment.graphemes) {
+    if (input.x < width + grapheme.width) return grapheme.start;
+    width += grapheme.width;
+  }
+  const lastGrapheme = fragment.graphemes.at(-1);
+  return lastGrapheme ? lastGrapheme.start : fragment.start;
+}
+
+function fragmentAtPoint(input: {
+  cell: DiffCell;
+  y: number;
+  lineHeight: number;
+}): DiffFragment | null {
+  const fragmentIndex = Math.min(
+    input.cell.fragments.length - 1,
+    Math.max(0, Math.floor(input.y / input.lineHeight)),
+  );
+  return input.cell.fragments[fragmentIndex] ?? null;
 }
 
 function rowAtOffset(
@@ -105,7 +128,65 @@ export function selectedSourceText(model: DiffDocumentModel, selection: DiffSele
     .join("\n");
 }
 
-function comparePosition(left: DiffCharacterPosition, right: DiffCharacterPosition): number {
+export function selectCellSource(
+  model: DiffDocumentModel,
+  position: DiffCharacterPosition,
+): DiffSelection {
+  const row = model.rows[position.rowIndex];
+  const cell = row?.kind === "line" ? row.cells[position.cellIndex] : null;
+  const end = cell?.content.length ?? position.sourceOffset;
+  return {
+    anchor: { ...position, sourceOffset: 0 },
+    focus: { ...position, sourceOffset: end },
+  };
+}
+
+export function selectAllSource(
+  model: DiffDocumentModel,
+  preferredPosition?: DiffCharacterPosition,
+): DiffSelection | null {
+  let first: DiffCharacterPosition | null = null;
+  let last: DiffCharacterPosition | null = null;
+  const preferredRow = preferredPosition ? model.rows[preferredPosition.rowIndex] : null;
+  const preferredCell =
+    preferredPosition && preferredRow?.kind === "line"
+      ? preferredRow.cells[preferredPosition.cellIndex]
+      : null;
+  let splitCellIndex: number | null = null;
+  if (model.layout === "split") {
+    const hasNewSource = model.rows.some(
+      (row) => row.kind === "line" && row.cells[1] && row.cells[1].type !== "header",
+    );
+    splitCellIndex = hasNewSource ? 1 : 0;
+    if (preferredPosition && preferredCell && preferredCell.type !== "header") {
+      splitCellIndex = preferredPosition.cellIndex;
+    }
+  }
+  for (const row of model.rows) {
+    if (row.kind !== "line") continue;
+    row.cells.forEach((cell, cellIndex) => {
+      if (!cell || (splitCellIndex !== null && cellIndex !== splitCellIndex)) return;
+      const side = cell.reviewTarget?.side ?? (cellIndex === 0 ? "old" : "new");
+      first ??= {
+        fileIndex: row.fileIndex,
+        rowIndex: row.index,
+        cellIndex,
+        side,
+        sourceOffset: 0,
+      };
+      last = {
+        fileIndex: row.fileIndex,
+        rowIndex: row.index,
+        cellIndex,
+        side,
+        sourceOffset: cell.content.length,
+      };
+    });
+  }
+  return first && last ? { anchor: first, focus: last } : null;
+}
+
+export function comparePosition(left: DiffCharacterPosition, right: DiffCharacterPosition): number {
   return (
     left.rowIndex - right.rowIndex ||
     left.cellIndex - right.cellIndex ||

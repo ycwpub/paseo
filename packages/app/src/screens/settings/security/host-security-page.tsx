@@ -15,8 +15,8 @@ import type {
   ProjectHttpPermissionRuleDraft,
   ProjectToolAuditRuleDraft,
 } from "@/projects/permissions/project-call-permissions-model";
-import { SettingsGroup } from "@/screens/settings/settings-group";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsGroup } from "@/components/settings/headings/settings-group";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import {
   globalSecurityConfigToDraft,

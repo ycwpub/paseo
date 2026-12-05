@@ -88,9 +88,10 @@ describe("refetchProvidersSnapshotOnSelectorOpen", () => {
                 cache,
               });
         await vi.waitFor(() => expect(writeStarted).toBe(true));
-        applyProvidersSnapshotUpdate({
+        const pushing = applyProvidersSnapshotUpdate({
           serverId,
           queryClient,
+          client: createClient(),
           cache,
           message: {
             type: "providers_snapshot_update",
@@ -105,6 +106,7 @@ describe("refetchProvidersSnapshotOnSelectorOpen", () => {
         });
         releaseWrite();
         await reading;
+        await pushing;
         expect(queryClient.getQueryData<GetProvidersSnapshotResult>(queryKey)?.entries).toEqual(
           newEntries,
         );
@@ -162,7 +164,7 @@ describe("refetchProvidersSnapshotOnSelectorOpen", () => {
           snapshotHash: "new-hash",
         },
       };
-      applyProvidersSnapshotUpdate({ serverId, queryClient, message, cache });
+      await applyProvidersSnapshotUpdate({ serverId, queryClient, client: createClient(), message, cache });
       finishRead({
         ...providersSnapshot(oldEntries),
         compactSnapshot: compactProviderSnapshot(oldEntries),

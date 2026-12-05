@@ -1,9 +1,19 @@
-import { EventEmitter } from "node:events";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DaemonInstanceError } from "@getpaseo/server/daemon-control";
+import type {
+  DaemonInstance,
+  startDaemonInstance,
+  stopDaemonInstance,
+} from "@getpaseo/server/daemon-control";
 
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
-import { createDaemonCommandHandlers } from "./daemon-manager";
+import {
+  createDaemonCommandHandlers,
+  isDesktopManagedDaemonRunningSync,
+} from "./daemon-manager";
 
 const originalExecPath = process.execPath;
 const originalResourcesPath = process.resourcesPath;
@@ -24,7 +34,10 @@ const mocks = vi.hoisted(() => ({
     args: [],
     env: {},
   })),
-  spawnProcess: vi.fn(),
+  instance: null as DaemonInstance | null,
+  readDaemonInstance: vi.fn(),
+  startDaemonInstance: vi.fn<typeof startDaemonInstance>(),
+  stopDaemonInstance: vi.fn<typeof stopDaemonInstance>(),
   logInfo: vi.fn(),
   logError: vi.fn(),
   appLogPath: "/tmp/paseo-desktop-daemon-manager-capability-test-main.log",
@@ -53,9 +66,12 @@ vi.mock("electron-log/main", () => ({
   },
 }));
 
-vi.mock("@getpaseo/server", () => ({
+vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   resolvePaseoHome: vi.fn(() => mocks.paseoHome),
-  spawnProcess: mocks.spawnProcess,
+  readDaemonInstance: mocks.readDaemonInstance,
+  startDaemonInstance: mocks.startDaemonInstance,
+  stopDaemonInstance: mocks.stopDaemonInstance,
 }));
 
 vi.mock("../settings/desktop-settings-electron.js", () => ({
@@ -79,22 +95,6 @@ vi.mock("./cli/external.js", () => ({
   runExternalCliTextCommand: mocks.runExternalCliTextCommand,
 }));
 
-type MockChildProcess = EventEmitter & {
-  pid: number;
-  spawnfile: string;
-  spawnargs: string[];
-  unref: ReturnType<typeof vi.fn>;
-};
-
-function createMockChildProcess(): MockChildProcess {
-  const child = new EventEmitter() as MockChildProcess;
-  child.pid = 1234;
-  child.spawnfile = "node";
-  child.spawnargs = ["node", "daemon.js"];
-  child.unref = vi.fn();
-  return child;
-}
-
 function setProcessRuntime(input: { execPath: string; resourcesPath: string }): void {
   Object.defineProperty(process, "execPath", {
     configurable: true,
@@ -116,6 +116,7 @@ function runningStatus(input: {
   pid?: number;
   desktopManaged?: boolean;
   localDaemon?: "running" | "unresponsive";
+  startedAt?: string;
 }) {
   return {
     localDaemon: input.localDaemon ?? "running",
@@ -126,40 +127,68 @@ function runningStatus(input: {
     hostname: "dev-host",
     daemonVersion: input.localDaemon === "unresponsive" ? null : "1.2.3",
     desktopManaged: input.desktopManaged ?? true,
+    startedAt: input.startedAt ?? mocks.instance?.startedAt ?? null,
   };
 }
 
 function mockRestartedDaemon(): void {
   mocks.runExternalCliJsonCommand
     .mockResolvedValueOnce({ action: "stopped" })
-    .mockResolvedValueOnce({
-      localDaemon: "stopped",
-      connectedDaemon: "unreachable",
-      serverId: "",
-    })
     .mockResolvedValueOnce(
       runningStatus({
         serverId: "server-2",
         pid: 8888,
         desktopManaged: true,
+        startedAt: "2026-12-05T00:00:01.000Z",
       }),
     );
-  mocks.spawnProcess.mockReturnValue(createMockChildProcess());
+  mocks.startDaemonInstance.mockImplementation(async (input) => {
+    const instance: DaemonInstance = {
+      pid: 8888,
+      startedAt: "2026-12-05T00:00:01.000Z",
+      hostname: "dev-host",
+      uid: 501,
+      listen: "127.0.0.1:6767",
+      desktopManaged: true,
+    };
+    mocks.instance = instance;
+    input.onAcquired?.(instance);
+    return { instance, spawned: true };
+  });
 }
 
 describe("daemon-manager capability regressions", () => {
   beforeEach(() => {
+    mocks.paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-capability-"));
     mocks.settings = DEFAULT_DESKTOP_SETTINGS;
     mocks.runExternalCliJsonCommand.mockReset();
     mocks.runExternalCliTextCommand.mockReset();
     mocks.createNodeEntrypointInvocation.mockReset();
     mocks.createNodeEntrypointInvocation.mockReturnValue({ command: "node", args: [], env: {} });
-    mocks.spawnProcess.mockReset();
+    mocks.instance = {
+      pid: 7675,
+      startedAt: "2026-12-05T00:00:00.000Z",
+      hostname: "dev-host",
+      uid: 501,
+      listen: "127.0.0.1:6767",
+      desktopManaged: true,
+    };
+    mocks.readDaemonInstance.mockReset();
+    mocks.readDaemonInstance.mockImplementation(async () => mocks.instance);
+    mocks.startDaemonInstance.mockReset();
+    mocks.stopDaemonInstance.mockReset();
+    mocks.stopDaemonInstance.mockImplementation(async (_home, options) => {
+      const instance = mocks.instance!;
+      if (options?.keepTerminals && instance.listen) {
+        await options.requestShutdown?.({ ...instance, listen: instance.listen });
+      }
+      mocks.instance = null;
+      return { action: "stopped", pid: instance.pid, forced: false, usedLifecycleRpc: true };
+    });
     mocks.logInfo.mockReset();
     mocks.logError.mockReset();
     mocks.getElectronLogFile.mockReset();
     mocks.getElectronLogFile.mockReturnValue({ path: mocks.appLogPath });
-    rmSync(mocks.paseoHome, { recursive: true, force: true });
     rmSync(mocks.appLogPath, { force: true });
   });
 
@@ -227,14 +256,16 @@ describe("daemon-manager capability regressions", () => {
       serverId: "server-2",
       status: "running",
     });
-    expect(mocks.spawnProcess).toHaveBeenCalledWith(
-      "node",
-      [],
+    expect(mocks.startDaemonInstance).toHaveBeenCalledWith(
       expect.objectContaining({
-        envOverlay: expect.objectContaining({
-          PASEO_DESKTOP_MANAGED: "1",
-        }),
+        command: "node",
+        args: [],
+        desktopManaged: true,
+        mode: "managed",
       }),
+    );
+    expect(readFileSync(path.join(mocks.paseoHome, "desktop-daemon-build-id"), "utf8")).toBe(
+      "1.2.3|/tmp/Paseo.app/Contents/MacOS/Paseo|/tmp/Paseo.app/Contents/Resources\n",
     );
   });
 
@@ -254,8 +285,8 @@ describe("daemon-manager capability regressions", () => {
         status: "running",
         pid: 8888,
       });
-      const [, , options] = mocks.spawnProcess.mock.calls[0]!;
-      expect(options.envOverlay).not.toHaveProperty("PASEO_LINUX_NETWORK_HELPER_PATH");
+      const [options] = mocks.startDaemonInstance.mock.calls[0]!;
+      expect(options.env).not.toHaveProperty("PASEO_LINUX_NETWORK_HELPER_PATH");
     } finally {
       Object.defineProperty(process, "platform", platform);
     }
@@ -275,7 +306,7 @@ describe("daemon-manager capability regressions", () => {
       serverId: "server-1",
       status: "running",
     });
-    expect(mocks.spawnProcess).not.toHaveBeenCalled();
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
   });
 
   it("does not stop a test-build daemon when a regular desktop app quits", async () => {
@@ -309,7 +340,7 @@ describe("daemon-manager capability regressions", () => {
       status: "running",
     });
     expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledTimes(1);
-    expect(mocks.spawnProcess).not.toHaveBeenCalled();
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
   });
 
   it("restarts an unmarked daemon for test builds when the build id is missing", async () => {
@@ -317,6 +348,7 @@ describe("daemon-manager capability regressions", () => {
       execPath: "/Applications/Paseo-Feishu-Test.app/Contents/MacOS/Paseo-Feishu-Test",
       resourcesPath: "/Applications/Paseo-Feishu-Test.app/Contents/Resources",
     });
+    mocks.instance!.desktopManaged = false;
     mocks.runExternalCliJsonCommand.mockResolvedValueOnce(runningStatus({ desktopManaged: false }));
     mockRestartedDaemon();
 
@@ -324,22 +356,22 @@ describe("daemon-manager capability regressions", () => {
       serverId: "server-2",
       status: "running",
     });
-    expect(mocks.spawnProcess).toHaveBeenCalledWith(
-      "node",
-      [],
+    expect(mocks.startDaemonInstance).toHaveBeenCalledWith(
       expect.objectContaining({
-        envOverlay: expect.objectContaining({
-          PASEO_DESKTOP_MANAGED: "1",
-        }),
+        command: "node",
+        args: [],
+        desktopManaged: true,
+        mode: "managed",
       }),
     );
   });
 
-  it("force-stops an unmarked unresponsive daemon for test builds before starting", async () => {
+  it("stops the captured unmarked unresponsive daemon for test builds before starting", async () => {
     setProcessRuntime({
       execPath: "/Applications/Paseo-Feishu-Test.app/Contents/MacOS/Paseo-Feishu-Test",
       resourcesPath: "/Applications/Paseo-Feishu-Test.app/Contents/Resources",
     });
+    mocks.instance!.desktopManaged = false;
     mocks.runExternalCliJsonCommand.mockResolvedValueOnce(
       runningStatus({
         desktopManaged: false,
@@ -355,5 +387,149 @@ describe("daemon-manager capability regressions", () => {
     expect(mocks.createNodeEntrypointInvocation).toHaveBeenCalledWith(
       expect.objectContaining({ args: [] }),
     );
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledWith(
+      mocks.paseoHome,
+      expect.objectContaining({
+        instance: expect.objectContaining({ pid: 7675 }),
+        keepTerminals: process.platform !== "win32",
+      }),
+    );
+  });
+
+  it("does not claim or automatically stop a daemon launched by another desktop session", async () => {
+    mocks.runExternalCliJsonCommand.mockResolvedValue(runningStatus({}));
+    const handlers = createDaemonCommandHandlers();
+
+    await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({
+      status: "running",
+      ownedByDesktop: false,
+    });
+    await expect(handlers.stop_desktop_daemon({ reason: "quit" })).resolves.toMatchObject({
+      status: "running",
+    });
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+    expect(isDesktopManagedDaemonRunningSync()).toBe(false);
+  });
+
+  it("rejects stale stop confirmation when the same PID has a different start time", async () => {
+    const handlers = createDaemonCommandHandlers();
+    const confirmed = { pid: mocks.instance!.pid, startedAt: "2025-01-01T00:00:00.000Z" };
+
+    await expect(handlers.stop_desktop_daemon(confirmed)).rejects.toThrow(
+      "Daemon changed since confirmation",
+    );
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+
+    await expect(
+      handlers.stop_desktop_daemon({
+        pid: mocks.instance!.pid,
+        startedAt: mocks.instance!.startedAt,
+      }),
+    ).resolves.toMatchObject({ status: "stopped" });
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledWith(
+      mocks.paseoHome,
+      expect.objectContaining({ instance: expect.objectContaining({ pid: confirmed.pid }) }),
+    );
+  });
+
+  it("retains ownership of a not-ready launch and rejects a replaced PID lock", async () => {
+    mocks.instance = null;
+    mocks.startDaemonInstance.mockImplementation(async (input) => {
+      const instance: DaemonInstance = {
+        pid: process.pid,
+        startedAt: "2026-12-05T00:00:02.000Z",
+        hostname: "dev-host",
+        uid: 501,
+        desktopManaged: true,
+      };
+      mocks.instance = instance;
+      input.onAcquired?.(instance);
+      throw new DaemonInstanceError("DAEMON_NOT_READY", "Not ready");
+    });
+    mocks.runExternalCliJsonCommand.mockImplementation(async () => ({
+      ...runningStatus({ pid: process.pid }),
+      localDaemon: "not_ready",
+      connectedDaemon: "unreachable",
+      listen: null,
+    }));
+    const handlers = createDaemonCommandHandlers();
+
+    await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({
+      status: "starting",
+      pid: process.pid,
+      ownedByDesktop: true,
+    });
+    const instance = mocks.instance!;
+    const lockPath = path.join(mocks.paseoHome, "paseo.pid");
+    writeFileSync(lockPath, JSON.stringify(instance));
+    expect(isDesktopManagedDaemonRunningSync()).toBe(true);
+    writeFileSync(lockPath, JSON.stringify({ ...instance, startedAt: "replacement" }));
+    expect(isDesktopManagedDaemonRunningSync()).toBe(false);
+    writeFileSync(lockPath, JSON.stringify(instance));
+
+    await expect(handlers.stop_desktop_daemon({ reason: "quit" })).resolves.toMatchObject({
+      status: "stopped",
+    });
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledWith(
+      mocks.paseoHome,
+      expect.objectContaining({ instance, keepTerminals: false }),
+    );
+  });
+
+  it("does not stamp its build ID onto a supervisor replaced during startup", async () => {
+    mocks.instance = null;
+    mocks.startDaemonInstance.mockImplementation(async (input) => {
+      const acquired: DaemonInstance = {
+        pid: 8888,
+        startedAt: "2026-12-05T00:00:02.000Z",
+        hostname: "dev-host",
+        uid: 501,
+        listen: "127.0.0.1:6799",
+        desktopManaged: true,
+      };
+      input.onAcquired?.(acquired);
+      mocks.instance = { ...acquired, startedAt: "2026-12-05T00:00:03.000Z" };
+      return { instance: mocks.instance, spawned: false };
+    });
+    mocks.runExternalCliJsonCommand.mockImplementation(async () =>
+      runningStatus({ pid: 8888 }),
+    );
+
+    const handlers = createDaemonCommandHandlers();
+    await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({
+      status: "running",
+      ownedByDesktop: false,
+    });
+    expect(existsSync(path.join(mocks.paseoHome, "desktop-daemon-build-id"))).toBe(false);
+    await expect(handlers.stop_desktop_daemon({ reason: "quit" })).resolves.toMatchObject({
+      status: "running",
+    });
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+  });
+
+  it("checks the live lock before stamping even when the CLI status predates replacement", async () => {
+    mocks.instance = null;
+    mocks.startDaemonInstance.mockImplementation(async (input) => {
+      const acquired: DaemonInstance = {
+        pid: 8888,
+        startedAt: "2026-12-05T00:00:02.000Z",
+        hostname: "dev-host",
+        uid: 501,
+        listen: "127.0.0.1:6799",
+        desktopManaged: true,
+      };
+      mocks.instance = acquired;
+      input.onAcquired?.(acquired);
+      return { instance: acquired, spawned: true };
+    });
+    mocks.runExternalCliJsonCommand.mockImplementation(async () => {
+      const status = runningStatus({ pid: 8888 });
+      mocks.instance = { ...mocks.instance!, startedAt: "2026-12-05T00:00:03.000Z" };
+      return status;
+    });
+
+    await createDaemonCommandHandlers().start_desktop_daemon();
+    expect(existsSync(path.join(mocks.paseoHome, "desktop-daemon-build-id"))).toBe(false);
   });
 });

@@ -1,4 +1,5 @@
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
+import type { DaemonTarget } from "../../utils/daemon-target.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
 import type {
   CreateScheduleInput,
@@ -11,7 +12,7 @@ import type {
   UpdateScheduleNewAgentConfig,
 } from "./types.js";
 import { parseDuration } from "../../utils/duration.js";
-import { resolveProviderAndModel } from "../../utils/provider-model.js";
+import { parseModelOption, resolveProviderAndModel } from "../../utils/provider-model.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
 import {
   buildBashConfigPatch,
@@ -27,13 +28,13 @@ export interface ScheduleCommandOptions extends CommandOptions {
 }
 
 export async function connectScheduleClient(
-  host: string | undefined,
+  target: DaemonTarget,
 ): Promise<{ client: ScheduleDaemonClient; host: string }> {
-  const resolvedHost = getDaemonHost({ host });
+  const resolvedHost = getDaemonHost({ target });
   try {
-    const client = (await connectToDaemon({
-      host,
-    })) as unknown as ScheduleDaemonClient;
+    const client = await connectToDaemon({
+      target,
+    });
     return { client, host: resolvedHost };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -71,11 +72,9 @@ export async function requireNewAgentSchedule(
 }
 
 export function formatCadence(cadence: ScheduleCadence): string {
-  if (cadence.type === "cron") {
-    const timezoneSuffix = cadence.timezone ? ` (${cadence.timezone})` : "";
-    return `cron:${cadence.expression}${timezoneSuffix}`;
-  }
-  return `every:${formatDurationMs(cadence.everyMs)}`;
+  if (cadence.type === "every") return `every:${formatDurationMs(cadence.everyMs)}`;
+  const timezoneSuffix = cadence.timezone ? ` (${cadence.timezone})` : "";
+  return `cron:${cadence.expression}${timezoneSuffix}`;
 }
 
 export function formatTarget(target: ScheduleTarget | ScheduleListItem["target"]): string {
@@ -130,7 +129,8 @@ function resolveScheduleTarget(args: {
   if (hasExplicitNewAgentOption) {
     throw {
       code: "INVALID_TARGET",
-      message: "--provider/--mode/--thinking can only be used with a new-agent target",
+      message:
+        "--provider/--mode/--thinking/--assistant/--archive-on-finish can only be used with a new-agent target",
       details: "Use --target new-agent or omit --target to create a new agent schedule",
     } satisfies CommandError;
   }
@@ -164,10 +164,12 @@ export function parseScheduleCreateInput(options: {
   mode?: string;
   thinking?: string;
   assistant?: string;
+  archiveOnFinish?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
   host?: string;
+  daemonTarget?: DaemonTarget;
   maxRuns?: string;
   expiresIn?: string;
   runNow?: boolean;
@@ -189,7 +191,10 @@ export function parseScheduleCreateInput(options: {
   }
 
   const cwdInput = options.cwd?.trim();
-  if (options.host !== undefined && !cwdInput) {
+  const remoteTarget = options.daemonTarget
+    ? options.daemonTarget.kind === "endpoint"
+    : options.host !== undefined;
+  if (remoteTarget && !cwdInput) {
     throw {
       code: "MISSING_CWD",
       message:
@@ -212,7 +217,8 @@ export function parseScheduleCreateInput(options: {
     options.provider !== undefined ||
     options.mode !== undefined ||
     options.thinking !== undefined ||
-    options.assistant !== undefined;
+    options.assistant !== undefined ||
+    options.archiveOnFinish !== undefined;
   const scheduleType = parseScheduleType(options.type);
   validateCreateScheduleTargetOptions({
     options,
@@ -237,6 +243,9 @@ export function parseScheduleCreateInput(options: {
         ...(modeId ? { modeId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
         ...(assistantId ? { assistantId } : {}),
+        ...(options.archiveOnFinish !== undefined
+          ? { archiveOnFinish: options.archiveOnFinish }
+          : {}),
       },
     };
   };
@@ -290,6 +299,7 @@ export interface ScheduleUpdateOptionsInput {
   model?: string;
   mode?: string;
   assistant?: string | false;
+  archiveOnFinish?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
@@ -350,7 +360,7 @@ function parseCadenceFromFlags(
   every: string | undefined,
   cron: string | undefined,
   timezone: string | undefined,
-): ScheduleCadence | undefined {
+): CreateScheduleInput["cadence"] | undefined {
   if (every !== undefined && cron !== undefined) {
     throw {
       code: "INVALID_CADENCE",
@@ -463,7 +473,7 @@ function buildNewAgentConfigPatch(
   options: ScheduleUpdateOptionsInput,
 ): UpdateScheduleNewAgentConfig | undefined {
   const patch: UpdateScheduleNewAgentConfig = {};
-  if (options.provider !== undefined || options.model !== undefined) {
+  if (options.provider !== undefined) {
     const resolved = resolveProviderAndModel({
       provider: options.provider,
       model: options.model,
@@ -472,6 +482,8 @@ function buildNewAgentConfigPatch(
     if (resolved.model !== undefined) {
       patch.model = resolved.model;
     }
+  } else if (options.model !== undefined) {
+    patch.model = parseModelOption(options.model);
   }
   if (options.mode !== undefined) {
     const trimmed = options.mode.trim();
@@ -500,6 +512,9 @@ function buildNewAgentConfigPatch(
       } satisfies CommandError;
     }
     patch.cwd = trimmed;
+  }
+  if (options.archiveOnFinish !== undefined) {
+    patch.archiveOnFinish = options.archiveOnFinish;
   }
   return Object.keys(patch).length > 0 ? patch : undefined;
 }

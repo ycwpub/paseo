@@ -299,14 +299,14 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
       stream.type !== "turn_canceled"
     )
       return;
-    this.finalizeMemoryTurn(event.agentId, stream, event.timestamp);
+    void this.finalizeMemoryTurn(event.agentId, stream, event.timestamp);
   }
 
-  private finalizeMemoryTurn(
+  private async finalizeMemoryTurn(
     agentId: string,
     stream: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
     timestamp?: string,
-  ): void {
+  ): Promise<void> {
     const pendingTurn = this.takePendingTurn(agentId, stream.turnId);
     // Ignore replayed or stale terminal events; they must not consume a newer turn.
     if (!pendingTurn) return;
@@ -314,7 +314,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     if (!agent || agent.internal) return;
     const turn =
       stream.type === "turn_completed"
-        ? latestTurnContent(this.agentManager.getTimeline(agentId))
+        ? latestTurnContent(await this.agentManager.getTimeline(agentId))
         : null;
     const audit = pendingTurn.audit.finish({
       outcome: (

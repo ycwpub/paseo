@@ -8,6 +8,8 @@ function workspace(
   overrides: Partial<WorkspaceDescriptor> = {},
 ): WorkspaceDescriptor {
   return {
+    createdAt: null,
+    lastUserMessageAt: null,
     id,
     name: id,
     title: null,

@@ -18,14 +18,11 @@ import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
 
 interface CodexMcpInternals {
   buildCodexInnerConfig(): {
-    mcp_servers?: Record<
-      string,
-      {
-        command?: string;
-        args?: string[];
-        env?: Record<string, string>;
-      }
-    >;
+    "mcp_servers.node_repl"?: {
+      command?: string;
+      args?: string[];
+      env?: Record<string, string>;
+    };
   } | null;
 }
 
@@ -87,7 +84,7 @@ describe("Codex app-server macOS MCP launch", () => {
     );
 
     const innerConfig = asInternals<CodexMcpInternals>(session).buildCodexInnerConfig();
-    const server = innerConfig?.mcp_servers?.node_repl;
+    const server = innerConfig?.["mcp_servers.node_repl"];
 
     expect(server).toMatchObject({
       args: ["--stdio"],

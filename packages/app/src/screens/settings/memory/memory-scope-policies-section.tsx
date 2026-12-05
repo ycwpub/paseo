@@ -8,7 +8,7 @@ import { useAssistants } from "@/hooks/use-assistants";
 import { useProjects } from "@/hooks/use-projects";
 import { MemoryScopePolicyEditor } from "@/memory/scope-policy-editor";
 import { useHostFeature } from "@/runtime/host-features";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import {
   buildMemoryScopePolicyOptions,

@@ -10,7 +10,6 @@ export function reconcileReconnectToastState(
   if (state?.connectionStatusStartedAt === connectionStatusStartedAt) {
     return state;
   }
-
   return {
     connectionStatusStartedAt,
     presented: false,

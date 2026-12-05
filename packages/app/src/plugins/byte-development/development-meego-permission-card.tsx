@@ -45,7 +45,7 @@ export function DevelopmentMeegoPermissionCard({
       )}
       <View style={styles.actions}>
         <Button
-          size="xs"
+          size="sm"
           variant="outline"
           leftIcon={RefreshCw}
           loading={checking}

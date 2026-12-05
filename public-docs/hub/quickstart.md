@@ -8,87 +8,95 @@ category: Hub
 
 # Hub quickstart
 
-Run Hub on your machine, connect it to Slack without a public server, and answer a mention with an agent in your repository. Hub's browser setup hands off to your terminal, and guided setup writes and deploys the workflow for you.
+Run Hub on your machine, connect Slack over Socket Mode without a public server, and answer a mention with an agent in your repository.
 
 You need [Paseo installed and running](/docs), Node.js, and a Slack workspace where you can create an app.
 
 ## 1. Start Hub
 
+Run Hub locally:
+
 ```sh
 npx @getpaseo/hub
 ```
 
-Open the address it prints, normally <http://localhost:3000>, and create the operator account Hub asks for.
+Open the printed address, normally <http://localhost:3000>, and create the operator account. The first run needs no external database, Docker, or environment variables. Hub creates an embedded database and your organization automatically.
 
-The first run needs no database, Docker, environment variables, or API keys. Hub creates an embedded database, your organization, and a **Default** project. You never create a project by hand.
+Hub opens **Home** with a guided four-step setup: connect an integration, connect a daemon, create a trigger, and run it.
 
 ## 2. Connect Slack
 
-**Set up your apps** explains how to create the Slack app and gives you a manifest to paste into Slack. Keep **Socket Mode** selected. It connects out from Hub and needs no public address or HTTPS.
+Open **Apps → Slack** and keep **Socket Mode** selected. Socket Mode connects out from Hub and needs no public HTTPS address.
 
-Paste the App-level token and Bot token back into Hub, then choose **Connect Slack**. Invite the bot to the channel where you will use it:
+Follow the steps in Hub to create the Slack app from the generated manifest, create an App-level token with `connections:write`, and install the app. Paste the App-level token and Bot token into Hub, then choose **Connect Slack**.
+
+Invite the bot to the Slack channel where you will mention it:
 
 ```text
 /invite @Paseo
 ```
 
-GitHub and Discord can wait. Their setup stays available under **Apps**.
+You can set up GitHub, Linear, and Discord later under **Apps**.
 
-## 3. Connect the machine your code is on
+## 3. Connect your machine
 
-**Connect a daemon** shows one command with this Hub's address already in it:
+Open the repository where the agent will work, then log in to your local Hub:
 
 ```sh
 paseo hub login http://localhost:3000
 ```
 
-Run it on the machine where your code lives, in the repository the agent should work in. Guided setup records that directory as the workflow's working directory.
+Approve the login in your browser. In the terminal, answer **Yes** to connect this daemon to Paseo Hub and **Yes** to allow Hub automations to run agents on it.
 
-Approve the login in the browser tab that opens. Leave the Hub tab open: it watches for the daemon and shows **Daemon connected** by itself. **Continue** and **Do this later** both land in the Default project.
+Execution permission defaults to no. If you answered no, grant it from the machine later:
 
-## 4. Answer the setup questions
-
-Your terminal confirms the login, then picks up where the browser left off. Most questions arrive with a default or a suggested answer; only your Slack member ID has to be typed.
-
-| Question                                  | What it wants                                                                           |
-| ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| Connect this daemon to this Hub?          | Yes. This enrolls the machine you are on.                                               |
-| Initialize and deploy a starter workflow? | Yes.                                                                                    |
-| Starter agent provider, model, and mode   | What your daemon reports it can run. Suggested model and mode entries are its defaults. |
-| Your Slack member ID                      | `U01234567`, the only account allowed to trigger the bot.                               |
-
-Setup lists the app connections ready for this workflow. Because you connected one Slack workspace in step 2, it selects that connection automatically instead of asking you to choose Slack. If several usable connections exist, setup asks for the **Trigger connection**. If none is ready, it sends you to **Hub → Apps** and stops before asking about the agent or writing files.
-
-The agent provider list contains only runtimes the daemon can use; it does not suggest one arbitrarily. Suggested model and mode entries are defaults reported by the daemon. A provider that has modes but no default mode is still offered; setup asks you to pick the mode instead of guessing one.
-
-[Find your Slack IDs](/docs/hub/triggers/slack#find-your-slack-ids) has the two clicks that copy your member ID. The Slack workspace comes from the app you connected in step 2, so setup does not ask for it.
-
-Setup then validates the bundle, writes it, and deploys:
-
-```text
-.paseo/
-├── hub.yml
-└── workflows/
-    └── slack-help.yml
+```sh
+paseo hub permissions grant hub.execute
 ```
 
-If `.paseo/` already exists, setup asks before replacing it. Declining the daemon connection prints `paseo hub connect <hub>; then paseo hub init` — both commands, because connecting alone does not create the workflow. Declining only the starter workflow prints `paseo hub init`.
+## 4. Create the starter trigger
+
+Use a repository directory whose absolute path starts with `/`. Hub rejects Windows drive paths such as `C:\work\project` when `paseo hub init` validates the trigger. See [target and worktree](/docs/hub/configuration/reference#target-and-worktree).
+
+From that repository directory, generate and deploy a starter trigger.
+
+```sh
+paseo hub init
+```
+
+Choose your local Hub endpoint (`http://localhost:3000`) and select your Slack connection if prompted. Setup asks three questions:
+
+| Prompt                                  | Value to provide                                                                                                                 |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Starter agent provider, model, and mode | An enabled provider on your daemon with a selectable model and at least one execution mode (such as Claude, Codex, or OpenCode). |
+| Your Slack member ID                    | Your Slack ID, such as `U01234567`. Only listed users can trigger the bot.                                                       |
+| Deploy now?                             | Yes, to validate and install the trigger in Hub.                                                                                 |
+
+Providers that advertise zero execution modes (such as Pi) are skipped by `paseo hub init`, but you can configure them in the Hub dashboard or in `.paseo/triggers/*.yml` and deploy with `paseo hub deploy`.
+
+See [Find your Slack IDs](/docs/hub/triggers/slack#find-your-slack-ids) to copy your member ID.
+
+Setup validates the agent configuration against your connected daemon, writes `.paseo/triggers/slack-help.yml`, and deploys it. If you skip deployment during setup, run `paseo hub deploy` from the repository root when ready.
+
+You can also create and edit triggers directly in the Hub dashboard under **Triggers**.
 
 ## 5. Mention the bot
 
-In the channel you invited the bot to:
+In the Slack channel you invited the bot to, send a mention:
 
 ```text
-@Paseo have a look
+@Paseo summarize this repository
 ```
 
-Hub starts the agent on your daemon and posts its reply in the Slack thread. The terminal prints the project's Activity URL, where the run appears. If nothing runs, [Activity](/docs/hub/activity) tells a filtered mention from one that never matched a workflow.
+Hub starts the agent on your daemon and posts the reply in the Slack thread. In Hub, open **Activity** to see the run status. When Hub runs behind HTTPS, replies also include an **Open in Paseo** link so organization members can jump straight to the live session.
+
+If nothing runs, check [Activity](/docs/hub/activity) to tell a filtered mention from an unrouted event.
 
 ## Next
 
-- [How Hub works](/docs/hub/concepts) — how an event becomes a workflow run on your daemon.
-- [Generated starter bundle](/docs/hub/configuration#generated-starter-bundle) — the two files setup wrote, field by field.
-- [Workflows](/docs/hub/workflows) — routing, prompts, and provider replies.
-- [Hub security](/docs/hub/security) — read this before widening `from_users` or giving an agent GitHub authority.
+- [How Hub works](/docs/hub/concepts) explains integrations, daemons, triggers, and continuation.
+- [Triggers](/docs/hub/triggers) lists all event sources, including GitHub, Linear, schedules, and webhooks.
+- [Generated starter trigger](/docs/hub/configuration#generated-starter-trigger) walks through `.paseo/triggers/slack-help.yml`.
+- [Hub security](/docs/hub/security) explains host boundaries and safe allowlists before you add more users or permissions.
 
-Hub keeps its local state in your user data directory, normally `~/.local/share/paseo-hub`. [Self-hosting](/docs/hub/self-hosting) covers deployment and advanced configuration when you outgrow the local run.
+Hub stores local data under `~/.local/share/paseo-hub` by default. See [Self-hosting](/docs/hub/self-hosting) when you are ready for PostgreSQL or a public HTTPS deployment.

@@ -7,7 +7,7 @@ import { readProjectConfigForProject } from "../../../project/project-config-sto
  * The daemon supplies an audit bridge even with auditing disabled. Accept that inactive
  * bridge only after reading the authoritative policies; active policies must fail closed.
  */
-export function assertDoubaoAuditInactive(context?: AgentLaunchContext): void {
+export async function assertDoubaoAuditInactive(context?: AgentLaunchContext): Promise<void> {
   if (!context?.projectToolAuditor && !context?.projectToolAuditHook) return;
   const serialized = context.env?.PASEO_PROJECT_TOOL_AUDIT_CONTEXT;
   if (!serialized) throw new Error("Doubao does not support Project tool auditing");
@@ -21,7 +21,7 @@ export function assertDoubaoAuditInactive(context?: AgentLaunchContext): void {
     .parse(JSON.parse(Buffer.from(serialized, "base64url").toString("utf8")));
   const globalPolicy = loadPersistedConfig(audit.paseoHome).daemon?.toolAudit;
   const project = audit.projectId
-    ? readProjectConfigForProject({
+    ? await readProjectConfigForProject({
         paseoHome: audit.paseoHome,
         project: { projectId: audit.projectId, rootPath: audit.rootPath },
       })

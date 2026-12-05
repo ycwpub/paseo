@@ -71,7 +71,7 @@ export async function mergeDuplicateManagedProjects(options: {
   let projectsRemoved = 0;
   let projectsRestored = 0;
   let workspacesUpdated = 0;
-  const workspaces = await options.workspaceRegistry.list();
+  const workspaces = await options.workspaceRegistry.listAll();
 
   for (const [ownerId, duplicates] of duplicatesByOwnerId) {
     const owner = projectsById.get(ownerId);

@@ -1,16 +1,18 @@
-import { execFile, spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { extname } from "node:path";
-import { promisify } from "node:util";
-
-import { createExternalCommandProcessEnv, type ProcessEnvRecord } from "../server/paseo-env.js";
+import type { ChildProcess } from "node:child_process";
 import {
-  isWindowsCommandScript,
-  quoteWindowsArgument,
-  quoteWindowsCommand,
-} from "./windows-command.js";
+  spawnProcess as spawnCli,
+  execCommand as execCli,
+  type SpawnProcessOptions as CliSpawnOptions,
+} from "@getpaseo/plugin/server";
+
+import {
+  createExternalCommandProcessEnv,
+  stripAppImageRuntimeEnv,
+  type ProcessEnvRecord,
+} from "../server/paseo-env.js";
 import { resolveProjectNetworkProcess } from "./project-network-process.js";
 
-const execFileAsync = promisify(execFile);
+export { stripAppImageRuntimeEnv };
 
 interface ExternalEnvOptions {
   baseEnv?: ProcessEnvRecord;
@@ -19,7 +21,7 @@ interface ExternalEnvOptions {
   envOverlay?: ProcessEnvRecord;
 }
 
-export type SpawnProcessOptions = Omit<SpawnOptions, "env"> & ExternalEnvOptions;
+export type SpawnProcessOptions = Omit<CliSpawnOptions, "env"> & ExternalEnvOptions;
 
 interface ExecCommandOptions extends ExternalEnvOptions {
   cwd?: string;
@@ -36,38 +38,15 @@ interface ExecCommandResult {
   stderr: string;
 }
 
-function hasPathSeparator(value: string): boolean {
-  return value.includes("/") || value.includes("\\");
-}
-
-function shouldUseWindowsShell(
-  command: string,
-  requestedShell?: boolean | string,
-): boolean | string {
-  if (isWindowsCommandScript(command)) {
-    return true;
-  }
-  if (requestedShell !== undefined) {
-    return requestedShell;
-  }
-  return process.platform === "win32" && !hasPathSeparator(command) && !extname(command);
-}
-
 export function spawnProcess(
   command: string,
   args: string[],
   options?: SpawnProcessOptions,
 ): ChildProcess {
-  const { baseEnv, env, envOverlay, ...spawnOptions } = options ?? {};
+  const { baseEnv, env, envOverlay, envMode, ...spawnOptions } = options ?? {};
   const resolvedBaseEnv = env ?? baseEnv ?? process.env;
-  const isWindows = process.platform === "win32";
-  const shell = shouldUseWindowsShell(command, spawnOptions.shell);
-
-  const shouldQuoteForShell = isWindows && shell !== false;
-  const resolvedCommand = shouldQuoteForShell ? quoteWindowsCommand(command) : command;
-  const resolvedArgs = shouldQuoteForShell ? args.map(quoteWindowsArgument) : args;
   const childEnv =
-    options?.envMode === "internal"
+    envMode === "internal"
       ? ({ ...resolvedBaseEnv, ...envOverlay } as NodeJS.ProcessEnv)
       : createExternalCommandProcessEnv(
           command,
@@ -75,18 +54,16 @@ export function spawnProcess(
           ...(envOverlay ? [envOverlay] : []),
         );
   const networkProcess = resolveProjectNetworkProcess({
-    command: resolvedCommand,
-    args: resolvedArgs,
+    command,
+    args,
     env: childEnv,
-    shell,
+    shell: spawnOptions.shell,
   });
 
-  return spawn(networkProcess.command, networkProcess.args, {
+  return spawnCli(networkProcess.command, networkProcess.args, {
     ...spawnOptions,
     env: networkProcess.env ?? childEnv,
-    shell,
     signal: options?.signal,
-    windowsHide: true,
   });
 }
 
@@ -97,11 +74,6 @@ export async function execCommand(
 ): Promise<ExecCommandResult> {
   const { baseEnv, env, envOverlay } = options ?? {};
   const resolvedBaseEnv = env ?? baseEnv ?? process.env;
-  const isWindows = process.platform === "win32";
-  const shell = shouldUseWindowsShell(command, options?.shell);
-  const shouldQuoteForShell = isWindows && shell !== false;
-  const resolvedCommand = shouldQuoteForShell ? quoteWindowsCommand(command) : command;
-  const resolvedArgs = shouldQuoteForShell ? args.map(quoteWindowsArgument) : args;
   const childEnv =
     options?.envMode === "internal"
       ? ({ ...resolvedBaseEnv, ...envOverlay } as NodeJS.ProcessEnv)
@@ -111,20 +83,20 @@ export async function execCommand(
           ...(envOverlay ? [envOverlay] : []),
         );
   const networkProcess = resolveProjectNetworkProcess({
-    command: resolvedCommand,
-    args: resolvedArgs,
+    command,
+    args,
     env: childEnv,
-    shell,
+    shell: options?.shell,
   });
 
-  return execFileAsync(networkProcess.command, networkProcess.args, {
+  return execCli(networkProcess.command, networkProcess.args, {
     cwd: options?.cwd,
     env: networkProcess.env ?? childEnv,
     encoding: options?.encoding ?? "utf8",
     killSignal: options?.killSignal,
     timeout: options?.timeout,
     maxBuffer: options?.maxBuffer,
-    shell,
-    windowsHide: true,
+    shell: options?.shell,
+    signal: options?.signal,
   }) as Promise<ExecCommandResult>;
 }

@@ -7,6 +7,7 @@ import { LINUX_HELPER_INSTALL_PATH } from "@getpaseo/protocol/security/helper-in
 import type { TerminalEmulatorHandle } from "@/components/terminal-emulator-contract";
 import { Button } from "@/components/ui/button";
 import { useHosts } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import type { TerminalRendererReadyChange } from "@/utils/terminal-renderer-readiness";
 import type { useHelperInstall } from "./use-helper-install";
@@ -23,10 +24,17 @@ const phases = {
 function HelperAuthorizationTerminal({
   helper,
   taskId,
+  serverId,
 }: {
   helper: DaemonClient["helperInstall"];
   taskId: string;
+  serverId: string;
 }) {
+  const characterWidths = useSessionStore((state) =>
+    state.sessions[serverId]?.serverInfo?.features?.["terminal-grapheme-widths"] === true
+      ? "graphemes"
+      : "legacy",
+  );
   const terminal = useRef<TerminalEmulatorHandle>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,6 +75,7 @@ function HelperAuthorizationTerminal({
           ref={terminal}
           streamKey={streamKey}
           supportsTerminalInputModeReplay={false}
+          characterWidths={characterWidths}
           scrollbackLines={0}
           onInput={onInput}
           onResize={onResize}
@@ -162,7 +171,12 @@ export function HelperInstallCard({
       <HelperInstallDetails controller={controller} />
       <HelperInstallActions controller={controller} />
       {terminalVisible ? (
-        <HelperAuthorizationTerminal key={task.id} helper={helper} taskId={task.id} />
+        <HelperAuthorizationTerminal
+          key={task.id}
+          serverId={serverId}
+          helper={helper}
+          taskId={task.id}
+        />
       ) : null}
       <Text style={settingsStyles.rowHint}>
         手动安装：在目标 Host 用 cc 编译随 Paseo server 包提供的 network-helper C 源码，

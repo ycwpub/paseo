@@ -1,6 +1,7 @@
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 import type { ProjectNetworkEnforcer } from "./project-network-enforcer.js";
-import { buildTerminalEnvironment, resolveDefaultTerminalShell } from "../../terminal/terminal.js";
+import { buildTerminalEnvironment } from "../../terminal/terminal.js";
+import { resolveDefaultTerminalShell } from "../../terminal/default-terminal-shell.js";
 import { resolveProjectNetworkProcess } from "../../utils/project-network-process.js";
 
 type TerminalLaunchOptions = Parameters<TerminalManager["createTerminal"]>[0];

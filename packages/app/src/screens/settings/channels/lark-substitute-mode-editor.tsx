@@ -27,7 +27,7 @@ import { LarkUserOAuthCard } from "@/projects/lark/lark-user-oauth-card";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { assertLarkMessageRuleInputSupported } from "./lark-substitute-rule-form-model";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import {

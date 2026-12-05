@@ -7,7 +7,6 @@ import {
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 interface OpenWorkingDiffInExplorerInput {
-  isCompact: boolean;
   workspaceKey: string;
   target: WorkspaceTabTarget;
   source: keyof OpenInSidePanePreferences;
@@ -25,7 +24,11 @@ interface OpenWorkingDiffInExplorerInput {
 export function openWorkingDiffInExplorer(
   input: OpenWorkingDiffInExplorerInput,
 ): string | null | undefined {
-  if (input.isCompact || input.source !== "diffs" || input.target.kind !== "working_diff") {
+  if (
+    useWorkspaceLayoutStore.getState().layoutMode !== "split-panes" ||
+    input.source !== "diffs" ||
+    input.target.kind !== "working_diff"
+  ) {
     return undefined;
   }
 

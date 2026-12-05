@@ -76,7 +76,7 @@ describe("resolveReplaceableWorkspaceDraftTabId", () => {
               modeId: null,
               model: null,
               thinkingOptionId: null,
-              featureValues: {},
+              providerOptions: {},
             },
           },
         },

@@ -27,6 +27,9 @@ export class MacProjectOpenCodeAgentClient extends OpenCodeAgentClient {
         runtimeSettings,
         managedProcesses: dependencies.managedProcesses,
         resolveHomeDir: dependencies.resolveHomeDir,
+        decorateServerEnv: dependencies.bridge
+          ? (env) => dependencies.bridge?.decorateServerEnv(env) ?? env
+          : undefined,
         spawnServerProcess: (command, args, options) => {
           const portIndex = args.lastIndexOf("--port");
           const port = args[portIndex + 1];

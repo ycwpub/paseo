@@ -51,6 +51,29 @@ function createRenderers(onRowRender: () => void): StreamSegmentRenderers {
     renderLiveAuxiliary: () => null,
   };
 }
+function mockHistoryLayout(scrollContainer: HTMLElement): void {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const rows = Array.from(
+      scrollContainer.querySelectorAll<HTMLElement>("[data-history-row-id]"),
+    );
+    const index = rows.indexOf(this);
+    const isRowsHost = rows[0]?.parentElement === this;
+    const height =
+      this === scrollContainer ? scrollContainer.clientHeight : index >= 0 ? 60 : isRowsHost ? rows.length * 60 : 0;
+    const top = index >= 0 ? 24 + index * 60 - scrollContainer.scrollTop : 0;
+    return {
+      x: 0, y: top, top, bottom: top + height, left: 0, right: 600, width: 600, height,
+      toJSON: () => ({}),
+    };
+  });
+}
+async function settleHistoryFrames(): Promise<void> {
+  for (let frame = 0; frame < 4; frame++) {
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+  }
+}
 describe("createWebStreamStrategy", () => {
   let root: Root | null = null;
   let container: HTMLDivElement | null = null;
@@ -120,7 +143,7 @@ describe("createWebStreamStrategy", () => {
         <div data-stream-viewport-anchor-id="turn-1">{item.id}</div>
       ),
     };
-    const renderInput: Omit<StreamRenderInput, "segments" | "boundary"> = {
+    const renderInput: Omit<StreamRenderInput, "segments" | "boundary"> = {contentMaxWidth: 800,
       agentId: "agent",
       renderers,
       listEmptyComponent: null,
@@ -250,7 +273,7 @@ describe("createWebStreamStrategy", () => {
     const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
     const viewportRef = React.createRef<StreamViewportHandle>();
     const onNearHistoryStart = vi.fn().mockReturnValue(true);
-    const renderInput = {
+    const renderInput = {contentMaxWidth: 800,
       agentId: "agent",
       boundary: {
         hasVirtualizedHistory: false,
@@ -313,7 +336,7 @@ describe("createWebStreamStrategy", () => {
     root = createRoot(container);
     act(() => {
       root?.render(
-        strategy.render({
+        strategy.render({contentMaxWidth: 800,
           agentId: "agent",
           segments: {
             historyVirtualized: [],
@@ -353,9 +376,7 @@ describe("createWebStreamStrategy", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    act(() => {
-      root?.render(
-        strategy.render({
+    const renderInput = {contentMaxWidth: 800,
           agentId: "agent",
           segments: {
             historyVirtualized: [],
@@ -381,9 +402,8 @@ describe("createWebStreamStrategy", () => {
           listStyle: null,
           baseListContentContainerStyle: null,
           forwardListContentContainerStyle: null,
-        }),
-      );
-    });
+    } satisfies StreamRenderInput;
+    act(() => root?.render(strategy.render(renderInput)));
     const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
     if (!(scrollContainer instanceof HTMLElement)) {
       throw new Error("Expected agent chat scroll container");
@@ -393,6 +413,7 @@ describe("createWebStreamStrategy", () => {
       scrollHeight: { configurable: true, value: 1200 },
       scrollTop: { configurable: true, writable: true, value: 64 },
     });
+    mockHistoryLayout(scrollContainer);
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     });
@@ -404,11 +425,22 @@ describe("createWebStreamStrategy", () => {
     expect(onNearHistoryStart).toHaveBeenCalledOnce();
     expect(container.querySelector('[data-testid="load-older-history-spinner"]')).not.toBeNull();
 
-    await act(async () => {
-      await Promise.resolve();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    });
+    await settleHistoryFrames();
+    expect(container.querySelector('[data-testid="load-older-history-spinner"]')).not.toBeNull();
+    // A resolved request is not applied history until its new rows/progress key commit.
+    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 2400 });
+    act(() => root?.render(strategy.render({
+      ...renderInput,
+      segments: {
+        ...renderInput.segments,
+        historyMounted: [
+          ...Array.from({ length: 20 }, (_, index) => userMessage(index + 20)),
+          ...renderInput.segments.historyMounted,
+        ],
+      },
+      olderHistoryProgressKey: "epoch-1:0",
+    })));
+    await settleHistoryFrames();
     expect(container.querySelector('[data-testid="load-older-history-spinner"]')).toBeNull();
   });
   it("preserves the visible history position after older rows are prepended", async () => {
@@ -426,9 +458,9 @@ describe("createWebStreamStrategy", () => {
     HTMLElement.prototype.scrollTo = scrollTo;
     const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
     const viewportRef = React.createRef<StreamViewportHandle>();
-    const onNearHistoryStart = vi.fn();
+    const onNearHistoryStart = vi.fn().mockResolvedValue(true);
     const initialHistory = Array.from({ length: 20 }, (_, index) => userMessage(index + 20));
-    const renderInput = {
+    const renderInput = {contentMaxWidth: 800,
       agentId: "agent",
       boundary: {
         hasVirtualizedHistory: false,
@@ -471,17 +503,21 @@ describe("createWebStreamStrategy", () => {
     }
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 400 });
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scrollContainer, "scrollTop", { configurable: true, value: 64 });
+    Object.defineProperty(scrollContainer, "scrollTop", { configurable: true, writable: true, value: 64 });
+    mockHistoryLayout(scrollContainer);
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     });
-    Object.defineProperty(scrollContainer, "scrollTop", { configurable: true, value: 64 });
+    Object.defineProperty(scrollContainer, "scrollTop", { configurable: true, writable: true, value: 64 });
     scrollTo.mockClear();
     act(() => {
       scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
       scrollContainer.dispatchEvent(new Event("scroll"));
     });
     expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
+    const anchor = scrollContainer.querySelector<HTMLElement>('[data-history-row-id="message-21"]');
+    if (!anchor) throw new Error("Expected the reading anchor");
+    const anchorTop = anchor.getBoundingClientRect().top;
     const prependedHistory = [
       ...Array.from({ length: 20 }, (_, index) => userMessage(index)),
       ...initialHistory,
@@ -501,7 +537,9 @@ describe("createWebStreamStrategy", () => {
         }),
       );
     });
-    expect(scrollTo).toHaveBeenCalledWith({ top: 1264, behavior: "auto" });
+    expect(scrollContainer.scrollTop).toBe(1264);
+    expect(anchor.getBoundingClientRect().top).toBe(anchorTop);
+    await settleHistoryFrames();
     expect(scrollContainer.scrollTop).toBe(1264);
   });
 });

@@ -1,24 +1,67 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { fork } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
+import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import { PluginRuntime } from "./runtime.js";
+import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
 const temporaryDirectories: string[] = [];
+
+function hasCompletedAgentTurn(events: readonly AgentStreamEvent[]): boolean {
+  return events.some((event) => event.type === "turn_completed");
+}
 
 async function createPlugin(id: string, source: string): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
   temporaryDirectories.push(directory);
   await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id }), "utf8");
-  await writeFile(path.join(directory, "index.tsx"), source, "utf8");
+  await writeFile(path.join(directory, "index.server.ts"), source, "utf8");
   return directory;
 }
 
-function createReloadChild(name: string, events: string[], methods: string[] = []) {
+async function readTextIfPresent(filePath: string): Promise<string | null> {
+  try {
+    return await readFile(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function pluginMessages(runtime: PluginRuntime, pluginId: string): string[] {
+  return runtime.getLogs(pluginId).map((entry) => entry.message);
+}
+
+function spawnObservedPluginProcess(onMessage: (message: unknown) => void) {
+  const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
+  const setup = `import { register } from "node:module"; register(${JSON.stringify(loaderUrl)});`;
+  const child = fork(new URL("./plugin-process.ts", import.meta.url), [], {
+    execArgv: [
+      "--experimental-strip-types",
+      "--import",
+      `data:text/javascript,${encodeURIComponent(setup)}`,
+    ],
+    serialization: "advanced",
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+  });
+  child.on("message", onMessage);
+  return child;
+}
+
+function createReloadChild(
+  name: string,
+  events: string[],
+  methods: string[] = [],
+  providers: Array<{ id: string; label: string }> = [],
+) {
   const listeners = new Map<string, Array<(message: never) => void>>();
   const emit = (event: string, message: unknown) => {
     for (const listener of listeners.get(event) ?? []) listener(message as never);
@@ -32,7 +75,7 @@ function createReloadChild(name: string, events: string[], methods: string[] = [
       callback?.(null);
       if (message.type === "initialize") {
         events.push(`start:${name}`);
-        queueMicrotask(() => emit("message", { type: "ready", methods }));
+        queueMicrotask(() => emit("message", { type: "ready", methods, providers }));
       }
       if (message.type === "shutdown") {
         events.push(`shutdown:${name}`);
@@ -59,14 +102,24 @@ function createReloadChild(name: string, events: string[], methods: string[] = [
       listeners.set(event, registered);
       return this;
     },
+    emitMessage(message: unknown) {
+      emit("message", message);
+    },
   };
+}
+
+function sha256(text: string | undefined): string {
+  return createHash("sha256")
+    .update(text ?? "")
+    .digest("hex");
 }
 
 function createTestRuntime(
   dependencies: NonNullable<ConstructorParameters<typeof PluginRuntime>[2]> = {},
   logger = pino({ level: "silent" }),
+  version = "0.4.0",
 ): PluginRuntime {
-  return new PluginRuntime(logger, "0.4.0", {
+  return new PluginRuntime(logger, version, {
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
       async attachPluginSocket(_pluginId, socket) {
@@ -84,7 +137,7 @@ function createTestRuntime(
                   status: "server_info",
                   serverId: "plugin-test",
                   hostname: "plugin-test",
-                  version: "0.4.0",
+                  version,
                   features: {},
                 },
               },
@@ -99,8 +152,28 @@ function createTestRuntime(
 
 function createTrackedSessionHost() {
   const active = new Set<object>();
+  // One entry per hello handshake: an attached socket is not a redialled one.
+  const hellos: object[] = [];
+  const waiters = new Set<{ count: number; resolve: () => void }>();
+  function recordHello(socket: object): void {
+    hellos.push(socket);
+    for (const waiter of waiters) {
+      if (hellos.length < waiter.count) continue;
+      waiters.delete(waiter);
+      waiter.resolve();
+    }
+  }
   return {
     active,
+    hellos,
+    // Resolves on the handshake itself rather than after a delay, so the test
+    // waits for the event it cares about instead of a guess at how long it takes.
+    waitForHellos(count: number): Promise<void> {
+      if (hellos.length >= count) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        waiters.add({ count, resolve });
+      });
+    },
     host: {
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
@@ -110,6 +183,7 @@ function createTrackedSessionHost() {
           if (typeof data !== "string") return;
           const message = JSON.parse(data);
           if (message.type !== "hello") return;
+          recordHello(socket);
           socket.send(
             JSON.stringify({
               type: "session",
@@ -140,6 +214,42 @@ function lifecycleMessages(runtime: PluginRuntime): string[] {
     .sort();
 }
 
+function hasCompletedTurn(events: readonly ProviderEvent[]): boolean {
+  return events.some((event) => event.type === "session.turn" && event.state === "completed");
+}
+
+function hasReadyRequest(events: readonly ProviderEvent[], requestId: string): boolean {
+  return events.some((event) => event.type === "session.ready" && event.requestId === requestId);
+}
+
+function runtimeFailure(events: readonly ProviderEvent[]): ProviderEvent | undefined {
+  return events.find((event) => event.type === "session.runtime_failed");
+}
+
+function providerCloseCount(
+  messages: readonly { type: string; connectionId?: string }[],
+  connectionId: string | undefined,
+): number {
+  return messages.filter(
+    (message) => message.type === "provider.close" && message.connectionId === connectionId,
+  ).length;
+}
+
+function hasMessageType(messages: readonly { type: string }[], type: string): boolean {
+  return messages.some((message) => message.type === type);
+}
+
+function adaptRuntimeProvider(
+  runtime: PluginRuntime,
+  pluginId: string,
+  metadata: { id: string; label: string; description?: string; icon?: string },
+): ProviderRegistration {
+  return {
+    ...metadata,
+    connect: (request) => runtime.connectProvider(pluginId, metadata.id, request),
+  };
+}
+
 afterEach(async () => {
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true })),
@@ -147,6 +257,722 @@ afterEach(async () => {
 });
 
 describe("PluginRuntime", () => {
+  it("reports a spent create budget without blaming a manager it did not call", async () => {
+    const first = await createPlugin(
+      "first-manager",
+      `import { existsSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+export default function contribute(server) {
+  return server.registerWorktreeManager({
+    async create({ path: directory }, { signal }) {
+      writeFileSync(path.join(directory, "started"), "");
+      while (!existsSync(path.join(directory, "decline"))) {
+        signal.throwIfAborted();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    },
+  });
+}`,
+    );
+    const second = await createPlugin(
+      "second-manager",
+      `export default function contribute(server) {
+  return server.registerWorktreeManager({
+    async create() { throw new Error("Second manager was called"); },
+  });
+}`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await runtime.startPlugin("first-manager", first);
+      await runtime.startPlugin("second-manager", second);
+      // Advance the deadline clock while real subprocess IPC and timers keep running.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const creation = runtime.createWorktree({
+        kind: "branch-off",
+        repoRoot: first,
+        sourceCheckout: first,
+        branch: "topic",
+        slug: "topic",
+        path: first,
+        baseRef: "main",
+        untrusted: false,
+      });
+      const failure = creation.catch((error: unknown) => error);
+      await expect.poll(() => readTextIfPresent(path.join(first, "started"))).toBe("");
+      vi.setSystemTime(Date.now() + 120_000);
+      await writeFile(path.join(first, "decline"), "");
+      expect(await failure).toMatchObject({ message: "Worktree creation manager budget expired" });
+    } finally {
+      vi.useRealTimers();
+      await runtime.stopAll();
+    }
+  });
+
+  it.each([
+    { specifier: "@getpaseo/plugin", moduleDirectory: "shared" },
+    { specifier: "@getpaseo/plugin", moduleDirectory: "server" },
+  ])(
+    "loads $specifier contracts without React in the subprocess module graph",
+    async ({ specifier, moduleDirectory }) => {
+      const directory = await createPlugin(
+        "react-free",
+        `import { rpc } from "./${moduleDirectory}/contract";
+export default function contribute(server) {
+  server.handle(rpc, (input) => input);
+  return () => {};
+}`,
+      );
+      await mkdir(path.join(directory, moduleDirectory));
+      await writeFile(
+        path.join(directory, moduleDirectory, "contract.ts"),
+        `import { defineRpc, defineAttachmentSource } from "${specifier}";
+import { z } from "zod";
+export const rpc = defineRpc({ name: "echo", input: z.string(), output: z.string() });
+const source = defineAttachmentSource({ id: "test", search: rpc });
+if (source.search !== rpc) throw new Error("Attachment contract was not preserved");`,
+      );
+      // Reject imports even when the workspace has React installed. This covers the host's
+      // static graph and SDK imports evaluated through the compiled plugin's runtimeRequire.
+      const guard = `export function resolve(specifier, context, nextResolve) {
+  if (/^(react|react-dom|react-native|use-sync-external-store)(\\/|$)/.test(specifier)) {
+    throw new Error("React module reached plugin subprocess: " + specifier);
+  }
+  return nextResolve(specifier, context);
+}`;
+      const guardUrl = `data:text/javascript,${encodeURIComponent(guard)}`;
+      const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
+      const setup = `import { register } from "node:module";
+register(${JSON.stringify(loaderUrl)});
+register(${JSON.stringify(guardUrl)});`;
+      const runtime = createTestRuntime({
+        spawnChild: () =>
+          fork(new URL("./plugin-process.ts", import.meta.url), [], {
+            execArgv: [
+              "--experimental-strip-types",
+              "--import",
+              `data:text/javascript,${encodeURIComponent(setup)}`,
+            ],
+            serialization: "advanced",
+            stdio: ["ignore", "pipe", "pipe", "ipc"],
+          }),
+      });
+      try {
+        await runtime.startPlugin("react-free", directory);
+        await expect(runtime.invoke("react-free", "echo", "hello")).resolves.toBe("hello");
+      } catch (error) {
+        throw new Error(JSON.stringify(runtime.getLogs("react-free")), { cause: error });
+      } finally {
+        await runtime.stopAll();
+      }
+    },
+  );
+
+  it("runs the direct example through the existing AgentClient path", async () => {
+    const pluginId = "provider-direct-example";
+    const directory = fileURLToPath(
+      new URL("../../../../../plugin-examples/provider-direct/", import.meta.url),
+    );
+    const runtime = createTestRuntime({}, undefined, "0.8.0");
+    await runtime.startPlugin(pluginId, directory);
+    const [metadata] = runtime.getProviderRegistrations(pluginId);
+    expect(metadata).toBeDefined();
+    const adapters = new PluginAgentClientRegistry(pino({ level: "silent" }));
+    adapters.replace([adaptRuntimeProvider(runtime, pluginId, metadata!)]);
+    const client = adapters.clients()[metadata!.id];
+
+    const session = await client!.createSession({ provider: metadata!.id, cwd: directory });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    await expect(session.startTurn("hello", { clientMessageId: "direct-client" })).resolves.toEqual(
+      { turnId: "turn-1" },
+    );
+    await expect.poll(() => hasCompletedAgentTurn(events)).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: {
+          type: "assistant_message",
+          id: undefined,
+          messageId: "assistant-1",
+          text: "Echo: hello",
+        },
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "provider_subagent",
+        event: expect.objectContaining({ type: "timeline" }),
+      }),
+    );
+
+    await session.close();
+    await adapters.shutdown();
+    await runtime.stopAll();
+  });
+
+  it("runs a provider connection through the real plugin subprocess boundary", async () => {
+    const directory = await createPlugin(
+      "provider-round-trip",
+      `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+
+const provider: ProviderRegistration = {
+  id: "direct-example",
+  label: "Direct example",
+  icon: "icon.svg",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => {
+      for (const listener of listeners) listener(event);
+    };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: request.capabilities,
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: request.capabilities,
+            restoration: "core",
+            persistence: { version: 1, data: { resume: "native-1" } },
+            cwd: input.config.cwd,
+            futureField: "ignored by this protocol version",
+          } as ProviderEvent);
+          emit({
+            type: "session.config",
+            sessionId: input.sessionId,
+            config: {
+              model: "example-1",
+              models: [{ id: "example-1", label: "Example 1" }],
+              modes: [],
+              thinkingOptions: [],
+              settings: [
+                { type: "toggle", id: "concise", label: "Concise", value: true },
+              ],
+            },
+          });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type !== "session.prompt") return;
+        if (input.prompt.input.type === "command") {
+          emit({
+            type: "session.prompt_result",
+            sessionId: input.sessionId,
+            clientMessageId: input.prompt.clientMessageId,
+            result: { type: "completed" },
+          });
+          return;
+        }
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: {
+            type: "user_message",
+            id: "user-1",
+            text: "hello",
+            clientMessageId: input.prompt.clientMessageId,
+          },
+        });
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: { type: "turn", turnId: "turn-1" },
+        });
+        emit({
+          type: "session.opened",
+          sessionId: "child-1",
+          parentSessionId: input.sessionId,
+          capabilities: [],
+          restoration: "parent",
+          cwd: "/repo",
+        });
+        emit({
+          type: "timeline.item",
+          sessionId: "child-1",
+          item: {
+            type: "plugin",
+            id: "review-1",
+            pluginId: "provider-round-trip",
+            kind: "review",
+            version: 1,
+            data: { verdict: "ship" },
+          },
+        });
+      },
+      onEvent(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      async close() {},
+    };
+  },
+};
+
+export default function contribute(server: PluginServerContext) {
+  server.registerProvider(provider);
+  return () => {};
+}`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("provider-round-trip", directory);
+
+    const [registration] = runtime.getProviderRegistrations("provider-round-trip");
+    expect(registration).toMatchObject({
+      id: "direct-example",
+      label: "Direct example",
+      iconPath: "icon.svg",
+    });
+    const connection = await runtime.connectProvider("provider-round-trip", "direct-example", {
+      versions: [1],
+      capabilities: [
+        "prompt.message",
+        "prompt.command",
+        "session.configure",
+        "session.persistence",
+        "session.subsession",
+        "timeline.plugin",
+        "future.capability",
+      ],
+    });
+    expect(connection.capabilities).not.toContain("future.capability");
+    const events: ProviderEvent[] = [];
+    const unsubscribe = connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "root-1",
+      config: {
+        cwd: "/repo",
+        env: {},
+        mcpServers: {},
+        settings: {},
+        persist: true,
+      },
+      history: "replay",
+    });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "root-1",
+      prompt: {
+        clientMessageId: "client-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "root-1",
+      prompt: {
+        clientMessageId: "client-2",
+        delivery: "auto",
+        input: { type: "command", name: "compact", arguments: "" },
+      },
+    });
+
+    await expect.poll(() => events.length).toBe(8);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.prompt_result",
+        clientMessageId: "client-1",
+        result: { type: "turn", turnId: "turn-1" },
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.prompt_result",
+        clientMessageId: "client-2",
+        result: { type: "completed" },
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.opened",
+        sessionId: "child-1",
+        parentSessionId: "root-1",
+      }),
+    );
+    expect(events.find((event) => event.type === "session.opened")).not.toHaveProperty(
+      "futureField",
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline.item",
+        sessionId: "child-1",
+        item: expect.objectContaining({ type: "plugin", pluginId: "provider-round-trip" }),
+      }),
+    );
+
+    unsubscribe();
+    await connection.close();
+    await runtime.stopAll();
+  });
+
+  it("adapts an ACP command and example transformer through the AgentClient path", async () => {
+    const transformerPath = fileURLToPath(
+      new URL(
+        "../../../../../plugin-examples/provider-acp-transformer/server/vendor-edit.ts",
+        import.meta.url,
+      ),
+    );
+    const directory = await createPlugin(
+      "provider-acp-round-trip",
+      `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { runAcpProvider } from "@getpaseo/plugin/server/acp";
+import { vendorEditTransformer } from "./server/vendor-edit.js";
+
+export default function contribute(server: PluginServerContext) {
+  server.registerProvider(runAcpProvider({
+    id: "acp-example",
+    label: "ACP example",
+    command: [process.execPath, __ACP_COMMAND__],
+    transformers: [vendorEditTransformer],
+  }));
+  return () => {};
+}`,
+    );
+    await mkdir(path.join(directory, "server"));
+    await writeFile(
+      path.join(directory, "server/vendor-edit.ts"),
+      await readFile(transformerPath, "utf8"),
+      "utf8",
+    );
+    const agentPath = path.join(directory, "fake-acp.cjs");
+    await writeFile(
+      agentPath,
+      `const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-1", modes: null, configOptions: [] } });
+  } else if (message.method === "session/prompt") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "native-1", update: { sessionUpdate: "tool_call", toolCallId: "edit-1", name: "vendor_file_edit", title: "Vendor edit", status: "completed", rawInput: { path: "/tmp/example.ts", before: "old", after: "new" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "native-1", update: { sessionUpdate: "agent_message_chunk", messageId: "assistant-1", content: { type: "text", text: "ACP says hi" } } } });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close" || message.method === "session/cancel") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});`,
+      "utf8",
+    );
+    const pluginPath = path.join(directory, "index.server.ts");
+    const pluginSource = (await readFile(pluginPath, "utf8")).replace(
+      "__ACP_COMMAND__",
+      JSON.stringify(agentPath),
+    );
+    await writeFile(pluginPath, pluginSource, "utf8");
+
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("provider-acp-round-trip", directory);
+    const connection = await runtime.connectProvider("provider-acp-round-trip", "acp-example", {
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    await connection.send({
+      type: "session.open",
+      requestId: "open-acp",
+      sessionId: "paseo-1",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+    await expect.poll(() => hasReadyRequest(events, "open-acp")).toBe(true);
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "paseo-1",
+      prompt: {
+        clientMessageId: "client-acp",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+
+    await expect.poll(() => hasCompletedTurn(events)).toBe(true);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "session.prompt_result",
+        clientMessageId: "client-acp",
+        result: { type: "turn", turnId: "acp:client-acp" },
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline.item",
+        item: expect.objectContaining({
+          type: "assistant_message",
+          id: JSON.stringify(["agent_message_chunk", "assistant-1"]),
+          messageId: "assistant-1",
+          text: "ACP says hi",
+        }),
+      }),
+    );
+
+    await connection.close();
+    const [metadata] = runtime.getProviderRegistrations("provider-acp-round-trip");
+    const adapters = new PluginAgentClientRegistry(pino({ level: "silent" }));
+    adapters.replace([adaptRuntimeProvider(runtime, "provider-acp-round-trip", metadata!)]);
+    const client = adapters.clients()[metadata!.id];
+    const session = await client!.createSession({ provider: metadata!.id, cwd: directory });
+    const agentEvents: AgentStreamEvent[] = [];
+    session.subscribe((event) => agentEvents.push(event));
+    await expect(
+      session.startTurn("hello", { clientMessageId: "agent-client-acp" }),
+    ).resolves.toEqual({ turnId: "acp:agent-client-acp" });
+    await expect.poll(() => hasCompletedAgentTurn(agentEvents)).toBe(true);
+    expect(agentEvents).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({ type: "assistant_message", text: "ACP says hi" }),
+      }),
+    );
+    expect(agentEvents).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({
+          type: "tool_call",
+          callId: "edit-1",
+          detail: {
+            type: "edit",
+            filePath: "/tmp/example.ts",
+            oldString: "old",
+            newString: "new",
+            unifiedDiff: undefined,
+          },
+        }),
+      }),
+    );
+    await session.close();
+    await adapters.shutdown();
+    await runtime.stopAll();
+  });
+
+  it("rejects a malformed provider event from a real plugin subprocess", async () => {
+    const directory = await createPlugin(
+      "malicious-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+let connectionId = "";
+process.on("message", (message: unknown) => {
+  const value = message as { type?: string; connectionId?: string };
+  if (value.type === "provider.connect") connectionId = value.connectionId ?? "";
+});
+const provider: ProviderRegistration = {
+  id: "malicious",
+  label: "Malicious",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => { for (const listener of listeners) listener(event); };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        } else if (input.type === "session.prompt") {
+          process.send?.({ type: "provider.event", connectionId, event: { type: "invented.event", sessionId: input.sessionId } });
+        }
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("malicious-provider", directory);
+    const connection = await runtime.connectProvider("malicious-provider", "malicious", {
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-malicious",
+      sessionId: "root-malicious",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+
+    await expect(
+      connection.send({
+        type: "session.prompt",
+        sessionId: "root-malicious",
+        prompt: {
+          clientMessageId: "malformed-now",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "break transport" }] },
+        },
+      }),
+    ).rejects.toThrow("invalid message");
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: "session.runtime_failed", sessionId: "root-malicious" }),
+    );
+    expect(runtime.catalog()).toHaveLength(1);
+    await runtime.stopAll();
+  });
+
+  it("drops events of a kind this daemon does not know and keeps the connection", async () => {
+    const directory = await createPlugin(
+      "newer-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "newer",
+  label: "Newer",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: unknown) => {
+      for (const listener of listeners) listener(event as ProviderEvent);
+    };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type !== "session.prompt") return;
+        emit({ type: "session.hologram", sessionId: input.sessionId, frames: 3 });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "hologram", id: "item-1", frames: 3 },
+        });
+        emit({
+          type: "session.commands",
+          sessionId: input.sessionId,
+          commands: [
+            { name: "review", description: "Review", kind: "skill" },
+            { name: "deploy", description: "Deploy", kind: "workflow" },
+          ],
+        });
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("newer-provider", directory);
+    const connection = await runtime.connectProvider("newer-provider", "newer", {
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "session-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "message-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+
+    // Events arrive in order, so the unknown ones before this would already be here.
+    await expect.poll(() => events.at(-1)?.type).toBe("session.commands");
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.ready",
+      "session.commands",
+    ]);
+    expect(events.at(-1)).toEqual({
+      type: "session.commands",
+      sessionId: "session-1",
+      commands: [{ name: "review", description: "Review", kind: "skill" }],
+    });
+    await connection.close();
+    await runtime.stopAll();
+  });
+
+  it("emits runtime failure for live sessions when a real plugin process dies", async () => {
+    const directory = await createPlugin(
+      "dying-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "dying",
+  label: "Dying",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: ProviderEvent) => { for (const listener of listeners) listener(event); };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+        }
+        if (input.type === "session.prompt") setTimeout(() => process.exit(17), 10);
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("dying-provider", directory);
+    const connection = await runtime.connectProvider("dying-provider", "dying", {
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-dying",
+      sessionId: "root-dying",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "root-dying",
+      prompt: {
+        clientMessageId: "die-now",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "bye" }] },
+      },
+    });
+
+    await expect
+      .poll(() => runtimeFailure(events))
+      .toMatchObject({
+        type: "session.runtime_failed",
+        sessionId: "root-dying",
+        error: { message: "Plugin process exited: dying-provider" },
+      });
+    await runtime.stopAll();
+  });
+
   it("records host-owned plugin lifecycle events", async () => {
     const directory = await createPlugin(
       "lifecycle",
@@ -382,38 +1208,398 @@ export default function contribute(plugin: unknown) {
     await rm(cleanupFile, { force: true });
   });
 
-  it("does not kill a healthy child while its graceful cleanup is still running", async () => {
+  it("rejects provider input while a connection is closing", async () => {
+    const directory = await createPlugin(
+      "closing-provider",
+      `import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const closeReleased = Promise.withResolvers<void>();
+const provider: ProviderRegistration = {
+  id: "delayed",
+  label: "Delayed",
+  async connect() {
+    return {
+      version: 1,
+      capabilities: [],
+      async send() { console.log("provider accepted input"); },
+      onEvent() { return () => undefined; },
+      async close() {
+        console.log("provider close started");
+        await closeReleased.promise;
+        console.log("provider close completed");
+      },
+    };
+  },
+};
+export default function contribute(server: { registerProvider(provider: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => {
+    console.log("plugin cleanup started");
+    // Let shutdown reach the pending close before releasing it.
+    setImmediate(closeReleased.resolve);
+  };
+}`,
+    );
+    const closedReports: unknown[] = [];
+    const observeMessage = (message: unknown) => {
+      if ((message as { type?: string }).type === "provider.closed") closedReports.push(message);
+    };
+    const runtime = createTestRuntime({
+      spawnChild: () => spawnObservedPluginProcess(observeMessage),
+    });
+    await runtime.startPlugin("closing-provider", directory);
+    try {
+      const connection = await runtime.connectProvider("closing-provider", "delayed", {
+        versions: [1],
+        capabilities: [],
+      });
+      const closing = connection.close();
+      await expect
+        .poll(() => pluginMessages(runtime, "closing-provider"))
+        .toContain("provider close started");
+      await expect(connection.send({ type: "catalog", requestId: "during-close" })).rejects.toThrow(
+        "Provider connection is closing",
+      );
+      await Promise.all([closing, runtime.stopPluginById("closing-provider")]);
+      const messages = pluginMessages(runtime, "closing-provider");
+      expect(messages).toContain("plugin cleanup started");
+      expect(messages).toContain("provider close completed");
+      expect(messages).not.toContain("provider accepted input");
+      expect(closedReports).toHaveLength(1);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  it("closes a provider connection that resolves during plugin shutdown", async () => {
+    const suffix = `${process.pid}-${Date.now()}`;
+    const startedFile = path.join(tmpdir(), `paseo-provider-connect-started-${suffix}`);
+    const closedFile = path.join(tmpdir(), `paseo-provider-connect-closed-${suffix}`);
+    const directory = await createPlugin(
+      "shutdown-connect",
+      `import { writeFile } from "node:fs/promises";
+import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+
+const provider: ProviderRegistration = {
+  id: "delayed",
+  label: "Delayed",
+  async connect() {
+    await writeFile(${JSON.stringify(startedFile)}, "started");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return {
+      version: 1,
+      capabilities: [],
+      async send() {},
+      onEvent() { return () => undefined; },
+      async close() { await writeFile(${JSON.stringify(closedFile)}, "closed"); },
+    };
+  },
+};
+
+export default function contribute(server: { registerProvider(provider: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("shutdown-connect", directory);
+    const pending = runtime.connectProvider("shutdown-connect", "delayed", {
+      versions: [1],
+      capabilities: [],
+    });
+    await expect.poll(() => readTextIfPresent(startedFile)).toBe("started");
+
+    const stopping = runtime.stopPluginById("shutdown-connect");
+    await expect(pending).rejects.toThrow("Plugin stopped: shutdown-connect");
+    await stopping;
+
+    await expect(readFile(closedFile, "utf8")).resolves.toBe("closed");
+    await Promise.all([rm(startedFile, { force: true }), rm(closedFile, { force: true })]);
+  });
+
+  it("closes a provider connection that arrives after negotiation timed out", async () => {
+    const directory = await createPlugin(
+      "late-provider",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild(
+      "late-provider",
+      [],
+      [],
+      [{ id: "provider", label: "Provider" }],
+    );
+    const sent: Array<{ type: string; connectionId?: string }> = [];
+    const originalSend = child.send.bind(child);
+    child.send = (message, callback) => {
+      sent.push(message);
+      if (message.type === "provider.connect") {
+        callback?.(null);
+        return true;
+      }
+      return originalSend(message, callback);
+    };
+    const runtime = createTestRuntime({ spawnChild: () => child });
+    await runtime.startPlugin("late-provider", directory);
+    vi.useFakeTimers();
+    try {
+      const rejected = expect(
+        runtime.connectProvider("late-provider", "provider", {
+          versions: [1],
+          capabilities: [],
+        }),
+      ).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await rejected;
+      const connectionId = sent.find(
+        (message) => message.type === "provider.connect",
+      )?.connectionId;
+      expect(
+        sent.filter(
+          (message) => message.type === "provider.close" && message.connectionId === connectionId,
+        ),
+      ).toHaveLength(1);
+
+      child.emitMessage({
+        type: "provider.connected",
+        connectionId,
+        version: 1,
+        capabilities: [],
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(
+        sent.filter(
+          (message) => message.type === "provider.close" && message.connectionId === connectionId,
+        ),
+      ).toHaveLength(2);
+      child.emitMessage({ type: "provider.closed", connectionId });
+    } finally {
+      await runtime.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes child-side state after invalid provider negotiation", async () => {
+    const directory = await createPlugin(
+      "invalid-provider",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild(
+      "invalid-provider",
+      [],
+      [],
+      [{ id: "provider", label: "Provider" }],
+    );
+    const sent: Array<{ type: string; connectionId?: string }> = [];
+    const originalSend = child.send.bind(child);
+    child.send = (message, callback) => {
+      sent.push(message);
+      if (message.type === "provider.connect") {
+        callback?.(null);
+        queueMicrotask(() =>
+          child.emitMessage({
+            type: "provider.connected",
+            connectionId: message.connectionId,
+            version: 2,
+            capabilities: [],
+          }),
+        );
+        return true;
+      }
+      return originalSend(message, callback);
+    };
+    const runtime = createTestRuntime({ spawnChild: () => child });
+    await runtime.startPlugin("invalid-provider", directory);
+
+    await expect(
+      runtime.connectProvider("invalid-provider", "provider", {
+        versions: [1],
+        capabilities: [],
+      }),
+    ).rejects.toThrow("unoffered version");
+    const connectionId = sent.find((message) => message.type === "provider.connect")?.connectionId;
+    await expect.poll(() => sent).toContainEqual({ type: "provider.close", connectionId });
+    child.emitMessage({ type: "provider.closed", connectionId });
+    await runtime.stopAll();
+  });
+
+  it("closes a late connection after the child rejected its negotiation", async () => {
+    const directory = await createPlugin(
+      "rejected-provider",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild(
+      "rejected-provider",
+      [],
+      [],
+      [{ id: "provider", label: "Provider" }],
+    );
+    const sent: Array<{ type: string; connectionId?: string }> = [];
+    const originalSend = child.send.bind(child);
+    child.send = (message, callback) => {
+      sent.push(message);
+      if (message.type === "provider.connect") {
+        callback?.(null);
+        queueMicrotask(() =>
+          child.emitMessage({
+            type: "provider.connect_failed",
+            connectionId: message.connectionId,
+            error: "provider rejected connection",
+          }),
+        );
+        return true;
+      }
+      return originalSend(message, callback);
+    };
+    const runtime = createTestRuntime({ spawnChild: () => child });
+    await runtime.startPlugin("rejected-provider", directory);
+
+    await expect(
+      runtime.connectProvider("rejected-provider", "provider", {
+        versions: [1],
+        capabilities: [],
+      }),
+    ).rejects.toThrow("provider rejected connection");
+    const connectionId = sent.find((message) => message.type === "provider.connect")?.connectionId;
+    const closesBeforeLateSuccess = providerCloseCount(sent, connectionId);
+
+    child.emitMessage({
+      type: "provider.connected",
+      connectionId,
+      version: 1,
+      capabilities: [],
+    });
+
+    await expect
+      .poll(() => providerCloseCount(sent, connectionId))
+      .toBe(closesBeforeLateSuccess + 1);
+    child.emitMessage({ type: "provider.closed", connectionId });
+    await runtime.stopAll();
+  });
+
+  it("closes a late connection after plugin shutdown cancels negotiation", async () => {
+    const directory = await createPlugin(
+      "canceled-provider",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild(
+      "canceled-provider",
+      [],
+      [],
+      [{ id: "provider", label: "Provider" }],
+    );
+    const sent: Array<{ type: string; connectionId?: string }> = [];
+    const originalSend = child.send.bind(child);
+    child.send = (message, callback) => {
+      sent.push(message);
+      if (message.type === "provider.connect" || message.type === "shutdown") {
+        callback?.(null);
+        return true;
+      }
+      return originalSend(message, callback);
+    };
+    const runtime = createTestRuntime({ spawnChild: () => child });
+    await runtime.startPlugin("canceled-provider", directory);
+    const pending = runtime.connectProvider("canceled-provider", "provider", {
+      versions: [1],
+      capabilities: [],
+    });
+    await expect.poll(() => hasMessageType(sent, "provider.connect")).toBe(true);
+    const connectionId = sent.find((message) => message.type === "provider.connect")?.connectionId;
+    const rejection = pending.then(
+      () => null,
+      (error: unknown) => error,
+    );
+    const stopping = runtime.stopPluginById("canceled-provider");
+    try {
+      await expect.poll(() => providerCloseCount(sent, connectionId)).toBe(1);
+      await expect(rejection).resolves.toMatchObject({
+        message: "Plugin stopped: canceled-provider",
+      });
+      const closesBeforeLateSuccess = providerCloseCount(sent, connectionId);
+      child.emitMessage({
+        type: "provider.connected",
+        connectionId,
+        version: 1,
+        capabilities: [],
+      });
+      await expect
+        .poll(() => providerCloseCount(sent, connectionId))
+        .toBe(closesBeforeLateSuccess + 1);
+    } finally {
+      child.kill();
+      await stopping;
+    }
+  });
+
+  it("releases a subscription in the plugin when its subscribe times out", async () => {
+    vi.useFakeTimers();
+    try {
+      const directory = await createPlugin(
+        "slow-subscribe",
+        `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+      );
+      const child = createReloadChild("slow-subscribe", []);
+      const sent: Array<{ type: string; subscriptionId?: string }> = [];
+      const originalSend = child.send.bind(child);
+      child.send = (message, callback) => {
+        sent.push(message);
+        if (message.type !== "initialize") return originalSend(message, callback);
+        callback?.(null);
+        queueMicrotask(() =>
+          child.emitMessage({ type: "ready", methods: [], subscriptions: ["feed"], providers: [] }),
+        );
+        return true;
+      };
+      const runtime = createTestRuntime({ spawnChild: () => child });
+      await runtime.startPlugin("slow-subscribe", directory);
+
+      const subscription = runtime.startSubscription("slow-subscribe", "feed", {});
+      const rejection = subscription.ready.catch((error: Error) => error);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(rejection).resolves.toMatchObject({
+        message: expect.stringContaining("timed out"),
+      });
+      const subscribe = sent.find((message) => message.type === "subscribe");
+      expect(sent).toContainEqual({
+        type: "unsubscribe",
+        subscriptionId: subscribe?.subscriptionId,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("escalates a plugin that ignores graceful shutdown from TERM to KILL", async () => {
     vi.useFakeTimers();
     try {
       const directory = await createPlugin(
         "held-cleanup",
         `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
       );
-      const events: string[] = [];
-      const child = createReloadChild("held-cleanup", events);
+      const child = createReloadChild("held-cleanup", []);
       const originalSend = child.send.bind(child);
-      let releaseCleanup = () => undefined;
       child.send = (message, callback) => {
         if (message.type !== "shutdown") return originalSend(message, callback);
         callback?.(null);
-        events.push("shutdown:held-cleanup");
-        releaseCleanup = () => {
-          child.connected = false;
-          child.kill();
-          child.killed = false;
-        };
+        return true;
+      };
+      const signals: Array<NodeJS.Signals | undefined> = [];
+      const originalKill = child.kill.bind(child);
+      child.kill = (signal?: NodeJS.Signals) => {
+        signals.push(signal);
+        if (signal === "SIGKILL") return originalKill();
+        child.killed = true;
         return true;
       };
       const runtime = createTestRuntime({ spawnChild: () => child });
       await runtime.startPlugin("held-cleanup", directory);
 
       const stopping = runtime.stopPluginById("held-cleanup");
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(child.killed).toBe(false);
-
-      releaseCleanup();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(signals).toEqual(["SIGTERM"]);
+      await vi.advanceTimersByTimeAsync(2_000);
       await stopping;
-      expect(events).toContain("shutdown:held-cleanup");
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
     } finally {
       vi.useRealTimers();
     }
@@ -483,7 +1669,7 @@ export default function contribute(plugin: unknown) {
       path.dirname(fileURLToPath(import.meta.url)),
       "../../../../../plugin-examples/linear",
     );
-    const runtime = createTestRuntime();
+    const runtime = createTestRuntime({}, undefined, "0.8.0");
 
     await runtime.startPlugin("linear", directory);
 
@@ -494,20 +1680,55 @@ export default function contribute(plugin: unknown) {
     await runtime.stopAll();
   });
 
-  it("loads one index.tsx, exposes its client bundle, and invokes its server RPC", async () => {
-    const directory = await createPlugin(
-      "hello",
-      `import React from "react";
-import { platform } from "node:os";
-import { Text } from "react-native";
-import { z } from "zod";
-import { defineAttachmentSource, defineRpc } from "@getpaseo/plugin";
+  it("explains that an index.ts plugin was made for an older Paseo version", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
+    temporaryDirectories.push(directory);
+    await Promise.all([
+      writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "legacy" })),
+      writeFile(path.join(directory, "index.ts"), "export default function contribute() {}"),
+    ]);
+    const runtime = createTestRuntime();
 
-const greetRpc = defineRpc({
-  name: "greet",
-  input: z.object({ name: z.string() }),
-  output: z.object({ message: z.string(), platform: z.string() }),
-});
+    await expect(runtime.startPlugin("legacy", directory)).rejects.toThrow(
+      "This plugin was made for an older version of Paseo and cannot run on Paseo v0.8. Ask its author to update it. Plugin authors can follow the migration guide: https://paseo.sh/docs/plugins/migration",
+    );
+  });
+
+  it("loads a client-only plugin without spawning a subprocess", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
+    temporaryDirectories.push(directory);
+    await Promise.all([
+      writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "theme" })),
+      writeFile(
+        path.join(directory, "index.client.tsx"),
+        `export default function contribute(client: any) {
+  client.addTheme({ id: "theme", name: "Theme", appearance: "dark", colors: {} });
+  return () => undefined;
+}`,
+      ),
+    ]);
+    const spawnChild = vi.fn();
+    const runtime = createTestRuntime({ spawnChild });
+
+    await runtime.startPlugin("theme", directory);
+
+    expect(spawnChild).not.toHaveBeenCalled();
+    expect(runtime.catalog()[0]?.clientBundle).toContain("addTheme");
+    expect(runtime.catalog()[0]?.clientBundleHash).toBe(sha256(runtime.catalog()[0]?.clientBundle));
+    await runtime.stopAll();
+  });
+
+  it("loads separate entries, exposes the client bundle, and invokes the server RPC", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
+    temporaryDirectories.push(directory);
+    await mkdir(path.join(directory, "shared"));
+    await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id: "hello" }));
+    await writeFile(
+      path.join(directory, "index.client.tsx"),
+      `import React from "react";
+import { Text } from "react-native";
+import { defineAttachmentSource } from "@getpaseo/plugin";
+import { greetRpc } from "./shared/greet";
 
 const attachments = defineAttachmentSource({
   id: "issues",
@@ -526,16 +1747,34 @@ function ReviewPanel() {
   return <Text>Workspace review panel</Text>;
 }
 
-export default function contribute(plugin: any) {
-  plugin.handle(greetRpc, async (input: { name: string }) => ({
+export default function contribute(client: any) {
+  client.addSurface("main", HelloSurface);
+  client.addSidebarItem({ id: "hello", title: "Hello", icon: "Sparkles", surface: "main" });
+  client.addWorkspacePanel({ id: "review", title: "Review", icon: "Scan", context: "workspace", Component: ReviewPanel });
+  client.addCommandCenterItem({ id: "open-review", title: "Open review", icon: "Scan", context: "workspace", onSelect() {} });
+  client.addAttachmentSource(attachments);
+  return () => undefined;
+}`,
+    );
+    await writeFile(
+      path.join(directory, "shared", "greet.ts"),
+      `import { z } from "zod";
+import { defineRpc } from "@getpaseo/plugin";
+export const greetRpc = defineRpc({
+  name: "greet",
+  input: z.object({ name: z.string() }),
+  output: z.object({ message: z.string(), platform: z.string() }),
+});`,
+    );
+    await writeFile(
+      path.join(directory, "index.server.ts"),
+      `import { platform } from "node:os";
+import { greetRpc } from "./shared/greet";
+export default function contribute(server: any) {
+  server.handle(greetRpc, async (input: { name: string }) => ({
     message: "Hello, " + input.name,
     platform: platform(),
   }));
-  plugin.addSurface("main", HelloSurface);
-  plugin.addSidebarItem({ id: "hello", title: "Hello", icon: "Sparkles", surface: "main" });
-  plugin.addWorkspacePanel({ id: "review", title: "Review", icon: "Scan", context: "workspace", Component: ReviewPanel });
-  plugin.addCommandCenterItem({ id: "open-review", title: "Open review", icon: "Scan", context: "workspace", onSelect() {} });
-  plugin.addAttachmentSource(attachments);
   return () => undefined;
 }`,
     );
@@ -560,37 +1799,14 @@ export default function contribute(plugin: any) {
     await runtime.stopAll();
   });
 
-  // COMPAT(plugin-sdk-scope): plugins scaffolded through 0.5.0-beta.1 import the unpublished
-  // @paseo/plugin name. Drop with the specifiers in plugin-sdk-specifiers.ts.
-  it("loads a plugin that imports the pre-rename @paseo/plugin specifier", async () => {
-    const directory = await createPlugin(
-      "legacy-sdk",
-      `import { z } from "zod";
-import { defineRpc } from "@paseo/plugin/server";
-
-const pingRpc = defineRpc({
-  name: "ping",
-  input: z.object({}),
-  output: z.object({ ok: z.boolean() }),
-});
-
-export default function contribute(plugin: any) {
-  plugin.handle(pingRpc, async () => ({ ok: true }));
-  return () => undefined;
-}`,
-    );
-    const runtime = createTestRuntime();
-
-    await runtime.startPlugin("legacy-sdk", directory);
-
-    await expect(runtime.invoke("legacy-sdk", "ping", {})).resolves.toMatchObject({ ok: true });
-
-    await runtime.stopAll();
-  });
-
   it("keeps client and server modules in their target runtime", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);
+    await Promise.all([
+      mkdir(path.join(directory, "client")),
+      mkdir(path.join(directory, "server")),
+      mkdir(path.join(directory, "shared")),
+    ]);
     await Promise.all([
       writeFile(
         path.join(directory, "paseo-plugin.json"),
@@ -598,21 +1814,28 @@ export default function contribute(plugin: any) {
         "utf8",
       ),
       writeFile(
-        path.join(directory, "index.ts"),
-        `import type { PluginContext } from "@getpaseo/plugin";
-import { Surface } from "./surface.client";
-import { inspectRpc } from "./inspect.shared";
-import { inspectHost } from "./inspect.server";
-
-export default function contribute(plugin: PluginContext) {
-  plugin.handle(inspectRpc, inspectHost);
-  plugin.addSurface("main", Surface);
+        path.join(directory, "index.client.tsx"),
+        `import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { Surface } from "./client/surface";
+export default function contribute(client: PluginClientContext) {
+  client.addSurface("main", Surface);
   return () => undefined;
 }`,
         "utf8",
       ),
       writeFile(
-        path.join(directory, "surface.client.tsx"),
+        path.join(directory, "index.server.ts"),
+        `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { inspectRpc } from "./shared/inspect";
+import { inspectHost } from "./server/inspect";
+export default function contribute(server: PluginServerContext) {
+  server.handle(inspectRpc, inspectHost);
+  return () => undefined;
+}`,
+        "utf8",
+      ),
+      writeFile(
+        path.join(directory, "client", "surface.tsx"),
         `import React from "react";
 import { StyleSheet, Text } from "react-native";
 
@@ -624,8 +1847,8 @@ export function Surface() {
         "utf8",
       ),
       writeFile(
-        path.join(directory, "inspect.shared.ts"),
-        `import { defineRpc } from "@getpaseo/plugin/server";
+        path.join(directory, "shared", "inspect.ts"),
+        `import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const inspectRpc = defineRpc({
@@ -636,10 +1859,10 @@ export const inspectRpc = defineRpc({
         "utf8",
       ),
       writeFile(
-        path.join(directory, "inspect.server.ts"),
+        path.join(directory, "server", "inspect.ts"),
         `import { platform } from "node:os";
 import type { z } from "zod";
-import { inspectRpc } from "./inspect.shared";
+import { inspectRpc } from "../shared/inspect";
 
 export function inspectHost(_input: z.input<typeof inspectRpc.input>) {
   return { platform: platform() };
@@ -654,6 +1877,7 @@ export function inspectHost(_input: z.input<typeof inspectRpc.input>) {
     const plugin = runtime.catalog()[0];
     expect(plugin?.clientBundle).toContain("Client-only surface");
     expect(plugin?.clientBundle).not.toContain("node:os");
+    expect(plugin?.clientBundleHash).toBe(sha256(plugin?.clientBundle));
     await expect(runtime.invoke("split-runtime", "inspect", {})).resolves.toMatchObject({
       platform: expect.any(String),
     });
@@ -664,30 +1888,34 @@ export function inspectHost(_input: z.input<typeof inspectRpc.input>) {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);
     await Promise.all([
+      mkdir(path.join(directory, "client")),
+      mkdir(path.join(directory, "server")),
+    ]);
+    await Promise.all([
       writeFile(
         path.join(directory, "paseo-plugin.json"),
         JSON.stringify({ id: "cross-runtime-import" }),
         "utf8",
       ),
       writeFile(
-        path.join(directory, "index.ts"),
-        `import type { PluginContext } from "@getpaseo/plugin";
-import { Surface } from "./surface.client";
+        path.join(directory, "index.client.tsx"),
+        `import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { Surface } from "./client/surface";
 
-export default function contribute(plugin: PluginContext) {
-  plugin.addSurface("main", Surface);
+export default function contribute(client: PluginClientContext) {
+  client.addSurface("main", Surface);
   return () => undefined;
 }`,
         "utf8",
       ),
       writeFile(
-        path.join(directory, "surface.client.tsx"),
-        `import { readSecret } from "./secret.server";
+        path.join(directory, "client", "surface.tsx"),
+        `import { readSecret } from "../server/secret";
 export function Surface() { return readSecret(); }`,
         "utf8",
       ),
       writeFile(
-        path.join(directory, "secret.server.ts"),
+        path.join(directory, "server", "secret.ts"),
         `export function readSecret() { return null; }`,
         "utf8",
       ),
@@ -704,25 +1932,30 @@ export function Surface() { return readSecret(); }`,
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);
     await Promise.all([
+      mkdir(path.join(directory, "client")),
+      mkdir(path.join(directory, "server")),
+      mkdir(path.join(directory, "shared")),
+    ]);
+    await Promise.all([
       writeFile(
         path.join(directory, "paseo-plugin.json"),
         JSON.stringify({ id: "cross-runtime-import" }),
         "utf8",
       ),
       writeFile(
-        path.join(directory, "index.ts"),
-        `import type { PluginContext } from "@getpaseo/plugin";
-import { inspect } from "./inspect.server";
-import { inspectRpc } from "./inspect.shared";
+        path.join(directory, "index.server.ts"),
+        `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { inspect } from "./server/inspect";
+import { inspectRpc } from "./shared/inspect";
 
-export default function contribute(plugin: PluginContext) {
-  plugin.handle(inspectRpc, inspect);
+export default function contribute(server: PluginServerContext) {
+  server.handle(inspectRpc, inspect);
   return () => undefined;
 }`,
         "utf8",
       ),
       writeFile(
-        path.join(directory, "inspect.shared.ts"),
+        path.join(directory, "shared", "inspect.ts"),
         `import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 export const inspectRpc = defineRpc({
@@ -733,13 +1966,13 @@ export const inspectRpc = defineRpc({
         "utf8",
       ),
       writeFile(
-        path.join(directory, "inspect.server.ts"),
-        `import { Surface } from "./surface.client";
+        path.join(directory, "server", "inspect.ts"),
+        `import { Surface } from "../client/surface";
 export function inspect() { void Surface; return {}; }`,
         "utf8",
       ),
       writeFile(
-        path.join(directory, "surface.client.tsx"),
+        path.join(directory, "client", "surface.tsx"),
         `export function Surface() { return null; }`,
         "utf8",
       ),
@@ -752,7 +1985,7 @@ export function inspect() { void Surface; return {}; }`,
     await runtime.stopAll();
   });
 
-  it("rejects a handler result that does not match its RPC output schema", async () => {
+  it("forwards a handler result for the client to validate against its RPC output schema", async () => {
     const directory = await createPlugin(
       "invalid-output",
       `import { z } from "zod";
@@ -771,7 +2004,9 @@ export default function contribute(plugin: any) {
 
     await runtime.startPlugin("invalid-output", directory);
 
-    await expect(runtime.invoke("invalid-output", "broken", {})).rejects.toThrow();
+    await expect(runtime.invoke("invalid-output", "broken", {})).resolves.toEqual({
+      value: "wrong",
+    });
     await runtime.stopAll();
   });
 
@@ -797,9 +2032,9 @@ export default function contribute(plugin: any) {
     const child = createReloadChild("blocked", events);
     const runtime = createTestRuntime({ spawnChild: () => child });
 
-    await expect(runtime.startPlugin("blocked", directory, () => false)).rejects.toThrow(
-      "Plugin start cancelled: blocked",
-    );
+    await expect(
+      runtime.startPlugin("blocked", directory, () => events.length === 0),
+    ).rejects.toThrow("Plugin start cancelled: blocked");
 
     expect(runtime.catalog()).toEqual([]);
     expect(events).toEqual(["start:blocked", "shutdown:blocked", "exit:blocked"]);
@@ -831,5 +2066,393 @@ export default function contribute(plugin: any) {
     await expect(runtime.invoke("crashing", "anything", {})).rejects.toThrow(
       "Plugin is not available",
     );
+  });
+
+  it("exits a plugin process when its channel to the daemon closes without a shutdown", async () => {
+    const directory = await createPlugin(
+      "orphaned",
+      // A timer keeps the process alive the way a polling plugin does.
+      `export default function contribute(plugin: unknown) {
+  void plugin;
+  const timer = setInterval(() => undefined, 1_000);
+  return () => clearInterval(timer);
+}`,
+    );
+    const spawned: Array<ReturnType<typeof spawnObservedPluginProcess>> = [];
+    const exits: Array<Promise<number | null>> = [];
+    const runtime = createTestRuntime({
+      spawnChild: () => {
+        const child = spawnObservedPluginProcess(() => undefined);
+        exits.push(new Promise((resolve) => child.once("exit", resolve)));
+        spawned.push(child);
+        return child;
+      },
+    });
+    // If the process never exits (the failure this test catches), do not leave it running.
+    onTestFinished(() => {
+      for (const child of spawned) if (child.exitCode === null) child.kill("SIGKILL");
+    });
+    await runtime.startPlugin("orphaned", directory);
+    expect(spawned).toHaveLength(1);
+
+    // What the plugin sees when its daemon worker dies: the IPC channel closes, no shutdown request.
+    spawned[0]!.disconnect();
+
+    // In a real crash the daemon side is gone, so there is no runtime state left to stop here.
+    await expect(exits[0]).resolves.toBe(0);
+  });
+
+  it("reports and removes a plugin it terminated for an invalid message", async () => {
+    const directory = await createPlugin(
+      "invalid-message",
+      `export default function contribute(plugin: unknown) {
+  void plugin;
+  setTimeout(() => process.send?.({ type: "not-a-plugin-message" }), 20);
+  return () => undefined;
+}`,
+    );
+    const sessions = createTrackedSessionHost();
+    const runtime = createTestRuntime({ sessionHost: sessions.host });
+    const exited = new Promise<string>((resolve) => {
+      runtime.subscribe((pluginId, error) => {
+        if (pluginId === "invalid-message" && error) resolve(error);
+      });
+    });
+    await runtime.startPlugin("invalid-message", directory);
+
+    // The runtime kills the process; it must then treat it like any other exited plugin.
+    await expect(exited).resolves.toBe("Plugin process exited: invalid-message");
+    expect(sessions.active.size).toBe(0);
+    expect(runtime.catalog()).toEqual([]);
+    expect(
+      pluginMessages(runtime, "invalid-message").some((message) =>
+        message.includes("sent an invalid message"),
+      ),
+    ).toBe(true);
+    await expect(runtime.invoke("invalid-message", "anything", {})).rejects.toThrow(
+      "Plugin is not available",
+    );
+  });
+
+  it("re-attaches a plugin session when the daemon closes the socket under a live child", async () => {
+    const directory = await createPlugin(
+      "reattaching",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const sessions = createTrackedSessionHost();
+    const runtime = createTestRuntime({ sessionHost: sessions.host });
+    await runtime.startPlugin("reattaching", directory);
+
+    expect(sessions.active.size).toBe(1);
+    expect(sessions.hellos).toHaveLength(1);
+    const first = [...sessions.active][0] as PluginSessionSocket;
+
+    // What an expired lease does: drop the socket, leave the process running.
+    first.close(1000, "expired application lease");
+
+    // A second handshake, not just a second attachment: the client really redialled.
+    await sessions.waitForHellos(2);
+
+    expect(sessions.active.size).toBe(1);
+    expect([...sessions.active][0]).not.toBe(first);
+    await runtime.stopAll();
+    expect(sessions.active.size).toBe(0);
+  });
+
+  it("replaces a closed plugin session only once the child sends a fresh hello", async () => {
+    const directory = await createPlugin(
+      "lazy-reattach",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const sessions = createTrackedSessionHost();
+    const child = createReloadChild("lazy-reattach", []);
+    const runtime = createTestRuntime({ spawnChild: () => child, sessionHost: sessions.host });
+    await runtime.startPlugin("lazy-reattach", directory);
+    const first = [...sessions.active][0] as PluginSessionSocket;
+    // This child is a stub with no real client, so no handshake has happened.
+    expect(sessions.hellos).toHaveLength(0);
+
+    first.close(1000, "expired application lease");
+    expect(sessions.active.size).toBe(0);
+
+    // Frames the child had already queued belong to the session that just died.
+    // Standing a socket up for one would leave it unspoken to until the host's
+    // hello timeout closed it, and that close would stand up another.
+    child.emitMessage({
+      type: "paseo_frame",
+      data: JSON.stringify({ type: "session", message: { type: "ping" } }),
+      isBinary: false,
+    });
+    expect(sessions.active.size).toBe(0);
+
+    child.emitMessage({
+      type: "paseo_frame",
+      data: JSON.stringify({
+        type: "hello",
+        clientId: "plugin:lazy-reattach",
+        clientType: "cli",
+        protocolVersion: 1,
+      }),
+      isBinary: false,
+    });
+    await sessions.waitForHellos(1);
+
+    expect(sessions.active.size).toBe(1);
+    expect([...sessions.active][0]).not.toBe(first);
+    await runtime.stopAll();
+    expect(sessions.active.size).toBe(0);
+  });
+
+  it("attaches no replacement session when the plugin is stopped", async () => {
+    const directory = await createPlugin(
+      "stopping",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const sessions = createTrackedSessionHost();
+    const runtime = createTestRuntime({ sessionHost: sessions.host });
+    await runtime.startPlugin("stopping", directory);
+    expect(sessions.active.size).toBe(1);
+
+    await runtime.stopPluginById("stopping");
+
+    expect(runtime.getLogs("stopping").map((entry) => entry.message)).not.toContain(
+      "[paseo] Re-attached plugin session",
+    );
+    expect(sessions.active.size).toBe(0);
+  });
+  it("closes an in-flight replacement when the plugin stops before attachment completes", async () => {
+    const directory = await createPlugin(
+      "stopping-redial",
+      `export default function contribute() { return () => undefined; }`,
+    );
+    const child = createReloadChild("stopping-redial", []);
+    const sessions = createTrackedSessionHost();
+    let finishAttachment!: () => void;
+    const attachmentHeld = new Promise<void>((resolve) => {
+      finishAttachment = resolve;
+    });
+    let replacementAttached!: (socket: PluginSessionSocket) => void;
+    const replacementStarted = new Promise<PluginSessionSocket>((resolve) => {
+      replacementAttached = resolve;
+    });
+    let attachments = 0;
+    const runtime = createTestRuntime({
+      spawnChild: () => child,
+      sessionHost: {
+        async attachPluginSocket(pluginId, socket) {
+          const attachment = await sessions.host.attachPluginSocket(pluginId, socket);
+          attachments += 1;
+          if (attachments === 2) {
+            replacementAttached(socket);
+            await attachmentHeld;
+          }
+          return attachment;
+        },
+      },
+    });
+    try {
+      await runtime.startPlugin("stopping-redial", directory);
+      const first = [...sessions.active][0] as PluginSessionSocket;
+      first.close();
+      child.emitMessage({
+        type: "paseo_frame",
+        data: JSON.stringify({ type: "hello" }),
+        isBinary: false,
+      });
+      const replacement = await replacementStarted;
+      const replacementClosed = new Promise<void>((resolve) => replacement.once("close", resolve));
+      await runtime.stopPluginById("stopping-redial");
+      finishAttachment();
+      await replacementClosed;
+      expect(sessions.active.size).toBe(0);
+      expect(sessions.hellos).toEqual([]);
+      expect(runtime.catalog()).toEqual([]);
+      child.emitMessage({
+        type: "paseo_frame",
+        data: JSON.stringify({ type: "hello" }),
+        isBinary: false,
+      });
+      expect(attachments).toBe(2);
+    } finally {
+      finishAttachment();
+      await runtime.stopAll();
+    }
+  });
+});
+
+it("rejects a usage source without discovery at registration", async () => {
+  const directory = await createPlugin(
+    "missing-discovery",
+    `
+export default function contribute(server) {
+  server.registerUsageSource({
+    id: "missing-discovery",
+    label: "Missing discovery",
+    input: { parseAsync: async (value) => value },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  return () => {};
+}
+`,
+  );
+  const runtime = createTestRuntime();
+  try {
+    await expect(runtime.startPlugin("missing-discovery", directory)).rejects.toThrow(
+      "Invalid usage source: missing-discovery",
+    );
+  } finally {
+    await runtime.stopAll();
+  }
+});
+
+const examplesDirectory = fileURLToPath(
+  new URL("../../../../../plugin-examples/", import.meta.url),
+);
+// The Markdown example owns npm preparation in the real app fixture:
+// packages/app/e2e/browser/plugin-file-panel-examples.spec.ts.
+const examples = (await readdir(examplesDirectory, { withFileTypes: true }))
+  .filter((entry) => entry.isDirectory() && entry.name !== "markdown-panel")
+  .map((entry) => entry.name);
+
+const exampleDaemonVersions: Record<string, string> = {
+  "sidebar-views": "0.16.0",
+  notifications: "0.18.0-beta.1",
+  "tunnel-provider": "0.18.0-beta.1",
+  "workspace-layout": "0.19.0",
+};
+
+it.each(examples)("builds and loads the %s plugin example", async (example) => {
+  const settingsDirectory = await mkdtemp(path.join(tmpdir(), "paseo-example-settings-"));
+  temporaryDirectories.push(settingsDirectory);
+  const runtime = createTestRuntime(
+    { settingsDirectory },
+    undefined,
+    exampleDaemonVersions[example] ?? resolveDaemonVersion(import.meta.url),
+  );
+  try {
+    await runtime.startPlugin(example, path.join(examplesDirectory, example));
+    expect(runtime.catalog()).toMatchObject([{ id: example }]);
+    expect(pluginMessages(runtime, example)).toContain("[paseo] Plugin ready");
+  } finally {
+    await runtime.stopAll();
+  }
+});
+
+it("does not initialize a plugin cancelled during compilation", async () => {
+  const directory = await createPlugin("cancelled-build", "export default () => {};");
+  const marker = path.join(directory, "initialized.txt");
+  await writeFile(
+    path.join(directory, "index.server.ts"),
+    `
+import { writeFileSync } from "node:fs";
+export default function contribute() {
+  writeFileSync(${JSON.stringify(marker)}, "initialized");
+  return () => {};
+}`,
+  );
+  const runtime = createTestRuntime();
+  let allowed = true;
+  try {
+    const loading = runtime.startPlugin("cancelled-build", directory, () => allowed);
+    allowed = false;
+    await expect(loading).rejects.toThrow("Plugin start cancelled: cancelled-build");
+    expect(await readTextIfPresent(marker)).toBeNull();
+    expect(runtime.catalog()).toEqual([]);
+  } finally {
+    await runtime.stopAll();
+  }
+});
+
+describe("open-hook launch wrap across plugins", () => {
+  type OpenInput = Record<string, unknown> & { wrap?: string[] };
+
+  function createHookChild(name: string, hooks: string[], onHook: (input: OpenInput) => unknown) {
+    const child = createReloadChild(name, []);
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type === "initialize") {
+        callback?.(null);
+        queueMicrotask(() =>
+          child.emitMessage({ type: "ready", methods: [], providers: [], hooks }),
+        );
+        return true;
+      }
+      if (message.type === "hook") {
+        callback?.(null);
+        const { requestId, input } = message as unknown as { requestId: string; input: OpenInput };
+        queueMicrotask(() =>
+          child.emitMessage({ type: "result", requestId, output: onHook(input) }),
+        );
+        return true;
+      }
+      return send(message, callback);
+    };
+    return child;
+  }
+
+  const request = {
+    agentId: "agent",
+    workspaceId: null,
+    provider: "codex",
+    cwd: "/project",
+    reason: "resume" as const,
+    purpose: "interactive" as const,
+    env: {},
+    title: null,
+    background: false,
+    labels: {},
+    metadata: {},
+    tools: [],
+    mcpServers: {},
+  };
+
+  // Ids sort like paseo-safehouse before zerosub, so the sandbox plugin runs first.
+  async function openWith(later: (input: OpenInput) => unknown) {
+    const calls: string[] = [];
+    // Started in the opposite order to their ids: the runtime orders hooks by id, not start order.
+    const children = [
+      createHookChild("zerosub", ["agent.open.before"], (input) => {
+        calls.push("zerosub");
+        return later(input);
+      }),
+      createHookChild("paseo-safehouse", ["agent.open.before"], (input) => {
+        calls.push("paseo-safehouse");
+        return { ...input, wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"] };
+      }),
+    ];
+    const runtime = createTestRuntime({ spawnChild: () => children.shift()! as never });
+    await runtime.startPlugin("zerosub", await createPlugin("zerosub", "export default {}"));
+    await runtime.startPlugin(
+      "paseo-safehouse",
+      await createPlugin("paseo-safehouse", "export default {}"),
+    );
+    try {
+      return await runtime.before("agent.open.before", request);
+    } finally {
+      expect(calls).toEqual(["paseo-safehouse", "zerosub"]);
+      await runtime.stopAll();
+    }
+  }
+
+  it("keeps the first plugin's wrap when a later plugin omits it", async () => {
+    const result = await openWith(({ wrap: _wrap, ...input }) => ({
+      ...input,
+      env: { LATER: "1" },
+    }));
+    expect(result).toMatchObject({
+      wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"],
+      env: { LATER: "1" },
+    });
+  });
+
+  it("passes when a later plugin returns the same wrap", async () => {
+    const result = await openWith((input) => input);
+    expect(result.wrap).toEqual(["/opt/safehouse/bin/safehouse", "--profile", "a b"]);
+  });
+
+  it("fails the open when a later plugin returns a different wrap", async () => {
+    await expect(
+      openWith((input) => ({ ...input, wrap: ["/usr/bin/other-sandbox"] })),
+    ).rejects.toThrow(/Plugin zerosub agent.open.before failed: .*cannot change a wrap/u);
   });
 });

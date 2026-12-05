@@ -574,7 +574,7 @@ function PreviewPane({
         <Text style={styles.sectionTitle}>{title}</Text>
         {canPreviewHtml ? (
           <Button
-            size="xs"
+            size="sm"
             variant="outline"
             leftIcon={Monitor}
             loading={previewingHtml}

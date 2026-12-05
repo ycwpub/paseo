@@ -48,7 +48,9 @@ test("root CLI registers each read operation and forwards current invocation/age
     ["quote"],
     ["attachment", "om_message", "file_key"],
   ]) {
-    await createCli()
+    await (
+      await createCli()
+    )
       .exitOverride()
       .parseAsync([
         "node",

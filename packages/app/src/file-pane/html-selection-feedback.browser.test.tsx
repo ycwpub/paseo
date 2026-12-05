@@ -2,7 +2,7 @@ import React, { useMemo } from "react";
 import { render, cleanup, screen } from "@testing-library/react";
 import { page } from "vitest/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FileHtmlPreview } from "./html-preview";
+import { FileHtmlPreview } from "@/file-panels/html-preview";
 import { HtmlSelectionFeedback } from "./html-selection-feedback";
 import { usePreviewComposerAttachments } from "./preview-composer-attachments";
 import { resetWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
@@ -14,7 +14,9 @@ afterEach(() => {
   resetWorkspaceAttachmentsStore();
   vi.unstubAllGlobals();
 });
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 const context = {
   serverId: "browser-host",
   workspaceId: "workspace",
@@ -41,10 +43,24 @@ document.getElementById("target").addEventListener("click",function(){
 });
 </script>`;
 
-function ComposerProof({ sessionKey = "current-session" }: { sessionKey?: string }) {
-  const attachments = usePreviewComposerAttachments([], context.serverId, sessionKey);
-  const outgoing = splitComposerAttachmentsForSubmit([...attachments]).attachments;
-  return <output data-testid={`composer-${sessionKey}`}>{JSON.stringify(outgoing)}</output>;
+function ComposerProof({
+  sessionKey = "current-session",
+}: {
+  sessionKey?: string;
+}) {
+  const attachments = usePreviewComposerAttachments(
+    [],
+    context.serverId,
+    sessionKey
+  );
+  const outgoing = splitComposerAttachmentsForSubmit([
+    ...attachments,
+  ]).attachments;
+  return (
+    <output data-testid={`composer-${sessionKey}`}>
+      {JSON.stringify(outgoing)}
+    </output>
+  );
 }
 const harnessStyle = {
   position: "relative",
@@ -60,7 +76,10 @@ function Harness({
   sessionKey?: string;
   markup?: string;
 }) {
-  const currentContext = useMemo(() => ({ ...context, sessionKey }), [sessionKey]);
+  const currentContext = useMemo(
+    () => ({ ...context, sessionKey }),
+    [sessionKey]
+  );
   return (
     <div style={harnessStyle}>
       <FileHtmlPreview html={markup} testID="file-html-preview" />
@@ -127,17 +146,20 @@ it.each(["stop", "data", "source", "call"] as const)(
     try {
       render(<Harness markup={attack} />);
       await vi.waitFor(() => expect(events).toContain("test.attack-installed"));
-      await expect.element(page.getByRole("button", { name: "选择元素反馈" })).toBeEnabled();
+      await expect
+        .element(page.getByRole("button", { name: "选择元素反馈" }))
+        .toBeEnabled();
       await page.getByRole("button", { name: "选择元素反馈" }).click();
-      (screen.getByTestId("file-html-preview") as HTMLIFrameElement).contentWindow?.postMessage(
-        { type: "test.barrier" },
-        "*",
-      );
+      (
+        screen.getByTestId("file-html-preview") as HTMLIFrameElement
+      ).contentWindow?.postMessage({ type: "test.barrier" }, "*");
       await vi.waitFor(() => expect(events).toContain("test.barrier-done"));
       expect(events).not.toContain("test.nonce-stolen");
       expect(screen.queryByLabelText("元素反馈")).toBeNull();
       expect(screen.queryByText("button: #forged")).toBeNull();
-      expect(screen.getByTestId("composer-current-session").textContent).toBe("[]");
+      expect(screen.getByTestId("composer-current-session").textContent).toBe(
+        "[]"
+      );
       // Native capture must still allow genuine selection after the hostile replacements.
       await page
         .frameLocator(page.getByTestId("file-html-preview"))
@@ -148,20 +170,25 @@ it.each(["stop", "data", "source", "call"] as const)(
     } finally {
       window.removeEventListener("message", record);
     }
-  },
+  }
 );
 
 it("selects an actual sandboxed iframe element with trusted clicks and submits to only its composer", async () => {
   await page.viewport(1000, 600);
   const hostileEvents: string[] = [];
   const record = (event: MessageEvent) => {
-    if (event.data?.type === "test.nonce-stolen" || event.data?.type === "test.page-click")
+    if (
+      event.data?.type === "test.nonce-stolen" ||
+      event.data?.type === "test.page-click"
+    )
       hostileEvents.push(event.data.type);
   };
   window.addEventListener("message", record);
   try {
     render(<Harness />);
-    await expect.element(page.getByRole("button", { name: "选择元素反馈" })).toBeEnabled();
+    await expect
+      .element(page.getByRole("button", { name: "选择元素反馈" }))
+      .toBeEnabled();
     await page.getByRole("button", { name: "选择元素反馈" }).click();
     const frame = page.frameLocator(page.getByTestId("file-html-preview"));
     expect(screen.queryByLabelText("元素反馈")).toBeNull();
@@ -170,7 +197,9 @@ it("selects an actual sandboxed iframe element with trusted clicks and submits t
     await page.getByLabelText("元素反馈").fill("Make the order button blue");
     await page.getByRole("button", { name: "添加到当前对话" }).click();
     await expect.element(page.getByText("已添加到当前对话")).toBeVisible();
-    const outgoing = JSON.parse(screen.getByTestId("composer-current-session").textContent!);
+    const outgoing = JSON.parse(
+      screen.getByTestId("composer-current-session").textContent!
+    );
     expect(outgoing).toHaveLength(1);
     expect(outgoing[0]).toMatchObject({ type: "text", mimeType: "text/plain" });
     expect(outgoing[0].text).toContain("Selector: #target");
@@ -188,7 +217,9 @@ it("selects an actual sandboxed iframe element with trusted clicks and submits t
 
 it("invalidates a real selected element on a session switch", async () => {
   const result = render(<Harness />);
-  await expect.element(page.getByRole("button", { name: "选择元素反馈" })).toBeEnabled();
+  await expect
+    .element(page.getByRole("button", { name: "选择元素反馈" }))
+    .toBeEnabled();
   await page.getByRole("button", { name: "选择元素反馈" }).click();
   await page
     .frameLocator(page.getByTestId("file-html-preview"))

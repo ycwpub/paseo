@@ -1,15 +1,12 @@
-import { QueryClient } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it } from "vitest";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { draftAgentCommandsQueryKey } from "@/hooks/agent-commands-query";
 import { applyProvidersSnapshotUpdate, type ProvidersSnapshotUpdate } from "@/data/push-router";
-import {
-  fetchProvidersSnapshot,
-  providersSnapshotQueryKey,
-  refreshAndApplyProvidersSnapshot,
-} from "./use-providers-snapshot";
+import { fetchProvidersSnapshot, refreshAndApplyProvidersSnapshot } from "@/data/provider-catalog-queries";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import {
   codexEntry,
   createCache,
@@ -57,7 +54,7 @@ describe("fetchProvidersSnapshot", () => {
     const entries = [codexEntry("ready", [readyCodexModel])];
     const compactSnapshot = compactProviderSnapshot(entries);
     const cache = createCache({
-      version: 1,
+      version: 2,
       hash: "snapshot-hash",
       generatedAt: "2026-01-01T00:00:00.000Z",
       compactSnapshot,
@@ -230,10 +227,30 @@ describe("refreshAndApplyProvidersSnapshot", () => {
 
 describe("applyProvidersSnapshotUpdate", () => {
   let queryClient: QueryClient;
+  let unsubscribes: Array<() => void>;
 
   beforeEach(() => {
     queryClient = new QueryClient();
+    unsubscribes = [];
   });
+
+  afterEach(() => {
+    unsubscribes.forEach((unsubscribe) => unsubscribe());
+    queryClient.clear();
+  });
+
+  function observe(cwd?: string) {
+    const queryKey = providersSnapshotQueryKey(serverId, cwd);
+    if (!queryClient.getQueryData(queryKey)) {
+      queryClient.setQueryData(queryKey, providersSnapshot([]));
+    }
+    const observer = new QueryObserver(queryClient, {
+      queryKey,
+      staleTime: Infinity,
+      queryFn: async () => providersSnapshot([]),
+    });
+    unsubscribes.push(observer.subscribe(() => {}));
+  }
 
   function updateMessage(entries: ProviderSnapshotEntry[], cwd?: string): ProvidersSnapshotUpdate {
     return {
@@ -246,10 +263,13 @@ describe("applyProvidersSnapshotUpdate", () => {
     };
   }
 
-  it("routes updates to the home query cache when the message carries no cwd", () => {
-    applyProvidersSnapshotUpdate({
+  it("routes updates to an observed home query when the message carries no cwd", async () => {
+    observe();
+    await applyProvidersSnapshotUpdate({
       serverId,
       queryClient,
+      client: createClient(),
+      cache: createCache(),
       message: updateMessage([codexEntry("ready", [readyCodexModel])]),
     });
 
@@ -260,16 +280,19 @@ describe("applyProvidersSnapshotUpdate", () => {
     });
   });
 
-  it("routes workspace updates to the matching scope without touching siblings", () => {
+  it("routes observed workspace updates to the matching scope without touching siblings", async () => {
     queryClient.setQueryData(providersSnapshotQueryKey(serverId, "/repo-b"), providersSnapshot([]));
-
-    applyProvidersSnapshotUpdate({
+    observe("/repo-a");
+    await applyProvidersSnapshotUpdate({
       serverId,
       queryClient,
+      client: createClient(),
+      cache: createCache(),
       message: updateMessage([codexEntry("ready", [readyCodexModel])], "/repo-a"),
     });
 
     expect(queryClient.getQueryData(providersSnapshotQueryKey(serverId, "/repo-a"))).toEqual({
+      cwd: "/repo-a",
       entries: [codexEntry("ready", [readyCodexModel])],
       generatedAt: "2026-01-01T00:00:01.000Z",
       requestId: "providers_snapshot_update",
@@ -279,28 +302,32 @@ describe("applyProvidersSnapshotUpdate", () => {
     );
   });
 
-  it("persists compact push updates", () => {
+  it("materializes and persists compact updates for an observed workspace", async () => {
     const entries = [codexEntry("ready", [readyCodexModel])];
     const compactSnapshot = compactProviderSnapshot(entries);
     const cache = createCache();
     const message = updateMessage(entries, "/repo-a");
     message.payload.compactSnapshot = compactSnapshot;
     message.payload.snapshotHash = "push-hash";
+    observe("/repo-a");
 
-    applyProvidersSnapshotUpdate({ serverId, queryClient, message, cache });
+    await applyProvidersSnapshotUpdate({ serverId, queryClient, client: createClient(), message, cache });
 
     expect(cache.writes).toEqual([
-      {
+      expect.objectContaining({
         serverId,
         cwd: "/repo-a",
         hash: "push-hash",
         generatedAt: "2026-01-01T00:00:01.000Z",
         compactSnapshot,
-      },
+      }),
     ]);
+    expect(queryClient.getQueryData(providersSnapshotQueryKey(serverId, "/repo-a"))).toMatchObject({
+      entries,
+    });
   });
 
-  it("applies Windows daemon updates to app-normalized workspace paths", () => {
+  it("applies Windows daemon updates to observed app-normalized workspace paths", async () => {
     const workspaceCwd = "C:/Users/Ezekiel Bulver/project";
     const daemonCwd = "C:\\Users\\Ezekiel Bulver\\project";
     queryClient.setQueryData(
@@ -308,32 +335,124 @@ describe("applyProvidersSnapshotUpdate", () => {
       providersSnapshot([codexEntry("loading")]),
     );
 
-    applyProvidersSnapshotUpdate({
+    observe(workspaceCwd);
+    await applyProvidersSnapshotUpdate({
       serverId,
       queryClient,
+      client: createClient(),
+      cache: createCache(),
       message: updateMessage([codexEntry("ready", [readyCodexModel])], daemonCwd),
     });
 
     expect(queryClient.getQueryData(providersSnapshotQueryKey(serverId, workspaceCwd))).toEqual({
+      cwd: daemonCwd,
       entries: [codexEntry("ready", [readyCodexModel])],
       generatedAt: "2026-01-01T00:00:01.000Z",
       requestId: "providers_snapshot_update",
     });
   });
 
-  it("invalidates cached agent commands when a provider snapshot update arrives", () => {
+  it("invalidates cached agent commands when an observed provider changes", async () => {
     const commandsKey = draftAgentCommandsQueryKey({
       serverId,
       draftConfig: { provider: "codex", cwd: "/repo-a" },
     });
     queryClient.setQueryData(commandsKey, [{ name: "compact", description: "", argumentHint: "" }]);
 
-    applyProvidersSnapshotUpdate({
+    observe("/repo-a");
+    await applyProvidersSnapshotUpdate({
       serverId,
       queryClient,
+      client: createClient(),
+      cache: createCache(),
       message: updateMessage([codexEntry("ready", [readyCodexModel])], "/repo-a"),
     });
 
     expect(queryClient.getQueryState(commandsKey)?.isInvalidated).toBe(true);
+  });
+
+  it("does not fetch or create a query for an unopened workspace", async () => {
+    const client = createClient();
+    const cache = createCache();
+    await applyProvidersSnapshotUpdate({
+      serverId,
+      queryClient,
+      client,
+      cache,
+      message: updateMessage([codexEntry("ready")], "/unopened"),
+    });
+    expect(queryClient.getQueryData(providersSnapshotQueryKey(serverId, "/unopened"))).toBeUndefined();
+    expect(client.getCalls).toEqual([]);
+    expect(cache.writes).toEqual([]);
+  });
+
+  it("invalidates an unobserved catalog without downloading or replacing it", async () => {
+    const queryKey = providersSnapshotQueryKey(serverId, "/repo-a");
+    const initial = providersSnapshot([codexEntry("loading")]);
+    queryClient.setQueryData(queryKey, initial);
+    const client = createClient();
+    const cache = createCache();
+    await applyProvidersSnapshotUpdate({
+      serverId,
+      queryClient,
+      client,
+      cache,
+      message: updateMessage([codexEntry("ready")], "/repo-a"),
+    });
+    expect(queryClient.getQueryData(queryKey)).toEqual(initial);
+    expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    expect(client.getCalls).toEqual([]);
+    expect(cache.writes).toEqual([]);
+  });
+
+  it("reuses a referenced body from the async hash cache without downloading", async () => {
+    const entries = [codexEntry("ready", [readyCodexModel])];
+    const compactSnapshot = compactProviderSnapshot(entries);
+    const cache = createCache({
+      version: 2,
+      hash: "resident-hash",
+      generatedAt: "2026-01-01T00:00:00.000Z",
+      entries,
+      compactSnapshot,
+    });
+    const message = updateMessage([], "/repo-a");
+    message.payload.snapshotHash = "resident-hash";
+    observe("/repo-a");
+    const client = createClient();
+
+    await applyProvidersSnapshotUpdate({ serverId, queryClient, client, cache, message });
+
+    expect(client.getCalls).toEqual([]);
+    expect(queryClient.getQueryData(providersSnapshotQueryKey(serverId, "/repo-a"))).toMatchObject({
+      entries,
+      compactSnapshot,
+      snapshotHash: "resident-hash",
+    });
+  });
+
+  it("downloads and materializes a missing referenced body for an observed workspace", async () => {
+    const entries = [codexEntry("ready", [readyCodexModel])];
+    const compactSnapshot = compactProviderSnapshot(entries);
+    const client = createClient({
+      snapshots: [{
+        ...providersSnapshot([]),
+        cwd: "/repo-a",
+        compactSnapshot,
+        snapshotHash: "missing-hash",
+      }],
+    });
+    const message = updateMessage([], "/repo-a");
+    message.payload.snapshotHash = "missing-hash";
+    observe("/repo-a");
+
+    await applyProvidersSnapshotUpdate({
+      serverId, queryClient, client, message, cache: createCache(),
+    });
+
+    expect(client.getCalls).toEqual([{ cwd: "/repo-a" }]);
+    expect(queryClient.getQueryData(providersSnapshotQueryKey(serverId, "/repo-a"))).toMatchObject({
+      entries,
+      snapshotHash: "missing-hash",
+    });
   });
 });

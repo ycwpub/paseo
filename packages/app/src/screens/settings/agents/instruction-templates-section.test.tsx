@@ -114,7 +114,7 @@ vi.mock("@/hooks/use-daemon-config", () => ({
   }),
 }));
 
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({
     title,
     trailing,

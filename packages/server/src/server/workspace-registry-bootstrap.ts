@@ -66,8 +66,8 @@ export async function bootstrapWorkspaceRegistries(options: {
   await Promise.all([options.projectRegistry.initialize(), options.workspaceRegistry.initialize()]);
   const [existingProjects, existingWorkspaces, records] = await Promise.all([
     options.projectRegistry.list(),
-    options.workspaceRegistry.list(),
-    options.agentStorage.list(),
+    options.workspaceRegistry.listAll(),
+    options.agentStorage.listAll(),
   ]);
   const activeRecords = collectRecoverableWorkspaceAgents(records);
 

@@ -192,7 +192,7 @@ vi.mock("@/components/ui/switch", () => ({
   },
 }));
 
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({ title, children }: { title: string; children: ReactNode }) => (
     <section>
       <h2>{title}</h2>

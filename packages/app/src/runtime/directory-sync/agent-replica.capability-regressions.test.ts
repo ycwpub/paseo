@@ -62,16 +62,18 @@ describe("AgentDirectoryReplica", () => {
       getAgentTimelineStatus: () => "ready",
       getAgentTimelineError: () => null,
       retryVisibleAgentTimeline: vi.fn(),
-      reprojectVisibleTimelines: vi.fn(),
+      replaceOpenTabAgentIds: vi.fn(),
+      applyTimelineResponse: () => "applied",
+      applyStreamEvent: vi.fn(),
+      flushStreamAgent: vi.fn(),
       setActive: vi.fn(),
       setConnected: vi.fn(),
-      setDeliveryMode: vi.fn(),
       requestAgentCatchUp,
       recoverGap: vi.fn(),
       dispose: vi.fn(),
     });
     const stopped = vi.fn();
-    const replica = new AgentDirectoryReplica(serverId, stopped);
+    const replica = new AgentDirectoryReplica(serverId, vi.fn(), stopped);
     replica.commitSnapshot([entry(payload("running", "running"))], []);
     store.setAgentStreamState(serverId, "agent", {
       head: [

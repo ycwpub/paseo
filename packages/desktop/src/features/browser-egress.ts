@@ -70,6 +70,7 @@ interface BrowserIdentity {
 
 interface Binding {
   partition: string;
+  serverId: string;
   workspaceId: string;
   owners: Map<number, Set<string>>;
   session: Session;
@@ -113,6 +114,7 @@ export class BrowserEgressSessions {
       const session = this.options.fromPartition(partition, { cache: false });
       binding = {
         partition,
+        serverId: input.serverId,
         workspaceId: input.workspaceId,
         owners: new Map(),
         session,
@@ -151,11 +153,12 @@ export class BrowserEgressSessions {
 
   getRegisteredSession(
     ownerId: number,
-    identity: { browserId: string; workspaceId: string },
+    identity: { browserId: string; serverId: string; workspaceId: string },
   ): Session | null {
     for (const binding of this.bindings.values()) {
       if (
         binding.live &&
+        binding.serverId === identity.serverId &&
         binding.workspaceId === identity.workspaceId &&
         binding.owners.get(ownerId)?.has(identity.browserId)
       ) {

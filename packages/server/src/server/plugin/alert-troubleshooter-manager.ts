@@ -234,11 +234,11 @@ function renderPromptTemplate(template: string, variables: Record<string, string
   return rendered;
 }
 
-function projectVariables(input: {
+async function projectVariables(input: {
   paseoHome: string;
   project: PersistedProjectRecord;
-}): Record<string, string> {
-  const result = readProjectConfigForProject(input);
+}): Promise<Record<string, string>> {
+  const result = await readProjectConfigForProject(input);
   if (!result.ok) return {};
   return Object.fromEntries(
     Object.entries(result.config?.project?.variables ?? {}).map(([name, value]) => [
@@ -1027,7 +1027,7 @@ export class ProjectAlertTroubleshooterManager {
           tableDate: activeItem.tableDate,
         }));
       this.assertQueueItemRunning(state.projectId, activeItem);
-      const prompt = this.buildPrompt(
+      const prompt = await this.buildPrompt(
         config,
         state,
         project,
@@ -1035,6 +1035,7 @@ export class ProjectAlertTroubleshooterManager {
         activeItem.trigger,
         wikiTarget,
       );
+      this.assertQueueItemRunning(state.projectId, activeItem);
       const launchAgent = (stage: AlertTroubleshooterAgentStageInput) =>
         this.launchAgentStage({
           config,
@@ -1561,19 +1562,19 @@ export class ProjectAlertTroubleshooterManager {
     });
   }
 
-  private buildPrompt(
+  private async buildPrompt(
     config: AlertTroubleshooterConfig,
     state: PluginAppState,
     project: PersistedProjectRecord,
     record: AlertTroubleshooterRecord,
     trigger: AlertTroubleshooterQueueTrigger,
     wikiTarget?: { spaceId: string; parentNodeToken: string },
-  ): string {
+  ): Promise<string> {
     if (!config.promptTemplate.trim()) {
       return this.options.definition.buildDefaultPrompt({ config, trigger, record, wikiTarget });
     }
     const variables = {
-      ...projectVariables({ paseoHome: this.options.paseoHome, project }),
+      ...(await projectVariables({ paseoHome: this.options.paseoHome, project })),
       project_id: state.projectId ?? "",
       project_name: project.customName ?? project.displayName,
       project_directory: resolveProjectSourceDirectory({

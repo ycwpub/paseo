@@ -19,7 +19,9 @@ describe("sidebar Workspace bulk actions wiring", () => {
     const contents = source("./sidebar-workspace-row-content.tsx");
     expect(contents).toContain("SidebarWorkspaceBulkSelectionIndicator");
     expect(contents).toContain("selected={bulkSelection.selected}");
-    expect(contents).toContain("disabled={contextMenuOpen || bulkSelection.active}");
+    expect(contents).toMatch(
+      /disabled=\{\s*contextMenuOpen \|\| bulkSelection\.active \|\| isEditingTitle \|\| isSelectionMode \|\|\s*showArchiveIndicator\s*\}/,
+    );
   });
 
   it("keeps archive, delete, and cancel controls in the Workspace header", () => {

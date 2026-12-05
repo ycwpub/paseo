@@ -1,3 +1,4 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -28,9 +29,9 @@ import { Switch } from "@/components/ui/switch";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectEditSheet } from "@/components/project-edit-sheet";
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
-import { SettingsGroup } from "@/screens/settings/settings-group";
-import { SettingsSection } from "@/screens/settings/settings-section";
+
+import { SettingsGroup } from "@/components/settings/headings/settings-group";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
@@ -1021,13 +1022,18 @@ function ProjectConfigForm({
               description={t("settings.project.worktree.uncommittedDescription")}
             />
           ) : null}
-          <SettingsTextAreaCard
-            testID="worktree-setup-input"
-            accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
-            value={draft.setupText}
-            onChangeText={handleSetupChange}
-            placeholder="npm install"
-          />
+          <View style={settingsStyles.card}>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
+              testID="worktree-setup-input"
+              accessibilityLabel={t("settings.project.worktree.setupAccessibility")}
+              value={draft.setupText}
+              onChangeText={handleSetupChange}
+              placeholder="npm install"
+            />
+          </View>
         </SettingsSection>
 
         <SettingsSection
@@ -1036,13 +1042,18 @@ function ProjectConfigForm({
           trailing={teardownDocsLink}
           flush
         >
-          <SettingsTextAreaCard
-            testID="worktree-teardown-input"
-            accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
-            value={draft.teardownText}
-            onChangeText={handleTeardownChange}
-            placeholder="docker compose down"
-          />
+          <View style={settingsStyles.card}>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
+              testID="worktree-teardown-input"
+              accessibilityLabel={t("settings.project.worktree.teardownAccessibility")}
+              value={draft.teardownText}
+              onChangeText={handleTeardownChange}
+              placeholder="docker compose down"
+            />
+          </View>
         </SettingsSection>
       </SettingsGroup>
 
@@ -1494,13 +1505,18 @@ function MetadataPromptSection({ promptKey, value, onChange, flush }: MetadataPr
   );
   return (
     <SettingsSection title={title} testID={meta.sectionTestID} flush={flush}>
-      <SettingsTextAreaCard
-        testID={meta.inputTestID}
-        accessibilityLabel={title}
-        value={value}
-        onChangeText={handleChange}
-        placeholder={t(meta.placeholderKey)}
-      />
+      <View style={settingsStyles.card}>
+        <FormTextInput
+          appearance="flush"
+          multiline
+          numberOfLines={3}
+          testID={meta.inputTestID}
+          accessibilityLabel={title}
+          value={value}
+          onChangeText={handleChange}
+          placeholder={t(meta.placeholderKey)}
+        />
+      </View>
     </SettingsSection>
   );
 }

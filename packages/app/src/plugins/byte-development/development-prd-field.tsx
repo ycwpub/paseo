@@ -410,7 +410,7 @@ export function DevelopmentPrdField({
             <View style={styles.meegoHeader}>
               <Text style={styles.sectionTitle}>Meego PRD</Text>
               <Button
-                size="xs"
+                size="sm"
                 variant="outline"
                 leftIcon={RefreshCw}
                 loading={listLoading}

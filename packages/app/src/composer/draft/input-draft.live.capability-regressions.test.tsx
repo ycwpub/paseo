@@ -44,7 +44,9 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
     workingDir: "/repo",
     setWorkingDir: () => undefined,
     setWorkingDirFromUser: () => undefined,
-    providerDefinitions: [{ id: "codex", label: "Codex", modes: [{ id: "auto", label: "Auto" }] }],
+    providerDefinitions: [
+      { id: "codex", label: "Codex", modes: [{ id: "auto", label: "Auto" }] },
+    ],
     providerDefinitionMap: new Map(),
     agentDefinition: undefined,
     modeOptions: [{ id: "auto", label: "Auto" }],
@@ -135,15 +137,19 @@ beforeAll(async () => {
     configurable: true,
   });
   ({ useAgentInputDraft } = await import("./input-draft"));
-  ({ useAssistantTeamSelection } =
-    await import("../assistant-selector/use-assistant-team-selection"));
+  ({ useAssistantTeamSelection } = await import(
+    "../assistant-selector/use-assistant-team-selection"
+  ));
 });
 describe("useAgentInputDraft live contract", () => {
   beforeEach(() => {
     asyncStorage.clear();
-    const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", {
-      url: "http://localhost",
-    });
+    const dom = new JSDOM(
+      "<!doctype html><html><body><div id='root'></div></body></html>",
+      {
+        url: "http://localhost",
+      }
+    );
     Object.defineProperty(globalThis, "document", {
       value: dom.window.document,
       configurable: true,
@@ -189,7 +195,7 @@ describe("useAgentInputDraft live contract", () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <Probe draftKey="agent:one" initialAssistantId={null} />
-        </QueryClientProvider>,
+        </QueryClientProvider>
       );
     });
     expect(getLatest().assistantId).toBeNull();
@@ -197,7 +203,7 @@ describe("useAgentInputDraft live contract", () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <Probe draftKey="agent:one" initialAssistantId="assistant-1" />
-        </QueryClientProvider>,
+        </QueryClientProvider>
       );
     });
     expect(getLatest().assistantId).toBe("assistant-1");
@@ -208,7 +214,7 @@ describe("useAgentInputDraft live contract", () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <Probe draftKey="agent:one" initialAssistantId="assistant-2" />
-        </QueryClientProvider>,
+        </QueryClientProvider>
       );
     });
     expect(getLatest().assistantId).toBe("manual-assistant");
@@ -216,7 +222,7 @@ describe("useAgentInputDraft live contract", () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <Probe draftKey="agent:two" initialAssistantId="assistant-2" />
-        </QueryClientProvider>,
+        </QueryClientProvider>
       );
     });
     expect(getLatest().assistantId).toBe("assistant-2");
@@ -250,17 +256,17 @@ describe("useAgentInputDraft live contract", () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <Probe />
-        </QueryClientProvider>,
+        </QueryClientProvider>
       );
     });
-    expect(getLatest().text).toBe("任务完成了吗");
+    expect(getLatest().textSource.getSnapshot()).toBe("任务完成了吗");
     await act(async () => {
       useDraftStore.getState().clearDraftInput({
         draftKey: "agent:submitted",
         lifecycle: "sent",
       });
     });
-    expect(getLatest().text).toBe("");
+    expect(getLatest().textSource.getSnapshot()).toBe("");
     expect(getLatest().attachments).toEqual([]);
     expect(useDraftStore.getState().drafts["agent:submitted"]).toMatchObject({
       lifecycle: "sent",

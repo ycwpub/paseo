@@ -18,10 +18,14 @@ export interface ComposerAgentIdentityControlsProps {
   serverId: string;
   focusInput: () => void;
   isCompactLayout: boolean;
+  showToolbar?: boolean;
   assistantId?: string | null;
   onAssistantSelect?: (id: string | null) => void;
   teamId?: string | null;
-  onTeamSelect?: (teamId: string | null, leaderAssistantId: string | null) => void;
+  onTeamSelect?: (
+    teamId: string | null,
+    leaderAssistantId: string | null
+  ) => void;
 }
 
 export function ComposerAgentIdentityControls({
@@ -30,6 +34,7 @@ export function ComposerAgentIdentityControls({
   serverId,
   focusInput,
   isCompactLayout,
+  showToolbar = true,
   assistantId,
   onAssistantSelect,
   teamId,
@@ -41,28 +46,43 @@ export function ComposerAgentIdentityControls({
     initialTeamId: teamId,
   });
   const effectiveAssistantId = onAssistantSelect
-    ? (assistantId ?? null)
+    ? assistantId ?? null
     : localSelection.assistantId;
-  const effectiveTeamId = onTeamSelect ? (teamId ?? null) : localSelection.teamId;
-  const handleAssistantSelect = onAssistantSelect ?? localSelection.setAssistantId;
+  const effectiveTeamId = onTeamSelect ? teamId ?? null : localSelection.teamId;
+  const handleAssistantSelect =
+    onAssistantSelect ?? localSelection.setAssistantId;
   const handleTeamSelect = onTeamSelect ?? localSelection.setTeamId;
   const controls =
     resolveAgentControlsMode(agentControls) === "draft" && agentControls ? (
-      <DraftAgentControls {...agentControls} isCompactLayout={isCompactLayout} />
+      <DraftAgentControls
+        {...agentControls}
+        serverId={serverId}
+        draftId={agentId}
+        isCompactLayout={isCompactLayout}
+        showToolbar={showToolbar}
+      />
     ) : (
       <AgentControls
         agentId={agentId}
         serverId={serverId}
         onDropdownClose={focusInput}
         isCompactLayout={isCompactLayout}
+        showToolbar={showToolbar}
       />
     );
 
+  if (!showToolbar) return controls;
+
   return (
     <View style={[styles.root, isCompactLayout && styles.compactRoot]}>
-      <View style={isCompactLayout ? styles.compactAgentControls : undefined}>{controls}</View>
+      <View style={isCompactLayout ? styles.compactAgentControls : undefined}>
+        {controls}
+      </View>
       {agentControls ? (
-        <ProfileDefaultComposerControl serverId={serverId} controls={agentControls} />
+        <ProfileDefaultComposerControl
+          serverId={serverId}
+          controls={agentControls}
+        />
       ) : null}
       <AssistantSelector
         serverId={serverId}

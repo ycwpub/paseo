@@ -56,6 +56,22 @@ describe("parseScheduleCreateInput cwd/host validation", () => {
   });
 });
 describe("parseScheduleUpdateInput", () => {
+  test.each([false, true])("bash create rejects archiveOnFinish=%s", (archiveOnFinish) => {
+    expect(() =>
+      parseScheduleCreateInput({ prompt: "pwd", every: "5m", type: "bash", archiveOnFinish }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_SCHEDULE_TYPE" }));
+  });
+  test.each([false, true])("bash update rejects archiveOnFinish=%s", (archiveOnFinish) => {
+    expect(() => parseScheduleUpdateInput({ id: "abc", type: "bash", archiveOnFinish })).toThrow(
+      expect.objectContaining({ code: "INVALID_SCHEDULE_TYPE" }),
+    );
+  });
+  test("model-only updates do not change the provider", () => {
+    expect(parseScheduleUpdateInput({ id: "abc", model: "gpt-5" })).toEqual({
+      id: "abc",
+      newAgentConfig: { model: "gpt-5" },
+    });
+  });
   test("parses assistant updates and clears", () => {
     expect(parseScheduleUpdateInput({ id: "abc", assistant: "assistant-1" })).toEqual({
       id: "abc",

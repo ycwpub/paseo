@@ -27,7 +27,7 @@ import type {
 import { withOutput } from "../../output/index.js";
 import { addJsonOption, collectMultiple } from "../../utils/command-options.js";
 import { tryConnectToDaemon } from "../../utils/client.js";
-import { resolveLocalDaemonState, resolveLocalPaseoHome } from "./local-daemon.js";
+import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
 
 export interface RelaySetOptions extends CommandOptions {
   home?: string;
@@ -241,11 +241,15 @@ async function loadLiveRelayConfig(paseoHome: string): Promise<{
   relay: MutableDaemonConfig["relay"];
   client: Awaited<ReturnType<typeof tryConnectToDaemon>>;
 }> {
-  const state = resolveLocalDaemonState({ home: paseoHome });
-  if (!state.running) {
+  const instance = await readDaemonInstance(paseoHome);
+  if (!instance?.listen) {
     return { relay: persistedRelayConfig(paseoHome), client: null };
   }
-  const client = await tryConnectToDaemon({ host: state.listen, timeout: 1500 });
+  const client = await tryConnectToDaemon({
+    target: { kind: "instance", home: paseoHome },
+    instance,
+    timeout: 1500,
+  });
   if (!client) {
     return { relay: persistedRelayConfig(paseoHome), client: null };
   }
@@ -275,9 +279,7 @@ function hasRelayConfigChange(options: RelaySetOptions): boolean {
 }
 
 export async function setRelayConfig(options: RelaySetOptions): Promise<RelayConfigResult> {
-  const paseoHome = resolveLocalPaseoHome(
-    typeof options.home === "string" ? options.home : undefined,
-  );
+  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
   if (!hasRelayConfigChange(options)) {
     throw new Error("Specify Relay, LAN Relay, or LAN pairing web app options");
   }
@@ -322,9 +324,7 @@ export async function runRelayStatusCommand(
   options: CommandOptions,
   _command: Command,
 ): Promise<ListResult<RelayStatusRow>> {
-  const paseoHome = resolveLocalPaseoHome(
-    typeof options.home === "string" ? options.home : undefined,
-  );
+  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
   const { relay, client } = await loadLiveRelayConfig(paseoHome);
   await client?.close().catch(() => undefined);
   const rows: RelayStatusRow[] = relay.endpoints.flatMap((endpoint) => {

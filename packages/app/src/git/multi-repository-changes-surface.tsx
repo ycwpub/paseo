@@ -139,14 +139,16 @@ export function MultiRepositoryChangesSurface({
         selectedRoot={activeRoot}
         onSelect={onSelectedRootChange}
       />
-      <View style={styles.surface} key={activeRoot}>
+      <View
+        style={styles.surface}
+        key={`${modeScope}:repository=${encodeURIComponent(activeRoot)}`}
+      >
         <ChangesSurface
           serverId={serverId}
           workspaceId={workspaceId}
           cwd={activeRoot}
           enabled={enabled}
           presentation={presentation}
-          modeScope={`${modeScope}:repository=${encodeURIComponent(activeRoot)}`}
           focusPath={repositoryFocusPath}
           focusRequestId={target.kind === "working_diff" ? target.focusRequestId : undefined}
           onSelectDiffFile={onSelectDiffFile ? handleSelectDiffFile : undefined}

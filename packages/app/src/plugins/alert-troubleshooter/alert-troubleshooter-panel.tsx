@@ -600,7 +600,7 @@ function AlertTroubleshooterProject({
               })}
             </Text>
             <Button
-              size="xs"
+              size="sm"
               variant="ghost"
               leftIcon={Trash2}
               onPress={() => removeChat(chat.chatId)}

@@ -57,8 +57,8 @@ async function wireRequest(input: {
   }
 }
 
-describe("URL parsing at the proxy wire boundary", () => {
-  it("shares a stable host identity with trial evaluation and refuses repeated root dots", () => {
+describe("URL parsing at the proxy wire boundary", async () => {
+  it("shares a stable host identity with trial evaluation and refuses repeated root dots", async () => {
     const policy = {
       enabled: true,
       rules: [
@@ -191,12 +191,14 @@ describe("URL parsing at the proxy wire boundary", () => {
     });
     const auditStore = new ProjectCallAuditStore({ directory });
     expect(
-      writeProjectConfigForProject({
-        paseoHome: directory,
-        project: { projectId: "p", rootPath: null },
-        config: { project: { permissions: { enabled: true, defaultAction: "allow" } } },
-        expectedRevision: null,
-      }).ok,
+      (
+        await writeProjectConfigForProject({
+          paseoHome: directory,
+          project: { projectId: "p", rootPath: null },
+          config: { project: { permissions: { enabled: true, defaultAction: "allow" } } },
+          expectedRevision: null,
+        })
+      ).ok,
     ).toBe(true);
     const history = new SecurityRequestHistoryStore({ directory });
     const authorizer = new ProjectCallAuthorizer({

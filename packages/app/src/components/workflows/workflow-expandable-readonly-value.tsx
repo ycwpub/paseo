@@ -48,7 +48,7 @@ export function WorkflowExpandableReadonlyValue({
           <TooltipTrigger asChild>
             <Button
               variant="ghost"
-              size="xs"
+              size="sm"
               leftIcon={Maximize2}
               accessibilityLabel={openLabel}
               onPress={open}

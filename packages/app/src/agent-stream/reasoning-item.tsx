@@ -107,6 +107,7 @@ export function ReasoningItem({
         }
         return (
           <ToolCall
+            itemId={item.id}
             toolName="thinking"
             args={displayText}
             status={item.status === "ready" ? "completed" : "executing"}

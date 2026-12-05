@@ -6,7 +6,7 @@ import {
   expectSettingsHeader,
   openAddHostFlow,
   selectHostConnectionType,
-  toggleHostAdvanced,
+  selectDirectConnectionMode,
   clickSettingsBackToWorkspace,
   verifyLegacyHostSettingsRedirect,
   expectAddHostMethodOptions,
@@ -96,9 +96,9 @@ test.describe("Settings sidebar navigation", () => {
     await openSettings(page);
     await openAddHostFlow(page);
     await selectHostConnectionType(page, "direct");
-    await toggleHostAdvanced(page);
+    await selectDirectConnectionMode(page, "URI");
     await fillDirectHostUri(page, "tcp://example.paseo.test:7443?ssl=true&password=shared-secret");
-    await toggleHostAdvanced(page);
+    await selectDirectConnectionMode(page, "Form");
     await expectDirectHostFormValues(page, {
       host: "example.paseo.test",
       port: "7443",
@@ -106,12 +106,12 @@ test.describe("Settings sidebar navigation", () => {
     });
     await expectDirectHostSslEnabled(page);
     await expectDirectHostUriHidden(page);
-    await toggleHostAdvanced(page);
+    await selectDirectConnectionMode(page, "URI");
     await expectDirectHostUriValue(
       page,
       "tcp://example.paseo.test:7443?ssl=true&password=shared-secret",
     );
-    await toggleHostAdvanced(page);
+    await selectDirectConnectionMode(page, "Form");
     await expectDirectHostUriHidden(page);
   });
   test("sidebar shows a Back to workspace row that leaves /settings", async ({ page }) => {

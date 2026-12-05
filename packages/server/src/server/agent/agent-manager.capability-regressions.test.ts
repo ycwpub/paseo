@@ -230,6 +230,41 @@ class CommandAwareTestAgentClient extends TestAgentClient {
 }
 const logger = createTestLogger();
 
+test("draft provider controls retain select choices in the feature projection", async () => {
+  class ControlClient extends TestAgentClient {
+    async listControls() {
+      return {
+        controls: [
+          {
+            type: "select" as const,
+            key: "service_tier",
+            label: "Speed",
+            choices: [
+              { value: "default", label: "Normal" },
+              { value: "fast", label: "Fast" },
+            ],
+          },
+        ],
+        options: { service_tier: "fast" },
+      };
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new ControlClient() }, logger });
+  await expect(
+    manager.listDraftFeatures({ provider: "codex", cwd: process.cwd() }),
+  ).resolves.toEqual([
+    expect.objectContaining({
+      type: "select",
+      id: "service_tier",
+      value: "fast",
+      options: [
+        { id: "default", label: "Normal" },
+        { id: "fast", label: "Fast" },
+      ],
+    }),
+  ]);
+});
+
 test("external proxy activation closes old provider sessions and denies unverified provider launches", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-egress-policy-"));
   const client = new TestAgentClient();

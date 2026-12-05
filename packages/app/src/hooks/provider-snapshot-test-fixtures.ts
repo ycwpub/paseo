@@ -1,5 +1,6 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import { expandProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import type { CachedProviderSnapshot, ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import type { ProvidersSnapshotClient } from "@/data/provider-catalog-queries";
 
@@ -79,6 +80,21 @@ export function createCache(
     writes,
     async read() {
       return initial;
+    },
+    async readHash(_serverId, hash) {
+      return initial?.hash === hash ? initial : null;
+    },
+    async materialize(_serverId, snapshot) {
+      const compactSnapshot =
+        snapshot.compactSnapshot ??
+        (snapshot.snapshotHash === initial?.hash ? initial?.compactSnapshot : undefined);
+      return compactSnapshot
+        ? {
+            ...snapshot,
+            compactSnapshot,
+            entries: expandProviderSnapshot(compactSnapshot),
+          }
+        : snapshot;
     },
     async write(input) {
       writes.push(input);

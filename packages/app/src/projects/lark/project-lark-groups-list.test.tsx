@@ -50,7 +50,7 @@ vi.mock("@/components/ui/button", () => ({
   ),
 }));
 
-vi.mock("@/screens/settings/settings-group", () => ({
+vi.mock("@/components/settings/headings/settings-group", () => ({
   SettingsGroup: ({
     title,
     trailing,

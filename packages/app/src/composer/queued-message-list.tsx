@@ -1,9 +1,17 @@
 import { useCallback, useMemo, useState, type Ref } from "react";
-import { Pressable, Text, View, type AccessibilityActionEvent } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type AccessibilityActionEvent,
+} from "react-native";
 import { GripVertical, Pencil, Trash2 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import {
+  DraggableList,
+  type DraggableRenderItemInfo,
+} from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import { Button } from "@/components/ui/button";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -16,7 +24,9 @@ export interface QueuedMessageRowView {
   testID?: string;
 }
 
-interface QueuedMessageListProps<Message extends QueuedMessageRowView = QueuedMessageRowView> {
+interface QueuedMessageListProps<
+  Message extends QueuedMessageRowView = QueuedMessageRowView
+> {
   messages: readonly Message[];
   disabled: boolean;
   readOnly?: boolean;
@@ -27,7 +37,8 @@ interface QueuedMessageListProps<Message extends QueuedMessageRowView = QueuedMe
   onSteer: (messageId: string) => Promise<void>;
 }
 
-interface QueuedMessageRowProps extends Omit<QueuedMessageListProps, "messages" | "onReorder"> {
+interface QueuedMessageRowProps
+  extends Omit<QueuedMessageListProps, "messages" | "onReorder"> {
   message: QueuedMessageRowView;
   index: number;
   count: number;
@@ -55,8 +66,14 @@ function QueuedMessageRow({
   const actionsDisabled = disabled || isSteering || message.editing === true;
   const canMoveUp = !actionsDisabled && index > 0;
   const canMoveDown = !actionsDisabled && index < count - 1;
-  const handleEdit = useCallback(() => onEdit(message.id), [message.id, onEdit]);
-  const handleRemove = useCallback(() => onRemove(message.id), [message.id, onRemove]);
+  const handleEdit = useCallback(
+    () => onEdit(message.id),
+    [message.id, onEdit]
+  );
+  const handleRemove = useCallback(
+    () => onRemove(message.id),
+    [message.id, onRemove]
+  );
   const handleAccessibilityAction = useCallback(
     (event: AccessibilityActionEvent) => {
       if (event.nativeEvent.actionName === "decrement" && canMoveUp) {
@@ -66,7 +83,7 @@ function QueuedMessageRow({
         onMove(message.id, "down");
       }
     },
-    [canMoveDown, canMoveUp, message.id, onMove],
+    [canMoveDown, canMoveUp, message.id, onMove]
   );
   const handleSteer = useCallback(async () => {
     setIsSteering(true);
@@ -78,13 +95,21 @@ function QueuedMessageRow({
   }, [message.id, onSteer]);
   const accessibilityActions = useMemo(
     () => [
-      ...(canMoveUp ? [{ name: "decrement" as const, label: t("composer.queue.moveUp") }] : []),
-      ...(canMoveDown ? [{ name: "increment" as const, label: t("composer.queue.moveDown") }] : []),
+      ...(canMoveUp
+        ? [{ name: "decrement" as const, label: t("composer.queue.moveUp") }]
+        : []),
+      ...(canMoveDown
+        ? [{ name: "increment" as const, label: t("composer.queue.moveDown") }]
+        : []),
     ],
-    [canMoveDown, canMoveUp, t],
+    [canMoveDown, canMoveUp, t]
   );
-  const dragAttributes = actionsDisabled ? undefined : dragHandleProps?.attributes;
-  const dragListeners = actionsDisabled ? undefined : dragHandleProps?.listeners;
+  const dragAttributes = actionsDisabled
+    ? undefined
+    : dragHandleProps?.attributes;
+  const dragListeners = actionsDisabled
+    ? undefined
+    : dragHandleProps?.listeners;
 
   return (
     <View
@@ -111,19 +136,26 @@ function QueuedMessageRow({
           style={styles.dragHandle}
           testID={`queued-message-drag-handle-${message.id}`}
         >
-          <ThemedGripVertical size={ICON_SIZE.sm} uniProps={foregroundIconMapping} />
+          <ThemedGripVertical
+            size={ICON_SIZE.sm}
+            uniProps={foregroundIconMapping}
+          />
         </Pressable>
       ) : null}
       <Text style={styles.text} numberOfLines={2} ellipsizeMode="tail">
         {message.text}
       </Text>
-      {message.sourceLabel ? <Text style={styles.source}>{message.sourceLabel}</Text> : null}
-      {message.editing ? <Text style={styles.source}>{t("composer.queue.editing")}</Text> : null}
+      {message.sourceLabel ? (
+        <Text style={styles.source}>{message.sourceLabel}</Text>
+      ) : null}
+      {message.editing ? (
+        <Text style={styles.source}>{t("composer.queue.editing")}</Text>
+      ) : null}
       {!readOnly ? (
         <View style={styles.actions}>
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             leftIcon={Pencil}
             disabled={actionsDisabled}
             onPress={handleEdit}
@@ -131,7 +163,7 @@ function QueuedMessageRow({
           />
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             leftIcon={Trash2}
             disabled={actionsDisabled}
             onPress={handleRemove}
@@ -139,7 +171,7 @@ function QueuedMessageRow({
           />
           <Button
             variant="outline"
-            size="xs"
+            size="sm"
             style={styles.steerButton}
             textStyle={styles.steerText}
             loading={isSteering}
@@ -167,7 +199,13 @@ export function QueuedMessageList<Message extends QueuedMessageRowView>({
 }: QueuedMessageListProps<Message>) {
   const draggableMessages = useMemo(() => [...messages], [messages]);
   const renderMessage = useCallback(
-    ({ item, index, drag, dragHandleProps, isActive }: DraggableRenderItemInfo<Message>) => (
+    ({
+      item,
+      index,
+      drag,
+      dragHandleProps,
+      isActive,
+    }: DraggableRenderItemInfo<Message>) => (
       <QueuedMessageRow
         message={item}
         index={index}
@@ -183,7 +221,7 @@ export function QueuedMessageList<Message extends QueuedMessageRowView>({
         onSteer={onSteer}
       />
     ),
-    [disabled, readOnly, messages.length, onEdit, onMove, onRemove, onSteer],
+    [disabled, readOnly, messages.length, onEdit, onMove, onRemove, onSteer]
   );
   if (messages.length === 0) return null;
   return (
@@ -217,7 +255,7 @@ export function QueuedMessageEditNotice({
       </View>
       <Button
         variant="ghost"
-        size="xs"
+        size="sm"
         disabled={disabled}
         onPress={onCancel}
         accessibilityLabel={t("composer.queue.cancelEdit")}
@@ -303,7 +341,9 @@ const styles = StyleSheet.create((theme) => ({
 
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedGripVertical = withUnistyles(GripVertical);
-const foregroundIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const foregroundIconMapping = (theme: Theme) => ({
+  color: theme.colors.foregroundMuted,
+});
 
 function queuedMessageKey(message: QueuedMessageRowView): string {
   return message.id;

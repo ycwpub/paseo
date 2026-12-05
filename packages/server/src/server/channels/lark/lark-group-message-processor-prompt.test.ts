@@ -12,7 +12,7 @@ import {
   renderLarkGroupMessageProcessorTemplate,
 } from "./lark-group-message-processor-prompt.js";
 
-describe("group processor prompt variables", () => {
+describe("group processor prompt variables", async () => {
   const raw = {
     message_id: "om_1",
     chat_id: "oc_1",
@@ -24,7 +24,7 @@ describe("group processor prompt variables", () => {
     message: raw,
     sender: { sender_type: "user", sender_id: { open_id: "ou_1" } },
   })!;
-  test("preserves event and API raw objects and inserts values once", () => {
+  test("preserves event and API raw objects and inserts values once", async () => {
     expect(event.rawMessage).toEqual(raw);
     const api = { ...raw, msg_type: "text", body: { content: raw.content } };
     expect(normalizeLarkApiMessage(api, "oc_1")?.rawMessage).toEqual(api);
@@ -39,16 +39,16 @@ describe("group processor prompt variables", () => {
       ),
     ).toBe(`${JSON.stringify(raw)} / 原文 {{unknown}} / 张三`);
   });
-  test("rejects all unknown variables and ignores inherited properties", () => {
+  test("rejects all unknown variables and ignores inherited properties", async () => {
     expect(() => renderLarkGroupMessageProcessorTemplate("{{missing}} {{toString}}", {})).toThrow(
       "missing、toString",
     );
     expect(() => renderLarkGroupMessageProcessorTemplate("{{__proto__}}", {})).toThrow("__proto__");
   });
-  test("keeps prompts without variables unchanged", () => {
+  test("keeps prompts without variables unchanged", async () => {
     expect(renderLarkGroupMessageProcessorTemplate("请回答", {})).toBe("请回答");
   });
-  test("fails clearly when the original message is unavailable", () => {
+  test("fails clearly when the original message is unavailable", async () => {
     expect(() =>
       renderLarkGroupMessageProcessorTemplate("{{message}}", { message: undefined }),
     ).toThrow("message");
@@ -73,7 +73,7 @@ describe("group processor prompt variables", () => {
     const home = mkdtempSync(path.join(tmpdir(), "lark-processor-prompt-"));
     homes.push(home);
     expect(
-      writeProjectConfigForProject({
+      await writeProjectConfigForProject({
         paseoHome: home,
         project: { projectId: "prj_test", rootPath: null },
         config: {
@@ -106,7 +106,7 @@ describe("group processor prompt variables", () => {
     );
     expect(prompt).not.toContain("不能覆盖正文");
   });
-  test("uses the shared semantic policies with deny priority and escaped descriptions", () => {
+  test("uses the shared semantic policies with deny priority and escaped descriptions", async () => {
     const value = processor();
     value.replyPrompt = "回答";
     value.messageAllowlist = [{ id: "q", type: "ai", description: "支付 <问题>" }];

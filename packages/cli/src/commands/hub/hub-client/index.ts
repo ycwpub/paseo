@@ -6,15 +6,21 @@ import {
   configurationResourcesSchema,
   enrollmentTokenSchema,
   installResponseSchema,
+  manualRunResponseSchema,
   projectsResponseSchema,
+  triggersResponseSchema,
+  triggerInstallationResponseSchema,
+  triggerValidationResponseSchema,
   validationResponseSchema,
   type CliAuthorization,
   type CliAuthorizationPoll,
   type HubInstallResult,
   type HubConfigurationResources,
-  setupResourcesSchema,
-  type HubSetupResources,
+  type HubManualRun,
   type HubProject,
+  type HubTrigger,
+  type HubTriggerInstallationResult,
+  type HubTriggerValidationResult,
   type HubValidationResult,
 } from "./internal/contracts.js";
 import { requestHub } from "./internal/transport.js";
@@ -24,8 +30,11 @@ export type {
   CliAuthorizationPoll,
   HubInstallResult,
   HubConfigurationResources,
-  HubSetupResources,
+  HubManualRun,
   HubProject,
+  HubTrigger,
+  HubTriggerInstallationResult,
+  HubTriggerValidationResult,
   HubValidationResult,
 } from "./internal/contracts.js";
 
@@ -34,6 +43,15 @@ interface HubConfigurationInput {
   apiKey: string;
   projectSlug: string;
   files: readonly HubBundleFile[];
+}
+
+export interface HubManualRunRequest {
+  projectSlug: string;
+  trigger: string;
+  actor: string;
+  deliveryKey: string;
+  /** Hub reads inputs only from a string: leading `name=value` tokens, then the prompt. */
+  input: string;
 }
 
 export class HubHttpClient {
@@ -86,6 +104,70 @@ export class HubHttpClient {
     return response.projects;
   }
 
+  async listTriggers(origin: string, apiKey: string): Promise<HubTrigger[]> {
+    const response = await requestHub({
+      origin,
+      path: "/api/v1/triggers",
+      method: "GET",
+      apiKey,
+      successStatus: 200,
+      schema: triggersResponseSchema,
+      failureMessage: "Hub trigger listing failed",
+    });
+    return response.triggers;
+  }
+
+  dispatchManualRun(
+    origin: string,
+    apiKey: string,
+    request: HubManualRunRequest,
+  ): Promise<HubManualRun> {
+    return requestHub({
+      origin,
+      path: "/api/v1/manual-runs",
+      method: "POST",
+      apiKey,
+      body: request,
+      successStatus: 200,
+      schema: manualRunResponseSchema,
+      failureMessage: "Hub manual run failed",
+    });
+  }
+
+  validateTrigger(
+    origin: string,
+    apiKey: string,
+    yaml: string,
+  ): Promise<HubTriggerValidationResult> {
+    return requestHub({
+      origin,
+      path: "/api/v1/triggers/validate",
+      method: "POST",
+      apiKey,
+      body: { yaml },
+      successStatus: 200,
+      schema: triggerValidationResponseSchema,
+      failureMessage: "Hub trigger validation failed",
+    });
+  }
+
+  installTrigger(
+    origin: string,
+    apiKey: string,
+    yaml: string,
+  ): Promise<HubTriggerInstallationResult> {
+    return requestHub({
+      origin,
+      path: "/api/v1/triggers/install",
+      method: "POST",
+      apiKey,
+      body: { yaml },
+      successStatus: 201,
+      schema: triggerInstallationResponseSchema,
+      failureMessage: "Hub trigger deployment failed",
+    });
+  }
+
   listConfigurationResources(origin: string, apiKey: string): Promise<HubConfigurationResources> {
     return requestHub({
       origin,
@@ -95,18 +177,6 @@ export class HubHttpClient {
       successStatus: 200,
       schema: configurationResourcesSchema,
       failureMessage: "Hub configuration resource listing failed",
-    });
-  }
-
-  listSetupResources(origin: string, apiKey: string): Promise<HubSetupResources> {
-    return requestHub({
-      origin,
-      path: "/api/v1/setup-resources",
-      method: "GET",
-      apiKey,
-      successStatus: 200,
-      schema: setupResourcesSchema,
-      failureMessage: "Hub guided setup resource listing failed",
     });
   }
 

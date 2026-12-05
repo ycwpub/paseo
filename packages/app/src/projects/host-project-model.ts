@@ -4,6 +4,7 @@ import type {
   FeatureWorkspaceStructureProject,
 } from "@/projects/feature-workspace-structure";
 import { createProjectViewKey } from "@/projects/workspace-structure";
+import { compareNames, compareText } from "@/utils/collation";
 
 export type HostProjectListItem = FeatureWorkspaceStructureProject;
 
@@ -156,14 +157,9 @@ function compareHostProjectsForServer(
   serverId: string,
 ): number {
   return (
-    left.projectName.localeCompare(right.projectName, undefined, {
-      numeric: true,
-      sensitivity: "base",
-    }) ||
-    (getHostProjectId(left, serverId) ?? "").localeCompare(
-      getHostProjectId(right, serverId) ?? "",
-    ) ||
-    left.viewKey.localeCompare(right.viewKey)
+    compareNames(left.projectName, right.projectName) ||
+    compareText(getHostProjectId(left, serverId) ?? "", getHostProjectId(right, serverId) ?? "") ||
+    compareText(left.viewKey, right.viewKey)
   );
 }
 

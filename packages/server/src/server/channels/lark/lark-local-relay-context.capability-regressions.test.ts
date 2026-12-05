@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS } from "@getpaseo/protocol/messages";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
@@ -139,6 +140,7 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
     ...(deferredDelivery ? { sendMessage } : {}),
   } as unknown as LarkChannelClientAdapter;
   const service = new LarkChannelService({
+    agentMessages: createAgentMessageDeliveryStub(),
     store,
     adapter,
     logger,

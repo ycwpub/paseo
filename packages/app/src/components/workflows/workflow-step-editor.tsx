@@ -266,7 +266,7 @@ function AddNodeBar({
             <Button
               key={type}
               variant="ghost"
-              size="xs"
+              size="sm"
               leftIcon={meta.icon}
               onPress={() => onAdd(type)}
               testID={`workflow-add-${type}`}
@@ -1739,7 +1739,7 @@ function WorkflowVariablesEditor({
           <WorkflowVariableHelp kind={kind} />
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             leftIcon={Plus}
             onPress={() => {
               let index = entries.length + 1;
@@ -1995,7 +1995,7 @@ function SwitchStepFields({
         ))}
         <Button
           variant="outline"
-          size="xs"
+          size="sm"
           leftIcon={Plus}
           onPress={() =>
             onChange({

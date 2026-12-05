@@ -10,21 +10,23 @@ import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { Globe, SquarePen, SquareTerminal } from "lucide-react-native";
 import invariant from "tiny-invariant";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { resolvePluginIcon } from "@/plugins/icons";
+import { pluginIconComponent } from "@/plugins/icons";
 import { useInstalledPlugins } from "@/plugins/registry";
+import type { InstalledPlugin } from "@/plugins/types";
 import { pluginPanelSupportsLocation } from "@/plugins/workspace-panels/locations";
+import { resolveParameterlessPluginPanelTarget } from "@/plugins/workspace-panels/resolution";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import { panelSupportsHost, type PaneHost } from "@/panels/panel-manifest";
+import { panelCanLaunchInPane, panelSupportsHost, type PaneHost } from "@/panels/panel-manifest";
 import {
   getPanelRegistration,
   type PanelIconProps,
   type PanelPresentation,
 } from "@/panels/panel-registry";
-import { ensurePanelsRegistered } from "@/panels/register-panels";
 import {
   getTerminalProfileIcon,
   resolveTerminalProfiles,
@@ -64,6 +66,7 @@ export interface WorkspaceTabLaunchGroup {
 }
 
 const NewTabLauncherContext = createContext<NewTabLauncher | null>(null);
+const EMPTY_PANE_PANEL_KINDS: readonly WorkspaceTabTarget["kind"][] = [];
 
 export function NewTabLauncherProvider({
   value,
@@ -96,15 +99,17 @@ export function useWorkspaceTabLaunchCatalog(input: {
   serverId: string;
   purpose: WorkspaceTabLaunchPurpose;
   host: PaneHost;
+  surface: "menu" | "panel";
+  panePanelKinds?: readonly WorkspaceTabTarget["kind"][];
 }): readonly WorkspaceTabLaunchGroup[] {
-  const { serverId, purpose, host } = input;
+  const { serverId, purpose, host, surface, panePanelKinds = EMPTY_PANE_PANEL_KINDS } = input;
   const { t } = useTranslation();
   const router = useRouter();
   const launcher = useContext(NewTabLauncherContext);
   invariant(launcher, "NewTabLauncherProvider is required");
   const { config } = useDaemonConfig(serverId);
   const plugins = useInstalledPlugins();
-  ensurePanelsRegistered();
+  const isCompact = useIsCompactFormFactor();
 
   const launchSelection = useCallback(
     (selection: NewTabSelection) => (destination: WorkspaceTabLaunchDestination) => {
@@ -157,7 +162,7 @@ export function useWorkspaceTabLaunchCatalog(input: {
         shortcutActionId: "workspace-tab-target-changes",
         disabled: false,
         panelKind: "working_diff",
-        hidden: !launcher.showChanges,
+        hidden: !launcher.showChanges || isCompact,
         launch: launchSelection(BUILT_IN_SELECTIONS.diff),
       },
       files: {
@@ -202,32 +207,12 @@ export function useWorkspaceTabLaunchCatalog(input: {
       return item.hidden || !panelSupportsHost(item.panelKind, host) ? [] : [item];
     });
 
-    const pluginItems: WorkspaceTabLaunchItem[] = [];
-    for (const plugin of plugins) {
-      if (plugin.serverId !== serverId) continue;
-      for (const panel of plugin.workspacePanels) {
-        if (panel.context !== "workspace") continue;
-        const location = host === "explorer" ? "explorer" : "workspace";
-        if (!pluginPanelSupportsLocation(panel, location)) continue;
-        const selection: NewTabSelection = {
-          kind: "target",
-          target: {
-            kind: "plugin",
-            pluginId: plugin.id,
-            panelId: panel.id,
-            context: "workspace",
-          },
-        };
-        pluginItems.push({
-          id: `plugin:${plugin.id}:${panel.id}`,
-          label: panel.title,
-          Icon: resolvePluginIcon(panel.icon),
-          disabled: false,
-          panelKind: "plugin",
-          launch: launchSelection(selection),
-        });
-      }
-    }
+    const pluginItems = buildPluginWorkspaceTabLaunchItems({
+      plugins,
+      serverId,
+      host,
+      launchSelection,
+    });
 
     const profiles = resolveTerminalProfiles(config?.terminalProfiles);
     const groups: WorkspaceTabLaunchGroup[] = [{ id: "tabs", label: null, items: tabItems }];
@@ -253,18 +238,63 @@ export function useWorkspaceTabLaunchCatalog(input: {
         },
       });
     }
-    return groups;
+    if (surface !== "menu") return groups;
+    return groups.flatMap((group) => {
+      const items = group.items.filter((item) =>
+        panelCanLaunchInPane(item.panelKind, panePanelKinds),
+      );
+      return items.length > 0 ? [{ ...group, items }] : [];
+    });
   }, [
     config?.terminalProfiles,
     editTerminalProfiles,
+    isCompact,
     launchSelection,
     launcher,
     plugins,
     purpose,
     host,
+    surface,
+    panePanelKinds,
     serverId,
     t,
   ]);
+}
+
+export function buildPluginWorkspaceTabLaunchItems(input: {
+  plugins: readonly InstalledPlugin[];
+  serverId: string;
+  host: PaneHost;
+  launchSelection: (
+    selection: NewTabSelection,
+  ) => (destination: WorkspaceTabLaunchDestination) => void;
+}): WorkspaceTabLaunchItem[] {
+  const location = input.host === "explorer" ? "explorer" : "workspace";
+  const items: WorkspaceTabLaunchItem[] = [];
+  for (const plugin of input.plugins) {
+    if (plugin.serverId !== input.serverId) continue;
+    for (const panel of plugin.workspacePanels) {
+      if (!pluginPanelSupportsLocation(panel, location)) continue;
+      try {
+        const target = resolveParameterlessPluginPanelTarget(plugin.id, panel);
+        if (!target) continue;
+        items.push({
+          id: `plugin:${plugin.id}:${panel.id}`,
+          label: plugin.i18n.resolve(panel.title, plugin.locale),
+          Icon: pluginIconComponent(panel.icon),
+          disabled: false,
+          panelKind: "plugin",
+          launch: input.launchSelection({ kind: "target", target }),
+        });
+      } catch (error) {
+        console.warn(
+          `[WorkspaceTabLauncher] Skipping plugin panel "${plugin.id}/${panel.id}" launcher item:`,
+          error,
+        );
+      }
+    }
+  }
+  return items;
 }
 
 export { getBuiltInLaunchOrder } from "./internal/task-summary-catalog";

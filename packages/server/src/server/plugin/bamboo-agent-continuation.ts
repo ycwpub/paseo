@@ -46,12 +46,11 @@ export function createBambooAgentContinuation(deps: BambooAgentContinuationDeps)
           // The general loader may create from stored config. Recovery must never
           // replace the original provider session, even if storage changes mid-load.
           agentManager: {
-            createAgent: async () => {
+            createAgentFromRecord: async () => {
               throw new Error("Original parent persistence disappeared; refusing a new session");
             },
             getAgent: manager.getAgent.bind(manager),
             getRegisteredProviderIds: manager.getRegisteredProviderIds.bind(manager),
-            hydrateTimelineFromProvider: manager.hydrateTimelineFromProvider.bind(manager),
             resumeAgentFromPersistence: (handle, overrides, id, options, resumeOptions) =>
               manager.resumeAgentFromPersistence(
                 handle,

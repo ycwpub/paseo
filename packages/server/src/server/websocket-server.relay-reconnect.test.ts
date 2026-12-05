@@ -11,6 +11,7 @@ import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import {
   asUint8Array,
   decodeTerminalStreamFrame,
@@ -19,6 +20,7 @@ import {
 } from "@getpaseo/protocol/terminal-stream-protocol";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
+import type { SessionOptions } from "./session.js";
 
 type SocketListener = (...args: unknown[]) => void;
 
@@ -46,15 +48,32 @@ const wsModuleMock = vi.hoisted(() => {
 
 const sessionMock = vi.hoisted(() => {
   const instances: MockSession[] = [];
+  const actual: { Session?: typeof import("./session.js").Session } = {};
 
   class MockSession {
     cleanup = vi.fn(async () => {});
     handleMessage = vi.fn(async () => {});
     handleBinaryFrame = vi.fn((_frame: unknown) => {});
+    readonly delivery = {
+      permits: () => true,
+      permitsBinary: () => true,
+    };
+    allowsInbound = vi.fn(() => true);
+    getPermissions = vi.fn(() => this.args.permissions ?? []);
+    setPermissions = vi.fn((permissions: unknown) => { this.args.permissions = permissions; });
+    setRouted = vi.fn();
+    setHostSourceId = vi.fn();
+    getHostSourceId = vi.fn(() => this.args.sourceId);
+    publish = vi.fn((message: unknown) => {
+      const callback = this.args.onMessage;
+      if (typeof callback === "function") callback(message);
+    });
+    supportsForSource = vi.fn((capability: string) => this.supports(capability));
     supports = vi.fn((capability: string) => this.args.clientCapabilities?.[capability] === true);
     updateClientCapabilities = vi.fn((capabilities: Record<string, unknown> | null) => {
       this.args.clientCapabilities = capabilities;
     });
+    updateAppVersion = vi.fn();
     clearAgentTimelineSubscription = vi.fn();
     detachHelperInstallSource = vi.fn();
     getClientActivity = vi.fn(() => null);
@@ -73,12 +92,14 @@ const sessionMock = vi.hoisted(() => {
     readonly args: Record<string, unknown>;
 
     constructor(args: Record<string, unknown>) {
+      if (args.browserToolsBroker && actual.Session)
+        return new actual.Session(args as unknown as SessionOptions);
       this.args = args;
       instances.push(this);
     }
   }
 
-  return { MockSession, instances };
+  return { MockSession, instances, actual };
 });
 
 vi.mock("ws", () => ({
@@ -86,9 +107,11 @@ vi.mock("ws", () => ({
   WebSocketServer: wsModuleMock.MockWebSocketServer,
 }));
 
-vi.mock("./session.js", () => ({
-  Session: sessionMock.MockSession,
-}));
+vi.mock("./session.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session.js")>();
+  sessionMock.actual.Session = actual.Session;
+  return { Session: sessionMock.MockSession };
+});
 
 vi.mock("./push/index.js", () => ({
   createPushNotifications: () => ({
@@ -353,6 +376,7 @@ function createServer(options?: {
     "srv_test",
     createStub<AgentManager>({
       subscribe: vi.fn(() => () => {}),
+      onStop: vi.fn(() => () => {}),
       setAgentAttentionCallback: vi.fn(),
       updateProviderRegistry: vi.fn(),
       getAgent: vi.fn(() => null),
@@ -375,6 +399,7 @@ function createServer(options?: {
       projectExternalProxy: options?.projectExternalProxy,
     },
     createWorkspaceAutoNameStub(),
+    createWorkspaceRuntimeStore(),
     undefined,
     speechReadiness
       ? {
@@ -416,10 +441,7 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
-    undefined,
-    undefined,
     createProviderSnapshotManagerStub().manager,
-    undefined,
     undefined,
     options?.browserToolsBroker,
     undefined,
@@ -544,6 +566,7 @@ async function attachRelayAndHello(params: {
     transport: "relay",
   });
   params.socket.emit("message", JSON.stringify(createHelloMessage(params.clientId)));
+  await vi.waitFor(() => expect(params.socket.sent.length).toBeGreaterThan(0));
   expect(params.socket.sent.length).toBeGreaterThan(0);
   const firstEnvelope = JSON.parse(String(params.socket.sent[0])) as {
     type?: string;
@@ -570,6 +593,7 @@ async function attachDirectAndHello(params: {
     createDirectRequest(),
   );
   params.socket.emit("message", JSON.stringify(createHelloMessage(params.clientId)));
+  await vi.waitFor(() => expect(params.socket.sent.length).toBeGreaterThan(0));
   expect(params.socket.sent.length).toBeGreaterThan(0);
   const envelope = parseSentEnvelope(params.socket.sent[0]);
   expect(envelope.type).toBe("session");
@@ -624,6 +648,7 @@ describe("relay external socket reconnect behavior", () => {
     local.emit("message", JSON.stringify(hello));
     await server.attachExternalSocket(relay, { transport: "relay" });
     relay.emit("message", JSON.stringify(hello));
+    await vi.waitFor(() => expect(sentServerInfoEnvelopes(relay)).toHaveLength(1));
 
     const pending = broker.execute({
       requestId: "local-browser-request",
@@ -660,7 +685,7 @@ describe("relay external socket reconnect behavior", () => {
       }),
     ).resolves.toMatchObject({ error: { code: "browser_no_host" } });
     expect(requests(relay)).toHaveLength(0);
-    server.close();
+    await server.close();
   });
 
   beforeEach(() => {

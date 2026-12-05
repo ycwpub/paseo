@@ -9,7 +9,7 @@ export async function createMemoryWorkspaceProjectIndex(
   workspaceRegistry: WorkspaceRegistry,
 ): Promise<MemoryWorkspaceProjectIndex> {
   const projectIds = new Map(
-    (await workspaceRegistry.list()).map((workspace) => [
+    (await workspaceRegistry.listAll()).map((workspace) => [
       workspace.workspaceId,
       workspace.projectId,
     ]),

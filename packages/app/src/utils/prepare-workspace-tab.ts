@@ -8,6 +8,7 @@ export interface PrepareWorkspaceTabInput {
   target: WorkspaceTabTarget;
   pin?: boolean;
   placement?: WorkspaceTabPlacement;
+  asTab?: boolean;
 }
 
 export interface PrepareWorkspaceTabDeps {
@@ -15,9 +16,10 @@ export interface PrepareWorkspaceTabDeps {
     workspaceKey: string;
     target: WorkspaceTabTarget;
     intent: "reveal";
+    pin?: boolean;
     placement?: WorkspaceTabPlacement;
+    asTab?: boolean;
   }) => string | null;
-  pinAgent: (workspaceKey: string, agentId: string) => void;
 }
 
 function getPreparedTarget(target: WorkspaceTabTarget): WorkspaceTabTarget {
@@ -38,9 +40,12 @@ export function prepareWorkspaceTab(
       workspaceId: input.workspaceId,
     }) ?? "";
 
-  deps.openTab({ workspaceKey: key, target, intent: "reveal", placement: input.placement });
-
-  if (input.pin && target.kind === "agent") {
-    deps.pinAgent(key, target.agentId);
-  }
+  deps.openTab({
+    workspaceKey: key,
+    target,
+    intent: "reveal",
+    pin: input.pin === true && target.kind === "agent",
+    placement: input.placement,
+    asTab: input.asTab,
+  });
 }

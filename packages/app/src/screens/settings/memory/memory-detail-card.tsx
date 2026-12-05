@@ -6,7 +6,7 @@ import type { PaseoMemoryDetail, PaseoMemoryScope } from "@getpaseo/protocol/mes
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField } from "@/components/ui/select-field";
-import { SettingsTextArea } from "@/components/settings-textarea";
+
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import {
@@ -236,11 +236,14 @@ export function MemoryDetailCard({
           </View>
           <Field label="记忆内容">
             <View style={styles.textAreaCard}>
-              <SettingsTextArea
+              <FormTextInput
+                appearance="flush"
+                multiline
+                numberOfLines={3}
                 accessibilityLabel={`记忆详情 ${detail.title}`}
                 value={draft.content}
                 onChangeText={setContent}
-                style={styles.detailInput}
+                inputStyle={styles.detailInput}
               />
             </View>
           </Field>

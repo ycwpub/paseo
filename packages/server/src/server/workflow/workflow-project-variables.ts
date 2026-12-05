@@ -29,28 +29,32 @@ export async function resolveWorkflowProjectVariables(input: {
 
   let projectConfig: ReturnType<typeof PaseoConfigSchema.parse> | null = null;
   if (input.paseoHome) {
-    const candidates = projects.flatMap((candidate) => {
-      const result = readProjectConfigForProject({
-        paseoHome: input.paseoHome!,
-        project: candidate,
-      });
-      if (!result.ok) {
-        input.logger?.warn(
-          { projectId: candidate.projectId, error: result.error.code },
-          "Failed to inspect Workflow Project configuration",
-        );
-        return [];
-      }
-      const roots = resolveProjectConfigDirectories({
-        paseoHome: input.paseoHome!,
-        project: candidate,
-        config: result.config,
-      });
-      const matchingRoot = roots
-        .filter((root) => isRealpathInsideRoot(root, cwd))
-        .sort((left, right) => right.length - left.length)[0];
-      return matchingRoot ? [{ project: candidate, config: result.config, matchingRoot }] : [];
-    });
+    const candidates = (
+      await Promise.all(
+        projects.map(async (candidate) => {
+          const result = await readProjectConfigForProject({
+            paseoHome: input.paseoHome!,
+            project: candidate,
+          });
+          if (!result.ok) {
+            input.logger?.warn(
+              { projectId: candidate.projectId, error: result.error.code },
+              "Failed to inspect Workflow Project configuration",
+            );
+            return [];
+          }
+          const roots = resolveProjectConfigDirectories({
+            paseoHome: input.paseoHome!,
+            project: candidate,
+            config: result.config,
+          });
+          const matchingRoot = roots
+            .filter((root) => isRealpathInsideRoot(root, cwd))
+            .sort((left, right) => right.length - left.length)[0];
+          return matchingRoot ? [{ project: candidate, config: result.config, matchingRoot }] : [];
+        }),
+      )
+    ).flat();
     const selected = candidates.sort(
       (left, right) => right.matchingRoot.length - left.matchingRoot.length,
     )[0];
@@ -67,7 +71,7 @@ export async function resolveWorkflowProjectVariables(input: {
   }
 
   try {
-    const rawConfig = projectConfig ?? readPaseoConfigJson(projectRoot);
+    const rawConfig = projectConfig ?? (await readPaseoConfigJson(projectRoot));
     if (rawConfig === null) {
       return {};
     }

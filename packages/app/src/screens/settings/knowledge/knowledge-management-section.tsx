@@ -26,7 +26,7 @@ import {
 import type { KnowledgeSyncTarget } from "@/resource-sync/host-resource-sync";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { HostResourceSyncCard } from "@/screens/settings/shared/host-resource-sync-card";
 import { settingsStyles } from "@/styles/settings";
 import type { ProjectSummary } from "@/utils/projects";

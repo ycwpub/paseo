@@ -9,11 +9,7 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { X } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { formatPrTabLabel, PullRequestTabIcon } from "@/git/pull-request-panel";
-import {
-  usePanelStore,
-  selectIsCompactFileExplorerOpen,
-  type ExplorerTab,
-} from "@/stores/panel-store";
+import { usePanelStore, selectIsCompactFileExplorerOpen } from "@/stores/panel-store";
 import { useCloseFileExplorerGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import {
@@ -24,8 +20,7 @@ import {
 import { ChangesSurface } from "@/git/diff-pane";
 import { changesStateSchema, defaultChangesState, type ChangesState } from "@/panels/changes/state";
 import { FileExplorerPane } from "./file-explorer-pane";
-import { useKeyboardShiftStyle } from "@/hooks/use-keyboard-shift-style";
-import { shouldUseCompactExplorerKeyboardPadding } from "@/hooks/keyboard-shift-policy";
+import { useKeyboardShiftStyle } from "@/keyboard/shift";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { RetainedPanel, RetainedPanelActivity } from "@/components/retained-panel";
@@ -39,7 +34,14 @@ import {
   SIDEBAR_RESIZE_FAIL_OFFSET,
 } from "@/components/sidebar-resize-handle-layout";
 import { resolveExplorerSidebarWidth } from "@/components/explorer-sidebar-layout";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import {
+  collectAllTabs,
+  selectExplorerSidebarPaneId,
+  useWorkspaceLayoutStore,
+} from "@/stores/workspace-layout-store";
+import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import { TaskSummaryPane } from "@/task-summary/panel";
 import {
   useWorkspaceTaskSummaryAgent,
@@ -61,18 +63,61 @@ interface ExplorerSidebarSharedState {
   handleTabPress: (tab: ExplorerTab) => void;
 }
 
+type ExplorerTab = "changes" | "files" | "pr" | "task-summary";
+const EXPLORER_TARGETS: Record<ExplorerTab, WorkspaceTabTarget> = {
+  changes: { kind: "changes_tree" },
+  files: { kind: "files" },
+  pr: { kind: "pull_request" },
+  "task-summary": { kind: "task_summary" },
+};
+
 function useExplorerSidebarSharedState({
   serverId,
-  workspaceRoot,
+  workspaceId,
   isGit,
-}: Pick<ExplorerSidebarProps, "serverId" | "workspaceRoot" | "isGit">): ExplorerSidebarSharedState {
-  const explorerTab = usePanelStore((state) => state.explorerTab);
-  const setExplorerTabForCheckout = usePanelStore((state) => state.setExplorerTabForCheckout);
+}: Pick<ExplorerSidebarProps, "serverId" | "workspaceId" | "isGit">): ExplorerSidebarSharedState {
+  const selection = useActiveWorkspaceSelection();
+  const resolvedWorkspaceId =
+    workspaceId ?? (selection?.serverId === serverId ? selection.workspaceId : null);
+  const workspaceKey = resolvedWorkspaceId ? `${serverId}:${resolvedWorkspaceId}` : null;
+  const explorerTab = useWorkspaceLayoutStore((state): ExplorerTab => {
+    const layout = workspaceKey ? state.layoutByWorkspace[workspaceKey] : null;
+    const paneId = workspaceKey ? selectExplorerSidebarPaneId(state, workspaceKey) : null;
+    const kind =
+      layout && paneId
+        ? deriveWorkspacePaneState({
+            layout,
+            paneId,
+            tabs: collectAllTabs(layout.root),
+          }).activeTab?.descriptor.target.kind
+        : null;
+    switch (kind) {
+      case "changes_tree":
+        return "changes";
+      case "files":
+        return "files";
+      case "pull_request":
+        return "pr";
+      case "task_summary":
+        return "task-summary";
+      default:
+        return isGit ? "changes" : "files";
+    }
+  });
   const handleTabPress = useCallback(
     (tab: ExplorerTab) => {
-      setExplorerTabForCheckout({ serverId, cwd: workspaceRoot, isGit, tab });
+      if (!workspaceKey) return;
+      const store = useWorkspaceLayoutStore.getState();
+      const paneId = store.showExplorerSidebar(workspaceKey);
+      if (!paneId) return;
+      store.openTab({
+        workspaceKey,
+        target: EXPLORER_TARGETS[tab],
+        intent: "reveal",
+        placement: { mode: "pane", paneId },
+      });
     },
-    [isGit, serverId, setExplorerTabForCheckout, workspaceRoot],
+    [workspaceKey],
   );
 
   return { explorerTab, handleTabPress };
@@ -91,13 +136,10 @@ export function CompactExplorerSidebar({
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
   const { explorerTab, handleTabPress } = useExplorerSidebarSharedState({
     serverId,
-    workspaceRoot,
+    workspaceId,
     isGit,
   });
-  const usePanelKeyboardPadding = shouldUseCompactExplorerKeyboardPadding({
-    isGit,
-    explorerTab: explorerTab === "task-summary" ? "files" : explorerTab,
-  });
+  const usePanelKeyboardPadding = !isGit || explorerTab !== "changes";
   const { style: mobileKeyboardInsetStyle } = useKeyboardShiftStyle({
     mode: "padding",
     enabled: usePanelKeyboardPadding,
@@ -189,7 +231,7 @@ export function NativeExplorerSidebarDock({
   const [resizePressed, setResizePressed] = useState(false);
   const { explorerTab, handleTabPress } = useExplorerSidebarSharedState({
     serverId,
-    workspaceRoot,
+    workspaceId,
     isGit,
   });
 
@@ -544,7 +586,6 @@ function ChangedFilesPane({
       workspaceId={workspaceId}
       cwd={workspaceRoot}
       enabled={isOpen}
-      modeScope="compact-explorer"
       onOpenFile={onOpenFile}
       onAddToChat={canAddToChat ? addFile : undefined}
       state={changesState}

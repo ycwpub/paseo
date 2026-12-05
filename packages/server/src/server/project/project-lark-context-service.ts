@@ -217,7 +217,7 @@ export class ProjectLarkContextService {
     );
     const activeBindings: ActiveBinding[] = [];
     for (const project of projects) {
-      const bindings = this.readBindings(project);
+      const bindings = await this.readBindings(project);
       activeBindings.push(
         ...bindings
           .filter((binding) => binding.enabled !== false)
@@ -234,8 +234,8 @@ export class ProjectLarkContextService {
     );
   }
 
-  private readBindings(project: PersistedProjectRecord): PaseoProjectLarkGroup[] {
-    const result = readProjectConfigForProject({
+  private async readBindings(project: PersistedProjectRecord): Promise<PaseoProjectLarkGroup[]> {
+    const result = await readProjectConfigForProject({
       paseoHome: this.paseoHome,
       project,
     });

@@ -71,7 +71,8 @@ describe("original Profile selector defaults", () => {
       modelId: "same",
       modeId: "",
       thinkingOptionId: "",
-      featureValues: {},
+      options: {},
+      systemPrompt: "",
     });
     await vi.waitFor(() =>
       expect(service.getSnapshot().preferences.profileDefaultsByServer?.host?.lastProfileId).toBe(

@@ -2,9 +2,10 @@ import path from "node:path";
 import type { PluginSummary } from "@getpaseo/protocol/messages";
 import type { OutputSchema } from "../../output/index.js";
 import { withPluginManagementClient, withPluginSourceClient } from "./shared.js";
+import type { DaemonTarget } from "../../utils/daemon-target.js";
 
 export interface UnifiedPluginOptions {
-  host?: string;
+  daemonTarget: DaemonTarget;
   id?: string;
   ref?: string;
   path?: string;
@@ -33,8 +34,8 @@ export const unifiedPluginSchema: OutputSchema<PluginSummary> = {
   ],
 };
 
-export async function listUnifiedPlugins(host: string | undefined): Promise<PluginSummary[]> {
-  const result = await withPluginManagementClient(host, (client) => client.listUnifiedPlugins());
+export async function listUnifiedPlugins(target: DaemonTarget): Promise<PluginSummary[]> {
+  const result = await withPluginManagementClient(target, (client) => client.listUnifiedPlugins());
   if (result.error) throw new Error(result.error);
   return result.plugins;
 }
@@ -53,7 +54,7 @@ export async function installUnifiedPlugin(
     source.startsWith("..\\");
   const canUseLocalInstall = isExplicitPath && !options.ref && !options.path;
   if (canUseLocalInstall) {
-    return withPluginManagementClient(options.host, async (client) => {
+    return withPluginManagementClient(options.daemonTarget, async (client) => {
       if (!options.id) {
         const result = await client.installPlugin({ type: "local", path: source });
         if (result.error) throw new Error(result.error);
@@ -65,7 +66,7 @@ export async function installUnifiedPlugin(
     });
   }
 
-  return withPluginSourceClient(options.host, async (client) => {
+  return withPluginSourceClient(options.daemonTarget, async (client) => {
     const installed = await client.installPluginSource({
       source,
       ...(options.id ? { id: options.id } : {}),
@@ -79,9 +80,9 @@ export async function installUnifiedPlugin(
 export async function actOnUnifiedPlugin(
   action: "reload" | "enable" | "disable",
   pluginId: string,
-  host: string | undefined,
+  target: DaemonTarget,
 ): Promise<PluginSummary> {
-  return withPluginManagementClient(host, async (client) => {
+  return withPluginManagementClient(target, async (client) => {
     if (action === "reload") {
       await client.reloadPlugin(pluginId);
       return requireUnifiedPlugin(await client.listUnifiedPlugins({ refresh: true }), pluginId);
@@ -95,9 +96,9 @@ export async function actOnUnifiedPlugin(
 
 export async function removeUnifiedPlugin(
   pluginId: string,
-  host: string | undefined,
+  target: DaemonTarget,
 ): Promise<PluginSummary> {
-  return withPluginManagementClient(host, async (client) => {
+  return withPluginManagementClient(target, async (client) => {
     const current = requireUnifiedPlugin(await client.listUnifiedPlugins(), pluginId);
     const result = await client.uninstallPlugin(pluginId);
     if (result.error) throw new Error(result.error);

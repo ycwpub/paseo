@@ -14,7 +14,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { useHostFeature } from "@/runtime/host-features";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { formatLarkChatId, formatLarkUserOpenId } from "./lark-directory-format";
 import { LarkReminderAudienceFields } from "./lark-reminder-audience-fields";

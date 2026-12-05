@@ -34,6 +34,7 @@ function createCatalog(isManagedEgressEnabled?: () => boolean) {
         id: "agent_current",
         workspaceId: "wks_current",
       })),
+      getPluginTools: vi.fn(() => []),
     } as never,
     agentStorage: {} as never,
     providerSnapshotManager: {} as never,

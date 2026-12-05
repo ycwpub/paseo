@@ -1,11 +1,11 @@
-import type { Rectangle, WebContents } from "electron";
-import { ipcMain } from "electron";
+import type { WebContents } from "electron";
+import { ipcMain, nativeImage } from "electron";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type {
   BrowserAutomationConsoleLogEntry,
   BrowserAutomationDialogEvent,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import type { TabContents, BrowserRegistry, TabImage } from "./service.js";
+import type { TabContents, BrowserRegistry, TabImage, AutomationExecutionContext } from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 import { CdpSessionQueue } from "./cdp-session-queue.js";
 import {
@@ -16,14 +16,15 @@ import {
   promptShimInstallScript,
   promptShimRestoreScript,
 } from "./dialog-handling.js";
-import { executeAutomationCommand } from "./service.js";
+import { BrowserTabClosedError, executeAutomationCommand, hasPaintedPixels } from "./service.js";
+import { guardHostPointerFocus, type FocusGuardHostWebContents, type PointerFocusGuardResult } from "./focus-guard.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
 import {
-  listRegisteredPaseoBrowserIds,
   listRegisteredPaseoBrowserIdsForWorkspace,
   getPaseoBrowserWebContentsForHostWindow,
   getWorkspaceActivePaseoBrowserIdForHostWindow,
-  getPaseoBrowserWorkspaceId,
+  getPaseoBrowserScope,
+  type BrowserWorkspaceScope,
 } from "../browser-webviews/index.js";
 
 const MAX_CONSOLE_MESSAGES_PER_TAB = 200;
@@ -92,6 +93,7 @@ interface ConsoleMessageEmitter {
 }
 
 interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
+  removeListener(event: "destroyed", listener: () => void): void;
   readonly id: number;
   readonly debugger: WebContentsDebugger;
   getURL(): string;
@@ -105,12 +107,19 @@ interface BrowserAutomationWebContents extends ConsoleMessageEmitter {
   goBack(): void;
   goForward(): void;
   reload(): void;
-  capturePage(rect?: Rectangle, options?: { stayHidden?: boolean }): Promise<TabImage>;
+  beginFrameSubscription(onlyDirty: boolean, callback: (image: TabImage) => void): void;
+  endFrameSubscription(): void;
+  getBackgroundThrottling(): boolean;
+  setBackgroundThrottling(allowed: boolean): void;
   invalidate(): void;
   sendInputEvent(event: IsolatedKeyboardInputEvent): void;
+  insertText(text: string): Promise<void>;
 }
 
-export function adaptWebContents(contents: BrowserAutomationWebContents): TabContents {
+export function adaptWebContents(
+  contents: BrowserAutomationWebContents,
+  options?: { guardPointerFocus?: () => Promise<PointerFocusGuardResult> },
+): TabContents {
   const contentsId = contents.id;
   observeConsoleMessages(contents, contentsId);
   const cdpQueue = getCdpQueue(contentsId);
@@ -128,9 +137,21 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
     goBack: () => contents.goBack(),
     goForward: () => contents.goForward(),
     reload: () => contents.reload(),
-    capturePage: (captureOptions) => contents.capturePage(undefined, captureOptions),
+    captureFrame: (signal) => captureViewportFrame(contents, signal),
+    decodePng: (png) => nativeImage.createFromBuffer(Buffer.from(png)),
+    withFrameProduction: async (capture) => {
+      const previous = contents.getBackgroundThrottling();
+      contents.setBackgroundThrottling(false);
+      try {
+        return await capture();
+      } finally {
+        if (!contents.isDestroyed()) contents.setBackgroundThrottling(previous);
+      }
+    },
     invalidate: () => contents.invalidate(),
     sendInputEvent: (event) => contents.sendInputEvent(event),
+    insertText: (text) => contents.insertText(text),
+    ...(options?.guardPointerFocus ? { guardPointerFocus: options.guardPointerFocus } : {}),
     getConsoleMessages: () => consoleMessagesByContentsId.get(contentsId) ?? [],
     captureDialogs: (task) => dialogMonitor.capture(task),
     sendDebugCommand: (command: string, params?: Record<string, unknown>) =>
@@ -141,6 +162,31 @@ export function adaptWebContents(contents: BrowserAutomationWebContents): TabCon
         return contents.debugger.sendCommand(command, params ?? {});
       }),
   };
+}
+
+function captureViewportFrame(contents: BrowserAutomationWebContents, signal: AbortSignal): Promise<TabImage> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const stop = () => {
+      signal.removeEventListener("abort", abort);
+      contents.removeListener("destroyed", destroyed);
+      if (!contents.isDestroyed()) contents.endFrameSubscription();
+    };
+    const abort = () => { stop(); reject(signal.reason); };
+    const destroyed = () => { stop(); reject(new BrowserTabClosedError()); };
+    signal.addEventListener("abort", abort, { once: true });
+    contents.once("destroyed", destroyed);
+    try {
+      contents.beginFrameSubscription(false, (image) => {
+        if (!hasPaintedPixels(image)) return;
+        stop();
+        resolve(image);
+      });
+    } catch (error) {
+      stop();
+      reject(error);
+    }
+  });
 }
 
 function getCdpQueue(contentsId: number): CdpSessionQueue {
@@ -385,9 +431,10 @@ function normalizeConsoleMessage(input: {
 }
 
 function createRegistry(
-  hostWebContentsId: number,
+  hostContents: FocusGuardHostWebContents,
   sessionIsLive?: (input: { hostId: number; browserId: string; contents: WebContents }) => boolean,
 ): BrowserRegistry {
+  const hostWebContentsId = hostContents.id;
   const getContents = (browserId: string) => {
     const contents = getPaseoBrowserWebContentsForHostWindow(browserId, hostWebContentsId);
     return contents &&
@@ -396,17 +443,29 @@ function createRegistry(
       : null;
   };
   return {
-    listRegisteredBrowserIds: () => listRegisteredPaseoBrowserIds().filter(getContents),
     listRegisteredBrowserIdsForWorkspace: (workspaceId) =>
       listRegisteredPaseoBrowserIdsForWorkspace(workspaceId).filter(getContents),
     getTabContents(browserId: string): TabContents | null {
       const contents = getContents(browserId);
-      return contents ? adaptWebContents(contents) : null;
+      return contents ? adaptWebContents(contents, {
+        guardPointerFocus: () => guardHostPointerFocus({ hostContents, browserId }),
+      }) : null;
     },
-    getBrowserWorkspaceId: getPaseoBrowserWorkspaceId,
-    getWorkspaceActiveBrowserId(workspaceId: string): string | null {
-      return getWorkspaceActivePaseoBrowserIdForHostWindow(workspaceId, hostWebContentsId);
+    getBrowserScope: getPaseoBrowserScope,
+    getWorkspaceActiveBrowserId(scope: BrowserWorkspaceScope): string | null {
+      return getWorkspaceActivePaseoBrowserIdForHostWindow(scope, hostWebContentsId);
     },
+  };
+}
+
+function parseAutomationExecutionContext(rawContext: unknown): AutomationExecutionContext | null {
+  if (typeof rawContext !== "object" || rawContext === null || Array.isArray(rawContext)) return null;
+  const record = rawContext as Record<string, unknown>;
+  if (typeof record.serverId !== "string" || !record.serverId.trim()) return null;
+  if (record.uploadRoot !== null && (typeof record.uploadRoot !== "string" || !record.uploadRoot.trim())) return null;
+  return {
+    serverId: record.serverId.trim(),
+    uploadRoot: typeof record.uploadRoot === "string" ? record.uploadRoot.trim() : null,
   };
 }
 
@@ -416,8 +475,8 @@ export function registerBrowserAutomationIpc(options?: {
 }): void {
   const ipc = options?.ipc ?? ipcMain;
 
-  ipc.handle("paseo:browser:execute-automation-command", async (event, rawRequest: unknown) => {
-    const hostContents = (event as { sender?: HostWebContents }).sender;
+  ipc.handle("paseo:browser:execute-automation-command", async (event, rawRequest: unknown, rawContext: unknown) => {
+    const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
     const hostWebContentsId = hostContents?.id;
     if (!hostContents || typeof hostWebContentsId !== "number") {
       return {
@@ -429,6 +488,12 @@ export function registerBrowserAutomationIpc(options?: {
         },
       };
     }
+    const context = parseAutomationExecutionContext(rawContext);
+    if (!context) return {
+      requestId: readRequestId(rawRequest),
+      ok: false as const,
+      error: { code: "browser_unsupported" as const, message: "Invalid automation execution context.", retryable: false },
+    };
     const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
     if (!parsed.success) {
       return {
@@ -451,8 +516,8 @@ export function registerBrowserAutomationIpc(options?: {
         },
       };
     }
-    const registry = createRegistry(hostWebContentsId, options?.sessionIsLive);
-    return executeAutomationCommand(parsed.data, registry, {
+    const registry = createRegistry(hostContents, options?.sessionIsLive);
+    return executeAutomationCommand(parsed.data, registry, context, {
       snapshotEngine: hostSnapshotEngines.get(hostContents),
     });
   });

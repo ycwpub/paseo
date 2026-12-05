@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { resolveHttpsInspectionCaCertificatePath } from "@getpaseo/server";
 import type { Command } from "commander";
 import type { CommandOptions, OutputSchema, SingleResult } from "../../output/index.js";
-import { resolveLocalPaseoHome } from "./local-daemon.js";
+import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
 
 type NativeTrustStatus = "trusted" | "untrusted" | "check_failed";
 
@@ -100,7 +100,7 @@ export async function runDaemonHttpsTrustCommand(
 ): Promise<SingleResult<LocalHttpsTrust>> {
   return {
     type: "single",
-    data: await inspectLocalHttpsTrust(resolveLocalPaseoHome(options.home)),
+    data: await inspectLocalHttpsTrust(resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME })),
     schema,
   };
 }

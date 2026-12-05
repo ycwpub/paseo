@@ -146,7 +146,7 @@ export async function migrateManagedProjectStorage(options: {
     projectsUpdated += 1;
   }
 
-  const workspaces = await options.workspaceRegistry.list();
+  const workspaces = await options.workspaceRegistry.listAll();
   const projectIdByWorkspaceId = new Map(
     workspaces.map((workspace) => [workspace.workspaceId, workspace.projectId]),
   );
@@ -167,7 +167,7 @@ export async function migrateManagedProjectStorage(options: {
   }
 
   let agentsUpdated = 0;
-  for (const record of await options.agentStorage.list()) {
+  for (const record of await options.agentStorage.listAll()) {
     const move = findAgentStorageMove(record, movesByProjectId, moves, projectIdByWorkspaceId);
     if (!move) continue;
     const cwd = rewritePathFromLegacyRoot(record.cwd, move) ?? record.cwd;

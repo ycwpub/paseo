@@ -247,21 +247,21 @@ export function buildProjectContextPrompt(input: {
   ].join("\n");
 }
 
-function readProjectConfig(
+async function readProjectConfig(
   project: PersistedProjectRecord,
   projectRoot: string,
   paseoHome?: string,
   logger?: Pick<Logger, "warn">,
-): PaseoProjectConfig | undefined {
+): Promise<PaseoProjectConfig | undefined> {
   try {
     if (paseoHome) {
-      const result = readProjectConfigForProject({ paseoHome, project });
+      const result = await readProjectConfigForProject({ paseoHome, project });
       if (!result.ok) {
         throw new Error(result.error.code);
       }
       return result.config === null ? undefined : PaseoConfigSchema.parse(result.config).project;
     }
-    const legacyJson = readPaseoConfigJson(projectRoot);
+    const legacyJson = await readPaseoConfigJson(projectRoot);
     return legacyJson === null ? undefined : PaseoConfigSchema.parse(legacyJson).project;
   } catch (error) {
     logger?.warn(
@@ -301,19 +301,19 @@ export async function loadProjectAgentContext(input: {
   if (input.paseoHome) {
     ensureManagedProjectStorageRoot(input.paseoHome, project.projectId);
   }
-  let projectConfig = readProjectConfig(project, projectRoot, input.paseoHome, input.logger);
+  let projectConfig = await readProjectConfig(project, projectRoot, input.paseoHome, input.logger);
   if (input.paseoHome) {
     await syncProjectGitResources({
       projectRoot,
       projectConfig,
       logger: input.logger,
     });
-    reconcileManagedProjectRepositories({
+    await reconcileManagedProjectRepositories({
       paseoHome: input.paseoHome,
       project,
       logger: input.logger,
     });
-    projectConfig = readProjectConfig(project, projectRoot, input.paseoHome, input.logger);
+    projectConfig = await readProjectConfig(project, projectRoot, input.paseoHome, input.logger);
   }
   const variables = {
     ...projectConfig?.variables,
@@ -343,7 +343,7 @@ export async function loadProjectAgentContext(input: {
         ? resolveProjectStoragePath({ paseoHome: input.paseoHome, project: ancestor })
         : (ancestor.rootPath ?? workspace.cwd);
       const ancestorDirectory = ancestor.rootPath ? path.resolve(ancestor.rootPath) : ancestorRoot;
-      const ancestorConfig = readProjectConfig(
+      const ancestorConfig = await readProjectConfig(
         ancestor,
         ancestorRoot,
         input.paseoHome,

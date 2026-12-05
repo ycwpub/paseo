@@ -41,11 +41,14 @@ const assistantState = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "web", select: (options: { default?: unknown }) => options.default },
   View: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
     <div data-testid={testID}>{children}</div>
   ),
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
+
+vi.mock("@/styles/settings", () => ({ settingsStyles: {} }));
 
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: {
@@ -64,7 +67,7 @@ vi.mock("lucide-react-native", () => ({
   Save: () => null,
 }));
 
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({ title, children }: { title: string; children: ReactNode }) => (
     <section>
       <h2>{title}</h2>

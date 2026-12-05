@@ -17,7 +17,8 @@ import {
   ConnectionOfferSchema,
   getConnectionOfferRelays,
 } from "@getpaseo/protocol/connection-offer";
-import { AdaptiveModalSheet, AdaptiveTextInput, type SheetHeader } from "./adaptive-modal-sheet";
+import { AdaptiveModalSheet, type SheetHeader } from "./adaptive-modal-sheet";
+import { FormTextInput } from "@/components/ui/form-field";
 import { Button } from "@/components/ui/button";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 
@@ -279,7 +280,7 @@ export function PairLinkModal({ visible, onClose, onCancel, onSaved }: PairLinkM
       <View style={styles.field}>
         <Text style={styles.label}>{t("pairing.link.label")}</Text>
         <Text style={styles.helper}>{t("pairing.link.helper")}</Text>
-        <AdaptiveTextInput
+        <FormTextInput
           ref={inputRef}
           testID="pair-link-input"
           nativeID="pair-link-input"

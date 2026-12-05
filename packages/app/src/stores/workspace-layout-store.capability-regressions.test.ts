@@ -409,6 +409,8 @@ describe("workspace-layout-store actions", () => {
     expect(persisted).toEqual({
       layoutByWorkspace: { [workspaceKey]: layout },
       splitSizesByWorkspace: currentState.splitSizesByWorkspace,
+      pinnedAgentIdsByWorkspace: {},
+      pullRequestTabAutoOpenedByWorkspace: {},
       explorerSidebarWidthByWorkspace: currentState.explorerSidebarWidthByWorkspace,
       explorerPaneIdByWorkspace: {},
       sidePaneIdByWorkspace: currentState.sidePaneIdByWorkspace,
@@ -427,8 +429,12 @@ describe("workspace-layout-store actions", () => {
   it("keeps an explicitly pinned archived Agent tab while reconciling active agents", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
-    store.openTabFocused(workspaceKey, { kind: "agent", agentId: "archived-agent" });
-    store.pinAgent(workspaceKey, "archived-agent");
+    store.openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "archived-agent" },
+      intent: "reveal",
+      pin: true,
+    });
     store.reconcileTabs(workspaceKey, {
       agentsHydrated: true,
       terminalsHydrated: true,

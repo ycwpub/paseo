@@ -39,6 +39,8 @@ export function createScheduleCommand(): Command {
       .option("--shell <path>", "Shell for bash schedules (default: /bin/bash)")
       .option("--timeout <duration>", "Timeout for bash schedules (default: 30m)")
       .option("--run-now", "Fire one immediate run on creation")
+      .option("--archive-on-finish", "Archive each run's workspace when the run ends (default)")
+      .option("--no-archive-on-finish", "Keep each run's workspace and agent active")
       .option("--max-runs <n>", "Maximum number of runs")
       .option("--expires-in <duration>", "Time to live for the schedule"),
   ).action(withOutput(runCreateCommand));
@@ -99,6 +101,8 @@ export function createScheduleCommand(): Command {
       .option("--mode <mode>", "New agent provider mode (only for new-agent target)")
       .option("--assistant <id>", "Assistant ID for new-agent schedules")
       .option("--no-assistant", "Clear the assistant for a new-agent schedule")
+      .option("--archive-on-finish", "Archive later runs' workspaces when each run ends")
+      .option("--no-archive-on-finish", "Keep later runs' workspaces and agents active")
       .option("--cwd <path>", "New working directory (for new-agent or --type bash)")
       .option("--shell <path>", "New shell (only with --type bash)")
       .option("--timeout <duration>", "New timeout (only with --type bash)")

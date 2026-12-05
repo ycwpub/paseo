@@ -114,8 +114,8 @@ vi.mock("@/components/ui/switch", () => ({
   },
 }));
 
-vi.mock("@/components/settings-textarea", () => ({
-  SettingsTextArea: ({
+vi.mock("@/components/ui/form-field", () => ({
+  FormTextInput: ({
     value,
     onChangeText,
     accessibilityLabel,

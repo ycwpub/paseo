@@ -20,6 +20,8 @@ export interface ScheduleCreateOptions extends ScheduleCommandOptions {
   provider?: string;
   mode?: string;
   thinking?: string;
+  assistant?: string;
+  archiveOnFinish?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
@@ -35,6 +37,8 @@ export async function runCreateCommand(
 ): Promise<SingleResult<ScheduleRow>> {
   const runNowSource = command.getOptionValueSource("runNow");
   const runNow = runNowSource === "cli" ? Boolean(options.runNow) : undefined;
+  const archiveOnFinish =
+    command.getOptionValueSource("archiveOnFinish") === "cli" ? options.archiveOnFinish : undefined;
   const input = parseScheduleCreateInput({
     prompt,
     type: options.type,
@@ -46,15 +50,18 @@ export async function runCreateCommand(
     provider: options.provider,
     mode: options.mode,
     thinking: options.thinking,
+    assistant: options.assistant,
+    archiveOnFinish,
     cwd: options.cwd,
     shell: options.shell,
     timeout: options.timeout,
     host: options.host,
+    daemonTarget: options.daemonTarget,
     maxRuns: options.maxRuns,
     expiresIn: options.expiresIn,
     runNow,
   });
-  const { client } = await connectScheduleClient(options.host);
+  const { client } = await connectScheduleClient(options.daemonTarget);
   try {
     const payload = await client.scheduleCreate(input);
     if (payload.error || !payload.schedule) {

@@ -4,9 +4,9 @@ import { StyleSheet } from "react-native-unistyles";
 import type { McpServer, McpTransport } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useMcpServers } from "@/hooks/use-mcp-servers";
 import { useHostFeature } from "@/runtime/host-features";
@@ -480,15 +480,20 @@ export function McpEditorPage({
           label="MCP JSON"
           hint='支持 { "mcpServers": { ... } }，创建时也可以一次导入多个具名服务。'
         >
-          <SettingsTextAreaCard
-            key={`mcp-json-${mcpServerId ?? "new"}-${editingServer?.updatedAt ?? "loading"}`}
-            value={jsonInput}
-            onChangeText={setJsonInput}
-            accessibilityLabel="MCP JSON 配置"
-            placeholder={EMPTY_MCP_JSON}
-            style={styles.jsonInput}
-            testID="mcp-json-input"
-          />
+          <View style={settingsStyles.card}>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
+              key={`mcp-json-${mcpServerId ?? "new"}-${editingServer?.updatedAt ?? "loading"}`}
+              value={jsonInput}
+              onChangeText={setJsonInput}
+              accessibilityLabel="MCP JSON 配置"
+              placeholder={EMPTY_MCP_JSON}
+              inputStyle={styles.jsonInput}
+              testID="mcp-json-input"
+            />
+          </View>
         </Field>
         {jsonError ? <Text style={settingsStyles.rowError}>{jsonError}</Text> : null}
         {mcp.mutationError ? (

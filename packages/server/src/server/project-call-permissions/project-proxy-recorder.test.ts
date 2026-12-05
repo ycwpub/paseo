@@ -13,7 +13,7 @@ import { ProjectEgressProxyServer } from "./project-egress-proxy-server.js";
 import { ProjectProxyRecorder } from "./project-proxy-recorder.js";
 import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
 
-describe("Project proxy recorder", () => {
+describe("Project proxy recorder", async () => {
   it("keeps an idle process credential usable without occupying the expiring credential cache", async () => {
     let now = 0;
     const credentials = new ProjectEgressProxyCredentials({
@@ -124,19 +124,21 @@ describe("Project proxy recorder", () => {
     const proxy = new ProjectEgressProxyServer(options);
     try {
       expect(
-        writeProjectConfigForProject({
-          paseoHome,
-          project,
-          config: {
-            project: {
-              permissions: {
-                enabled: true,
-                externalProxy: { enabled: true, rules: [{ id: "project-deny", action: "deny" }] },
+        (
+          await writeProjectConfigForProject({
+            paseoHome,
+            project,
+            config: {
+              project: {
+                permissions: {
+                  enabled: true,
+                  externalProxy: { enabled: true, rules: [{ id: "project-deny", action: "deny" }] },
+                },
               },
             },
-          },
-          expectedRevision: null,
-        }).ok,
+            expectedRevision: null,
+          })
+        ).ok,
       ).toBe(true);
       const recorder = new ProjectProxyRecorder({ proxyServer: proxy, credentials });
       const env = await recorder.prepare({

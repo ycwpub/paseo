@@ -1151,7 +1151,7 @@ function WorkflowRunPanel({
           {run.id}
         </Text>
         {run.status === "running" ? (
-          <Button variant="ghost" size="xs" onPress={onCancel} loading={cancelling}>
+          <Button variant="ghost" size="sm" onPress={onCancel} loading={cancelling}>
             {t("workflows.actions.cancel")}
           </Button>
         ) : null}

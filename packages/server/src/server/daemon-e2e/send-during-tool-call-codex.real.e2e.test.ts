@@ -254,11 +254,7 @@ describe("daemon E2E (real codex) - send message during tool call", () => {
       const { client, cwd } = resources;
       if (!client) throw new Error("Codex steering test client was not created");
       await within("connect steering test client", 15_000, client.connect());
-      await within(
-        "subscribe steering test client",
-        15_000,
-        client.fetchAgents({ subscribe: { subscriptionId: "steer" } }),
-      );
+      await within("subscribe steering test client", 15_000, client.fetchAgents({ subscribe: {} }));
       const agent = await within(
         "create Codex steering test agent",
         30_000,
@@ -266,12 +262,16 @@ describe("daemon E2E (real codex) - send message during tool call", () => {
           cwd: cwd ?? process.cwd(),
           title: "codex-exact-turn-steer",
           provider: "codex",
-          model: "gpt-5.4",
           thinkingOptionId: "low",
           modeId: "full-access",
         }),
       );
       resources.collector = createMessageCollector(client);
+      await within(
+        "subscribe to steering agent timeline",
+        15_000,
+        client.observeTimeline([agent.id]).ready,
+      );
       await within(
         "submit Codex foreground sleep turn",
         30_000,
@@ -399,18 +399,18 @@ describe("daemon E2E (real codex) - send message during tool call", () => {
 
     try {
       await client.connect();
-      await client.fetchAgents({ subscribe: { subscriptionId: "primary" } });
+      await client.fetchAgents({ subscribe: {} });
 
       const agent = await client.createAgent({
         cwd,
         title: "codex-tool-interrupt-repro",
         provider: "codex",
-        model: "gpt-5.4",
         thinkingOptionId: "low",
         modeId: "full-access",
       });
 
       collector = createMessageCollector(client);
+      await client.observeTimeline([agent.id]).ready;
 
       await client.sendMessage(
         agent.id,
@@ -478,18 +478,18 @@ describe("daemon E2E (real codex) - send message during tool call", () => {
 
     try {
       await client.connect();
-      await client.fetchAgents({ subscribe: { subscriptionId: "primary" } });
+      await client.fetchAgents({ subscribe: {} });
 
       const agent = await client.createAgent({
         cwd,
         title: "codex-quick-follow-up-repro",
         provider: "codex",
-        model: "gpt-5.4",
         thinkingOptionId: "low",
         modeId: "full-access",
       });
 
       collector = createMessageCollector(client);
+      await client.observeTimeline([agent.id]).ready;
 
       await client.sendAgentMessage(
         agent.id,

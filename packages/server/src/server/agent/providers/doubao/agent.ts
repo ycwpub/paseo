@@ -77,11 +77,11 @@ interface DoubaoClientOptions {
   runtimeSettings?: ProviderRuntimeSettings;
 }
 
-function validateConfig(config: AgentSessionConfig, context?: AgentLaunchContext): void {
+async function validateConfig(config: AgentSessionConfig, context?: AgentLaunchContext): Promise<void> {
   if (context?.managedDelegatedEgress || context?.managedModel) {
     throw new Error("Doubao does not support managed Project execution or tool auditing");
   }
-  assertDoubaoAuditInactive(context);
+  await assertDoubaoAuditInactive(context);
   if (context?.configuredAgentHooks?.nativeEvents.length) {
     throw new Error("Doubao does not support configured agent hooks");
   }
@@ -250,7 +250,7 @@ class DoubaoAgentSession implements AgentSession {
     let terminal: DoubaoTerminal | undefined;
     let diagnostic: string | undefined;
     try {
-      validateConfig(this.config, this.launchContext);
+      await validateConfig(this.config, this.launchContext);
       const result = await this.client.invoke(
         {
           ...turnInput(this.config, this.sessionId, input.text),
@@ -482,7 +482,7 @@ export class DoubaoAgentClient implements AgentClient {
   }
 
   async createSession(config: AgentSessionConfig, context?: AgentLaunchContext) {
-    validateConfig(config, context);
+    await validateConfig(config, context);
     const session = new DoubaoAgentSession(this, { ...config, provider: this.provider }, context);
     this.sessions.add(session);
     return session;
@@ -498,7 +498,7 @@ export class DoubaoAgentClient implements AgentClient {
     const metadata = handle.metadata ?? {};
     const cwd = overrides?.cwd ?? z.string().parse(metadata.cwd);
     const config: AgentSessionConfig = { ...metadata, ...overrides, provider: this.provider, cwd };
-    validateConfig(config, context);
+    await validateConfig(config, context);
     const session = new DoubaoAgentSession(this, config, context, id);
     this.sessions.add(session);
     return session;

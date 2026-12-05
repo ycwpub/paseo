@@ -8,7 +8,7 @@ import { DesktopDockAttentionTestRow } from "@/desktop/components/desktop-dock-a
 import { clearDesktopIsland, requestDesktopIsland } from "@/desktop/island/desktop-island";
 import { useDesktopPermissions } from "@/desktop/permissions/use-desktop-permissions";
 import { useDesktopSettingsExtensions } from "@/desktop/settings/desktop-settings-extensions";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 
 export function DesktopNotificationPreferencesSection() {

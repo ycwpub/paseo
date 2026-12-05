@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ProviderUsage } from "./types";
+import type { ProviderUsage } from "@getpaseo/protocol/messages";
 import { presentProviderUsage } from "./presentation";
 
 function aidenUsage(overrides: Partial<ProviderUsage>): ProviderUsage {

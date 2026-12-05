@@ -4,11 +4,14 @@ import chalk from "chalk";
 import {
   generateLocalPairingOffer,
   getOrCreateServerId,
-  loadConfig,
+  readPersistedConfig,
+  savePersistedConfig,
+  resolveConfigFromPersisted,
   resolvePaseoHome,
 } from "@getpaseo/server";
 import { tryConnectToDaemon } from "../../utils/client.js";
-import { resolveLocalDaemonState } from "./local-daemon.js";
+import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { addLocalDaemonOptions, withGlobalOptions } from "../../utils/command-options.js";
 import { addJsonOption } from "../../utils/command-options.js";
 import {
   formatPairingOfferJson,
@@ -62,32 +65,49 @@ function createProcessOutput(): PairCommandOutput {
 }
 
 export function pairCommand(): Command {
-  return addJsonOption(new Command("pair").description("Print the daemon pairing QR code and link"))
-    .option("--home <path>", "Paseo home directory (default: ~/.paseo)")
+  return addJsonOption(addLocalDaemonOptions(new Command("pair").description("Print the daemon pairing QR code and link")))
     .option("--relay", "Enable relay without prompting")
-    .action(async (_options: PairOptions, command: Command) => {
-      await runPairCommand(command.optsWithGlobals());
-    });
+    .action(withGlobalOptions(async (options, _command: Command) => {
+      if (options.daemonTarget.kind !== "instance") throw new Error("Pairing requires a local home");
+      await runPairCommand({ ...options, home: options.daemonTarget.home });
+    }));
 }
 
 export async function resolveLocalPairingOffer(options: {
   paseoHome: string;
   enableRelay?: boolean;
 }): Promise<PairingOffer> {
-  const state = resolveLocalDaemonState({ home: options.paseoHome });
-  const serverId = getOrCreateServerId(state.home);
-  const daemonOffer = await resolveDaemonPairingOffer(state.listen, serverId, options.enableRelay);
+  const instance = await readDaemonInstance(options.paseoHome);
+  const daemonOffer = instance?.listen
+    ? await resolveDaemonPairingOffer(
+        options.paseoHome,
+        getOrCreateServerId(options.paseoHome),
+        options.enableRelay,
+      )
+    : null;
   if (daemonOffer) return daemonOffer;
 
-  if (state.running) {
+  if (instance) {
     throw new Error(
       "The running daemon did not provide a pairing offer. Check daemon connectivity or update the daemon.",
     );
   }
 
-  const config = loadConfig(options.paseoHome);
+  const persisted = readPersistedConfig(options.paseoHome);
+  let config = resolveConfigFromPersisted(options.paseoHome, persisted, { env: {} });
   if (options.enableRelay && !config.relayEnabled) {
-    throw new Error("Start the daemon before enabling relay for pairing.");
+    const next = {
+      ...persisted,
+      daemon: {
+        ...persisted.daemon,
+        relay: { ...persisted.daemon?.relay, enabled: true },
+      },
+    };
+    config = resolveConfigFromPersisted(options.paseoHome, next, { env: {} });
+    if (!config.relayEndpoints?.length) {
+      throw new Error("Configure a relay endpoint before enabling relay for pairing.");
+    }
+    savePersistedConfig(options.paseoHome, next);
   }
 
   return generateLocalPairingOffer({
@@ -105,12 +125,12 @@ export async function resolveLocalPairingOffer(options: {
 }
 
 async function resolveDaemonPairingOffer(
-  listen: string,
+  home: string,
   expectedServerId: string,
   enableRelay: boolean | undefined,
 ): Promise<PairingOffer | null> {
   const client = await tryConnectToDaemon({
-    host: listen,
+    target: { kind: "instance", home },
     timeout: PAIRING_DAEMON_RPC_TIMEOUT_MS,
   });
   if (!client) return null;
@@ -171,7 +191,6 @@ export async function runPairCommand(
   options: PairOptions,
   dependencyOverrides: Partial<PairCommandDependencies> = {},
 ): Promise<void> {
-  if (options.home) process.env.PASEO_HOME = options.home;
   const dependencies: PairCommandDependencies = {
     resolveOffer: resolveLocalPairingOffer,
     confirmRelay: confirmRelayPairing,
@@ -181,7 +200,7 @@ export async function runPairCommand(
     ...dependencyOverrides,
   };
 
-  const paseoHome = resolvePaseoHome();
+  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
   let pairing = await dependencies.resolveOffer({
     paseoHome,
     enableRelay: options.relay === true,

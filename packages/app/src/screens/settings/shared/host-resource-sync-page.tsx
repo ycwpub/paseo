@@ -4,7 +4,7 @@ import { useMemory } from "@/hooks/use-memory";
 import { useHostFeature, type HostFeatureName } from "@/runtime/host-features";
 import { KnowledgeManagementSection } from "@/screens/settings/knowledge/knowledge-management-section";
 import { MemoryHostSyncCard } from "@/screens/settings/memory/memory-host-sync-card";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import type { HostResourceSyncPage } from "@/utils/host-feature-routes";
 import { HostResourceSyncCard } from "./host-resource-sync-card";

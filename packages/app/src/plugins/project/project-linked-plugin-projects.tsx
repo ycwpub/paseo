@@ -12,7 +12,7 @@ import {
 } from "@/plugins/byte-development/flow-model";
 import { useDevelopmentFlows } from "@/plugins/byte-development/use-development-flows";
 import { usePluginAppPanelStore } from "@/plugins/sidebar-panel/selection-store";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { formatTimeAgo } from "@/utils/time";
@@ -132,7 +132,7 @@ export function ProjectLinkedPluginProjects({
   }, [appQueries, developmentPlugin, developmentQuery, plugins]);
   const refreshAction = useMemo(
     () => (
-      <Button size="xs" variant="ghost" leftIcon={RefreshCw} loading={refreshing} onPress={refresh}>
+      <Button size="sm" variant="ghost" leftIcon={RefreshCw} loading={refreshing} onPress={refresh}>
         刷新
       </Button>
     ),

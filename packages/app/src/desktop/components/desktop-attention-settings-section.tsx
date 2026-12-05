@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { useDesktopSettingsExtensions } from "@/desktop/settings/desktop-settings-extensions";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 
 const ATTENTION_VOLUME_OPTIONS = [

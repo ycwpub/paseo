@@ -27,6 +27,7 @@ const CHECKOUT = { serverId: SERVER_ID, cwd: "/project", isGit: true };
 
 beforeEach(() => {
   useWorkspaceLayoutStore.setState({
+    layoutMode: "split-panes",
     layoutByWorkspace: {},
     explorerSidebarPaneIdByWorkspace: {},
     sidePaneIdByWorkspace: {},
@@ -37,7 +38,6 @@ beforeEach(() => {
 describe("workspace Diff preview placement", () => {
   it("routes the review action to the right Explorer Diff tab", () => {
     openPreferredWorkspaceTarget({
-      isCompact: false,
       workspaceKey: WORKSPACE_KEY,
       target: {
         kind: "working_diff",
@@ -103,7 +103,6 @@ describe("workspace Diff preview placement", () => {
     ).toHaveLength(2);
 
     openPreferredWorkspacePreview({
-      isCompact: false,
       workspaceKey: WORKSPACE_KEY,
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,

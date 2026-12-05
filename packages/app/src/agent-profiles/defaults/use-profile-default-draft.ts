@@ -26,7 +26,7 @@ function useDraftDefaultEntry(draft: AgentInputDraft, selectionKey: string) {
   if (entry.current.key !== selectionKey)
     entry.current = { key: selectionKey, fresh: null, overridden: false };
   if (entry.current.fresh === null && draft.isHydrated)
-    entry.current.fresh = draft.text.length === 0 && draft.attachments.length === 0;
+    entry.current.fresh = draft.textSource.getSnapshot().length === 0 && draft.attachments.length === 0;
   const [, changedSelection] = useState(0);
   const markUserSelection = useCallback(() => {
     entry.current.overridden = true;
@@ -57,11 +57,11 @@ export function useProfileDefaultAgentInputDraft(
   const applied = useRef<typeof seeded.initialValues>(undefined);
   const [appliedValues, setAppliedValues] = useState<typeof seeded.initialValues>();
   const values = seeded.initialValues;
-  const featureValues = seeded.featureValues;
+  const providerOptions = seeded.providerOptions;
   const apply = draft.composerState?.agentControls.onApplyAgentProfile;
   const baseLoading = draft.composerState?.isModelLoading ?? true;
   useEffect(() => {
-    if (!visible || !featureValues || !values?.provider) {
+    if (!visible || !providerOptions || !values?.provider) {
       applied.current = undefined;
       setAppliedValues(undefined);
       return;
@@ -73,14 +73,15 @@ export function useProfileDefaultAgentInputDraft(
       modelId: values.model ?? "",
       modeId: values.modeId ?? "",
       thinkingOptionId: values.thinkingOptionId ?? "",
-      featureValues: input.composer?.initialFeatureValues ?? featureValues,
+      options: input.composer?.initialProviderOptions ?? providerOptions,
+      systemPrompt: values.systemPrompt ?? "",
     });
     setAppliedValues(values);
   }, [
     apply,
     baseLoading,
-    featureValues,
-    input.composer?.initialFeatureValues,
+    providerOptions,
+    input.composer?.initialProviderOptions,
     seeded.isLoading,
     values,
     visible,
@@ -88,7 +89,7 @@ export function useProfileDefaultAgentInputDraft(
   const waiting =
     open &&
     (entry.fresh === null ||
-      (visible && (seeded.isLoading || (featureValues !== undefined && values !== appliedValues))));
+      (visible && (seeded.isLoading || (providerOptions !== undefined && values !== appliedValues))));
   return useMemo(() => {
     if (!draft.composerState) return { ...draft, isProfileDefaultLoading: false };
     const state = draft.composerState;

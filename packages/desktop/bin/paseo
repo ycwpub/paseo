@@ -24,8 +24,8 @@ MACOS_DIR="${RESOURCES_DIR}/../MacOS"
 APP_BUNDLE_DIR=$(CDPATH= cd -- "${RESOURCES_DIR}/../.." && pwd)
 APP_BUNDLE_NAME=$(basename -- "${APP_BUNDLE_DIR}")
 APP_EXECUTABLE_NAME=${APP_BUNDLE_NAME%.app}
-MACOS_HELPER_EXECUTABLE="${RESOURCES_DIR}/../Frameworks/${APP_EXECUTABLE_NAME} Helper.app/Contents/MacOS/${APP_EXECUTABLE_NAME} Helper"
-LEGACY_MACOS_HELPER_EXECUTABLE="${RESOURCES_DIR}/../Frameworks/Paseo Helper.app/Contents/MacOS/Paseo Helper"
+MACOS_HELPER_EXECUTABLE="${RESOURCES_DIR}/../Frameworks/${APP_EXECUTABLE_NAME} Helper (Plugin).app/Contents/MacOS/${APP_EXECUTABLE_NAME} Helper (Plugin)"
+LEGACY_MACOS_HELPER_EXECUTABLE="${RESOURCES_DIR}/../Frameworks/Paseo Helper (Plugin).app/Contents/MacOS/Paseo Helper (Plugin)"
 
 # macOS CLI invocations must enter Electron through the agent Helper. Launching
 # the main APPL executable here makes later daemon supervision inherit app UI
@@ -36,7 +36,7 @@ if [ -d "${MACOS_DIR}" ]; then
   elif [ -x "${LEGACY_MACOS_HELPER_EXECUTABLE}" ]; then
     APP_EXECUTABLE="${LEGACY_MACOS_HELPER_EXECUTABLE}"
   else
-    echo "Bundled Paseo Helper executable not found at ${MACOS_HELPER_EXECUTABLE} or ${LEGACY_MACOS_HELPER_EXECUTABLE}" >&2
+    echo "Bundled Paseo Helper (Plugin) executable not found at ${MACOS_HELPER_EXECUTABLE} or ${LEGACY_MACOS_HELPER_EXECUTABLE}" >&2
     exit 1
   fi
 elif [ -x "${RESOURCES_DIR}/../Paseo.bin" ]; then

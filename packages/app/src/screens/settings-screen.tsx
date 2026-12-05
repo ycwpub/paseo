@@ -46,6 +46,10 @@ import {
   Sparkles,
   Blocks,
   PanelsTopLeft,
+  PanelLeft,
+  Laptop,
+  Mic,
+  Layers,
   Webhook,
 } from "lucide-react-native";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
@@ -56,9 +60,17 @@ import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { HostStatusDot } from "@/components/host-status-dot";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
-import { LayoutSection } from "@/screens/settings/layout/layout-section";
+import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
+import { ChatSection } from "@/screens/settings/chat/chat-section";
+import { SendingSection } from "@/screens/settings/general/sending-section";
+import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
+import { SidebarNavSection } from "@/screens/settings/sidebar/sidebar-nav-section";
+import { FilesSection } from "@/screens/settings/files-section";
+import { ClientHostDetailPage, ClientHostsSection } from "@/screens/settings/client-hosts-page";
+import { ProviderDetailPage } from "@/provider-settings";
+import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import {
   useAppSettings,
   useSettings,
@@ -80,10 +92,7 @@ import { WindowChromeRegion, WindowChromeSafeArea } from "@/utils/desktop-window
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { BackHeader } from "@/components/headers/back-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
-import { AddHostMethodModal } from "@/components/add-host-method-modal";
-import { AddHostModal } from "@/components/add-host-modal";
-import { AddRemoteSshHostModal } from "@/components/add-remote-ssh-host-modal";
-import { PairLinkModal } from "@/components/pair-link-modal";
+import { useAddHost } from "@/hosts/add-host";
 import { PairDeviceSection } from "@/components/pair-device-section";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
 import { EditorSection } from "@/screens/settings/editor-section";
@@ -147,10 +156,7 @@ import {
 } from "@/screens/settings/settings-feature-routes";
 import { SettingsDetailNavigationHeader } from "@/screens/settings/settings-detail-navigation-header";
 import type { LarkChannelDetailNavigation } from "@/screens/settings/channels/lark-channel-section";
-import {
-  getHostSectionAfterHostSwitch,
-  getSettingsViewServerId,
-} from "@/screens/settings/settings-feature-route-model";
+import { getHostSectionAfterHostSwitch } from "@/screens/settings/settings-feature-route-model";
 import { ClientIdentitySettingsRows } from "@/screens/settings/client-identity-settings-rows";
 import { SETTINGS_DESKTOP_SIDEBAR_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -158,10 +164,15 @@ import {
   type EnableBuiltInDaemonOption,
   useEnableBuiltInDaemonOption,
 } from "@/desktop/hooks/use-enable-built-in-daemon-option";
-import { buildSettingsSectionRoute, type SettingsSectionSlug } from "@/utils/host-routes";
+import {
+  buildClientHostSettingsRoute,
+  buildSettingsSectionRoute,
+  type SettingsSectionSlug,
+} from "@/utils/host-routes";
 import { buildSettingsHostSectionRoute, type HostSectionSlug } from "@/utils/host-feature-routes";
 import { useLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { returnFromSettings, type SettingsView } from "@/navigation/settings-feature-navigation";
+import { returnFromSettings as returnFromCoreSettings } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 
 // ---------------------------------------------------------------------------
@@ -178,7 +189,10 @@ interface SidebarSectionItem {
 
 const SIDEBAR_SECTION_ITEMS: SidebarSectionItem[] = [
   { id: "general", labelKey: "settings.sections.general", icon: Settings },
+  { id: "hosts", labelKey: "settings.sections.hosts", icon: Laptop },
   { id: "appearance", labelKey: "settings.sections.appearance", icon: Palette },
+  { id: "sidebar", labelKey: "settings.sections.sidebar", icon: PanelLeft },
+  { id: "chat", labelKey: "settings.sections.chatAndPanes", icon: MessageCircle },
   {
     id: "layout",
     labelKey: "settings.sections.layout",
@@ -230,6 +244,7 @@ interface HostSectionItem {
 }
 
 const HOST_SECTION_ITEMS: HostSectionItem[] = [
+  { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
   { id: "host", labelKey: "settings.hostSections.host", icon: Server },
   {
     id: "projects",
@@ -256,7 +271,10 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
     labelKey: "openProject.tiles.pairDevice.title",
     icon: Smartphone,
   },
+  { id: "devices", labelKey: "devices.title", icon: Smartphone },
   { id: "agents", labelKey: "settings.hostSections.agents", icon: Bot },
+  { id: "agent-profiles", labelKey: "settings.hostSections.agentProfiles", icon: Layers },
+  { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
   {
     id: "metadata",
     labelKey: "settings.hostSections.metadata",
@@ -305,11 +323,15 @@ function renderHostSettingsContent(
     case "hooks":
       return <HostHooksPage serverId={view.serverId} />;
     case "pair-device":
+    case "devices":
       return <PairDeviceSection serverId={view.serverId} />;
     case "relay":
       return <HostLocalRelayPage serverId={view.serverId} />;
     case "agents":
+    case "agent-profiles":
       return <HostAgentsPage serverId={view.serverId} />;
+    case "voice":
+      return <HostVoicePage serverId={view.serverId} />;
     case "metadata":
       return <MetadataGenerationPage serverId={view.serverId} />;
     case "assistants":
@@ -342,6 +364,7 @@ function renderHostSettingsContent(
     case "plugins":
       return <HostPluginsPage serverId={view.serverId} />;
     case "host":
+    case "daemon":
       return <HostSettingsPage serverId={view.serverId} onHostRemoved={onHostRemoved} />;
   }
 }
@@ -349,10 +372,6 @@ function renderHostSettingsContent(
 // ---------------------------------------------------------------------------
 // Trigger + sidebar style helpers
 // ---------------------------------------------------------------------------
-
-function themeTriggerStyle({ pressed }: PressableStateCallbackType) {
-  return [styles.themeTrigger, pressed && { opacity: 0.85 }];
-}
 
 function sidebarItemStyle({ hovered }: PressableStateCallbackType & { hovered?: boolean }) {
   return [sidebarStyles.item, Boolean(hovered) && sidebarStyles.itemHovered];
@@ -542,9 +561,9 @@ function GeneralSection({
               accessibilityLabel={`${t(
                 "settings.general.defaultSend.label",
               )}: ${selectedSendBehaviorLabel}`}
-              style={themeTriggerStyle}
+              size="sm"
             >
-              <Text style={styles.themeTriggerText}>{selectedSendBehaviorLabel}</Text>
+              {selectedSendBehaviorLabel}
             </DropdownTrigger>
             <DropdownMenuContent side="bottom" align="end" width={200}>
               {sendBehaviorOptions.map((option) => (
@@ -568,9 +587,9 @@ function GeneralSection({
             <DropdownTrigger
               accessibilityRole="button"
               accessibilityLabel={selectedLanguageLabel}
-              style={themeTriggerStyle}
+              size="sm"
             >
-              <Text style={styles.themeTriggerText}>{selectedLanguageLabel}</Text>
+              {selectedLanguageLabel}
             </DropdownTrigger>
             <DropdownMenuContent side="bottom" align="end" width={300}>
               {LANGUAGE_OPTIONS.map((option) => (
@@ -594,10 +613,8 @@ function GeneralSection({
               </Text>
             </View>
             <DropdownMenu>
-              <DropdownTrigger style={themeTriggerStyle}>
-                <Text style={styles.themeTriggerText}>
-                  {getServiceUrlBehaviorLabel(t, settings.serviceUrlBehavior)}
-                </Text>
+              <DropdownTrigger size="sm">
+                {getServiceUrlBehaviorLabel(t, settings.serviceUrlBehavior)}
               </DropdownTrigger>
               <DropdownMenuContent side="bottom" align="end" width={200}>
                 {SERVICE_URL_BEHAVIOR_VALUES.map((value) => (
@@ -640,8 +657,6 @@ function GeneralSection({
 }
 
 interface DiagnosticsSectionProps {
-  useLegacyTerminalRenderer: boolean;
-  onUseLegacyTerminalRendererChange: (value: boolean) => void;
   voiceAudioEngine: ReturnType<typeof useVoiceAudioEngineOptional>;
   isPlaybackTestRunning: boolean;
   playbackTestResult: string | null;
@@ -649,8 +664,6 @@ interface DiagnosticsSectionProps {
 }
 
 function DiagnosticsSection({
-  useLegacyTerminalRenderer,
-  onUseLegacyTerminalRendererChange,
   voiceAudioEngine,
   isPlaybackTestRunning,
   playbackTestResult,
@@ -664,26 +677,6 @@ function DiagnosticsSection({
   return (
     <SettingsSection title={t("settings.diagnostics.title")}>
       <View style={settingsStyles.card}>
-        {isNative ? (
-          <View style={settingsStyles.row} testID="legacy-terminal-renderer-row">
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>
-                {t("settings.diagnostics.legacyTerminalRenderer.label")}
-              </Text>
-              <Text style={settingsStyles.rowHint}>
-                {t("settings.diagnostics.legacyTerminalRenderer.description")}
-              </Text>
-            </View>
-            <Switch
-              value={useLegacyTerminalRenderer}
-              onValueChange={onUseLegacyTerminalRendererChange}
-              accessibilityLabel={t(
-                "settings.diagnostics.legacyTerminalRenderer.accessibilityLabel",
-              )}
-              testID="legacy-terminal-renderer-switch"
-            />
-          </View>
-        ) : null}
         <View style={settingsStyles.row} testID="app-diagnostic-row">
           <View style={settingsStyles.rowContent}>
             <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.app.rowTitle")}</Text>
@@ -1201,8 +1194,11 @@ function SettingsSidebar({
     () => [{ flex: 1 }, isDesktop ? { paddingTop: insets.top } : null],
     [insets.top, isDesktop],
   );
-  const selectedSectionId = view.kind === "section" ? view.section : null;
-  const selectedHostSection = getHostSectionAfterHostSwitch(view);
+  let selectedSectionId: SettingsSectionSlug | null = null;
+  if (view.kind === "section") selectedSectionId = view.section;
+  if (view.kind === "clientHost") selectedSectionId = "hosts";
+  const selectedHostSection =
+    view.kind === "provider" ? "providers" : getHostSectionAfterHostSwitch(view);
   const desktopScrollRef = useRef<ScrollView>(null);
   const desktopScrollRestoreYRef = useRef(isDesktop ? desktopSettingsSidebarScrollY : 0);
   const desktopScrollRestorePendingRef = useRef(desktopScrollRestoreYRef.current > 0);
@@ -1413,6 +1409,12 @@ function resolveSettingsDetailHeader(input: {
     const item = SIDEBAR_SECTION_ITEMS.find((section) => section.id === view.section);
     return item ? { title: t(item.labelKey), Icon: item.icon } : null;
   }
+  if (view.kind === "clientHost") {
+    return { title: t("settings.sections.hosts"), Icon: Laptop, onBack: callbacks.backFromDetail };
+  }
+  if (view.kind === "provider") {
+    return { title: t("settings.hostSections.providers"), Icon: Boxes, onBack: callbacks.backFromDetail };
+  }
   if (view.kind === "project") {
     return { title: "项目设置", Icon: FolderGit2, onBack: callbacks.backFromDetail };
   }
@@ -1519,10 +1521,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
   const { settings, isLoading: settingsLoading, updateSettings } = useAppSettings();
-  const [isAddHostMethodVisible, setIsAddHostMethodVisible] = useState(false);
-  const [isDirectHostVisible, setIsDirectHostVisible] = useState(false);
-  const [isRemoteSshVisible, setIsRemoteSshVisible] = useState(false);
-  const [isPasteLinkVisible, setIsPasteLinkVisible] = useState(false);
   const [isPlaybackTestRunning, setIsPlaybackTestRunning] = useState(false);
   const [playbackTestResult, setPlaybackTestResult] = useState<string | null>(null);
   const lastOpenedAddHostIntentRef = useRef<string | null>(null);
@@ -1536,7 +1534,7 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   const localServerId = useLocalDaemonServerId();
   const sortedHosts = useSortedHosts(hosts, localServerId);
   const lastWorkspaceSelection = useLastWorkspaceSelection();
-  const routedSettingsHostServerId = getSettingsViewServerId(view);
+  const routedSettingsHostServerId = "serverId" in view ? view.serverId : null;
   const [selectedSettingsHostServerId, setSelectedSettingsHostServerId] = useState<string | null>(
     routedSettingsHostServerId ?? lastWorkspaceSelection?.serverId ?? null,
   );
@@ -1590,13 +1588,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
     [updateSettings],
   );
 
-  const handleUseLegacyTerminalRendererChange = useCallback(
-    (useLegacyTerminalRenderer: boolean) => {
-      void updateSettings({ useLegacyTerminalRenderer });
-    },
-    [updateSettings],
-  );
-
   const handlePlaybackTest = useCallback(async () => {
     if (!voiceAudioEngine || isPlaybackTestRunning) {
       return;
@@ -1626,49 +1617,8 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
     }
   }, [isPlaybackTestRunning, t, voiceAudioEngine]);
 
-  const closeAddConnectionFlow = useCallback(() => {
-    setIsAddHostMethodVisible(false);
-    setIsDirectHostVisible(false);
-    setIsRemoteSshVisible(false);
-    setIsPasteLinkVisible(false);
-  }, []);
-
-  const goBackToAddConnectionMethods = useCallback(() => {
-    setIsDirectHostVisible(false);
-    setIsRemoteSshVisible(false);
-    setIsPasteLinkVisible(false);
-    setIsAddHostMethodVisible(true);
-  }, []);
-
-  const handleAddHost = useCallback(() => {
-    setIsAddHostMethodVisible(true);
-  }, []);
-
-  useEffect(() => {
-    if (!openAddHostIntent || lastOpenedAddHostIntentRef.current === openAddHostIntent) {
-      return;
-    }
-    lastOpenedAddHostIntentRef.current = openAddHostIntent;
-    handleAddHost();
-  }, [handleAddHost, openAddHostIntent]);
-
-  const handleSelectDirectConnection = useCallback(() => {
-    setIsAddHostMethodVisible(false);
-    setIsDirectHostVisible(true);
-  }, []);
-
-  const handleSelectRemoteSsh = useCallback(() => {
-    setIsAddHostMethodVisible(false);
-    setIsRemoteSshVisible(true);
-  }, []);
-
-  const handleSelectPasteLink = useCallback(() => {
-    setIsAddHostMethodVisible(false);
-    setIsPasteLinkVisible(true);
-  }, []);
-
   const handleHostAdded = useCallback(
-    ({ serverId }: { serverId: string }) => {
+    (serverId: string) => {
       const target = buildSettingsHostSectionRoute(serverId, "connections");
       if (isCompactLayout) {
         router.push(target);
@@ -1678,6 +1628,24 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
     },
     [isCompactLayout, router],
   );
+  const handleAddHost = useAddHost({ onAdded: handleHostAdded });
+  const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
+  const handleSelectClientHost = useCallback(
+    (serverId: string) => {
+      const route = buildClientHostSettingsRoute(serverId);
+      if (isCompactLayout) router.push(route);
+      else router.replace(route);
+    },
+    [isCompactLayout, router],
+  );
+
+  useEffect(() => {
+    if (!openAddHostIntent || lastOpenedAddHostIntentRef.current === openAddHostIntent) {
+      return;
+    }
+    lastOpenedAddHostIntentRef.current = openAddHostIntent;
+    handleAddHost();
+  }, [handleAddHost, openAddHostIntent]);
 
   const handleSelectSection = useCallback(
     (section: SettingsSectionSlug) => {
@@ -1696,7 +1664,7 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   const handleSelectHost = useCallback(
     (serverId: string) => {
       setSelectedSettingsHostServerId(serverId);
-      const section = getHostSectionAfterHostSwitch(view);
+      const section = view.kind === "provider" ? "providers" : getHostSectionAfterHostSwitch(view);
       if (!section) return;
       const target = buildSettingsHostSectionRoute(serverId, section);
       if (isCompactLayout) {
@@ -1724,22 +1692,14 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
     [activeHostServerId, handleAddHost, isCompactLayout, router],
   );
 
-  const handleScanQr = useCallback(() => {
-    closeAddConnectionFlow();
-    router.push({
-      pathname: "/pair-scan",
-      params: { source: "settings" },
-    });
-  }, [closeAddConnectionFlow, router]);
-
   const handleHostRemoved = useCallback(() => {
-    const fallback = buildSettingsSectionRoute("general");
-    if (isCompactLayout) {
+    const fallback = buildSettingsSectionRoute(view.kind === "clientHost" ? "hosts" : "general");
+    if (isCompactLayout && view.kind !== "clientHost") {
       router.replace("/settings");
     } else {
       router.replace(fallback);
     }
-  }, [isCompactLayout, router]);
+  }, [isCompactLayout, router, view.kind]);
 
   const handleOpenLocalRelay = useCallback(() => {
     if (!activeHostServerId) return;
@@ -1763,6 +1723,10 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   }, [activeHostServerId, isCompactLayout, router, view]);
 
   const handleBackFromDetail = useCallback(() => {
+    if (view.kind === "clientHost" || view.kind === "provider") {
+      returnFromCoreSettings(view);
+      return;
+    }
     navigateBackWithHistory({
       canGoBack: () => router.canGoBack(),
       back: () => router.back(),
@@ -1788,7 +1752,7 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
 
   let content: ReactNode;
   if (view.kind === "section" && view.section === "layout") {
-    content = isDesktopApp ? <LayoutSection /> : null;
+    content = isDesktopApp ? <OpenLocationSection /> : null;
   } else {
     content = (() => {
       if (view.kind === "host") {
@@ -1797,6 +1761,25 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
           handleHostRemoved,
           handleOpenLocalRelay,
           setChannelDetailNavigation,
+        );
+      }
+      if (view.kind === "clientHost") {
+        return (
+          <ClientHostDetailPage
+            serverId={view.serverId}
+            onBack={handleBackFromDetail}
+            onAddHost={handleAddHost}
+            onHostRemoved={handleHostRemoved}
+          />
+        );
+      }
+      if (view.kind === "provider") {
+        return (
+          <ProviderDetailPage
+            serverId={view.serverId}
+            provider={view.providerId}
+            onBack={handleBackFromDetail}
+          />
         );
       }
       const nestedContent = renderNestedSettingsContent(view, handleBackFromDetail);
@@ -1819,6 +1802,27 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
             );
           case "appearance":
             return <AppearanceSection />;
+          case "hosts":
+            return (
+              <ClientHostsSection
+                onSelectHost={handleSelectClientHost}
+                onAddHost={handleAddHost}
+                enableBuiltInDaemonOption={enableBuiltInDaemonOption}
+              />
+            );
+          case "sidebar":
+            return <SidebarNavSection />;
+          case "chat":
+            return (
+              <>
+                <SendingSection />
+                <ChatSection />
+                <TerminalSection />
+                <OpenLocationSection />
+                {isWeb ? <EditorSection /> : null}
+                {isDesktopApp ? <FilesSection /> : null}
+              </>
+            );
           case "editor":
             return isWeb ? <EditorSection /> : null;
           case "shortcuts":
@@ -1842,8 +1846,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
           case "diagnostics":
             return (
               <DiagnosticsSection
-                useLegacyTerminalRenderer={settings.useLegacyTerminalRenderer}
-                onUseLegacyTerminalRendererChange={handleUseLegacyTerminalRendererChange}
                 voiceAudioEngine={voiceAudioEngine}
                 isPlaybackTestRunning={isPlaybackTestRunning}
                 playbackTestResult={playbackTestResult}
@@ -1878,37 +1880,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
     iconColor: theme.colors.foregroundMuted,
   });
 
-  const addHostModals = (
-    <>
-      <AddHostMethodModal
-        visible={isAddHostMethodVisible}
-        onClose={closeAddConnectionFlow}
-        onDirectConnection={handleSelectDirectConnection}
-        onRemoteSsh={handleSelectRemoteSsh}
-        onPasteLink={handleSelectPasteLink}
-        onScanQr={handleScanQr}
-      />
-      <AddHostModal
-        visible={isDirectHostVisible}
-        onClose={closeAddConnectionFlow}
-        onCancel={goBackToAddConnectionMethods}
-        onSaved={handleHostAdded}
-      />
-      <AddRemoteSshHostModal
-        visible={isRemoteSshVisible}
-        onClose={closeAddConnectionFlow}
-        onCancel={goBackToAddConnectionMethods}
-        onSaved={handleHostAdded}
-      />
-      <PairLinkModal
-        visible={isPasteLinkVisible}
-        onClose={closeAddConnectionFlow}
-        onCancel={goBackToAddConnectionMethods}
-        onSaved={handleHostAdded}
-      />
-    </>
-  );
-
   // Mobile root: full-screen sidebar-as-list.
   if (isCompactLayout && view.kind === "root") {
     return (
@@ -1926,7 +1897,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
             layout="mobile"
           />
         </ScrollView>
-        {addHostModals}
       </View>
     );
   }
@@ -1943,7 +1913,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
         <ScrollView style={styles.scrollView} contentContainerStyle={insetBottomStyle}>
           <View style={styles.content}>{content}</View>
         </ScrollView>
-        {addHostModals}
       </View>
     );
   }
@@ -1980,7 +1949,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
           </View>
         </WindowChromeRegion>
       </View>
-      {addHostModals}
     </View>
   );
 }

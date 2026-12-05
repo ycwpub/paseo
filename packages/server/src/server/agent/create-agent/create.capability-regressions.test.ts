@@ -164,16 +164,13 @@ test("mcp create uses workspaceTitle only when provisioning a workspace", async 
     runtimeInfo: null,
   } as ManagedAgent;
   const createAgent = vi.fn(async () => snapshot);
-  const streamAgent = vi.fn(() => (async function* noop() {})());
+  const tryRunOutOfBand = vi.fn(() => true);
   const ensureWorkspaceForCreate = vi.fn(async () => "ws-created-from-title");
   const dependencies: Parameters<typeof createAgentCommand>[0] = {
     agentManager: {
       createAgent,
       getAgent: vi.fn(() => snapshot),
-      tryRunOutOfBand: vi.fn(() => false),
-      hasInFlightRun: vi.fn(() => false),
-      streamAgent,
-      waitForAgentRunStart: vi.fn(async () => undefined),
+      tryRunOutOfBand,
     } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
     agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
     logger: createTestLogger(),
@@ -197,11 +194,12 @@ test("mcp create uses workspaceTitle only when provisioning a workspace", async 
     {
       prompt: "Workspace from Lark topic",
     },
-    "prj_lark_target",
+    expect.objectContaining({ background: true, projectId: "prj_lark_target" }),
   );
-  expect(streamAgent).toHaveBeenCalledWith(
+  expect(tryRunOutOfBand).toHaveBeenCalledWith(
     "agent-1",
     "Message from Lark user Alice in chat oc_1 (Topic title):\n\nReal prompt",
+    { clientMessageId: undefined },
     undefined,
   );
 });

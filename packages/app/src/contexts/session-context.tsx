@@ -11,7 +11,6 @@ import {
   refreshAgentInitializationTimeout,
 } from "@/hooks/use-agent-initialization";
 import type { StreamItem } from "@/types/stream";
-import { deriveAgentStreamTurnLiveness } from "@/timeline/session-stream-reducers";
 import { planTimelineTailFetch } from "@/timeline/resume-sync-plan";
 import { requestResumeTimelineReplacement } from "@/timeline/resume-timeline-replacement";
 import {
@@ -23,10 +22,7 @@ import {
   fetchAndDeliverTimelineResponse,
   type TimelineResponseDelivery,
 } from "@/timeline/timeline-response-delivery";
-import {
-  type TimelineDeliveryMode,
-  type TimelineResponsePayload,
-} from "@/timeline/viewed-timeline-sync";
+import { type TimelineResponsePayload } from "@/timeline/viewed-timeline-sync";
 import type { ResumableViewedTimelineOwner } from "@/timeline/resumable-viewed-timeline-sync";
 import type { AgentAttachment, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { parseServerInfoStatusPayload } from "@getpaseo/protocol/messages";
@@ -43,9 +39,10 @@ import type { GitSetupOptions } from "@getpaseo/protocol/messages";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useVoiceAudioEngineOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
-import type { AudioPlaybackSource } from "@/voice/audio-engine-types";
+import type { AudioPlaybackSource } from "@/audio";
 import {
   selectAgentTimelineState,
+  toDaemonServerInfo,
   useSessionStore,
   type SessionState,
 } from "@/stores/session-store";
@@ -71,7 +68,7 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import { applyCheckoutStatusUpdateFromEvent } from "@/git/checkout-status-cache";
 import { useProviderSubagentStore } from "@/subagents/provider-store";
-import { revalidateSessionAfterResume } from "@/contexts/session-resume-revalidation";
+import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
 
 // Re-export types from session-store and draft-store for backward compatibility
 export type { DraftInput } from "@/stores/draft-store";
@@ -92,11 +89,6 @@ interface BufferedAudioChunk {
   audio: string;
   format: string;
   id: string;
-}
-
-// COMPAT(selectiveAgentTimeline): added in v0.1.106, remove after 2027-01-12.
-function getTimelineDeliveryMode(selectiveAgentTimeline?: boolean): TimelineDeliveryMode {
-  return selectiveAgentTimeline ? "selective" : "legacy";
 }
 
 function decodeBase64Chunk(base64: string): Uint8Array {
@@ -244,8 +236,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   const setIsPlayingAudio = useSessionStore((state) => state.setIsPlayingAudio);
   const setAgentStreamTail = useSessionStore((state) => state.setAgentStreamTail);
   const setAgentStreamHead = useSessionStore((state) => state.setAgentStreamHead);
-  const applyAgentTurnLiveness = useSessionStore((state) => state.applyAgentTurnLiveness);
-  const clearAgentTurnLiveness = useSessionStore((state) => state.clearAgentTurnLiveness);
   const clearAgentStreamHead = useSessionStore((state) => state.clearAgentStreamHead);
   const setInitializingAgents = useSessionStore((state) => state.setInitializingAgents);
   const bumpHistorySyncGeneration = useSessionStore((state) => state.bumpHistorySyncGeneration);
@@ -254,7 +244,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   const setPendingPermissions = useSessionStore((state) => state.setPendingPermissions);
   const updateSessionServerInfo = useSessionStore((state) => state.updateSessionServerInfo);
   const setViewedTimelineSync = useSessionStore((state) => state.setViewedTimelineSync);
-  const upsertWorkspaceSetupProgress = useWorkspaceSetupStore((state) => state.upsertProgress);
+  const applyWorkspaceSetupSnapshot = useWorkspaceSetupStore((state) => state.applySnapshot);
 
   // Track focused agent for heartbeat
   const focusedAgentId = useSessionStore(
@@ -289,11 +279,9 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
 
   const handleAppResumed = useCallback(
     (awayMs: number) => {
-      void revalidateSessionAfterResume({
-        awayMs,
-        serverId,
-        bumpHistorySyncGeneration,
-      });
+      if (awayMs >= 60_000) {
+        bumpHistorySyncGeneration(serverId);
+      }
     },
     [bumpHistorySyncGeneration, serverId],
   );
@@ -368,16 +356,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       return;
     }
 
-    updateSessionServerInfo(serverId, {
-      serverId: serverInfo.serverId,
-      hostname: serverInfo.hostname,
-      version: serverInfo.version,
-      ...(serverInfo.desktopManaged !== undefined
-        ? { desktopManaged: serverInfo.desktopManaged }
-        : {}),
-      ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
-      ...(serverInfo.features ? { features: serverInfo.features } : {}),
-    });
+    updateSessionServerInfo(serverId, toDaemonServerInfo(serverInfo));
   }, [client, serverId, updateSessionServerInfo]);
 
   useEffect(() => {
@@ -426,20 +405,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     }
   }, [flushAgentLastActivity, serverId, isConnected, setInitializingAgents]);
 
-  useEffect(
-    () =>
-      client.subscribeConnectionStatus((connection) => {
-        if (connection.status === "connected") return;
-        clearAgentTurnLiveness(serverId);
-      }),
-    [clearAgentTurnLiveness, client, serverId],
-  );
-
   const applyWorkspaceSetupProgress = useCallback(
     (payload: WorkspaceSetupProgressPayload) => {
-      upsertWorkspaceSetupProgress({ serverId, payload });
+      applyWorkspaceSetupSnapshot({
+        serverId,
+        workspaceId: payload.workspaceId,
+        snapshot: payload,
+      });
     },
-    [serverId, upsertWorkspaceSetupProgress],
+    [serverId, applyWorkspaceSetupSnapshot],
   );
 
   const applyTimelineResponse = useCallback((receivedPayload: TimelineResponsePayload) => {
@@ -451,12 +425,53 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
 
   useEffect(() => {
     const setAgentInitializing = createSetAgentInitializing(serverId, setInitializingAgents);
-    const initialDeliveryMode = getTimelineDeliveryMode(
-      client.getLastServerInfoMessage()?.features?.selectiveAgentTimeline,
-    );
     const sync = getHostRuntimeStore().createViewedTimelineOwner(serverId, {
-      initialDeliveryMode,
-      setSubscription: (agentIds) => client.setAgentTimelineSubscription(agentIds),
+      canCheckFreshness: () =>
+        client.getLastServerInfoMessage()?.features?.timelineFreshnessCheck === true,
+      observe: (agentIds, cursors) => {
+        const observation = client.observeTimeline(agentIds, { cursors });
+        observation.subscribe({
+          snapshot: () => {},
+          update: (message) => {
+            if (message.type === "agent_stream") {
+              const { agentId, event, timestamp, seq, epoch } = message.payload;
+              if (
+                event.type === "turn_started" ||
+                event.type === "turn_completed" ||
+                event.type === "turn_failed" ||
+                event.type === "turn_canceled"
+              ) {
+                voiceRuntime?.onTurnEvent(serverId, agentId, event.type);
+              }
+              sync.applyStreamEvent(agentId, {
+                event,
+                seq,
+                epoch,
+                timestamp: new Date(timestamp),
+              });
+            } else if (message.type === "agent.timeline.rewind") {
+              const { agentId, epoch, seq, retireFromSeq } = message.payload;
+              sync.applyStreamEvent(agentId, {
+                event: { type: "rewind", retireFromSeq },
+                seq,
+                epoch,
+                timestamp: new Date(),
+              });
+            } else if (message.type === "agent.timeline.replacement") {
+              void requestResumeTimelineReplacement(
+                {
+                  fetchAgentTimeline: (agentId, request) =>
+                    getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, request),
+                },
+                message.payload.agentId,
+              ).catch((error: unknown) => {
+                console.warn("[Session] timeline replacement refresh failed", { serverId, error });
+              });
+            }
+          },
+        });
+        return observation;
+      },
       readCursor: (agentId) => {
         const timeline = selectAgentTimelineState(
           useSessionStore.getState().sessions[serverId],
@@ -525,10 +540,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           error,
         });
       },
-      schedule: (task, delayMs) => {
-        const timeout = setTimeout(task, delayMs);
-        return () => clearTimeout(timeout);
-      },
     });
     viewedTimelineSyncRef.current = sync;
     timelineResponseDeliveryRef.current = createTimelineResponseDelivery((payload) => {
@@ -537,8 +548,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     });
     setViewedTimelineSync(serverId, sync);
     sync.setActive(getIsAppVisible(appStateRef.current));
+    sync.setConnected(client.getConnectionState().status === "connected");
+    const stopObservingOpenChats = observeOpenWorkspaceAgentIds(serverId, (agentIds) =>
+      sync.replaceOpenTabAgentIds(agentIds),
+    );
 
     return () => {
+      stopObservingOpenChats();
       if (viewedTimelineSyncRef.current === sync) {
         viewedTimelineSyncRef.current = null;
       }
@@ -546,7 +562,14 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       setViewedTimelineSync(serverId, null);
       sync.dispose();
     };
-  }, [applyTimelineResponse, client, serverId, setInitializingAgents, setViewedTimelineSync]);
+  }, [
+    applyTimelineResponse,
+    client,
+    serverId,
+    setInitializingAgents,
+    setViewedTimelineSync,
+    voiceRuntime,
+  ]);
 
   useEffect(() => {
     viewedTimelineSyncRef.current?.setConnected(isConnected);
@@ -554,41 +577,33 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
 
   // Daemon message handlers - directly update Zustand store
   useEffect(() => {
-    const owner = viewedTimelineSyncRef.current;
-    if (!owner) throw new Error("Viewed timeline owner is unavailable");
-
-    const unsubAgentStream = client.on("agent_stream", (message) => {
-      if (message.type !== "agent_stream") return;
-      const { agentId, event, timestamp, seq, epoch } = message.payload;
-      const parsedTimestamp = new Date(timestamp);
-      const streamEvent = event;
-      if (
-        event.type === "turn_started" ||
-        event.type === "turn_completed" ||
-        event.type === "turn_failed" ||
-        event.type === "turn_canceled"
-      ) {
-        voiceRuntime?.onTurnEvent(serverId, agentId, event.type);
-      }
-      const turnLiveness = deriveAgentStreamTurnLiveness([
-        { event: streamEvent, seq, epoch, timestamp: parsedTimestamp },
-      ]);
-      if (turnLiveness.length > 0) {
-        applyAgentTurnLiveness(serverId, agentId, turnLiveness);
-      }
-      owner.enqueueStreamEvent(agentId, {
-        event: streamEvent,
-        seq,
-        epoch,
-        timestamp: parsedTimestamp,
+    const feeds = client.observeEvents(
+      [
+        "agent_attention_required",
+        "terminal_attention_required",
+        "agent_permission_request",
+        "agent_permission_resolved",
+        "agent.provider_subagents.update",
+        "checkout_status_update",
+        "workspace_setup_progress",
+        "activity_log",
+        "status.server_info",
+      ],
+      { notifications: true },
+    );
+    const onFeed = (
+      type: SessionOutboundMessage["type"],
+      handler: (message: SessionOutboundMessage) => void,
+    ) =>
+      feeds.subscribe({
+        snapshot: () => {},
+        update: (message) => {
+          if (message.type === type) handler(message);
+        },
       });
-
-      // NOTE: We don't update lastActivityAt on every stream event to prevent
-      // cascading rerenders. The agent_update handler updates agent.lastActivityAt
-      // on status changes, which is sufficient for sorting and display purposes.
-    });
-
-    const unsubAgentAttention = client.onAgentAttentionRequired((notification) => {
+    const unsubAgentAttention = onFeed("agent_attention_required", (message) => {
+      if (message.type !== "agent_attention_required") return;
+      const notification = message.payload;
       const routing = getAgentAttentionRouting(notification);
       const currentSession = useSessionStore.getState().sessions[serverId];
       const desktopAttention = getDesktopAgentAttentionDecision({
@@ -623,33 +638,17 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       }
     });
 
-    const unsubTimelineReplacement = client.on("agent.timeline.replacement", (message) => {
-      if (message.type !== "agent.timeline.replacement") return;
-      void requestResumeTimelineReplacement(
-        {
-          fetchAgentTimeline: (agentId, request) =>
-            getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, request),
-        },
-        message.payload.agentId,
-      ).catch((error: unknown) => {
-        console.warn("[Session] timeline replacement refresh failed", {
-          serverId,
-          error,
-        });
-      });
-    });
-
-    const unsubProviderSubagentUpdate = client.on("agent.provider_subagents.update", (message) => {
+    const unsubProviderSubagentUpdate = onFeed("agent.provider_subagents.update", (message) => {
       if (message.type !== "agent.provider_subagents.update") return;
       useProviderSubagentStore.getState().applyUpdate(serverId, message.payload);
     });
 
-    const unsubCheckoutStatusUpdate = client.on("checkout_status_update", (message) => {
+    const unsubCheckoutStatusUpdate = onFeed("checkout_status_update", (message) => {
       if (message.type !== "checkout_status_update") return;
       applyCheckoutStatusUpdateFromEvent({ queryClient, serverId, message });
     });
 
-    const unsubWorkspaceSetupProgress = client.on("workspace_setup_progress", (message) => {
+    const unsubWorkspaceSetupProgress = onFeed("workspace_setup_progress", (message) => {
       if (message.type !== "workspace_setup_progress") return;
       applyWorkspaceSetupProgress(message.payload);
     });
@@ -665,28 +664,16 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       },
     );
 
-    const unsubStatus = client.on("status", (message) => {
+    const unsubStatus = onFeed("status", (message) => {
       if (message.type !== "status") return;
       const serverInfo = parseServerInfoStatusPayload(message.payload);
       if (serverInfo) {
-        viewedTimelineSyncRef.current?.setDeliveryMode(
-          getTimelineDeliveryMode(serverInfo.features?.selectiveAgentTimeline),
-        );
-        updateSessionServerInfo(serverId, {
-          serverId: serverInfo.serverId,
-          hostname: serverInfo.hostname,
-          version: serverInfo.version,
-          ...(serverInfo.desktopManaged !== undefined
-            ? { desktopManaged: serverInfo.desktopManaged }
-            : {}),
-          ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
-          ...(serverInfo.features ? { features: serverInfo.features } : {}),
-        });
+        updateSessionServerInfo(serverId, toDaemonServerInfo(serverInfo));
         return;
       }
     });
 
-    const unsubPermissionRequest = client.on("agent_permission_request", (message) => {
+    const unsubPermissionRequest = onFeed("agent_permission_request", (message) => {
       if (message.type !== "agent_permission_request") return;
       const { agentId, request } = message.payload;
 
@@ -699,7 +686,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       });
     });
 
-    const unsubPermissionResolved = client.on("agent_permission_resolved", (message) => {
+    const unsubPermissionResolved = onFeed("agent_permission_resolved", (message) => {
       if (message.type !== "agent_permission_resolved") return;
       const { requestId, agentId } = message.payload;
 
@@ -791,7 +778,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       }
     });
 
-    const unsubActivity = client.on("activity_log", (message) => {
+    const unsubActivity = onFeed("activity_log", (message) => {
       if (message.type !== "activity_log") return;
       notifyVoiceAbortFailure(message.payload, toast.error);
     });
@@ -808,7 +795,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       voiceRuntime?.onServerSpeechStateChanged(serverId, message.payload.isSpeaking);
     });
 
-    const unsubTerminalAttention = client.on("terminal_attention_required", (message) => {
+    const unsubTerminalAttention = onFeed("terminal_attention_required", (message) => {
       if (message.type !== "terminal_attention_required") {
         return;
       }
@@ -830,8 +817,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     });
 
     return () => {
-      unsubTimelineReplacement();
-      unsubAgentStream();
       unsubAgentTimeline();
       unsubProviderSubagentUpdate();
       unsubAgentAttention();
@@ -846,6 +831,9 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       unsubTranscription();
       unsubVoiceInputState();
       unsubTerminalAttention();
+      void feeds.release().catch((error: unknown) => {
+        console.warn("[Session] failed to release notification feeds", { serverId, error });
+      });
     };
   }, [
     client,
@@ -854,7 +842,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     setIsPlayingAudio,
     setAgentStreamTail,
     setAgentStreamHead,
-    applyAgentTurnLiveness,
     clearAgentStreamHead,
     setInitializingAgents,
     setAgents,

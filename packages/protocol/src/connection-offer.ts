@@ -19,6 +19,8 @@ export const ConnectionOfferV2Schema = z
     // `relay` remains for older clients. New clients use every entry in `relays`.
     relay: ConnectionOfferRelaySchema.optional(),
     relays: z.array(ConnectionOfferRelaySchema).min(1).optional(),
+    // COMPAT(relayProtectedSecurity): present when the daemon requires protected endpoint security.
+    minimumSecurityMode: z.literal("protected").optional(),
   })
   .refine((offer) => offer.relay !== undefined || offer.relays !== undefined, {
     message: "At least one relay endpoint is required",

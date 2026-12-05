@@ -1,12 +1,16 @@
 import type { StyleProp, TextInputProps, TextStyle } from "react-native";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
 
+/** Stable for the mounted editor lifetime; reset() owns any inner input replacement. */
 export interface EditingTextInputHandle {
   focus(): void;
   blur(): void;
   isFocused(): boolean;
   getText(): string;
   replaceText(text: string, selection?: { start: number; end: number }): void;
+  setSelection(selection: { start: number; end: number }): void;
+  /** Clear the editor and reset its intrinsic layout, preserving focus intent. */
+  reset(): void;
   getNativeRef(): unknown;
 }
 
@@ -20,6 +24,10 @@ export interface EditingTextInputProps extends Omit<
    * imperatively so IME composition is not interrupted by React rerenders.
    */
   value?: string;
+  /** Changing this key resets the editor buffer to the current `initialValue`. */
+  resetKey?: string | number;
+  /** Default is `foregroundMuted`; `extraMuted` is reserved for the composer's empty placeholder. */
+  placeholderTone?: "muted" | "extraMuted";
   onChangeText?: (text: string) => void;
   textInputStyle?: StyleProp<TextStyle>;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;

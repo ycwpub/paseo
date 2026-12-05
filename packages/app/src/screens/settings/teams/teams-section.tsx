@@ -16,7 +16,7 @@ import { useAssistants } from "@/hooks/use-assistants";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useTeams } from "@/hooks/use-teams";
 import { useHostFeature } from "@/runtime/host-features";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import {
   buildTeamMemberSettingsInput,
@@ -459,7 +459,7 @@ export function TeamEditorPage({
           <Field label="团队名称">
             <FormTextInput
               initialValue={form.name}
-              resetKey={`team-name:${form.mode}:${form.teamId ?? "new"}`}
+              key={`team-name:${form.mode}:${form.teamId ?? "new"}`}
               onChangeText={handleNameChange}
               placeholder="团队名称"
             />

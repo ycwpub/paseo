@@ -5,7 +5,7 @@ import type {
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSearchMatch } from "@getpaseo/protocol/messages";
 // oxlint-disable-next-line no-restricted-imports -- Preserves the upstream grandfathered implementation in the branch overlay.
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
@@ -32,6 +32,7 @@ export interface AgentHistoryResult {
   isSearchSupported: boolean;
   /** More sessions matched than the ranked page holds. Narrow the query. */
   isSearchTruncated: boolean;
+  isPreviousResults: boolean;
   /** Where the query matched each row, keyed by `serverId:agentId`. */
   searchMatchesByAgentKey: Record<string, AgentSearchMatch[]>;
   /** Hosts that failed while others succeeded. The list still renders. */
@@ -140,6 +141,7 @@ export async function fetchAgentHistoryPage(input: {
       serverLabel: input.serverId,
       title: agent.title ?? null,
       status: agent.status,
+      turn: agent.turn,
       lastActivityAt: agent.lastActivityAt,
       cwd: agent.cwd,
       workspaceId: agent.workspaceId,
@@ -303,6 +305,8 @@ export function useAgentHistory(options: {
   enabled?: boolean;
   search?: string;
   projectKeysByServerId?: Readonly<Record<string, readonly string[]>>;
+  searchableHostsOnly?: boolean;
+  keepPreviousResults?: boolean;
 }): AgentHistoryResult {
   const { t } = useTranslation();
   const daemons = useHosts();
@@ -317,6 +321,16 @@ export function useAgentHistory(options: {
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
   }, [options.serverId]);
   const enabled = options.enabled ?? true;
+  const searchableServerIds = useSessionStore(
+    useCallback(
+      (state) =>
+        daemons
+          .filter((host) => state.sessions[host.serverId]?.serverInfo?.features?.agentHistorySearch)
+          .map((host) => host.serverId)
+          .join("|"),
+      [daemons],
+    ),
+  );
   const projectKeysByServerId = useMemo(() => {
     const entries = Object.entries(options.projectKeysByServerId ?? {})
       .map(
@@ -342,6 +356,9 @@ export function useAgentHistory(options: {
     const unreachable: AgentHistoryHostError[] = [];
 
     for (const targetServerId of serverIds) {
+      if (options.searchableHostsOnly && !searchableServerIds.split("|").includes(targetServerId)) {
+        continue;
+      }
       const projectKeys = projectKeysByServerId?.[targetServerId];
       if (projectKeysByServerId && !projectKeys) {
         continue;
@@ -362,7 +379,15 @@ export function useAgentHistory(options: {
     }
 
     return { targetHosts: hosts, unreachableHosts: unreachable };
-  }, [daemons, projectKeysByServerId, runtime, runtimeVersion, serverId]);
+  }, [
+    daemons,
+    projectKeysByServerId,
+    runtime,
+    runtimeVersion,
+    serverId,
+    searchableServerIds,
+    options.searchableHostsOnly,
+  ]);
   const targetServerIds = useMemo(() => targetHosts.map((host) => host.serverId), [targetHosts]);
   // One gate, checked before the field is offered: a fleet where any host
   // predates search has no search, rather than a list that silently omits that
@@ -404,6 +429,9 @@ export function useAgentHistory(options: {
     queryKey,
     enabled: Boolean(enabled && targetHosts.length > 0),
     staleTime: 30_000,
+    ...(options.keepPreviousResults && enabled && targetHosts.length > 0
+      ? { placeholderData: keepPreviousData }
+      : {}),
     initialPageParam: null,
     getNextPageParam: getNextAgentHistoryPageParam,
     queryFn: async ({ pageParam }) => {
@@ -489,6 +517,7 @@ export function useAgentHistory(options: {
     isLoadingMore: isFetchingNextPage,
     isSearchSupported,
     isSearchTruncated,
+    isPreviousResults: historyQuery.isPlaceholderData,
     searchMatchesByAgentKey,
     hostErrors,
     refreshAll,

@@ -7,9 +7,9 @@ import { Pressable, type PressableStateCallbackType, Text, View } from "react-na
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
   AdaptiveModalSheet,
-  AdaptiveTextInput,
   type SheetHeader,
 } from "@/components/adaptive-modal-sheet";
+import { FormTextInput } from "@/components/ui/form-field";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ScrollableCodeSurface, SurfaceCard } from "@/components/ui/scrollable-code-surface";
@@ -208,7 +208,7 @@ function AddCustomModelSubSheet({
     >
       <View style={sheetStyles.formGroup}>
         <Text style={sheetStyles.formLabel}>{t("settings.providers.models.modelId")}</Text>
-        <AdaptiveTextInput
+        <FormTextInput
           initialValue={input}
           resetKey={`add-custom-${visible}`}
           onChangeText={setInput}
@@ -218,8 +218,7 @@ function AddCustomModelSubSheet({
           autoCapitalize="none"
           autoCorrect={false}
           returnKeyType="done"
-          // @ts-expect-error - outlineStyle is web-only
-          style={[sheetStyles.formInput, isWeb && { outlineStyle: "none" }]}
+          style={sheetStyles.formInput}
         />
         {error ? <Text style={sheetStyles.errorText}>{error}</Text> : null}
         <View style={sheetStyles.formActions}>

@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import React from "react";
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { render, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
+import {
+  render,
+  fireEvent,
+  cleanup,
+  waitFor,
+  act,
+} from "@testing-library/react";
 import { HtmlSelectionFeedback } from "./html-selection-feedback";
 import {
   useWorkspaceAttachmentsStore,
@@ -29,9 +35,13 @@ const changedContext = { ...context, sessionKey: "session-b", active: false };
 async function setup() {
   const result = render(
     <div>
-      <iframe data-testid="file-html-preview" srcDoc={html} sandbox="allow-scripts" />
+      <iframe
+        data-testid="file-html-preview"
+        srcDoc={html}
+        sandbox="allow-scripts"
+      />
       <HtmlSelectionFeedback html={html} context={context} />
-    </div>,
+    </div>
   );
   const frame = result.getByTestId("file-html-preview") as HTMLIFrameElement;
   const token = JSON.parse(/var token = ("[^"]*")/.exec(frame.srcdoc)![1]);
@@ -41,13 +51,17 @@ async function setup() {
         source: frame.contentWindow,
         origin: "null",
         data: { type: "paseo.preview.ready", documentToken: token },
-      }),
-    ),
+      })
+    )
   );
   await waitFor(() =>
     expect(
-      (result.getByRole("button", { name: "选择元素反馈" }) as HTMLButtonElement).disabled,
-    ).toBe(false),
+      (
+        result.getByRole("button", {
+          name: "选择元素反馈",
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(false)
   );
   return { result, frame };
 }
@@ -56,7 +70,7 @@ function select(
   frame: HTMLIFrameElement,
   nonce: string,
   source = frame.contentWindow,
-  origin = "null",
+  origin = "null"
 ) {
   act(() =>
     window.dispatchEvent(
@@ -77,16 +91,18 @@ function select(
             children: [],
           },
         },
-      }),
-    ),
+      })
+    )
   );
 }
 
 describe("local HTML feedback", () => {
-  it("is reachable from both readonly and editable file panes", () => {
+  it("is reachable from canonical file panels and document previews", () => {
     const source = readFileSync("src/file-pane/pane.tsx", "utf8");
-    expect(source.includes("<FilePreviewExtensions preview={preview} />")).toBe(true);
-    expect(source).toContain("<FilePreviewExtensions preview={renderedPreview} />");
+    expect(source).toContain("file={handle.file}");
+    expect(source).toContain('htmlPanel={panel.id === "builtin:html"}');
+    expect(source).toContain("isDocumentPreviewPath(path)");
+    expect(source).not.toContain("preview-lifecycle");
   });
 
   it("provides a selection button and submits real session-scoped browser element context", async () => {
@@ -107,7 +123,8 @@ describe("local HTML feedback", () => {
       kind: "browser_element",
       attachment: { url: context.path, comment: "Make this blue" },
     });
-    const outgoing = splitComposerAttachmentsForSubmit([...attachments]).attachments[0];
+    const outgoing = splitComposerAttachmentsForSubmit([...attachments])
+      .attachments[0];
     expect(outgoing).toMatchObject({ type: "text", mimeType: "text/plain" });
     expect("text" in outgoing && outgoing.text).toContain(context.path);
     expect("text" in outgoing && outgoing.text).toContain("Make this blue");
@@ -133,7 +150,7 @@ describe("local HTML feedback", () => {
     const result = render(
       <div>
         <HtmlSelectionFeedback html={html} context={context} />
-      </div>,
+      </div>
     );
     expect(result.queryByRole("button", { name: "选择元素反馈" })).toBeNull();
   });
@@ -141,12 +158,18 @@ describe("local HTML feedback", () => {
   it("waits for its own document bridge rather than a stale iframe load", () => {
     const result = render(
       <div>
-        <iframe data-testid="file-html-preview" srcDoc={html} sandbox="allow-scripts" />
+        <iframe
+          data-testid="file-html-preview"
+          srcDoc={html}
+          sandbox="allow-scripts"
+        />
         <HtmlSelectionFeedback html={html} context={context} />
-      </div>,
+      </div>
     );
     const frame = result.getByTestId("file-html-preview") as HTMLIFrameElement;
-    const button = result.getByRole("button", { name: "选择元素反馈" }) as HTMLButtonElement;
+    const button = result.getByRole("button", {
+      name: "选择元素反馈",
+    }) as HTMLButtonElement;
     fireEvent.load(frame);
     expect(button.disabled).toBe(true);
     const token = JSON.parse(/var token = ("[^"]*")/.exec(frame.srcdoc)![1]);
@@ -157,8 +180,8 @@ describe("local HTML feedback", () => {
             source,
             origin: "null",
             data: { type: "paseo.preview.ready", documentToken },
-          }),
-        ),
+          })
+        )
       );
     ready(window, token);
     ready(frame.contentWindow, "old-document");
@@ -176,9 +199,11 @@ describe("local HTML feedback", () => {
       <div>
         <pre>{html}</pre>
         <HtmlSelectionFeedback html={html} context={context} />
-      </div>,
+      </div>
     );
-    await waitFor(() => expect(result.queryByRole("button", { name: "选择元素反馈" })).toBeNull());
+    await waitFor(() =>
+      expect(result.queryByRole("button", { name: "选择元素反馈" })).toBeNull()
+    );
     select(frame, nonce);
     expect(result.queryByLabelText("元素反馈")).toBeNull();
   });
@@ -194,9 +219,13 @@ describe("local HTML feedback", () => {
           new MessageEvent("message", {
             source,
             origin: "null",
-            data: { type: "paseo.preview.cancelled", documentToken: command.documentToken, nonce },
-          }),
-        ),
+            data: {
+              type: "paseo.preview.cancelled",
+              documentToken: command.documentToken,
+              nonce,
+            },
+          })
+        )
       );
     cancel(window, command.nonce);
     cancel(frame.contentWindow, "stale");
@@ -222,8 +251,8 @@ describe("local HTML feedback", () => {
             nonce,
             selection: { selector: "a".repeat(1001) },
           },
-        }),
-      ),
+        })
+      )
     );
     expect(result.queryByLabelText("元素反馈")).toBeNull();
     const token = JSON.parse(/var token = ("[^"]*")/.exec(frame.srcdoc)![1]);
@@ -233,13 +262,17 @@ describe("local HTML feedback", () => {
           source: frame.contentWindow,
           origin: "null",
           data: { type: "paseo.preview.closed", documentToken: token },
-        }),
-      ),
+        })
+      )
     );
     select(frame, nonce);
     expect(result.queryByLabelText("元素反馈")).toBeNull();
     expect(
-      (result.getByRole("button", { name: "选择元素反馈" }) as HTMLButtonElement).disabled,
+      (
+        result.getByRole("button", {
+          name: "选择元素反馈",
+        }) as HTMLButtonElement
+      ).disabled
     ).toBe(true);
   });
 
@@ -252,12 +285,18 @@ describe("local HTML feedback", () => {
     expect(await result.findByLabelText("元素反馈")).toBeTruthy();
     result.rerender(
       <div>
-        <iframe data-testid="file-html-preview" srcDoc={html} sandbox="allow-scripts" />
+        <iframe
+          data-testid="file-html-preview"
+          srcDoc={html}
+          sandbox="allow-scripts"
+        />
         <HtmlSelectionFeedback html={html} context={changedContext} />
-      </div>,
+      </div>
     );
     select(frame, nonce);
     expect(result.queryByLabelText("元素反馈")).toBeNull();
-    expect(Object.keys(useWorkspaceAttachmentsStore.getState().attachmentsByScope)).toEqual([]);
+    expect(
+      Object.keys(useWorkspaceAttachmentsStore.getState().attachmentsByScope)
+    ).toEqual([]);
   });
 });

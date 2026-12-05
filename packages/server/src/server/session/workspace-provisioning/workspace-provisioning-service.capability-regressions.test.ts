@@ -110,6 +110,29 @@ test("createProjectForDirectory allocates a new project for an already registere
   expect(await projectRegistry.list()).toHaveLength(2);
 });
 
+test("first prompt survives explicit identity, metadata, and background provisioning", async () => {
+  const project = await provisioning.createProjectForDirectory(tmpDir);
+  const workspace = await provisioning.createWorkspaceForDirectory(
+    tmpDir,
+    "Short title",
+    project.projectId,
+    {
+      workspaceId: "workspace-with-first-prompt",
+      metadata: { owner: "integration" },
+      background: true,
+    },
+    "  Full first user input for search  ",
+  );
+
+  expect(await workspaceRegistry.get(workspace.workspaceId)).toMatchObject({
+    workspaceId: "workspace-with-first-prompt",
+    firstPrompt: "Full first user input for search",
+    title: "Short title",
+    metadata: { owner: "integration" },
+    background: true,
+  });
+});
+
 test("creating a Workspace in a directoryless Project preserves its name and identity", async () => {
   const project = await projectRegistry.createDirectoryless({
     displayName: "结算助手机器人",

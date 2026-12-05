@@ -13,7 +13,7 @@ export async function runWorkflowLogsCommand(
   options: WorkflowCommandOptions,
   _command: Command,
 ): Promise<ListResult<WorkflowNodeRun>> {
-  const client = await connectWorkflowClient(options.host);
+  const client = await connectWorkflowClient(options.daemonTarget);
   try {
     const payload = await client.workflowGetRun({ runId });
     if (payload.error || !payload.run) {

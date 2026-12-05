@@ -13,7 +13,7 @@ export async function runWorkflowCancelCommand(
   options: WorkflowCommandOptions,
   _command: Command,
 ): Promise<SingleResult<WorkflowRun>> {
-  const client = await connectWorkflowClient(options.host);
+  const client = await connectWorkflowClient(options.daemonTarget);
   try {
     const payload = await client.workflowCancelRun({ runId });
     if (payload.error || !payload.run) {

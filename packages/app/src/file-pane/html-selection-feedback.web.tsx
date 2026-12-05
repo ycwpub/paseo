@@ -1,7 +1,7 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import { ownWorkspaceAttachment } from "@/composer/attachments/scoped-workspace-cleanup";
-import { withPreviewCsp } from "./html-preview-csp";
+import { withPreviewCsp } from "@/file-panels/html-preview-csp";
 import {
   createPreviewFeedbackAttachment,
   htmlSelectionBridge,
@@ -51,7 +51,9 @@ export function HtmlSelectionFeedback({
   const [ready, setReady] = useState(false);
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [selecting, setSelecting] = useState(false);
-  const [selection, setSelection] = useState<PreviewElementSelection | null>(null);
+  const [selection, setSelection] = useState<PreviewElementSelection | null>(
+    null
+  );
   const [comment, setComment] = useState("");
   const [added, setAdded] = useState(false);
   const { serverId, workspaceId, sessionKey, path, revision, active } = context;
@@ -60,7 +62,11 @@ export function HtmlSelectionFeedback({
     const parent = anchor.current?.parentElement;
     if (!parent) return;
     const scan = () =>
-      setFrame(parent.querySelector<HTMLIFrameElement>('iframe[data-testid="file-html-preview"]'));
+      setFrame(
+        parent.querySelector<HTMLIFrameElement>(
+          'iframe[data-testid="file-html-preview"]'
+        )
+      );
     scan();
     const observer = new MutationObserver(scan);
     observer.observe(parent, { childList: true, subtree: true });
@@ -74,7 +80,11 @@ export function HtmlSelectionFeedback({
     setComment("");
     setAdded(false);
     if (!frame || !active || !sessionKey) return;
-    const owner = { frame, documentToken: crypto.randomUUID(), nonce: null as string | null };
+    const owner = {
+      frame,
+      documentToken: crypto.randomUUID(),
+      nonce: null as string | null,
+    };
     bridge.current = owner;
     const onMessage = (event: MessageEvent) => {
       if (
@@ -83,7 +93,8 @@ export function HtmlSelectionFeedback({
         current.current.sessionKey !== sessionKey
       )
         return;
-      if (event.source !== frame.contentWindow || event.origin !== "null") return;
+      if (event.source !== frame.contentWindow || event.origin !== "null")
+        return;
       if (
         event.data?.type === "paseo.preview.ready" &&
         event.data.documentToken === owner.documentToken
@@ -124,7 +135,9 @@ export function HtmlSelectionFeedback({
       setComment("");
     };
     window.addEventListener("message", onMessage);
-    frame.srcdoc = withPreviewCsp(htmlSelectionBridge(owner.documentToken) + html);
+    frame.srcdoc = withPreviewCsp(
+      htmlSelectionBridge(owner.documentToken) + html
+    );
     return () => {
       bridge.current = null;
       window.removeEventListener("message", onMessage);
@@ -137,7 +150,7 @@ export function HtmlSelectionFeedback({
       owner.nonce = null;
       owner.frame.contentWindow?.postMessage(
         { type: "paseo.preview.cancel", documentToken: owner.documentToken },
-        "*",
+        "*"
       );
     }
     setSelection(null);
@@ -152,8 +165,12 @@ export function HtmlSelectionFeedback({
     setAdded(false);
     setSelecting(true);
     owner.frame.contentWindow?.postMessage(
-      { type: "paseo.preview.select", documentToken: owner.documentToken, nonce: owner.nonce },
-      "*",
+      {
+        type: "paseo.preview.select",
+        documentToken: owner.documentToken,
+        nonce: owner.nonce,
+      },
+      "*"
     );
   }, [ready, active, sessionKey]);
 
@@ -165,23 +182,37 @@ export function HtmlSelectionFeedback({
       attachment: ownWorkspaceAttachment(
         {
           kind: "browser_element",
-          attachment: createPreviewFeedbackAttachment({ path, selection, comment }),
+          attachment: createPreviewFeedbackAttachment({
+            path,
+            selection,
+            comment,
+          }),
         },
-        scopeKey,
+        scopeKey
       ),
     });
     cancel();
     setAdded(true);
   }, [selection, sessionKey, active, serverId, path, comment, cancel]);
   const onComment = useCallback(
-    (event: React.ChangeEvent<HTMLTextAreaElement>) => setComment(event.target.value),
-    [],
+    (event: React.ChangeEvent<HTMLTextAreaElement>) =>
+      setComment(event.target.value),
+    []
   );
 
   return (
-    <div ref={anchor} data-testid="html-selection-feedback" hidden={!frame} style={toolbarStyle}>
+    <div
+      ref={anchor}
+      data-testid="html-selection-feedback"
+      hidden={!frame}
+      style={toolbarStyle}
+    >
       {conversationPicker}
-      <button type="button" disabled={!ready || !active || !sessionKey} onClick={start}>
+      <button
+        type="button"
+        disabled={!ready || !active || !sessionKey}
+        onClick={start}
+      >
         选择元素反馈
       </button>
       {selecting && (
@@ -192,14 +223,21 @@ export function HtmlSelectionFeedback({
           </button>
         </>
       )}
-      {!sessionKey && <span role="status">请选择当前 Workspace 的反馈对话</span>}
+      {!sessionKey && (
+        <span role="status">请选择当前 Workspace 的反馈对话</span>
+      )}
       {added && <span role="status">已添加到当前对话</span>}
       {selection && (
         <div>
           <div>
             {selection.tag}: {selection.selector}
           </div>
-          <textarea aria-label="元素反馈" maxLength={4000} value={comment} onChange={onComment} />
+          <textarea
+            aria-label="元素反馈"
+            maxLength={4000}
+            value={comment}
+            onChange={onComment}
+          />
           <button type="button" onClick={attach}>
             添加到当前对话
           </button>

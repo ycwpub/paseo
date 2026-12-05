@@ -121,6 +121,8 @@ export class LarkConversationTransport {
         getAgent: manager.getAgent.bind(manager),
         tryRunOutOfBand: manager.tryRunOutOfBand.bind(manager),
         hasInFlightRun: manager.hasInFlightRun.bind(manager),
+        reloadAgentSession: manager.reloadAgentSession.bind(manager),
+        reloadStalePluginSession: manager.reloadStalePluginSession.bind(manager),
         steerOrReplaceActiveTurn: manager.steerOrReplaceActiveTurn.bind(manager),
         streamAgent: (id, prompt, options) =>
           manager.streamAgent(id, prompt, runOptions ?? options),

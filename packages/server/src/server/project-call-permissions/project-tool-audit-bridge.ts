@@ -113,7 +113,7 @@ async function auditWithContext(
   },
 ): Promise<ProjectToolAuditResult> {
   const config = context.projectId
-    ? readProjectConfigForProject({
+    ? await readProjectConfigForProject({
         paseoHome: context.paseoHome,
         project: {
           projectId: context.projectId,

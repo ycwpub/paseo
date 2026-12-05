@@ -182,17 +182,25 @@ vi.mock("@/components/ui/form-field", () => ({
   ),
   FormTextInput: ({
     initialValue,
+    value,
+    multiline,
+    accessibilityLabel,
     placeholder,
     onChangeText,
   }: {
     initialValue?: string;
+    value?: string;
+    multiline?: boolean;
+    accessibilityLabel?: string;
     placeholder?: string;
     onChangeText: (value: string) => void;
   }) =>
-    React.createElement("input", {
+    React.createElement(multiline ? "textarea" : "input", {
       defaultValue: initialValue,
+      value,
+      "aria-label": accessibilityLabel,
       placeholder,
-      onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+      onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
         onChangeText(event.currentTarget.value),
     }),
 }));
@@ -249,33 +257,7 @@ vi.mock("@/components/ui/select-field", () => ({
   ),
 }));
 
-vi.mock("@/components/settings-textarea", () => ({
-  SettingsTextAreaCard: ({
-    value,
-    onChangeText,
-    placeholder,
-    accessibilityLabel,
-  }: {
-    value: string;
-    onChangeText: (value: string) => void;
-    placeholder?: string;
-    accessibilityLabel: string;
-  }) => {
-    const [text, setText] = React.useState(value);
-    return React.createElement("textarea", {
-      "aria-label": accessibilityLabel,
-      value: text,
-      placeholder,
-      onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => {
-        const nextValue = event.currentTarget.value;
-        setText(nextValue);
-        onChangeText(nextValue);
-      },
-    });
-  },
-}));
-
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({
     title,
     trailing,

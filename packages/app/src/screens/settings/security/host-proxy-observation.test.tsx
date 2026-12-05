@@ -41,10 +41,10 @@ vi.mock("@/components/ui/switch", () => ({
     );
   },
 }));
-vi.mock("@/screens/settings/settings-group", () => ({
+vi.mock("@/components/settings/headings/settings-group", () => ({
   SettingsGroup: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({
     children,
     trailing,

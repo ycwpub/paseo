@@ -4,9 +4,9 @@ import { StyleSheet } from "react-native-unistyles";
 import type { Skill } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+
 import { Field, FormTextInput } from "@/components/ui/form-field";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useSkills } from "@/hooks/use-skills";
 import { useHostFeature } from "@/runtime/host-features";
@@ -400,7 +400,7 @@ export function SkillEditorPage({
         <Field label="名称" testID="skill-name-field">
           <FormTextInput
             initialValue={name}
-            resetKey={`skill-name-${formResetKey}`}
+            key={`skill-name-${formResetKey}`}
             onChangeText={setName}
             placeholder="code-review"
           />
@@ -408,7 +408,7 @@ export function SkillEditorPage({
         <Field label="描述" testID="skill-description-field">
           <FormTextInput
             initialValue={description}
-            resetKey={`skill-description-${formResetKey}`}
+            key={`skill-description-${formResetKey}`}
             onChangeText={setDescription}
             placeholder="用于审查代码改动"
           />
@@ -416,7 +416,7 @@ export function SkillEditorPage({
         <Field label="标签" hint="使用英文逗号分隔。" testID="skill-tags-field">
           <FormTextInput
             initialValue={tagsInput}
-            resetKey={`skill-tags-${formResetKey}`}
+            key={`skill-tags-${formResetKey}`}
             onChangeText={setTagsInput}
             placeholder="review, code"
           />
@@ -431,15 +431,20 @@ export function SkillEditorPage({
           </View>
         ) : null}
         <Field label="技能 Markdown 内容" testID="skill-content-field">
-          <SettingsTextAreaCard
-            key={`skill-content-${skillId ?? "new"}-${editingSkill?.updatedAt ?? "loading"}`}
-            value={content}
-            onChangeText={setContent}
-            accessibilityLabel="技能 Markdown 内容"
-            placeholder={DEFAULT_SKILL_CONTENT}
-            style={styles.contentInput}
-            testID="skill-content-input"
-          />
+          <View style={settingsStyles.card}>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
+              key={`skill-content-${skillId ?? "new"}-${editingSkill?.updatedAt ?? "loading"}`}
+              value={content}
+              onChangeText={setContent}
+              accessibilityLabel="技能 Markdown 内容"
+              placeholder={DEFAULT_SKILL_CONTENT}
+              inputStyle={styles.contentInput}
+              testID="skill-content-input"
+            />
+          </View>
         </Field>
         {skills.mutationError ? (
           <Text style={settingsStyles.rowError}>{skills.mutationError.message}</Text>

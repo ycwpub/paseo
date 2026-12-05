@@ -58,7 +58,7 @@ export async function runWorkflowProtocolCommand(
     };
   }
 
-  const client = await connectWorkflowClient(options.host);
+  const client = await connectWorkflowClient(options.daemonTarget);
   try {
     return {
       type: "single",

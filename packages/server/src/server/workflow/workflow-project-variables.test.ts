@@ -111,4 +111,67 @@ describe("resolveWorkflowProjectVariables", () => {
 
     expect(variables).toEqual({ serviceName: "checkout" });
   });
+
+  it("uses managed config across repositories and selects the most specific active configured root", async () => {
+    const paseoHome = await mkdtemp(join(tmpdir(), "paseo-workflow-multi-roots-"));
+    tempDirs.push(paseoHome);
+    const firstRepo = join(paseoHome, "repo-a");
+    const secondRepo = join(paseoHome, "repo-b");
+    const nestedRoot = join(secondRepo, "services", "checkout");
+    await Promise.all([firstRepo, nestedRoot].map((root) => mkdir(root, { recursive: true })));
+    await writeFile(
+      join(secondRepo, "paseo.json"),
+      JSON.stringify({ project: { variables: { owner: "wrong-repository-config" } } }),
+    );
+    const projects = [
+      { projectId: "shared", rootPath: null, archivedAt: null },
+      { projectId: "nested", rootPath: null, archivedAt: null },
+      { projectId: "disabled", rootPath: null, archivedAt: null },
+      { projectId: "archived", rootPath: null, archivedAt: "2026-12-01T00:00:00.000Z" },
+    ];
+    const configs = [
+      { directories: { project: [firstRepo, secondRepo] }, variables: { owner: "shared" } },
+      { directories: { project: [nestedRoot] }, variables: { owner: "nested" } },
+      {
+        directories: { project: [{ path: nestedRoot, enabled: false }] },
+        variables: { owner: "disabled" },
+      },
+      { directories: { project: [nestedRoot] }, variables: { owner: "archived" } },
+    ];
+    await Promise.all(
+      projects.map(async (project, index) => {
+        const configPath = resolveGlobalProjectConfigPath(paseoHome, project.projectId);
+        await mkdir(join(configPath, ".."), { recursive: true });
+        await writeFile(
+          configPath,
+          JSON.stringify({
+            project: { directoryMode: "multiple", ...configs[index] },
+          }),
+        );
+      }),
+    );
+    const projectRegistry = { list: async () => projects as never };
+
+    await expect(
+      resolveWorkflowProjectVariables({
+        cwd: firstRepo,
+        paseoHome,
+        projectRegistry,
+      }),
+    ).resolves.toEqual({ owner: "shared" });
+    await expect(
+      resolveWorkflowProjectVariables({
+        cwd: secondRepo,
+        paseoHome,
+        projectRegistry,
+      }),
+    ).resolves.toEqual({ owner: "shared" });
+    await expect(
+      resolveWorkflowProjectVariables({
+        cwd: nestedRoot,
+        paseoHome,
+        projectRegistry,
+      }),
+    ).resolves.toEqual({ owner: "nested" });
+  });
 });

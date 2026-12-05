@@ -68,6 +68,8 @@ function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunO
     getAgent: () => null,
     tryRunOutOfBand: () => false,
     hasInFlightRun: () => false,
+    reloadAgentSession: vi.fn(),
+    reloadStalePluginSession: vi.fn(),
     replaceAgentRun: vi.fn(),
     steerOrReplaceActiveTurn: vi.fn(),
     streamAgent: stream,

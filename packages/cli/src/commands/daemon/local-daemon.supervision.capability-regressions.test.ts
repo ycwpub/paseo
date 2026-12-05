@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resolveLocalDaemonState } from "./local-daemon.js";
+import { loadConfig } from "@getpaseo/server";
 const tempRoots: string[] = [];
 async function createPaseoHome(config: unknown): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-local-daemon-"));
@@ -24,8 +24,9 @@ describe("local daemon launch supervision", () => {
   });
   test("local daemon state does not synthesize a default public Relay", async () => {
     const home = await createPaseoHome({ version: 1 });
-    const state = resolveLocalDaemonState({ home });
+    const state = loadConfig(home, { env: {} });
     expect(state.relayEnabled).toBe(false);
-    expect(state.relayEndpoint).toBeNull();
+    expect(state.relayEndpoint).toBeUndefined();
+    expect(state.relayEndpoints).toEqual([]);
   });
 });

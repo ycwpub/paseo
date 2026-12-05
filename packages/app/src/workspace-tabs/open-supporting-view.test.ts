@@ -24,10 +24,9 @@ const CHECKOUT = { serverId: "server-1", cwd: "/tmp/repo", isGit: true };
 beforeEach(() => {
   usePanelStore.setState({
     mobilePanel: { target: "agent", revision: 0 },
-    explorerTab: "files",
-    explorerTabByCheckout: {},
   });
   useWorkspaceLayoutStore.setState({
+    layoutMode: "split-panes",
     layoutByWorkspace: {},
     explorerSidebarPaneIdByWorkspace: {},
     sidePaneIdByWorkspace: {},
@@ -35,8 +34,20 @@ beforeEach(() => {
   });
 });
 
+function expectExplorerView(kind: "changes_tree" | "pull_request"): void {
+  const state = useWorkspaceLayoutStore.getState();
+  const layout = state.layoutByWorkspace[WORKSPACE_KEY];
+  const paneId = state.explorerSidebarPaneIdByWorkspace[WORKSPACE_KEY];
+  const pane = layout ? findPaneById(layout.root, paneId) : null;
+  const focusedTab = layout
+    ? collectAllTabs(layout.root).find((tab) => tab.tabId === pane?.focusedTabId)
+    : null;
+  expect(focusedTab?.target.kind).toBe(kind);
+}
+
 describe("openWorkspaceChanges", () => {
   it("opens Changes in the compact Explorer", () => {
+    useWorkspaceLayoutStore.getState().setLayoutMode("compact");
     openWorkspaceChanges({
       isCompact: true,
       workspaceKey: WORKSPACE_KEY,
@@ -45,7 +56,7 @@ describe("openWorkspaceChanges", () => {
     });
 
     expect(usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
-    expect(usePanelStore.getState().explorerTab).toBe("changes");
+    expectExplorerView("changes_tree");
   });
 });
 
@@ -100,12 +111,12 @@ describe("openComposerChanges", () => {
   });
 
   it("keeps opening the compact Explorer on Changes", () => {
+    useWorkspaceLayoutStore.getState().setLayoutMode("compact");
     openComposerChanges({ ...input, isCompact: true });
     openComposerChanges({ ...input, isCompact: true });
 
     expect(usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
-    expect(usePanelStore.getState().explorerTab).toBe("changes");
-    expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY]).toBeUndefined();
+    expectExplorerView("changes_tree");
   });
 });
 
@@ -120,11 +131,11 @@ describe("openProjectPullRequest", () => {
   it.each(["main", "side", "explorer"] as const)(
     "opens the compact PR view in Explorer when the desktop preference is %s",
     (destination) => {
+      useWorkspaceLayoutStore.getState().setLayoutMode("compact");
       openProjectPullRequest({ ...input, isCompact: true, destination });
 
       expect(usePanelStore.getState().mobilePanel.target).toBe("file-explorer");
-      expect(usePanelStore.getState().explorerTab).toBe("pr");
-      expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY]).toBeUndefined();
+      expectExplorerView("pull_request");
     },
   );
 

@@ -53,7 +53,7 @@ export function HttpServiceRouteForm({
           onValueChange={(value) => setField("enabled", value)}
           accessibilityLabel="开启处理路径"
         />
-        <Button variant="ghost" size="xs" leftIcon={Trash2} onPress={onDelete}>
+        <Button variant="ghost" size="sm" leftIcon={Trash2} onPress={onDelete}>
           删除
         </Button>
       </View>

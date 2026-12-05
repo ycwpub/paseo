@@ -8,7 +8,6 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals } from "../../test-utils/class-mocks.js";
-import * as spawnUtils from "../../../utils/spawn.js";
 import { CodexAppServerAgentClient } from "./codex-app-server-agent.js";
 
 function childProcessStub(): ChildProcessWithoutNullStreams {
@@ -26,7 +25,11 @@ describe("Aiden Codex runtime", () => {
 
   test("passes the selected model to Aiden and injects runtime compatibility", async () => {
     const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-aiden-codex-home-"));
-    const spawnSpy = vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(childProcessStub());
+    const launches: Array<{
+      command: string;
+      args: string[];
+      options: { baseEnv?: Record<string, string> };
+    }> = [];
     const client = new CodexAppServerAgentClient(
       createTestLogger(),
       {
@@ -41,27 +44,38 @@ describe("Aiden Codex runtime", () => {
           label: "Aiden Codex",
           extends: "codex",
         },
+        appServerProcess: {
+          resolvePrefix: async () => ({
+            command: process.execPath,
+            args: ["x", "codex", "--model", "old-model"],
+          }),
+          spawn: (input) => {
+            launches.push(input);
+            return childProcessStub();
+          },
+        },
       },
     );
     const internals = asInternals<{
-      spawnAppServer(
-        launchEnv?: Record<string, string>,
-        options?: { goalsEnabled?: boolean; agentId?: string; model?: string | null },
-      ): Promise<ChildProcessWithoutNullStreams>;
+      prepareAppServerSpawn(options: {
+        environment: Record<string, string>;
+        goalsEnabled?: boolean;
+        agentId?: string;
+        model?: string | null;
+      }): Promise<() => ChildProcessWithoutNullStreams>;
     }>(client);
 
     try {
-      await internals.spawnAppServer(
-        { NODE_OPTIONS: "--trace-warnings", CODEX_HOME: codexHome },
-        {
-          goalsEnabled: true,
-          agentId: "agent-aiden-codex",
-          model: "[custom]gpt-5.6",
-        },
-      );
+      const spawn = await internals.prepareAppServerSpawn({
+        environment: { NODE_OPTIONS: "--trace-warnings", CODEX_HOME: codexHome },
+        goalsEnabled: true,
+        agentId: "agent-aiden-codex",
+        model: "[custom]gpt-5.6",
+      });
+      spawn();
 
-      expect(spawnSpy).toHaveBeenCalledTimes(1);
-      const [command, args, options] = spawnSpy.mock.calls[0]!;
+      expect(launches).toHaveLength(1);
+      const { command, args, options } = launches[0]!;
       expect(command).toBe(process.execPath);
       expect(args).toEqual([
         "x",
@@ -72,10 +86,10 @@ describe("Aiden Codex runtime", () => {
         "--enable",
         "goals",
       ]);
-      expect(options.envOverlay?.NODE_OPTIONS).toContain("--trace-warnings");
-      expect(options.envOverlay?.NODE_OPTIONS).toContain("paseo-aiden-model-fallback-v2.cjs");
-      expect(options.envOverlay?.PASEO_AIDEN_RUNTIME_TARGET).toBe("codex");
-      expect(options.envOverlay?.CODEX_HOME).toBe(codexHome);
+      expect(options.baseEnv?.NODE_OPTIONS).toContain("--trace-warnings");
+      expect(options.baseEnv?.NODE_OPTIONS).toContain("paseo-aiden-model-fallback-v2.cjs");
+      expect(options.baseEnv?.PASEO_AIDEN_RUNTIME_TARGET).toBe("codex");
+      expect(options.baseEnv?.CODEX_HOME).toBe(codexHome);
     } finally {
       fs.rmSync(codexHome, { recursive: true, force: true });
     }
@@ -161,10 +175,13 @@ describe("Aiden Codex runtime", () => {
         },
         aidenConfigDir,
         _createCodexClient: () => fakeClient,
+        appServerProcess: {
+          resolvePrefix: async () => ({ command: process.execPath, args: [] }),
+          spawn: () => childProcessStub(),
+        },
       },
     );
     const internals = asInternals<{
-      spawnAppServer(): Promise<ChildProcessWithoutNullStreams>;
       fetchModelsFromAppServer(options: {
         scope: "workspace";
         cwd: string;
@@ -178,7 +195,6 @@ describe("Aiden Codex runtime", () => {
         }>
       >;
     }>(client);
-    internals.spawnAppServer = async () => childProcessStub();
 
     try {
       const models = await internals.fetchModelsFromAppServer({

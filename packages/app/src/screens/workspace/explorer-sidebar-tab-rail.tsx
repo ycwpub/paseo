@@ -265,6 +265,7 @@ export function ExplorerSidebarTabRail({
     serverId: normalizedServerId,
     purpose: "supporting",
     host: "explorer",
+    surface: "menu",
   });
   const singletonConfigurationItems = useMemo(
     () =>

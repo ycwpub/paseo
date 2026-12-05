@@ -1,14 +1,15 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { PaseoMemoryTransferSelection } from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+
 import { useAssistants } from "@/hooks/use-assistants";
 import { useMemory } from "@/hooks/use-memory";
 import { useHostFeature } from "@/runtime/host-features";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { HostMemorySettingsPage } from "@/utils/host-feature-routes";
@@ -50,12 +51,17 @@ function MemorySummaryPage({
               {summaryPath}
             </Text>
           </View>
-          <SettingsTextAreaCard
-            accessibilityLabel="Paseo 记忆总览"
-            value={draft}
-            onChangeText={setDraft}
-            style={styles.summaryInput}
-          />
+          <View style={settingsStyles.card}>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
+              accessibilityLabel="Paseo 记忆总览"
+              value={draft}
+              onChangeText={setDraft}
+              inputStyle={styles.summaryInput}
+            />
+          </View>
         </View>
       </View>
     </SettingsSection>

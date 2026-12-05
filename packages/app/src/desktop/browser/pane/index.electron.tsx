@@ -778,6 +778,7 @@ export function BrowserPane({
     if (!residentWebview) {
       prepareBrowserWebview(webview, {
         browserId,
+        serverId,
         workspaceId,
         profileHost,
         initialUrl: initialUnsafeNavigationMessage ? "about:blank" : initialUrlRef.current,

@@ -19,16 +19,16 @@ describe("Doubao audit boundary", () => {
         cwd: root,
         hookCliPath: "paseo",
       });
-      expect(() => assertDoubaoAuditInactive(context)).not.toThrow();
+      await expect(assertDoubaoAuditInactive(context)).resolves.toBeUndefined();
       await writeFile(
         join(root, "config.json"),
         JSON.stringify({
           daemon: { toolAudit: { enabled: true, rules: [] } },
         }),
       );
-      expect(() => assertDoubaoAuditInactive(context)).toThrow(/enabled/);
+      await expect(assertDoubaoAuditInactive(context)).rejects.toThrow(/enabled/);
       await writeFile(join(root, "config.json"), "{}");
-      const project = readProjectConfigForProject({
+      const project = await readProjectConfigForProject({
         paseoHome: root,
         project: { projectId: "project-test", rootPath: root },
       });
@@ -40,22 +40,24 @@ describe("Doubao audit boundary", () => {
           project: { permissions: { toolAudit: { enabled: true, rules: [] } } },
         }),
       );
-      expect(() => assertDoubaoAuditInactive(context)).toThrow(/enabled/);
+      await expect(assertDoubaoAuditInactive(context)).rejects.toThrow(/enabled/);
+      await writeFile(project.configPath, "invalid");
+      await expect(assertDoubaoAuditInactive(context)).rejects.toThrow(/Unable to read/);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
-  it("rejects a supplied audit requirement whose policy cannot be verified", () => {
-    expect(() =>
+  it("rejects a supplied audit requirement whose policy cannot be verified", async () => {
+    await expect(
       assertDoubaoAuditInactive({
         projectToolAuditor: { audit: async () => ({ allowed: false, reason: "denied" }) },
       }),
-    ).toThrow(/auditing/);
-    expect(() =>
+    ).rejects.toThrow(/auditing/);
+    await expect(
       assertDoubaoAuditInactive({
         projectToolAuditHook: { command: "audit", timeoutSec: 10 },
         env: { PASEO_PROJECT_TOOL_AUDIT_CONTEXT: "invalid" },
       }),
-    ).toThrow();
+    ).rejects.toThrow();
   });
 });

@@ -1,4 +1,4 @@
-import type { ProviderUsage, ProviderUsageDetail } from "./types";
+import type { ProviderUsage, ProviderUsageDetail } from "@getpaseo/protocol/messages";
 import { isProviderUsageTemporarilyUnavailable } from "./copy";
 
 const LEGACY_AIDEN_EMPTY_MODELS_DETAIL_ID = "aiden-empty-models";

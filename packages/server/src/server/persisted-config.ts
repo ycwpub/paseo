@@ -1,4 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
 import path from "node:path";
 import { z } from "zod";
 
@@ -8,13 +10,17 @@ import {
   ProviderOverridesSchema,
 } from "./agent/provider-launch-config.js";
 import type { AgentProviderRuntimeSettingsMap } from "./agent/provider-launch-config.js";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "./private-files.js";
+import {
+  ensurePrivateFile,
+  ensurePrivateFileAsync,
+  writePrivateFileAtomic,
+  writePrivateFileAtomicSync,
+} from "./private-files.js";
 import {
   AgentProfileSchema,
   ConfiguredAgentHooksSchema,
   AgentSkillSelectionSchema,
   PluginIdSchema,
-  PluginSourceSchema,
   ProjectHttpPermissionRuleSchema,
   ProjectHttpsControlLevelSchema,
   ProjectHttpsDomainOnlyTargetsSchema,
@@ -28,6 +34,15 @@ import {
   PaseoServicePortAllocationSchema,
 } from "@getpaseo/protocol/paseo-config-schema";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import { DirectoryPluginSourceSchema } from "@getpaseo/protocol/plugin-config";
+
+const ConfigPluginSourceSchema = z.discriminatedUnion("source", [
+  DirectoryPluginSourceSchema.strict(),
+]);
+const ConfigAgentSkillSelectionSchema = z.discriminatedUnion("mode", [
+  AgentSkillSelectionSchema.options[0].strict(),
+  AgentSkillSelectionSchema.options[1].strict(),
+]);
 
 export const LogLevelSchema = z.enum(["trace", "debug", "info", "warn", "error", "fatal"]);
 export const LogFormatSchema = z.enum(["pretty", "json"]);
@@ -95,7 +110,7 @@ const ProvidersSchema = z
 const WorktreesConfigSchema = z
   .object({
     root: z.string().min(1).optional(),
-    servicePorts: PaseoServicePortAllocationSchema.optional(),
+    servicePorts: PaseoServicePortAllocationSchema.strict().optional(),
   })
   .strict();
 
@@ -115,18 +130,46 @@ const SpeechProviderIdSchema = z
   .toLowerCase()
   .pipe(z.enum(["openai", "local"]));
 
+const SpeechModelSchema = z.string().min(1).optional();
+const OpenAiConnectionFields = {
+  apiKey: z.string().trim().min(1).optional(),
+  baseUrl: z.string().trim().min(1).optional(),
+};
+
+export const SpeechSttConfigSchema = z.discriminatedUnion("provider", [
+  z.object({
+    provider: z.literal("local"),
+    model: SpeechModelSchema,
+    language: z.string().trim().min(1).optional(),
+  }).strict(),
+  z.object({
+    provider: z.literal("openai"),
+    ...OpenAiConnectionFields,
+    model: SpeechModelSchema,
+    language: z.string().trim().min(1).optional(),
+    confidenceThreshold: z.number().optional(),
+  }).strict(),
+]);
+
+export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
+  z.object({
+    provider: z.literal("local"),
+    model: SpeechModelSchema,
+    speakerId: z.number().int().optional(),
+    speed: z.number().optional(),
+  }).strict(),
+  z.object({
+    provider: z.literal("openai"),
+    ...OpenAiConnectionFields,
+    model: SpeechModelSchema,
+    voice: z.string().trim().min(1).optional(),
+  }).strict(),
+]);
+
 const FeatureDictationSchema = z
   .object({
     enabled: z.boolean().optional(),
-    stt: z
-      .object({
-        provider: SpeechProviderIdSchema.optional(),
-        model: z.string().min(1).optional(),
-        language: z.string().trim().min(1).optional(),
-        confidenceThreshold: z.number().optional(),
-      })
-      .strict()
-      .optional(),
+    stt: SpeechSttConfigSchema.optional(),
   })
   .strict();
 
@@ -140,30 +183,14 @@ const FeatureVoiceModeSchema = z
       })
       .strict()
       .optional(),
-    stt: z
-      .object({
-        provider: SpeechProviderIdSchema.optional(),
-        model: z.string().min(1).optional(),
-        language: z.string().trim().min(1).optional(),
-      })
-      .strict()
-      .optional(),
+    stt: SpeechSttConfigSchema.optional(),
     turnDetection: z
       .object({
         provider: SpeechProviderIdSchema.optional(),
       })
       .strict()
       .optional(),
-    tts: z
-      .object({
-        provider: SpeechProviderIdSchema.optional(),
-        model: z.string().min(1).optional(),
-        voice: z.enum(["alloy", "echo", "fable", "onyx", "nova", "shimmer"]).optional(),
-        speakerId: z.number().int().optional(),
-        speed: z.number().optional(),
-      })
-      .strict()
-      .optional(),
+    tts: SpeechTtsConfigSchema.optional(),
   })
   .strict();
 
@@ -185,6 +212,7 @@ const StructuredGenerationProviderConfigSchema = z
 const AgentMetadataGenerationSchema = z
   .object({
     providers: z.array(StructuredGenerationProviderConfigSchema).optional(),
+    instructions: z.string().optional(),
   })
   .strict();
 
@@ -212,6 +240,20 @@ function normalizeAgentProviders(value: unknown): unknown {
       return providerId !== "traex";
     }),
   );
+  for (const providerId of ["goose", "hermes"]) {
+    const entry = configRecord(rawProviders[providerId]);
+    if (entry?.extends !== "acp") continue;
+    const { extends: _base, description: _description, command, ...overrides } = entry;
+    const usesDefaultCommand =
+      Array.isArray(command) &&
+      command.length === 2 &&
+      command[0] === providerId &&
+      command[1] === "acp";
+    rawProviders[providerId] = {
+      ...overrides,
+      ...(command !== undefined && !usesDefaultCommand ? { command } : {}),
+    };
+  }
   const hasLegacyEntries = Object.values(rawProviders).some((entry) =>
     isLegacyProviderEntry(entry),
   );
@@ -268,6 +310,16 @@ export const PersistedConfigSchema = z
           })
           .passthrough()
           .optional(),
+        tools: z.object({
+          enabled: z.boolean().optional(),
+          groups: z.object({
+            orchestration: z.boolean().optional(),
+            schedules: z.boolean().optional(),
+            changeRequests: z.boolean().optional(),
+            browser: z.boolean().optional(),
+          }).strict().optional(),
+        }).strict().optional(),
+        usage: z.object({ enabled: z.boolean().optional() }).strict().optional(),
         externalProxy: z
           .object({
             enabled: z.boolean().optional(),
@@ -322,6 +374,7 @@ export const PersistedConfigSchema = z
         relay: z
           .object({
             enabled: z.boolean().optional(),
+            requireProtectedSecurity: z.boolean().optional(),
             endpoint: z.string().optional(),
             publicEndpoint: z.string().optional(),
             useTls: z.boolean().optional(),
@@ -387,15 +440,19 @@ export const PersistedConfigSchema = z
       .optional(),
 
     providers: ProvidersSchema.optional(),
+    pluginRegistries: PluginRegistriesSchema.optional(),
     pluginsEnabled: z.boolean().optional(),
-    plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
+    plugins: z.record(PluginIdSchema, ConfigPluginSourceSchema).optional(),
     worktrees: WorktreesConfigSchema.optional(),
     agents: z
       .object({
         providers: z.preprocess(normalizeAgentProviders, ProviderOverridesSchema).optional(),
+        idleRuntimeCleanup: z.boolean().optional(),
+        resumeOnStartup: z.boolean().optional(),
+        resumePrompt: z.string().optional(),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
-        skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
+        skills: z.object({ selection: ConfigAgentSkillSelectionSchema.optional() }).strict().optional(),
       })
       .strict()
       .optional(),
@@ -440,6 +497,7 @@ const DEFAULT_PERSISTED_CONFIG = PersistedConfigSchema.parse({
 interface LoggerLike {
   child(bindings: Record<string, unknown>): LoggerLike;
   info(...args: unknown[]): void;
+  warn?(...args: unknown[]): void;
 }
 
 function getConfigPath(paseoHome: string): string {
@@ -450,43 +508,89 @@ function getLogger(logger: LoggerLike | undefined): LoggerLike | undefined {
   return logger?.child({ module: "config" });
 }
 
-// Removed config fields are stripped before parsing so the strict schema does not
-// reject a config written by an older release. The stripped values are discarded,
-// not migrated — there is no back-compat for the removed `providers.openai.voice`
-// block (use `providers.openai.stt` / `providers.openai.tts`).
-function stripRemovedConfigFields(parsed: unknown): unknown {
+// COMPAT(speechProviderConfig): fold legacy shared credentials into selected sites.
+// Credentials without a use site are discarded; diagnostics contain paths only.
+function stripRemovedConfigFields(parsed: unknown, logger?: LoggerLike): unknown {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return parsed;
   }
 
-  const root = { ...(parsed as Record<string, unknown>) };
+  const root = structuredClone(parsed as Record<string, unknown>);
+  const providersRecord = configRecord(root.providers);
+  const legacy = configRecord(providersRecord?.openai);
+  const features = configRecord(root.features);
+  const foldedKeys = new Set<string>();
+  for (const [feature, kind] of [
+    ["dictation", "stt"],
+    ["voiceMode", "stt"],
+    ["voiceMode", "tts"],
+  ] as const) {
+    const site = configRecord(configRecord(features?.[feature])?.[kind]);
+    if (!site) continue;
+    site.provider =
+      typeof site.provider === "string"
+        ? site.provider.trim().toLowerCase()
+        : (site.provider ?? "local");
+    if (kind === "stt" && site.provider === "local") delete site.confidenceThreshold;
+    if (kind === "tts") {
+      if (site.provider === "local") delete site.voice;
+      if (site.provider === "openai") {
+        delete site.speakerId;
+        delete site.speed;
+      }
+    }
+    if (site.provider !== "openai" || !legacy) continue;
+    const endpoint = configRecord(legacy[kind]);
+    for (const field of ["apiKey", "baseUrl"]) {
+      if (site[field] !== undefined) continue;
+      if (endpoint?.[field] !== undefined) {
+        site[field] = endpoint[field];
+        foldedKeys.add(`providers.openai.${kind}.${field}`);
+      } else if (legacy[field] !== undefined) {
+        site[field] = legacy[field];
+        foldedKeys.add(`providers.openai.${field}`);
+      }
+    }
+  }
+  if (legacy) {
+    for (const [keyPath, key] of [
+      ["providers.openai.apiKey", legacy.apiKey],
+      ["providers.openai.stt.apiKey", configRecord(legacy.stt)?.apiKey],
+      ["providers.openai.tts.apiKey", configRecord(legacy.tts)?.apiKey],
+    ]) {
+      if (key && typeof keyPath === "string" && !foldedKeys.has(keyPath)) {
+        const message = `Dropped ${keyPath}: no use site in config.json selects OpenAI; re-enter it when selecting OpenAI.`;
+        if (logger?.warn) logger.warn(message);
+        else console.warn(message);
+      }
+    }
+  }
   const providers = root.providers;
   if (!providers || typeof providers !== "object" || Array.isArray(providers)) {
     return root;
   }
 
-  const providersRecord = { ...(providers as Record<string, unknown>) };
+  const normalizedProviders = { ...(providers as Record<string, unknown>) };
 
-  const local = providersRecord.local;
+  const local = normalizedProviders.local;
   if (local && typeof local === "object" && !Array.isArray(local)) {
     const localRecord = { ...(local as Record<string, unknown>) };
     delete localRecord.autoDownload;
-    providersRecord.local = localRecord;
+    normalizedProviders.local = localRecord;
   }
 
-  const openai = providersRecord.openai;
-  if (openai && typeof openai === "object" && !Array.isArray(openai)) {
-    const openaiRecord = { ...(openai as Record<string, unknown>) };
-    // COMPAT(openaiVoiceConfig): added 2026-06-30, remove after 2026-12-30.
-    // Drop a `providers.openai.voice` block left by an older release so the strict
-    // schema doesn't reject it. The value is discarded, not migrated — there is no
-    // back-compat; configure `providers.openai.stt` / `providers.openai.tts` instead.
-    delete openaiRecord.voice;
-    providersRecord.openai = openaiRecord;
-  }
+  delete normalizedProviders.openai;
 
-  root.providers = providersRecord;
+  root.providers = normalizedProviders;
   return root;
+}
+
+function isConfigRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function configRecord(value: unknown): Record<string, unknown> | undefined {
+  return isConfigRecord(value) ? value : undefined;
 }
 
 export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): PersistedConfig {
@@ -517,9 +621,15 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
+  const config = parseConfigFile(configPath, raw, log);
+  log?.info(`Loaded from ${configPath}`);
+  return config;
+}
+
+function parseConfigFile(configPath: string, raw: string, logger?: LoggerLike): PersistedConfig {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw new Error(`[Config] Invalid JSON in ${configPath}: ${message}`, {
@@ -527,7 +637,7 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
-  const migrated = stripRemovedConfigFields(parsed);
+  const migrated = stripRemovedConfigFields(parsed, logger);
   const result = PersistedConfigSchema.safeParse(migrated);
   if (!result.success) {
     const issues = result.error.issues
@@ -536,8 +646,118 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     throw new Error(`[Config] Invalid config in ${configPath}:\n${issues}`);
   }
 
-  log?.info(`Loaded from ${configPath}`);
   return result.data as PersistedConfig;
+}
+
+export async function loadPersistedConfigAsync(
+  paseoHome: string,
+  logger?: LoggerLike,
+): Promise<PersistedConfig> {
+  const log = getLogger(logger);
+  const configPath = getConfigPath(paseoHome);
+  let raw: string;
+  await ensurePrivateFileAsync(configPath);
+  try {
+    raw = await readFile(configPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new Error(`[Config] Failed to read ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    try {
+      raw = JSON.stringify(DEFAULT_PERSISTED_CONFIG, null, 2) + "\n";
+      await writePrivateFileAtomic(configPath, raw);
+      log?.info(`Initialized config file at ${configPath}`);
+    } catch (error) {
+      throw new Error(`[Config] Failed to initialize ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+  const config = parseConfigFile(configPath, raw, log);
+  log?.info(`Loaded from ${configPath}`);
+  return config;
+}
+
+/** Observe configuration without creating a home or changing file permissions. */
+export function readPersistedConfig(
+  paseoHome: string,
+  options: { defaultsIfMissing?: boolean } = {},
+): PersistedConfig {
+  const configPath = getConfigPath(paseoHome);
+  let raw: string;
+  try {
+    raw = readFileSync(configPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return options.defaultsIfMissing ? structuredClone(DEFAULT_PERSISTED_CONFIG) : {};
+    }
+    throw error;
+  }
+  return parseConfigFile(configPath, raw);
+}
+
+function configPathParts(field: string): string[] {
+  const parts = field.split(".");
+  let schema: z.ZodType = PersistedConfigSchema;
+  for (const part of parts) {
+    if (!part || ["__proto__", "prototype", "constructor"].includes(part)) {
+      throw new Error(`Invalid configuration path: ${field}`);
+    }
+    while (
+      schema instanceof z.ZodOptional ||
+      schema instanceof z.ZodDefault ||
+      schema instanceof z.ZodPipe
+    ) {
+      schema = (schema instanceof z.ZodPipe ? schema.in : schema.unwrap()) as z.ZodType;
+    }
+    if (schema instanceof z.ZodUnion) {
+      const variant = schema.options.find(
+        (option) => option instanceof z.ZodObject && Object.hasOwn(option.shape, part),
+      );
+      if (variant instanceof z.ZodObject) schema = variant;
+    }
+    if (!(schema instanceof z.ZodObject) || !Object.hasOwn(schema.shape, part)) {
+      throw new Error(`Unknown configuration path: ${field}. Replace its containing object with JSON for dynamic keys.`);
+    }
+    schema = schema.shape[part];
+  }
+  return parts;
+}
+
+export function getPersistedConfigValue(config: PersistedConfig, field: string): unknown {
+  return configPathParts(field).reduce<unknown>(
+    (value, part) => isConfigRecord(value) ? value[part] : undefined,
+    config,
+  );
+}
+
+export function editPersistedConfig(
+  paseoHome: string,
+  field: string,
+  edit: { value: unknown } | { unset: true },
+): PersistedConfig {
+  const parts = configPathParts(field);
+  if (field === "daemon.auth" || field.startsWith("daemon.auth.")) {
+    throw new Error("Use daemon set-password to change the daemon password.");
+  }
+  const config = readPersistedConfig(paseoHome, { defaultsIfMissing: true });
+  let object = config as Record<string, unknown>;
+  for (const part of parts.slice(0, -1)) {
+    object[part] ??= {};
+    if (!isConfigRecord(object[part])) {
+      throw new Error(`Invalid configuration path: ${field}`);
+    }
+    object = object[part];
+  }
+  const key = parts.at(-1)!;
+  if (field === "daemon") {
+    const nextAuth = "value" in edit && isConfigRecord(edit.value) ? edit.value.auth : undefined;
+    if (JSON.stringify(config.daemon?.auth) !== JSON.stringify(nextAuth)) {
+      throw new Error("Use daemon set-password to change the daemon password.");
+    }
+  }
+  if ("unset" in edit) delete object[key];
+  else object[key] = edit.value;
+  savePersistedConfig(paseoHome, config);
+  return config;
 }
 
 export function savePersistedConfig(
@@ -548,6 +768,19 @@ export function savePersistedConfig(
   const log = getLogger(logger);
   const configPath = getConfigPath(paseoHome);
 
+  const data = serializePersistedConfig(config);
+  try {
+    writePrivateFileAtomicSync(configPath, data);
+    log?.info(`Saved to ${configPath}`);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`[Config] Failed to write ${configPath}: ${message}`, {
+      cause: err,
+    });
+  }
+}
+
+function serializePersistedConfig(config: PersistedConfig): string {
   const result = PersistedConfigSchema.safeParse(config);
   if (!result.success) {
     const issues = result.error.issues
@@ -556,13 +789,20 @@ export function savePersistedConfig(
     throw new Error(`[Config] Invalid config to save:\n${issues}`);
   }
 
+  return JSON.stringify(result.data, null, 2) + "\n";
+}
+
+export async function savePersistedConfigAsync(
+  paseoHome: string,
+  config: PersistedConfig,
+  logger?: LoggerLike,
+): Promise<void> {
+  const configPath = getConfigPath(paseoHome);
+  const data = serializePersistedConfig(config);
   try {
-    writePrivateFileAtomicSync(configPath, JSON.stringify(result.data, null, 2) + "\n");
-    log?.info(`Saved to ${configPath}`);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`[Config] Failed to write ${configPath}: ${message}`, {
-      cause: err,
-    });
+    await writePrivateFileAtomic(configPath, data);
+    getLogger(logger)?.info(`Saved to ${configPath}`);
+  } catch (error) {
+    throw new Error(`[Config] Failed to write ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 }

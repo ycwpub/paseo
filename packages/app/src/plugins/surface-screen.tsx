@@ -1,30 +1,52 @@
 import { router, useLocalSearchParams } from "expo-router";
-import type { PluginSurfaceProps, PluginTheme } from "@getpaseo/plugin";
+import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
+import type { PluginTheme } from "@getpaseo/plugin";
 import { ChevronDown, X } from "lucide-react-native";
 import { useCallback, useMemo, useRef, useState, type ComponentType } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
+import { CompactHeader } from "@/components/headers/compact-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
+import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { HostPicker } from "@/components/hosts/host-picker";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import { Button } from "@/components/ui/button";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import {
+  useHostRuntimeClient,
+  useHostRuntimeConnectionStatus,
+  useHosts,
+} from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
-import { resolvePluginIcon } from "./icons";
+import { PluginIconView } from "./icons";
+import { usePluginHostNavigation } from "./host-navigation";
+import { usePluginOpenScreen } from "./navigation";
 import { toPluginTheme } from "./theme";
-import { useInstalledPlugin, usePluginInstallations } from "./registry";
-import { buildPluginSurfaceRoute } from "./routes";
-import { rememberPluginContributionHost } from "./contribution-host";
+import { pluginExecutionApprovals, usePluginExecutionDecision } from "./execution-approval";
+import { useInstalledPlugin, usePluginCatalogStatus, usePluginInstallations } from "./registry";
+import { buildPluginSurfaceRoute, pluginScreenParamsFromRoute } from "./routes";
+import {
+  legacySidebarItemHostKey,
+  pluginScreensHostKey,
+  rememberPluginContributionHost,
+} from "./contribution-host";
 import { SurfaceErrorBoundary } from "./surface-error-boundary";
-import { createPluginSurfaceRuntime } from "./surface-runtime";
-import { PluginRuntimeBoundary } from "./runtime-boundary";
+import { PluginInstallationProvider } from "./installation-provider";
+import { resolvePluginPlatform } from "./platform";
 import {
   getPluginSurfaceContributionServerIds,
+  resolvePluginScreenTitle,
   resolvePluginSurfaceContribution,
+  resolvePluginSurfacePlaceholder,
   type PluginSurfaceContributionIdentity,
+  type PluginSurfacePlaceholderStatus,
 } from "./surface-contribution";
 
 const EMPTY_SHORTCUT_KEYS: ShortcutKey[] = [];
@@ -34,62 +56,104 @@ const pluginThemeMapping = (theme: Theme) => ({
 });
 const ThemedX = withUnistyles(X);
 const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const SURFACE_ERRORS = {
+  offline: "插件主机已离线。",
+  error: "无法加载插件，请重新连接后再试。",
+  unavailable: "此插件页面不可用。",
+} as const;
+
+function PluginSurfacePlaceholder({
+  status,
+  blocked,
+  onAllow,
+}: {
+  status: PluginSurfacePlaceholderStatus;
+  blocked: boolean;
+  onAllow(): void;
+}) {
+  const { t } = useTranslation();
+  if (status === "loading") {
+    return (
+      <View
+        testID="plugin-surface-loading"
+        accessibilityRole="progressbar"
+        accessibilityLabel="加载插件"
+        style={styles.loading}
+      >
+        <ThemedLoadingSpinner size="large" uniProps={mutedColorMapping} />
+      </View>
+    );
+  }
+  if (blocked && status === "unavailable") {
+    return (
+      <View style={styles.blockedState}>
+        <Text style={styles.blockedText}>
+          {t("settings.plugins.clientExecution.surfaceBlocked")}
+        </Text>
+        <Button variant="outline" onPress={onAllow}>
+          {t("settings.plugins.clientExecution.allowAction")}
+        </Button>
+      </View>
+    );
+  }
+  return <Text style={styles.errorText}>{SURFACE_ERRORS[status]}</Text>;
+}
 
 function routeParam(value: string | string[] | undefined): string {
   return typeof value === "string" ? value : "";
 }
 
-function PluginHeaderIcon({
-  Icon,
-  color = "",
-}: {
-  Icon: ReturnType<typeof resolvePluginIcon>;
-  color?: string;
-}) {
-  return <Icon size={16} color={color} />;
+function PluginHeaderIcon({ icon, color = "" }: { icon: PluginIcon; color?: string }) {
+  return <PluginIconView icon={icon} size={16} color={color} />;
 }
 
 const ThemedPluginHeaderIcon = withUnistyles(PluginHeaderIcon);
 
 function SurfaceRenderer({
   Surface,
-  runtime,
   plugin,
   layout,
   host,
+  params,
   theme,
 }: {
-  Surface: ComponentType<PluginSurfaceProps>;
-  runtime: NonNullable<ReturnType<typeof createPluginSurfaceRuntime>>;
+  Surface: ComponentType<PluginScreenProps>;
   plugin: NonNullable<ReturnType<typeof useInstalledPlugin>>;
-  layout: PluginSurfaceProps["layout"];
-  host: PluginSurfaceProps["host"];
+  layout: PluginScreenProps["layout"];
+  host: PluginScreenProps["host"];
+  params: PluginScreenParams;
   theme: PluginTheme;
 }) {
+  const navigation = usePluginHostNavigation(host.id);
+  const openScreen = usePluginOpenScreen(plugin);
   return (
-    <PluginRuntimeBoundary plugin={plugin} runtime={runtime}>
-      <Surface theme={theme} host={host} layout={layout} />
-    </PluginRuntimeBoundary>
+    <PluginInstallationProvider plugin={plugin}>
+      <Surface
+        theme={theme}
+        host={host}
+        layout={layout}
+        navigation={navigation}
+        params={params}
+        openScreen={openScreen}
+      />
+    </PluginInstallationProvider>
   );
 }
 
 const ThemedSurfaceRenderer = withUnistyles(SurfaceRenderer);
 
-function resolvePlatform(): PluginSurfaceProps["layout"]["platform"] {
-  if (Platform.OS === "ios") return "ios";
-  if (Platform.OS === "android") return "android";
-  return "web";
-}
-
 function PluginHostSwitcher({
   serverId,
   pluginId,
   identity,
+  params,
   serverIds,
 }: {
   serverId: string;
   pluginId: string;
   identity: PluginSurfaceContributionIdentity;
+  params: PluginScreenParams;
   serverIds: string[];
 }) {
   const allHosts = useHosts();
@@ -102,10 +166,15 @@ function PluginHostSwitcher({
   const selectedLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const selectHost = useCallback(
     (nextServerId: string) => {
-      rememberPluginContributionHost(`${pluginId}/${identity.kind}/${identity.id}`, nextServerId);
-      router.replace(buildPluginSurfaceRoute(nextServerId, pluginId, identity));
+      rememberPluginContributionHost(
+        identity.kind === "sidebar"
+          ? legacySidebarItemHostKey(pluginId, identity.id)
+          : pluginScreensHostKey(pluginId),
+        nextServerId,
+      );
+      router.replace(buildPluginSurfaceRoute(nextServerId, pluginId, identity, params));
     },
-    [identity, pluginId],
+    [identity, params, pluginId],
   );
   const openPicker = useCallback(() => setOpen(true), []);
   const show = serverIds.length > 1 && hosts.length > 1;
@@ -123,43 +192,50 @@ function PluginHostSwitcher({
       desktopPlacement="bottom-start"
     >
       <View ref={anchorRef} collapsable={false}>
-        <Pressable
+        <PressHighlight
           accessibilityRole="button"
           accessibilityLabel={`Plugin host: ${selectedLabel}`}
           testID="plugin-host-switcher"
           onPress={openPicker}
           style={styles.hostSwitcher}
+          highlightStyle={styles.hostSwitcherHighlighted}
         >
           <Text numberOfLines={1} style={styles.hostSwitcherText}>
             {selectedLabel}
           </Text>
           <ThemedChevronDown size={14} uniProps={mutedColorMapping} />
-        </Pressable>
+        </PressHighlight>
       </View>
     </HostPicker>
   );
 }
 
-export function PluginSurfaceScreen() {
-  const params = useLocalSearchParams<{
-    serverId?: string | string[];
-    pluginId?: string | string[];
-    contributionKind?: string | string[];
-    contributionId?: string | string[];
-  }>();
-  const serverId = routeParam(params.serverId);
-  const pluginId = routeParam(params.pluginId);
-  const contributionKind = routeParam(params.contributionKind);
-  const contributionId = routeParam(params.contributionId);
-  const identity = useMemo<PluginSurfaceContributionIdentity | null>(() => {
-    if (contributionKind !== "sidebar" && contributionKind !== "surface") return null;
-    return { kind: contributionKind, id: contributionId };
-  }, [contributionId, contributionKind]);
+export function PluginSurfaceScreenView({
+  serverId,
+  pluginId,
+  identity,
+  params,
+  onClose,
+}: {
+  serverId: string;
+  pluginId: string;
+  identity: PluginSurfaceContributionIdentity | null;
+  params: PluginScreenParams;
+  onClose: () => void;
+}) {
   const plugin = useInstalledPlugin(serverId, pluginId);
   const installations = usePluginInstallations(pluginId);
   const hosts = useHosts();
   const client = useHostRuntimeClient(serverId);
-  const runtime = useMemo(() => createPluginSurfaceRuntime(client, pluginId), [client, pluginId]);
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const catalogStatus = usePluginCatalogStatus(serverId);
+  const clientDecision = usePluginExecutionDecision(serverId, pluginId);
+  const placeholderStatus = resolvePluginSurfacePlaceholder({ connectionStatus, catalogStatus });
+  const allowPlugin = useCallback(() => {
+    if (serverId && pluginId) {
+      pluginExecutionApprovals.setDecision(serverId, pluginId, "approved");
+    }
+  }, [pluginId, serverId]);
   const compact = useIsCompactFormFactor();
   const { sidebarItem, surface } = useMemo(
     () => resolvePluginSurfaceContribution(plugin, identity),
@@ -171,41 +247,51 @@ export function PluginSurfaceScreen() {
       identity ? getPluginSurfaceContributionServerIds(installations, pluginId, identity) : [],
     [identity, installations, pluginId],
   );
-  const title = sidebarItem?.title ?? surface?.id ?? (pluginId || "插件");
-  const Icon = sidebarItem ? resolvePluginIcon(sidebarItem.icon) : null;
-  const close = useCallback(() => {
-    if (router.canGoBack()) router.back();
-    else router.replace(`/h/${encodeURIComponent(serverId)}`);
-  }, [serverId]);
-  const layout = useMemo(() => ({ compact, platform: resolvePlatform() }), [compact]);
+  const title = useMemo(() => {
+    if (surface && plugin)
+      return resolvePluginScreenTitle(surface, sidebarItem, params, (text) =>
+        plugin.i18n.resolve(text, plugin.locale),
+      );
+    if (sidebarItem && plugin) return plugin.i18n.resolve(sidebarItem.title, plugin.locale);
+    return pluginId || "插件";
+  }, [params, plugin, pluginId, sidebarItem, surface]);
+  const icon = sidebarItem?.icon ?? null;
+  const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const headerLeft = useMemo(
     () => (
       <>
-        {Icon ? (
+        <SidebarMenuToggle />
+        {icon ? (
           <HeaderIconBadge>
-            <ThemedPluginHeaderIcon Icon={Icon} uniProps={mutedColorMapping} />
+            <ThemedPluginHeaderIcon icon={icon} uniProps={mutedColorMapping} />
           </HeaderIconBadge>
         ) : null}
-        <ScreenTitle>{title}</ScreenTitle>
+        <ScreenTitle testID="plugin-surface-title">{title}</ScreenTitle>
       </>
     ),
-    [Icon, title],
+    [icon, title],
+  );
+  const hostSwitcher = useMemo(
+    () =>
+      identity ? (
+        <PluginHostSwitcher
+          serverId={serverId}
+          pluginId={pluginId}
+          identity={identity}
+          params={params}
+          serverIds={contributionServerIds}
+        />
+      ) : null,
+    [contributionServerIds, identity, params, pluginId, serverId],
   );
   const headerRight = useMemo(
     () => (
       <>
-        {identity ? (
-          <PluginHostSwitcher
-            serverId={serverId}
-            pluginId={pluginId}
-            identity={identity}
-            serverIds={contributionServerIds}
-          />
-        ) : null}
+        {hostSwitcher}
         <HeaderToggleButton
           accessibilityLabel="Close plugin"
-          onPress={close}
+          onPress={onClose}
           testID="plugin-surface-close"
           tooltipKeys={EMPTY_SHORTCUT_KEYS}
           tooltipLabel="Close"
@@ -215,35 +301,81 @@ export function PluginSurfaceScreen() {
         </HeaderToggleButton>
       </>
     ),
-    [close, contributionServerIds, identity, pluginId, serverId],
+    [hostSwitcher, onClose],
   );
 
   return (
     <View style={styles.screen}>
-      <ScreenHeader left={headerLeft} right={headerRight} />
-      <View style={styles.body}>
-        {plugin && surface && runtime ? (
+      {compact ? (
+        <CompactHeader
+          navigation="back"
+          onBack={onClose}
+          title={title}
+          titleTestID="plugin-surface-title"
+          actions={hostSwitcher}
+        />
+      ) : (
+        <ScreenHeader left={headerLeft} right={headerRight} />
+      )}
+      <BottomSafeAreaInset style={styles.body} testID="plugin-surface-body">
+        {plugin && surface && client ? (
           <SurfaceErrorBoundary
-            key={`${serverId}/${pluginId}/${identity?.kind}/${contributionId}`}
+            key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
             installation={plugin}
             Surface={surface.Component}
           >
             <ThemedSurfaceRenderer
               Surface={surface.Component}
-              runtime={runtime}
               plugin={plugin}
               host={host}
               layout={layout}
+              params={params}
               uniProps={pluginThemeMapping}
             />
           </SurfaceErrorBoundary>
         ) : (
-          <Text style={styles.errorText}>
-            {plugin && surface ? "插件主机已离线。" : "此插件页面不可用。"}
-          </Text>
+          <PluginSurfacePlaceholder
+            status={placeholderStatus}
+            blocked={clientDecision === "declined"}
+            onAllow={allowPlugin}
+          />
         )}
-      </View>
+      </BottomSafeAreaInset>
     </View>
+  );
+}
+
+export function PluginSurfaceScreen() {
+  const routeParams = useLocalSearchParams<{
+    serverId?: string | string[];
+    pluginId?: string | string[];
+    contributionKind?: string | string[];
+    contributionId?: string | string[];
+  }>();
+  const serverId = routeParam(routeParams.serverId);
+  const pluginId = routeParam(routeParams.pluginId);
+  const contributionKind = routeParam(routeParams.contributionKind);
+  const contributionId = routeParam(routeParams.contributionId);
+  const paramsKey = JSON.stringify(pluginScreenParamsFromRoute(routeParams));
+  // Route objects change identity even when their content is unchanged.
+  const params = useMemo<PluginScreenParams>(() => JSON.parse(paramsKey), [paramsKey]);
+  const identity = useMemo<PluginSurfaceContributionIdentity | null>(() => {
+    if (contributionKind !== "sidebar" && contributionKind !== "surface") return null;
+    return { kind: contributionKind, id: contributionId };
+  }, [contributionId, contributionKind]);
+  const close = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace(`/h/${encodeURIComponent(serverId)}`);
+  }, [serverId]);
+
+  return (
+    <PluginSurfaceScreenView
+      serverId={serverId}
+      pluginId={pluginId}
+      identity={identity}
+      params={params}
+      onClose={close}
+    />
   );
 }
 
@@ -254,6 +386,21 @@ const styles = StyleSheet.create((theme) => ({
   },
   body: {
     flex: 1,
+    minHeight: 0,
+  },
+  loading: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  blockedState: {
+    padding: theme.spacing[6],
+    alignItems: "flex-start",
+    gap: theme.spacing[3],
+  },
+  blockedText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
   },
   errorText: {
     color: theme.colors.statusDanger,
@@ -273,5 +420,8 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+  },
+  hostSwitcherHighlighted: {
+    backgroundColor: theme.colors.interactionHighlight,
   },
 }));

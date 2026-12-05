@@ -15,7 +15,7 @@ import type {
 import { withOutput } from "../../output/index.js";
 import { addJsonOption } from "../../utils/command-options.js";
 import { tryConnectToDaemon } from "../../utils/client.js";
-import { resolveLocalDaemonState, resolveLocalPaseoHome } from "./local-daemon.js";
+import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
 
 interface ClientAccessResult {
   action: "client_access_status" | "client_access_updated";
@@ -62,15 +62,19 @@ function saveClientAccessConfig(paseoHome: string, requireApproval: boolean): vo
 }
 
 async function connectToRunningDaemon(paseoHome: string) {
-  const state = resolveLocalDaemonState({ home: paseoHome });
-  if (!state.running) return null;
-  return tryConnectToDaemon({ host: state.listen, timeout: 1500 });
+  const instance = await readDaemonInstance(paseoHome);
+  if (!instance?.listen) return null;
+  return tryConnectToDaemon({
+    target: { kind: "instance", home: paseoHome },
+    instance,
+    timeout: 1500,
+  });
 }
 
 export async function getClientAccessConfig(options: {
   home?: string;
 }): Promise<ClientAccessResult> {
-  const paseoHome = resolveLocalPaseoHome(options.home);
+  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
   const client = await connectToRunningDaemon(paseoHome);
   let requireApproval: boolean;
   if (client) {
@@ -95,7 +99,7 @@ export async function setClientAccessConfig(
   requireApproval: boolean,
   options: { home?: string },
 ): Promise<ClientAccessResult> {
-  const paseoHome = resolveLocalPaseoHome(options.home);
+  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
   const client = await connectToRunningDaemon(paseoHome);
   let applied: ClientAccessResult["applied"] = "next_start";
   if (client) {

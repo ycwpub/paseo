@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type { ProjectRegistry } from "../workspace-registry.js";
 import { buildProjectIndexSkillDocument, ProjectIndexService } from "./project-index-service.js";
+import { resolveGlobalProjectConfigPath } from "./project-config-storage.js";
 
 describe("buildProjectIndexSkillDocument", () => {
   it("generates a standard Skill with project and general knowledge entries", () => {
@@ -185,5 +186,66 @@ describe("buildProjectIndexSkillDocument", () => {
     expect(readFileSync(path.join(branchRoot, remaining[0]!), "utf8")).toContain(
       "Git branch: `main`",
     );
+  });
+
+  it("awaits managed configuration for a directoryless multiple-repository index", async () => {
+    const paseoHome = mkdtempSync(path.join(os.tmpdir(), "paseo-managed-index-"));
+    try {
+      const firstRepo = path.join(paseoHome, "repo-a");
+      const secondRepo = path.join(paseoHome, "repo-b");
+      mkdirSync(firstRepo);
+      mkdirSync(secondRepo);
+      writeFileSync(path.join(firstRepo, "first.ts"), "export {};\n");
+      writeFileSync(path.join(secondRepo, "second.ts"), "export {};\n");
+      const configPath = resolveGlobalProjectConfigPath(paseoHome, "prj_multiple");
+      const indexDirectory = path.join(paseoHome, "index");
+      mkdirSync(path.dirname(configPath), { recursive: true });
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          project: {
+            directoryMode: "multiple",
+            directories: {
+              project: [firstRepo, secondRepo],
+              knowledge: [],
+              indexSkill: [indexDirectory],
+            },
+            indexSkill: { autoGenerate: true },
+          },
+        }),
+      );
+      const project = {
+        projectId: "prj_multiple",
+        rootPath: null,
+        kind: "non_git" as const,
+        displayName: "Multiple",
+        customName: null,
+        archivedAt: null,
+        createdAt: new Date(0).toISOString(),
+        updatedAt: new Date(0).toISOString(),
+      };
+      const service = new ProjectIndexService({
+        projectRegistry: { list: async () => [project] } as Pick<ProjectRegistry, "list">,
+        daemonConfigStore: {
+          get: () => ({ projectIndexing: { updateIntervalMinutes: 1440 } }),
+        } as DaemonConfigStore,
+        paseoHome,
+        logger: {
+          child() {
+            return this;
+          },
+          info() {},
+          warn() {},
+        } as never,
+      });
+
+      await service.runOnce();
+
+      const document = readFileSync(path.join(indexDirectory, "SKILL.md"), "utf8");
+      expect(document).toContain(`[project] first.ts (root: ${firstRepo})`);
+      expect(document).toContain(`[project] second.ts (root: ${secondRepo})`);
+    } finally {
+      rmSync(paseoHome, { recursive: true, force: true });
+    }
   });
 });

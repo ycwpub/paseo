@@ -18,7 +18,7 @@ import { HttpServiceModal } from "@/plugins/workflow-http-service/http-service-m
 import { HTTP_SERVICE_PLUGIN_ID } from "@/plugins/workflow-http-service/http-service-panel";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { PluginLogsSheet } from "@/screens/settings/plugins/plugin-logs-sheet";
 import { usePanelStore } from "@/stores/panel-store";
 import { settingsStyles } from "@/styles/settings";

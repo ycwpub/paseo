@@ -148,7 +148,7 @@ export function TerminalProfileEditModal({
           <FormTextInput
             ref={nameInputRef}
             initialValue={initialDraft.name}
-            resetKey={visible ? "open" : "closed"}
+            key={visible ? "open" : "closed"}
             onChangeText={handleNameChange}
             placeholder={t("settings.host.terminalProfiles.namePlaceholder")}
             autoCapitalize="none"
@@ -170,7 +170,7 @@ export function TerminalProfileEditModal({
           <FormTextInput
             ref={commandInputRef}
             initialValue={initialDraft.command}
-            resetKey={visible ? "open" : "closed"}
+            key={visible ? "open" : "closed"}
             onChangeText={handleCommandChange}
             placeholder={t("settings.host.terminalProfiles.commandPlaceholder")}
             autoCapitalize="none"
@@ -192,7 +192,7 @@ export function TerminalProfileEditModal({
           <FormTextInput
             ref={argsInputRef}
             initialValue={initialDraft.args}
-            resetKey={visible ? "open" : "closed"}
+            key={visible ? "open" : "closed"}
             onChangeText={handleArgsChange}
             placeholder={t("settings.host.terminalProfiles.argsPlaceholder")}
             autoCapitalize="none"

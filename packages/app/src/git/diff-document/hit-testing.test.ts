@@ -2,8 +2,11 @@ import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import {
   characterOffsetAtPoint,
+  graphemeOffsetAtPoint,
   hitTestDiffDocument,
   orderedSelection,
+  selectAllSource,
+  selectCellSource,
   selectedSourceText,
 } from "./hit-testing";
 import { buildDiffDocumentModel } from "./model";
@@ -39,6 +42,49 @@ describe("diff hit testing", () => {
         lineHeight: 18,
       }),
     ).toBe(combining?.end);
+  });
+
+  it("keeps the nearest caret for character drags but hits the grapheme under word gestures", () => {
+    const cell = changedCell(buildModel("call(foo)", { wrapLines: false, viewportWidth: 300 }));
+    const graphemes = cell.fragments[0]!.graphemes;
+    const lastOfWord = graphemes[3]!;
+    const punctuation = graphemes[4]!;
+    const beforeLastOfWord = graphemes
+      .slice(0, 3)
+      .reduce((width, grapheme) => width + grapheme.width, 0);
+    const rightHalfOfWord = beforeLastOfWord + lastOfWord.width * 0.75;
+    const leftHalfOfPunctuation = beforeLastOfWord + lastOfWord.width + punctuation.width * 0.1;
+
+    expect(characterOffsetAtPoint({ cell, x: rightHalfOfWord, y: 0, lineHeight: 18 })).toBe(
+      punctuation.start,
+    );
+    expect(graphemeOffsetAtPoint({ cell, x: rightHalfOfWord, y: 0, lineHeight: 18 })).toBe(
+      lastOfWord.start,
+    );
+    expect(characterOffsetAtPoint({ cell, x: leftHalfOfPunctuation, y: 0, lineHeight: 18 })).toBe(
+      punctuation.start,
+    );
+    expect(graphemeOffsetAtPoint({ cell, x: leftHalfOfPunctuation, y: 0, lineHeight: 18 })).toBe(
+      punctuation.start,
+    );
+  });
+
+  it("keeps wrapped fragment boundaries from stealing the grapheme under the pointer", () => {
+    const cell = changedCell(buildModel("abcdef", { viewportWidth: 90 }));
+    const firstFragment = cell.fragments[0]!;
+    expect(cell.fragments.length).toBeGreaterThan(1);
+    const lastGrapheme = firstFragment.graphemes.at(-1)!;
+    const beforeLastGrapheme = firstFragment.graphemes
+      .slice(0, -1)
+      .reduce((width, grapheme) => width + grapheme.width, 0);
+    const rightHalfOfLastGrapheme = beforeLastGrapheme + lastGrapheme.width * 0.75;
+
+    expect(characterOffsetAtPoint({ cell, x: rightHalfOfLastGrapheme, y: 0, lineHeight: 18 })).toBe(
+      firstFragment.end,
+    );
+    expect(graphemeOffsetAtPoint({ cell, x: rightHalfOfLastGrapheme, y: 0, lineHeight: 18 })).toBe(
+      lastGrapheme.start,
+    );
   });
 
   it("normalizes backwards selection and copies exact source including empty lines", () => {
@@ -104,6 +150,64 @@ describe("diff hit testing", () => {
       }),
     ).toBeNull();
   });
+
+  it("selects one source line for context-menu copy", () => {
+    const model = buildModel("copy this", { wrapLines: false });
+    const cell = changedCell(model);
+
+    expect(selectedSourceText(model, selectCellSource(model, position(model, cell, 4)))).toBe(
+      "copy this",
+    );
+  });
+
+  it("selects all diff source in document order", () => {
+    const model = buildModel("first", { wrapLines: false });
+
+    expect(selectedSourceText(model, selectAllSource(model)!)).toBe("@@ -1,0 +1,2 @@\nfirst\ntail");
+  });
+
+  it("selects all source from one split side without interleaving panes", () => {
+    const model = buildModel("unused", { files: [splitFile()], layout: "split" });
+    const changedRow = model.rows.find(
+      (row) => row.kind === "line" && row.cells.length === 2 && row.cells.every(Boolean),
+    );
+    expect(changedRow?.kind).toBe("line");
+
+    const left = changedRow!.kind === "line" ? changedRow!.cells[0]! : null;
+    const right = changedRow!.kind === "line" ? changedRow!.cells[1]! : null;
+    expect(selectedSourceText(model, selectAllSource(model, position(model, left!, 0))!)).toBe(
+      "@@ -1,2 +1,2 @@\nold-one\nold-two",
+    );
+    expect(selectedSourceText(model, selectAllSource(model, position(model, right!, 0))!)).toBe(
+      "new-one\nnew-two",
+    );
+  });
+
+  it("defaults split hunk-header select-all to the new pane", () => {
+    const model = buildModel("unused", { files: [splitFile()], layout: "split" });
+    const header = model.rows
+      .filter((row) => row.kind === "line")
+      .flatMap((row) => row.cells)
+      .find((cell) => cell?.type === "header");
+    expect(header).toBeDefined();
+
+    expect(selectedSourceText(model, selectAllSource(model, position(model, header!, 0))!)).toBe(
+      "new-one\nnew-two",
+    );
+  });
+
+  it("falls back to the old pane for a deletion-only split hunk", () => {
+    const model = buildModel("unused", { files: [deletedSplitFile()], layout: "split" });
+    const header = model.rows
+      .filter((row) => row.kind === "line")
+      .flatMap((row) => row.cells)
+      .find((cell) => cell?.type === "header");
+    expect(header).toBeDefined();
+
+    expect(selectedSourceText(model, selectAllSource(model, position(model, header!, 0))!)).toBe(
+      "@@ -1,2 +1,0 @@\nold-one\nold-two",
+    );
+  });
 });
 
 function buildModel(changedContent: string, overrides: Partial<BuildDiffDocumentModelInput> = {}) {
@@ -147,6 +251,11 @@ function buildModel(changedContent: string, overrides: Partial<BuildDiffDocument
       deletionBackground: "#100",
       emptyBackground: "#111",
       selection: "blue",
+      headerActiveSurface: "#222",
+      headerBorder: "#333",
+      statusSuccess: "green",
+      statusDanger: "red",
+      statusWarning: "orange",
       syntax: {},
     },
     labels: { binary: "Binary", tooLarge: "Too large" },
@@ -207,6 +316,29 @@ function splitFile(): ParsedDiffFile {
   };
 }
 
+function deletedSplitFile(): ParsedDiffFile {
+  return {
+    path: "src/deleted.ts",
+    isNew: false,
+    isDeleted: true,
+    additions: 0,
+    deletions: 2,
+    hunks: [
+      {
+        oldStart: 1,
+        oldCount: 2,
+        newStart: 1,
+        newCount: 0,
+        lines: [
+          { type: "header", content: "@@ -1,2 +1,0 @@" },
+          { type: "remove", content: "old-one" },
+          { type: "remove", content: "old-two" },
+        ],
+      },
+    ],
+  };
+}
+
 function reviewActionsForFirstAddition(): NonNullable<
   BuildDiffDocumentModelInput["reviewActions"]
 > {
@@ -227,6 +359,7 @@ function reviewActionsForFirstAddition(): NonNullable<
     commentsByTarget: new Map(),
     editor: { target, commentId: null, body: "" },
     onStartComment() {},
+    onChangeEditorBody() {},
     onCancelEditor() {},
     onSaveEditor() {},
     onEditComment() {},

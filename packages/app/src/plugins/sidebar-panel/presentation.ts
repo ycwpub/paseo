@@ -1,5 +1,5 @@
 import type { PluginSummary } from "@getpaseo/protocol/messages";
-import { resolvePluginIcon } from "@/plugins/icons";
+import { isLucideIconName } from "@/plugins/icons";
 
 const ICON_RULES: ReadonlyArray<{ icon: string; terms: readonly string[] }> = [
   { icon: "Siren", terms: ["argos", "alert", "alarm", "报警", "告警"] },
@@ -35,13 +35,8 @@ function searchablePluginText(plugin: PluginSummary): string {
 
 export function resolvePluginLauncherIcon(plugin: PluginSummary): string {
   const configuredIcon = plugin.apps?.[0]?.icon?.trim();
-  if (configuredIcon) {
-    try {
-      resolvePluginIcon(configuredIcon);
-      return configuredIcon;
-    } catch {
-      // Fall back to capability-based presentation for invalid third-party icon names.
-    }
+  if (configuredIcon && isLucideIconName(configuredIcon)) {
+    return configuredIcon;
   }
 
   const searchable = searchablePluginText(plugin);

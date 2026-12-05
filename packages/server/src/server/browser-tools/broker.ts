@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import {
   BrowserAutomationExecuteRequestSchema,
   BrowserAutomationExecuteResponseSchema,
@@ -7,11 +7,17 @@ import {
   type BrowserAutomationExecuteRequest,
   type BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import { browserToolsFailure, type BrowserToolsResponsePayload } from "./errors.js";
+import {
+  browserToolsFailure,
+  type BrowserHostTarget,
+  type BrowserToolsResponsePayload,
+} from "./errors.js";
 
 export interface BrowserHostClient {
   id: string;
   hostKind: string;
+  label?: string;
+  instanceId?: string;
   supportedCommands: readonly BrowserAutomationCommandName[];
   canUseProjectProxy?(): boolean;
   sendBrowserAutomationRequest(request: BrowserAutomationExecuteRequest): void | Promise<void>;
@@ -24,10 +30,12 @@ export interface BrowserToolsExecuteInput {
   workspaceId?: string;
   requestId?: string;
   timeoutMs?: number;
+  browserHostId?: string;
 }
 
 interface PendingBrowserToolsRequest {
   clientId: string;
+  host: RegisteredBrowserHost;
   managed: boolean;
   rememberAffinity: boolean;
   timeout: ReturnType<typeof setTimeout>;
@@ -36,6 +44,7 @@ interface PendingBrowserToolsRequest {
 
 interface RegisteredBrowserHost {
   client: BrowserHostClient;
+  target: BrowserHostTarget;
   registeredAt: number;
   supportedCommands: ReadonlySet<BrowserAutomationCommandName>;
 }
@@ -58,6 +67,7 @@ export class BrowserToolsBroker {
   private readonly pending = new Map<string, PendingBrowserToolsRequest>();
   private readonly browserHostByBrowserId = new Map<string, string>();
   private readonly strandedBrowserHostByBrowserId = new Map<string, string>();
+  private readonly hostIdKey = randomBytes(32);
   private registrationSequence = 0;
 
   public constructor(options: BrowserToolsBrokerOptions) {
@@ -77,28 +87,40 @@ export class BrowserToolsBroker {
 
   public registerClient(client: BrowserHostClient): () => void {
     this.unregisterClient(client.id);
+    const browserHostId = createHmac("sha256", this.hostIdKey)
+      .update(client.instanceId ? `instance:${client.instanceId}` : `connection:${client.id}`)
+      .digest("hex");
+    const previous = this.clients.get(browserHostId);
+    if (previous) this.unregisterClient(previous.client.id);
     const registeredAt = ++this.registrationSequence;
-    this.clients.set(client.id, {
+    const supportedCommands = new Set(client.supportedCommands);
+    this.clients.set(browserHostId, {
       client,
+      target: Object.freeze({
+        browserHostId,
+        label: client.label?.trim() || `${client.hostKind} · Connection ${registeredAt}`,
+        canOpenTabs: supportedCommands.has("new_tab"),
+      }),
       registeredAt,
-      supportedCommands: new Set(client.supportedCommands),
+      supportedCommands,
     });
     return () => this.unregisterClient(client.id, registeredAt);
   }
 
   public unregisterClient(clientId: string, registeredAt?: number): void {
-    const current = this.clients.get(clientId);
+    const current = [...this.clients.values()].find(({ client }) => client.id === clientId);
     if (!current || (registeredAt !== undefined && current.registeredAt !== registeredAt)) {
       return;
     }
-    this.clients.delete(clientId);
+    const browserHostId = current.target.browserHostId;
+    this.clients.delete(browserHostId);
 
     for (const [browserId, ownerClientId] of this.browserHostByBrowserId) {
-      if (ownerClientId !== clientId) {
+      if (ownerClientId !== browserHostId) {
         continue;
       }
       this.browserHostByBrowserId.delete(browserId);
-      this.strandedBrowserHostByBrowserId.set(browserId, clientId);
+      this.strandedBrowserHostByBrowserId.set(browserId, browserHostId);
     }
 
     for (const [requestId, pending] of this.pending) {
@@ -124,6 +146,11 @@ export class BrowserToolsBroker {
 
   public getRegisteredClientCount(): number {
     return this.clients.size;
+  }
+
+  public listBrowserHosts(): BrowserHostTarget[] {
+    if (!this.isEnabled()) return [];
+    return this.eligibleHosts(this.requireProjectBrowser()).map(({ target }) => target);
   }
 
   public async execute(input: BrowserToolsExecuteInput): Promise<BrowserToolsResponsePayload> {
@@ -163,7 +190,12 @@ export class BrowserToolsBroker {
       });
     }
 
-    const host = this.selectHostForCommand(request.data.command, requestId, managed);
+    const host = this.selectHostForCommand(
+      request.data.command,
+      requestId,
+      managed,
+      input.browserHostId,
+    );
     if (!host.ok) {
       return host.payload;
     }
@@ -186,7 +218,7 @@ export class BrowserToolsBroker {
 
   public receiveResponse(
     response: BrowserAutomationExecuteResponse,
-    clientId?: string,
+    clientId?: string | readonly string[],
     fromProjectBrowser = false,
   ): boolean {
     if (!this.isEnabled()) {
@@ -225,21 +257,22 @@ export class BrowserToolsBroker {
     this.pending.delete(parsed.data.payload.requestId);
     clearTimeout(pending.timeout);
     if (pending.rememberAffinity) {
-      this.rememberBrowserHostForPayload(pending.clientId, parsed.data.payload);
+      this.rememberBrowserHostForPayload(pending.host.target.browserHostId, parsed.data.payload);
     }
-    pending.resolve(parsed.data.payload);
+    pending.resolve(attachBrowserHost(parsed.data.payload, pending.host.target));
     return true;
   }
 
   private acceptsResponse(
     pending: PendingBrowserToolsRequest | undefined,
-    clientId: string | undefined,
+    clientId: string | readonly string[] | undefined,
     fromProjectBrowser: boolean,
   ): pending is PendingBrowserToolsRequest {
     return Boolean(
       pending &&
-      (clientId === undefined || clientId === pending.clientId) &&
-      (!pending.managed || (clientId === pending.clientId && fromProjectBrowser)),
+      (clientId === undefined || matchesClient(clientId, pending.clientId)) &&
+      (!pending.managed ||
+        (clientId !== undefined && matchesClient(clientId, pending.clientId) && fromProjectBrowser)),
     );
   }
 
@@ -298,7 +331,9 @@ export class BrowserToolsBroker {
     }
 
     for (const { host, payload } of hostResponses) {
-      this.rememberBrowserHostForPayload(host.client.id, payload);
+      if (this.clients.get(host.target.browserHostId) === host) {
+        this.rememberBrowserHostForPayload(host.target.browserHostId, payload);
+      }
     }
 
     return {
@@ -317,6 +352,7 @@ export class BrowserToolsBroker {
     command: BrowserAutomationCommand,
     requestId: string,
     managed: boolean,
+    browserHostId?: string,
   ):
     | { ok: true; value: RegisteredBrowserHost }
     | { ok: false; payload: BrowserToolsResponsePayload } {
@@ -324,14 +360,40 @@ export class BrowserToolsBroker {
     const latest = hosts.at(-1);
     const browserId = getBrowserIdForCommand(command);
     if (!browserId) {
-      return latest
-        ? { ok: true, value: latest }
-        : { ok: false, payload: this.noBrowserHostFailure(requestId) };
+      if (browserHostId !== undefined) {
+        const selected = hosts.find(({ target }) => target.browserHostId === browserHostId);
+        return selected
+          ? { ok: true, value: selected }
+          : {
+              ok: false,
+              payload: browserToolsFailure({
+                requestId,
+                code: "browser_no_host",
+                message: "The selected browser host is not connected. Call browser_list_hosts to choose a connected host.",
+              }),
+            };
+      }
+      if (hosts.length === 0) {
+        return { ok: false, payload: this.noBrowserHostFailure(requestId) };
+      }
+      const eligible = hosts.filter(({ target }) => target.canOpenTabs);
+      if (eligible.length === 1) return { ok: true, value: eligible[0] };
+      return {
+        ok: false,
+        payload: browserToolsFailure({
+          requestId,
+          code: eligible.length ? "browser_host_ambiguous" : "browser_unsupported",
+          message: eligible.length
+            ? "Choose a browser host and retry with its browserHostId."
+            : "None of the connected browser hosts support opening tabs.",
+          ...(eligible.length ? { browserHosts: eligible.map(({ target }) => target) } : {}),
+        }),
+      };
     }
 
     const ownerClientId = this.browserHostByBrowserId.get(browserId);
     if (ownerClientId) {
-      const host = hosts.find(({ client }) => client.id === ownerClientId);
+      const host = hosts.find(({ target }) => target.browserHostId === ownerClientId);
       if (host) {
         return { ok: true, value: host };
       }
@@ -343,7 +405,9 @@ export class BrowserToolsBroker {
 
     const strandedOwnerClientId = this.strandedBrowserHostByBrowserId.get(browserId);
     if (strandedOwnerClientId) {
-      const reconnectedHost = hosts.find(({ client }) => client.id === strandedOwnerClientId);
+      const reconnectedHost = hosts.find(
+        ({ target }) => target.browserHostId === strandedOwnerClientId,
+      );
       if (reconnectedHost) {
         this.strandedBrowserHostByBrowserId.delete(browserId);
         this.browserHostByBrowserId.set(browserId, strandedOwnerClientId);
@@ -411,7 +475,7 @@ export class BrowserToolsBroker {
 
   private rememberBrowserHostForPayload(
     clientId: string,
-    payload: BrowserToolsResponsePayload,
+    payload: BrowserToolsResponsePayload | BrowserAutomationExecuteResponse["payload"],
   ): void {
     if (!payload.ok) {
       return;
@@ -459,7 +523,7 @@ export class BrowserToolsBroker {
           browserToolsFailure({
             requestId: request.requestId,
             code: "browser_timeout",
-            message: `Browser automation timed out after ${timeoutMs}ms.`,
+            message: `The browser host did not respond within ${timeoutMs}ms. Try again or check the browser host.`,
             retryable: true,
           }),
         );
@@ -467,6 +531,7 @@ export class BrowserToolsBroker {
 
       this.pending.set(request.requestId, {
         clientId: client.id,
+        host,
         managed: request.managed === true,
         rememberAffinity: params.rememberAffinity ?? true,
         timeout,
@@ -494,6 +559,28 @@ export class BrowserToolsBroker {
       }
     });
   }
+}
+
+function matchesClient(clientIds: string | readonly string[], clientId: string): boolean {
+  return typeof clientIds === "string" ? clientIds === clientId : clientIds.includes(clientId);
+}
+
+function attachBrowserHost(
+  payload: BrowserAutomationExecuteResponse["payload"],
+  target: BrowserHostTarget,
+): BrowserToolsResponsePayload {
+  if (!payload.ok) return payload;
+  const result = payload.result;
+  if (result.command === "new_tab") {
+    return { ...payload, result: { ...result, browserHost: target } };
+  }
+  if (result.command === "list_tabs") {
+    return {
+      ...payload,
+      result: { ...result, tabs: result.tabs.map((tab) => ({ ...tab, browserHost: target })) },
+    };
+  }
+  return { ...payload, result };
 }
 
 function browserDisabled(requestId: string): BrowserToolsResponsePayload {

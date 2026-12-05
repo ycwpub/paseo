@@ -8,6 +8,50 @@ import {
 describe("evaluateLarkMessageRules", () => {
   const text = "线上支付失败排查";
 
+  test("passes raw message context to Python rules and retains deny precedence", () => {
+    const raw = { message_id: "om_alert", content: '{"level":"critical"}' };
+    const allow = {
+      id: "allow",
+      type: "python" as const,
+      script:
+        "result = message['message_id'] == 'om_alert' and '支付' in message_text and value == message_text",
+    };
+    const deny = {
+      id: "deny",
+      type: "python" as const,
+      script: "result = message_content.get('level') == 'critical'",
+    };
+    expect(evaluateLarkMessageRules([allow], [], text, undefined, raw).staticAllow).toBe(true);
+    expect(
+      resolveLarkMessageRuleDecision(
+        evaluateLarkMessageRules([allow], [deny], text, undefined, raw),
+      ).proceed,
+    ).toBe(false);
+    expect(
+      resolveLarkMessageRuleDecision(
+        evaluateLarkMessageRules([allow], [deny], text, undefined, {
+          ...raw,
+          content: '{"level":"info"}',
+        }),
+      ).proceed,
+    ).toBe(true);
+  });
+
+  test("keeps extracted Python value separate from normalized message text", () => {
+    const rule = {
+      id: "python",
+      type: "python" as const,
+      input: { type: "raw_message" as const, path: "content.text" },
+      script:
+        "result = value == 'order=ots_123' and message_text == '线上支付失败排查' and message_content['text'] == value",
+    };
+    expect(
+      evaluateLarkMessageRules([rule], [], text, undefined, {
+        content: '{"text":"order=ots_123"}',
+      }).staticAllow,
+    ).toBe(true);
+  });
+
   const rawMessage = { content: JSON.stringify({ text: "order=ots_123" }) };
   const input = { type: "raw_message" as const, path: "content.text" };
   const fieldRules: LarkSubstituteMessageRule[] = [
@@ -23,7 +67,10 @@ describe("evaluateLarkMessageRules", () => {
     const python = vi.fn((_script: string, value: string) => value === "order=ots_123");
     expect(evaluateLarkMessageRules([rule], [], text, python, rawMessage).staticAllow).toBe(true);
     if (rule.type === "python") {
-      expect(python).toHaveBeenCalledWith(rule.script, "order=ots_123");
+      expect(python).toHaveBeenCalledWith(rule.script, "order=ots_123", {
+        message: rawMessage,
+        messageText: text,
+      });
     }
   });
 

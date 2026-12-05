@@ -61,6 +61,42 @@ function event(overrides: Partial<NormalizedLarkMessageEvent> = {}): NormalizedL
 }
 
 describe("matchLarkGroupMessageProcessor", () => {
+  test("provides the same message context to Python user and conversation rules", () => {
+    const value = processor();
+    value.audienceAllowRuleGroups = [
+      {
+        id: "python",
+        conversationRules: [
+          {
+            id: "chat",
+            type: "python",
+            script:
+              "result = value == 'oc_research' and message_content.get('level') == 'critical' and '支付' in message_text",
+          },
+        ],
+        userRules: [
+          {
+            id: "user",
+            type: "python",
+            script:
+              "result = value == 'ou_alice' and message.get('message_id') == 'message-1' and '支付' in message_text",
+          },
+        ],
+      },
+    ];
+    const input = {
+      processor: value,
+      event: event({
+        rawMessage: { message_id: "message-1", content: '{"level":"critical"}' },
+      }),
+      chatName: "支付研发群",
+    };
+    expect(matchLarkGroupMessageProcessor(input)).toBe(true);
+    expect(matchLarkGroupMessageProcessor({ ...input, event: event() })).toBe(false);
+    value.audienceDenyRuleGroups = value.audienceAllowRuleGroups;
+    expect(matchLarkGroupMessageProcessor(input)).toBe(false);
+  });
+
   test.each(["realtime", "scan"])("extracts content from a normalized %s message", (source) => {
     const content = JSON.stringify({ text: "原始字符串" });
     const message = { message_id: "om_raw", chat_id: "oc_group", chat_type: "group" };

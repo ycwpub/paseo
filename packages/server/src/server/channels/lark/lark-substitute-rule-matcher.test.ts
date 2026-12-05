@@ -129,6 +129,86 @@ const directory = {
 };
 
 describe("matchLarkSubstituteMode", () => {
+  test.each(["group", "p2p"])(
+    "provides message context to Python message rules for %s",
+    (chatType) => {
+      const configured = mode({
+        audienceAllowlist: [{ id: "all", type: "all" }],
+        messageAllowlist: [
+          {
+            id: "python",
+            type: "python",
+            script:
+              "result = message.get('message_id') == 'message-1' and message_content.get('text') == '源消息' and '发布' in message_text and value == message_text",
+          },
+        ],
+      });
+      const input = {
+        modes: [configured],
+        botId: "bot-1",
+        appId: "cli_test",
+        event: {
+          ...groupEvent,
+          chatType,
+          rawMessage: { message_id: "message-1", content: '{"text":"源消息"}' },
+        },
+        directory,
+      };
+      expect(matchLarkSubstituteMode(input)).not.toBeNull();
+      expect(
+        matchLarkSubstituteMode({
+          ...input,
+          event: { ...input.event, rawMessage: { content: '{"text":"其他消息"}' } },
+        }),
+      ).toBeNull();
+      configured.messageDenylist = configured.messageAllowlist;
+      expect(matchLarkSubstituteMode(input)).toBeNull();
+    },
+  );
+
+  test("shares message context with Python audience scripts while retaining ID values", () => {
+    const configured = mode({
+      audienceAllowRuleGroups: [
+        {
+          id: "python",
+          conversationRules: [
+            {
+              id: "chat",
+              type: "python",
+              script:
+                "result = value == 'oc_group' and message_content.get('kind') == 'question' and '发布' in message_text",
+            },
+          ],
+          userRules: [
+            {
+              id: "user",
+              type: "python",
+              script:
+                "result = value == 'ou_sender' and message.get('message_id') == 'message-1' and '发布' in message_text",
+            },
+          ],
+        },
+      ],
+    });
+    const input = {
+      modes: [configured],
+      botId: "bot-1",
+      appId: "cli_test",
+      event: {
+        ...groupEvent,
+        rawMessage: { message_id: "message-1", content: '{"kind":"question"}' },
+      },
+      directory,
+    };
+    expect(matchLarkSubstituteMode(input)).not.toBeNull();
+    expect(
+      matchLarkSubstituteMode({
+        ...input,
+        event: { ...input.event, openId: "ou_other" },
+      }),
+    ).toBeNull();
+  });
+
   test("requires a group message to mention the OAuth-authorized substitute user", () => {
     expect(
       matchLarkSubstituteMode({

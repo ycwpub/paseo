@@ -182,7 +182,7 @@ function ConversationRuleRow({
         {rule.type === "python" ? (
           <Field
             label="Python 脚本"
-            hint="脚本经 stdin 接收群 chat_id 字符串到变量 value，需给 result 赋布尔值"
+            hint="message 为原始消息字典，message_content 为 content 字典，message_text 为归一化正文；value 为群 chat_id，需给 result 赋布尔值"
           >
             <FormTextInput
               value={rule.script}
@@ -476,7 +476,7 @@ function UserRuleRow({
         {rule.type === "python" ? (
           <Field
             label="Python 脚本"
-            hint="脚本经 stdin 接收发送人 open_id 字符串到变量 value，需给 result 赋布尔值"
+            hint="message 为原始消息字典，message_content 为 content 字典，message_text 为归一化正文；value 为发送人 open_id，需给 result 赋布尔值"
           >
             <FormTextInput
               value={rule.script}
@@ -912,7 +912,7 @@ function MessageRuleRow({
         {rule.type === "python" ? (
           <Field
             label="Python 脚本"
-            hint="脚本经 stdin 接收取值后的字符串到变量 value，需给 result 赋布尔值"
+            hint="message 为原始消息字典，message_content 为 content 字典，message_text 为归一化正文；value 为取值方式选定的字符串，需给 result 赋布尔值"
           >
             <FormTextInput
               value={rule.script}

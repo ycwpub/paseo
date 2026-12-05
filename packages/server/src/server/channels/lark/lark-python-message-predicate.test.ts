@@ -1,0 +1,111 @@
+import { describe, expect, test } from "vitest";
+import { evaluateLarkPythonMessagePredicate as evaluate } from "./lark-python-message-predicate.js";
+
+describe("evaluateLarkPythonMessagePredicate", () => {
+  test("provides raw message, parsed content, and exact text without replacing selected value", () => {
+    const message = {
+      message_id: "om_card",
+      content: JSON.stringify({ elements: [{ tag: "button", value: { result_id: 123 } }] }),
+      mentions: [{ id: { open_id: "ou_sender" } }],
+    };
+    const messageText = "  结算报警 {{message_text}}\n[确认报警]  ";
+    const script = [
+      "result = (",
+      "    isinstance(message, dict)",
+      "    and isinstance(message_content, dict)",
+      "    and message['message_id'] == 'om_card'",
+      "    and isinstance(message['content'], str)",
+      "    and message['mentions'][0]['id']['open_id'] == 'ou_sender'",
+      "    and message_content['elements'][0]['value']['result_id'] == 123",
+      `    and message_text == ${JSON.stringify(messageText)}`,
+      "    and value == 'ou_sender'",
+      ")",
+    ].join("\n");
+    expect(evaluate(script, "ou_sender", { message, messageText })).toBe(true);
+  });
+
+  test("accepts dictionary content without changing the original object", () => {
+    const message = { content: { text: "结算问题", nested: { enabled: true } } };
+    expect(
+      evaluate(
+        "message_content['nested']['enabled'] = False\nresult = message_content['text'] == '结算问题'",
+        "结算问题",
+        { message },
+      ),
+    ).toBe(true);
+    expect(message.content.nested.enabled).toBe(true);
+  });
+
+  test("reads API body.content when top-level content is absent", () => {
+    expect(
+      evaluate(
+        "result = 'content' not in message and isinstance(message['body']['content'], str) and message_content.get('text') == '扫描正文'",
+        "扫描正文",
+        { message: { body: { content: '{"text":"扫描正文"}' } } },
+      ),
+    ).toBe(true);
+  });
+
+  test.each([
+    ["present content", '{"text":"实时正文"}', { text: "实时正文" }],
+    ["null content", null, {}],
+    ["invalid content", "{invalid", {}],
+  ])("keeps top-level %s authoritative", (_name, content, expected) => {
+    expect(
+      evaluate(
+        `result = message_content == json.loads(${JSON.stringify(JSON.stringify(expected))})`,
+        "归一化正文",
+        { message: { content, body: { content: '{"text":"其他正文"}' } } },
+      ),
+    ).toBe(true);
+  });
+
+  test.each([
+    ["missing message", undefined],
+    ["missing content", {}],
+    ["null content", { content: null }],
+    ["invalid JSON", { content: "{invalid" }],
+    ["JSON array", { content: "[]" }],
+    ["JSON null", { content: "null" }],
+    ["JSON number", { content: "123" }],
+    ["JSON string", { content: '"正文"' }],
+    ["double-encoded object", { content: JSON.stringify('{"text":"正文"}') }],
+  ])("uses an empty content dict for %s", (_name, message) => {
+    expect(
+      evaluate(
+        "result = isinstance(message, dict) and message_content == {} and '结算' in message_text",
+        "结算问题",
+        { message },
+      ),
+    ).toBe(true);
+  });
+
+  test("preserves explicitly empty text independently of value", () => {
+    expect(
+      evaluate("result = message_text == '' and value == 'oc_group'", "oc_group", {
+        messageText: "",
+      }),
+    ).toBe(true);
+  });
+
+  test("retains invalid original content", () => {
+    expect(
+      evaluate("result = message_content == {} and message['content'] == '{invalid'", "正文", {
+        message: { content: "{invalid" },
+      }),
+    ).toBe(true);
+  });
+
+  test("retains timeouts, script errors and boolean result validation", () => {
+    expect(evaluate("while True: pass", "正文", { timeoutMs: 50 })).toBe(false);
+    expect(evaluate("result = missing_value", "正文")).toBe(false);
+    expect(evaluate("result = 'true'", "正文")).toBe(false);
+    expect(evaluate("result = '结算' in value", "结算问题")).toBe(true);
+  });
+
+  test("treats an unserializable message as a non-match", () => {
+    const message: Record<string, unknown> = {};
+    message.self = message;
+    expect(evaluate("result = True", "正文", { message })).toBe(false);
+  });
+});

@@ -7,7 +7,7 @@ import {
   type LarkPythonPredicate,
 } from "./lark-message-rule-matcher.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
-import { evaluateLarkPythonPredicate } from "./lark-python-predicate.js";
+import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
 import { getLarkSubstituteRuleLists } from "./lark-substitute-rule-lists.js";
 
 export interface MatchedLarkSubstituteMode {

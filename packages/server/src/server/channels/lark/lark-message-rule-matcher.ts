@@ -8,9 +8,9 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { resolveLarkMessageRuleInput } from "@getpaseo/protocol/messages";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
-import { evaluateLarkPythonPredicate } from "./lark-python-predicate.js";
+import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
 
-export type LarkPythonPredicate = (script: string, input: string) => boolean;
+export type LarkPythonPredicate = typeof evaluateLarkPythonPredicate;
 
 export interface LarkMessageRuleEvaluation {
   aiAllowRules: string[];
@@ -40,7 +40,10 @@ function testStaticMessageRule(
     case "regex":
       return testMessageRegex(rule.pattern, text);
     case "python":
-      return python(rule.script, text);
+      return python(rule.script, text, {
+        message: rawMessage,
+        messageText,
+      });
     case "equals":
       return text === rule.value;
     case "contains":
@@ -182,7 +185,12 @@ function matchesUserRule(
   if (botSender) return false;
   if (rule.type === "all_users") return true;
   if (rule.type === "user_open_id") return rule.openId === event.openId;
-  if (rule.type === "python") return python(rule.script, event.openId ?? "");
+  if (rule.type === "python") {
+    return python(rule.script, event.openId ?? "", {
+      message: event.rawMessage,
+      messageText: event.text,
+    });
+  }
   if (rule.openId && rule.openId === event.openId) return true;
   const user = findDirectoryUser(event, directory, appId);
   if (rule.type === "user_email") {
@@ -206,7 +214,12 @@ function matchesConversationRule(
   if (rule.type === "private") return !group && !isBotSender(event);
   if (!group) return false;
   if (rule.type === "all_groups") return true;
-  if (rule.type === "python") return python(rule.script, event.chatId);
+  if (rule.type === "python") {
+    return python(rule.script, event.chatId, {
+      message: event.rawMessage,
+      messageText: event.text,
+    });
+  }
   const chat = directory?.chats.find(
     (entry) => entry.appId === appId && entry.chatId === event.chatId,
   );

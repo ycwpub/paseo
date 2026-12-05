@@ -12,16 +12,39 @@ export function LarkTaskMessageContent({
   content: string;
   rawMessage?: Record<string, unknown> | null;
 }) {
+  const [textExpanded, setTextExpanded] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [rawExpanded, setRawExpanded] = useState(false);
   const messageBody = useMemo(
     () => formatLarkTaskMessageBody(content, rawMessage),
     [content, rawMessage],
   );
+  const toggleText = useCallback(() => setTextExpanded((current) => !current), []);
   const toggle = useCallback(() => setExpanded((current) => !current), []);
   const toggleRaw = useCallback(() => setRawExpanded((current) => !current), []);
   return (
     <View style={styles.container}>
+      <Text style={styles.label}>{"消息文本（{{message_text}}）"}</Text>
+      <Text
+        style={[styles.message, textExpanded && styles.expanded]}
+        numberOfLines={textExpanded ? undefined : 3}
+        selectable={isWeb ? undefined : textExpanded}
+        testID="lark-task-message-normalized-text"
+      >
+        {content || "（无消息文本）"}
+      </Text>
+      {content ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          style={styles.toggle}
+          aria-expanded={textExpanded}
+          onPress={toggleText}
+        >
+          {textExpanded ? "收起消息文本" : "展开消息文本"}
+        </Button>
+      ) : null}
+      <Text style={styles.label}>消息内容（content JSON）</Text>
       <Text
         style={[styles.message, expanded && styles.expanded]}
         numberOfLines={expanded ? undefined : 3}
@@ -73,6 +96,11 @@ const styles = StyleSheet.create((theme) => ({
   container: {
     gap: theme.spacing[1],
     minWidth: 0,
+  },
+  label: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
   },
   message: {
     color: theme.colors.foreground,

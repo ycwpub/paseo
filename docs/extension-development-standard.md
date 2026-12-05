@@ -370,8 +370,15 @@ original Feishu message object as JSON, and `{{message_text}}` contains normaliz
 chat, sender, context, processor-name, and Project variables are available; built-in values take
 precedence. Unknown variables fail visibly without creating an Agent. Listener, scan, and retry
 retain original message payloads, and retries retain the source chat when an API payload omits it.
+Python matching shares original `message` and decoded `message_content` dicts plus normalized
+`message_text` across message, user, and conversation rules; `value` retains each rule's target,
+including the existing `input` field extraction for message rules. The script contract is documented
+in [Lark group message processors](product-extensions/lark-group-message-processors.md).
+The feature-owned `lark-python-message-predicate.ts` prepares that context through stdin and reuses
+the existing Python execution boundary, timeout and result validation.
 New processor and substitute tasks persist the original Feishu message object. Both task pages
-display selectable formatted JSON through “查看原始消息”, independently from expandable message content.
+display normalized message text (“消息文本（{{message_text}}）”), expandable message content JSON,
+and selectable original JSON through “查看原始消息”, with independent expansion controls.
 Message content preserves card structure and button values from the original content field;
 display and fallback semantics are documented in
 [Lark group message processors](product-extensions/lark-group-message-processors.md).

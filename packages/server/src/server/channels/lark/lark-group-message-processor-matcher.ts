@@ -12,7 +12,7 @@ import {
   resolveLarkMessageRuleDecision,
   type LarkPythonPredicate,
 } from "./lark-message-rule-matcher.js";
-import { evaluateLarkPythonPredicate } from "./lark-python-predicate.js";
+import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
 import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
 
 export function getLarkGroupMessageProcessorAudience(input: {

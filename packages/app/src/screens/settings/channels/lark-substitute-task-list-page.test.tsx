@@ -263,6 +263,9 @@ describe("LarkSubstituteTaskListPage", () => {
     const rawMessage = { message_id: "om_card", content: JSON.stringify(body) };
     taskState.current.tasks = [{ ...task("card", "pending", "group_listener"), rawMessage }];
     renderTaskList();
+    expect(screen.getByTestId("lark-task-message-normalized-text").textContent).toBe(
+      taskState.current.tasks[0].content,
+    );
     expect(screen.getByTestId("lark-task-message-text").textContent).toBe(
       JSON.stringify(body, null, 2),
     );

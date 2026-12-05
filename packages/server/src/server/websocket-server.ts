@@ -190,6 +190,7 @@ const DIRECT_UPGRADE_TOKEN_TTL_MS = 30_000;
 
 export interface ExternalSocketMetadata {
   transport: "relay" | "direct_e2ee";
+  securityMode?: "protected" | "legacy";
   externalSessionKey?: string;
   relayConnectionId?: string;
   directUpgradeClientId?: string;
@@ -204,6 +205,12 @@ export interface SessionAdmission {
   scopes?: readonly string[];
   authMethod?: "local_credential" | "password" | "unprotected" | "header_bearer" | "hub" | "plugin";
   hubExecutionAgents?: HubExecutionAgents;
+}
+
+interface SocketDetachDetails {
+  code?: number;
+  reason?: unknown;
+  error?: Error;
 }
 
 interface PendingConnection {
@@ -227,6 +234,7 @@ type ImplicitlyAllowedClientAccessEntry = Omit<DaemonClientAccessEntry, "connect
 interface WebSocketConnectionIdentity {
   connectionId: string;
   transport: "direct" | "relay";
+  securityMode?: "protected" | "legacy";
   peer: "loopback" | "local_ipc" | "external";
   browserOrigin: boolean;
   host?: string;
@@ -1934,9 +1942,11 @@ export class VoiceAssistantWebSocketServer {
     connection: SessionConnection,
     hello: WSHelloMessage,
   ): void {
+    // server_info must precede codec negotiation so the peer can decode the handshake.
     this.sendToClient(ws, this.createServerInfoMessage(connection));
     const transport = this.frameSocket(ws);
     transport.enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
+    // COMPAT(frameCodecs): added in v0.20.0; older clients omit frame_codecs and stay uncompressed.
     const codecs = hello.capabilities?.[CLIENT_CAPS.frameCodecs];
     transport.codec = Array.isArray(codecs)
       ? this.frameCodecs.find((codec) => codecs.includes(codec.id))
@@ -2719,6 +2729,7 @@ export class VoiceAssistantWebSocketServer {
         usageSetting: true,
         daemonPasswordManagement: true,
         networkTunnel: true,
+        relayProtectedSecurity: true,
         connectedHosts: true,
         hostMultiplexing: true,
         connectedClients: true,
@@ -2727,7 +2738,9 @@ export class VoiceAssistantWebSocketServer {
         entityMetadata: true,
         diffSubscription: true,
         binaryChunkingV1: true,
-        frameCodecs: this.frameCodecs.map((codec) => codec.id),
+        ...(this.frameCodecs.length > 0
+          ? { frameCodecs: this.frameCodecs.map((codec) => codec.id) }
+          : {}),
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
         creationLifecycle: true,
@@ -3371,10 +3384,9 @@ export class VoiceAssistantWebSocketServer {
 
     ws.on("close", async (...args: unknown[]) => {
       if (this.handedOffTunnelSockets.has(ws)) return;
-      this.frameSockets.get(ws)?.close();
       const code = args[0];
       const reason = args[1];
-      await this.detachSocket(ws, {
+      await this.releaseSocket(ws, {
         code: typeof code === "number" ? code : undefined,
         reason,
       });
@@ -3392,8 +3404,20 @@ export class VoiceAssistantWebSocketServer {
         admission?.connectionLogger ??
         this.logger;
       log.error({ err }, "Client error");
-      await this.detachSocket(ws, { error: err });
+      await this.releaseSocket(ws, { error: err });
     });
+  }
+
+  /**
+   * Socket teardown after error or close. Frames the peer sent before the socket failed still
+   * apply, as they do uncompressed, so the session stays attached until they are delivered.
+   * Responses to them stop at the closed socket.
+   */
+  private async releaseSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
+    const transport = this.frameSockets.get(ws);
+    await transport?.flushInbound();
+    transport?.close();
+    await this.detachSocket(ws, details);
   }
 
   public resolveVoiceSpeakHandler(callerAgentId: string): VoiceSpeakHandler | null {
@@ -3404,14 +3428,7 @@ export class VoiceAssistantWebSocketServer {
     return this.voiceCallerContexts.get(callerAgentId) ?? null;
   }
 
-  private async detachSocket(
-    ws: WebSocketLike,
-    details: {
-      code?: number;
-      reason?: unknown;
-      error?: Error;
-    },
-  ): Promise<void> {
+  private async detachSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
     this.hostLinks.get(ws)?.close();
     this.hostLinks.delete(ws);
     this.connectedClientsNotifier.notify();
@@ -3775,6 +3792,9 @@ export class VoiceAssistantWebSocketServer {
       else close();
       return;
     }
+    // Mark handed off synchronously before attaching TunnelSession so subsequent
+    // binary frames (including pipelined frames on EncryptedRelaySocket) bypass
+    // WebSocketServer and FrameTransport completely.
     this.handedOffTunnelSockets.add(ws);
     this.frameSockets.delete(ws);
     this.networkTunnel.attachTunnelSocket(ws, {
@@ -4604,6 +4624,7 @@ function createWebSocketConnectionIdentity(
   return {
     connectionId: `conn_${randomUUID().replaceAll("-", "")}`,
     transport: metadata?.transport === "relay" ? "relay" : "direct",
+    ...(metadata?.securityMode ? { securityMode: metadata.securityMode } : {}),
     peer: resolveConnectionPeer(requestMetadata, metadata),
     browserOrigin: requestMetadata.origin !== undefined,
     ...(requestMetadata.host ? { host: requestMetadata.host } : {}),
@@ -4632,6 +4653,7 @@ function toConnectionLogFields(identity: WebSocketConnectionIdentity): Record<st
   return {
     connectionId: identity.connectionId,
     transport: identity.transport,
+    ...(identity.securityMode ? { securityMode: identity.securityMode } : {}),
     peer: identity.peer,
     ...(identity.host ? { host: identity.host } : {}),
     ...(identity.origin ? { origin: identity.origin } : {}),

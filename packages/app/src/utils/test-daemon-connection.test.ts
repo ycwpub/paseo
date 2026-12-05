@@ -7,9 +7,6 @@ import {
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
 import { createHostLogger } from "@/runtime/host-logger";
 
-// Transport codecs are exercised separately; these probes inject their client.
-vi.mock("@/runtime/frame-codecs", () => ({ createAppFrameCodecs: () => [] }));
-
 class FakeDaemonClient implements DaemonProbeClient {
   readonly lastError: string | null;
   private connected = false;

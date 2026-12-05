@@ -287,7 +287,7 @@ export const BrowserProxyLeaseSchema = z
     token: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/u),
     caPem: z.string().min(1).max(32_768).optional(),
   })
-  .strict();
+  .passthrough();
 export type BrowserProxyLease = z.infer<typeof BrowserProxyLeaseSchema>;
 
 const BrowserProxyLeaseRequestSchema = z.object({

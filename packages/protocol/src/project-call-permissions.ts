@@ -17,7 +17,7 @@ export const ProjectCallPermissionStringMatcherSchema = z
     type: ProjectCallPermissionMatcherTypeSchema,
     value: z.string().trim().min(1),
   })
-  .strict()
+  .passthrough()
   .superRefine((matcher, context) => {
     if (matcher.type !== "regex") return;
     try {
@@ -38,7 +38,7 @@ export const ProjectRpcPermissionRuleSchema = z
     target: ProjectCallPermissionStringMatcherSchema,
     enabled: z.boolean().optional(),
   })
-  .strict();
+  .passthrough();
 
 export const ProjectHttpPermissionRuleSchema = z
   .object({
@@ -51,7 +51,7 @@ export const ProjectHttpPermissionRuleSchema = z
     path: ProjectCallPermissionStringMatcherSchema.optional(),
     enabled: z.boolean().optional(),
   })
-  .strict();
+  .passthrough();
 
 export const ProjectToolAuditHookSchema = z
   .object({
@@ -60,7 +60,7 @@ export const ProjectToolAuditHookSchema = z
     env: z.record(z.string(), z.string()).optional(),
     timeoutMs: z.number().int().min(100).max(30_000).optional(),
   })
-  .strict();
+  .passthrough();
 
 export const ProjectToolAuditRuleSchema = z
   .object({
@@ -71,7 +71,7 @@ export const ProjectToolAuditRuleSchema = z
     parameters: ProjectCallPermissionStringMatcherSchema.optional(),
     enabled: z.boolean().optional(),
   })
-  .strict();
+  .passthrough();
 
 export const ProjectToolAuditPolicySchema = z
   .object({
@@ -80,14 +80,14 @@ export const ProjectToolAuditPolicySchema = z
     rules: z.array(ProjectToolAuditRuleSchema).optional(),
     hook: ProjectToolAuditHookSchema.optional(),
   })
-  .strict();
+  .passthrough();
 
 export const ProjectExternalProxyPolicySchema = z
   .object({
     enabled: z.boolean().optional(),
     rules: z.array(ProjectHttpPermissionRuleSchema).optional(),
   })
-  .strict();
+  .passthrough();
 
 export const ProjectCallPermissionsSchema = z
   .object({
@@ -99,7 +99,7 @@ export const ProjectCallPermissionsSchema = z
     externalProxy: ProjectExternalProxyPolicySchema.optional(),
     toolAudit: ProjectToolAuditPolicySchema.optional(),
   })
-  .strict();
+  .passthrough();
 
 export type ProjectCallPermissions = z.infer<typeof ProjectCallPermissionsSchema>;
 export type ProjectRpcPermissionRule = z.infer<typeof ProjectRpcPermissionRuleSchema>;
@@ -242,7 +242,7 @@ export const ProjectHttpsDomainOnlyTargetsSchema = z
           ),
         port: z.number().int().min(1).max(65_535),
       })
-      .strict(),
+      .passthrough(),
   )
   .max(128);
 export type ProjectHttpsDomainOnlyTargets = z.infer<typeof ProjectHttpsDomainOnlyTargetsSchema>;

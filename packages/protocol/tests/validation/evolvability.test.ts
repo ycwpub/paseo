@@ -83,11 +83,35 @@ function skillsStatus(op: Record<string, unknown>) {
 // New commands are gated by the host's advertised `supportedCommands`.
 const BROWSER_AUTOMATION_REQUEST = "|session.message|browser.automation.execute.request";
 
+// feature_paseo keeps a few wire schemas strict on purpose, mirroring the browser-automation
+// exception above:
+//  - `security.helper.*` requests must reject a caller-chosen command, destination, or password;
+//    the daemon derives those values itself, so a request that names them fails instead of running
+//    the caller's choice.
+//  - `workflow/*` enforces the v1 protocol: removed/legacy shapes and legacy Agent template
+//    variables fail instead of being ignored, so an editor never saves an ambiguous script.
+//  - `plugin.http.config.*` reuses the workflow step schemas as `custom_node` handlers, so the
+//    same v1-protocol strictness applies there.
+const FEATURE_PASEO_STRICT_PREFIXES = [
+  "|session.message|security.helper.",
+  "|session.message|workflow/",
+  "|session.message|plugin.http.config.",
+];
+
 describe("wire schemas never reject unknown keys", () => {
   it("has no strict object in any app↔daemon message", () => {
+    const intentionallyStrict = (path: string) =>
+      FEATURE_PASEO_STRICT_PREFIXES.some((prefix) => path.startsWith(prefix));
+
     const outbound = findStrictObjectPaths(WSOutboundMessageSchema);
-    expect(outbound.filter((path) => !path.startsWith(BROWSER_AUTOMATION_REQUEST))).toEqual([]);
-    expect(findStrictObjectPaths(WSInboundMessageSchema)).toEqual([]);
+    expect(
+      outbound.filter(
+        (path) => !path.startsWith(BROWSER_AUTOMATION_REQUEST) && !intentionallyStrict(path),
+      ),
+    ).toEqual([]);
+    expect(
+      findStrictObjectPaths(WSInboundMessageSchema).filter((path) => !intentionallyStrict(path)),
+    ).toEqual([]);
     expect(findStrictObjectPaths(PaseoConfigRawSchema)).toEqual([]);
   });
 

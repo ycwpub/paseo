@@ -35,7 +35,7 @@ export const SecurityHttpRequestTypeSchema = z
     port: z.number().int().min(1).max(65_535),
     path: z.string().min(1),
   })
-  .strict();
+  .passthrough();
 
 export const SecurityToolRequestTypeSchema = z
   .object({
@@ -44,7 +44,7 @@ export const SecurityToolRequestTypeSchema = z
     toolName: z.string().trim().min(1),
     parameters: z.string().optional(),
   })
-  .strict();
+  .passthrough();
 
 export const SecurityRequestTypeSchema = z.discriminatedUnion("kind", [
   SecurityHttpRequestTypeSchema,
@@ -61,7 +61,7 @@ export const SecurityHttpRequestContentSchema = z
     truncated: z.boolean(),
     redacted: z.boolean(),
   })
-  .strict();
+  .passthrough();
 
 export const SecurityRequestHistoryRecordSchema = z
   .object({
@@ -83,7 +83,7 @@ export const SecurityRequestHistoryRecordSchema = z
     hookStatus: z.enum(["not_run", "allowed", "denied", "failed"]).optional(),
     durationMs: z.number().int().nonnegative(),
   })
-  .strict();
+  .passthrough();
 
 export const SecurityRequestTypeSummarySchema = z
   .object({
@@ -94,7 +94,7 @@ export const SecurityRequestTypeSummarySchema = z
     latestProjectName: z.string().min(1).nullable(),
     latestAllowed: z.boolean(),
   })
-  .strict();
+  .passthrough();
 
 export const SecurityRequestHistoryListRequestSchema = z.object({
   type: z.literal("security.request_history.list.request"),
@@ -132,7 +132,7 @@ export const SecurityRequestHistoryListResponseSchema = z.object({
       retentionDays: z.number().int().positive(),
       error: z.string().nullable(),
     })
-    .strict(),
+    .passthrough(),
 });
 
 export const SecurityRequestHistoryDeleteResponseSchema = z.object({
@@ -143,7 +143,7 @@ export const SecurityRequestHistoryDeleteResponseSchema = z.object({
       deletedCount: z.number().int().nonnegative(),
       error: z.string().nullable(),
     })
-    .strict(),
+    .passthrough(),
 });
 
 export type SecurityRequestHistoryKind = z.infer<typeof SecurityRequestHistoryKindSchema>;

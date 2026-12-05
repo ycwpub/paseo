@@ -12,7 +12,7 @@ function createHarness(autoArchiveAgent: boolean) {
     getAgent: vi.fn(() => ({ id: "agent-1", cwd: "/repo", lifecycle: "idle" })),
     hasInFlightRun: vi.fn(() => false),
     clearAgentAttention: vi.fn(async () => undefined),
-    archiveAgent: vi.fn(async () => ({ archivedAt })),
+    archiveAgentForClient: vi.fn(async () => ({ archivedAt })),
   } as unknown as AgentManager;
   const agentStorage = {
     get: vi.fn(async () => ({
@@ -52,7 +52,7 @@ describe("archiveLarkSubstituteAgentForTask", () => {
       ...harness,
     });
 
-    expect(harness.agentManager.archiveAgent).not.toHaveBeenCalled();
+    expect(harness.agentManager.archiveAgentForClient).not.toHaveBeenCalled();
   });
 
   test("archives the completed substitute agent when enabled", async () => {
@@ -64,12 +64,14 @@ describe("archiveLarkSubstituteAgentForTask", () => {
       ...harness,
     });
 
-    expect(harness.agentManager.archiveAgent).toHaveBeenCalledWith("agent-1");
+    expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledWith("agent-1");
   });
 
   test("does not fail the completed task when archiving fails", async () => {
     const harness = createHarness(true);
-    vi.mocked(harness.agentManager.archiveAgent).mockRejectedValue(new Error("archive failed"));
+    vi.mocked(harness.agentManager.archiveAgentForClient).mockRejectedValue(
+      new Error("archive failed"),
+    );
     const warn = vi.spyOn(harness.logger, "warn");
 
     await expect(

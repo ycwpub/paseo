@@ -8,7 +8,6 @@ import type {
   LarkDirectoryUser,
   LarkGroupMessageProcessor,
 } from "@getpaseo/protocol/messages";
-import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
@@ -49,6 +48,8 @@ import {
   LarkGroupMessageProcessorRulesFields,
   LarkGroupMessageProcessorPromptHelp,
 } from "./lark-group-message-processor-rules-fields";
+import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
+import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -56,28 +57,6 @@ function optionDisplay<T extends string>(
 ) {
   const option = options.find((entry) => entry.value === value);
   return option ? { label: option.label, description: option.description } : null;
-}
-
-function buildProviderOptions(
-  entries: readonly ProviderSnapshotEntry[],
-): SelectFieldOption<string>[] {
-  return entries
-    .filter((entry) => entry.enabled !== false)
-    .map((entry) => ({
-      id: entry.provider,
-      value: entry.provider,
-      label: entry.label ?? entry.provider,
-      description: entry.description ?? entry.provider,
-    }));
-}
-
-function buildModelOptions(models: readonly AgentModelDefinition[]): SelectFieldOption<string>[] {
-  return models.map((model) => ({
-    id: model.id,
-    value: model.id,
-    label: model.label,
-    description: model.description ?? model.id,
-  }));
 }
 
 function buildTargetOptions(
@@ -251,7 +230,17 @@ export function LarkGroupMessageProcessorEditor({
     setForm((current) => ({ ...current, cwd }));
   }, []);
   const updateProvider = useCallback((provider: string) => {
-    setForm((current) => ({ ...current, provider, model: "" }));
+    setForm((current) =>
+      current.provider === provider
+        ? current
+        : {
+            ...current,
+            provider,
+            model: "",
+            modeId: null,
+            thinkingOptionId: null,
+          },
+    );
   }, []);
   const updateTargetSelection = useCallback((targetSelection: string) => {
     setForm((current) => ({ ...current, targetSelection }));
@@ -273,7 +262,21 @@ export function LarkGroupMessageProcessorEditor({
     },
     [newProjectNameEdited, updateText],
   );
-  const updateModel = useCallback((model: string) => updateText("model", model), [updateText]);
+  const updateModel = useCallback((model: string) => {
+    setForm((current) =>
+      current.model === model ? current : { ...current, model, thinkingOptionId: null },
+    );
+  }, []);
+  const updateModeId = useCallback((modeId: string | null) => {
+    setForm((current) => ({ ...current, modeId }));
+  }, []);
+  const updateThinkingOptionId = useCallback((thinkingOptionId: string | null) => {
+    setForm((current) => ({ ...current, thinkingOptionId }));
+  }, []);
+  const updateAutoArchiveAgent = useCallback(
+    (value: boolean) => updateBoolean("autoArchiveAgent", value),
+    [updateBoolean],
+  );
   const save = useCallback(async () => {
     let createdProjectId: string | null = null;
     try {
@@ -378,6 +381,16 @@ export function LarkGroupMessageProcessorEditor({
           emptyText="该提供方暂无模型"
           disabled={!form.provider}
           searchable
+        />
+        <LarkAgentSettingsFields
+          providerEntry={selectedProvider}
+          model={form.model || null}
+          modeId={form.modeId}
+          thinkingOptionId={form.thinkingOptionId}
+          autoArchiveAgent={form.autoArchiveAgent}
+          onModeChange={updateModeId}
+          onThinkingChange={updateThinkingOptionId}
+          onAutoArchiveChange={updateAutoArchiveAgent}
         />
         <SelectField
           label="助手或团队"
@@ -493,12 +506,6 @@ export function LarkGroupMessageProcessorEditor({
           keyboardType="number-pad"
         />
         <LarkGroupMessageProcessorPromptHelp />
-        <ProcessorSwitchRow
-          label="回答后自动归档 Agent"
-          field="autoArchiveAgent"
-          value={form.autoArchiveAgent}
-          update={updateBoolean}
-        />
         {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
         <Button variant="default" loading={processors.isMutating} onPress={savePressed}>
           {processor ? "保存修改" : "创建群消息处理器"}

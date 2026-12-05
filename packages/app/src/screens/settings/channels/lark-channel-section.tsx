@@ -31,7 +31,7 @@ import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useTeams } from "@/hooks/use-teams";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { useProjects } from "@/hooks/use-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -39,7 +39,14 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
+import {
+  buildProviderOptions,
+  buildModelOptions,
+  buildModeOptions,
+  buildThinkingOptions,
+  getDefaultModeId,
+  getDefaultThinkingOptionId,
+} from "./lark-agent-options";
 import { type UseLarkChannelResult, useLarkChannel } from "./use-lark-channel";
 import { useLarkBotDirectoryChatHydration } from "./use-lark-directory-chat-hydration";
 import {
@@ -1077,63 +1084,6 @@ function AuthorizedUsersCard(props: {
         )}
       </View>
     </SettingsSection>
-  );
-}
-
-function buildProviderOptions(entries: ProviderSnapshotEntry[]): SelectFieldOption<string>[] {
-  return entries
-    .filter((entry) => entry.enabled !== false)
-    .map((entry) => ({
-      id: entry.provider,
-      value: entry.provider,
-      label: entry.label ?? entry.provider,
-      description: entry.description ?? entry.provider,
-    }));
-}
-
-function buildModelOptions(models: AgentModelDefinition[]): SelectFieldOption<string>[] {
-  return models.map((m) => ({
-    id: m.id,
-    value: m.id,
-    label: m.label,
-    description: m.description ?? m.id,
-  }));
-}
-
-function buildModeOptions(
-  modes: NonNullable<ProviderSnapshotEntry["modes"]>,
-): SelectFieldOption<string>[] {
-  return modes.map((mode) => ({
-    id: mode.id,
-    value: mode.id,
-    label: formatAgentModeLabel(mode),
-    description: mode.description ?? mode.id,
-  }));
-}
-
-function buildThinkingOptions(model: AgentModelDefinition | null): SelectFieldOption<string>[] {
-  return (model?.thinkingOptions ?? []).map((option) => ({
-    id: option.id,
-    value: option.id,
-    label: formatThinkingOptionLabel(option),
-    description: option.description ?? option.id,
-  }));
-}
-
-function getDefaultModeId(entry: ProviderSnapshotEntry | null): string | null {
-  const modes = entry?.modes ?? [];
-  if (entry?.defaultModeId && modes.some((mode) => mode.id === entry.defaultModeId)) {
-    return entry.defaultModeId;
-  }
-  return modes[0]?.id ?? null;
-}
-
-function getDefaultThinkingOptionId(model: AgentModelDefinition | null): string | null {
-  return (
-    model?.defaultThinkingOptionId ??
-    model?.thinkingOptions?.find((option) => option.isDefault)?.id ??
-    model?.thinkingOptions?.[0]?.id ??
-    null
   );
 }
 

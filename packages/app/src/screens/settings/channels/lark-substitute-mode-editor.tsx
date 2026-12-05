@@ -9,7 +9,6 @@ import type {
   LarkSubstituteMode,
 } from "@getpaseo/protocol/messages";
 import { DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT } from "@getpaseo/protocol/messages";
-import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import {
@@ -59,6 +58,8 @@ import {
 import { findLarkProjectIdByCwd } from "./lark-project-binding";
 import { useLarkSubstituteModes } from "./use-lark-substitute-modes";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
+import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
+import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 
 const EMPTY_USERS: LarkDirectoryUser[] = [];
 const EMPTY_CHATS: LarkDirectoryChat[] = [];
@@ -116,26 +117,6 @@ function buildTargetOptions(
       description: "团队",
     })),
   ];
-}
-
-function buildProviderOptions(entries: ProviderSnapshotEntry[]): SelectFieldOption<string>[] {
-  return entries
-    .filter((entry) => entry.enabled !== false)
-    .map((entry) => ({
-      id: entry.provider,
-      value: entry.provider,
-      label: entry.label ?? entry.provider,
-      description: entry.description ?? entry.provider,
-    }));
-}
-
-function buildModelOptions(models: AgentModelDefinition[]): SelectFieldOption<string>[] {
-  return models.map((model) => ({
-    id: model.id,
-    value: model.id,
-    label: model.label,
-    description: model.description ?? model.id,
-  }));
 }
 
 function buildProjectOptions(
@@ -279,9 +260,37 @@ function useSubstituteModeForm(
     [updateField],
   );
   const setProvider = useCallback((value: string) => {
-    setForm((current) => ({ ...current, provider: value, model: null }));
+    setForm((current) =>
+      current.provider === value
+        ? current
+        : {
+            ...current,
+            provider: value,
+            model: null,
+            modeId: null,
+            thinkingOptionId: null,
+          },
+    );
   }, []);
-  const setModel = useCallback((value: string) => updateField("model", value), [updateField]);
+  const setModel = useCallback((value: string) => {
+    setForm((current) =>
+      current.model === value
+        ? current
+        : {
+            ...current,
+            model: value,
+            thinkingOptionId: null,
+          },
+    );
+  }, []);
+  const setModeId = useCallback(
+    (value: string | null) => updateField("modeId", value),
+    [updateField],
+  );
+  const setThinkingOptionId = useCallback(
+    (value: string | null) => updateField("thinkingOptionId", value),
+    [updateField],
+  );
   const setCwd = useCallback((value: string) => updateField("cwd", value), [updateField]);
   return {
     form,
@@ -316,6 +325,8 @@ function useSubstituteModeForm(
     setTargetSelection,
     setProvider,
     setModel,
+    setModeId,
+    setThinkingOptionId,
     setCwd,
   };
 }
@@ -705,19 +716,6 @@ export function LarkSubstituteModeEditor({
               />
             </Field>
           </View>
-          <View style={styles.switchRow}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>回答后自动归档 Agent</Text>
-              <Text style={settingsStyles.rowHint}>
-                Agent 完成回答或判断无需回答后自动归档；处理或回复失败时保留 Agent，方便排查。
-              </Text>
-            </View>
-            <Switch
-              value={form.autoArchiveAgent}
-              onValueChange={controller.setAutoArchiveAgent}
-              accessibilityLabel="回答后自动归档 Agent"
-            />
-          </View>
           <Text style={settingsStyles.rowTitle}>生效时间段（留空表示全天）</Text>
           <View style={styles.inlineFields}>
             <WeekdayMultiSelectField value={form.weekdays} onChange={controller.setWeekdays} />
@@ -797,6 +795,16 @@ export function LarkSubstituteModeEditor({
             emptyText="该提供方暂无模型"
             searchable
             disabled={!form.provider}
+          />
+          <LarkAgentSettingsFields
+            providerEntry={providerEntry}
+            model={form.model}
+            modeId={form.modeId}
+            thinkingOptionId={form.thinkingOptionId}
+            autoArchiveAgent={form.autoArchiveAgent}
+            onModeChange={controller.setModeId}
+            onThinkingChange={controller.setThinkingOptionId}
+            onAutoArchiveChange={controller.setAutoArchiveAgent}
           />
           <SelectField
             label="助手或团队"

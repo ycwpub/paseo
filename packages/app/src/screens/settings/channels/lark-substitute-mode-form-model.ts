@@ -65,6 +65,8 @@ export interface LarkSubstituteModeFormState {
   targetSelection: string;
   provider: string | null;
   model: string | null;
+  modeId: string | null;
+  thinkingOptionId: string | null;
   cwd: string;
 }
 
@@ -152,6 +154,8 @@ function createDefaultFormState(
     targetSelection: getTargetSelection(initialTarget),
     provider: initialTarget.provider ?? null,
     model: initialTarget.model ?? null,
+    modeId: initialTarget.modeId ?? null,
+    thinkingOptionId: initialTarget.thinkingOptionId ?? null,
     cwd: initialTarget.cwd ?? "",
   };
 }
@@ -238,11 +242,16 @@ function createTimeFields(
 
 function createTargetFields(
   target: LarkChannelTarget,
-): Pick<LarkSubstituteModeFormState, "targetSelection" | "provider" | "model" | "cwd"> {
+): Pick<
+  LarkSubstituteModeFormState,
+  "targetSelection" | "provider" | "model" | "modeId" | "thinkingOptionId" | "cwd"
+> {
   return {
     targetSelection: getTargetSelection(target),
     provider: target.provider ?? null,
     model: target.model ?? null,
+    modeId: target.modeId ?? null,
+    thinkingOptionId: target.thinkingOptionId ?? null,
     cwd: target.cwd ?? "",
   };
 }
@@ -315,6 +324,8 @@ function buildTarget(form: LarkSubstituteModeFormState): LarkChannelTarget {
   const common = {
     provider: form.provider,
     model: form.model,
+    modeId: form.modeId,
+    thinkingOptionId: form.thinkingOptionId,
     cwd: form.cwd.trim(),
     workspaceId: null,
   };

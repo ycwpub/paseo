@@ -37,6 +37,18 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test.each([true, false])("preserves Agent controls and archive choice %s on edit", (archive) => {
+    const processor = storedProcessor();
+    processor.target = { ...processor.target, modeId: "read-only", thinkingOptionId: "high" };
+    processor.autoArchiveAgent = archive;
+    const form = formFromProcessor(processor, []);
+    expect(form).toMatchObject({ modeId: "read-only", thinkingOptionId: "high" });
+    expect(saveForm(form)).toMatchObject({
+      target: { modeId: "read-only", thinkingOptionId: "high" },
+      autoArchiveAgent: archive,
+    });
+  });
+
   test("starts new processors at ten rounds with the shared safe reply prompt", () => {
     const form = validForm();
     expect(form.maxBotDialogueRounds).toBe("10");

@@ -31,6 +31,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
 import type { LarkChannelTransport } from "./lark-channel-transport.js";
+import { LARK_SUBSTITUTE_SKIP_ANSWER } from "./lark-private-substitute-answer.js";
 
 function makeAgent(
   id: string,
@@ -127,8 +128,9 @@ describe("LarkChannelService", () => {
       getAgent: vi.fn((agentId: string) => agents.get(agentId) ?? makeAgent(agentId, "idle")),
       tryRunOutOfBand: vi.fn(() => false),
       hasInFlightRun: vi.fn(() => false),
+      reloadStalePluginSession: vi.fn(async () => undefined),
       clearAgentAttention: vi.fn(async () => undefined),
-      archiveAgent: vi.fn(async (agentId: string) => {
+      archiveAgentForClient: vi.fn(async (agentId: string) => {
         const archivedAt = "2026-09-09T00:00:00.000Z";
         archivedAtByAgent.set(agentId, archivedAt);
         return { archivedAt };
@@ -1590,87 +1592,130 @@ describe("LarkChannelService", () => {
     );
   });
 
-  test("creates one group-processor task for a human message and replies in its topic", async () => {
-    const harness = createHarness();
-    const rawMessage = {
-      message_id: "om_group_processor",
-      content: '{"text":"请问发布失败如何排查？"}',
-    };
-    const processor = harness.service.createGroupMessageProcessor({
-      name: "研发群自动答疑",
-      enabled: true,
-      botId: harness.botId,
-      realtime: { enabled: true, delaySeconds: 0 },
-      scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
-      context: { previousMessageCount: 0, followingMessageCount: 0 },
-      replyPrompt: "直接回答当前问题",
-      autoArchiveAgent: true,
-      target: {
-        kind: "workspace",
-        provider: "claude",
-        model: null,
-        cwd: "/repo",
-        workspaceId: null,
-        projectId: null,
-      },
-    });
+  test.each([
+    { autoArchiveAgent: true, outcome: "completed" },
+    { autoArchiveAgent: false, outcome: "completed" },
+    { autoArchiveAgent: true, outcome: "processing" },
+    { autoArchiveAgent: true, outcome: "reply" },
+    { autoArchiveAgent: true, outcome: "skipped" },
+  ])(
+    "creates one group-processor task for a human message and replies in its topic ($outcome, archive $autoArchiveAgent)",
+    async ({ autoArchiveAgent, outcome }) => {
+      const harness = createHarness();
+      const rawMessage = {
+        message_id: "om_group_processor",
+        content: '{"text":"请问发布失败如何排查？"}',
+      };
+      const processor = harness.service.createGroupMessageProcessor({
+        name: "研发群自动答疑",
+        enabled: true,
+        botId: harness.botId,
+        realtime: { enabled: true, delaySeconds: 0 },
+        scan: {
+          enabled: false,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
+        },
+        context: { previousMessageCount: 0, followingMessageCount: 0 },
+        replyPrompt: "直接回答当前问题",
+        autoArchiveAgent,
+        target: {
+          kind: "workspace",
+          provider: "claude",
+          model: null,
+          modeId: "read-only",
+          thinkingOptionId: "high",
+          cwd: "/repo",
+          workspaceId: null,
+          projectId: null,
+        },
+      });
 
-    await harness.service.handleIncomingEvent(harness.botId, {
-      eventId: "evt_group_processor",
-      rawMessage,
-      messageId: "om_group_processor",
-      chatId: "oc_1",
-      chatType: "group",
-      threadId: null,
-      rootMessageId: null,
-      openId: "ou_1",
-      unionId: null,
-      senderType: "user",
-      senderAppId: null,
-      displayName: "Alice",
-      topicName: "发布问题",
-      text: "请问发布失败如何排查？",
-      createTime: Date.now(),
-      mentions: [],
-    } satisfies NormalizedLarkMessageEvent);
-    await harness.service.handleIncomingEvent(harness.botId, {
-      eventId: "evt_group_processor_scan",
-      messageId: "om_group_processor",
-      chatId: "oc_1",
-      chatType: "group",
-      threadId: null,
-      rootMessageId: null,
-      openId: "ou_1",
-      unionId: null,
-      senderType: "user",
-      senderAppId: null,
-      displayName: "Alice",
-      topicName: "发布问题",
-      text: "请问发布失败如何排查？",
-      createTime: Date.now(),
-      mentions: [],
-    } satisfies NormalizedLarkMessageEvent);
+      await harness.service.handleIncomingEvent(harness.botId, {
+        eventId: "evt_group_processor",
+        rawMessage,
+        messageId: "om_group_processor",
+        chatId: "oc_1",
+        chatType: "group",
+        threadId: null,
+        rootMessageId: null,
+        openId: "ou_1",
+        unionId: null,
+        senderType: "user",
+        senderAppId: null,
+        displayName: "Alice",
+        topicName: "发布问题",
+        text: "请问发布失败如何排查？",
+        createTime: Date.now(),
+        mentions: [],
+      } satisfies NormalizedLarkMessageEvent);
+      await harness.service.handleIncomingEvent(harness.botId, {
+        eventId: "evt_group_processor_scan",
+        messageId: "om_group_processor",
+        chatId: "oc_1",
+        chatType: "group",
+        threadId: null,
+        rootMessageId: null,
+        openId: "ou_1",
+        unionId: null,
+        senderType: "user",
+        senderAppId: null,
+        displayName: "Alice",
+        topicName: "发布问题",
+        text: "请问发布失败如何排查？",
+        createTime: Date.now(),
+        mentions: [],
+      } satisfies NormalizedLarkMessageEvent);
 
-    const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
-    expect(tasks).toHaveLength(1);
-    const task = tasks[0]!;
-    expect(task).toMatchObject({ status: "running", source: "listener", rawMessage });
-    expect(harness.createAgent).toHaveBeenCalledTimes(1);
+      const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
+      expect(tasks).toHaveLength(1);
+      const task = tasks[0]!;
+      expect(task).toMatchObject({ status: "running", source: "listener", rawMessage });
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
+      expect(harness.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          config: expect.objectContaining({ modeId: "read-only", thinkingOptionId: "high" }),
+        }),
+      );
 
-    harness.lastMessages.set("agent-created", "请先检查发布日志和变更记录。");
-    await harness.emitAgentState("agent-created", "running");
-    await harness.emitAgentState("agent-created", "idle");
+      harness.lastMessages.set(
+        "agent-created",
+        outcome === "skipped" ? LARK_SUBSTITUTE_SKIP_ANSWER : "请先检查发布日志和变更记录。",
+      );
+      if (outcome === "reply") {
+        vi.mocked(harness.adapter.replyToMessageInThread).mockRejectedValue(
+          new Error("reply failed"),
+        );
+      }
+      await harness.emitAgentState("agent-created", "running");
+      if (outcome === "processing") {
+        await harness.emitAgentState("agent-created", "error");
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]).toMatchObject({
+          status: "failed",
+          failureStage: "processing",
+        });
+        expect(harness.agentManager.archiveAgentForClient).not.toHaveBeenCalled();
+        return;
+      }
+      await harness.emitAgentState("agent-created", "idle");
 
-    expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
-      expect.anything(),
-      "om_group_processor",
-      "请先检查发布日志和变更记录。",
-    );
-    expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]).toMatchObject({
-      status: "completed",
-      agentId: "agent-created",
-    });
-  });
+      if (outcome !== "skipped") {
+        expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
+          expect.anything(),
+          "om_group_processor",
+          "请先检查发布日志和变更记录。",
+        );
+      }
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]).toMatchObject({
+        status: outcome === "reply" ? "failed" : outcome,
+        agentId: "agent-created",
+      });
+      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(
+        autoArchiveAgent && outcome !== "reply" ? 1 : 0,
+      );
+    },
+  );
 
   test("does not create group-processor tasks for bot-authored messages", async () => {
     const harness = createHarness();
@@ -3116,7 +3161,7 @@ describe("LarkChannelService", () => {
         error: null,
       }),
     ]);
-    expect(harness.agentManager.archiveAgent).toHaveBeenCalledWith("agent-created");
+    expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledWith("agent-created");
 
     privateMessages = [
       {
@@ -3160,7 +3205,7 @@ describe("LarkChannelService", () => {
       "om_forwarded_private_question",
       '<at user_id="ou_private_peer"></at> 【代授权用户回复】第二个问题的回答。',
     );
-    expect(harness.agentManager.archiveAgent).toHaveBeenCalledTimes(2);
+    expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2);
   });
 
   test.each(["plan", "question"] as const)(
@@ -3409,7 +3454,7 @@ describe("LarkChannelService", () => {
         error: null,
       }),
     ]);
-    expect(harness.agentManager.archiveAgent).toHaveBeenCalledWith("agent-created");
+    expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledWith("agent-created");
   });
 
   test("combines OAuth identity fields with the cached directory identity", async () => {
@@ -4105,7 +4150,7 @@ describe("LarkChannelService", () => {
       agentId: "agent-created",
       rootMessageId: "om_new_substitute_topic",
     });
-    expect(harness.agentManager.archiveAgent).not.toHaveBeenCalled();
+    expect(harness.agentManager.archiveAgentForClient).not.toHaveBeenCalled();
   });
 
   test("reuses one Agent session for later substitute replies in the same group", async () => {
@@ -4193,135 +4238,147 @@ describe("LarkChannelService", () => {
     );
   });
 
-  test("uses an independent substitute mode target and question policies", async () => {
-    const harness = createHarness();
-    const rawMessage = {
-      message_id: "om_independent_substitute",
-      content: '{"text":"@张三 如何发布？"}',
-    };
-    vi.mocked(harness.adapter.listChatBots).mockResolvedValue([
-      { openId: "ou_reviewer", name: "Reviewer" },
-    ]);
-    harness.service.createSubstituteMode({
-      name: "研发替身",
-      enabled: true,
-      botId: harness.botId,
-      privateScan: {
+  test.each([true, false])(
+    "uses an independent substitute mode target and question policies (archive %s)",
+    async (autoArchiveAgent) => {
+      const harness = createHarness();
+      const rawMessage = {
+        message_id: "om_independent_substitute",
+        content: '{"text":"@张三 如何发布？"}',
+      };
+      vi.mocked(harness.adapter.listChatBots).mockResolvedValue([
+        { openId: "ou_reviewer", name: "Reviewer" },
+      ]);
+      harness.service.createSubstituteMode({
+        name: "研发替身",
         enabled: true,
-        intervalMinutes: 30,
-        lookbackMinutes: 60,
-        excludeRecentMinutes: 20,
-      },
-      groupScan: {
-        enabled: false,
-        intervalMinutes: 30,
-        lookbackMinutes: 60,
-        excludeRecentMinutes: 10,
-      },
-      disclosure: { enabled: true, prompt: "【AI 协助回答】" },
-      customPrompt: "回答前先核对发布规范",
-      delaySeconds: 0,
-      autoArchiveAgent: true,
-      activeTimeRanges: [],
-      allowlist: [
-        {
-          id: "allow-group",
-          type: "group",
-          chatId: "oc_1",
-          groupId: null,
-          name: "研发群",
+        botId: harness.botId,
+        privateScan: {
+          enabled: true,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 20,
         },
-        {
-          id: "allow-question",
-          type: "question_type",
-          description: "研发和代码问题",
+        groupScan: {
+          enabled: false,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
         },
-      ],
-      denylist: [
-        {
-          id: "deny-question",
-          type: "question_type",
-          description: "人事和薪酬问题",
+        disclosure: { enabled: true, prompt: "【AI 协助回答】" },
+        customPrompt: "回答前先核对发布规范",
+        delaySeconds: 0,
+        autoArchiveAgent,
+        activeTimeRanges: [],
+        allowlist: [
+          {
+            id: "allow-group",
+            type: "group",
+            chatId: "oc_1",
+            groupId: null,
+            name: "研发群",
+          },
+          {
+            id: "allow-question",
+            type: "question_type",
+            description: "研发和代码问题",
+          },
+        ],
+        denylist: [
+          {
+            id: "deny-question",
+            type: "question_type",
+            description: "人事和薪酬问题",
+          },
+        ],
+        target: {
+          kind: "workspace",
+          provider: "aiden_codex",
+          model: "gpt-5.5",
+          cwd: "/replacement-project",
+          modeId: "read-only",
+          thinkingOptionId: "high",
+          workspaceId: null,
         },
-      ],
-      target: {
-        kind: "workspace",
-        provider: "aiden_codex",
-        model: "gpt-5.5",
-        cwd: "/replacement-project",
-        workspaceId: null,
-      },
-    });
+      });
 
-    await harness.service.handleIncomingEvent(harness.botId, {
-      eventId: "evt_independent_substitute",
-      rawMessage,
-      messageId: "om_independent_substitute",
-      chatId: "oc_1",
-      chatType: "group",
-      threadId: "omt_substitute",
-      rootMessageId: "om_root",
-      openId: "ou_1",
-      unionId: null,
-      displayName: "Alice",
-      topicName: "发布问题",
-      text: "@张三 如何发布？",
-      createTime: 1767226200000,
-      mentions: [
-        {
-          key: "@_user_1",
-          name: "张三",
-          openId: "ou_substitute",
-          userId: null,
-          appId: null,
-          idType: "open_id",
-        },
-      ],
-    } satisfies NormalizedLarkMessageEvent);
-
-    expect(harness.createAgent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "aiden_codex",
-        cwd: "/replacement-project",
-        config: expect.objectContaining({ model: "gpt-5.5" }),
-      }),
-    );
-    expect(harness.adapter.addBotToChat).not.toHaveBeenCalled();
-    expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
-    expect(harness.adapter.replyInThread).not.toHaveBeenCalled();
-    const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls.at(-1)?.[1];
-    expect(prompt).toContain("Additional substitute instruction: 回答前先核对发布规范");
-    expect(prompt).toContain("<allow>研发和代码问题</allow>");
-    expect(prompt).toContain("<deny>人事和薪酬问题</deny>");
-    expect(harness.service.listSubstituteTasks()).toEqual([
-      expect.objectContaining({
-        source: "group_listener",
-        status: "running",
-        messageId: "om_independent_substitute",
+      await harness.service.handleIncomingEvent(harness.botId, {
+        eventId: "evt_independent_substitute",
         rawMessage,
-        agentId: "agent-created",
-      }),
-    ]);
+        messageId: "om_independent_substitute",
+        chatId: "oc_1",
+        chatType: "group",
+        threadId: "omt_substitute",
+        rootMessageId: "om_root",
+        openId: "ou_1",
+        unionId: null,
+        displayName: "Alice",
+        topicName: "发布问题",
+        text: "@张三 如何发布？",
+        createTime: 1767226200000,
+        mentions: [
+          {
+            key: "@_user_1",
+            name: "张三",
+            openId: "ou_substitute",
+            userId: null,
+            appId: null,
+            idType: "open_id",
+          },
+        ],
+      } satisfies NormalizedLarkMessageEvent);
 
-    harness.lastMessages.set("agent-created", "发布前已核对。");
-    await harness.emitAgentState("agent-created", "running");
-    await harness.emitAgentState("agent-created", "idle");
-    expect(harness.adapter.addBotToChat).toHaveBeenCalledWith(
-      expect.objectContaining({ appId: "cli_test" }),
-      "oc_1",
-      "cli_test",
-      "u-token",
-    );
-    expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
-      expect.anything(),
-      "om_root",
-      "【AI 协助回答】发布前已核对。",
-    );
-    expect(harness.service.listSubstituteTasks()[0]).toEqual(
-      expect.objectContaining({ status: "completed" }),
-    );
-    expect(harness.agentManager.archiveAgent).toHaveBeenCalledWith("agent-created");
-  });
+      expect(harness.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "aiden_codex",
+          cwd: "/replacement-project",
+          config: expect.objectContaining({
+            model: "gpt-5.5",
+            modeId: "read-only",
+            thinkingOptionId: "high",
+          }),
+        }),
+      );
+      expect(harness.adapter.addBotToChat).not.toHaveBeenCalled();
+      expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+      expect(harness.adapter.replyInThread).not.toHaveBeenCalled();
+      expect(harness.service.listSubstituteTasks()[0]?.error).toBeNull();
+      const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls.at(-1)?.[1];
+      expect(prompt).toContain("Additional substitute instruction: 回答前先核对发布规范");
+      expect(prompt).toContain("<allow>研发和代码问题</allow>");
+      expect(prompt).toContain("<deny>人事和薪酬问题</deny>");
+      expect(harness.service.listSubstituteTasks()).toEqual([
+        expect.objectContaining({
+          source: "group_listener",
+          status: "running",
+          messageId: "om_independent_substitute",
+          rawMessage,
+          agentId: "agent-created",
+        }),
+      ]);
+
+      harness.lastMessages.set("agent-created", "发布前已核对。");
+      await harness.emitAgentState("agent-created", "running");
+      await harness.emitAgentState("agent-created", "idle");
+      expect(harness.adapter.addBotToChat).toHaveBeenCalledWith(
+        expect.objectContaining({ appId: "cli_test" }),
+        "oc_1",
+        "cli_test",
+        "u-token",
+      );
+      expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
+        expect.anything(),
+        "om_root",
+        "【AI 协助回答】发布前已核对。",
+      );
+      expect(harness.service.listSubstituteTasks()[0]).toEqual(
+        expect.objectContaining({ status: "completed" }),
+      );
+      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(
+        autoArchiveAgent ? 1 : 0,
+      );
+    },
+  );
 
   test("records realtime substitute listener failures in the task list", async () => {
     const harness = createHarness();

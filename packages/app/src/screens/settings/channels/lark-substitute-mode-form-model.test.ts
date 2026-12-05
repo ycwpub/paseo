@@ -47,6 +47,31 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test.each([true, false])("preserves Agent controls and archive choice %s on edit", (archive) => {
+    const mode = storedMode();
+    mode.target = { ...mode.target, modeId: "read-only", thinkingOptionId: "high" };
+    mode.autoArchiveAgent = archive;
+    const form = createSubstituteModeFormState(mode, [testBot]);
+    expect(form).toMatchObject({ modeId: "read-only", thinkingOptionId: "high" });
+    expect(saveForm(form)).toMatchObject({
+      target: { modeId: "read-only", thinkingOptionId: "high" },
+      autoArchiveAgent: archive,
+    });
+  });
+
+  test("inherits bot Agent controls for a new substitute without changing archive default", () => {
+    const bot = {
+      ...testBot,
+      target: { ...storedMode().target, modeId: "safe", thinkingOptionId: "low" },
+    };
+    const form = createSubstituteModeFormState(null, [bot]);
+    expect(form).toMatchObject({
+      modeId: "safe",
+      thinkingOptionId: "low",
+      autoArchiveAgent: false,
+    });
+  });
+
   test("starts new modes at ten rounds and saves the numeric limit", () => {
     const form = validForm();
     expect(form.maxBotDialogueRounds).toBe("10");

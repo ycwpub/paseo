@@ -46,6 +46,8 @@ export interface ProcessorForm extends ProcessorRuleFields {
   cwd: string;
   provider: string;
   model: string;
+  modeId: string | null;
+  thinkingOptionId: string | null;
   targetSelection: string;
 }
 
@@ -89,6 +91,8 @@ function targetFormValues(target: LarkChannelTarget | null) {
     cwd: target?.cwd ?? "",
     provider: target?.provider ?? "",
     model: target?.model ?? "",
+    modeId: target?.modeId ?? null,
+    thinkingOptionId: target?.thinkingOptionId ?? null,
     targetSelection: targetSelectionFor(target),
   };
 }
@@ -159,12 +163,16 @@ function buildTarget(input: {
   targetSelection: string;
   provider: string;
   model: string;
+  modeId: string | null;
+  thinkingOptionId: string | null;
   cwd: string;
   projectId: string | null;
 }): LarkChannelTarget {
   const shared = {
     provider: input.provider || null,
     model: input.model || null,
+    modeId: input.modeId,
+    thinkingOptionId: input.thinkingOptionId,
     cwd: input.cwd,
     workspaceId: null,
     projectId: input.projectId,
@@ -244,6 +252,8 @@ export function buildProcessorInput(input: {
       targetSelection: input.form.targetSelection,
       provider: input.form.provider.trim(),
       model: input.form.model.trim(),
+      modeId: input.form.modeId,
+      thinkingOptionId: input.form.thinkingOptionId,
       cwd: input.cwd,
       projectId: input.projectId,
     }),

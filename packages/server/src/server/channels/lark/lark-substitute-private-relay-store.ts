@@ -10,6 +10,7 @@ const LarkSubstitutePrivateRelaySchema = z.object({
   authorizedUserOpenId: z.string().min(1),
   peerOpenId: z.string().min(1),
   chatId: z.string().min(1),
+  name: z.string().min(1).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

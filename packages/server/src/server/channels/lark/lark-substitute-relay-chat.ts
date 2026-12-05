@@ -118,8 +118,8 @@ export class LarkSubstituteRelayChats {
     const key = JSON.stringify([
       domain,
       input.botAppId,
-      input.authorizedUserOpenId,
-      input.peerOpenId,
+      input.name,
+      ...[input.authorizedUserOpenId, input.peerOpenId].sort(),
     ]);
     const pending = this.pending.get(key);
     if (pending) return pending;
@@ -152,7 +152,7 @@ export class LarkSubstituteRelayChats {
     let pageToken: string | undefined;
     do {
       const chats = await get("/open-apis/im/v1/chats/search", {
-        query: input.name.slice(0, 64),
+        query: Array.from(input.name).slice(0, 64).join(""),
         user_id_type: "open_id",
         page_size: 100,
         ...(pageToken ? { page_token: pageToken } : {}),

@@ -16,6 +16,7 @@ import {
 } from "./lark-message-format.js";
 import { hasPrivateSubstituteAudienceAllowlist } from "./lark-substitute-audience-policy.js";
 import { LarkSubstitutePrivateRelayStore } from "./lark-substitute-private-relay-store.js";
+import { buildLarkSubstituteRelayChatName } from "./lark-substitute-relay-chat-name.js";
 import { buildLarkSubstitutePrivateRelayMessage } from "./lark-substitute-private-relay-message.js";
 import { LarkSubstitutePrivateScanScheduler } from "./lark-substitute-private-scan-scheduler.js";
 import {
@@ -123,12 +124,6 @@ function getLatestUnansweredMessages(
     result.push({ latest, context: messages.filter((message) => message !== latest) });
   }
   return result;
-}
-
-function relayChatName(substituteName: string | null, peerName: string): string {
-  const substitute = substituteName?.trim() || "替身用户";
-  const peer = peerName?.trim() || "私聊用户";
-  return `${substitute}, ${peer}`.slice(0, 100);
 }
 
 function formatPrivateScanFailure(error: unknown): string {
@@ -490,8 +485,9 @@ export class LarkSubstitutePrivatePoller {
 
     try {
       const token = await this.options.userOAuthService.getValidUserAccessToken(config.appId);
+      const name = buildLarkSubstituteRelayChatName(authorizedName, source.displayName);
       let relay = this.store.get(mode.id, source.openId);
-      if (relay && relay.authorizedUserOpenId !== authorizedUserOpenId) {
+      if (relay && (relay.authorizedUserOpenId !== authorizedUserOpenId || relay.name !== name)) {
         this.store.remove(mode.id, source.openId);
         relay = null;
       }
@@ -556,10 +552,11 @@ export class LarkSubstitutePrivatePoller {
     if (!source.openId || !config.appId || !this.options.adapter.createSubstituteRelayChat) {
       throw new Error("当前飞书连接不支持创建替身私聊转发群");
     }
+    const name = buildLarkSubstituteRelayChatName(authorizedName, source.displayName);
     const chatId = await this.options.adapter.createSubstituteRelayChat(
       config,
       {
-        name: relayChatName(authorizedName, source.displayName),
+        name,
         authorizedUserOpenId,
         peerOpenId: source.openId,
         botAppId: config.appId,
@@ -573,6 +570,7 @@ export class LarkSubstitutePrivatePoller {
       authorizedUserOpenId,
       peerOpenId: source.openId,
       chatId,
+      name,
       createdAt: now,
       updatedAt: now,
     };

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { OfficialLarkChannelClientAdapter } from "./lark-client-adapter.js";
+import { buildLarkSubstituteRelayChatName } from "./lark-substitute-relay-chat-name.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkCardEventHandlers } from "./lark-transport-types.js";
 
@@ -111,6 +112,24 @@ describe("Official adapter transport and callback wiring", () => {
     expect(sdk.request).toHaveBeenCalledTimes(2);
   });
 
+  it("同一对用户在姓名变化期间的查找不会串用旧群名", async () => {
+    sdk.request.mockResolvedValue({ code: 0, data: { items: [], has_more: false } });
+    const client = adapter();
+    const changedName = "替身-王旭宇-袁昌旺新名";
+    await Promise.all([
+      client.createSubstituteRelayChat(config, relayInput, "owner-token"),
+      client.createSubstituteRelayChat(config, { ...relayInput, name: changedName }, "owner-token"),
+    ]);
+    expect(sdk.request.mock.calls.map((call) => call[0].params.query)).toEqual([
+      relayInput.name,
+      changedName,
+    ]);
+    expect(sdk.chatCreate.mock.calls.map((call) => call[0].data.name)).toEqual([
+      relayInput.name,
+      changedName,
+    ]);
+  });
+
   it("recovers a bot group listing after transient DNS failure", async () => {
     vi.useFakeTimers();
     sdk.request
@@ -173,7 +192,7 @@ describe("Official adapter transport and callback wiring", () => {
   });
 
   const relayInput = {
-    name: "袁昌旺, 王旭宇",
+    name: "替身-王旭宇-袁昌旺",
     authorizedUserOpenId: "ou-owner",
     peerOpenId: "ou-peer",
     botAppId: "app-1",
@@ -264,6 +283,40 @@ describe("Official adapter transport and callback wiring", () => {
     expect(sdk.chatCreate).toHaveBeenCalledTimes(1);
   });
 
+  it("双方角色互换的并发请求仍只查找和创建同一个替身群", async () => {
+    sdk.request.mockResolvedValue({ code: 0, data: { items: [], has_more: false } });
+    const client = adapter();
+    const chats = await Promise.all([
+      client.createSubstituteRelayChat(config, relayInput, "owner-token"),
+      client.createSubstituteRelayChat(
+        config,
+        {
+          ...relayInput,
+          authorizedUserOpenId: relayInput.peerOpenId,
+          peerOpenId: relayInput.authorizedUserOpenId,
+        },
+        "peer-token",
+      ),
+    ]);
+    expect(chats).toEqual(["oc-created", "oc-created"]);
+    expect(sdk.request).toHaveBeenCalledTimes(1);
+    expect(sdk.chatCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("姓名相同但真实用户不同的并发请求不会合并", async () => {
+    sdk.request.mockResolvedValue({ code: 0, data: { items: [], has_more: false } });
+    const client = adapter();
+    await Promise.all([
+      client.createSubstituteRelayChat(config, relayInput, "owner-token"),
+      client.createSubstituteRelayChat(
+        config,
+        { ...relayInput, peerOpenId: "ou-other" },
+        "owner-token",
+      ),
+    ]);
+    expect(sdk.chatCreate).toHaveBeenCalledTimes(2);
+    expect(sdk.request).toHaveBeenCalledTimes(2);
+  });
   function existingRelay(members = ["ou-owner", "ou-peer"], name = relayInput.name) {
     sdk.request
       .mockResolvedValueOnce({
@@ -295,6 +348,21 @@ describe("Official adapter transport and callback wiring", () => {
     expect(sdk.request.mock.calls[0]![0].params.query).toBe(name.slice(0, 64));
     expect(sdk.chatCreate).not.toHaveBeenCalled();
     expect(sdk.chatMembersCreate).not.toHaveBeenCalled();
+  });
+
+  it("长 Unicode 姓名生成的搜索参数保留完整字符并可编码", async () => {
+    const name = buildLarkSubstituteRelayChatName("𠮷".repeat(32), "𠮾".repeat(32));
+    sdk.request.mockImplementation(async (request: { params: { query: string } }) => {
+      encodeURIComponent(request.params.query);
+      return { code: 0, data: { items: [], has_more: false } };
+    });
+    await expect(
+      adapter().createSubstituteRelayChat(config, { ...relayInput, name }, "user-token"),
+    ).resolves.toBe("oc-created");
+    const query = sdk.request.mock.calls[0]![0].params.query;
+    expect(query).toBe(Array.from(name).slice(0, 64).join(""));
+    expect(Array.from(query)).toHaveLength(64);
+    expect(() => encodeURIComponent(query)).not.toThrow();
   });
 
   it.each(["invalid_id_list", "not_existed_id_list", "pending_approval_id_list"])(

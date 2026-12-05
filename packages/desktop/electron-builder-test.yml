@@ -16,6 +16,8 @@ asarUnpack:
   - dist/daemon/node-entrypoint-runner.js
   - node_modules/@getpaseo/server/dist/server/terminal/shell-integration/**/*
 extraResources:
+  - from: ../server/dist/server/builtin-plugins
+    to: builtin-plugins
   - from: ../app/dist
     to: app-dist
   - from: ../../.agents/plugins

@@ -29,6 +29,8 @@ asarUnpack:
   # Sharp's native extension loads libvips through the OS loader, outside ASAR.
   - node_modules/@img/sharp-libvips-*/**/*
 extraResources:
+  - from: ../server/dist/server/builtin-plugins
+    to: builtin-plugins
   - from: ../app/dist
     to: app-dist
   - from: ../../.agents/plugins

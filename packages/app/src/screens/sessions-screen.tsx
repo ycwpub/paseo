@@ -181,6 +181,10 @@ function SessionsScreenContent() {
     projectKeysByServerId,
   });
   const isSearching = isSearchSupported && search.length > 0;
+  const listSearchProps = useMemo(
+    () => (isSearching ? { search, searchMatchesByAgentKey } : {}),
+    [isSearching, search, searchMatchesByAgentKey],
+  );
 
   useEffect(() => {
     if (
@@ -304,7 +308,7 @@ function SessionsScreenContent() {
           listFooterComponent={listFooterComponent}
           showAttentionIndicator={false}
           showHostColumn
-          searchMatchesByAgentKey={isSearching ? searchMatchesByAgentKey : undefined}
+          {...listSearchProps}
           flat={isSearching}
         />
       ) : null}

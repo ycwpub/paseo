@@ -1,7 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { Writable } from "node:stream";
+import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 import { ScheduleStore } from "./store.js";
 
 describe("ScheduleStore", () => {
@@ -10,7 +13,7 @@ describe("ScheduleStore", () => {
 
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), "schedule-store-test-"));
-    store = new ScheduleStore(tempDir);
+    store = new ScheduleStore(tempDir, createTestLogger());
   });
 
   afterEach(async () => {
@@ -40,12 +43,65 @@ describe("ScheduleStore", () => {
       runs: [],
     });
 
-    const reloaded = new ScheduleStore(tempDir);
+    const reloaded = new ScheduleStore(tempDir, createTestLogger());
     const listed = await reloaded.list();
 
     expect(created.id).toHaveLength(8);
     expect(listed).toEqual([created]);
   });
+
+  test("reports an invalid schedule file once while it stays invalid, by name, and lists the rest", async () => {
+    const created = await store.create({
+      name: "Morning summary",
+      prompt: "Summarize new commits",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    await writeFile(join(tempDir, "notes.json"), JSON.stringify({ hello: "world" }));
+    const logLines: Array<{ msg: string; filePath?: string }> = [];
+    const logger = pino(
+      { level: "error" },
+      new Writable({
+        write(chunk, _encoding, callback) {
+          logLines.push(JSON.parse(chunk.toString("utf8")));
+          callback();
+        },
+      }),
+    );
+    const reloaded = new ScheduleStore(tempDir, logger);
+
+    expect(await reloaded.list()).toEqual([created]);
+    expect(await reloaded.list()).toEqual([created]);
+    await rm(join(tempDir, "notes.json"));
+    expect(await reloaded.list()).toEqual([created]);
+    await writeFile(join(tempDir, "notes.json"), "{ not json");
+    expect(await reloaded.list()).toEqual([created]);
+
+    const skipped = {
+      msg: "Skipping invalid schedule file",
+      filePath: join(tempDir, "notes.json"),
+    };
+    expect(logLines.map(({ msg, filePath }) => ({ msg, filePath }))).toEqual([skipped, skipped]);
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails the listing when a schedule file cannot be read",
+    async () => {
+      await writeFile(join(tempDir, "unreadable.json"), "{}");
+      await chmod(join(tempDir, "unreadable.json"), 0o000);
+
+      await expect(store.list()).rejects.toMatchObject({ code: "EACCES" });
+    },
+  );
 
   test("update round-trips an updated schedule to disk", async () => {
     const created = await store.create({
@@ -81,7 +137,7 @@ describe("ScheduleStore", () => {
     };
     await store.update(created.id, () => updated);
 
-    const reloaded = await new ScheduleStore(tempDir).get(created.id);
+    const reloaded = await new ScheduleStore(tempDir, createTestLogger()).get(created.id);
     expect(reloaded).toEqual(updated);
   });
 
@@ -182,7 +238,9 @@ describe("ScheduleStore", () => {
       prompt: "after",
       runs: [{ id: "run-1" }],
     });
-    await expect(new ScheduleStore(tempDir).get(created.id)).resolves.toMatchObject({
+    await expect(
+      new ScheduleStore(tempDir, createTestLogger()).get(created.id),
+    ).resolves.toMatchObject({
       prompt: "after",
       runs: [{ id: "run-1" }],
     });
@@ -211,7 +269,7 @@ describe("ScheduleStore", () => {
       }
     }
 
-    const gatedStore = new GatedListScheduleStore(tempDir);
+    const gatedStore = new GatedListScheduleStore(tempDir, createTestLogger());
     const target = {
       type: "new-agent" as const,
       config: { provider: "claude" as const, cwd: tempDir },
@@ -304,4 +362,137 @@ describe("ScheduleStore", () => {
     });
     expect(await gatedStore.list()).toHaveLength(2);
   });
+
+  test.each(["../sibling", "../config", "a/b", "a\\b", ".", "..", "", "abc\0def", "foo.bar"])(
+    "rejects invalid schedule id %j across get, update, and delete without touching parent files",
+    async (invalidId) => {
+      const schedulesDir = join(tempDir, "schedules");
+      const scopedStore = new ScheduleStore(schedulesDir, createTestLogger());
+      const configPath = join(tempDir, "config.json");
+      const siblingPath = join(tempDir, "sibling.json");
+      const configContent = JSON.stringify({ port: 6767 });
+      const siblingContent = JSON.stringify({
+        id: "../sibling",
+        name: "outside",
+        prompt: "do not touch",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+        status: "active",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nextRunAt: "2026-01-01T00:01:00.000Z",
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: null,
+        runs: [],
+      });
+      await writeFile(configPath, configContent);
+      await writeFile(siblingPath, siblingContent);
+
+      await expect(scopedStore.get(invalidId)).rejects.toThrow(/invalid schedule id/i);
+      await expect(
+        scopedStore.update(invalidId, (schedule) => ({ ...schedule, prompt: "mutated" })),
+      ).rejects.toThrow(/invalid schedule id/i);
+      await expect(scopedStore.delete(invalidId)).rejects.toThrow(/invalid schedule id/i);
+
+      expect(await readFile(configPath, "utf-8")).toBe(configContent);
+      expect(await readFile(siblingPath, "utf-8")).toBe(siblingContent);
+    },
+  );
+
+  test("ignores persisted schedule files with invalid ids during list and upsertByNameAndTarget", async () => {
+    const schedulesDir = join(tempDir, "schedules");
+    const scopedStore = new ScheduleStore(schedulesDir, createTestLogger());
+    const siblingPath = join(tempDir, "sibling.json");
+    const siblingContent = JSON.stringify({ hello: "outside" });
+    await writeFile(siblingPath, siblingContent);
+
+    const target = {
+      type: "new-agent" as const,
+      config: { provider: "claude" as const, cwd: tempDir },
+    };
+    const scheduleWithInvalidId = {
+      id: "../sibling",
+      name: "poisoned",
+      prompt: "before",
+      cadence: { type: "every" as const, everyMs: 60_000 },
+      target,
+      status: "active" as const,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    };
+    await scopedStore.list();
+    await writeFile(join(schedulesDir, "poisoned.json"), JSON.stringify(scheduleWithInvalidId));
+
+    expect(await scopedStore.list()).toEqual([]);
+
+    const upserted = await scopedStore.upsertByNameAndTarget("poisoned", target, {
+      create: () => ({
+        name: "poisoned",
+        prompt: "safe",
+        cadence: { type: "every", everyMs: 60_000 },
+        target,
+        status: "active",
+        createdAt: "2026-01-01T00:02:00.000Z",
+        updatedAt: "2026-01-01T00:02:00.000Z",
+        nextRunAt: "2026-01-01T00:03:00.000Z",
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: null,
+        runs: [],
+      }),
+      update: () => {
+        throw new Error("should not update schedule with invalid id");
+      },
+    });
+
+    expect(upserted.id).toMatch(/^[0-9a-f]{8}$/);
+    expect(await readFile(siblingPath, "utf-8")).toBe(siblingContent);
+  });
+
+  test.each(["deadbeef", "schedule-1", "my_schedule_2", "00000000-0000-0000-0000-000000000322"])(
+    "allows legitimate schedule id format %s across get, update, and delete",
+    async (validId) => {
+      const schedulesDir = join(tempDir, "schedules");
+      const scopedStore = new ScheduleStore(schedulesDir, createTestLogger());
+      await scopedStore.list();
+      const record = {
+        id: validId,
+        name: "legacy",
+        prompt: "before",
+        cadence: { type: "every" as const, everyMs: 60_000 },
+        target: {
+          type: "new-agent" as const,
+          config: { provider: "claude" as const, cwd: tempDir },
+        },
+        status: "active" as const,
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nextRunAt: "2026-01-01T00:01:00.000Z",
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: null,
+        runs: [],
+      };
+      await writeFile(join(schedulesDir, `${validId}.json`), JSON.stringify(record));
+
+      expect(await scopedStore.get(validId)).toEqual(record);
+      const updated = await scopedStore.update(validId, (current) => ({
+        ...current,
+        prompt: "after",
+      }));
+      expect(updated?.prompt).toBe("after");
+      await scopedStore.delete(validId);
+      expect(await scopedStore.get(validId)).toBeNull();
+    },
+  );
 });

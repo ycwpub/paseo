@@ -20,7 +20,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useTeams } from "@/hooks/use-teams";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import {

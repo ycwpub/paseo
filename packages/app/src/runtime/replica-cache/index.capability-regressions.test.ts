@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
 import { ReplicaCache } from ".";
-import type { ReplicaHostRows, ReplicaRow, ReplicaRowChanges, ReplicaRowStore } from "./row-store";
+import { replicaPayloadBytes } from "./payload-bytes";
+import type {
+  ReplicaHostIndex,
+  ReplicaRow,
+  ReplicaRowChanges,
+  ReplicaRowSize,
+  ReplicaRowStore,
+} from "./row-store";
 const SERVER_ID = "cached-host";
 class MemoryStorage implements ReplicaRowStore {
   readonly rows = new Map<string, ReplicaRow>();
@@ -37,12 +44,12 @@ class MemoryStorage implements ReplicaRowStore {
         (!acceptedIds || acceptedIds.has(row.id)),
     );
   }
-  async readAll(): Promise<ReplicaHostRows[]> {
-    const hosts = new Map<string, ReplicaRow[]>();
-    for (const row of this.rows.values()) {
-      const rows = hosts.get(row.serverId) ?? [];
-      rows.push(row);
-      hosts.set(row.serverId, rows);
+  async readIndex(): Promise<ReplicaHostIndex[]> {
+    const hosts = new Map<string, ReplicaRowSize[]>();
+    for (const { serverId, kind, id, payload } of this.rows.values()) {
+      const rows = hosts.get(serverId) ?? [];
+      rows.push({ serverId, kind, id, bytes: replicaPayloadBytes(payload) });
+      hosts.set(serverId, rows);
     }
     return [...hosts].map(([serverId, rows]) => ({ serverId, rows }));
   }
@@ -95,7 +102,7 @@ describe("ReplicaCache", () => {
           id: `old-${index}`,
           text: `Old ${index}`,
           timestamp: startedAt,
-          timelineCursor: { epoch: "epoch-1", seq: index + 1 },
+          timelineCursor: { epoch: "epoch-1", seq: index + 1, anchorSeq: index + 1 },
         }),
       ),
       {
@@ -103,7 +110,7 @@ describe("ReplicaCache", () => {
         id: "latest-prompt",
         text: "Investigate the issue",
         timestamp: startedAt,
-        timelineCursor: { epoch: "epoch-1", seq: 451 },
+        timelineCursor: { epoch: "epoch-1", seq: 451, anchorSeq: 451 },
       },
       {
         kind: "thought",
@@ -114,7 +121,7 @@ describe("ReplicaCache", () => {
         startedAt,
         completedAt,
         status: "ready",
-        timelineCursor: { epoch: "epoch-1", seq: 452 },
+        timelineCursor: { epoch: "epoch-1", seq: 452, anchorSeq: 452 },
       },
       ...Array.from(
         { length: 97 },
@@ -124,7 +131,7 @@ describe("ReplicaCache", () => {
           timestamp: completedAt,
           startedAt,
           completedAt,
-          timelineCursor: { epoch: "epoch-1", seq: 453 + index },
+          timelineCursor: { epoch: "epoch-1", seq: 453 + index, anchorSeq: 453 + index },
           payload: {
             source: "agent",
             data: {
@@ -147,7 +154,7 @@ describe("ReplicaCache", () => {
         id: "latest-answer",
         text: "Completed",
         timestamp: completedAt,
-        timelineCursor: { epoch: "epoch-1", seq: 550 },
+        timelineCursor: { epoch: "epoch-1", seq: 550, anchorSeq: 550 },
       },
     ];
     writer.commitTimeline(SERVER_ID, "agent-1", {
@@ -167,5 +174,97 @@ describe("ReplicaCache", () => {
     });
     expect(restored?.range).toEqual({ epoch: "epoch-1", startSeq: 451, endSeq: 550 });
     expect(restored?.hasOlder).toBe(true);
+  });
+
+  it("round-trips reopened tasks alongside anchored feature activity logs", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const timestamp = new Date("2026-07-18T08:02:00.000Z");
+    const items: StreamItem[] = [
+      {
+        kind: "todo_list",
+        id: "reopened-task",
+        timestamp,
+        timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 1 },
+        provider: "codex",
+        items: [{ id: "task-1", text: "Retry", completed: false, status: "pending" }],
+        activity: { type: "reopened", task: "Retry" },
+      },
+      {
+        kind: "activity_log",
+        id: "cancellation",
+        timestamp,
+        timelineCursor: { epoch: "epoch-1", seq: 4, anchorSeq: 4 },
+        activityType: "error",
+        message: "Interrupted by the user",
+      },
+    ];
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      agentId: "agent-1",
+      items,
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 4 },
+      hasOlder: false,
+    });
+    await writer.flush();
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items).toEqual(items);
+    expect(restored?.range).toEqual({ epoch: "epoch-1", startSeq: 1, endSeq: 4 });
+  });
+
+  it("does not declare complete coverage when an activity log loses metadata", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      agentId: "agent-1",
+      items: [
+        {
+          kind: "activity_log",
+          id: "cancelled",
+          timestamp: new Date(0),
+          timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+          activityType: "error",
+          message: "Interrupted",
+          metadata: { reason: "user" },
+        },
+      ],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      hasOlder: false,
+    });
+    await writer.flush();
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items[0]).toMatchObject({ kind: "activity_log", message: "Interrupted" });
+    expect(restored?.range).toBeNull();
+  });
+
+  it("never stores display Markdown fragments as canonical assistant messages", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitTimeline(SERVER_ID, "agent-1", {
+      agentId: "agent-1",
+      items: [
+        {
+          kind: "user_message",
+          id: "prompt",
+          text: "Continue",
+          timestamp: new Date(0),
+          timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+        },
+        {
+          kind: "assistant_message",
+          id: "reply:block:0",
+          text: "Part one",
+          timestamp: new Date(0),
+          timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
+          blockGroupId: "reply",
+          blockIndex: 0,
+        },
+      ],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
+      hasOlder: false,
+    });
+    await writer.flush();
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent-1");
+    expect(restored?.items.map((item) => item.id)).toEqual(["prompt"]);
+    expect(restored?.range).toBeNull();
   });
 });

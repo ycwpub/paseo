@@ -84,7 +84,16 @@ function rowToShareMessage(
         timestamp: row.timestamp,
       };
     case "compaction":
+    case "plugin":
+    case "provider_switch":
       return null;
+    case "notification":
+      if (!options.includeDetails) return null;
+      return {
+        role: item.level === "error" ? "error" : "tool",
+        text: item.message,
+        timestamp: row.timestamp,
+      };
   }
 }
 

@@ -11,7 +11,7 @@ import type {
   PaseoMemoryScopeDocument,
 } from "@getpaseo/protocol/messages";
 import { BackHeader } from "@/components/headers/back-header";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -21,7 +21,7 @@ import { useAssistants } from "@/hooks/use-assistants";
 import { useMemory } from "@/hooks/use-memory";
 import { useProjects } from "@/hooks/use-projects";
 import { useHostFeature } from "@/runtime/host-features";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { buildProjectSettingsRoute } from "@/utils/host-routes";
@@ -641,13 +641,18 @@ function MemoryOverviewEditor({
       <Text selectable style={settingsStyles.rowHint}>
         {t("memoryPolicies.contentManager.overviewPath")}: {document.path}
       </Text>
-      <SettingsTextAreaCard
-        accessibilityLabel={t("memoryPolicies.contentManager.overviewTitle")}
-        value={draft}
-        onChangeText={setDraft}
-        style={styles.overviewInput}
-        testID="memory-overview-input"
-      />
+      <View style={settingsStyles.card}>
+        <FormTextInput
+          appearance="flush"
+          multiline
+          numberOfLines={3}
+          accessibilityLabel={t("memoryPolicies.contentManager.overviewTitle")}
+          value={draft}
+          onChangeText={setDraft}
+          inputStyle={styles.overviewInput}
+          testID="memory-overview-input"
+        />
+      </View>
     </View>
   );
 }

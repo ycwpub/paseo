@@ -27,12 +27,12 @@ function makeDirectory(prefix: string): string {
   return directory;
 }
 
-describe("project config storage", () => {
-  it("uses a safe global path and supplies a multiple-directory default for a blank Project", () => {
+describe("project config storage", async () => {
+  it("uses a safe global path and supplies a multiple-directory default for a blank Project", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const project = { projectId: "../../legacy/project:id", rootPath: null };
 
-    const result = readProjectConfigForProject({ paseoHome, project });
+    const result = await readProjectConfigForProject({ paseoHome, project });
 
     expect(result).toEqual({
       ok: true,
@@ -47,7 +47,7 @@ describe("project config storage", () => {
     expect(resolveGlobalProjectConfigPath(paseoHome, project.projectId)).not.toContain("..");
   });
 
-  it("includes the private Project path before configured directories", () => {
+  it("includes the private Project path before configured directories", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const configuredDirectory = makeDirectory("project-config-source-");
     const project = { projectId: "prj_multiple", rootPath: null };
@@ -69,7 +69,7 @@ describe("project config storage", () => {
     ]);
   });
 
-  it("keeps a single-directory Project directory separate from its managed Project path", () => {
+  it("keeps a single-directory Project directory separate from its managed Project path", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const projectRoot = makeDirectory("project-config-root-");
     const project = { projectId: "prj_single_directories", rootPath: projectRoot };
@@ -91,7 +91,7 @@ describe("project config storage", () => {
     ).toEqual([projectRoot, path.join(projectRoot, "packages/app")]);
   });
 
-  it("migrates the complete config from a single Project directory into its managed path", () => {
+  it("migrates the complete config from a single Project directory into its managed path", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const projectRoot = makeDirectory("project-config-root-");
     const project = { projectId: "prj_single_to_multiple", rootPath: projectRoot };
@@ -105,9 +105,9 @@ describe("project config storage", () => {
       },
     };
     writeFileSync(path.join(projectRoot, "paseo.json"), JSON.stringify(original));
-    const expectedRevision = statPaseoConfigPath(projectRoot);
+    const expectedRevision = await statPaseoConfigPath(projectRoot);
 
-    const result = writeProjectConfigForProject({
+    const result = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {
@@ -142,7 +142,7 @@ describe("project config storage", () => {
     });
   });
 
-  it("keeps config in the managed path when a multiple-directory Project becomes single", () => {
+  it("keeps config in the managed path when a multiple-directory Project becomes single", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const originalRoot = makeDirectory("project-config-root-");
     const selectedRoot = path.join(originalRoot, "selected");
@@ -160,10 +160,10 @@ describe("project config storage", () => {
         },
       }),
     );
-    const current = readProjectConfigForProject({ paseoHome, project });
+    const current = await readProjectConfigForProject({ paseoHome, project });
     expect(current.ok).toBe(true);
 
-    const result = writeProjectConfigForProject({
+    const result = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {
@@ -203,7 +203,7 @@ describe("project config storage", () => {
     });
   });
 
-  it("reads the legacy hashed config and migrates it on the next write", () => {
+  it("reads the legacy hashed config and migrates it on the next write", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const project = { projectId: "prj_legacy_config", rootPath: null };
     const projectKey = createHash("sha256").update(project.projectId).digest("hex");
@@ -219,14 +219,14 @@ describe("project config storage", () => {
       }),
     );
 
-    const current = readProjectConfigForProject({ paseoHome, project });
+    const current = await readProjectConfigForProject({ paseoHome, project });
     expect(current).toMatchObject({
       ok: true,
       configPath: legacyPath,
       mode: "multiple",
     });
 
-    const result = writeProjectConfigForProject({
+    const result = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {
@@ -256,7 +256,7 @@ describe("project config storage", () => {
     });
   });
 
-  it("reads the previous Project root config and migrates it on the next write", () => {
+  it("reads the previous Project root config and migrates it on the next write", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const project = { projectId: "prj_legacy_root", rootPath: null };
     const legacyPath = path.join(paseoHome, project.projectId, "paseo.json");
@@ -271,14 +271,14 @@ describe("project config storage", () => {
       }),
     );
 
-    const current = readProjectConfigForProject({ paseoHome, project });
+    const current = await readProjectConfigForProject({ paseoHome, project });
     expect(current).toMatchObject({
       ok: true,
       configPath: legacyPath,
       mode: "multiple",
     });
 
-    const result = writeProjectConfigForProject({
+    const result = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {
@@ -305,7 +305,7 @@ describe("project config storage", () => {
     });
   });
 
-  it("does not migrate when the editor revision is stale", () => {
+  it("does not migrate when the editor revision is stale", async () => {
     const paseoHome = makeDirectory("project-config-home-");
     const projectRoot = makeDirectory("project-config-root-");
     const project = { projectId: "prj_stale", rootPath: projectRoot };
@@ -314,7 +314,7 @@ describe("project config storage", () => {
       JSON.stringify({ project: { directoryMode: "single" } }),
     );
 
-    const result = writeProjectConfigForProject({
+    const result = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: { project: { directoryMode: "multiple" } },

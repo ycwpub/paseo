@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import ts from "typescript";
 import { afterEach, expect, test, vi } from "vitest";
-import { CLIENT_SLASH_COMMANDS, resolveClientSlashCommand } from "@/client-slash-commands";
+import {
+  CLIENT_SLASH_COMMANDS,
+  resolveClientSlashCommand,
+} from "@/client-slash-commands";
 import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
+import { resolveMessageInputEnterAction } from "./input/state";
 import { useLarkRelayQueueEditor } from "./use-lark-relay-queue-editor";
 import type { LarkRelayQueueEditorPorts } from "./lark-relay-queue-editor";
 import type { MessagePayload } from "./types";
@@ -17,8 +21,8 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => null,
   useHostRuntimeIsConnected: () => false,
 }));
-vi.mock("@/hooks/use-agent-commands-query", () => ({
-  useAgentCommandsQuery: () => ({
+vi.mock("@/agent-commands", () => ({
+  useAutocompleteCommands: () => ({
     commands: [],
     isLoading: false,
     isError: false,
@@ -40,14 +44,17 @@ function readSource(path: string) {
     readFileSync(new URL(path, import.meta.url), "utf8"),
     ts.ScriptTarget.Latest,
     true,
-    ts.ScriptKind.TSX,
+    ts.ScriptKind.TSX
   );
 }
 const composer = readSource("./index.tsx");
 const actions = readSource("./use-lark-relay-queue-actions.ts");
 const input = readSource("./input/input.tsx");
 
-function findNode(source: ts.SourceFile, match: (node: ts.Node) => boolean): ts.Node {
+function findNode(
+  source: ts.SourceFile,
+  match: (node: ts.Node) => boolean
+): ts.Node {
   let found: ts.Node | undefined;
   function visit(node: ts.Node) {
     if (match(node)) found = node;
@@ -61,7 +68,8 @@ function findNode(source: ts.SourceFile, match: (node: ts.Node) => boolean): ts.
 function initializer(source: ts.SourceFile, name: string): ts.Expression {
   const declaration = findNode(
     source,
-    (node) => ts.isVariableDeclaration(node) && node.name.getText(source) === name,
+    (node) =>
+      ts.isVariableDeclaration(node) && node.name.getText(source) === name
   ) as ts.VariableDeclaration;
   if (!declaration.initializer) throw new Error(`Missing initializer: ${name}`);
   return declaration.initializer;
@@ -76,25 +84,33 @@ function evaluate<T>(node: ts.Node, context: Record<string, unknown>): T {
 }
 
 const runCommandNode = initializer(composer, "runClientSlashCommand");
-const autocompleteNode = initializer(composer, "autocomplete") as ts.CallExpression;
+const autocompleteConfigurationNode = initializer(
+  composer,
+  "autocompleteConfiguration"
+);
 const submitNode = initializer(composer, "handleSubmit");
 const submitEditNode = initializer(actions, "submit");
-const pointerSelectNode = initializer(composer, "handleAutocompleteSelect");
+const pointerSelectNode = initializer(composer, "onSelect");
 const queueProp = findNode(
   composer,
-  (node) => ts.isJsxAttribute(node) && node.name.getText(composer) === "onQueue",
+  (node) => ts.isJsxAttribute(node) && node.name.getText(composer) === "onQueue"
 ) as ts.JsxAttribute;
 const queueExpression = (queueProp.initializer as ts.JsxExpression).expression!;
 const desktopDispatchNode = findNode(
   input,
-  (node) => ts.isFunctionDeclaration(node) && node.name?.text === "handleDesktopKeyPressImpl",
+  (node) =>
+    ts.isFunctionDeclaration(node) &&
+    node.name?.text === "handleDesktopKeyPressImpl"
 );
 const desktopDispatch = evaluate<
   (
     event: { nativeEvent: KeyboardEvent; preventDefault: () => void },
-    context: Record<string, unknown>,
+    context: Record<string, unknown>
   ) => void
->(desktopDispatchNode, { isImeComposingKeyboardEvent });
+>(desktopDispatchNode, {
+  isImeComposingKeyboardEvent,
+  resolveMessageInputEnterAction,
+});
 
 function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
   const archive = vi.fn(async () => {});
@@ -109,7 +125,7 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
         error: null,
         editToken: "lease",
         expiresAt: "2026-12-02T12:00:00Z",
-      })),
+      }))
   );
   let current!: ReturnType<typeof useLarkRelayQueueEditor<string>>;
   let runCommand!: (command: (typeof CLIENT_SLASH_COMMANDS)[number]) => boolean;
@@ -138,7 +154,7 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
           end: textarea.current!.selectionEnd,
         },
       }),
-      [],
+      []
     );
     const messageInputRef = {
       current: {
@@ -149,6 +165,7 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
     };
     runCommand = evaluate(runCommandNode, {
       useCallback,
+      handlesClientCommands: true,
       larkQueue,
       blurOnSubmit: true,
       onClientSlashCommand: archive,
@@ -160,25 +177,36 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
       setSendError: () => {},
       setIsProcessing: () => {},
     });
-    const autocomplete = useAgentAutocomplete(
-      evaluate(autocompleteNode.arguments[0]!, {
-        userInput: text,
-        cursorIndex: text.length,
+    const autocomplete = useAgentAutocomplete({
+      ...evaluate<
+        Omit<
+          Parameters<typeof useAgentAutocomplete>[0],
+          "userInput" | "cursorIndex"
+        >
+      >(autocompleteConfigurationNode, {
+        useMemo,
         replaceUserInput: setText,
         serverId: "host",
         agentId: "agent",
-        commandDraftConfig: undefined,
+        commandDraft: undefined,
+        pluginClientSlashCommands: [],
         buildOutgoingAttachments: () => [],
         attachments: [],
         larkQueue,
         runClientSlashCommand: runCommand,
         messageInputRef,
       }),
-    );
-    const pointerSelect = evaluate<(option: (typeof autocomplete.options)[number]) => void>(
-      pointerSelectNode,
-      { useCallback, selectAutocompleteOption: autocomplete.onSelectOption, messageInputRef },
-    );
+      userInput: text,
+      cursorIndex: text.length,
+      onAutocompleteApplied: () => messageInputRef.current.focus(),
+    });
+    const pointerSelect = evaluate<
+      (option: (typeof autocomplete.options)[number]) => void
+    >(pointerSelectNode, {
+      useCallback,
+      selectOption: autocomplete.onSelectOption,
+      inputRef: messageInputRef,
+    });
     const submit = evaluate<(payload: MessagePayload) => void>(submitNode, {
       useCallback,
       submitLarkQueueEdit: evaluate(submitEditNode, { useCallback, editor }),
@@ -187,16 +215,24 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
       buildOutgoingAttachments: () => [],
       resolveClientSlashCommand,
       runClientSlashCommand: runCommand,
+      runComposerClientCommand: (text: string, hasAttachments: boolean) => {
+        const command = resolveClientSlashCommand({ text, hasAttachments });
+        return command ? runCommand(command) : false;
+      },
       blurOnSubmit: true,
       messageInputRef,
       sendMessageWithContent: send,
     });
-    const onQueue = evaluate(queueExpression, { larkQueue, handleQueue: queue });
+    const onQueue = evaluate(queueExpression, {
+      larkQueue,
+      supportsQueue: true,
+      handleQueue: queue,
+    });
     const onChange = useCallback(
       (event: React.ChangeEvent<HTMLTextAreaElement>) => {
         setText(event.target.value);
       },
-      [setText],
+      [setText]
     );
     const save = useCallback(() => {
       submit({ text, attachments: [], cwd: "" });
@@ -216,25 +252,35 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
           handleDefaultSendAction: save,
         });
       },
-      [autocomplete.onKeyPress, snapshot, onQueue, state.pending, save],
+      [autocomplete.onKeyPress, snapshot, onQueue, state.pending, save]
     );
     const onSelect = useCallback(
       (event: React.MouseEvent<HTMLButtonElement>) => {
         const option = autocomplete.options.find(
-          (candidate) => candidate.id === event.currentTarget.dataset.command,
+          (candidate) => candidate.id === event.currentTarget.dataset.command
         );
         if (option) pointerSelect(option);
       },
-      [autocomplete.options, pointerSelect],
+      [autocomplete.options, pointerSelect]
     );
     return (
       <div>
-        <textarea ref={textarea} value={text} onChange={onChange} onKeyDown={onKeyDown} />
+        <textarea
+          ref={textarea}
+          value={text}
+          onChange={onChange}
+          onKeyDown={onKeyDown}
+        />
         <button type="button" onClick={save}>
           Save
         </button>
         {autocomplete.options.map((option) => (
-          <button type="button" key={option.id} data-command={option.id} onClick={onSelect}>
+          <button
+            type="button"
+            key={option.id}
+            data-command={option.id}
+            onClick={onSelect}
+          >
             {option.label}
           </button>
         ))}
@@ -242,20 +288,24 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
       </div>
     );
   }
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   const view = render(
     <QueryClientProvider client={client}>
       <Harness />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
   const textarea = view.container.querySelector("textarea")!;
-  const replace = (text: string) => fireEvent.change(textarea, { target: { value: text } });
+  const replace = (text: string) =>
+    fireEvent.change(textarea, { target: { value: text } });
   return {
     ...view,
     textarea,
     replace,
     current: () => current,
-    runCommand: (command: (typeof CLIENT_SLASH_COMMANDS)[number]) => runCommand(command),
+    runCommand: (command: (typeof CLIENT_SLASH_COMMANDS)[number]) =>
+      runCommand(command),
     archive,
     clearDraft,
     clearAttachments,
@@ -265,7 +315,11 @@ function harness(mutate?: LarkRelayQueueEditorPorts<string>["mutate"]) {
     mutations,
     begin: async () => {
       await act(async () =>
-        current.editor.begin({ botId: "bot", messageId: "message", text: "queued text" }),
+        current.editor.begin({
+          botId: "bot",
+          messageId: "message",
+          text: "queued text",
+        })
       );
     },
   };
@@ -284,8 +338,8 @@ test.each(
     selections.map((selection) => ({
       command,
       selection,
-    })),
-  ),
+    }))
+  )
 )(
   "$command.name $selection.name completes edit text without executing, then saves",
   async ({ command, selection }) => {
@@ -303,7 +357,9 @@ test.each(
     expect(h.current().editor.blocksSubmit()).toBe(true);
     expect(h.mutations).toHaveBeenCalledTimes(1);
 
-    await act(async () => fireEvent.keyDown(h.textarea, { key: "Enter", ctrlKey: true }));
+    await act(async () =>
+      fireEvent.keyDown(h.textarea, { key: "Enter", ctrlKey: true })
+    );
     expect(h.mutations).toHaveBeenLastCalledWith({
       agentId: "agent",
       action: {
@@ -318,7 +374,7 @@ test.each(
     expect(h.archive).not.toHaveBeenCalled();
     expect(h.send).not.toHaveBeenCalled();
     expect(h.queue).not.toHaveBeenCalled();
-  },
+  }
 );
 
 test.each(CLIENT_SLASH_COMMANDS)(
@@ -327,7 +383,9 @@ test.each(CLIENT_SLASH_COMMANDS)(
     const h = harness();
     await h.begin();
     h.replace(`/${command.name}`);
-    await act(async () => fireEvent.click(h.getByRole("button", { name: "Save" })));
+    await act(async () =>
+      fireEvent.click(h.getByRole("button", { name: "Save" }))
+    );
     expect(h.mutations).toHaveBeenLastCalledWith({
       agentId: "agent",
       action: {
@@ -342,29 +400,38 @@ test.each(CLIENT_SLASH_COMMANDS)(
     expect(h.archive).not.toHaveBeenCalled();
     expect(h.send).not.toHaveBeenCalled();
     expect(h.queue).not.toHaveBeenCalled();
-  },
+  }
 );
 
 test("failed literal command save preserves text and retries without archiving or sending", async () => {
   let failSave = true;
   const h = harness(async ({ action }) => {
-    if (action.type === "save" && failSave) return { error: "Invalid or expired edit lease" };
-    return { error: null, editToken: "lease", expiresAt: "2026-12-02T12:00:00Z" };
+    if (action.type === "save" && failSave)
+      return { error: "Invalid or expired edit lease" };
+    return {
+      error: null,
+      editToken: "lease",
+      expiresAt: "2026-12-02T12:00:00Z",
+    };
   });
   await h.begin();
   h.replace("/exit");
   fireEvent.keyDown(h.textarea, { key: "Enter", metaKey: true });
-  await act(async () => fireEvent.keyDown(h.textarea, { key: "Enter", metaKey: true }));
+  await act(async () =>
+    fireEvent.keyDown(h.textarea, { key: "Enter", metaKey: true })
+  );
   expect(h.textarea.value).toBe("/exit ");
-  expect(h.getByRole("alert").textContent).toBe("Invalid or expired edit lease");
+  expect(h.getByRole("alert").textContent).toBe(
+    "Invalid or expired edit lease"
+  );
   expect(h.current().editor.blocksSubmit()).toBe(true);
   failSave = false;
-  await act(async () => fireEvent.keyDown(h.textarea, { key: "Enter", metaKey: true }));
-  expect(h.mutations.mock.calls.map(([request]) => request.action.type)).toEqual([
-    "edit",
-    "save",
-    "save",
-  ]);
+  await act(async () =>
+    fireEvent.keyDown(h.textarea, { key: "Enter", metaKey: true })
+  );
+  expect(
+    h.mutations.mock.calls.map(([request]) => request.action.type)
+  ).toEqual(["edit", "save", "save"]);
   expect(h.textarea.value).toBe("previous draft");
   expect(h.archive).not.toHaveBeenCalled();
   expect(h.send).not.toHaveBeenCalled();
@@ -375,20 +442,24 @@ test.each(CLIENT_SLASH_COMMANDS)(
   "$name callback is blocked during acquisition and editing, restored after cancel",
   async (command) => {
     let acquire!: (
-      result: Awaited<ReturnType<LarkRelayQueueEditorPorts<string>["mutate"]>>,
+      result: Awaited<ReturnType<LarkRelayQueueEditorPorts<string>["mutate"]>>
     ) => void;
     const h = harness(async ({ action }) =>
       action.type === "edit"
         ? new Promise((resolve) => {
             acquire = resolve;
           })
-        : { error: null },
+        : { error: null }
     );
     let beginning!: Promise<void>;
     act(() => {
       beginning = h
         .current()
-        .editor.begin({ botId: "bot", messageId: "message", text: "queued text" });
+        .editor.begin({
+          botId: "bot",
+          messageId: "message",
+          text: "queued text",
+        });
     });
     expect(h.current().state.pending).toBe(true);
     expect(h.runCommand(command)).toBe(false);
@@ -397,7 +468,11 @@ test.each(CLIENT_SLASH_COMMANDS)(
     expect(h.textarea.value).toBe(`/${command.name} `);
     expect(h.archive).not.toHaveBeenCalled();
     await act(async () => {
-      acquire({ error: null, editToken: "lease", expiresAt: "2026-12-02T12:00:00Z" });
+      acquire({
+        error: null,
+        editToken: "lease",
+        expiresAt: "2026-12-02T12:00:00Z",
+      });
       await beginning;
     });
     expect(h.runCommand(command)).toBe(false);
@@ -408,7 +483,7 @@ test.each(CLIENT_SLASH_COMMANDS)(
     expect(h.archive).toHaveBeenCalledWith(command);
     expect(h.clearDraft).toHaveBeenCalledWith("sent");
     expect(h.textarea.value).toBe("");
-  },
+  }
 );
 
 test.each(
@@ -416,8 +491,8 @@ test.each(
     selections.map((selection) => ({
       command,
       selection,
-    })),
-  ),
+    }))
+  )
 )(
   "ordinary $command.name $selection.name retains immediate execution",
   async ({ command, selection }) => {
@@ -434,11 +509,11 @@ test.each(
     expect(h.mutations).not.toHaveBeenCalled();
     expect(h.send).not.toHaveBeenCalled();
     expect(h.queue).not.toHaveBeenCalled();
-  },
+  }
 );
 
 test("command/autocomplete hooks read the relay state only after its creation", () => {
   const larkQueueNode = initializer(composer, "larkQueue");
   expect(runCommandNode.pos).toBeGreaterThan(larkQueueNode.pos);
-  expect(autocompleteNode.pos).toBeGreaterThan(larkQueueNode.pos);
+  expect(autocompleteConfigurationNode.pos).toBeGreaterThan(larkQueueNode.pos);
 });

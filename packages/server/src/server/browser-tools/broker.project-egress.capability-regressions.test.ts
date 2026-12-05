@@ -48,16 +48,29 @@ describe("browser tool egress enforcement", () => {
     const external = createHost("external-desktop");
     broker.registerClient(desktop);
     broker.registerClient(external);
+    const [projectTarget, externalTarget] = broker.listBrowserHosts();
     const command = { command: "new_tab", args: {} } as const;
-    const legacy = broker.execute({ command, workspaceId: "workspace" });
+    const legacy = broker.execute({
+      command,
+      workspaceId: "workspace",
+      browserHostId: externalTarget.browserHostId,
+    });
     expect(external.receivedRequests).toHaveLength(1);
 
     enforcing = true;
     broker.revokePendingRequests();
+    expect(broker.listBrowserHosts()).toEqual([projectTarget]);
     await expect(legacy).resolves.toMatchObject({ error: { code: "browser_disabled" } });
     await expect(broker.execute({ command })).resolves.toMatchObject({
       error: { code: "browser_disabled" },
     });
+    await expect(
+      broker.execute({
+        command,
+        workspaceId: "workspace",
+        browserHostId: externalTarget.browserHostId,
+      }),
+    ).resolves.toMatchObject({ error: { code: "browser_no_host" } });
     const pending = broker.execute({ command, workspaceId: "workspace" });
     expect(external.receivedRequests).toHaveLength(1);
     const request = desktop.receivedRequests[0];
@@ -77,10 +90,12 @@ describe("browser tool egress enforcement", () => {
     } as const;
     expect(broker.receiveResponse(response, external.id, true)).toBe(false);
     expect(broker.receiveResponse(response, desktop.id, false)).toBe(false);
+    expect(broker.receiveResponse(response, [desktop.id], false)).toBe(false);
     expect(broker.receiveResponse(response, desktop.id, true)).toBe(true);
     await expect(pending).resolves.toMatchObject({ ok: true });
 
     local = false;
+    expect(broker.listBrowserHosts()).toEqual([]);
     await expect(broker.execute({ command, workspaceId: "workspace" })).resolves.toMatchObject({
       error: { code: "browser_no_host" },
     });

@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "expo-router";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
 import { Plus, RefreshCw } from "lucide-react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { StyleSheet } from "react-native-unistyles";
@@ -10,6 +10,7 @@ import type {
   PluginSummary,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusBadge } from "@/components/ui/status-badge";
 import {
   getHostProjectId,
@@ -224,19 +225,20 @@ function FlowListItem({
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
   const handlePress = useCallback(() => onSelect(flow.id), [flow.id, onSelect]);
   const pressableStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+    ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.flowItem,
-      (hovered || pressed) && styles.flowItemHovered,
+      hovered && styles.flowItemHovered,
       selected && styles.flowItemSelected,
     ],
     [selected],
   );
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       onPress={handlePress}
       style={pressableStyle}
+      highlightStyle={styles.flowItemHovered}
       testID={`development-flow-${flow.id}`}
     >
       <Text numberOfLines={2} style={styles.flowTitle}>
@@ -252,7 +254,7 @@ function FlowListItem({
         />
         <Text style={styles.flowTime}>{formatTimeAgo(new Date(flow.updatedAt))}</Text>
       </View>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -285,7 +287,7 @@ function FlowList({
           <Text style={styles.countText}>{flows.length}</Text>
         </View>
         {shouldShowPluginListCreateAction(flows.length) ? (
-          <Button size="xs" variant="default" leftIcon={Plus} onPress={onCreate}>
+          <Button size="sm" variant="default" leftIcon={Plus} onPress={onCreate}>
             新建
           </Button>
         ) : null}
@@ -294,7 +296,7 @@ function FlowList({
       {error ? (
         <View style={styles.listError}>
           <Text style={styles.errorText}>{error}</Text>
-          <Button size="xs" variant="outline" leftIcon={RefreshCw} onPress={onRefresh}>
+          <Button size="sm" variant="outline" leftIcon={RefreshCw} onPress={onRefresh}>
             重试
           </Button>
         </View>

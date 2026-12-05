@@ -8,8 +8,8 @@ import { ProviderUsageBalanceBar } from "./balance-bar";
 import { formatProviderUsageError, isProviderUsageTemporarilyUnavailable } from "./copy";
 import { formatAgo } from "./format";
 import { presentProviderUsage } from "./presentation";
-import type { ProviderUsage } from "./types";
-import { ProviderUsageWindowBar } from "./window-bar";
+import type { ProviderUsage } from "@getpaseo/protocol/messages";
+import { UsageWindowBar } from "@/usage/window-bar";
 
 interface ProviderUsageIconProps {
   iconKey: string;
@@ -100,7 +100,17 @@ export function ProviderUsageCard({
       {usage.windows.length > 0 || balances.length > 0 ? (
         <View style={styles.bars}>
           {usage.windows.map((window) => (
-            <ProviderUsageWindowBar key={window.id} window={window} />
+            <UsageWindowBar
+              key={window.id}
+              window={window}
+              displayAs="used"
+              forecastAt={usage.fetchedAt ?? null}
+              pinnable={false}
+              pinned={false}
+              onTogglePin={ignorePin}
+              pinLabel={window.label}
+              pinTestID={`provider-usage-window-${window.id}`}
+            />
           ))}
           {balances.map((balance) => (
             <ProviderUsageBalanceBar key={balance.id} balance={balance} />
@@ -134,6 +144,8 @@ export function ProviderUsageCard({
     </View>
   );
 }
+
+function ignorePin(): void {}
 
 const styles = StyleSheet.create((theme) => ({
   container: {

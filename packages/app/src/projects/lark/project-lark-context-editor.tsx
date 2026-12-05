@@ -13,8 +13,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { LarkChatDirectoryField } from "@/screens/settings/channels/lark-directory-fields";
 import { useLarkChannel } from "@/screens/settings/channels/use-lark-channel";
-import { SettingsGroup } from "@/screens/settings/settings-group";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsGroup } from "@/components/settings/headings/settings-group";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import {
   createProjectLarkGroupDraft,

@@ -1,9 +1,10 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useFetchQuery } from "@/data/query";
@@ -18,7 +19,7 @@ import {
 } from "@/utils/relay-daemon-endpoints";
 import { LocalRelayManagement } from "./host-relay-management";
 import { buildRelayHostLabelMap, buildRelayServerDeviceTypeMap } from "./relay-connection-display";
-import { SettingsSection } from "./settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 
 export function LocalRelayConfigurationSection({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
@@ -152,26 +153,36 @@ export function LocalRelayConfigurationSection({ serverId }: { serverId: string 
       <View style={styles.field}>
         <Text style={styles.fieldLabel}>{t("settings.host.relay.lan.listenLabel")}</Text>
         <Text style={settingsStyles.rowHint}>{t("settings.host.relay.lan.listenHint")}</Text>
-        <SettingsTextAreaCard
-          accessibilityLabel={t("settings.host.relay.lan.listenLabel")}
-          value={lanRelayListen}
-          onChangeText={handleLanRelayListenChange}
-          placeholder="0.0.0.0:6769"
-          testID="lan-relay-listen-input"
-          style={styles.listenInput}
-        />
+        <View style={settingsStyles.card}>
+          <FormTextInput
+            appearance="flush"
+            multiline
+            numberOfLines={3}
+            accessibilityLabel={t("settings.host.relay.lan.listenLabel")}
+            value={lanRelayListen}
+            onChangeText={handleLanRelayListenChange}
+            placeholder="0.0.0.0:6769"
+            testID="lan-relay-listen-input"
+            inputStyle={styles.listenInput}
+          />
+        </View>
       </View>
       <View style={styles.field}>
         <Text style={styles.fieldLabel}>{t("settings.host.relay.lan.pairingUrlLabel")}</Text>
         <Text style={settingsStyles.rowHint}>{t("settings.host.relay.lan.pairingUrlHint")}</Text>
-        <SettingsTextAreaCard
-          accessibilityLabel={t("settings.host.relay.lan.pairingUrlLabel")}
-          value={lanRelayPairingBaseUrl}
-          onChangeText={handleLanRelayPairingBaseUrlChange}
-          placeholder={t("settings.host.relay.lan.pairingUrlPlaceholder")}
-          testID="lan-relay-pairing-url-input"
-          style={styles.listenInput}
-        />
+        <View style={settingsStyles.card}>
+          <FormTextInput
+            appearance="flush"
+            multiline
+            numberOfLines={3}
+            accessibilityLabel={t("settings.host.relay.lan.pairingUrlLabel")}
+            value={lanRelayPairingBaseUrl}
+            onChangeText={handleLanRelayPairingBaseUrlChange}
+            placeholder={t("settings.host.relay.lan.pairingUrlPlaceholder")}
+            testID="lan-relay-pairing-url-input"
+            inputStyle={styles.listenInput}
+          />
+        </View>
       </View>
       <View style={settingsStyles.card}>
         <View style={settingsStyles.row}>
@@ -191,14 +202,19 @@ export function LocalRelayConfigurationSection({ serverId }: { serverId: string 
         <View style={styles.field}>
           <Text style={styles.fieldLabel}>{t("settings.host.relay.lan.webApp.pathLabel")}</Text>
           <Text style={settingsStyles.rowHint}>{t("settings.host.relay.lan.webApp.pathHint")}</Text>
-          <SettingsTextAreaCard
-            accessibilityLabel={t("settings.host.relay.lan.webApp.pathLabel")}
-            value={lanRelayWebAppPath}
-            onChangeText={handleLanRelayWebAppPathChange}
-            placeholder="/app"
-            testID="lan-relay-web-app-path-input"
-            style={styles.listenInput}
-          />
+          <View style={settingsStyles.card}>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
+              accessibilityLabel={t("settings.host.relay.lan.webApp.pathLabel")}
+              value={lanRelayWebAppPath}
+              onChangeText={handleLanRelayWebAppPathChange}
+              placeholder="/app"
+              testID="lan-relay-web-app-path-input"
+              inputStyle={styles.listenInput}
+            />
+          </View>
         </View>
       ) : null}
       {error ? <Text style={styles.errorText}>{error}</Text> : null}

@@ -98,14 +98,14 @@ export const LARK_RELAY_MUTATION_RPC_TIMEOUT_MS = LARK_RELAY_DISPATCH_TIMEOUT_MS
 export type FeatureRpcRequest = (params: {
   requestId?: string;
   message: { type: SessionInboundMessage["type"] } & Record<string, unknown>;
-  responseType: SessionOutboundMessage["type"];
+  responseType: Extract<SessionOutboundMessage, { payload: { requestId: string } }>["type"];
   timeout?: number;
 }) => Promise<unknown>;
 
 export class DaemonResourceRpcClient {
   constructor(private readonly sendRequest: FeatureRpcRequest) {}
 
-  private request<TType extends SessionOutboundMessage["type"]>(params: {
+  private request<TType extends Parameters<FeatureRpcRequest>[0]["responseType"]>(params: {
     requestId?: string;
     message: { type: SessionInboundMessage["type"] } & Record<string, unknown>;
     responseType: TType;

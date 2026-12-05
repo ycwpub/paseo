@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ScriptRouteStore, ServiceProxyRouteCollisionError } from "./script-proxy.js";
+import {
+  ServiceProxyRouteRegistry as ScriptRouteStore,
+  ServiceProxyRouteCollisionError,
+} from "./service-proxy.js";
 import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
 
 function createWorkspaceRepo(options?: {

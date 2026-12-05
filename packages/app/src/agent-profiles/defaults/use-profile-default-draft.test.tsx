@@ -20,7 +20,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock("@/composer/draft/input-draft", () => ({
   useAgentInputDraft: () => ({
-    text: state.text,
+    textSource: { getSnapshot: () => state.text, subscribe: () => () => undefined },
     attachments: [],
     isHydrated: state.hydrated,
     composerState: {
@@ -56,13 +56,13 @@ describe("Profile defaults through existing draft application", () => {
     const hook = renderHook(() =>
       useProfileDefaultAgentInputDraft({
         draftKey: "fresh",
-        composer: { initialServerId: "host", initialValues: { workingDir: "/repo" } },
+        composer: { initialServerId: "host", lockedWorkingDir: "/repo" },
       }),
     );
     expect(hook.result.current.composerState?.isModelLoading).toBe(true);
     expect(state.apply).not.toHaveBeenCalled();
     state.profiles = [
-      { id: "p", name: "P", provider: "codex", model: "chosen", featureValues: { web: true } },
+      { id: "p", name: "P", provider: "codex", model: "chosen", options: { web: true }, systemPrompt: "Profile instructions" },
     ];
     hook.rerender();
     expect(state.apply).not.toHaveBeenCalled();
@@ -73,7 +73,8 @@ describe("Profile defaults through existing draft application", () => {
       modelId: "chosen",
       modeId: "",
       thinkingOptionId: "",
-      featureValues: { web: true },
+      options: { web: true },
+      systemPrompt: "Profile instructions",
     });
     expect(hook.result.current.composerState?.isModelLoading).toBe(false);
     state.profiles = [{ ...state.profiles[0], model: "edited" }];
@@ -155,7 +156,7 @@ describe("Profile defaults through existing draft application", () => {
     state.hydrated = true;
     state.text = "unsent existing text";
     restored.rerender();
-    expect(restored.result.current.text).toBe("unsent existing text");
+    expect(restored.result.current.textSource.getSnapshot()).toBe("unsent existing text");
     expect(restored.result.current.isProfileDefaultLoading).toBe(false);
     expect(state.apply).not.toHaveBeenCalled();
   });

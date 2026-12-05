@@ -1,52 +1,18 @@
+import type { DaemonClient } from "@getpaseo/client";
+import type { ScheduleTarget as StoredScheduleTarget } from "@getpaseo/protocol/schedule/types";
+
 export type ScheduleStatus = "active" | "paused" | "completed";
 
-export type ScheduleCadence =
-  | {
-      type: "every";
-      everyMs: number;
-    }
-  | {
-      type: "cron";
-      expression: string;
-      timezone?: string;
-    };
+export type { ScheduleCadence } from "@getpaseo/protocol/schedule/types";
+import type { ScheduleCadence } from "@getpaseo/protocol/schedule/types";
 
-export type ScheduleTarget =
-  | {
-      type: "self";
-      agentId: string;
-    }
-  | {
-      type: "agent";
-      agentId: string;
-    }
-  | {
-      type: "new-agent";
-      config: {
-        provider: string;
-        cwd: string;
-        modeId?: string;
-        model?: string;
-        thinkingOptionId?: string;
-        assistantId?: string;
-        title?: string | null;
-        providerOptions?: Record<string, unknown>;
-      };
-    }
-  | {
-      type: "bash";
-      config: {
-        cwd: string;
-        shell?: string;
-        timeoutMs?: number;
-      };
-    };
+export type ScheduleTarget = CreateScheduleInput["target"];
 
 export interface ScheduleRunConfigSnapshot {
   name: string | null;
   prompt: string;
   cadence: ScheduleCadence;
-  target: Exclude<ScheduleTarget, { type: "self" }>;
+  target: StoredScheduleTarget;
   maxRuns: number | null;
   expiresAt: string | null;
 }
@@ -69,7 +35,7 @@ export interface ScheduleRecord {
   name: string | null;
   prompt: string;
   cadence: ScheduleCadence;
-  target: Exclude<ScheduleTarget, { type: "self" }>;
+  target: StoredScheduleTarget;
   status: ScheduleStatus;
   createdAt: string;
   updatedAt: string;
@@ -85,7 +51,7 @@ export interface ScheduleListItem {
   id: string;
   name: string | null;
   cadence: ScheduleCadence;
-  target: Exclude<ScheduleTarget, { type: "self" }>;
+  target: StoredScheduleTarget;
   status: ScheduleStatus;
   nextRunAt: string | null;
   lastRunAt: string | null;
@@ -96,15 +62,7 @@ export interface ScheduleListItem {
   maxRuns: number | null;
 }
 
-export interface CreateScheduleInput {
-  prompt: string;
-  name?: string;
-  cadence: ScheduleCadence;
-  target: ScheduleTarget;
-  maxRuns?: number;
-  expiresAt?: string;
-  runOnCreate?: boolean;
-}
+export type CreateScheduleInput = Parameters<DaemonClient["scheduleCreate"]>[0];
 
 export interface ScheduleCreatePayload {
   requestId: string;
@@ -154,14 +112,7 @@ export interface ScheduleRunOncePayload {
   error: string | null;
 }
 
-export interface UpdateScheduleNewAgentConfig {
-  provider?: string;
-  model?: string | null;
-  modeId?: string | null;
-  thinkingOptionId?: string | null;
-  assistantId?: string | null;
-  cwd?: string;
-}
+export type UpdateScheduleNewAgentConfig = NonNullable<UpdateScheduleInput["newAgentConfig"]>;
 
 export interface UpdateScheduleBashConfig {
   cwd?: string;
@@ -169,16 +120,7 @@ export interface UpdateScheduleBashConfig {
   timeoutMs?: number | null;
 }
 
-export interface UpdateScheduleInput {
-  id: string;
-  name?: string | null;
-  prompt?: string;
-  cadence?: ScheduleCadence;
-  newAgentConfig?: UpdateScheduleNewAgentConfig;
-  bashConfig?: UpdateScheduleBashConfig;
-  maxRuns?: number | null;
-  expiresAt?: string | null;
-}
+export type UpdateScheduleInput = Parameters<DaemonClient["scheduleUpdate"]>[0];
 
 export interface ScheduleUpdatePayload {
   requestId: string;

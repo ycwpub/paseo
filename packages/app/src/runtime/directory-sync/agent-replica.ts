@@ -4,28 +4,28 @@ import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
-import {
-  applyAgentDirectoryDelta,
-  type AgentDirectoryDelta,
-  removeAgentDirectoryReplica,
-  replaceAgentPendingPermissions,
-  replaceFetchedAgentDirectory,
-  upsertAgentReplica,
-} from "@/utils/agent-directory-sync";
+import { type AgentDirectoryDelta } from "@/utils/agent-directory-sync";
 import { reconcileAgentDirectory } from "@/utils/agent-directory-reconciliation";
+import { resolveProjectPlacement } from "@/utils/project-placement";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import {
   applyReplicaWaitStates,
   withReplicaWaitState,
 } from "@/agent-stream/wait-state/replica-wait-state";
 
-function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry | null {
-  return agent.projectPlacement
-    ? {
-        agent: { ...projectAgentSnapshot(agent), waitState: agent.waitState },
-        project: agent.projectPlacement,
-      }
-    : null;
+import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
+import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
+import { AgentStoreProjection } from "./internal/agent-store";
+
+// A member hydrated from its timeline or restored from the replica cache carries
+// no placement. Every other path in this flow derives one from the working
+// directory, so this one does too; returning nothing here would drop the member
+// from the merged directory and delete the conversation on the next catch-up.
+function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry {
+  return {
+    agent: { ...projectAgentSnapshot(agent), waitState: agent.waitState },
+    project: resolveProjectPlacement({ projectPlacement: agent.projectPlacement, cwd: agent.cwd }),
+  };
 }
 
 export interface AgentLifecycleToken {
@@ -37,14 +37,22 @@ export class AgentDirectoryReplica {
   private readonly lifecycleVersions = new Map<string, number>();
   private readonly members = new Set<string>();
   private readonly pendingCacheReads = new Set<string>();
+  private readonly storeProjection: AgentStoreProjection;
 
   constructor(
     private readonly serverId: string,
-    private readonly onStoppedRunning: (agentId: string) => void,
-  ) {}
+    private readonly persist: (mutations: readonly DirectoryReplicaMutation[]) => void,
+    private readonly onStoppedRunning: (agentId: string) => void = () => {},
+  ) {
+    this.storeProjection = new AgentStoreProjection(serverId);
+  }
 
   captureTimeline(agentId: string): AgentLifecycleToken {
     return { agentId, version: this.lifecycleVersions.get(agentId) ?? 0 };
+  }
+
+  snapshot(): Map<string, Agent> {
+    return this.storeProjection.snapshot();
   }
 
   captureCache(agentId: string): AgentLifecycleToken {
@@ -53,12 +61,11 @@ export class AgentDirectoryReplica {
   }
 
   commitCached(agents: Map<string, Agent>): void {
+    const merged = this.storeProjection.commitCached(agents);
     this.members.clear();
-    for (const [agentId, agent] of agents) {
+    for (const agentId of merged.keys()) {
       this.members.add(agentId);
-      useSessionStore.getState().setAgentLastActivity(agentId, agent.lastActivityAt);
     }
-    useSessionStore.getState().setAgents(this.serverId, agents);
   }
 
   commitCachedAgent(token: AgentLifecycleToken, agent: Agent): boolean {
@@ -66,13 +73,8 @@ export class AgentDirectoryReplica {
     if (token.version !== (this.lifecycleVersions.get(token.agentId) ?? 0)) return false;
     if (this.members.has(agent.id)) return false;
     this.members.add(agent.id);
-    useSessionStore.getState().setAgents(this.serverId, (current) => {
-      if (current.has(agent.id)) return current;
-      const next = new Map(current);
-      next.set(agent.id, agent);
-      return next;
-    });
-    useSessionStore.getState().setAgentLastActivity(agent.id, agent.lastActivityAt);
+    this.storeProjection.accept(agent);
+    this.storeProjection.publishActivity(agent);
     return true;
   }
 
@@ -80,7 +82,7 @@ export class AgentDirectoryReplica {
     if (token.version !== (this.lifecycleVersions.get(token.agentId) ?? 0)) {
       return false;
     }
-    const existing = useSessionStore.getState().sessions[this.serverId]?.agents.get(token.agentId);
+    const existing = this.storeProjection.get(token.agentId);
     const timelineAgent = applyLegacyDaemonWorkspaceOwnership({
       serverId: this.serverId,
       agent: withReplicaWaitState(normalizeAgentSnapshot(payload, this.serverId), payload),
@@ -89,19 +91,21 @@ export class AgentDirectoryReplica {
       ...timelineAgent,
       projectPlacement: timelineAgent.projectPlacement ?? existing?.projectPlacement,
     };
-    const accepted = upsertAgentReplica(this.serverId, normalized);
+    const accepted = this.storeProjection.accept(normalized);
     this.members.add(accepted.id);
-    replaceAgentPendingPermissions(this.serverId, accepted);
-    useSessionStore.getState().setAgentLastActivity(accepted.id, accepted.lastActivityAt);
+    this.storeProjection.replacePendingPermissions(accepted);
+    this.storeProjection.publishActivity(accepted);
     if (accepted.archivedAt) {
       clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId: accepted.id });
     }
+    this.persist([this.agentUpsert(accepted)]);
     return true;
   }
 
   applyDelta(delta: AgentDirectoryDelta): void {
     const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
-    const result = applyAgentDirectoryDelta({ serverId: this.serverId, delta });
+    const previous = this.storeProjection.get(delta.kind === "remove" ? delta.agentId : delta.agent.id);
+    const result = this.storeProjection.applyDelta(delta);
     if (delta.kind !== "remove") applyReplicaWaitStates(this.serverId, [delta.agent]);
     if (delta.kind === "remove") {
       this.members.delete(delta.agentId);
@@ -110,16 +114,29 @@ export class AgentDirectoryReplica {
       this.members.add(delta.agent.id);
       if (!before) this.advance(delta.agent.id);
     }
-    if (result.stoppedRunning) this.handleStoppedRunning(result.agentId);
+    this.persist(
+      result.agent
+        ? [this.agentUpsert(result.agent)]
+        : [{ kind: "agent", type: "delete", id: result.agentId }],
+    );
+    this.notifyStoppedRunning(previous, result.agent);
+  }
+
+  accept(agent: Agent): Agent {
+    const accepted = this.storeProjection.accept(agent);
+    this.members.add(accepted.id);
+    this.persist([this.agentUpsert(accepted)]);
+    return accepted;
   }
 
   commitSnapshot(
     entries: FetchAgentsEntry[],
     deltas: readonly AgentDirectoryDelta[],
+    persist = true,
   ): Map<string, Agent> {
-    const previous = useSessionStore.getState().sessions[this.serverId]?.agents ?? new Map();
-    const reconciled = reconcileAgentDirectory({ previous, snapshot: entries, deltas });
-    const nextIds = new Set(reconciled.entries.map((entry) => entry.agent.id));
+    const previous = this.storeProjection.snapshot();
+    const reconciled = reconcileAgentDirectory({ snapshot: entries, deltas });
+    const nextIds = new Set(reconciled.map((entry) => entry.agent.id));
     for (const agentId of this.pendingCacheReads) {
       if (!nextIds.has(agentId)) this.advance(agentId);
     }
@@ -130,21 +147,24 @@ export class AgentDirectoryReplica {
       if (!this.members.has(agentId)) this.advance(agentId);
     }
     for (const agentId of previous.keys()) {
-      if (!nextIds.has(agentId)) removeAgentDirectoryReplica(this.serverId, agentId);
+      if (!nextIds.has(agentId)) this.storeProjection.removeFromDirectory(agentId);
     }
     this.members.clear();
     this.pendingCacheReads.clear();
     for (const agentId of nextIds) this.members.add(agentId);
-    const { agents } = replaceFetchedAgentDirectory({
-      serverId: this.serverId,
-      entries: reconciled.entries,
-    });
-    applyReplicaWaitStates(
-      this.serverId,
-      reconciled.entries.map((entry) => entry.agent),
-    );
-    for (const agentId of reconciled.stoppedRunningAgentIds) this.handleStoppedRunning(agentId);
-    return useSessionStore.getState().sessions[this.serverId]?.agents ?? agents;
+    this.storeProjection.replaceFetched(reconciled);
+    applyReplicaWaitStates(this.serverId, reconciled.map((entry) => entry.agent));
+    const agents = this.storeProjection.snapshot();
+    if (persist) {
+      this.persist([
+        ...Array.from(previous.keys())
+          .filter((agentId) => !agents.has(agentId))
+          .map((id): DirectoryReplicaMutation => ({ kind: "agent", type: "delete", id })),
+        ...Array.from(agents.values(), (value) => this.agentUpsert(value)),
+      ]);
+    }
+    for (const [agentId, agent] of agents) this.notifyStoppedRunning(previous.get(agentId), agent);
+    return agents;
   }
 
   commitChanges(
@@ -152,43 +172,77 @@ export class AgentDirectoryReplica {
     removals: readonly { id: string }[],
     deltas: readonly AgentDirectoryDelta[],
   ): Map<string, Agent> {
-    const previous = useSessionStore.getState().sessions[this.serverId]?.agents ?? new Map();
+    const previous = this.storeProjection.snapshot();
     const merged = new Map<string, FetchAgentsEntry>();
     for (const agent of previous.values()) {
-      const entry = projectAgentDirectoryEntry(agent);
-      if (entry) merged.set(agent.id, entry);
+      merged.set(agent.id, projectAgentDirectoryEntry(agent));
     }
     for (const entry of entries) merged.set(entry.agent.id, entry);
     const removalsAsDeltas: AgentDirectoryDelta[] = removals.map(({ id }) => ({
       kind: "remove",
       agentId: id,
     }));
-    return this.commitSnapshot(Array.from(merged.values()), [...removalsAsDeltas, ...deltas]);
+    const agents = this.commitSnapshot(
+      Array.from(merged.values()),
+      [...removalsAsDeltas, ...deltas],
+      false,
+    );
+    const touchedIds = new Set([
+      ...entries.map((entry) => entry.agent.id),
+      ...removals.map(({ id }) => id),
+      ...deltas.map((delta) => (delta.kind === "remove" ? delta.agentId : delta.agent.id)),
+    ]);
+    this.persist(
+      Array.from(touchedIds, (id): DirectoryReplicaMutation => {
+        const value = agents.get(id);
+        return value ? this.agentUpsert(value) : { kind: "agent", type: "delete", id };
+      }),
+    );
+    return agents;
   }
 
   archive(agentId: string, archivedAt: string): void {
     this.advance(agentId);
-    useSessionStore.getState().setAgents(this.serverId, (current) => {
-      const agent = current.get(agentId);
-      if (!agent) return current;
-      const next = new Map(current);
-      next.set(agentId, { ...agent, archivedAt: new Date(archivedAt) });
-      return next;
-    });
+    const archived = this.storeProjection.archive(agentId, archivedAt);
+    if (archived) this.persist([this.agentUpsert(archived)]);
     clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
   }
 
   remove(agentId: string): void {
     this.members.delete(agentId);
     this.advance(agentId);
-    removeAgentDirectoryReplica(this.serverId, agentId);
+    this.storeProjection.remove(agentId);
+    this.persist([{ kind: "agent", type: "delete", id: agentId }]);
+  }
+
+  applyTurnLiveness(
+    agentId: string,
+    transition: TurnLivenessTransition | readonly TurnLivenessTransition[],
+  ): void {
+    const accepted = this.storeProjection.applyTurn(agentId, transition);
+    if (!accepted) return;
+    this.persist([this.agentUpsert(accepted)]);
+  }
+
+  private agentUpsert(agent: Agent): DirectoryReplicaMutation {
+    return {
+      kind: "agent",
+      type: "upsert",
+      id: agent.id,
+      value: agent,
+    };
   }
 
   private advance(agentId: string): void {
     this.lifecycleVersions.set(agentId, (this.lifecycleVersions.get(agentId) ?? 0) + 1);
   }
 
-  private handleStoppedRunning(agentId: string): void {
+  private notifyStoppedRunning(previous: Agent | undefined, next: Agent | undefined): void {
+    if (!previous || !next) return;
+    const wasRunning = previous.status === "running" || previous.turn.phase === "open";
+    const isRunning = next.status === "running" || next.turn.phase === "open";
+    if (!wasRunning || isRunning) return;
+    const agentId = next.id;
     useSessionStore
       .getState()
       .sessions[this.serverId]?.viewedTimelineSync?.requestAgentCatchUp(agentId);

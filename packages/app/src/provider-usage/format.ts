@@ -1,5 +1,7 @@
 import { formatTokenCount } from "@/components/context-window-meter.utils";
-import type { ProviderUsageBalanceUnit } from "./types";
+import type { ProviderUsageBalance } from "@getpaseo/protocol/messages";
+
+type ProviderUsageBalanceUnit = ProviderUsageBalance["unit"];
 
 export function clampPct(value: number): number {
   return Math.max(0, Math.min(100, value));

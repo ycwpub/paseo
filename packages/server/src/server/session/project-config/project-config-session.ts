@@ -53,7 +53,7 @@ export class ProjectConfigSession {
     }
 
     const repoRoot = this.resolveProjectPath(project);
-    const result = readProjectConfigForProject({
+    const result = await readProjectConfigForProject({
       paseoHome: this.paseoHome,
       project,
     });
@@ -114,7 +114,7 @@ export class ProjectConfigSession {
       },
       "Writing project config",
     );
-    const result = writeProjectConfigForProject({
+    const result = await writeProjectConfigForProject({
       paseoHome: this.paseoHome,
       project,
       config: msg.config,

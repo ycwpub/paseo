@@ -1,24 +1,34 @@
-import { vi } from "vitest";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "../agent/agent-messages/index.js";
+import pino from "pino";
+import { randomUUID } from "node:crypto";
+import { afterEach, vi } from "vitest";
+import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CreationService } from "../creation/index.js";
 
-import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import {
+  AGENT_PROVIDER_DEFINITIONS,
+  DEV_AGENT_PROVIDER_DEFINITIONS,
+  getAgentProviderDefinition,
+} from "@getpaseo/protocol/provider-manifest";
+import {
+  classifyModePrivilege,
+  isDefaultAgentCreateConfigUnattended,
+  mergeAgentModeMetadata,
+} from "../agent/create-agent-mode.js";
 
-import type {
-  AgentMode,
-  AgentModelDefinition,
-  AgentProvider,
-  ProviderSnapshotEntry,
-} from "../agent/agent-sdk-types.js";
-import type {
-  AgentManagerProviderState,
-  ProviderDiagnosticResult,
-  ResolvedProviderCreateConfig,
+import type { ProviderSnapshotEntry } from "../agent/agent-sdk-types.js";
+import type { ProviderSnapshot } from "../agent/provider-snapshot-manager.js";
+import {
+  GLOBAL_PROVIDER_SNAPSHOT_KEY,
+  ProviderSnapshotManager,
 } from "../agent/provider-snapshot-manager.js";
-import { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
 import type { SessionOptions } from "../session.js";
-import type {
-  HubExecutionAgentValidationIssue,
-  SessionOutboundMessage,
-} from "@getpaseo/protocol/messages";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { asInternals, createStub } from "./class-mocks.js";
 
 // ---------------------------------------------------------------------------
@@ -36,17 +46,40 @@ export function asSessionLogger(stub: {
 export function asAgentManager(stub: {
   [K in keyof SessionOptions["agentManager"]]?: unknown;
 }): SessionOptions["agentManager"] {
-  return createStub<SessionOptions["agentManager"]>(stub);
+  return createStub<SessionOptions["agentManager"]>({
+    listProviderSubagentActivity: () => [],
+    getRetiredInternalAgent: () => null,
+    effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
+    getAgentBackgroundWorkSummary: () => undefined,
+    ...stub,
+  });
 }
 
 export function asAgentStorage(stub: {
   [K in keyof SessionOptions["agentStorage"]]?: unknown;
 }): SessionOptions["agentStorage"] {
-  return createStub<SessionOptions["agentStorage"]>({
+  const storage = createStub<SessionOptions["agentStorage"]>({
+    listAll: async () => [],
+    listActive: async (options: Parameters<SessionOptions["agentStorage"]["listActive"]>[0]) => {
+      return (await storage.listAll()).filter(
+        (record) => options?.includeArchived || !record.archivedAt,
+      );
+    },
+    listByWorkspaces: async (
+      ids: Parameters<SessionOptions["agentStorage"]["listByWorkspaces"]>[0],
+      options: Parameters<SessionOptions["agentStorage"]["listByWorkspaces"]>[1],
+    ) => {
+      const selected = new Set(ids);
+      return (await storage.listActive(options)).filter((record) =>
+        selected.has(record.workspaceId ?? ""),
+      );
+    },
+    lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     listByProviderSession: async () => [],
     listByWorkspace: async () => [],
     ...stub,
   });
+  return storage;
 }
 
 export function asDownloadTokenStore(): SessionOptions["downloadTokenStore"] {
@@ -98,16 +131,10 @@ export function asWorkspaceGitService(stub: {
   return createStub<SessionOptions["workspaceGitService"]>(stub);
 }
 
-export function asServiceProxy(stub: {
-  [K in keyof SessionOptions["serviceProxy"]]?: unknown;
-}): SessionOptions["serviceProxy"] {
-  return createStub<SessionOptions["serviceProxy"]>(stub);
-}
-
 export function asWorkspaceScriptRuntimeStore(stub: {
-  [K in keyof SessionOptions["scriptRuntimeStore"]]?: unknown;
-}): SessionOptions["scriptRuntimeStore"] {
-  return createStub<SessionOptions["scriptRuntimeStore"]>(stub);
+  [K in keyof NonNullable<SessionOptions["scriptRuntimeStore"]>]?: unknown;
+}): NonNullable<SessionOptions["scriptRuntimeStore"]> {
+  return createStub<NonNullable<SessionOptions["scriptRuntimeStore"]>>(stub);
 }
 
 // ---------------------------------------------------------------------------
@@ -148,75 +175,123 @@ export function findByType<T extends SessionOutboundMessage["type"]>(
 // ---------------------------------------------------------------------------
 
 export interface ProviderSnapshotManagerSpies {
-  getSnapshot: ReturnType<typeof vi.fn<[cwd?: string], ProviderSnapshotEntry[]>>;
-  refreshSnapshotForCwd: ReturnType<typeof vi.fn<[unknown], Promise<void>>>;
-  refreshSettingsSnapshot: ReturnType<typeof vi.fn<[unknown], Promise<void>>>;
-  warmUpSnapshotForCwd: ReturnType<typeof vi.fn<[unknown], Promise<void>>>;
-  listRegisteredProviderIds: ReturnType<typeof vi.fn<[], AgentProvider[]>>;
-  hasProvider: ReturnType<typeof vi.fn<[AgentProvider], boolean>>;
-  getProviderLabel: ReturnType<typeof vi.fn<[AgentProvider], string>>;
-  getAgentManagerProviderState: ReturnType<typeof vi.fn<[], AgentManagerProviderState>>;
-  listProviders: ReturnType<typeof vi.fn<[unknown], Promise<ProviderSnapshotEntry[]>>>;
-  getProvider: ReturnType<typeof vi.fn<[unknown], Promise<ProviderSnapshotEntry>>>;
+  getSnapshot: ReturnType<typeof vi.fn<ProviderSnapshotManager["getSnapshot"]>>;
+  refreshSnapshotForCwd: ReturnType<typeof vi.fn<ProviderSnapshotManager["refreshSnapshotForCwd"]>>;
+  refreshSettingsSnapshot: ReturnType<
+    typeof vi.fn<ProviderSnapshotManager["refreshSettingsSnapshot"]>
+  >;
+  warmUpSnapshotForCwd: ReturnType<typeof vi.fn<ProviderSnapshotManager["warmUpSnapshotForCwd"]>>;
+  listRegisteredProviderIds: ReturnType<
+    typeof vi.fn<ProviderSnapshotManager["listRegisteredProviderIds"]>
+  >;
+  hasProvider: ReturnType<typeof vi.fn<ProviderSnapshotManager["hasProvider"]>>;
+  getProviderLabel: ReturnType<typeof vi.fn<ProviderSnapshotManager["getProviderLabel"]>>;
+  getAgentManagerProviderState: ReturnType<
+    typeof vi.fn<ProviderSnapshotManager["getAgentManagerProviderState"]>
+  >;
+  listProviders: ReturnType<typeof vi.fn<ProviderSnapshotManager["listProviders"]>>;
+  getProvider: ReturnType<typeof vi.fn<ProviderSnapshotManager["getProvider"]>>;
   validateAgentConfiguration: ReturnType<
-    typeof vi.fn<[unknown], Promise<HubExecutionAgentValidationIssue[]>>
+    typeof vi.fn<ProviderSnapshotManager["validateAgentConfiguration"]>
   >;
-  listModels: ReturnType<typeof vi.fn<[unknown], Promise<AgentModelDefinition[]>>>;
-  listModes: ReturnType<typeof vi.fn<[unknown], Promise<AgentMode[]>>>;
-  resolveCreateConfig: ReturnType<typeof vi.fn<[unknown], Promise<ResolvedProviderCreateConfig>>>;
-  resolveDefaultModel: ReturnType<typeof vi.fn<[unknown], Promise<string | undefined>>>;
-  getProviderDiagnostic: ReturnType<
-    typeof vi.fn<[AgentProvider], Promise<ProviderDiagnosticResult>>
+  listModels: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModels"]>>;
+  listModes: ReturnType<typeof vi.fn<ProviderSnapshotManager["listModes"]>>;
+  classifyMode: ReturnType<typeof vi.fn<ProviderSnapshotManager["classifyMode"]>>;
+  resolveCreateConfig: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveCreateConfig"]>>;
+  resolveDefaultModel: ReturnType<typeof vi.fn<ProviderSnapshotManager["resolveDefaultModel"]>>;
+  getProviderDiagnostic: ReturnType<typeof vi.fn<ProviderSnapshotManager["getProviderDiagnostic"]>>;
+  applyMutableProviderConfig: ReturnType<
+    typeof vi.fn<ProviderSnapshotManager["applyMutableProviderConfig"]>
   >;
-  applyMutableProviderConfig: ReturnType<typeof vi.fn<[unknown], AgentManagerProviderState>>;
-  destroy: ReturnType<typeof vi.fn<[], void>>;
+  destroy: ReturnType<typeof vi.fn<ProviderSnapshotManager["destroy"]>>;
 }
 
 export function createProviderSnapshotManagerStub(): {
   manager: ProviderSnapshotManager;
 } & ProviderSnapshotManagerSpies {
-  const getSnapshot = vi.fn<[cwd?: string], ProviderSnapshotEntry[]>(() => []);
-  const refreshSnapshotForCwd = vi.fn<[unknown], Promise<void>>(async () => {});
-  const refreshSettingsSnapshot = vi.fn<[unknown], Promise<void>>(async () => {});
-  const warmUpSnapshotForCwd = vi.fn<[unknown], Promise<void>>(async () => {});
-  const listRegisteredProviderIds = vi.fn<[], AgentProvider[]>(() => []);
-  const hasProvider = vi.fn<[AgentProvider], boolean>(() => false);
-  const getProviderLabel = vi.fn<[AgentProvider], string>((provider) => {
+  const getSnapshot = vi.fn<ProviderSnapshotManager["getSnapshot"]>((cwd) =>
+    createProviderSnapshot([], cwd),
+  );
+  const refreshSnapshotForCwd = vi.fn<ProviderSnapshotManager["refreshSnapshotForCwd"]>(
+    async () => {},
+  );
+  const refreshSettingsSnapshot = vi.fn<ProviderSnapshotManager["refreshSettingsSnapshot"]>(
+    async () => {},
+  );
+  const warmUpSnapshotForCwd = vi.fn<ProviderSnapshotManager["warmUpSnapshotForCwd"]>(
+    async () => {},
+  );
+  const listRegisteredProviderIds = vi.fn<ProviderSnapshotManager["listRegisteredProviderIds"]>(
+    () => [],
+  );
+  const hasProvider = vi.fn<ProviderSnapshotManager["hasProvider"]>(() => false);
+  const getProviderLabel = vi.fn<ProviderSnapshotManager["getProviderLabel"]>((provider) => {
     try {
       return getAgentProviderDefinition(provider).label;
     } catch {
       return provider;
     }
   });
-  const getAgentManagerProviderState = vi.fn<[], AgentManagerProviderState>(() => ({
+  const getAgentManagerProviderState = vi.fn<
+    ProviderSnapshotManager["getAgentManagerProviderState"]
+  >(() => ({
     providerDefinitions: {},
     clients: {},
   }));
-  const listProviders = vi.fn<[unknown], Promise<ProviderSnapshotEntry[]>>(async () => []);
-  const getProvider = vi.fn<[unknown], Promise<ProviderSnapshotEntry>>(async () => {
+  const listProviders = vi.fn<ProviderSnapshotManager["listProviders"]>(async () => []);
+  const getProvider = vi.fn<ProviderSnapshotManager["getProvider"]>(async () => {
     throw new Error("createProviderSnapshotManagerStub: getProvider not stubbed");
   });
-  const validateAgentConfiguration = vi.fn<[unknown], Promise<HubExecutionAgentValidationIssue[]>>(
+  const validateAgentConfiguration = vi.fn<ProviderSnapshotManager["validateAgentConfiguration"]>(
     async () => [],
   );
-  const listModels = vi.fn<[unknown], Promise<AgentModelDefinition[]>>(async () => []);
-  const listModes = vi.fn<[unknown], Promise<AgentMode[]>>(async () => []);
-  const resolveCreateConfig = vi.fn<[unknown], Promise<ResolvedProviderCreateConfig>>(async () => ({
+  const listModels = vi.fn<ProviderSnapshotManager["listModels"]>(async () => []);
+  const listModes = vi.fn<ProviderSnapshotManager["listModes"]>(async () => []);
+  const classifyMode = vi.fn<ProviderSnapshotManager["classifyMode"]>((input) => {
+    const definition = [...AGENT_PROVIDER_DEFINITIONS, ...DEV_AGENT_PROVIDER_DEFINITIONS].find(
+      (candidate) => candidate.id === input.provider,
+    );
+    const availableModes = mergeAgentModeMetadata(input.availableModes, definition?.modes);
+    const isUnattended = isDefaultAgentCreateConfigUnattended({
+      modeId: input.modeId,
+      config: {
+        provider: input.provider,
+        cwd: input.cwd,
+        ...(input.modeId ? { modeId: input.modeId } : {}),
+        ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+      },
+      controls: input.controls,
+      availableModes,
+    });
+    return classifyModePrivilege({
+      provider: input.provider,
+      modeId: input.modeId,
+      isUnattended,
+      availableModes,
+      defaultModeId: input.useDefaultModeFallback ? definition?.defaultModeId : undefined,
+    });
+  });
+  const resolveCreateConfig = vi.fn<ProviderSnapshotManager["resolveCreateConfig"]>(async () => ({
     modeId: undefined,
-    featureValues: undefined,
+    providerOptions: undefined,
   }));
-  const resolveDefaultModel = vi.fn<[unknown], Promise<string | undefined>>(async () => undefined);
-  const getProviderDiagnostic = vi.fn<[AgentProvider], Promise<ProviderDiagnosticResult>>(
+  const resolveDefaultModel = vi.fn<ProviderSnapshotManager["resolveDefaultModel"]>(
+    async () => undefined,
+  );
+  const getProviderDiagnostic = vi.fn<ProviderSnapshotManager["getProviderDiagnostic"]>(
     async (provider) => ({ provider, diagnostic: "No diagnostic available for this provider." }),
   );
-  const applyMutableProviderConfig = vi.fn<[unknown], AgentManagerProviderState>(() => ({
-    providerDefinitions: {},
-    clients: {},
-  }));
+  const applyMutableProviderConfig = vi.fn<ProviderSnapshotManager["applyMutableProviderConfig"]>(
+    () => ({
+      providerDefinitions: {},
+      clients: {},
+    }),
+  );
   const on = vi.fn();
   const off = vi.fn();
-  const destroy = vi.fn<[], void>();
+  const destroy = vi.fn<ProviderSnapshotManager["destroy"]>();
   const stub = {
+    supportsConfigRequiredProvider: () => false,
     getSnapshot,
     refreshSnapshotForCwd,
     refreshSettingsSnapshot,
@@ -230,6 +305,7 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    classifyMode,
     resolveCreateConfig,
     resolveDefaultModel,
     getProviderDiagnostic,
@@ -256,10 +332,60 @@ export function createProviderSnapshotManagerStub(): {
     validateAgentConfiguration,
     listModels,
     listModes,
+    classifyMode,
     resolveCreateConfig,
     resolveDefaultModel,
     getProviderDiagnostic,
     applyMutableProviderConfig,
     destroy,
   };
+}
+
+export function createMessageReceiptsStub(): SessionOptions["messageReceipts"] {
+  return {
+    send: async (input) => {
+      await input.send(async () => {});
+    },
+    accept: (input) => input.admit(),
+  };
+}
+
+export function createProviderSnapshot(
+  entries: ProviderSnapshotEntry[],
+  cwd = GLOBAL_PROVIDER_SNAPSHOT_KEY,
+): ProviderSnapshot {
+  return {
+    cwd,
+    records: entries.map((entry) => {
+      const { fetchedAt: _fetchedAt, ...content } = entry;
+      return { entry, contentHash: JSON.stringify(content) };
+    }),
+  };
+}
+
+const creationDirectories: string[] = [];
+afterEach(async () => {
+  await Promise.all(
+    creationDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true })),
+  );
+});
+export function createTestCreationService(): SessionOptions["creationService"] {
+  const directory = join(tmpdir(), `session-creation-${randomUUID()}`);
+  creationDirectories.push(directory);
+  return new CreationService(directory, pino({ level: "silent" }));
+}
+
+/** Session fixtures without agent-originated sends still own the delivery lifetime. */
+export function createAgentMessageDeliveryStub(): SessionOptions["agentMessages"] {
+  return createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    dispatch: async () => {
+      throw new Error("Unexpected agent message in session fixture");
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
 }

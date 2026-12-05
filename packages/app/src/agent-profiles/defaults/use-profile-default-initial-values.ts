@@ -20,7 +20,7 @@ export function useProfileDefaultInitialValues(input: {
     serverId: string;
     selectionKey?: string;
     values: FormInitialValues;
-    featureValues: Record<string, unknown>;
+    providerOptions: Record<string, unknown>;
   } | null>(null);
   if (
     !input.isVisible ||
@@ -33,7 +33,8 @@ export function useProfileDefaultInitialValues(input: {
     explicit?.provider != null ||
     explicit?.model != null ||
     explicit?.modeId != null ||
-    explicit?.thinkingOptionId != null;
+    explicit?.thinkingOptionId != null ||
+    explicit?.systemPrompt != null;
   const shouldSeed = input.isVisible && isSupported && !hasExplicitSelection;
   const isLoading =
     shouldSeed &&
@@ -43,7 +44,7 @@ export function useProfileDefaultInitialValues(input: {
       input.entries === undefined ||
       input.entries.some((entry) => entry.status === "loading"));
   return useMemo(() => {
-    if (!shouldSeed) return { initialValues: explicit, isLoading: false, featureValues: undefined };
+    if (!shouldSeed) return { initialValues: explicit, isLoading: false, providerOptions: undefined };
     if (
       !seeded.current &&
       input.serverId &&
@@ -67,15 +68,16 @@ export function useProfileDefaultInitialValues(input: {
             model: resolved.modelId || undefined,
             modeId: resolved.modeId || undefined,
             thinkingOptionId: resolved.thinkingOptionId || undefined,
+            systemPrompt: resolved.systemPrompt || undefined,
           },
-          featureValues: resolved.featureValues,
+          providerOptions: resolved.options,
         };
       }
     }
     return {
       initialValues: seeded.current?.values ?? explicit,
       isLoading,
-      featureValues: seeded.current?.featureValues,
+      providerOptions: seeded.current?.providerOptions,
     };
   }, [
     explicit,

@@ -9,7 +9,7 @@ import {
   ProjectStrictNetworkUnavailableError,
 } from "./project-network-enforcer.js";
 
-describe("ProjectNetworkEnforcer", () => {
+describe("ProjectNetworkEnforcer", async () => {
   it("fails closed for every Project when the global external proxy is enabled without an adapter", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-strict-network-"));
     const project = { projectId: "project-a", rootPath: "/repo/project-a" };
@@ -41,7 +41,7 @@ describe("ProjectNetworkEnforcer", () => {
   it("bypasses the adapter when the global external proxy is off", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-direct-network-"));
     const project = { projectId: "project-a", rootPath: "/repo/project-a" };
-    const write = writeProjectConfigForProject({
+    const write = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {

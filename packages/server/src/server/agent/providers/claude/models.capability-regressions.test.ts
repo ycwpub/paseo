@@ -37,6 +37,19 @@ async function writeAidenModelCache(
   );
 }
 describe("ClaudeAgentClient.fetchCatalog", () => {
+  it("keeps Aiden catalog cache identity scoped by workspace", async () => {
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      customProvider: { id: "aiden-claude" },
+    });
+    await expect(
+      client.getCatalogCacheKey({ scope: "workspace", cwd: "/workspace/one", force: false }),
+    ).resolves.toBe(`aiden:workspace:${path.resolve("/workspace/one")}`);
+    await expect(
+      client.getCatalogCacheKey({ scope: "workspace", cwd: "/workspace/two", force: false }),
+    ).resolves.toBe(`aiden:workspace:${path.resolve("/workspace/two")}`);
+  });
+
   it("loads only Claude-compatible models from Aiden for Aiden Claude", async () => {
     const aidenConfigDir = await createClaudeConfigDir({
       xLauncherSelections: {
@@ -262,7 +275,14 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       logger: createTestLogger(),
       configDir: aidenConfigDir,
       aidenConfigDir,
-      resolveVersion: async () => "2.1.219",
+      resolveVersion: async () => "2.1.321",
+      discoverModels: async () =>
+        getClaudeModels().map((model) => ({
+          value: model.id,
+          resolvedModel: model.id,
+          displayName: model.label,
+          description: model.description ?? "",
+        })),
     });
     const { models } = await client.fetchCatalog({
       scope: "workspace",

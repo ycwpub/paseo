@@ -56,7 +56,7 @@ export async function readLarkGroupMessageProcessorProjectVariables(input: {
         ? null
         : (input.processor.target.cwd ?? null),
   };
-  const result = readProjectConfigForProject({ paseoHome: input.paseoHome, project });
+  const result = await readProjectConfigForProject({ paseoHome: input.paseoHome, project });
   if (!result.ok) throw new Error(`无法读取 Project 提示词变量：${result.error.code}`);
   const variables = result.config?.project?.variables ?? {};
   return {

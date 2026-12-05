@@ -1,8 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { PaseoApiProvider, PluginRpcProvider } from "@getpaseo/plugin/host";
+import { PaseoApiProvider, PluginRpcProvider } from "@getpaseo/plugin/client/host";
 import type { ReactNode } from "react";
 import type { InstalledPlugin } from "./types";
 import type { PluginSurfaceRuntime } from "./surface-runtime";
+import { getPluginClientApi } from "./client-state/api";
 
 export function PluginRuntimeBoundary({
   plugin,
@@ -15,8 +16,10 @@ export function PluginRuntimeBoundary({
 }) {
   return (
     <QueryClientProvider client={plugin.queryClient}>
-      <PaseoApiProvider paseo={runtime.paseo}>
-        <PluginRpcProvider invoke={runtime.invoke}>{children}</PluginRpcProvider>
+      <PaseoApiProvider paseo={getPluginClientApi(plugin).paseo}>
+        <PluginRpcProvider invoke={runtime.invoke} subscribe={plugin.subscribe}>
+          {children}
+        </PluginRpcProvider>
       </PaseoApiProvider>
     </QueryClientProvider>
   );

@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as projectConfigStorage from "./project-config-storage.js";
 import {
   buildProjectRepositoryClassificationPrompt,
   classifyManagedProjectRepositories,
@@ -23,6 +24,7 @@ function makeDirectory(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -147,12 +149,12 @@ describe("managed Project repository classification", () => {
     });
   });
 
-  it("persists discovered repositories in the managed Project config", () => {
+  it("persists discovered repositories in the managed Project config", async () => {
     const paseoHome = makeDirectory("paseo-project-home-");
     const project = { projectId: "prj_persisted", rootPath: null };
     const projectRoot = resolveManagedProjectStorageRoot(paseoHome, project.projectId);
     mkdirSync(path.join(projectRoot, "repos/reference-service"), { recursive: true });
-    const initialWrite = writeProjectConfigForProject({
+    const initialWrite = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {
@@ -165,7 +167,7 @@ describe("managed Project repository classification", () => {
     });
     expect(initialWrite.ok).toBe(true);
 
-    reconcileManagedProjectRepositories({ paseoHome, project });
+    await reconcileManagedProjectRepositories({ paseoHome, project });
 
     expect(
       JSON.parse(
@@ -197,5 +199,68 @@ describe("managed Project repository classification", () => {
     expect(prompt).toContain("project.knowledge.general");
     expect(prompt).toContain("If files in the repository need to be changed");
     expect(prompt).toContain("only used as reference material");
+  });
+
+  it("re-reads a stale revision and preserves concurrent changes before retrying", async () => {
+    const paseoHome = makeDirectory("paseo-project-retry-");
+    const project = { projectId: "prj_retry", rootPath: null };
+    const projectRoot = resolveManagedProjectStorageRoot(paseoHome, project.projectId);
+    mkdirSync(path.join(projectRoot, "repos/reference"), { recursive: true });
+    const originalWrite = projectConfigStorage.writeProjectConfigForProject;
+    const writeConfig = vi
+      .spyOn(projectConfigStorage, "writeProjectConfigForProject")
+      .mockImplementationOnce(async (input) => {
+        const concurrentWrite = await originalWrite({
+          ...input,
+          config: { project: { directoryMode: "multiple", variables: { owner: "new-owner" } } },
+        });
+        expect(concurrentWrite.ok).toBe(true);
+        return {
+          ok: false,
+          error: {
+            code: "stale_project_config",
+            currentRevision: concurrentWrite.ok ? concurrentWrite.revision : null,
+          },
+        };
+      });
+
+    await reconcileManagedProjectRepositories({ paseoHome, project });
+
+    expect(writeConfig).toHaveBeenCalledTimes(2);
+    const retriedInput = writeConfig.mock.calls[1]![0];
+    expect(retriedInput.expectedRevision).not.toBeNull();
+    expect(retriedInput.config.project?.variables).toEqual({ owner: "new-owner" });
+    expect(
+      JSON.parse(
+        readFileSync(resolveGlobalProjectConfigPath(paseoHome, project.projectId), "utf8"),
+      ),
+    ).toMatchObject({
+      project: {
+        variables: { owner: "new-owner" },
+        knowledge: {
+          general: [{ type: "local-directory", source: "{{projectRoot}}/repos/reference" }],
+        },
+      },
+    });
+  });
+
+  it("stops after one stale revision retry and reports the final write failure", async () => {
+    const paseoHome = makeDirectory("paseo-project-retry-limit-");
+    const project = { projectId: "prj_retry_limit", rootPath: null };
+    const projectRoot = resolveManagedProjectStorageRoot(paseoHome, project.projectId);
+    mkdirSync(path.join(projectRoot, "repos/reference"), { recursive: true });
+    const error = { code: "stale_project_config" as const, currentRevision: null };
+    const writeConfig = vi
+      .spyOn(projectConfigStorage, "writeProjectConfigForProject")
+      .mockResolvedValue({ ok: false, error });
+    const warn = vi.fn();
+
+    await reconcileManagedProjectRepositories({ paseoHome, project, logger: { warn } });
+
+    expect(writeConfig).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      { error, projectId: project.projectId },
+      "Failed to persist managed Project repository classifications",
+    );
   });
 });

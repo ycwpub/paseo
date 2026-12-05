@@ -9,7 +9,6 @@ import {
 } from "@/stores/workspace-layout-store";
 import {
   openExplorerSidebarView,
-  usesCompactExplorerSidebar,
 } from "@/workspace-tabs/explorer-sidebar";
 
 export interface OpenProjectPullRequestInput {
@@ -21,7 +20,11 @@ export interface OpenProjectPullRequestInput {
 }
 
 export function openProjectPullRequest(input: OpenProjectPullRequestInput): string | null {
-  if (usesCompactExplorerSidebar(input) || input.destination === "explorer") {
+  if (
+    input.isCompact ||
+    useWorkspaceLayoutStore.getState().layoutMode !== "split-panes" ||
+    input.destination === "explorer"
+  ) {
     openExplorerSidebarView({ ...input, view: "pr" });
     return null;
   }
@@ -35,7 +38,7 @@ export function openProjectPullRequest(input: OpenProjectPullRequestInput): stri
     ? selectExplorerSidebarPaneId(store, input.workspaceKey)
     : null;
   const paneId =
-    input.destination === "side"
+    input.destination === "side" && useWorkspaceLayoutStore.getState().layoutMode === "split-panes"
       ? store.ensureSidePane(input.workspaceKey)
       : ((initialLayout?.focusedPaneId === explorerPaneId
           ? DEFAULT_PANE_ID

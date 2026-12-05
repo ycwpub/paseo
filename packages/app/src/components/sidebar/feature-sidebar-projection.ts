@@ -50,7 +50,7 @@ export function buildFeatureSidebarProjection(
   );
   const statusGroups =
     input.groupMode === "status"
-      ? buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey)
+      ? buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t)
       : [];
 
   if (input.groupMode !== "project") {

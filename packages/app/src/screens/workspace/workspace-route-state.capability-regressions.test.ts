@@ -5,6 +5,8 @@ import { shouldMountWorkspaceContent, type WorkspaceRouteState } from "./workspa
 function createWorkspaceDescriptor(): WorkspaceDescriptor {
   return {
     id: "workspace-1",
+    createdAt: null,
+    lastUserMessageAt: null,
     projectId: "project-1",
     projectDisplayName: "Project",
     projectRootPath: "/repo/project",
@@ -28,8 +30,13 @@ describe("shouldMountWorkspaceContent", () => {
       hostName: "Laptop",
       connectionStatus: "offline",
       lastError: "transport closed",
+      helloRejection: null,
     };
-    const loading: WorkspaceRouteState = { kind: "loading", hostName: "Laptop" };
+    const loading: WorkspaceRouteState = {
+      kind: "loading",
+      hostName: "Laptop",
+      waitingFor: "cache",
+    };
 
     expect(
       shouldMountWorkspaceContent({ workspace: createWorkspaceDescriptor(), state: ready }),

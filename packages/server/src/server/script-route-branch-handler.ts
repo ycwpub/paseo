@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import type { ServiceProxySubsystem } from "./service-proxy.js";
 
 interface BranchChangeRouteHandlerOptions {
-  serviceProxy: ServiceProxySubsystem;
+  serviceProxy: Pick<ServiceProxySubsystem, "replaceWorkspaceBranchRoutes">;
   onRoutesChanged: (workspaceId: string) => void;
   logger?: Logger;
 }

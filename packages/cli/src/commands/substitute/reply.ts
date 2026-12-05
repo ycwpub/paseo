@@ -100,8 +100,8 @@ export async function runSubstituteReplyCommand(
 ): Promise<SingleResult<SubstituteReplyResult>> {
   const agentId = resolveSubstituteReplyAgentId();
   const text = await resolveSubstituteReplyText(message, options.messageFile);
-  const client = await connectToDaemon({ host: options.host }).catch((error: unknown) => {
-    throw buildDaemonConnectionCommandError({ host: options.host, error });
+  const client = await connectToDaemon({ target: options.daemonTarget }).catch((error: unknown) => {
+    throw buildDaemonConnectionCommandError({ target: options.daemonTarget, error });
   });
 
   try {

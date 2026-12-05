@@ -1,3 +1,4 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -6,7 +7,7 @@ import type { PaseoMemoryScope } from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { SettingsTextArea } from "@/components/settings-textarea";
+
 import { useMemory } from "@/hooks/use-memory";
 import { settingsStyles } from "@/styles/settings";
 import { memoryScopePolicyDraft } from "./policy-view-model";
@@ -115,13 +116,16 @@ export function MemoryScopePolicyEditor({
         <View style={[styles.instructions, settingsStyles.rowBorder]}>
           <Text style={settingsStyles.rowTitle}>{copy.instructionsTitle}</Text>
           <Text style={settingsStyles.rowHint}>{copy.instructionsHint}</Text>
-          <SettingsTextArea
+          <FormTextInput
+            appearance="flush"
+            multiline
+            numberOfLines={3}
             testID={`${testID}-instructions`}
             accessibilityLabel={copy.instructionsTitle}
             value={extractionInstructions}
             onChangeText={handleInstructionsChange}
             placeholder={copy.instructionsPlaceholder}
-            style={styles.textArea}
+            inputStyle={styles.textArea}
           />
         </View>
         <View style={[styles.actions, settingsStyles.rowBorder]}>

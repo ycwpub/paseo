@@ -1,3 +1,4 @@
+import type { DaemonTarget } from "../../utils/daemon-target.js";
 import { resolve } from "node:path";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
@@ -9,10 +10,10 @@ export interface WorkspaceScriptCommandOptions extends CommandOptions {
   workspace?: string;
 }
 
-export async function connectWorkspaceScriptClient(host?: string): Promise<DaemonClient> {
-  const daemonHost = getDaemonHost({ host });
+export async function connectWorkspaceScriptClient(target: DaemonTarget): Promise<DaemonClient> {
+  const daemonHost = getDaemonHost({ target });
   try {
-    const client = await connectToDaemon({ host });
+    const client = await connectToDaemon({ target });
     // COMPAT(workspaceScriptManagement): added in v0.1.105, remove gate after 2027-01-10.
     if (!client.getLastServerInfoMessage()?.features?.workspaceScriptManagement) {
       await client.close().catch(() => {});
@@ -44,20 +45,28 @@ export async function resolveWorkspaceScriptWorkspaceId(
   }
 
   const cwd = resolve(options.cwd ?? process.cwd());
-  const payload = await client.fetchWorkspaces({ page: { limit: 200 } });
-  const matches = payload.entries.filter(
-    (workspace) => resolve(workspace.workspaceDirectory) === cwd,
-  );
-  if (matches.length === 1) {
-    return matches[0]!.id;
-  }
-  if (matches.length > 1) {
-    throw {
-      code: "WORKSPACE_AMBIGUOUS",
-      message: `Multiple workspaces use ${cwd}`,
-      details: "Pass --workspace <workspace-id> to select one.",
-    } satisfies CommandError;
-  }
+  let match: string | undefined;
+  let cursor: string | undefined;
+  do {
+    const payload = await client.fetchWorkspaces({
+      // Activity changes should not move a workspace across the cursor.
+      sort: [{ key: "project_id", direction: "asc" }],
+      page: { limit: 200, cursor },
+    });
+    for (const workspace of payload.entries) {
+      if (resolve(workspace.workspaceDirectory) !== cwd) continue;
+      if (match) {
+        throw {
+          code: "WORKSPACE_AMBIGUOUS",
+          message: `Multiple workspaces use ${cwd}`,
+          details: "Pass --workspace <workspace-id> to select one.",
+        } satisfies CommandError;
+      }
+      match = workspace.id;
+    }
+    cursor = payload.pageInfo.nextCursor ?? undefined;
+  } while (cursor);
+  if (match) return match;
   throw {
     code: "WORKSPACE_NOT_FOUND",
     message: `No Paseo workspace found for ${cwd}`,

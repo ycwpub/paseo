@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, rmdirSync, rmSync } from "node:fs";
+import { mkdir, rmdir, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -148,10 +148,10 @@ export function resolveProjectConfigDirectories(input: {
     : configuredDirectories;
 }
 
-export function readProjectConfigForProject(input: {
+export async function readProjectConfigForProject(input: {
   paseoHome: string;
   project: ProjectConfigStorageProject;
-}): ProjectConfigReadResult {
+}): Promise<ProjectConfigReadResult> {
   const managedPath = resolveGlobalProjectConfigPath(input.paseoHome, input.project.projectId);
   const legacyManagedPath = resolveLegacyManagedProjectConfigPath(
     input.paseoHome,
@@ -162,7 +162,7 @@ export function readProjectConfigForProject(input: {
     input.project.projectId,
   );
   const localPath = resolveLocalProjectConfigPath(input.project);
-  const managedResult = readPaseoConfigFileForEdit(managedPath);
+  const managedResult = await readPaseoConfigFileForEdit(managedPath);
   if (!managedResult.ok) return managedResult;
   if (managedResult.config !== null) {
     return locateProjectConfig(
@@ -172,18 +172,18 @@ export function readProjectConfigForProject(input: {
     );
   }
 
-  const localResult = localPath ? readPaseoConfigFileForEdit(localPath) : null;
+  const localResult = localPath ? await readPaseoConfigFileForEdit(localPath) : null;
   if (localResult?.ok && localResult.config?.project?.directoryMode === "single") {
     return locateProjectConfig(localResult, localPath!, "single");
   }
 
-  const legacyManagedResult = readPaseoConfigFileForEdit(legacyManagedPath);
+  const legacyManagedResult = await readPaseoConfigFileForEdit(legacyManagedPath);
   if (!legacyManagedResult.ok) return legacyManagedResult;
   if (legacyManagedResult.config !== null) {
     return locateProjectConfig(legacyManagedResult, legacyManagedPath, "multiple");
   }
 
-  const legacyGlobalResult = readPaseoConfigFileForEdit(legacyGlobalPath);
+  const legacyGlobalResult = await readPaseoConfigFileForEdit(legacyGlobalPath);
   if (!legacyGlobalResult.ok) return legacyGlobalResult;
   if (legacyGlobalResult.config !== null) {
     return locateProjectConfig(legacyGlobalResult, legacyGlobalPath, "multiple");
@@ -216,7 +216,7 @@ function resolveLocalProjectConfigPath(project: ProjectConfigStorageProject): st
 }
 
 function locateProjectConfig(
-  result: Extract<ReturnType<typeof readPaseoConfigFileForEdit>, { ok: true }>,
+  result: Extract<Awaited<ReturnType<typeof readPaseoConfigFileForEdit>>, { ok: true }>,
   configPath: string,
   fallbackMode: "single" | "multiple",
 ): ProjectConfigReadSuccess {
@@ -227,10 +227,10 @@ function locateProjectConfig(
   };
 }
 
-export function initializeDirectorylessProjectConfig(input: {
+export async function initializeDirectorylessProjectConfig(input: {
   paseoHome: string;
   project: ProjectConfigStorageProject;
-}): ProjectConfigWriteResult {
+}): Promise<ProjectConfigWriteResult> {
   return writeProjectConfigForProject({
     ...input,
     config: createDirectorylessProjectConfig(),
@@ -238,18 +238,18 @@ export function initializeDirectorylessProjectConfig(input: {
   });
 }
 
-export function writeProjectConfigForProject(input: {
+export async function writeProjectConfigForProject(input: {
   paseoHome: string;
   project: ProjectConfigStorageProject;
   config: PaseoConfigRaw;
   expectedRevision: PaseoConfigRevision | null;
-}): ProjectConfigWriteResult {
+}): Promise<ProjectConfigWriteResult> {
   const parsed = PaseoConfigRawSchema.safeParse(input.config);
   if (!parsed.success) {
     return { ok: false, error: { code: "invalid_project_config" } };
   }
 
-  const current = readProjectConfigForProject(input);
+  const current = await readProjectConfigForProject(input);
   if (!current.ok) return current;
   if (!paseoConfigRevisionsEqual(current.revision, input.expectedRevision)) {
     return {
@@ -273,14 +273,14 @@ export function writeProjectConfigForProject(input: {
   const targetPath = resolveGlobalProjectConfigPath(input.paseoHome, input.project.projectId);
   const targetDirectory = path.dirname(targetPath);
   try {
-    mkdirSync(targetDirectory, { recursive: true });
+    await mkdir(targetDirectory, { recursive: true });
   } catch {
     return { ok: false, error: { code: "write_failed" } };
   }
 
   const targetRevision =
-    targetPath === current.configPath ? input.expectedRevision : statPaseoConfigFile(targetPath);
-  const writeResult = writePaseoConfigFileForEdit({
+    targetPath === current.configPath ? input.expectedRevision : await statPaseoConfigFile(targetPath);
+  const writeResult = await writePaseoConfigFileForEdit({
     configPath: targetPath,
     config: parsed.data,
     expectedRevision: targetRevision,
@@ -293,8 +293,8 @@ export function writeProjectConfigForProject(input: {
     }
   }
 
-  if (targetPath !== current.configPath && existsSync(current.configPath)) {
-    const sourceRevision = statPaseoConfigFile(current.configPath);
+  if (targetPath !== current.configPath && await stat(current.configPath).catch(() => null)) {
+    const sourceRevision = await statPaseoConfigFile(current.configPath);
     if (!paseoConfigRevisionsEqual(sourceRevision, input.expectedRevision)) {
       return {
         ok: false,
@@ -305,8 +305,8 @@ export function writeProjectConfigForProject(input: {
       };
     }
     try {
-      rmSync(current.configPath);
-      removeEmptyLegacyConfigDirectory(
+      await rm(current.configPath);
+      await removeEmptyLegacyConfigDirectory(
         input.paseoHome,
         input.project.projectId,
         current.configPath,
@@ -364,11 +364,11 @@ function resolveSingleProjectDirectory(
   return path.resolve(project.rootPath, candidate);
 }
 
-function removeEmptyLegacyConfigDirectory(
+async function removeEmptyLegacyConfigDirectory(
   paseoHome: string,
   projectId: string,
   configPath: string,
-): void {
+): Promise<void> {
   const allowedParents = new Set([
     path.dirname(resolveLegacyManagedProjectConfigPath(paseoHome, projectId)),
     path.dirname(resolveLegacyGlobalProjectConfigPath(paseoHome, projectId)),
@@ -376,7 +376,7 @@ function removeEmptyLegacyConfigDirectory(
   const parent = path.dirname(configPath);
   if (!allowedParents.has(parent)) return;
   try {
-    rmdirSync(parent);
+    await rmdir(parent);
   } catch {
     // The directory may contain future project-owned files; leave it intact.
   }

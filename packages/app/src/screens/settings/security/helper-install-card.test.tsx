@@ -15,7 +15,7 @@ const terminal = vi.hoisted(() => ({
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "remote", label: "开发机 Linux" }],
 }));
-vi.mock("@/components/terminal-emulator", async () => {
+vi.mock("./helper-authorization-emulator", async () => {
   const react = await import("react");
   return {
     default: ({
@@ -30,6 +30,7 @@ vi.mock("@/components/terminal-emulator", async () => {
         clear: terminal.clear,
         writeOutput: terminal.writeOutput,
         restoreOutput: terminal.writeOutput,
+        replay: async () => {},
         renderSnapshot: () => {},
         paste: () => {},
         copySelection: async () => "",

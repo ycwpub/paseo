@@ -99,12 +99,12 @@ async function proxyConnect(input: {
 }
 
 function ignoreUpstreamSocketErrors(socket: net.Socket): void {
-  socket.on("error", () => {
+  socket.on("error", async () => {
     // The abort test intentionally resets the tunnel.
   });
 }
 
-describe("ProjectEgressProxyServer", () => {
+describe("ProjectEgressProxyServer", async () => {
   it("returns a redirect to the client without requesting the next URL", async () => {
     const credentials = new ProjectEgressProxyCredentials();
     const { token } = credentials.issue({ projectId: "project-a", source: "agent_process" });
@@ -200,17 +200,19 @@ describe("ProjectEgressProxyServer", () => {
     try {
       const firstClosed = once(first, "close", { signal: AbortSignal.timeout(1000) });
       expect(
-        writeProjectConfigForProject({
-          paseoHome,
-          project: { projectId: "project-a", rootPath: null },
-          expectedRevision: null,
-          config: {
-            project: {
-              directoryMode: "multiple",
-              permissions: { externalProxy: { enabled: true, rules: [] } },
+        (
+          await writeProjectConfigForProject({
+            paseoHome,
+            project: { projectId: "project-a", rootPath: null },
+            expectedRevision: null,
+            config: {
+              project: {
+                directoryMode: "multiple",
+                permissions: { externalProxy: { enabled: true, rules: [] } },
+              },
             },
-          },
-        }).ok,
+          })
+        ).ok,
       ).toBe(true);
       await firstClosed;
       second.write("still connected");
@@ -232,12 +234,14 @@ describe("ProjectEgressProxyServer", () => {
     const directory = path.join(paseoHome, "audit");
     const project = { projectId: "content-project", rootPath: null, displayName: "Content" };
     expect(
-      writeProjectConfigForProject({
-        paseoHome,
-        project,
-        expectedRevision: null,
-        config: { project: { permissions: { externalProxy: { enabled: false, rules: [] } } } },
-      }).ok,
+      (
+        await writeProjectConfigForProject({
+          paseoHome,
+          project,
+          expectedRevision: null,
+          config: { project: { permissions: { externalProxy: { enabled: false, rules: [] } } } },
+        })
+      ).ok,
     ).toBe(true);
     const received: ReceivedRequest[] = [];
     const upstream = http.createServer((request, response) => {

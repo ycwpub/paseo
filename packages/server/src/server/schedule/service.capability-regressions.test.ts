@@ -14,6 +14,7 @@ import { createNoopWorkspaceGitService } from "../test-utils/workspace-git-servi
 import { type PersistedWorkspaceRecord } from "../workspace-registry.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "../workspace-archive-service.js";
 import { ScheduleService, type ScheduleServiceOptions } from "./service.js";
+import { ScheduleStore } from "./store.js";
 import type { WorkflowRun } from "@getpaseo/protocol/workflow/types";
 const NO_UNATTENDED_SCHEDULE_POLICY: Pick<ProviderSnapshotManager, "resolveCreateConfig"> = {
   async resolveCreateConfig(input) {
@@ -195,6 +196,66 @@ describe("ScheduleService", () => {
     });
     expect((await service.inspect(created.id)).prompt).toBe("echo new");
   });
+  test("automatic claims use current config even when the tick list is stale", async () => {
+    const runner = vi.fn(async () => ({ agentId: null, output: "ok" }));
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner,
+    });
+    const created = await service.create({
+      name: "Shell",
+      prompt: "echo old",
+      cadence: { type: "every", everyMs: 60000 },
+      target: { type: "bash", config: { cwd: tempDir } },
+      runOnCreate: false,
+    });
+    const staleList = await service.list();
+    const listed = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const listSpy = vi.spyOn(ScheduleStore.prototype, "list").mockImplementationOnce(async () => {
+      listed.resolve();
+      await release.promise;
+      return staleList;
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    const tick = service.tick();
+    try {
+      await listed.promise;
+      await service.update({
+        id: created.id,
+        prompt: "echo new",
+        bashConfig: { cwd: join(tempDir, "new") },
+      });
+    } finally {
+      release.resolve();
+      await tick;
+      listSpy.mockRestore();
+    }
+
+    expect(runner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: "echo new",
+        target: { type: "bash", config: { cwd: join(tempDir, "new") } },
+      }),
+      expect.any(String),
+    );
+    const logs = await service.logs(created.id);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]?.configSnapshot).toEqual({
+      name: "Shell",
+      prompt: "echo new",
+      cadence: { type: "every", everyMs: 60000 },
+      target: { type: "bash", config: { cwd: join(tempDir, "new") } },
+      maxRuns: null,
+      expiresAt: null,
+    });
+    expect((await service.inspect(created.id)).nextRunAt).toBe("2026-01-01T00:02:00.000Z");
+  });
   test("resume reactivates completed schedules and extends exhausted maxRuns", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,
@@ -336,7 +397,7 @@ describe("ScheduleService", () => {
       // Run the real CLI from source, without requiring server/CLI dist or staged assets.
       await writeFile(
         join(daemonBin, "paseo"),
-        '#!/bin/sh\nexec "$PASEO_TEST_NODE" --conditions=source --import "$PASEO_TEST_TSX" "$PASEO_TEST_CLI" "$@"\n',
+        '#!/bin/sh\nprintf "daemon CLI diagnostic\\n" >&2\nexec "$PASEO_TEST_NODE" --conditions=source --import "$PASEO_TEST_TSX" "$PASEO_TEST_CLI" "$@"\n',
         { mode: 0o755 },
       );
       vi.stubEnv("PASEO_TEST_NODE", process.execPath);
@@ -364,7 +425,11 @@ describe("ScheduleService", () => {
         });
         const after = await service.runOnce(created.id);
         expect(after.runs[0]).toMatchObject({ status: "succeeded", error: null });
-        expect(JSON.parse(after.runs[0]!.output!.replace(/^stdout:\n/, ""))).toMatchObject({
+        const output = after.runs[0]!.output!;
+        expect(output).toMatch(/^stdout:\n/);
+        expect(output).toContain("\n\nstderr:\ndaemon CLI diagnostic");
+        const stdout = output.replace(/^stdout:\n/, "").split("\n\nstderr:\n")[0];
+        expect(JSON.parse(stdout)).toMatchObject({
           total: 0,
           succeeded: 0,
           failed: 0,

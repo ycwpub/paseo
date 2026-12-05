@@ -29,18 +29,21 @@ describe("combined model selector data", () => {
   it("uses the active app language for utility labels", async () => {
     await i18n.changeLanguage("zh-CN");
     try {
-      const providers = buildSelectableProviderSelectorProviders([
-        snapshotEntry({
-          provider: "deepseek-tui",
-          label: "DeepSeek TUI",
-          models: [],
-        }),
-        snapshotEntry({
-          provider: "unavailable-provider",
-          status: "unavailable",
-          models: [],
-        }),
-      ]);
+      const providers = buildSelectableProviderSelectorProviders(
+        [
+          snapshotEntry({
+            provider: "deepseek-tui",
+            label: "DeepSeek TUI",
+            models: [],
+          }),
+          snapshotEntry({
+            provider: "unavailable-provider",
+            status: "unavailable",
+            models: [],
+          }),
+        ],
+        { selectedProvider: "unavailable-provider" },
+      );
       expect(getAllModelLabels(providers)).toContain("默认");
       expect(providers[1]?.modelSelection).toEqual({
         kind: "error",
@@ -59,7 +62,7 @@ describe("combined model selector data", () => {
           },
           autoSubmitConfig: null,
           workspaceDirectory: "/repo",
-          hasClient: true,
+          isConnected: true,
         }),
       ).toEqual({ ok: false, reason: "初始提示词必填" });
     } finally {

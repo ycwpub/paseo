@@ -1,5 +1,5 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
-import { daemonWsRoutePattern } from "./daemon-port";
+import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
 
 export interface DirectoryBootstrapCounts {
   agents: number;
@@ -21,6 +21,7 @@ interface ClientRequest {
   mode?: unknown;
   path?: unknown;
   agentId?: unknown;
+  messageId?: unknown;
   text?: unknown;
   activeTurnBehavior?: unknown;
 }
@@ -54,6 +55,7 @@ interface HeldServerMessage {
 interface PendingServerMessageHold {
   matches: (message: ClientRequest | null) => boolean;
   blockAgentStreamFollowers?: boolean;
+  keepHolding?: boolean;
 }
 
 function readSessionMessage(message: string | Buffer): ClientRequest | null {
@@ -293,7 +295,8 @@ function recordClientRequest(
   directoryStarts.total[directory] += 1;
 }
 
-export async function installDaemonWebSocketGate(page: Page) {
+/** Gates the shared E2E daemon, or the daemon on `port` for a spec that runs its own. */
+export async function installDaemonWebSocketGate(page: Page, options: { port?: number } = {}) {
   let acceptingConnections = true;
   let reconnectWithFreshClient = false;
   let suppressAgentStream = false;
@@ -315,6 +318,9 @@ export async function installDaemonWebSocketGate(page: Page) {
   const suppressedAgentStreamEventTypes = new Set<string>();
   const suppressedAgentStreamItemTypes = new Set<string>();
   const activeSockets = new Set<WebSocketRoute>();
+  let blockedConnectionCount = 0;
+  let blockedConnectionCountAtDrop = 0;
+  const blockedConnectionWaiters = new Set<() => void>();
   let latestServer: WebSocketRoute | null = null;
   const directoryStarts: DirectoryRequestStartCounts = {
     subscribed: { agents: 0, workspaces: 0 },
@@ -407,7 +413,7 @@ export async function installDaemonWebSocketGate(page: Page) {
     );
     if (!matchedHold) return suppressed;
     const [key, hold] = matchedHold;
-    pendingServerMessageHolds.delete(key);
+    if (!hold.keepHolding) pendingServerMessageHolds.delete(key);
     heldServerMessages.push({
       browser: input.browser,
       message: input.message,
@@ -441,8 +447,15 @@ export async function installDaemonWebSocketGate(page: Page) {
     return true;
   };
 
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+  const routePattern =
+    options.port === undefined
+      ? daemonWsRoutePattern()
+      : wsRoutePatternForPort(String(options.port));
+  await page.routeWebSocket(routePattern, (ws) => {
     if (!acceptingConnections) {
+      blockedConnectionCount += 1;
+      for (const resolve of blockedConnectionWaiters) resolve();
+      blockedConnectionWaiters.clear();
       void ws.close({ code: 1008, reason: "Blocked by reconnect test." });
       return;
     }
@@ -538,6 +551,23 @@ export async function installDaemonWebSocketGate(page: Page) {
     });
   });
 
+  const sendHeldServerMessage = (heldServerMessage: HeldServerMessage): void => {
+    heldServerMessage.browser.send(heldServerMessage.message);
+    for (const follower of heldServerMessage.agentStreamFollowers) {
+      heldServerMessage.browser.send(follower);
+    }
+  };
+
+  const releaseFirstHeldMessage = (
+    predicate: (message: HeldServerMessage) => boolean,
+    errorMessage: string,
+  ): void => {
+    const index = heldServerMessages.findIndex(predicate);
+    const [heldServerMessage] = index >= 0 ? heldServerMessages.splice(index, 1) : [];
+    if (!heldServerMessage) throw new Error(errorMessage);
+    sendHeldServerMessage(heldServerMessage);
+  };
+
   return {
     waitForFileSubscription(path: string): Promise<void> {
       if (subscribedFilePaths.has(path)) return Promise.resolve();
@@ -583,6 +613,7 @@ export async function installDaemonWebSocketGate(page: Page) {
       forward?.();
     },
     async drop(): Promise<void> {
+      blockedConnectionCountAtDrop = blockedConnectionCount;
       acceptingConnections = false;
       const sockets = Array.from(activeSockets);
       activeSockets.clear();
@@ -591,6 +622,10 @@ export async function installDaemonWebSocketGate(page: Page) {
           ws.close({ code: 1008, reason: "Dropped by reconnect test." }).catch(() => undefined),
         ),
       );
+    },
+    async waitForBlockedConnection(): Promise<void> {
+      if (blockedConnectionCount > blockedConnectionCountAtDrop) return;
+      await new Promise<void>((resolve) => blockedConnectionWaiters.add(resolve));
     },
     restore(): void {
       acceptingConnections = true;
@@ -644,6 +679,13 @@ export async function installDaemonWebSocketGate(page: Page) {
         matches: (message) => matchesAgentUpdate(message, heldAgentUpdate),
       });
     },
+    holdAgentUpdates(agentId: string, status: string): void {
+      const heldAgentUpdate = { agentId, status };
+      pendingServerMessageHolds.set(agentUpdateKey(agentId, status), {
+        matches: (message) => matchesAgentUpdate(message, heldAgentUpdate),
+        keepHolding: true,
+      });
+    },
     holdNextAgentStreamEvent(type: string): void {
       pendingServerMessageHolds.set(agentStreamEventKey(type), {
         matches: (message) => readAgentStreamEventType(message) === type,
@@ -673,13 +715,10 @@ export async function installDaemonWebSocketGate(page: Page) {
     },
     releaseHeldServerMessage(type?: string): void {
       const key = type ? serverMessageKey(type) : null;
-      const index = heldServerMessages.findIndex((message) => key === null || message.key === key);
-      const [heldServerMessage] = index >= 0 ? heldServerMessages.splice(index, 1) : [];
-      if (!heldServerMessage) throw new Error("No held server message to release");
-      heldServerMessage.browser.send(heldServerMessage.message);
-      for (const follower of heldServerMessage.agentStreamFollowers) {
-        heldServerMessage.browser.send(follower);
-      }
+      releaseFirstHeldMessage(
+        (message) => key === null || message.key === key,
+        "No held server message to release",
+      );
     },
     async waitForHeldAgentUpdate(agentId: string, status: string): Promise<void> {
       const key = agentUpdateKey(agentId, status);
@@ -689,12 +728,20 @@ export async function installDaemonWebSocketGate(page: Page) {
     },
     releaseHeldAgentUpdate(agentId: string, status: string): void {
       const key = agentUpdateKey(agentId, status);
-      const index = heldServerMessages.findIndex((message) => message.key === key);
-      const [heldServerMessage] = index >= 0 ? heldServerMessages.splice(index, 1) : [];
-      if (!heldServerMessage) throw new Error("No held agent update to release");
-      heldServerMessage.browser.send(heldServerMessage.message);
-      for (const follower of heldServerMessage.agentStreamFollowers) {
-        heldServerMessage.browser.send(follower);
+      releaseFirstHeldMessage((message) => message.key === key, "No held agent update to release");
+    },
+    releaseHeldAgentUpdates(agentId: string, status: string): void {
+      const key = agentUpdateKey(agentId, status);
+      pendingServerMessageHolds.delete(key);
+      const matching: HeldServerMessage[] = [];
+      for (let index = heldServerMessages.length - 1; index >= 0; index -= 1) {
+        if (heldServerMessages[index]?.key === key) {
+          matching.unshift(...heldServerMessages.splice(index, 1));
+        }
+      }
+      if (matching.length === 0) throw new Error("No held agent update to release");
+      for (const heldServerMessage of matching) {
+        sendHeldServerMessage(heldServerMessage);
       }
     },
     async waitForHeldAgentStreamEvent(type: string): Promise<void> {
@@ -705,13 +752,10 @@ export async function installDaemonWebSocketGate(page: Page) {
     },
     releaseHeldAgentStreamEvent(type: string): void {
       const key = agentStreamEventKey(type);
-      const index = heldServerMessages.findIndex((message) => message.key === key);
-      const [heldServerMessage] = index >= 0 ? heldServerMessages.splice(index, 1) : [];
-      if (!heldServerMessage) throw new Error("No held agent stream event to release");
-      heldServerMessage.browser.send(heldServerMessage.message);
-      for (const follower of heldServerMessage.agentStreamFollowers) {
-        heldServerMessage.browser.send(follower);
-      }
+      releaseFirstHeldMessage(
+        (message) => message.key === key,
+        "No held agent stream event to release",
+      );
     },
     async waitForHeldAgentStreamItem(type: string): Promise<void> {
       const key = agentStreamItemKey(type);
@@ -721,13 +765,10 @@ export async function installDaemonWebSocketGate(page: Page) {
     },
     releaseHeldAgentStreamItem(type: string): void {
       const key = agentStreamItemKey(type);
-      const index = heldServerMessages.findIndex((message) => message.key === key);
-      const [heldServerMessage] = index >= 0 ? heldServerMessages.splice(index, 1) : [];
-      if (!heldServerMessage) throw new Error("No held agent stream item to release");
-      heldServerMessage.browser.send(heldServerMessage.message);
-      for (const follower of heldServerMessage.agentStreamFollowers) {
-        heldServerMessage.browser.send(follower);
-      }
+      releaseFirstHeldMessage(
+        (message) => message.key === key,
+        "No held agent stream item to release",
+      );
     },
     requestTimelineTail(agentId: string): void {
       if (!latestServer) throw new Error("No daemon WebSocket is connected");
@@ -837,7 +878,12 @@ export async function installDaemonWebSocketGate(page: Page) {
     getClientRequests(type: string): ReadonlyArray<ClientRequest> {
       return [...(clientRequests.get(type) ?? [])];
     },
-    getTimelineRequestCount(direction: "tail" | "before" | "after"): number {
+    getTimelineRequestCount(direction: "tail" | "before" | "after", agentId?: string): number {
+      if (agentId) {
+        return (clientRequests.get("fetch_agent_timeline_request") ?? []).filter(
+          (request) => request.agentId === agentId && request.direction === direction,
+        ).length;
+      }
       return timelineRequestCounts.get(direction) ?? 0;
     },
     getAgentStreamItemCount(type: string): number {

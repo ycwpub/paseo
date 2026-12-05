@@ -4,7 +4,7 @@ import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   addProjectFlowInput,
-  chooseAddProjectMethod,
+  chooseAddProjectTab,
   openAddProjectFlow,
 } from "../support/helpers/add-project-flow";
 import {
@@ -47,7 +47,7 @@ async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Pro
 }
 async function addProjectFromPicker(page: Page, projectPath: string): Promise<string> {
   await openAddProjectFlow(page);
-  await chooseAddProjectMethod(page, "directory-search");
+  await chooseAddProjectTab(page, "existing");
   const input = addProjectFlowInput(page);
   await input.fill(projectPath);
   await page.keyboard.press("Enter");

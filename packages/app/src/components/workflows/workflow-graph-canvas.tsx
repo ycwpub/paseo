@@ -289,7 +289,7 @@ function WorkflowGraphSurface({
         <View style={styles.graphActions}>
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             leftIcon={ZoomOut}
             onPress={zoomOut}
             accessibilityLabel={t("workflows.graph.zoomOut")}
@@ -297,7 +297,7 @@ function WorkflowGraphSurface({
           />
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             onPress={resetZoom}
             accessibilityLabel={t("workflows.graph.resetZoom")}
             testID="workflow-graph-reset-zoom"
@@ -306,7 +306,7 @@ function WorkflowGraphSurface({
           </Button>
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             leftIcon={ZoomIn}
             onPress={zoomIn}
             accessibilityLabel={t("workflows.graph.zoomIn")}
@@ -315,7 +315,7 @@ function WorkflowGraphSurface({
           {hasWorkflowGraphLayoutOverrides(layoutOverrides) ? (
             <Button
               variant="ghost"
-              size="xs"
+              size="sm"
               leftIcon={RotateCcw}
               onPress={onResetLayout}
               testID="workflow-graph-reset-layout"
@@ -326,7 +326,7 @@ function WorkflowGraphSurface({
           {onOpenFullGraph ? (
             <Button
               variant="outline"
-              size="xs"
+              size="sm"
               leftIcon={Maximize2}
               onPress={onOpenFullGraph}
               testID="workflow-graph-open-full"

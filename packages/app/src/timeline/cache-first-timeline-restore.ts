@@ -12,6 +12,7 @@ export async function restoreCachedTimelineFirst(input: {
   agentId: string;
   storage: CachedTimelineRestoreStorage;
   prepareAgent: (agentId: string) => Promise<void>;
+  isTurnSettled?: () => boolean;
 }): Promise<CachedTimeline | undefined> {
   const before = useSessionStore.getState().sessions[input.serverId];
   const beforeTimeline = selectAgentTimelineState(before, input.agentId);
@@ -68,6 +69,7 @@ export async function restoreCachedTimelineFirst(input: {
         newer: false,
         synchronized: false,
         acknowledgedClientMessageIds: replacement.acknowledgedClientMessageIds,
+        unsettledTurn: input.isTurnSettled?.() ? undefined : stored.unsettledTurn,
       });
       return stored;
     });

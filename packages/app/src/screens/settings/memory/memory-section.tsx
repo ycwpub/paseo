@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { PaseoMemorySettings, PaseoMemoryUserOperation } from "@getpaseo/protocol/messages";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useMemory } from "@/hooks/use-memory";
 import { useHostFeature } from "@/runtime/host-features";

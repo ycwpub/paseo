@@ -45,12 +45,14 @@ publish:
   repo: paseo
 mac:
   artifactName: "Paseo-${version}-${arch}.${ext}"
+  minimumSystemVersion: "13.0.0"
   category: public.app-category.developer-tools
   icon: assets/icon.icns
   hardenedRuntime: true
   notarize: true
-  entitlements: assets/entitlements.mac.runtime.plist
-  entitlementsInherit: assets/entitlements.mac.runtime.plist
+  sign: ./scripts/mac-sign.js
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
   extraResources:
     - from: bin/paseo
       to: bin/paseo
@@ -75,7 +77,14 @@ linux:
     - deb
     - rpm
     - tar.gz
+deb:
+  afterInstall: scripts/linux-sandbox/after-install.tpl
+rpm:
+  afterInstall: scripts/linux-sandbox/after-install.tpl
+  fpm:
+    - "--rpm-rpmbuild-define=_build_id_links none"
 appImage:
+  executableArgs: ["--class=Paseo"]
   # Keep the AppImage filename stable across versions (no ${version}) so
   # electron-updater overwrites the file in place instead of renaming it to a new
   # versioned path. A rename orphans the old binary, breaks desktop shortcuts, and

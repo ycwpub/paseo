@@ -17,7 +17,7 @@ export async function runWorkflowCommand(
   options: WorkflowCommandOptions,
   _command: Command,
 ): Promise<SingleResult<WorkflowRun>> {
-  const client = await connectWorkflowClient(options.host);
+  const client = await connectWorkflowClient(options.daemonTarget);
   try {
     assertWorkflowCommandProtocol(client.getLastServerInfoMessage());
     const resolvedScriptPath = resolveWorkflowCliPath(scriptPath);

@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
-import { SettingsTextArea } from "@/components/settings-textarea";
+
 import { settingsStyles } from "@/styles/settings";
 import {
   MEMORY_CATEGORY_OPTIONS,
@@ -234,11 +234,14 @@ export function MemoryCreateCard({
         </View>
         <Field label="记忆内容">
           <View style={styles.textAreaCard}>
-            <SettingsTextArea
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
               accessibilityLabel="新记忆内容"
               value={draft.content}
               onChangeText={setContent}
-              style={styles.contentInput}
+              inputStyle={styles.contentInput}
             />
           </View>
         </Field>

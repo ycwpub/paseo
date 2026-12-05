@@ -95,7 +95,24 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipContent: ({ children }: { children: ReactNode }) => children as React.ReactElement,
   TooltipTrigger: ({ children }: { children: ReactNode }) => children as React.ReactElement,
 }));
-vi.mock("@/plugins/icons", () => ({ resolvePluginIcon: () => () => <span /> }));
+vi.mock("@/components/ui/pane-content-toolbar", () => ({
+  ToolbarButton: ({
+    children,
+    label,
+    onPress,
+    testID,
+  }: {
+    children: ReactNode;
+    label: string;
+    onPress: () => void;
+    testID?: string;
+  }) => (
+    <button type="button" aria-label={label} onClick={onPress} data-testid={testID}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("@/plugins/icons", () => ({ pluginIconComponent: () => () => <span /> }));
 vi.mock("@/plugins/sidebar-panel/order-store", () => ({
   usePluginSidebarOrderStore: (selector: (state: unknown) => unknown) =>
     selector({ orderByServer: {}, setOrder: vi.fn() }),

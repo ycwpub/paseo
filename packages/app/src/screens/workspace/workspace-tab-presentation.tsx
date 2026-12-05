@@ -26,6 +26,7 @@ export interface WorkspaceTabPresentation {
   subtitle: string;
   tooltip: string;
   modified: boolean;
+  showCloseButton: boolean;
   titleState: "ready" | "loading";
   icon: React.ComponentType<PanelIconProps>;
   statusBucket: SidebarStateBucket | null;
@@ -81,29 +82,33 @@ function WorkspaceTabPresentationResolverInner({
     tabId: tab.tabId,
   });
   const attributes = usePanelInstanceAttributes({ serverId, workspaceId, tabId: tab.tabId });
+  const label = attributes.title ?? descriptor.label;
+  const tooltip = attributes.title ?? descriptor.tooltip;
 
   const presentation = useMemo(
     () => ({
       key: tab.key,
       kind: tab.kind,
-      label: descriptor.label,
+      label,
       subtitle: descriptor.subtitle,
-      tooltip: descriptor.tooltip,
+      tooltip,
       modified: attributes.modified,
+      showCloseButton: registration.showCloseButton,
       titleState: descriptor.titleState,
       icon: descriptor.icon,
       statusBucket: descriptor.statusBucket,
     }),
     [
       descriptor.icon,
-      descriptor.label,
-      descriptor.tooltip,
+      label,
+      tooltip,
       descriptor.statusBucket,
       descriptor.subtitle,
       descriptor.titleState,
       tab.key,
       tab.kind,
       attributes.modified,
+      registration.showCloseButton,
     ],
   );
 

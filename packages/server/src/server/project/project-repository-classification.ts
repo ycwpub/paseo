@@ -191,9 +191,9 @@ export function classifyManagedProjectRepositories(
   };
 }
 
-export function reconcileManagedProjectRepositories(
+export async function reconcileManagedProjectRepositories(
   input: ReconcileManagedProjectRepositoriesInput,
-): void {
+): Promise<void> {
   const projectRoot = resolveManagedProjectStorageRoot(input.paseoHome, input.project.projectId);
   let repositories: string[];
   try {
@@ -208,7 +208,7 @@ export function reconcileManagedProjectRepositories(
   if (repositories.length === 0) return;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const current = readProjectConfigForProject({
+    const current = await readProjectConfigForProject({
       paseoHome: input.paseoHome,
       project: input.project,
     });
@@ -227,7 +227,7 @@ export function reconcileManagedProjectRepositories(
     });
     if (!classification.changed) return;
 
-    const writeResult = writeProjectConfigForProject({
+    const writeResult = await writeProjectConfigForProject({
       paseoHome: input.paseoHome,
       project: input.project,
       config: classification.config,

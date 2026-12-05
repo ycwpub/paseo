@@ -74,7 +74,7 @@ vi.mock("@/components/ui/form-field", () => ({
   FormTextInput: () => <input />,
 }));
 
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({ children }: { children?: React.ReactNode }) => <section>{children}</section>,
 }));
 

@@ -13,6 +13,7 @@ const AppliedMigrationsSchema = z.strictObject({ applied: z.array(z.string()) })
  */
 const STEER_DEFAULT_MIGRATION = "steer-default";
 const QUEUE_DEFAULT_MIGRATION = "queue-default";
+const MOBILE_CONTENT_16_MIGRATION = "mobile-content-16";
 
 /**
  * Brings stored settings up to date, returning what the caller should use. Owns both writes so
@@ -24,6 +25,7 @@ export async function migrateAppSettings(
   settings: AppSettings,
   storage: KeyValueStorage,
   stored?: PersistedAppSettings,
+  options: { native?: boolean } = {},
 ): Promise<AppSettings> {
   const migrationMarker = await readValidatedJson(
     storage,
@@ -31,6 +33,7 @@ export async function migrateAppSettings(
     AppliedMigrationsSchema,
   );
   const applied = new Set(migrationMarker?.applied ?? []);
+  const previousCount = applied.size;
   let migrated = settings;
 
   if (!applied.has(STEER_DEFAULT_MIGRATION)) {
@@ -48,6 +51,12 @@ export async function migrateAppSettings(
       migrated.sendBehavior === "steer" ? { ...migrated, sendBehavior: "queue" } : migrated;
     applied.add(QUEUE_DEFAULT_MIGRATION);
   }
+
+  if (options.native && !applied.has(MOBILE_CONTENT_16_MIGRATION)) {
+    migrated = migrated.contentFontSize === 15 ? { ...migrated, contentFontSize: 16 } : migrated;
+    applied.add(MOBILE_CONTENT_16_MIGRATION);
+  }
+  if (applied.size === previousCount) return settings;
 
   if (migrated !== settings) {
     const storedSidebarRowItems = stored?.sidebarRowItems ?? {};

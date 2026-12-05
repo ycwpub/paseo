@@ -176,7 +176,7 @@ function PluginProjectEditor({
             Project 是插件的核心，页面、流程、历史和 Agent 对话都归属于它。
           </Text>
         </View>
-        <Button size="xs" variant="ghost" leftIcon={X} onPress={onCancel}>
+        <Button size="sm" variant="ghost" leftIcon={X} onPress={onCancel}>
           取消
         </Button>
       </View>

@@ -104,8 +104,8 @@ vi.mock("@/components/ui/text-input", () => ({
   }) => <textarea aria-label={accessibilityLabel} readOnly value={value} />,
 }));
 
-vi.mock("@/components/settings-textarea", () => ({
-  SettingsTextArea: ({
+vi.mock("@/components/ui/form-field", () => ({
+  FormTextInput: ({
     accessibilityLabel,
     value,
     onChangeText,

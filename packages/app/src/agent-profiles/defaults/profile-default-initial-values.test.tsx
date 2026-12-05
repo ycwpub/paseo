@@ -19,7 +19,8 @@ const profile: AgentProfile = {
   name: "P",
   provider: "codex",
   model: "chosen",
-  featureValues: { web: true },
+  options: { web: true },
+  systemPrompt: "Profile instructions",
 };
 const entries = [{ provider: "codex", status: "ready" }] as ProviderSnapshotEntry[];
 const preferences = {
@@ -47,15 +48,15 @@ describe("fresh composer Profile seed", () => {
     input.entries = entries;
     hook.rerender();
     expect(hook.result.current.initialValues).toMatchObject({ provider: "codex", model: "chosen" });
-    expect(hook.result.current.featureValues).toEqual({ web: true });
+    expect(hook.result.current.providerOptions).toEqual({ web: true });
+    expect(hook.result.current.initialValues?.systemPrompt).toBe("Profile instructions");
     const initial = {
       form: {
-        serverId: "h",
         provider: null,
         model: "",
         modeId: "",
         thinkingOptionId: "",
-        workingDir: "/repo",
+        systemPrompt: "",
       },
       userModified: INITIAL_USER_MODIFIED,
       resolution: INITIAL_AGENT_FORM_RESOLUTION,
@@ -89,7 +90,7 @@ describe("fresh composer Profile seed", () => {
     };
     const hook = renderHook(() => useProfileDefaultInitialValues(input));
     expect(hook.result.current.initialValues).toBe(input.initialValues);
-    expect(hook.result.current.featureValues).toBeUndefined();
+    expect(hook.result.current.providerOptions).toBeUndefined();
     const fresh = renderHook(
       ({ values }) =>
         useProfileDefaultInitialValues({ ...input, initialValues: undefined, preferences: values }),

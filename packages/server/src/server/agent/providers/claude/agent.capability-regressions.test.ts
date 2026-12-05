@@ -5,7 +5,7 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 interface TestClaudeSession {
-  translateMessageToEvents(message: SDKMessage): AgentStreamEvent[];
+  translateMessageToEvents(message: SDKMessage): Promise<AgentStreamEvent[]>;
   buildPumpedMessageEvents(
     message: SDKMessage,
     messageIdHint: string | null,
@@ -178,13 +178,13 @@ describe("ClaudeAgentSession context window usage", () => {
     ] as unknown as SDKMessage[];
     const events: AgentStreamEvent[] = [];
     for (const message of messages) {
-      events.push(...(await session.buildPumpedMessageEvents(message, messageId, "turn-1")));
+      events.push(...(await session.buildPumpedMessageEvents(message, messageId, null)));
     }
     expect(events.filter((event) => event.type === "timeline")).toEqual([]);
   });
   test("does not show a redacted placeholder when readable assistant output exists", async () => {
     const session = await createSessionForTest();
-    const redactedEvents = session.translateMessageToEvents({
+    const redactedEvents = await session.translateMessageToEvents({
       type: "assistant",
       message: {
         id: "assistant-history-redacted",
@@ -273,7 +273,7 @@ describe("ClaudeAgentSession context window usage", () => {
     ] as unknown as SDKMessage[];
     const events: AgentStreamEvent[] = [];
     for (const message of messages) {
-      events.push(...(await session.buildPumpedMessageEvents(message, messageId, "turn-1")));
+      events.push(...(await session.buildPumpedMessageEvents(message, messageId, null)));
     }
     expect(
       events.filter(
@@ -301,7 +301,7 @@ describe("ClaudeAgentSession context window usage", () => {
   });
   test("keeps persisted Aiden Claude text commentary distinct from native thinking", async () => {
     const session = await createSessionForTest();
-    const events = session.translateMessageToEvents({
+    const events = await session.translateMessageToEvents({
       type: "assistant",
       message: {
         id: "assistant-history-commentary",
@@ -335,7 +335,7 @@ describe("ClaudeAgentSession context window usage", () => {
   });
   test("prefers native readable thinking over redacted thinking", async () => {
     const session = await createSessionForTest();
-    const readableEvents = session.translateMessageToEvents({
+    const readableEvents = await session.translateMessageToEvents({
       type: "assistant",
       message: {
         id: "assistant-history-readable",

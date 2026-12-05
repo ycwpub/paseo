@@ -1,4 +1,4 @@
-import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import type { MutableDaemonConfig, MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
 
 export const BROWSER_TOOLS_TITLE = "Browser tools";
 export const BROWSER_TOOLS_WARNING =
@@ -29,7 +29,7 @@ export function getBrowserToolsCardState(input: {
   };
 }
 
-export function createBrowserToolsPatch(enabled: boolean): Partial<MutableDaemonConfig> {
+export function createBrowserToolsPatch(enabled: boolean): MutableDaemonConfigPatch {
   return { browserTools: { enabled } };
 }
 
@@ -37,13 +37,10 @@ export function getBrowserToolsMutationViewState(input: {
   isPending: boolean;
   error: unknown;
 }): BrowserToolsMutationViewState {
+  const errorText = input.error instanceof Error ? input.error.message : String(input.error);
   return {
     isSwitchDisabled: input.isPending,
     loadingText: input.isPending ? "Updating browser tools…" : null,
-    errorText: input.error ? toErrorMessage(input.error) : null,
+    errorText: input.error ? errorText : null,
   };
-}
-
-function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

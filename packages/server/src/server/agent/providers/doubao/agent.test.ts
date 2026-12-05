@@ -1,10 +1,12 @@
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DoubaoAgentClient } from "./agent.js";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
+import { createProjectToolAuditLaunchContext } from "../../../project-call-permissions/project-tool-audit-bridge.js";
+import { resolveGlobalProjectConfigPath } from "../../../project/project-config-storage.js";
 
 describe.skipIf(process.platform === "win32")("Doubao agent", () => {
   let root: string;
@@ -147,6 +149,62 @@ emit({type:'result',is_error:prompt.includes('approval'),error:{code:'interactio
     await expect(session.respondToPermission("id", { behavior: "allow" })).rejects.toThrow(
       /approval/i,
     );
+  });
+  it("awaits Project audit validation before creating or resuming a session", async () => {
+    const context = createProjectToolAuditLaunchContext({
+      paseoHome: root,
+      projectId: "audit-project",
+      provider: "doubao",
+      rootPath: root,
+      agentId: "audit-agent",
+      cwd: root,
+      hookCliPath: "paseo",
+    });
+    const configPath = resolveGlobalProjectConfigPath(root, "audit-project");
+    await mkdir(dirname(configPath), { recursive: true });
+    await writeFile(
+      configPath,
+      JSON.stringify({ project: { permissions: { toolAudit: { enabled: true, rules: [] } } } }),
+    );
+
+    await expect(
+      client.createSession({ provider: "doubao", cwd: root }, context),
+    ).rejects.toThrow(/enabled Project/);
+    await expect(
+      client.resumeSession(
+        { provider: "doubao", sessionId: "123", nativeHandle: "123", metadata: { cwd: root } },
+        undefined,
+        context,
+      ),
+    ).rejects.toThrow(/enabled Project/);
+    await expect(readFile(join(root, "launch.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it("rechecks Project audit policy before every turn and fails closed before spawning", async () => {
+    const context = createProjectToolAuditLaunchContext({
+      paseoHome: root,
+      projectId: "audit-project",
+      provider: "doubao",
+      rootPath: root,
+      agentId: "audit-agent",
+      cwd: root,
+      hookCliPath: "paseo",
+    });
+    session = await client.createSession({ provider: "doubao", cwd: root }, context);
+    expect((await session.run("allowed")).finalText).toBe("hello");
+    const previousLaunch = await readFile(join(root, "launch.json"), "utf8");
+    const configPath = resolveGlobalProjectConfigPath(root, "audit-project");
+    await mkdir(dirname(configPath), { recursive: true });
+    await writeFile(
+      configPath,
+      JSON.stringify({ project: { permissions: { toolAudit: { enabled: true, rules: [] } } } }),
+    );
+
+    await expect(session.run("blocked")).rejects.toThrow(/enabled Project/);
+    expect(await readFile(join(root, "launch.json"), "utf8")).toBe(previousLaunch);
+
+    await writeFile(configPath, "invalid");
+    await expect(session.run("unverifiable")).rejects.toThrow(/Unable to read/);
+    expect(await readFile(join(root, "launch.json"), "utf8")).toBe(previousLaunch);
   });
   it("cancels an active turn, releases ownership and permits a fresh turn", async () => {
     session = await client.createSession({ provider: "doubao", cwd: root });

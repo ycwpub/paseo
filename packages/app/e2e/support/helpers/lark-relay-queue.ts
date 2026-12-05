@@ -17,6 +17,7 @@ import type { LarkChannelClientAdapter } from "../../../../server/dist/server/se
 import type { NormalizedLarkMessageEvent } from "../../../../server/dist/server/server/channels/lark/lark-message-format";
 import type { LarkChannelSessionRequest } from "../../../../server/dist/server/server/channels/lark/lark-channel-session";
 import type { LarkUserOAuthService } from "../../../../server/dist/server/server/channels/lark/lark-user-oauth-service";
+import type { AgentMessageDelivery } from "../../../../server/dist/server/server/agent/agent-messages/delivery";
 
 // Exercise the shipped service and session router. Only the provider and Lark API
 // boundaries are doubles; the full app connects to the normal isolated daemon.
@@ -147,10 +148,22 @@ export async function createLarkRelayQueueHarness(agentId: string) {
     displayName: "Queue user",
     scope: null,
   };
+  const agentMessages: Pick<AgentMessageDelivery, "sendDirect"> = {
+    async sendDirect(direct, send) {
+      return send({
+        prompt: direct.prompt,
+        uploadedImages: direct.uploadedImages ?? [],
+        messageId: direct.messageId,
+        sessionMode: direct.sessionMode,
+        unarchive: direct.unarchive !== false,
+      });
+    },
+  };
   const service = new LarkChannelService({
     store,
     logger,
     agentManager: manager,
+    agentMessages,
     agentStorage: { get: async () => null } as unknown as AgentStorage,
     createAgent: (() => {
       throw new Error("Unexpected Agent creation");

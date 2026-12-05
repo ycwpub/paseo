@@ -1,16 +1,25 @@
+import {
+  prepareAgentMessage,
+  type AgentMessageDelivery,
+  type AgentPromptSource,
+} from "./agent-messages/index.js";
+import type { DirectSendResult } from "./agent-messages/delivery.js";
 import type { Logger } from "pino";
 
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
+import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
 import type {
   AgentPermissionRequest,
   AgentPromptInput,
   AgentRunOptions,
 } from "./agent-sdk-types.js";
-import type { AgentManager, ManagedAgent } from "./agent-manager.js";
+import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { awaitAdmission, PromptAdmission } from "./prompt-admission.js";
+import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
+import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
-import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
-import { PromptAdmission } from "./prompt-admission.js";
+import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
 
@@ -19,29 +28,65 @@ export type AgentRunController = Pick<
   | "getAgent"
   | "tryRunOutOfBand"
   | "hasInFlightRun"
+  | "reloadStalePluginSession"
   | "replaceAgentRun"
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
->;
+> & {
+  reloadAgentSession(agentId: string): Promise<unknown>;
+};
+
+export class AgentTurnBusyError extends Error {}
+
+/** The turn a steer targeted ended or changed before the provider took the steer. */
+export class AgentTurnChangedError extends Error {}
+
+/** The provider took a queued prompt and then refused to start a turn with it. */
+export class AgentTurnStartRejectedError extends Error {}
 
 export interface StartAgentRunOptions {
+  awaitStartup?: boolean;
+  admission?: PromptAdmission;
+  idleOnly?: boolean;
+  /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
+  skipPluginReload?: boolean;
+  admit?: () => boolean;
+  /** Called after selecting the run, before consuming its events. */
+  onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
   activeTurnBehavior?: ActiveTurnBehavior;
   runOptions?: AgentRunOptions;
+  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
+  uploadedImages?: readonly UploadedImage[];
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
-  /** Wait for this iterator's provider-accepted turn_started, bounded to 60 seconds. */
-  awaitStartup?: boolean;
-  admission?: PromptAdmission;
+  /** Exclusive switch reservation token handed off from `switchAgentProvider` into `streamAgent`. */
+  switchReservationToken?: string;
+}
+
+function toSubmissionOptions(
+  runOptions: AgentRunOptions | undefined,
+  uploadedImages: readonly UploadedImage[] | undefined,
+): AgentPromptSubmissionOptions | undefined {
+  if (!uploadedImages || uploadedImages.length === 0) {
+    return runOptions;
+  }
+  return { ...runOptions, uploadedImages };
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
+
+/** A dispatched prompt. A started turn carries its sender's start outcome. */
+export type PromptDispatchResult =
+  | { disposition: "turn_started"; started: Promise<void> }
+  | { disposition: Exclude<PromptDispatchDisposition, "turn_started"> };
 
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
   agentId: string,
   prompt: AgentPromptInput,
   options: StartAgentRunOptions | undefined,
+  promptStart: ForegroundPromptStart,
 ): Promise<
   | { disposition: "steered" }
   | {
@@ -53,12 +98,26 @@ async function steerOrReplaceActiveRun(
   if (options?.activeTurnBehavior !== "steer") {
     return null;
   }
-  const steerOptions = options.clearPendingPermissions
-    ? { ...options.runOptions, clearPendingPermissions: true }
-    : options.runOptions;
-  const result = await agentManager.steerOrReplaceActiveTurn(agentId, prompt, steerOptions);
+  const submissionOptions = toSubmissionOptions(options.runOptions, options.uploadedImages);
+  const steerOptions =
+    submissionOptions || options.clearPendingPermissions || options.replaceRunning === false
+      ? {
+          ...submissionOptions,
+          ...(options.clearPendingPermissions ? { clearPendingPermissions: true } : {}),
+          ...(options.replaceRunning === false ? { allowReplace: false } : {}),
+        }
+      : undefined;
+  const result = await agentManager.steerOrReplaceActiveTurn(
+    agentId,
+    prompt,
+    steerOptions,
+    promptStart,
+  );
   if (result.status === "steered") {
     return { disposition: "steered" };
+  }
+  if (result.status === "busy") {
+    throw new AgentTurnBusyError(`Agent ${agentId} is running`);
   }
   if (result.status === "replaced") {
     return { disposition: "turn_started", iterator: result.iterator };
@@ -71,76 +130,64 @@ async function startOrReplaceRun(
   agentId: string,
   prompt: AgentPromptInput,
   options: StartAgentRunOptions | undefined,
+  promptStart: ForegroundPromptStart,
 ): Promise<{
   iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
   replaced: boolean;
 }> {
+  const submissionOptions = toSubmissionOptions(options?.runOptions, options?.uploadedImages);
   const replaced = Boolean(options?.replaceRunning && agentManager.hasInFlightRun(agentId));
   const iterator = replaced
-    ? await agentManager.replaceAgentRun(agentId, prompt, options?.runOptions)
-    : agentManager.streamAgent(agentId, prompt, options?.runOptions);
+    ? await agentManager.replaceAgentRun(agentId, prompt, submissionOptions, promptStart)
+    : agentManager.streamAgent(agentId, prompt, submissionOptions, promptStart);
   return { iterator, replaced };
 }
 
-export async function startAgentRun(
+async function drainAgentRunIterator(
+  iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>,
+): Promise<void> {
+  for await (const _ of iterator) {
+    // Events are broadcast via AgentManager subscribers.
+  }
+}
+
+async function startAgentRunWithPluginRecovery(
   agentManager: AgentRunController,
   agentId: string,
   prompt: AgentPromptInput,
   logger: Logger,
-  options: StartAgentRunOptions = {},
-): Promise<{ disposition: PromptDispatchDisposition }> {
-  const snapshot = agentManager.getAgent(agentId);
-  logStartAgentRun(agentId, snapshot, prompt, logger, options);
-  // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
-  // in-flight turn. The intercept covers every prompt entrypoint.
-  options.admission?.assertActive();
-  options.runOptions?.startupSignal?.throwIfAborted();
-  if (agentManager.tryRunOutOfBand(agentId, prompt, options.runOptions)) {
-    return { disposition: "out_of_band" };
+  options: StartAgentRunOptions | undefined,
+  promptStart: ForegroundPromptStart,
+): Promise<PromptDispatchResult> {
+  if (options?.skipPluginReload) {
+    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
-  const admission =
-    options.admission ??
-    (options.awaitStartup
-      ? new PromptAdmission(
-          AGENT_RUN_START_TIMEOUT_MS,
-          `${snapshot?.provider ?? "provider"} run did not start within 60 seconds (phase: run start)`,
-        )
-      : undefined);
-  const dispatchOptions = admission
-    ? { ...options, runOptions: { ...options.runOptions, startupSignal: admission.signal } }
-    : options;
   try {
-    return await dispatchAdmittedRun(
-      agentManager,
-      agentId,
-      prompt,
-      logger,
-      dispatchOptions,
-      admission,
-    );
+    await agentManager.reloadStalePluginSession(agentId);
+    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   } catch (error) {
-    admission?.abort(error);
-    throw error;
-  } finally {
-    if (!options.admission) admission?.dispose();
+    if (!isStaleProviderSessionError(error)) throw error;
+    logger.info({ agentId, err: error }, "Provider session went stale; reopening from persistence");
+    // The live session belongs to a retired plugin runtime. Reload swaps in a
+    // fresh session on the current runtime while preserving history and labels.
+    await agentManager.reloadAgentSession(agentId);
+    return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
 }
 
 function logStartAgentRun(
+  agentManager: AgentRunController,
   agentId: string,
-  snapshot: ReturnType<AgentRunController["getAgent"]>,
   prompt: AgentPromptInput,
   logger: Logger,
-  options?: StartAgentRunOptions,
+  options: StartAgentRunOptions | undefined,
 ): void {
-  const logContext = {
-    agentId,
-    provider: snapshot?.provider,
-    providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
-  };
+  const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {
-      ...logContext,
+      agentId,
+      provider: snapshot?.provider,
+      providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
       turnId: snapshot?.activeForegroundTurnId ?? undefined,
       promptType: typeof prompt === "string" ? "string" : "structured",
       hasRunOptions: Boolean(options?.runOptions),
@@ -150,70 +197,120 @@ function logStartAgentRun(
   );
 }
 
-async function dispatchAdmittedRun(
+export async function startAgentRun(
   agentManager: AgentRunController,
   agentId: string,
   prompt: AgentPromptInput,
   logger: Logger,
-  dispatchOptions: StartAgentRunOptions | undefined,
-  admission: PromptAdmission | undefined,
-): Promise<{ disposition: PromptDispatchDisposition }> {
+  options?: StartAgentRunOptions,
+): Promise<PromptDispatchResult> {
+  logStartAgentRun(agentManager, agentId, prompt, logger, options);
+  // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
+  // in-flight turn — replaceAgentRun would interrupt the running turn. The
+  // intercept lives at this layer so it covers every prompt entrypoint.
+  const admit = options?.admit;
+  const admitCommand = admit
+    ? () => {
+        if (!admit()) throw new Error("Queued agent message was withdrawn");
+      }
+    : undefined;
+  if (
+    await agentManager.tryRunOutOfBand(
+      agentId,
+      prompt,
+      toSubmissionOptions(options?.runOptions, options?.uploadedImages),
+      admitCommand,
+    )
+  ) {
+    options?.onDispatch?.("out_of_band");
+    return { disposition: "out_of_band" };
+  }
+  const promptStart = new ForegroundPromptStart(agentId, admit, options?.switchReservationToken);
+  const admission =
+    options?.admission ??
+    (options?.awaitStartup
+      ? new PromptAdmission(
+          60_000,
+          "Provider run did not start within 60 seconds (phase: run start)",
+        )
+      : undefined);
+  const admittedOptions = admission
+    ? { ...options, runOptions: { ...options?.runOptions, startupSignal: admission.signal } }
+    : options;
+  try {
+    const result = await awaitAdmission(
+      startAgentRunWithPluginRecovery(
+        agentManager,
+        agentId,
+        prompt,
+        logger,
+        admittedOptions,
+        promptStart,
+      ),
+      admission?.signal,
+    );
+    if (admission && result.disposition === "turn_started") await admission.wait(result.started);
+    return result;
+  } catch (error) {
+    admission?.abort(error);
+    promptStart.end();
+    throw error;
+  } finally {
+    if (!options?.admission) admission?.dispose();
+  }
+}
+
+async function startAgentRunInner(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options: StartAgentRunOptions | undefined,
+  promptStart: ForegroundPromptStart,
+): Promise<PromptDispatchResult> {
   const snapshot = agentManager.getAgent(agentId);
-  admission?.assertActive();
-  const steerOperation = steerOrReplaceActiveRun(agentManager, agentId, prompt, dispatchOptions);
-  const steered = admission ? await admission.wait(steerOperation) : await steerOperation;
+  const steered = options?.idleOnly
+    ? null
+    : await steerOrReplaceActiveRun(agentManager, agentId, prompt, options, promptStart);
+  if (
+    options?.idleOnly &&
+    agentManager.hasInFlightRun(agentId, {
+      ignoreSwitchReservationToken: options.switchReservationToken,
+    })
+  ) {
+    throw new AgentTurnBusyError(`Agent ${agentId} is running`);
+  }
   if (steered?.disposition === "steered") {
+    options?.onDispatch?.("steered");
     return steered;
   }
-  const startOperation = steered
+  const { iterator, replaced } = steered
     ? { iterator: steered.iterator, replaced: true }
-    : startOrReplaceRun(agentManager, agentId, prompt, dispatchOptions);
-  const { iterator, replaced } = admission
-    ? await admission.wait(Promise.resolve(startOperation))
-    : await startOperation;
+    : await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
   logger.trace(
     {
       agentId,
+      provider: snapshot?.provider,
+      providerSessionId: snapshot?.persistence?.sessionId ?? undefined,
       shouldReplace: replaced,
     },
     "agent.session.start_stream.iterator_returned",
   );
-  await drainAgentRunIterator(iterator, agentId, snapshot, logger, admission);
-  return { disposition: "turn_started" };
-}
-
-async function drainAgentRunIterator(
-  iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>,
-  agentId: string,
-  snapshot: ReturnType<AgentRunController["getAgent"]>,
-  logger: Logger,
-  admission: PromptAdmission | undefined,
-): Promise<void> {
-  let accepted = false;
-  let resolveStartup: (() => void) | undefined;
-  let rejectStartup: ((error: unknown) => void) | undefined;
-  admission?.limitStartup(
-    AGENT_RUN_START_TIMEOUT_MS,
-    `${snapshot?.provider ?? "provider"} run did not start within 60 seconds (phase: run start)`,
-  );
-  const startup = admission
-    ? new Promise<void>((resolve, reject) => {
-        resolveStartup = resolve;
-        rejectStartup = reject;
-      })
-    : undefined;
+  options?.onDispatch?.("turn_started");
   void (async () => {
     try {
-      for await (const event of iterator) {
-        if (admission?.signal.aborted) break;
-        if (!accepted && event.type === "turn_started") {
-          accepted = true;
-          resolveStartup?.();
-        }
-        // Events are broadcast via AgentManager subscribers.
+      try {
+        await drainAgentRunIterator(iterator);
+      } catch (error) {
+        if (!isStaleProviderSessionError(error)) throw error;
+        logger.info(
+          { agentId, err: error },
+          "Provider session went stale; reopening from persistence",
+        );
+        await agentManager.reloadAgentSession(agentId);
+        const retry = await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
+        await drainAgentRunIterator(retry.iterator);
       }
-      if (!accepted)
-        rejectStartup?.(new Error("Agent stream ended before provider startup acceptance"));
       logger.trace(
         {
           agentId,
@@ -223,7 +320,6 @@ async function drainAgentRunIterator(
         "agent.session.iterator.drained",
       );
     } catch (error) {
-      rejectStartup?.(error);
       logger.trace(
         {
           agentId,
@@ -234,16 +330,11 @@ async function drainAgentRunIterator(
         "agent.session.iterator.error",
       );
       logger.error({ err: error, agentId }, "Agent stream failed");
+    } finally {
+      promptStart.end();
     }
   })();
-  if (startup) {
-    try {
-      await admission!.wait(startup);
-    } catch (error) {
-      void iterator.return(undefined).catch(() => {});
-      throw error;
-    }
-  }
+  return { disposition: "turn_started", started: promptStart.started };
 }
 
 /**
@@ -263,29 +354,26 @@ export async function unarchiveAgentState(
   return true;
 }
 
-/**
- * Wrap a body in <paseo-system>…</paseo-system> so the receiving agent
- * recognizes the prompt as system-injected context — not a user turn.
- * Used by chat mentions, schedule fires, and notify-on-finish.
- */
-export function formatSystemNotificationPrompt(reason: string): string {
-  return `<paseo-system>\n${reason}\n</paseo-system>`;
-}
-
-const SYSTEM_ENVELOPE_PATTERN = /^<paseo-system>\n[\s\S]*\n<\/paseo-system>$/;
-
-export function isSystemInjectedEnvelope(text: string): boolean {
-  return SYSTEM_ENVELOPE_PATTERN.test(text);
-}
-
 export interface SendPromptToAgentParams {
+  awaitStartup?: boolean;
+  admission?: PromptAdmission;
+  idleOnly?: boolean;
+  admit?: StartAgentRunOptions["admit"];
+  /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
+  beforeDispatch?: () => Promise<void>;
+  onDispatch?: StartAgentRunOptions["onDispatch"];
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   agentId: string;
   /** Prompt to dispatch to the provider (may include image blocks or wrapped text). */
   prompt: AgentPromptInput;
+  /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
+  uploadedImages?: readonly UploadedImage[];
+  source?: AgentPromptSource;
   messageId?: string;
   activeTurnBehavior?: ActiveTurnBehavior;
+  /** Override whether an active turn that cannot steer may be interrupted/replaced. */
+  replaceRunning?: boolean;
   runOptions?: AgentRunOptions;
   /** Optional mode to set on the agent before the run starts. */
   sessionMode?: string;
@@ -297,38 +385,50 @@ export interface SendPromptToAgentParams {
   unarchive?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
-  /** See {@link StartAgentRunOptions.awaitStartup}. Ordinary callers remain detached. */
-  awaitStartup?: boolean;
-  admission?: PromptAdmission;
   logger: Logger;
 }
 
+/** A prompt that does not wait its turn. */
+export interface SendDirectPromptParams extends SendPromptToAgentParams {
+  agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+  /** Raw message text when the caller has it, used if queueing behind a boundary. */
+  text?: string;
+  /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
+  attachments?: readonly AgentAttachment[];
+  /** Lazy attachment persistence invoked only when a direct prompt is queued behind a boundary. */
+  resolveAttachments?: () => Promise<AgentAttachment[]>;
+  /** The sender's identity for retries of `messageId` when queued behind a boundary. */
+  fingerprint?: string;
+  /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
+  resumesTurn?: boolean;
+}
+
+export type SendDirectPromptResult = DirectSendResult<PromptDispatchResult>;
+
 export interface StartCreatedAgentInitialPromptParams {
+  agentStorage: AgentStorage;
   agentManager: AgentManager;
   agentId: string;
   snapshot?: ManagedAgent;
   prompt: AgentPromptInput | null;
+  uploadedImages?: readonly UploadedImage[];
+  source?: AgentPromptSource;
   runOptions?: AgentRunOptions;
   logger: Logger;
 }
 
 /**
  * Outer bound on a run reaching "started" after dispatch.
- *
- * This wraps provider startup, so it MUST stay larger than the slowest provider's own
- * startup budget — otherwise it aborts a start the provider was still allowed to be
- * working on, and the provider's budget can never apply. OpenCode is the slowest today:
- * up to 30s for the server to boot (OPENCODE_SERVER_STARTUP_TIMEOUT_MS) and then a
- * session.create on the same budget, so this is deliberately set well above 30s.
- *
- * Not derived from the provider constant on purpose: this module is provider-agnostic
- * and must not depend on a specific provider's internals.
+ * Leave time for preparation and Codex's 90-second turn/start request.
+ * DaemonClient.sendAgentMessage waits longer so it can receive this error.
  */
-const AGENT_RUN_START_TIMEOUT_MS = 60_000;
+const AGENT_RUN_START_TIMEOUT_MS = 120_000;
 
 export async function waitForAgentRunStartWithTimeout(
-  agentManager: AgentManager,
+  agentManager: Pick<AgentManager, "getAgent">,
   agentId: string,
+  started: Promise<void>,
+  signal?: AbortSignal,
 ): Promise<void> {
   const provider = agentManager.getAgent(agentId)?.provider ?? "provider";
   const startAbort = new AbortController();
@@ -342,11 +442,55 @@ export async function waitForAgentRunStartWithTimeout(
     AGENT_RUN_START_TIMEOUT_MS,
   );
 
+  const abortSignal = signal ? AbortSignal.any([startAbort.signal, signal]) : startAbort.signal;
+  let onAbort: (() => void) | null = null;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(createStartAbortError(abortSignal.reason));
+    if (abortSignal.aborted) onAbort();
+    else abortSignal.addEventListener("abort", onAbort, { once: true });
+  });
   try {
-    await agentManager.waitForAgentRunStart(agentId, { signal: startAbort.signal });
+    await Promise.race([started, aborted]);
   } finally {
     clearTimeout(startTimeout);
+    if (onAbort) abortSignal.removeEventListener("abort", onAbort);
   }
+}
+
+/**
+ * The start wait for a queued prompt. A refused start means the prompt was not delivered; a
+ * timed out one stays an abort, since the provider may still run it.
+ */
+export async function waitForQueuedRunStart(
+  agentManager: Pick<AgentManager, "getAgent">,
+  agentId: string,
+  started: Promise<void>,
+): Promise<void> {
+  try {
+    await waitForAgentRunStartWithTimeout(agentManager, agentId, started);
+  } catch (error) {
+    if (!(error instanceof Error) || error.name === "AbortError") throw error;
+    throw new AgentTurnStartRejectedError(error.message, { cause: error });
+  }
+}
+
+function createStartAbortError(reason: unknown): Error {
+  let message = "wait_for_agent_start aborted";
+  if (typeof reason === "string") message = reason;
+  else if (reason instanceof Error) message = reason.message;
+  return Object.assign(new Error(message), { name: "AbortError" });
+}
+
+async function resolvePromptSource(
+  source: AgentPromptSource | undefined,
+  manager: Pick<AgentManager, "getAgent">,
+  storage: AgentStorage,
+): Promise<AgentPromptSource | undefined> {
+  if (!source || source.kind === "change-request-update" || source.title) return source;
+  const title = (
+    manager.getAgent(source.agentId)?.config.title ?? (await storage.get(source.agentId))?.title
+  )?.trim();
+  return title ? { ...source, title } : source;
 }
 
 /**
@@ -357,55 +501,112 @@ export async function waitForAgentRunStartWithTimeout(
  * chat mentions, notify-on-finish) MUST go through this so behavior can never
  * drift between them.
  *
+ * The prompt does not wait in the agent's message queue and does not sweep queued messages:
+ * existing queued items stay in the queue until the turn settles or are explicitly promoted.
+ *
  * When `unarchive` is false and the agent is archived, the call is a silent
  * no-op (returns the normal turn-start disposition) — the agent is not run.
  */
 export async function sendPromptToAgent(
-  params: SendPromptToAgentParams,
-): Promise<{ disposition: PromptDispatchDisposition }> {
+  params: SendDirectPromptParams,
+): Promise<SendDirectPromptResult> {
+  const {
+    agentMessages,
+    source,
+    messageId,
+    text,
+    attachments,
+    resolveAttachments,
+    fingerprint,
+    resumesTurn,
+    ...send
+  } = params;
+  return agentMessages.sendDirect(
+    {
+      recipientId: params.agentId,
+      prompt: params.prompt,
+      text,
+      attachments,
+      resolveAttachments,
+      uploadedImages: params.uploadedImages,
+      source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
+      messageId,
+      sessionMode: params.sessionMode,
+      activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
+      clearPendingPermissions: params.clearPendingPermissions,
+      fingerprint,
+      unarchive: params.unarchive,
+      onDispatch: params.onDispatch,
+      resumesTurn,
+    },
+    (joined) =>
+      sendPreparedPromptToAgent({
+        ...send,
+        prompt: joined.prompt,
+        uploadedImages: joined.uploadedImages,
+        sessionMode: joined.sessionMode,
+        unarchive: joined.unarchive,
+        runOptions: joined.messageId
+          ? { ...send.runOptions, clientMessageId: joined.messageId }
+          : send.runOptions,
+      }),
+  );
+}
+
+/** Dispatch daemon-prepared context without reclassifying it as human input. */
+export async function sendPreparedPromptToAgent(
+  params: Omit<SendPromptToAgentParams, "source" | "messageId">,
+): Promise<PromptDispatchResult> {
   const unarchive = params.unarchive ?? true;
 
-  params.admission?.assertActive();
-  const recordOperation = params.agentStorage.get(params.agentId);
-  const record = params.admission
-    ? await params.admission.wait(recordOperation)
-    : await recordOperation;
+  const record = await params.agentStorage.get(params.agentId);
+  let archivedAtToRestore: string | null = null;
   if (record?.archivedAt) {
     if (!unarchive) {
-      return { disposition: "turn_started" };
+      return { disposition: "turn_started", started: Promise.resolve() };
     }
-    params.admission?.assertActive();
-    const operation = unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId);
-    if (params.admission) await params.admission.wait(operation);
-    else await operation;
+    if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
+      archivedAtToRestore = record.archivedAt;
+    }
   }
 
-  const loading = ensureAgentLoaded(params.agentId, {
-    agentManager: params.agentManager,
-    agentStorage: params.agentStorage,
-    logger: params.logger,
-  });
-  if (params.admission) await params.admission.wait(loading);
-  else await loading;
+  try {
+    await ensureAgentLoaded(params.agentId, {
+      agentManager: params.agentManager,
+      agentStorage: params.agentStorage,
+      logger: params.logger,
+    });
+  } catch (error) {
+    // A send that could not load the agent leaves it where it was: still archived.
+    // Concurrent sends share this load, so none of them holds a live session.
+    if (archivedAtToRestore) {
+      await params.agentManager.archiveSnapshot(params.agentId, archivedAtToRestore);
+    }
+    throw error;
+  }
 
+  if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
+    throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
+  }
   if (params.sessionMode) {
-    params.admission?.assertActive();
-    const modeChange = params.agentManager.setAgentMode(params.agentId, params.sessionMode);
-    if (params.admission) await params.admission.wait(modeChange);
-    else await modeChange;
+    await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
   }
 
-  const runOptions = params.messageId
-    ? { ...params.runOptions, clientMessageId: params.messageId }
-    : params.runOptions;
-
+  await params.beforeDispatch?.();
+  if (!params.idleOnly && params.admit?.() === false) {
+    throw new Error("Queued agent message was withdrawn");
+  }
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
-    replaceRunning: true,
-    activeTurnBehavior: params.activeTurnBehavior,
-    clearPendingPermissions: params.clearPendingPermissions,
     awaitStartup: params.awaitStartup,
     admission: params.admission,
-    runOptions,
+    replaceRunning: params.replaceRunning ?? !params.idleOnly,
+    idleOnly: params.idleOnly,
+    admit: params.admit,
+    onDispatch: params.onDispatch,
+    activeTurnBehavior: params.activeTurnBehavior,
+    clearPendingPermissions: params.clearPendingPermissions,
+    runOptions: params.runOptions,
+    uploadedImages: params.uploadedImages,
   });
 }
 
@@ -421,18 +622,28 @@ export async function startCreatedAgentInitialPrompt(
     return currentSnapshot;
   }
 
+  const delivery = prepareAgentMessage(
+    params.prompt,
+    await resolvePromptSource(params.source, params.agentManager, params.agentStorage),
+    params.runOptions?.clientMessageId,
+  );
   const dispatchResult = await startAgentRun(
     params.agentManager,
     params.agentId,
-    params.prompt,
+    delivery.prompt,
     params.logger,
     {
-      runOptions: params.runOptions,
+      runOptions: { ...params.runOptions, clientMessageId: delivery.messageId },
+      uploadedImages: params.uploadedImages,
     },
   );
 
   if (dispatchResult.disposition === "turn_started") {
-    await waitForAgentRunStartWithTimeout(params.agentManager, params.agentId);
+    await waitForAgentRunStartWithTimeout(
+      params.agentManager,
+      params.agentId,
+      dispatchResult.started,
+    );
   }
 
   const refreshedSnapshot = params.agentManager.getAgent(params.agentId) ?? params.snapshot ?? null;
@@ -440,6 +651,16 @@ export async function startCreatedAgentInitialPrompt(
     throw new Error(`Agent ${params.agentId} not found`);
   }
   return refreshedSnapshot;
+}
+
+const SYSTEM_ENVELOPE_PATTERN = /^<paseo-system>\n[\s\S]*\n<\/paseo-system>$/;
+const FINISH_NOTIFICATION_MESSAGE_LIMIT = 4000;
+export function formatSystemNotificationPrompt(reason: string): string {
+  return `<paseo-system>\n${reason}\n</paseo-system>`;
+}
+
+export function isSystemInjectedEnvelope(text: string): boolean {
+  return SYSTEM_ENVELOPE_PATTERN.test(text);
 }
 
 export interface SetupFinishNotificationParams {
@@ -452,8 +673,6 @@ export interface SetupFinishNotificationParams {
 }
 
 type FinishNotificationReason = "finished" | "errored" | "needs permission" | "was closed";
-
-const FINISH_NOTIFICATION_MESSAGE_LIMIT = 4000;
 
 interface FinishNotificationBodyInput {
   childAgentId: string;
@@ -540,7 +759,7 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
       permissionRequest,
     });
 
-    await sendPromptToAgent({
+    await sendPreparedPromptToAgent({
       agentManager,
       agentStorage,
       agentId: callerAgentId,
@@ -597,7 +816,7 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
         return;
       }
 
-      if (event.type === "timeline_replacement") {
+      if (event.type !== "agent_stream") {
         return;
       }
 

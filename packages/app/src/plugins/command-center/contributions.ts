@@ -1,15 +1,17 @@
-import type { PluginClientStateSource } from "@getpaseo/plugin/host";
+import type { PluginClientStateSource } from "@getpaseo/plugin/client/host";
 import type { CommandCenterContribution } from "@/command-center/contributions";
 import { getCommandCenterIcon } from "@/command-center/icon";
-import { resolvePluginIcon } from "../icons";
-import { resolvePluginPanelOpenLocation } from "../workspace-panels/locations";
-import type { PluginSurfaceRuntime } from "../surface-runtime";
+import { pluginIconComponent } from "../icons";
 import type { InstalledPlugin } from "../types";
-import { createPluginCapabilities, type PluginNavigation } from "../actions";
+import {
+  createPluginCapabilities,
+  openPluginPanelFromLegacyCommand,
+  type PluginNavigation,
+} from "../actions";
+import { pluginWorkspaceLayoutSource } from "../workspace-layout";
 
 export interface PluginCommandCenterSource {
   plugins: readonly InstalledPlugin[];
-  runtime(pluginId: string): PluginSurfaceRuntime;
   state: PluginClientStateSource;
   workspaceId: string | null;
   agentId: string | null;
@@ -22,12 +24,11 @@ export function buildPluginCommandCenterContributions(
 ): CommandCenterContribution[] {
   const contributions: CommandCenterContribution[] = [];
   for (const plugin of source.plugins) {
-    const runtime = source.runtime(plugin.id);
-    const common = createPluginCapabilities(plugin, runtime, source.navigation);
     for (const [rank, item] of plugin.commandCenterItems.entries()) {
       if (item.context === "workspace" && !source.workspaceId) continue;
       if (item.context === "agent" && (!source.workspaceId || !source.agentId)) continue;
       const run = async () => {
+        const common = createPluginCapabilities(plugin, source.navigation);
         try {
           if (item.context === "global") {
             await item.onSelect({ context: "global", ...common });
@@ -37,18 +38,20 @@ export function buildPluginCommandCenterContributions(
             ? source.state.getWorkspace(source.workspaceId)
             : null;
           if (!workspace) return;
+          const workspaceLayout = pluginWorkspaceLayoutSource(plugin).layout(workspace.id);
           if (item.context === "workspace") {
             await item.onSelect({
               context: "workspace",
               ...common,
               workspace,
+              workspaceLayout,
               openPanel(panelId, options) {
-                const panel = plugin.workspacePanels.find(
-                  (candidate) => candidate.id === panelId && candidate.context === "workspace",
-                );
-                if (!panel) throw new Error(`Workspace panel is unavailable: ${panelId}`);
-                const location = resolvePluginPanelOpenLocation(panel, options?.location);
-                source.navigation.openWorkspacePanel(plugin.id, panelId, location);
+                openPluginPanelFromLegacyCommand({
+                  plugin,
+                  navigation: source.navigation,
+                  panelId,
+                  options,
+                });
               },
             });
             return;
@@ -60,15 +63,15 @@ export function buildPluginCommandCenterContributions(
             ...common,
             workspace,
             agent,
+            workspaceLayout,
             openPanel(panelId, options) {
-              const panel = plugin.workspacePanels.find((candidate) => candidate.id === panelId);
-              if (!panel) throw new Error(`Workspace panel is unavailable: ${panelId}`);
-              const location = resolvePluginPanelOpenLocation(panel, options?.location);
-              if (panel.context === "workspace") {
-                source.navigation.openWorkspacePanel(plugin.id, panelId, location);
-                return;
-              }
-              source.navigation.openAgentPanel(plugin.id, panelId, agent.id, location);
+              openPluginPanelFromLegacyCommand({
+                plugin,
+                navigation: source.navigation,
+                panelId,
+                agentId: agent.id,
+                options,
+              });
             },
           });
         } catch (error) {
@@ -84,9 +87,9 @@ export function buildPluginCommandCenterContributions(
         visibility: "always",
         presentation: {
           kind: "action",
-          title: item.title,
+          title: plugin.i18n.resolve(item.title, plugin.locale),
           sectionTitle: plugin.id,
-          icon: getCommandCenterIcon(resolvePluginIcon(item.icon)),
+          icon: getCommandCenterIcon(pluginIconComponent(item.icon)),
         },
         run,
       });

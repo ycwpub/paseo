@@ -24,10 +24,10 @@ import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
 } from "@getpaseo/protocol/terminal-profiles";
-import { AgentProfilesSection } from "@/agent-profiles";
+import { AgentProfilesPage } from "@/agent-profiles";
 import { ProfileDefaultSettings } from "@/agent-profiles/defaults/profile-default-settings";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -37,16 +37,10 @@ import {
   ProfileDraft,
   TerminalProfileEditModal,
 } from "@/screens/settings/terminal-profile-edit-modal";
-import { getIsElectron } from "@/constants/platform";
-import {
-  getDesktopDaemonStatus,
-  restartDesktopDaemon,
-  startDesktopDaemon,
-  stopDesktopDaemon,
-} from "@/desktop/daemon/desktop-daemon";
+import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
 import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
-import { loadDesktopSettings, useDesktopSettings } from "@/desktop/settings/desktop-settings";
+import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import {
@@ -58,11 +52,10 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
-import { ProvidersSection } from "@/screens/settings/providers-section";
-import { ProviderUsageSettingsSection } from "@/provider-usage/settings-section";
-import { useProviderUsage } from "@/provider-usage/use-provider-usage";
+import { ProviderList, ProviderDetailSheet } from "@/provider-settings";
+import { HostUsageSection } from "@/usage";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { HostResourceSyncEntrySection } from "@/screens/settings/shared/host-resource-sync-entry-section";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
@@ -85,7 +78,7 @@ import type { Theme } from "@/styles/theme";
 import { getProviderIcon } from "@/components/provider-icons";
 import { BrowserToolsOptInCard } from "./browser-tools-card";
 import { hasDaemonReconnectedAfter, type DaemonConnectionMarker } from "./daemon-reconnect";
-import { restartDaemonFromSettings } from "./daemon-restart";
+import { restartDaemonFromSettings } from "./daemon-lifecycle";
 import { resolveConnectionProbePresentation } from "./host-connection-presentation";
 import { LocalRelayConfigurationSection } from "./host-local-relay-section";
 import { InstructionTemplatesEntrySection } from "./agents/instruction-templates-section";
@@ -148,6 +141,9 @@ function formatHostConnectionLabel(connection: HostConnection, t: TFunction): st
   }
   if (connection.type === "remoteSsh") {
     return `${t("settings.host.badges.remoteSsh")} (${connection.host})`;
+  }
+  if (connection.type === "routed") {
+    return `${t("settings.host.badges.viaRelay")} (${connection.originServerId})`;
   }
   return `TCP (${connection.endpoint})`;
 }
@@ -272,7 +268,7 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   );
 }
 
-function HostConnectionError({ serverId }: { serverId: string }) {
+export function HostConnectionError({ serverId }: { serverId: string }) {
   const snapshot = useHostRuntimeSnapshot(serverId);
   const lastError = snapshot?.lastError ?? null;
   const connectionError =
@@ -346,7 +342,7 @@ function RelayConfigurationRow({
         <FormTextInput
           size="sm"
           initialValue={row.value}
-          resetKey={`relay-address-${row.id}`}
+          key={`relay-address-${row.id}`}
           onChangeText={handleChange}
           placeholder={placeholder}
           accessibilityLabel={`${accessibilityLabel} ${index + 1}`}
@@ -685,7 +681,7 @@ export function HostAgentsPage({ serverId }: { serverId: string }) {
         </View>
       )}
       <ProfileDefaultSettings serverId={serverId} />
-      <AgentProfilesSection serverId={serverId} />
+      <AgentProfilesPage serverId={serverId} />
     </View>
   );
 }
@@ -716,6 +712,8 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
 
 export function HostProvidersPage({ serverId }: { serverId: string }) {
   const host = useHostProfile(serverId);
+  const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
+  const closeProvider = useCallback(() => setSelectedProvider(null), []);
 
   if (!host) {
     return <HostNotFound />;
@@ -723,17 +721,22 @@ export function HostProvidersPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <ProvidersSection serverId={serverId} />
+      <ProviderList serverId={serverId} onOpenProvider={setSelectedProvider} />
+      {selectedProvider ? (
+        <ProviderDetailSheet
+          key={`${serverId}:${selectedProvider}`}
+          serverId={serverId}
+          provider={selectedProvider}
+          visible
+          onClose={closeProvider}
+        />
+      ) : null}
     </View>
   );
 }
 
 export function HostUsagePage({ serverId }: { serverId: string }) {
   const host = useHostProfile(serverId);
-  const { view: providerUsageView, refresh: refreshProviderUsage } = useProviderUsage(serverId);
-  const handleRefresh = useCallback(() => {
-    void refreshProviderUsage();
-  }, [refreshProviderUsage]);
 
   if (!host) {
     return <HostNotFound />;
@@ -741,7 +744,7 @@ export function HostUsagePage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <ProviderUsageSettingsSection view={providerUsageView} onRefresh={handleRefresh} />
+      <HostUsageSection serverId={serverId} />
     </View>
   );
 }
@@ -1112,11 +1115,12 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
           host.serverId,
           `settings_daemon_restart_${host.serverId}`,
           {
-            getIsElectron,
-            getDesktopDaemonStatus,
-            getDesktopSettings: loadDesktopSettings,
-            restartDesktopDaemon,
-            restartServer: (reason) => daemonClient.restartServer(reason),
+            getStatus: async () => {
+              const status = await daemonClient.getDaemonStatus();
+              return { ...status, version: status.version ?? null };
+            },
+            restartServer: (reason, options) =>
+              daemonClient.restartServer(reason, undefined, options),
           },
         );
         void waitForDaemonRestart(restartRequest);
@@ -1609,13 +1613,18 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
           testID="host-page-append-system-prompt-sheet"
           desktopMaxWidth={560}
         >
-          <SettingsTextAreaCard
-            testID="host-page-append-system-prompt-input"
-            accessibilityLabel={t("settings.host.orchestration.systemPrompt.accessibilityLabel")}
-            value={draft}
-            onChangeText={setDraft}
-            placeholder={t("settings.host.orchestration.systemPrompt.placeholder")}
-          />
+          <View style={settingsStyles.card}>
+            <FormTextInput
+              appearance="flush"
+              multiline
+              numberOfLines={3}
+              testID="host-page-append-system-prompt-input"
+              accessibilityLabel={t("settings.host.orchestration.systemPrompt.accessibilityLabel")}
+              value={draft}
+              onChangeText={setDraft}
+              placeholder={t("settings.host.orchestration.systemPrompt.placeholder")}
+            />
+          </View>
           <View style={styles.appendPromptActions}>
             <Button
               variant="ghost"

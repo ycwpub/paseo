@@ -5,7 +5,7 @@ import type { PendingForegroundRun } from "./agent-run-state.js";
 interface WaitAgent {
   lifecycle: string;
   activeTurnId: string | null;
-  pendingForegroundTurn?: Pick<PendingForegroundRun, "token" | "started" | "settled">;
+  pendingForegroundTurn?: Pick<PendingForegroundRun, "token" | "start" | "settled">;
   pendingPermissions: ReadonlyMap<string, AgentPermissionRequest>;
   waitState?: AgentWaitState | null;
 }
@@ -23,7 +23,7 @@ interface WaitEvent {
 }
 function passiveWaitReason(agent: WaitAgent): "provider" | "queue" | null {
   const pending = agent.pendingForegroundTurn;
-  const waitingForStart = Boolean(pending && !pending.started && !pending.settled);
+  const waitingForStart = Boolean(pending && pending.start.status === "pending" && !pending.settled);
   switch (agent.lifecycle) {
     case "running":
       return waitingForStart || agent.activeTurnId ? "provider" : "queue";

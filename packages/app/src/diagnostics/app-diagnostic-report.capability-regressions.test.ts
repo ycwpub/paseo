@@ -9,6 +9,7 @@ function makeHost(): HostProfile {
     label: "Secret host",
     appearance: defaultHostAppearance(),
     lifecycle: {},
+    password: "tcp-password",
     preferredConnectionId: "direct:secret.example.test:6767",
     createdAt: "2026-06-25T00:00:00.000Z",
     updatedAt: "2026-06-25T00:00:00.000Z",
@@ -18,7 +19,6 @@ function makeHost(): HostProfile {
         type: "directTcp",
         endpoint: "secret.example.test:6767",
         useTls: true,
-        password: "tcp-password",
       },
       {
         id: "relay:relay.secret.test:443",

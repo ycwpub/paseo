@@ -39,6 +39,7 @@ describe("desktop-settings", () => {
     const settings = await store.get();
     expect(settings).toEqual({
       releaseChannel: "stable",
+      updates: { mode: "automatic" },
       notifications: { enabled: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: true,
@@ -66,6 +67,7 @@ describe("desktop-settings", () => {
     const files = await readdir(userDataPath);
     expect(next).toEqual({
       releaseChannel: "beta",
+      updates: { mode: "automatic" },
       notifications: { enabled: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: true,
@@ -146,6 +148,7 @@ describe("desktop-settings", () => {
     });
     expect(migrated).toEqual({
       releaseChannel: "beta",
+      updates: { mode: "automatic" },
       notifications: { enabled: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: false,

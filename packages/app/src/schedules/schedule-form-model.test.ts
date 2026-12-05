@@ -96,6 +96,7 @@ function scheduleOnHost(input: {
   serverName: string;
   cwd: string;
   model: string;
+  provider?: string;
   thinkingOptionId?: string | null;
   cadence?: ScheduleSummary["cadence"];
 }): TestSchedule {
@@ -109,7 +110,7 @@ function scheduleOnHost(input: {
     target: {
       type: "new-agent",
       config: {
-        provider: "mock",
+        provider: input.provider ?? "mock",
         cwd: input.cwd,
         model: input.model,
         modeId: "load-test",
@@ -186,6 +187,98 @@ function applyPreferences(form: ReturnType<typeof open>, preferences: FormPrefer
 }
 
 describe("schedule form model", () => {
+  it("keeps schedule host and project scope through provider resolution and late preferences", () => {
+    const form = open({
+      mode: "create",
+      defaults: { serverId: "host-a", projectTargets: PROJECT_TARGETS, preferences: {} },
+    });
+    form.setProject(buildProjectOptionId("host-b", "project-b"), { label: "Project B" });
+    form.applyProviderSnapshot("host-b", providerSnapshot(HOST_B_MODELS));
+    form.applyPreferences({
+      provider: "mock",
+      providerPreferences: { mock: { model: "model-b" } },
+    });
+    expect(form.getState()).toMatchObject({
+      selectedServerId: "host-b",
+      workingDir: "/repo/b",
+      selectedProjectOptionId: buildProjectOptionId("host-b", "project-b"),
+      selectedProvider: "mock",
+      selectedModel: "model-b",
+    });
+    form.applyProviderSnapshot("host-a", providerSnapshot(HOST_A_MODELS));
+    expect(form.getState().selectedServerId).toBe("host-b");
+    expect(form.getState().workingDir).toBe("/repo/b");
+  });
+
+  it("retains the edited provider in the selector when it becomes unavailable", () => {
+    const form = open({
+      mode: "edit",
+      schedule: scheduleOnHost({
+        serverId: "host-b",
+        serverName: "Host B",
+        cwd: "/repo/b",
+        model: "model-b",
+      }),
+      defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+    });
+    const snapshot = providerSnapshot([], "unavailable");
+    snapshot.entries[0]!.enabled = false;
+    form.applyProviderSnapshot("host-b", snapshot);
+    expect(form.getState().selectedProvider).toBe("mock");
+    expect(form.getState().modelSelectorProviders.map((provider) => provider.id)).toContain("mock");
+    expect(form.getState().canSubmit).toBe(false);
+  });
+
+  it("keeps Ultra Code available in the schedule effort picker", () => {
+    const model = "claude-opus-4-8";
+    const form = open({
+      mode: "edit",
+      schedule: scheduleOnHost({
+        serverId: "host-a",
+        serverName: "Host A",
+        cwd: "/repo/a",
+        provider: "claude",
+        model,
+        thinkingOptionId: "ultracode",
+      }),
+      defaults: { serverId: null, projectTargets: PROJECT_TARGETS, preferences: {} },
+    });
+    form.applyProviderSnapshot("host-a", {
+      ...providerSnapshot([]),
+      entries: [
+        {
+          provider: "claude",
+          status: "ready",
+          enabled: true,
+          models: [
+            {
+              provider: "claude",
+              id: model,
+              label: "Opus 4.8",
+              thinkingOptions: [
+                { id: "high", label: "High" },
+                {
+                  id: "xhigh",
+                  label: "Extra high",
+                  metadata: { replacesThinkingOptionId: "ultracode" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(form.getState().selectedThinkingOptionId).toBe("ultracode");
+    expect(form.getState().availableThinkingOptions.map((option) => option.id)).toContain(
+      "ultracode",
+    );
+    form.setThinking("high");
+    expect(form.getState().selectedThinkingOptionId).toBe("high");
+    expect(form.getState().availableThinkingOptions.map((option) => option.id)).toContain(
+      "ultracode",
+    );
+  });
+
   it("opens edit from the schedule host snapshot and completes that host resolution", () => {
     const previous = open({
       mode: "edit",

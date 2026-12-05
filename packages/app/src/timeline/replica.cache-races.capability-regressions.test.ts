@@ -13,7 +13,7 @@ function item(id: string, text: string, seq: number): StreamItem {
     id,
     text,
     timestamp: new Date("2026-08-26T10:00:00.000Z"),
-    timelineCursor: { epoch: "epoch-1", seq },
+    timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq },
   };
 }
 

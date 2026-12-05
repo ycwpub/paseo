@@ -12,15 +12,22 @@ import type {
 
 function createPorts(overrides: Partial<ViewedTimelineSyncPorts> = {}): ViewedTimelineSyncPorts {
   return {
-    initialDeliveryMode: "legacy",
     prepare: vi.fn(async () => undefined),
+    isArchived: vi.fn(() => false),
     replaceDemandedAgentIds: vi.fn(),
-    setSubscription: vi.fn(async () => undefined),
+    canCheckFreshness: vi.fn(() => false),
+    observe: vi.fn(() => ({
+      ready: Promise.resolve(),
+      release: async () => undefined,
+    })),
+    applyCurrentTimeline: vi.fn(),
+    onCatchUpEnded: vi.fn(),
+    onCatchUpOwed: vi.fn(),
+    onCatchUpSettled: vi.fn(),
     readCursor: vi.fn(() => undefined),
     fetchPage: vi.fn(async () => ({ hasNewer: false, endCursor: null })),
     fetchLatestTail: vi.fn(async () => ({ hasNewer: false, endCursor: null })),
     reportError: vi.fn(),
-    schedule: vi.fn(() => () => undefined),
     ...overrides,
   };
 }
@@ -41,8 +48,10 @@ describe("resumable viewed timeline sync", () => {
         cursor: { epoch: "cached", seq: 42 },
         limit: TIMELINE_RESUME_FETCH_PAGE_SIZE,
         projection: "projected",
+        wholeTurns: true,
       });
     });
+    sync.dispose();
   });
 
   test("uses the larger resume page size for tail recovery", async () => {
@@ -57,8 +66,10 @@ describe("resumable viewed timeline sync", () => {
         direction: "tail",
         limit: TIMELINE_RESUME_FETCH_PAGE_SIZE,
         projection: "projected",
+        wholeTurns: true,
       });
     });
+    sync.dispose();
   });
 
   test("explicitly catches up only demanded agents", async () => {
@@ -73,6 +84,7 @@ describe("resumable viewed timeline sync", () => {
       expect(ports.fetchLatestTail).toHaveBeenCalledTimes(1);
       expect(ports.fetchLatestTail).toHaveBeenCalledWith("agent-a");
     });
+    sync.dispose();
   });
 
   test("owner applies the same resume request normalization", async () => {
@@ -80,24 +92,27 @@ describe("resumable viewed timeline sync", () => {
       readCursor: vi.fn(() => undefined),
     });
     const ports: ViewedTimelineOwnerPorts = {
-      initialDeliveryMode: basePorts.initialDeliveryMode,
-      setSubscription: basePorts.setSubscription,
+      canCheckFreshness: basePorts.canCheckFreshness,
+      observe: basePorts.observe,
       readCursor: basePorts.readCursor,
       fetchPage: basePorts.fetchPage,
       fetchLatestTail: basePorts.fetchLatestTail,
       reportError: basePorts.reportError,
-      schedule: basePorts.schedule,
     };
     const replica: TimelineReplica = {
       prepare: vi.fn(async () => undefined),
       readCursor: vi.fn(() => ({ epoch: "replica", endSeq: 7 })),
+      readRange: vi.fn(() => undefined),
       timelineUpdated: vi.fn(),
+      catchUpOwed: vi.fn(),
+      catchUpSettled: vi.fn(),
+      release: vi.fn(),
     };
     const owner = createResumableViewedTimelineOwner({
       serverId: "server-a",
       replica,
       replaceDemandedAgentIds: vi.fn(),
-      drainQueuedAgentMessage: vi.fn(),
+      applyTurnLiveness: vi.fn(),
       ports,
     });
 
@@ -110,7 +125,9 @@ describe("resumable viewed timeline sync", () => {
         cursor: { epoch: "replica", seq: 7 },
         limit: TIMELINE_RESUME_FETCH_PAGE_SIZE,
         projection: "projected",
+        wholeTurns: true,
       });
     });
+    owner.dispose();
   });
 });

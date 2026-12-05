@@ -17,12 +17,22 @@ describe("Linux Project network helper packaging", () => {
     ).toEqual([]);
   });
 
-  it("packages the helper without automatic privileged installation hooks", () => {
+  it("packages the network helper without installing it through Chromium sandbox hooks", () => {
     const builder = readFileSync(path.join(desktopRoot, "electron-builder.yml"), "utf8");
 
     expect(builder).toContain("native-build/linux/${arch}/paseo-network-helper");
     expect(builder).toContain("network-helper/paseo-network-helper");
-    expect(builder).not.toMatch(/afterInstall:/u);
+    const sandboxInstaller = readFileSync(
+      path.join(desktopRoot, "scripts/linux-sandbox/after-install.tpl"),
+      "utf8",
+    );
+    expect(builder.match(/afterInstall: .+/gu)).toEqual([
+      "afterInstall: scripts/linux-sandbox/after-install.tpl",
+      "afterInstall: scripts/linux-sandbox/after-install.tpl",
+    ]);
+    expect(sandboxInstaller).toContain("chown root:root '/opt/${sanitizedProductName}/chrome-sandbox'");
+    expect(sandboxInstaller).toContain("chmod 4755 '/opt/${sanitizedProductName}/chrome-sandbox'");
+    expect(sandboxInstaller).not.toMatch(/paseo-network-helper|network-helper/u);
     expect(builder).not.toMatch(/^\s+- (?:iproute2?|iptables)$/mu);
   });
 

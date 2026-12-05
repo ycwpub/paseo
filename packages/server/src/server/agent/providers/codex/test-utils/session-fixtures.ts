@@ -17,10 +17,13 @@ interface CollaborationModeRecord {
 }
 
 export interface CodexSessionTestAccess {
+  codexUserMessageTurns(): {
+    resolve(messageId: string): { index: number; turnId: string | null } | null;
+    count(): number;
+  };
   ensureThreadLoaded(): Promise<void>;
   handleToolApprovalRequest(params: unknown): Promise<unknown>;
-  handleNotification(method: string, params: unknown): void;
-  loadPersistedHistory(): Promise<void>;
+  handleNotification(method: string, params: unknown): Promise<void>;
   refreshResolvedCollaborationMode(): void;
   serviceTier: "fast" | null;
   planModeEnabled: boolean;
@@ -33,8 +36,9 @@ export interface CodexClientLike {
 }
 
 export type CodexTestSession = AgentSession & {
-  connected: boolean;
+  connectionState: "disconnected" | "history-ready" | "connected";
   currentThreadId: string | null;
+  savedThreadId: string | null;
   activeForegroundTurnId: string | null;
   client: CodexClientLike | null;
 };
@@ -67,8 +71,12 @@ export function createSession(
     options.goalsEnabled === true,
     options.autoReviewEnabled === true,
   ) as CodexTestSession;
-  session.connected = true;
+  session.connectionState = "connected";
   session.currentThreadId = "test-thread";
+  session.savedThreadId = "test-thread";
+  castInternals<{ instructionSnapshot: { recordNewThread(id: string): void } }>(
+    session,
+  ).instructionSnapshot.recordNewThread("test-thread");
   session.activeForegroundTurnId = "test-turn";
   return session;
 }
@@ -103,5 +111,21 @@ export function deferred<T>() {
 }
 
 export function asInternals(session: CodexTestSession): CodexSessionTestAccess {
-  return castInternals<CodexSessionTestAccess>(session);
+  const internals = castInternals<
+    CodexSessionTestAccess & {
+      processNotification(method: string, params: unknown): Promise<void>;
+    }
+  >(session);
+  return new Proxy(internals, {
+    get(target, property, receiver) {
+      if (property === "handleNotification") {
+        return target.processNotification.bind(target);
+      }
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    set(target, property, value) {
+      return Reflect.set(target, property, value, target);
+    },
+  });
 }

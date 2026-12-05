@@ -18,7 +18,7 @@ describe("ProjectCallAuthorizer", () => {
       displayName: "Project A",
       customName: null,
     };
-    const initialized = writeProjectConfigForProject({
+    const initialized = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {
@@ -79,28 +79,30 @@ describe("ProjectCallAuthorizer", () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-project-direct-policy-"));
     const project = { projectId: "project-plugin", rootPath: "/repo/project-plugin" };
     expect(
-      writeProjectConfigForProject({
-        paseoHome,
-        project,
-        config: {
-          project: {
-            directoryMode: "single",
-            permissions: {
-              enabled: true,
-              defaultAction: "deny",
-              httpRules: [
-                {
-                  id: "allow-plugin-api",
-                  action: "allow",
-                  protocols: ["https"],
-                  hosts: [{ type: "exact", value: "plugin.example.com" }],
-                },
-              ],
+      (
+        await writeProjectConfigForProject({
+          paseoHome,
+          project,
+          config: {
+            project: {
+              directoryMode: "single",
+              permissions: {
+                enabled: true,
+                defaultAction: "deny",
+                httpRules: [
+                  {
+                    id: "allow-plugin-api",
+                    action: "allow",
+                    protocols: ["https"],
+                    hosts: [{ type: "exact", value: "plugin.example.com" }],
+                  },
+                ],
+              },
             },
           },
-        },
-        expectedRevision: null,
-      }).ok,
+          expectedRevision: null,
+        })
+      ).ok,
     ).toBe(true);
     const authorizer = new ProjectCallAuthorizer({
       paseoHome,
@@ -127,26 +129,28 @@ describe("ProjectCallAuthorizer", () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-project-direct-http-"));
     const project = { projectId: "project-direct", rootPath: "/repo/project-direct" };
     expect(
-      writeProjectConfigForProject({
-        paseoHome,
-        project,
-        config: {
-          project: {
-            permissions: {
-              enabled: true,
-              defaultAction: "deny",
-              httpRules: [
-                {
-                  id: "deny-everything",
-                  action: "deny",
-                  hosts: [{ type: "glob", value: "*" }],
-                },
-              ],
+      (
+        await writeProjectConfigForProject({
+          paseoHome,
+          project,
+          config: {
+            project: {
+              permissions: {
+                enabled: true,
+                defaultAction: "deny",
+                httpRules: [
+                  {
+                    id: "deny-everything",
+                    action: "deny",
+                    hosts: [{ type: "glob", value: "*" }],
+                  },
+                ],
+              },
             },
           },
-        },
-        expectedRevision: null,
-      }).ok,
+          expectedRevision: null,
+        })
+      ).ok,
     ).toBe(true);
     const auditStore = new ProjectCallAuditStore({ directory: path.join(paseoHome, "audit") });
     const authorizer = new ProjectCallAuthorizer({
@@ -188,28 +192,30 @@ describe("ProjectCallAuthorizer", () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-layered-http-policy-"));
     const project = { projectId: "project-layered", rootPath: "/repo/project-layered" };
     expect(
-      writeProjectConfigForProject({
-        paseoHome,
-        project,
-        config: {
-          project: {
-            permissions: {
-              externalProxy: {
-                enabled: true,
-                rules: [
-                  {
-                    id: "project-allow-api",
-                    action: "allow",
-                    hosts: [{ type: "exact", value: "api.example.com" }],
-                    path: { type: "prefix", value: "/v1/" },
-                  },
-                ],
+      (
+        await writeProjectConfigForProject({
+          paseoHome,
+          project,
+          config: {
+            project: {
+              permissions: {
+                externalProxy: {
+                  enabled: true,
+                  rules: [
+                    {
+                      id: "project-allow-api",
+                      action: "allow",
+                      hosts: [{ type: "exact", value: "api.example.com" }],
+                      path: { type: "prefix", value: "/v1/" },
+                    },
+                  ],
+                },
               },
             },
           },
-        },
-        expectedRevision: null,
-      }).ok,
+          expectedRevision: null,
+        })
+      ).ok,
     ).toBe(true);
     let globalRules = [
       {
@@ -273,27 +279,29 @@ describe("ProjectCallAuthorizer", () => {
       customName: "支付排查",
     };
     expect(
-      writeProjectConfigForProject({
-        paseoHome,
-        project,
-        config: {
-          project: {
-            permissions: {
-              externalProxy: {
-                enabled: true,
-                rules: [
-                  {
-                    id: "deny-api",
-                    action: "deny",
-                    hosts: [{ type: "exact", value: "api.example.com" }],
-                  },
-                ],
+      (
+        await writeProjectConfigForProject({
+          paseoHome,
+          project,
+          config: {
+            project: {
+              permissions: {
+                externalProxy: {
+                  enabled: true,
+                  rules: [
+                    {
+                      id: "deny-api",
+                      action: "deny",
+                      hosts: [{ type: "exact", value: "api.example.com" }],
+                    },
+                  ],
+                },
               },
             },
           },
-        },
-        expectedRevision: null,
-      }).ok,
+          expectedRevision: null,
+        })
+      ).ok,
     ).toBe(true);
     const auditStore = new ProjectCallAuditStore({ directory: path.join(paseoHome, "audit") });
     const authorizer = new ProjectCallAuthorizer({

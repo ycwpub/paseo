@@ -13,7 +13,12 @@ describe("document preview transport", () => {
     const host = normalizeStoredHostProfile({
       serverId: "host",
       connections: [
-        { type: "directTcp", endpoint: "localhost:6767", useTls: true, password: "secret" },
+        {
+          type: "directTcp",
+          endpoint: "localhost:6767",
+          useTls: true,
+          password: "secret",
+        },
       ],
     });
     expect(documentPreviewEndpoint(host ?? undefined)).toEqual({
@@ -25,19 +30,36 @@ describe("document preview transport", () => {
         normalizeStoredHostProfile({
           serverId: "host",
           connections: [
-            { type: "relay", relayEndpoint: "relay:443", daemonPublicKeyB64: "public-key" },
+            {
+              type: "relay",
+              relayEndpoint: "relay:443",
+              daemonPublicKeyB64: "public-key",
+            },
           ],
-        }) ?? undefined,
-      ),
+        }) ?? undefined
+      )
     ).toBeNull();
     expect(isDocumentPreviewPath("PLAN.PPTX")).toBe(true);
     expect(isDocumentPreviewPath("plan.html")).toBe(false);
   });
 
+  it("uses the profile credential for every direct connection", () => {
+    const host = normalizeStoredHostProfile({
+      serverId: "host",
+      password: "profile-secret",
+      connections: [{ type: "directTcp", endpoint: "localhost:6767" }],
+    });
+    expect(documentPreviewEndpoint(host ?? undefined)?.headers).toEqual({
+      Authorization: "Bearer profile-secret",
+    });
+  });
+
   it("fetches an authorized PDF with no cache, cookies or redirects", async () => {
     const fetcher = vi.fn(
       async () =>
-        new Response("%PDF-1.4\nfixture", { headers: { "Content-Type": "application/pdf" } }),
+        new Response("%PDF-1.4\nfixture", {
+          headers: { "Content-Type": "application/pdf" },
+        })
     );
     vi.stubGlobal("fetch", fetcher);
     const signal = new AbortController().signal;
@@ -50,7 +72,10 @@ describe("document preview transport", () => {
       signal,
     });
     expect(await blob.text()).toContain("%PDF-");
-    const [url, options] = fetcher.mock.calls[0] as unknown as [URL, RequestInit];
+    const [url, options] = fetcher.mock.calls[0] as unknown as [
+      URL,
+      RequestInit
+    ];
     expect(url.searchParams.get("token")).toBe("opaque capability");
     expect(options).toMatchObject({
       cache: "no-store",
@@ -62,22 +87,28 @@ describe("document preview transport", () => {
 
   it("reports converter unavailability and rejects non-PDF responses", async () => {
     vi.stubGlobal("fetch", async () =>
-      Response.json({ error: "LibreOffice unavailable" }, { status: 503 }),
+      Response.json({ error: "LibreOffice unavailable" }, { status: 503 })
     );
     const input = {
       endpoint: { url: "http://localhost/api/files/preview", headers: {} },
       token: "token",
       signal: new AbortController().signal,
     };
-    await expect(fetchDocumentPreview(input)).rejects.toThrow("LibreOffice unavailable");
+    await expect(fetchDocumentPreview(input)).rejects.toThrow(
+      "LibreOffice unavailable"
+    );
     vi.stubGlobal(
       "fetch",
-      async () => new Response("<html>", { headers: { "Content-Type": "text/html" } }),
+      async () =>
+        new Response("<html>", { headers: { "Content-Type": "text/html" } })
     );
     await expect(fetchDocumentPreview(input)).rejects.toThrow("PDF");
     vi.stubGlobal(
       "fetch",
-      async () => new Response("not PDF", { headers: { "Content-Type": "application/pdf" } }),
+      async () =>
+        new Response("not PDF", {
+          headers: { "Content-Type": "application/pdf" },
+        })
     );
     await expect(fetchDocumentPreview(input)).rejects.toThrow("PDF");
   });
@@ -92,14 +123,15 @@ describe("document preview transport", () => {
     });
     vi.stubGlobal(
       "fetch",
-      async () => new Response(body, { headers: { "Content-Type": "application/pdf" } }),
+      async () =>
+        new Response(body, { headers: { "Content-Type": "application/pdf" } })
     );
     await expect(
       fetchDocumentPreview({
         endpoint: { url: "http://localhost/api/files/preview", headers: {} },
         token: "token",
         signal: new AbortController().signal,
-      }),
+      })
     ).rejects.toThrow("20 MB");
     expect(cancel).toHaveBeenCalledOnce();
   });

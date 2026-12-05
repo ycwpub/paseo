@@ -20,9 +20,9 @@ import { isWeb } from "@/constants/platform";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import {
   OverlayLayerProvider,
-  useGlobalWebOverlayLayer,
-  useWebOverlayRegistration,
+  useGlobalOverlayLayer,
 } from "@/lib/overlay-root";
+import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useHosts } from "@/runtime/host-runtime";
 import { orderHostsLocalFirst, type HostProfile } from "@/types/host-connection";
 import { buildSettingsAddHostRoute } from "@/utils/host-routes";
@@ -151,7 +151,7 @@ export function HostChooserModal() {
   const inputRef = useRef<EditingTextInputHandle>(null);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const modalLayer = useGlobalWebOverlayLayer("modal", isWeb && request != null);
+  const modalLayer = useGlobalOverlayLayer("modal", request != null);
 
   const requestHosts = useMemo(() => {
     if (!request) return [];
@@ -193,7 +193,7 @@ export function HostChooserModal() {
   );
 
   const handleWebOverlayKeyDown = useCallback(
-    (event: KeyboardEvent) => {
+    (event: KeyboardInputEvent) => {
       if (
         event.key !== "ArrowDown" &&
         event.key !== "ArrowUp" &&
@@ -204,7 +204,6 @@ export function HostChooserModal() {
       }
 
       if (event.key === "Escape") {
-        event.preventDefault();
         close();
         return true;
       }
@@ -212,13 +211,11 @@ export function HostChooserModal() {
       if (event.key === "Enter") {
         const host = options[activeOptionIndex];
         if (!host) return false;
-        event.preventDefault();
         chooseHost(host.serverId);
         return true;
       }
 
       if (options.length === 0) return false;
-      event.preventDefault();
       const next = event.key === "ArrowDown" ? activeOptionIndex + 1 : activeOptionIndex - 1;
       if (next < 0) {
         setActiveIndex(options.length - 1);
@@ -233,8 +230,9 @@ export function HostChooserModal() {
     },
     [activeOptionIndex, chooseHost, close, options],
   );
-  const setWebOverlayScope = useWebOverlayRegistration({
-    active: isWeb && request != null,
+  const setWebOverlayScope = useOverlayRegistration({
+    active: request != null,
+    keys: HOST_CHOOSER_KEYS,
     layer: modalLayer,
     onKeyDown: handleWebOverlayKeyDown,
   });
@@ -283,6 +281,8 @@ export function HostChooserModal() {
 
   return createElement(OverlayLayerProvider, { layer: isWeb ? modalLayer : 0 }, modal);
 }
+
+const HOST_CHOOSER_KEYS = ["ArrowDown", "ArrowUp", "Enter", "Escape"];
 
 const styles = StyleSheet.create((theme) => ({
   overlay: {

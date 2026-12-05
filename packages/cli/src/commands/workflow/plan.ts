@@ -14,7 +14,7 @@ export async function runWorkflowPlanCommand(
   options: WorkflowCommandOptions,
   _command: Command,
 ): Promise<SingleResult<WorkflowPlan>> {
-  const client = await connectWorkflowClient(options.host);
+  const client = await connectWorkflowClient(options.daemonTarget);
   try {
     const payload = await client.workflowInspect({
       scriptPath: resolveWorkflowCliPath(scriptPath),

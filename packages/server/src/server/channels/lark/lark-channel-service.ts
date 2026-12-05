@@ -30,6 +30,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import type { AgentMessageDelivery } from "../../agent/agent-messages/delivery.js";
 import { sendPromptToAgent } from "../../agent/agent-prompt.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
@@ -607,6 +608,7 @@ export class LarkChannelService {
   private readonly adapter: LarkChannelClientAdapter;
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
+  private readonly agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
   private readonly createAgent: BoundCreateAgentCommand;
   private readonly assistantStore: AssistantStore;
   private readonly teamStore: TeamStore;
@@ -663,6 +665,7 @@ export class LarkChannelService {
     adapter: LarkChannelClientAdapter;
     agentManager: AgentManager;
     agentStorage: AgentStorage;
+    agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
     createAgent: BoundCreateAgentCommand;
     assistantStore: AssistantStore;
     teamStore: TeamStore;
@@ -681,6 +684,7 @@ export class LarkChannelService {
     this.adapter = options.adapter;
     this.agentManager = options.agentManager;
     this.agentStorage = options.agentStorage;
+    this.agentMessages = options.agentMessages;
     this.createAgent = options.createAgent;
     this.assistantStore = options.assistantStore;
     this.teamStore = options.teamStore;
@@ -2144,6 +2148,7 @@ export class LarkChannelService {
       }
       await sendPromptToAgent({
         agentManager: this.agentManager,
+        agentMessages: this.agentMessages,
         agentStorage: this.agentStorage,
         agentId,
         prompt: target.initialPrompt,
@@ -2509,6 +2514,7 @@ export class LarkChannelService {
     }
     await sendPromptToAgent({
       agentManager: this.agentManager,
+      agentMessages: this.agentMessages,
       agentStorage: this.agentStorage,
       agentId: snapshot.id,
       prompt: target.initialPrompt,
@@ -3552,6 +3558,7 @@ export class LarkChannelService {
       if (!registration) throw new LarkRelayQueueActionError("Lark source is no longer available");
       const result = await sendPromptToAgent({
         agentManager: this.agentManager,
+        agentMessages: this.agentMessages,
         agentStorage: this.agentStorage,
         agentId: input.agentId,
         prompt,
@@ -3736,6 +3743,7 @@ export class LarkChannelService {
       }
       await sendPromptToAgent({
         agentManager: this.agentManager,
+        agentMessages: this.agentMessages,
         agentStorage: this.agentStorage,
         agentId: snapshot.id,
         prompt: target.initialPrompt,

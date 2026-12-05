@@ -23,11 +23,7 @@ function normalizeResumeRequest(
 ): ProjectedTimelineForwardFetchPlan {
   return request.direction === "after"
     ? { ...request, limit: TIMELINE_RESUME_FETCH_PAGE_SIZE }
-    : {
-        direction: "tail",
-        limit: TIMELINE_RESUME_FETCH_PAGE_SIZE,
-        projection: "projected",
-      };
+    : { ...request, limit: TIMELINE_RESUME_FETCH_PAGE_SIZE };
 }
 
 function addExplicitCatchUp<T extends ViewedTimelineSync>(
@@ -75,13 +71,9 @@ export function createResumableViewedTimelineSync(
   });
 }
 
-export function createResumableViewedTimelineOwner(input: {
-  serverId: string;
-  replica: TimelineReplica;
-  replaceDemandedAgentIds: (agentIds: string[]) => void;
-  drainQueuedAgentMessage: (agentId: string) => void;
-  ports: ViewedTimelineOwnerPorts;
-}): ResumableViewedTimelineOwner {
+export function createResumableViewedTimelineOwner(
+  input: Parameters<typeof createViewedTimelineOwner>[0],
+): ResumableViewedTimelineOwner {
   let demandedAgentIds = new Set<string>();
   const owner = createViewedTimelineOwner({
     ...input,

@@ -47,6 +47,8 @@ function workspace(input: {
 }): WorkspaceDescriptor {
   return {
     id: input.id,
+    createdAt: null,
+    lastUserMessageAt: null,
     projectId: input.projectId,
     projectDisplayName: input.projectDisplayName,
     projectRootPath: `/repo/${input.projectId}`,

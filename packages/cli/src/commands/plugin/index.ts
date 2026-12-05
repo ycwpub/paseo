@@ -88,7 +88,7 @@ export async function runPluginListCommand(
 ): Promise<ListResult<PluginSummary>> {
   return {
     type: "list",
-    data: await listUnifiedPlugins(options.host),
+    data: await listUnifiedPlugins(options.daemonTarget),
     schema: unifiedPluginSchema,
   };
 }
@@ -98,7 +98,7 @@ export async function runPluginLogsCommand(
   options: PluginOptions,
   _command: Command,
 ): Promise<ListResult<PluginLogEntry>> {
-  const data = await withPluginLogsClient(options.host, (client) => client.getPluginLogs(pluginId));
+  const data = await withPluginLogsClient(options.daemonTarget, (client) => client.getPluginLogs(pluginId));
   return { type: "list", data, schema: pluginLogsSchema };
 }
 
@@ -119,7 +119,7 @@ async function status(
   options: PluginOptions,
   _command: Command,
 ): Promise<ListResult<PluginSourceStatusItem>> {
-  const data = await withPluginSourceClient(options.host, (client) =>
+  const data = await withPluginSourceClient(options.daemonTarget, (client) =>
     client.getPluginSourceStatus(pluginId),
   );
   return { type: "list", data, schema: pluginStatusSchema };
@@ -133,7 +133,7 @@ async function update(
   if ((pluginId === undefined) === (options.all !== true)) {
     throw new Error("Choose one plugin ID or pass --all");
   }
-  const data = await withPluginSourceClient(options.host, (client) =>
+  const data = await withPluginSourceClient(options.daemonTarget, (client) =>
     client.updatePluginSources(pluginId),
   );
   return { type: "list", data, schema: pluginUpdateSchema };
@@ -146,7 +146,7 @@ async function act(
 ): Promise<SingleResult<PluginSummary>> {
   return {
     type: "single",
-    data: await actOnUnifiedPlugin(action, pluginId, options.host),
+    data: await actOnUnifiedPlugin(action, pluginId, options.daemonTarget),
     schema: unifiedPluginSchema,
   };
 }
@@ -158,7 +158,7 @@ async function remove(
 ): Promise<SingleResult<PluginSummary>> {
   return {
     type: "single",
-    data: await removeUnifiedPlugin(pluginId, options.host),
+    data: await removeUnifiedPlugin(pluginId, options.daemonTarget),
     schema: unifiedPluginSchema,
   };
 }

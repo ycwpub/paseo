@@ -2,13 +2,13 @@ import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { Assistant, AssistantUpdateInput } from "@getpaseo/protocol/messages";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+
 import { Button } from "@/components/ui/button";
-import { Field } from "@/components/ui/form-field";
+import { FormTextInput, Field } from "@/components/ui/form-field";
 import { Switch } from "@/components/ui/switch";
 import { useAssistants } from "@/hooks/use-assistants";
 import { useHostFeature } from "@/runtime/host-features";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { AssistantMemoryArtifacts } from "./assistants-section";
 
@@ -97,13 +97,18 @@ function AssistantMemoryForm({
                 hint="新增内容会追加到现有助手记忆，不会覆盖已经保存的内容。"
                 testID="assistant-memory-field"
               >
-                <SettingsTextAreaCard
-                  value={memoryAppend}
-                  onChangeText={setMemoryAppend}
-                  placeholder="填写要追加的新记忆；留空则保持现有记忆不变。"
-                  accessibilityLabel="助手记忆"
-                  style={styles.memoryInput}
-                />
+                <View style={settingsStyles.card}>
+                  <FormTextInput
+                    appearance="flush"
+                    multiline
+                    numberOfLines={3}
+                    value={memoryAppend}
+                    onChangeText={setMemoryAppend}
+                    placeholder="填写要追加的新记忆；留空则保持现有记忆不变。"
+                    accessibilityLabel="助手记忆"
+                    inputStyle={styles.memoryInput}
+                  />
+                </View>
               </Field>
               <AssistantMemoryArtifacts
                 memorySummary={memorySummary}

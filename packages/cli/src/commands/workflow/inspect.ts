@@ -13,7 +13,7 @@ export async function runWorkflowInspectCommand(
   options: WorkflowCommandOptions,
   _command: Command,
 ): Promise<ListResult<WorkflowInspectRow>> {
-  const client = await connectWorkflowClient(options.host);
+  const client = await connectWorkflowClient(options.daemonTarget);
   try {
     const payload = await client.workflowInspect({
       scriptPath: resolveWorkflowCliPath(scriptPath),

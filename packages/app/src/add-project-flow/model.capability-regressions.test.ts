@@ -1,17 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   applyAvailableAddProjectHosts,
-  backAddProjectPage,
-  currentAddProjectPage,
   openAddProjectFlow,
-  openDirectorylessProjectNamePage,
+  selectAddProjectTab,
   setDirectorylessProjectName,
   type AddProjectHost,
 } from "./directoryless-project-model";
-import { buildAddProjectMethods } from "./directoryless-project-options";
+import { directorylessProjectView } from "./directoryless-project-options";
 const HOST: AddProjectHost = {
   serverId: "host-1",
   label: "Local",
+  online: true,
   canAddProject: true,
   canBrowse: true,
   canCloneGithubRepositories: true,
@@ -26,14 +25,9 @@ describe("Add Project navigation", () => {
       preferredHostId: HOST.serverId,
       initialDirectorylessProjectName: "支付优化",
     });
-    expect(currentAddProjectPage(state)).toEqual({
-      kind: "directoryless-project-name",
-      hostId: HOST.serverId,
-      name: "支付优化",
-      activeIndex: 0,
-      error: null,
-      isSubmitting: false,
-    });
+    expect(state.tab).toBe("directoryless-project");
+    expect(state.hostId).toBe(HOST.serverId);
+    expect(state.directorylessProject.name).toBe("支付优化");
   });
   it("preserves the prefilled multi-directory Project name while hosts connect", () => {
     const initial = openAddProjectFlow({
@@ -41,60 +35,34 @@ describe("Add Project navigation", () => {
       preferredHostId: HOST.serverId,
       initialDirectorylessProjectName: "支付优化",
     });
-    const connected = applyAvailableAddProjectHosts(initial, [HOST], HOST.serverId, "支付优化");
-    expect(currentAddProjectPage(connected)).toMatchObject({
-      kind: "directoryless-project-name",
-      hostId: HOST.serverId,
-      name: "支付优化",
-    });
+    const connected = applyAvailableAddProjectHosts(initial, [HOST]);
+    expect(connected.tab).toBe("directoryless-project");
+    expect(connected.hostId).toBe(HOST.serverId);
+    expect(connected.directorylessProject.name).toBe("支付优化");
   });
   it("restores a directoryless project name after returning to the method page", () => {
     let state = openAddProjectFlow({ hosts: [HOST] });
-    state = openDirectorylessProjectNamePage(state, HOST.serverId);
+    state = selectAddProjectTab(state, "directoryless-project");
     state = setDirectorylessProjectName(state, "Planning");
-    state = backAddProjectPage(state) ?? state;
-    state = openDirectorylessProjectNamePage(state, HOST.serverId);
-    expect(currentAddProjectPage(state)).toMatchObject({
-      kind: "directoryless-project-name",
-      name: "Planning",
-    });
+    state = selectAddProjectTab(state, "existing");
+    state = selectAddProjectTab(state, "directoryless-project");
+    expect(state.directorylessProject.name).toBe("Planning");
   });
 });
 describe("Add Project options", () => {
-  it("keeps host-upgrade methods discoverable while hiding local-only Browse", () => {
-    expect(
-      buildAddProjectMethods({
-        ...HOST,
-        canBrowse: false,
-        canCloneGithubRepositories: false,
-        canSearchGithubRepositories: false,
-        canCreateDirectory: false,
-        canCreateDirectorylessProject: false,
-      }),
-    ).toEqual([
+  it("keeps unsupported multi-directory creation discoverable but disabled", () => {
+    const view = directorylessProjectView(
+      "Planning",
+      { ...HOST, canCreateDirectorylessProject: false },
       {
-        id: "directory-search",
-        label: "Search for directory",
-        description: "Find a directory on Local",
+        openFolder: () => {},
+        browse: () => {},
+        clone: () => {},
+        createFolder: () => {},
+        createDirectorylessProject: () => {},
       },
-      {
-        id: "github",
-        label: "Clone from GitHub",
-        description: "Update this host to clone GitHub repositories",
-        disabled: true,
-      },
-      {
-        id: "new-directory",
-        label: "New directory",
-        description: "Update this host to create directories",
-        disabled: true,
-      },
-      {
-        id: "directoryless-project",
-        label: "Multi-directory project",
-        description: "Update this host to create multi-directory projects",
-        disabled: true,
-      },
-    ]);
+    );
+    expect(view.unavailable).toBe("Update the host to create multi-directory projects");
+    expect(view.primary.submit).toBeNull();
   });
 });

@@ -233,11 +233,11 @@ function collectDirectoryEntries(input: {
   return { entries, truncated };
 }
 
-function loadProjectConfig(
+async function loadProjectConfig(
   paseoHome: string,
   project: PersistedProjectRecord,
-): PaseoProjectConfig | undefined {
-  const result = readProjectConfigForProject({ paseoHome, project });
+): Promise<PaseoProjectConfig | undefined> {
+  const result = await readProjectConfigForProject({ paseoHome, project });
   if (!result.ok || result.config === null) return undefined;
   return PaseoConfigSchema.parse(result.config).project;
 }
@@ -325,7 +325,7 @@ export class ProjectIndexService {
   }
 
   private async refreshProject(project: PersistedProjectRecord): Promise<void> {
-    const projectConfig = loadProjectConfig(this.paseoHome, project);
+    const projectConfig = await loadProjectConfig(this.paseoHome, project);
     if (projectConfig?.indexSkill?.autoGenerate !== true) return;
     const projectRoot = resolveIndexProjectRoot(this.paseoHome, project, projectConfig);
     if (!projectRoot) return;

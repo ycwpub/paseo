@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { openProjectLarkGroupSettings } from "@/navigation/settings-feature-navigation";
 import { useLarkChannel } from "@/screens/settings/channels/use-lark-channel";
 import { formatLarkChatId } from "@/screens/settings/channels/lark-directory-format";
-import { SettingsGroup } from "@/screens/settings/settings-group";
+import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { settingsStyles } from "@/styles/settings";
 import type { ProjectLarkGroupDraft } from "./project-lark-context-model";
 

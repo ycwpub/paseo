@@ -21,11 +21,14 @@ function createInput(
     pullRequestIsMerged: false,
     pullRequestMergeable: "UNKNOWN",
     mergeCapability: deriveMergeCapability(pullRequestGithub),
-    hasRemote: false,
+    hasPullRemote: false,
+    hasPushRemote: false,
+    upstream: "none",
     isPaseoOwnedWorktree: false,
     isOnBaseBranch: true,
     hasUncommittedChanges: false,
     baseRefAvailable: true,
+    canMergeLocally: true,
     baseRefLabel: "main",
     aheadCount: 0,
     behindBaseCount: 0,
@@ -121,7 +124,8 @@ describe("git-actions-policy", () => {
     await i18n.changeLanguage("zh-CN");
     const actions = buildGitActions(
       createInput({
-        hasRemote: true,
+        hasPullRemote: true,
+        hasPushRemote: true,
         behindOfOrigin: 1,
         isOnBaseBranch: false,
         aheadCount: 0,

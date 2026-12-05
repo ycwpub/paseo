@@ -13,8 +13,8 @@ import type { Assistant, AssistantResourceSelection } from "@getpaseo/protocol/m
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { Switch } from "@/components/ui/switch";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
-import { SettingsSection } from "@/screens/settings/settings-section";
+
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useAssistants } from "@/hooks/use-assistants";
 import { useMcpServers } from "@/hooks/use-mcp-servers";
@@ -323,13 +323,18 @@ function AssistantMemorySummaryBody({
 }) {
   if (isEditing && (summary || summaryPath)) {
     return (
-      <SettingsTextAreaCard
-        value={memorySummary}
-        onChangeText={onMemorySummaryChange}
-        placeholder="编辑首次 Agent 提示词中提供的记忆总览。"
-        accessibilityLabel="记忆总文件内容"
-        style={styles.memoryArtifactEditor}
-      />
+      <View style={settingsStyles.card}>
+        <FormTextInput
+          appearance="flush"
+          multiline
+          numberOfLines={3}
+          value={memorySummary}
+          onChangeText={onMemorySummaryChange}
+          placeholder="编辑首次 Agent 提示词中提供的记忆总览。"
+          accessibilityLabel="记忆总文件内容"
+          inputStyle={styles.memoryArtifactEditor}
+        />
+      </View>
     );
   }
 
@@ -366,13 +371,18 @@ function AssistantMemoryDetailFile({
   let body: ReactNode = null;
   if (isEditing) {
     body = (
-      <SettingsTextAreaCard
-        value={file.content ?? ""}
-        onChangeText={handleContentChange}
-        placeholder="编辑该记忆子文件。"
-        accessibilityLabel={`Memory detail file ${file.id} content`}
-        style={styles.memoryDetailEditor}
-      />
+      <View style={settingsStyles.card}>
+        <FormTextInput
+          appearance="flush"
+          multiline
+          numberOfLines={3}
+          value={file.content ?? ""}
+          onChangeText={handleContentChange}
+          placeholder="编辑该记忆子文件。"
+          accessibilityLabel={`Memory detail file ${file.id} content`}
+          inputStyle={styles.memoryDetailEditor}
+        />
+      </View>
     );
   } else if (content) {
     body = (
@@ -643,7 +653,7 @@ export function AssistantEditorPage({
           <Field label="名称" testID="assistant-name-field">
             <FormTextInput
               initialValue={name}
-              resetKey={`assistant-name-${formResetKey}`}
+              key={`assistant-name-${formResetKey}`}
               onChangeText={setName}
               placeholder="代码审查助手"
             />
@@ -651,20 +661,25 @@ export function AssistantEditorPage({
           <Field label="描述" testID="assistant-description-field">
             <FormTextInput
               initialValue={description}
-              resetKey={`assistant-description-${formResetKey}`}
+              key={`assistant-description-${formResetKey}`}
               onChangeText={setDescription}
               placeholder="审查代码并提出修复建议"
             />
           </Field>
           <Field label="助手提示词" testID="assistant-prompt-field">
-            <SettingsTextAreaCard
-              key={`assistant-prompt-${formResetKey}`}
-              value={prompt}
-              onChangeText={setPrompt}
-              placeholder="使用 Markdown 描述该助手的行为规范。"
-              accessibilityLabel="助手提示词"
-              style={styles.promptInput}
-            />
+            <View style={settingsStyles.card}>
+              <FormTextInput
+                appearance="flush"
+                multiline
+                numberOfLines={3}
+                key={`assistant-prompt-${formResetKey}`}
+                value={prompt}
+                onChangeText={setPrompt}
+                placeholder="使用 Markdown 描述该助手的行为规范。"
+                accessibilityLabel="助手提示词"
+                inputStyle={styles.promptInput}
+              />
+            </View>
           </Field>
           <AssistantResourceSelectionEditor
             mode={resourceSelectionMode}
@@ -720,13 +735,18 @@ export function AssistantEditorPage({
                   hint={sourceMemoryHint}
                   testID="assistant-memory-field"
                 >
-                  <SettingsTextAreaCard
-                    value={memory}
-                    onChangeText={setMemory}
-                    placeholder={sourceMemoryPlaceholder}
-                    accessibilityLabel="助手记忆"
-                    style={styles.memoryInput}
-                  />
+                  <View style={settingsStyles.card}>
+                    <FormTextInput
+                      appearance="flush"
+                      multiline
+                      numberOfLines={3}
+                      value={memory}
+                      onChangeText={setMemory}
+                      placeholder={sourceMemoryPlaceholder}
+                      accessibilityLabel="助手记忆"
+                      inputStyle={styles.memoryInput}
+                    />
+                  </View>
                 </Field>
               ) : null}
             </>

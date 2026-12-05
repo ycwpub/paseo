@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS } from "@getpaseo/protocol/messages";
 import type { AgentManager } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
@@ -191,6 +192,7 @@ test.each(["available", "failed"] as const)(
       replyInThread: vi.fn(),
     } as unknown as LarkChannelClientAdapter;
     const service = new LarkChannelService({
+      agentMessages: createAgentMessageDeliveryStub(),
       store,
       adapter,
       logger,
@@ -297,6 +299,7 @@ test("public incoming-message entry injects invocation identity and reports hist
     replyInThread: vi.fn(async () => ({ threadId: "omt_topic", messageId: "om_ack" })),
   } as unknown as LarkChannelClientAdapter;
   const service = new LarkChannelService({
+    agentMessages: createAgentMessageDeliveryStub(),
     store,
     adapter,
     logger,

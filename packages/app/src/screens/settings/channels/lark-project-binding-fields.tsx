@@ -78,7 +78,7 @@ export function LarkProjectBindingFields(props: {
         >
           <FormTextInput
             initialValue={props.newProjectName}
-            resetKey={`new-project-name:${props.testIDPrefix}:${props.newProjectNameRevision}`}
+            key={`new-project-name:${props.testIDPrefix}:${props.newProjectNameRevision}`}
             onChangeText={props.onNewProjectNameChange}
             placeholder="新项目名称"
             editable={props.supportsDirectorylessProjects}

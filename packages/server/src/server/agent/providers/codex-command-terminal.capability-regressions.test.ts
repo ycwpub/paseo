@@ -20,6 +20,10 @@ import {
 } from "./codex/test-utils/session-fixtures.js";
 
 describe("Codex command terminal reconciliation", () => {
+  function testInternals<T>(session: AgentSession): CodexSessionTestAccess & T {
+    return asInternals(session as Parameters<typeof asInternals>[0]) as CodexSessionTestAccess & T;
+  }
+
   function captureCommandEvents() {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
@@ -120,7 +124,7 @@ describe("Codex command terminal reconciliation", () => {
     );
 
     function notify(session: AgentSession, method: string, params: unknown) {
-      castInternals<CodexSessionTestAccess>(session).handleNotification(method, params);
+      asInternals(session as Parameters<typeof asInternals>[0]).handleNotification(method, params);
     }
 
     function outputDelta(
@@ -375,6 +379,7 @@ describe("Codex command terminal reconciliation", () => {
         const internals = castInternals<{
           currentTurnId: string | null;
           activeForegroundTurnId: string | null;
+          commandTurnCompletions: CodexCommandTurnCompletions<unknown>;
         }>(session);
         const events: AgentStreamEvent[] = [];
         session.subscribe((event) => events.push(event));
@@ -473,7 +478,7 @@ describe("Codex command terminal reconciliation", () => {
           expect(
             appServer.requests().filter((request) => request.method === "thread/compact/start"),
           ).toEqual([]);
-          expect(vi.getTimerCount()).toBe(0);
+          expect([...internals.commandTurnCompletions.pendingNotifications()]).toEqual([]);
           appServer.assertNoErrors();
         } finally {
           await session.close();
@@ -807,10 +812,11 @@ describe("Codex command terminal reconciliation", () => {
         }),
       });
       const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
-      const internals = castInternals<{
+      const internals = testInternals<{
         currentTurnId: string | null;
         activeForegroundTurnId: string | null;
         handleNotification(method: string, params: unknown): void;
+        commandTurnCompletions: CodexCommandTurnCompletions<unknown>;
       }>(session);
       const events: AgentStreamEvent[] = [];
       session.subscribe((event) => events.push(event));
@@ -883,7 +889,7 @@ describe("Codex command terminal reconciliation", () => {
             item: expect.objectContaining({ status: "completed" }),
           }),
         ]);
-        expect(vi.getTimerCount()).toBe(0);
+        expect([...internals.commandTurnCompletions.pendingNotifications()]).toEqual([]);
       } finally {
         vi.useRealTimers();
         await session.close();
@@ -1430,11 +1436,12 @@ describe("Codex command terminal reconciliation", () => {
         }),
       });
       const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
-      const internals = castInternals<{
+      const internals = testInternals<{
         handleNotification(method: string, params: unknown): void;
         currentThreadId: string | null;
         currentTurnId: string | null;
         activeForegroundTurnId: string | null;
+        commandTurnCompletions: CodexCommandTurnCompletions<unknown>;
       }>(session);
       const events: AgentStreamEvent[] = [];
       session.subscribe((event) => events.push(event));
@@ -1555,7 +1562,7 @@ describe("Codex command terminal reconciliation", () => {
             usage: { inputTokens: 777, outputTokens: 33 },
           }),
         ]);
-        expect(vi.getTimerCount()).toBe(0);
+        expect([...internals.commandTurnCompletions.pendingNotifications()]).toEqual([]);
         appServer.assertNoErrors();
       } finally {
         await session.close();
@@ -1578,7 +1585,7 @@ describe("Codex command terminal reconciliation", () => {
         }),
       });
       const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
-      const internals = castInternals<{
+      const internals = testInternals<{
         handleNotification(method: string, params: unknown): void;
         currentTurnId: string | null;
         activeForegroundTurnId: string | null;
@@ -1878,7 +1885,7 @@ describe("Codex command terminal reconciliation", () => {
         },
       });
       const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
-      const internals = castInternals<{
+      const internals = testInternals<{
         handleNotification(method: string, params: unknown): void;
         currentTurnId: string | null;
         maxOutputTokensRecoveryInProgress: boolean;
@@ -1936,7 +1943,7 @@ describe("Codex command terminal reconciliation", () => {
     async (order) => {
       const appServer = createFakeCodexAppServer();
       const { session } = await startPublicSteeringSession(appServer);
-      const internals = castInternals<{
+      const internals = testInternals<{
         handleNotification(method: string, params: unknown): void;
         currentTurnId: string | null;
         activeForegroundTurnId: string | null;
@@ -2008,7 +2015,7 @@ describe("Codex command terminal reconciliation", () => {
         },
       });
       const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
-      const internals = castInternals<{
+      const internals = testInternals<{
         handleNotification(method: string, params: unknown): void;
         currentTurnId: string | null;
         activeForegroundTurnId: string | null;
@@ -2628,7 +2635,7 @@ describe("Codex command terminal reconciliation", () => {
         ).disposeClient();
         expect.soft(vi.getTimerCount()).toBe(0);
         expect(session.client).toBeNull();
-        expect(session.connected).toBe(false);
+        expect(session.connectionState).toBe("disconnected");
         expect(dispose).toHaveBeenCalledTimes(1);
         await vi.advanceTimersByTimeAsync(1_000);
         expect.soft(events).toEqual(beforeDisposal);
@@ -2640,7 +2647,7 @@ describe("Codex command terminal reconciliation", () => {
         }
 
         session.client = createStub<CodexAppServerClient>({ dispose: async () => {} });
-        session.connected = true;
+        session.connectionState = "connected";
         session.activeForegroundTurnId = "foreground-B";
         asInternals(session).handleNotification("turn/started", {
           threadId: "test-thread",
@@ -2670,11 +2677,11 @@ describe("Codex command terminal reconciliation", () => {
     },
   );
 
-  test("SPEC initial fake connection history failure clears command grace at client disposal", async () => {
+  test("SPEC initial fake resume failure clears command grace at client disposal", async () => {
     vi.useFakeTimers();
     const appServer = createFakeCodexAppServer({
-      "thread/loaded/list": () => ({ data: ["test-thread"] }),
-      "thread/read": () => {
+      "thread/loaded/list": () => ({ data: [] }),
+      "thread/resume": () => {
         for (const notification of [
           {
             method: "turn/started",
@@ -2702,7 +2709,7 @@ describe("Codex command terminal reconciliation", () => {
         ]) {
           appServer.child.stdout.write(`${JSON.stringify(notification)}\n`);
         }
-        return { __jsonRpcError: { code: -32000, message: "fake history failed" } };
+        return { __jsonRpcError: { code: -32000, message: "fake resume failed" } };
       },
     });
     const dispose = vi.spyOn(CodexAppServerClient.prototype, "dispose").mockResolvedValue();
@@ -2716,15 +2723,18 @@ describe("Codex command terminal reconciliation", () => {
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
     try {
-      await expect(session.connect()).rejects.toThrow("fake history failed");
+      await expect(session.connect()).rejects.toThrow("fake resume failed");
       expect(appServer.requests().map((request) => request.method)).toEqual([
         "initialize",
         "initialized",
+        "model/list",
         "config/read",
         "collaborationMode/list",
         "skills/list",
         "thread/loaded/list",
-        "thread/read",
+        "thread/resume",
+        "thread/backgroundTerminals/list",
+        "thread/backgroundTerminals/list",
       ]);
       expect(commandRows(events)).toEqual([
         expect.objectContaining({ callId: "command-terminal", status: "running" }),

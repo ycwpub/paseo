@@ -305,7 +305,7 @@ function LocalRelayHistoryRow({
               ))}
             </View>
             {group.records.length > COLLAPSED_HISTORY_TIME_LIMIT ? (
-              <Button variant="ghost" size="xs" onPress={toggleExpanded}>
+              <Button variant="ghost" size="sm" onPress={toggleExpanded}>
                 {expanded
                   ? t("settings.host.relay.management.collapseHistory")
                   : t("settings.host.relay.management.expandHistory", {
@@ -318,7 +318,7 @@ function LocalRelayHistoryRow({
       </View>
       <Button
         variant="ghost"
-        size="xs"
+        size="sm"
         leftIcon={removeHistoryIcon}
         loading={deletingKey === group.key}
         disabled={deletingKey !== null}

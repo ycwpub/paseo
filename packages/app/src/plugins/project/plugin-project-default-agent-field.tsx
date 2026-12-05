@@ -33,8 +33,11 @@ export function PluginProjectDefaultAgentField({
 }) {
   const snapshot = useProvidersSnapshot(serverId, { enabled: active, cwd });
   const providers = useMemo(
-    () => buildSelectableProviderSelectorProviders(snapshot.entries),
-    [snapshot.entries],
+    () =>
+      buildSelectableProviderSelectorProviders(snapshot.entries, {
+        selectedProvider: value.provider || null,
+      }),
+    [snapshot.entries, value.provider],
   );
   const handleSelect = useCallback(
     (provider: AgentProvider, model: string) => onChange({ provider, model }),
@@ -63,7 +66,6 @@ export function PluginProjectDefaultAgentField({
           disabled={disabled}
           serverId={serverId}
           desktopPlacement="bottom-start"
-          desktopMinWidth={420}
           triggerFill
         />
       </View>

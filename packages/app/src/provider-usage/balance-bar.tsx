@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { clampPct, formatAmount, formatResetLabel } from "./format";
-import type { ProviderUsageBalance, ProviderUsageTone } from "./types";
+import type { ProviderUsageBalance, ProviderUsageTone } from "@getpaseo/protocol/messages";
 
 interface ResolvedBalance {
   amountText: string;

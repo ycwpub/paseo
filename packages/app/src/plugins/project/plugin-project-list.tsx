@@ -75,7 +75,7 @@ export function PluginProjectList({
           <Text style={styles.count}>{projects.length}</Text>
         </View>
         {shouldShowPluginListCreateAction(projects.length) ? (
-          <Button size="xs" variant="default" leftIcon={Plus} onPress={onCreate}>
+          <Button size="sm" variant="default" leftIcon={Plus} onPress={onCreate}>
             新建
           </Button>
         ) : null}
@@ -84,7 +84,7 @@ export function PluginProjectList({
       {error ? (
         <View style={styles.error}>
           <Text style={styles.errorText}>{error}</Text>
-          <Button size="xs" variant="outline" leftIcon={RefreshCw} onPress={onRefresh}>
+          <Button size="sm" variant="outline" leftIcon={RefreshCw} onPress={onRefresh}>
             重试
           </Button>
         </View>

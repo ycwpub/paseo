@@ -49,10 +49,10 @@ vi.mock("@/components/ui/text-input", () => ({
   EditingTextInput: ({ value }: { value: string }) => <input value={value} readOnly />,
 }));
 vi.mock("@/components/ui/alert", () => ({ Alert: () => null }));
-vi.mock("@/screens/settings/settings-group", () => ({
+vi.mock("@/components/settings/headings/settings-group", () => ({
   SettingsGroup: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({
     children,
     trailing,

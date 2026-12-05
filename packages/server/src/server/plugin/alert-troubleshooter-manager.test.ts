@@ -17,6 +17,7 @@ import type {
   AlertTroubleshooterRecordStore,
 } from "./alert-troubleshooter-record-store.js";
 import { AlertTroubleshooterQueueStore } from "./alert-troubleshooter-queue-store.js";
+import * as projectConfigStorage from "../project/project-config-storage.js";
 
 const temporaryHomes: string[] = [];
 
@@ -280,6 +281,7 @@ function findTask(
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const home of temporaryHomes.splice(0)) {
     rmSync(home, { recursive: true, force: true });
   }
@@ -1357,6 +1359,54 @@ describe("ProjectAlertTroubleshooterManager", () => {
     expect(harness.recordStore.markFailed).not.toHaveBeenCalled();
     await harness.manager.stop();
   });
+
+  it.each(["pauseTasks", "deleteTasks"] as const)(
+    "does not execute a task after %s during an asynchronous Project config read",
+    async (operation) => {
+      const configRead = deferred<projectConfigStorage.ProjectConfigReadResult>();
+      const readConfig = vi
+        .spyOn(projectConfigStorage, "readProjectConfigForProject")
+        .mockReturnValueOnce(configRead.promise);
+      const executeRecord = vi.fn(async () => {
+        throw new Error("Obsolete task must not enter the execution callback");
+      });
+      const harness = createHarness({
+        config: config({ promptTemplate: "owner={{owner_name}}" }),
+        executeRecord,
+      });
+
+      try {
+        await harness.manager.enqueueResultId("prj_1", "3000");
+        await vi.waitFor(() => expect(readConfig).toHaveBeenCalledTimes(1));
+        expect(executeRecord).not.toHaveBeenCalled();
+        const task = harness.manager.listTasks("prj_1")[0]!;
+        expect(task.status).toBe("running");
+        await harness.manager[operation]("prj_1", [task.id]);
+        configRead.resolve({
+          ok: true,
+          config: { project: { variables: { ownerName: "settlement" } } },
+          revision: null,
+          configPath: projectConfigStorage.resolveGlobalProjectConfigPath(
+            harness.paseoHome,
+            "prj_1",
+          ),
+          mode: "single",
+        });
+        await harness.manager.stop();
+
+        expect(executeRecord).not.toHaveBeenCalled();
+        expect(harness.createAgent).not.toHaveBeenCalled();
+        expect(harness.recordStore.markSucceeded).not.toHaveBeenCalled();
+        expect(harness.recordStore.markFailed).not.toHaveBeenCalled();
+      } finally {
+        configRead.resolve({
+          ok: false,
+          error: { code: "invalid_project_config" },
+        });
+        await harness.manager.stop();
+      }
+    },
+  );
 
   it("renders Project variables in a custom processing prompt", async () => {
     const record: AlertTroubleshooterRecord = {

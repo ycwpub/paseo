@@ -23,9 +23,12 @@ export interface AddProjectFlowRequest {
 
 interface AddProjectFlowStoreState {
   request: AddProjectFlowRequest | null;
+  /** The parent directory last used to clone or create a project, per host, for this session. */
+  lastLocationByHost: Record<string, string>;
   open: (preferredHostId?: string) => void;
   openRequest: (request: OpenAddProjectFlowRequest) => void;
   close: () => void;
+  rememberLocation: (hostId: string, location: string) => void;
 }
 
 let nextRequestId = 1;
@@ -44,6 +47,7 @@ function createRequest(input: OpenAddProjectFlowRequest): AddProjectFlowRequest 
 
 export const useAddProjectFlowStore = create<AddProjectFlowStoreState>((set) => ({
   request: null,
+  lastLocationByHost: {},
   open: (preferredHostId) => {
     set({
       request: createRequest(preferredHostId ? { preferredHostId } : {}),
@@ -51,4 +55,6 @@ export const useAddProjectFlowStore = create<AddProjectFlowStoreState>((set) => 
   },
   openRequest: (request) => set({ request: createRequest(request) }),
   close: () => set({ request: null }),
+  rememberLocation: (hostId, location) =>
+    set((state) => ({ lastLocationByHost: { ...state.lastLocationByHost, [hostId]: location } })),
 }));

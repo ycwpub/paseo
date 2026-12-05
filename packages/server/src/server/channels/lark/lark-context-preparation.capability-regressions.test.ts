@@ -5,6 +5,7 @@ import pino from "pino";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AgentManager, ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
@@ -174,6 +175,7 @@ test.each(["history", "dispatch"] as const)(
     );
     let storageReads = 0;
     service = new LarkChannelService({
+      agentMessages: createAgentMessageDeliveryStub(),
       store,
       adapter,
       logger,

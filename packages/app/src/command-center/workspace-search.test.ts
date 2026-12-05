@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommandCenterWorkspaceResult } from "./results";
-import { filterAndRankWorkspaces } from "./workspace-search";
+import { createWorkspaceRanker } from "./workspace-search";
 
 function workspace(input: {
   id: string;
@@ -12,6 +12,15 @@ function workspace(input: {
   return {
     kind: "workspace",
     id: input.id,
+    serverId: "server-1",
+    workspaceId: input.id,
+    project: { viewKey: "project-1", name: "Project", iconDataUri: null },
+    activityAt: null,
+    agents: [],
+    matchedAgent: null,
+    archived: false,
+    background: false,
+    openAgent: () => undefined,
     title: input.title ?? input.id,
     ...(input.firstPrompt ? { firstPrompt: input.firstPrompt } : {}),
     subtitle: input.subtitle ?? "",
@@ -21,7 +30,7 @@ function workspace(input: {
 }
 
 function ids(rows: readonly CommandCenterWorkspaceResult[], query: string): string[] {
-  return filterAndRankWorkspaces(rows, query, (left, right) => left.id.localeCompare(right.id)).map(
+  return createWorkspaceRanker()(rows, query).map(
     (row) => row.id,
   );
 }

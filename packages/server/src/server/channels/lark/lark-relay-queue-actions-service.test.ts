@@ -10,6 +10,7 @@ import {
   type ManagedAgent,
 } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
@@ -278,6 +279,7 @@ async function harness(
       )
     : null;
   const service = new LarkChannelService({
+    agentMessages: createAgentMessageDeliveryStub(),
     store,
     adapter,
     logger,

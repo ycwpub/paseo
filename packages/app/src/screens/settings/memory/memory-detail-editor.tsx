@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { PaseoMemoryDetail, PaseoMemoryScope } from "@getpaseo/protocol/messages";
-import { SettingsTextArea } from "@/components/settings-textarea";
+
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField } from "@/components/ui/select-field";
@@ -196,11 +196,14 @@ export function MemoryDetailEditor({
       </View>
       <Field label="记忆内容">
         <View style={styles.textAreaCard}>
-          <SettingsTextArea
+          <FormTextInput
+            appearance="flush"
+            multiline
+            numberOfLines={3}
             accessibilityLabel={`记忆详情 ${draft.title}`}
             value={draft.content}
             onChangeText={setContent}
-            style={styles.detailInput}
+            inputStyle={styles.detailInput}
           />
         </View>
       </Field>

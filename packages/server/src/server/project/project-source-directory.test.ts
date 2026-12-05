@@ -23,8 +23,8 @@ afterEach(() => {
   }
 });
 
-describe("project source directory", () => {
-  it("uses the registered root for a single-directory Project", () => {
+describe("project source directory", async () => {
+  it("uses the registered root for a single-directory Project", async () => {
     const paseoHome = makeDirectory("paseo-source-home-");
     const projectRoot = makeDirectory("paseo-source-project-");
     const project = createPersistedProjectRecord({
@@ -42,7 +42,7 @@ describe("project source directory", () => {
     });
   });
 
-  it("uses the isolated Project path for a multi-directory Project", () => {
+  it("uses the isolated Project path for a multi-directory Project", async () => {
     const paseoHome = makeDirectory("paseo-source-home-");
     const first = makeDirectory("paseo-source-first-");
     const second = makeDirectory("paseo-source-second-");
@@ -54,7 +54,7 @@ describe("project source directory", () => {
       createdAt: "2026-08-20T00:00:00.000Z",
       updatedAt: "2026-08-20T00:00:00.000Z",
     });
-    const result = writeProjectConfigForProject({
+    const result = await writeProjectConfigForProject({
       paseoHome,
       project,
       config: {
@@ -75,7 +75,7 @@ describe("project source directory", () => {
     });
   });
 
-  it("uses a stable host-managed directory when no source directory is configured", () => {
+  it("uses a stable host-managed directory when no source directory is configured", async () => {
     const paseoHome = makeDirectory("paseo-source-home-");
     const project = createPersistedProjectRecord({
       projectId: "prj_empty",

@@ -114,7 +114,7 @@ export function HttpServiceListenerForm({
               accessibilityLabel="开启监听端口"
             />
           </View>
-          <Button variant="ghost" size="xs" leftIcon={Trash2} onPress={onDelete}>
+          <Button variant="ghost" size="sm" leftIcon={Trash2} onPress={onDelete}>
             删除端口
           </Button>
         </View>

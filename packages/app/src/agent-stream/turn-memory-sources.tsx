@@ -60,16 +60,16 @@ function MemorySourceRow({
       </View>
       <Text style={styles.memoryContent}>{detail.content}</Text>
       <View style={styles.feedback}>
-        <Button size="xs" variant="ghost" disabled={isMutating} onPress={helpful}>
+        <Button size="sm" variant="ghost" disabled={isMutating} onPress={helpful}>
           有帮助
         </Button>
-        <Button size="xs" variant="ghost" disabled={isMutating} onPress={unhelpful}>
+        <Button size="sm" variant="ghost" disabled={isMutating} onPress={unhelpful}>
           无帮助
         </Button>
-        <Button size="xs" variant="ghost" disabled={isMutating} onPress={outdated}>
+        <Button size="sm" variant="ghost" disabled={isMutating} onPress={outdated}>
           已过时
         </Button>
-        <Button size="xs" variant="ghost" disabled={isMutating} onPress={incorrect}>
+        <Button size="sm" variant="ghost" disabled={isMutating} onPress={incorrect}>
           不正确
         </Button>
       </View>

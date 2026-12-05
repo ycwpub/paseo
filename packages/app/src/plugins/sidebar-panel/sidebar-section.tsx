@@ -1,11 +1,13 @@
 import { useCallback, useMemo } from "react";
 import { usePathname } from "expo-router";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight, EyeOff, GripVertical } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { resolvePluginIcon } from "@/plugins/icons";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { pluginIconComponent } from "@/plugins/icons";
 import {
   installedPluginEntryKey,
   isSamePluginAppSelection,
@@ -45,7 +47,7 @@ const sectionActionColorMapping = (theme: Theme) => ({
 });
 
 function PluginGlyph({ name, selected }: { name: string; selected: boolean }) {
-  const ThemedIcon = useMemo(() => withUnistyles(resolvePluginIcon(name)), [name]);
+  const ThemedIcon = useMemo(() => withUnistyles(pluginIconComponent(name)), [name]);
   return (
     <ThemedIcon
       size={18}
@@ -73,9 +75,9 @@ function PluginLauncher({
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
   const handlePress = useCallback(() => onPressEntry(pluginId), [onPressEntry, pluginId]);
   const launcherStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+    ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.launcher,
-      (hovered || pressed) && styles.launcherHovered,
+      hovered && styles.launcherHovered,
       selected && styles.launcherSelected,
       isDragging && styles.launcherDragging,
     ],
@@ -85,7 +87,7 @@ function PluginLauncher({
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
-        <Pressable
+        <PressHighlight
           accessibilityRole="button"
           accessibilityLabel={displayName}
           accessibilityHint="拖动可调整插件顺序"
@@ -93,6 +95,7 @@ function PluginLauncher({
           onPress={handlePress}
           onLongPress={drag}
           style={launcherStyle}
+          highlightStyle={styles.launcherHovered}
           testID={`sidebar-plugin-${displayName}`}
         >
           <View style={[styles.pluginIcon, selected && styles.pluginIconSelected]}>
@@ -101,7 +104,7 @@ function PluginLauncher({
           <Text numberOfLines={2} ellipsizeMode="tail" style={styles.pluginName}>
             {displayName}
           </Text>
-        </Pressable>
+        </PressHighlight>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={6}>
         <Text style={styles.tooltipText}>{displayName}</Text>
@@ -199,17 +202,18 @@ export function InstalledPluginSidebarSection({
   return (
     <View style={styles.section} testID="sidebar-installed-plugins">
       <View style={styles.sectionHeader}>
-        <Pressable
+        <PressHighlight
           accessibilityLabel={collapseLabel}
           accessibilityRole="button"
           onPress={toggleCollapsed}
           style={styles.sectionTitleButton}
+          highlightStyle={styles.launcherHovered}
           testID="sidebar-plugin-collapse-all"
         >
           <CollapseIcon size={14} uniProps={sectionActionColorMapping} />
           <Text style={styles.sectionTitle}>{t("settings.hostSections.plugins")}</Text>
           <Text style={styles.sectionCount}>{entries.length}</Text>
-        </Pressable>
+        </PressHighlight>
         <View style={styles.sectionActions}>
           {collapsed ? null : (
             <Tooltip delayDuration={300}>
@@ -227,22 +231,15 @@ export function InstalledPluginSidebarSection({
               </TooltipContent>
             </Tooltip>
           )}
-          <Tooltip delayDuration={300}>
-            <TooltipTrigger asChild>
-              <Pressable
-                accessibilityLabel="隐藏插件区域"
-                accessibilityRole="button"
-                onPress={hide}
-                style={styles.sectionAction}
-                testID="sidebar-plugin-hide"
-              >
-                <ThemedEyeOff size={14} uniProps={sectionActionColorMapping} />
-              </Pressable>
-            </TooltipTrigger>
-            <TooltipContent side="top" align="center" offset={6}>
-              <Text style={styles.tooltipText}>隐藏插件区域，可从底部工具栏恢复</Text>
-            </TooltipContent>
-          </Tooltip>
+          <ToolbarButton
+            label="隐藏插件区域"
+            tooltip="隐藏插件区域，可从底部工具栏恢复"
+            tooltipSide="top"
+            onPress={hide}
+            testID="sidebar-plugin-hide"
+          >
+            <ThemedEyeOff size={14} uniProps={sectionActionColorMapping} />
+          </ToolbarButton>
         </View>
       </View>
       {collapsed ? null : (
@@ -291,13 +288,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[0.5],
-  },
-  sectionAction: {
-    width: 24,
-    height: 24,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.md,
   },
   orderHint: {
     color: theme.colors.foregroundExtraMuted,

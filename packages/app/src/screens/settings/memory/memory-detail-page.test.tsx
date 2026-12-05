@@ -9,7 +9,7 @@ import { MemoryDetailPage } from "./memory-detail-page";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({ title, children }: { title: string; children: React.ReactNode }) => (
     <section>
       <h2>{title}</h2>

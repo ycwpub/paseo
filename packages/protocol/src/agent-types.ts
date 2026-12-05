@@ -1,3 +1,4 @@
+import type { AgentMessage } from "./agent-message.js";
 import type { AgentAttachment } from "./messages.js";
 
 export type AgentProvider = string;
@@ -83,6 +84,7 @@ export interface AgentModelDefinition {
   contextWindowMaxTokens?: number;
   thinkingOptions?: AgentSelectOption[];
   defaultThinkingOptionId?: string;
+  legacy?: boolean;
 }
 
 export interface AgentSelectOption {
@@ -102,6 +104,17 @@ export function normalizeAgentModelDefinition(model: AgentModelDefinition): Agen
   return { ...model, defaultThinkingOptionId };
 }
 
+/** A provider addresses models by ID; repeated rows retain the first definition. */
+export function normalizeAgentModelCatalog(models: AgentModelDefinition[]): AgentModelDefinition[] {
+  const ids = new Set<string>();
+  const unique = models.filter((model) => {
+    if (ids.has(model.id)) return false;
+    ids.add(model.id);
+    return true;
+  });
+  return unique.length === models.length ? models : unique;
+}
+
 export interface ProviderSnapshotEntry {
   provider: AgentProvider;
   status: ProviderStatus;
@@ -113,7 +126,11 @@ export interface ProviderSnapshotEntry {
   fetchedAt?: string;
   label?: string;
   description?: string;
+  iconSvg?: string;
+  docsUrl?: string;
   defaultModeId?: string | null;
+  launchWrap?: boolean;
+  shownModels?: string[];
 }
 
 export interface AgentFeatureToggle {
@@ -133,11 +150,47 @@ export interface AgentFeatureSelect {
   description?: string;
   tooltip?: string;
   icon?: string;
+  /** Desktop toolbar presentation; omitted means labeled. Mobile selectors stay labeled. */
+  desktopTrigger?: "icon" | "label";
   value: string | null;
   options: AgentSelectOption[];
 }
 
 export type AgentFeature = AgentFeatureToggle | AgentFeatureSelect;
+
+export interface AgentOptionChoice {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface AgentOptionToggleControl {
+  type: "toggle";
+  key: string;
+  label: string;
+  description?: string;
+  tooltip?: string;
+  icon?: string;
+  defaultValue?: boolean;
+}
+
+export interface AgentOptionSelectControl {
+  type: "select";
+  key: string;
+  label: string;
+  description?: string;
+  tooltip?: string;
+  icon?: string;
+  desktopTrigger?: "icon" | "label";
+  defaultValue?: string;
+  choices: AgentOptionChoice[];
+}
+
+/**
+ * A provider's description of a composer control over one top-level option key.
+ * The control carries no value: it is read from the agent's effective options.
+ */
+export type AgentOptionControl = AgentOptionToggleControl | AgentOptionSelectControl;
 
 export interface AgentCapabilityFlags {
   [capability: string]: boolean | undefined;
@@ -181,6 +234,15 @@ export interface AgentUsage {
   totalCostUsd?: number;
   contextWindowMaxTokens?: number;
   contextWindowUsedTokens?: number;
+}
+
+export type AgentMetricTone = "default" | "ok" | "warning" | "danger";
+
+/** Provider-owned display values; consumers render them without interpreting them. */
+export interface AgentMetric {
+  label: string;
+  value: string;
+  tone?: AgentMetricTone;
 }
 
 export const TOOL_CALL_ICON_NAMES = [
@@ -273,7 +335,7 @@ export type ToolCallDetail =
       subAgentType?: string;
       description?: string;
       childSessionId?: string;
-      log: string;
+      log?: string;
       actions?: Array<{
         index: number;
         toolName: string;
@@ -297,6 +359,7 @@ export type ToolCallDetail =
     };
 
 interface ToolCallBase {
+  agentMessage?: AgentMessage;
   [key: string]: unknown;
   type: "tool_call";
   callId: string;
@@ -339,6 +402,42 @@ export interface CompactionTimelineItem {
   preTokens?: number;
 }
 
+export interface PluginTimelineItem {
+  type: "plugin";
+  id: string;
+  pluginId: string;
+  kind: string;
+  version: number;
+  data: JsonValue;
+}
+
+export interface ProviderSwitchContextSummary {
+  includedItems: number;
+  truncated: boolean;
+  charCount: number;
+  budgetChars: number;
+  omittedReasons?: string[];
+}
+
+export interface ProviderSwitchTimelineItem {
+  type: "provider_switch";
+  fromProvider: AgentProvider;
+  toProvider: AgentProvider;
+  fromModel?: string | null;
+  toModel?: string | null;
+  fromSessionId?: string | null;
+  toSessionId?: string | null;
+  context: ProviderSwitchContextSummary;
+}
+
+export interface UploadedImage {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  path: string;
+}
+
 export interface AgentTaskItem {
   text: string;
   completed: boolean;
@@ -366,18 +465,27 @@ export interface AgentTurnChangesSnapshot {
 }
 
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+      images?: UploadedImage[];
+    }
   | {
       type: "assistant_message";
       text: string;
       messageId?: string;
       turnChanges?: AgentTurnChangesSnapshot;
     }
-  | { type: "reasoning"; text: string }
+  | { type: "reasoning"; text: string; source?: "thinking" | "text" }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }
   | { type: "error"; message: string }
-  | CompactionTimelineItem;
+  | CompactionTimelineItem
+  | PluginTimelineItem
+  | ProviderSwitchTimelineItem
+  | { type: "notification"; level: "info" | "warning" | "error"; message: string };
 
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
@@ -388,6 +496,7 @@ export type AgentStreamEvent =
       usage?: AgentUsage;
       turnId?: string;
       turnChanges?: AgentTurnChangesSnapshot;
+      metrics?: AgentMetric[];
     }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   | {
@@ -417,6 +526,7 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       turnId?: string;
       timestamp?: string;
+      turnMetrics?: AgentMetric[];
     }
   | {
       type: "permission_requested";
@@ -498,7 +608,7 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
-export type ProviderOptions = Record<string, JsonValue>;
+export type ProviderOptions = Record<string, unknown>;
 
 export interface McpToolRef {
   kind: "mcp";

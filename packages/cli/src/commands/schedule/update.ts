@@ -23,20 +23,20 @@ export interface ScheduleUpdateOptions extends ScheduleCommandOptions {
   provider?: string;
   model?: string;
   mode?: string;
+  assistant?: string | false;
+  archiveOnFinish?: boolean;
   cwd?: string;
   shell?: string;
   timeout?: string;
   clearTimeout?: boolean;
-  maxRuns?: string;
-  noMaxRuns?: boolean;
-  expiresIn?: string;
-  noExpiresIn?: boolean;
+  maxRuns?: string | false;
+  expiresIn?: string | false;
 }
 
 export async function runUpdateCommand(
   id: string,
   options: ScheduleUpdateOptions,
-  _command: Command,
+  command: Command,
 ): Promise<ListResult<ScheduleInspectRow>> {
   const input = parseScheduleUpdateInput({
     id,
@@ -49,16 +49,21 @@ export async function runUpdateCommand(
     provider: options.provider,
     model: options.model,
     mode: options.mode,
+    assistant: options.assistant,
+    archiveOnFinish:
+      command.getOptionValueSource("archiveOnFinish") === "cli"
+        ? options.archiveOnFinish
+        : undefined,
     cwd: options.cwd,
     shell: options.shell,
     timeout: options.timeout,
     clearTimeout: options.clearTimeout,
-    maxRuns: options.maxRuns,
-    expiresIn: options.expiresIn,
-    clearMaxRuns: options.noMaxRuns,
-    clearExpires: options.noExpiresIn,
+    maxRuns: options.maxRuns === false ? undefined : options.maxRuns,
+    expiresIn: options.expiresIn === false ? undefined : options.expiresIn,
+    clearMaxRuns: options.maxRuns === false,
+    clearExpires: options.expiresIn === false,
   });
-  const { client } = await connectScheduleClient(options.host);
+  const { client } = await connectScheduleClient(options.daemonTarget);
   try {
     await requireNewAgentSchedule(client, id);
     const payload = await client.scheduleUpdate(input);

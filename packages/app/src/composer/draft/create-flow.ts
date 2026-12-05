@@ -1,6 +1,9 @@
 import { useCallback, useMemo, useReducer } from "react";
 import { useTranslation } from "react-i18next";
-import type { ComposerAttachment } from "@/attachments/types";
+import type {
+  AttachmentMetadata,
+  ComposerAttachment,
+} from "@/attachments/types";
 import {
   resolveComposerAttachmentSubmitFormat,
   splitComposerAttachmentsForSubmit,
@@ -12,7 +15,6 @@ import {
   createUserMessage,
   generateMessageId,
   type StreamItem,
-  type UserMessageImageAttachment,
 } from "@/types/stream";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
@@ -24,7 +26,7 @@ interface CreateAttempt {
   clientMessageId: string;
   text: string;
   timestamp: Date;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: AgentAttachment[];
   selectedMcpServerIds?: string[];
   selectedSkillIds?: string[];
@@ -45,7 +47,7 @@ function assertNever(value: never): never {
 
 function reducer(
   state: DraftAgentMachineState,
-  event: DraftAgentMachineEvent,
+  event: DraftAgentMachineEvent
 ): DraftAgentMachineState {
   switch (event.type) {
     case "DRAFT_SET_ERROR": {
@@ -84,7 +86,7 @@ interface SubmitContext {
 interface CreateRequestContext {
   attempt: CreateAttempt;
   text: string;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: AgentAttachment[];
   cwd: string;
   selectedMcpServerIds?: string[];
@@ -99,18 +101,22 @@ function buildCreateAttemptResourceSelection(input: {
     ...(input.selectedMcpServerIds !== undefined
       ? { selectedMcpServerIds: input.selectedMcpServerIds }
       : {}),
-    ...(input.selectedSkillIds !== undefined ? { selectedSkillIds: input.selectedSkillIds } : {}),
+    ...(input.selectedSkillIds !== undefined
+      ? { selectedSkillIds: input.selectedSkillIds }
+      : {}),
   };
 }
 
 function buildPendingResourceSelection(
-  input: CreateAttempt | ResourceAwarePendingCreateAttempt,
+  input: CreateAttempt | ResourceAwarePendingCreateAttempt
 ): Pick<CreateAttempt, "selectedMcpServerIds" | "selectedSkillIds"> {
   return {
     ...(input.selectedMcpServerIds !== undefined
       ? { selectedMcpServerIds: input.selectedMcpServerIds }
       : {}),
-    ...(input.selectedSkillIds !== undefined ? { selectedSkillIds: input.selectedSkillIds } : {}),
+    ...(input.selectedSkillIds !== undefined
+      ? { selectedSkillIds: input.selectedSkillIds }
+      : {}),
   };
 }
 
@@ -122,9 +128,14 @@ interface UseDraftAgentCreateFlowOptions<TDraftAgent, TCreateResult> {
   validateBeforeSubmit?: (ctx: SubmitContext) => string | null;
   onBeforeSubmit?: (ctx: CreateRequestContext) => Promise<void> | void;
   onCreateStart?: () => void;
-  createRequest: (ctx: CreateRequestContext) => Promise<CreateRequestResult<TCreateResult>>;
+  createRequest: (
+    ctx: CreateRequestContext
+  ) => Promise<CreateRequestResult<TCreateResult>>;
   buildDraftAgent: (attempt: CreateAttempt) => TDraftAgent;
-  onCreateSuccess: (ctx: { result: TCreateResult; attempt: CreateAttempt }) => Promise<void> | void;
+  onCreateSuccess: (ctx: {
+    result: TCreateResult;
+    attempt: CreateAttempt;
+  }) => Promise<void> | void;
   onCreateError?: (error: Error) => void;
 }
 
@@ -151,12 +162,18 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         : {
             tag: "draft",
             errorMessage: "",
-          },
+          }
   );
 
-  const setPendingCreateAttempt = useCreateFlowStore((state) => state.setPending);
-  const updatePendingAgentId = useCreateFlowStore((state) => state.updateAgentId);
-  const markPendingCreateLifecycle = useCreateFlowStore((state) => state.markLifecycle);
+  const setPendingCreateAttempt = useCreateFlowStore(
+    (state) => state.setPending
+  );
+  const updatePendingAgentId = useCreateFlowStore(
+    (state) => state.updateAgentId
+  );
+  const markPendingCreateLifecycle = useCreateFlowStore(
+    (state) => state.markLifecycle
+  );
   const clearPendingCreateAttempt = useCreateFlowStore((state) => state.clear);
   const formErrorMessage = machine.tag === "draft" ? machine.errorMessage : "";
   const isSubmitting = machine.tag === "creating";
@@ -184,7 +201,9 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       }),
     ];
   }, [machine]);
-  const pendingMessageSubmissions = useMemo<readonly PendingMessageSubmission[]>(() => {
+  const pendingMessageSubmissions = useMemo<
+    readonly PendingMessageSubmission[]
+  >(() => {
     if (machine.tag !== "creating") return [];
     return [
       {
@@ -241,7 +260,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
               timestamp: attempt.timestamp,
               images: attempt.images,
               attachments: attempt.attachments,
-            }),
+            })
           );
           markPendingCreateLifecycle({ draftId, lifecycle: "sent" });
         }
@@ -249,7 +268,9 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         await onCreateSuccess({ result: createResult.result, attempt });
       } catch (error) {
         const resolved =
-          error instanceof Error ? error : new Error(t("composer.errors.failedToCreateAgent"));
+          error instanceof Error
+            ? error
+            : new Error(t("composer.errors.failedToCreateAgent"));
         dispatch({ type: "CREATE_FAILED", message: resolved.message });
         markPendingCreateLifecycle({ draftId, lifecycle: "abandoned" });
         clearPendingCreateAttempt({ draftId });
@@ -268,11 +289,17 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       onCreateSuccess,
       t,
       updatePendingAgentId,
-    ],
+    ]
   );
 
   const handleCreateFromInput = useCallback(
-    async ({ text, attachments, cwd, selectedMcpServerIds, selectedSkillIds }: SubmitContext) => {
+    async ({
+      text,
+      attachments,
+      cwd,
+      selectedMcpServerIds,
+      selectedSkillIds,
+    }: SubmitContext) => {
       if (isSubmitting) {
         throw new Error(t("composer.errors.alreadyLoading"));
       }
@@ -286,8 +313,8 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         throw error;
       }
       const supportsForgeSearch =
-        useSessionStore.getState().sessions[pendingServerId]?.serverInfo?.features?.forgeSearch ===
-        true;
+        useSessionStore.getState().sessions[pendingServerId]?.serverInfo
+          ?.features?.forgeSearch === true;
       const wirePayload = splitComposerAttachmentsForSubmit(attachments, {
         format: resolveComposerAttachmentSubmitFormat({
           supportsForgeAttachments: supportsForgeSearch,
@@ -295,7 +322,8 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       });
       const images = wirePayload.images;
 
-      const hasAttachmentContent = images.length > 0 || wirePayload.attachments.length > 0;
+      const hasAttachmentContent =
+        images.length > 0 || wirePayload.attachments.length > 0;
       if (!trimmedPrompt && !hasAttachmentContent && !allowEmptyText) {
         const error = new Error(t("composer.errors.initialPromptRequired"));
         dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
@@ -318,18 +346,28 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         text: trimmedPrompt,
         timestamp: new Date(),
         ...(images && images.length > 0 ? { images } : {}),
-        ...(wirePayload.attachments.length > 0 ? { attachments: wirePayload.attachments } : {}),
-        ...buildCreateAttemptResourceSelection({ selectedMcpServerIds, selectedSkillIds }),
+        ...(wirePayload.attachments.length > 0
+          ? { attachments: wirePayload.attachments }
+          : {}),
+        ...buildCreateAttemptResourceSelection({
+          selectedMcpServerIds,
+          selectedSkillIds,
+        }),
       };
 
-      const pendingAttempt: Omit<ResourceAwarePendingCreateAttempt, "lifecycle"> = {
+      const pendingAttempt: Omit<
+        ResourceAwarePendingCreateAttempt,
+        "lifecycle"
+      > = {
         draftId,
         serverId: pendingServerId,
         agentId: null,
         clientMessageId: attempt.clientMessageId,
         text: attempt.text,
         timestamp: attempt.timestamp.getTime(),
-        ...(attempt.images && attempt.images.length > 0 ? { images: attempt.images } : {}),
+        ...(attempt.images && attempt.images.length > 0
+          ? { images: attempt.images }
+          : {}),
         ...(attempt.attachments && attempt.attachments.length > 0
           ? { attachments: attempt.attachments }
           : {}),
@@ -351,7 +389,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       setPendingCreateAttempt,
       t,
       validateBeforeSubmit,
-    ],
+    ]
   );
 
   const continueCreateFromAttempt = useCallback(
@@ -361,7 +399,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       }
       await runCreateAttempt({ attempt, cwd });
     },
-    [isSubmitting, runCreateAttempt],
+    [isSubmitting, runCreateAttempt]
   );
 
   return {

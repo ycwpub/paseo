@@ -246,7 +246,7 @@ vi.mock("@/components/ui/select-field", () => ({
   },
 }));
 
-vi.mock("@/screens/settings/settings-section", () => ({
+vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({
     title,
     trailing,

@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright");
+const assert = require("node:assert/strict");
 
 const EXECUTABLE_NAME = "Paseo";
 const SMOKE_TIMEOUT_MS = 60_000;
@@ -88,6 +89,16 @@ function findExecutableInDirectory(directoryPath, preferredName) {
 
 function getMacMainExecutablePath(appPath) {
   return findExecutableInDirectory(path.join(appPath, "Contents", "MacOS"), EXECUTABLE_NAME);
+}
+
+function getMacHelperBundlePath(appPath, suffix = "") {
+  const name = path.basename(getMacMainExecutablePath(appPath));
+  return path.join(appPath, "Contents", "Frameworks", `${name} Helper${suffix}.app`);
+}
+
+function getMacHelperExecutablePath(appPath, suffix = "") {
+  const name = path.basename(getMacMainExecutablePath(appPath));
+  return path.join(getMacHelperBundlePath(appPath, suffix), "Contents", "MacOS", `${name} Helper${suffix}`);
 }
 
 function ensureLinuxSandboxPermissions(appPath) {
@@ -306,9 +317,130 @@ function listDarwinTextExecutables(pid) {
     .map((line) => line.slice(1));
 }
 
+function parsePlistTrueKeys(xml) {
+  const keys = [];
+  for (const match of xml.matchAll(/<key>([^<]+)<\/key>\s*<(true|false)\/>/g)) {
+    if (match[2] === "true") keys.push(match[1]);
+  }
+  return keys.sort();
+}
+
+function runSyncChecked(runSync, command, args, options) {
+  const result = runSync(command, args, options);
+  if (result.error) throw result.error;
+  return result;
+}
+
+function readDarwinBundleEntitlements(bundlePath, runSync) {
+  const result = runSyncChecked(runSync, "codesign", ["-d", "--entitlements", ":-", bundlePath], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  if (result.status !== 0) {
+    throw new Error(`codesign -d --entitlements failed for ${bundlePath}: ${result.stderr || result.stdout}`);
+  }
+  return parsePlistTrueKeys(result.stdout ?? "");
+}
+
+function findBundledDarwinPtyAddon(appPath, arch) {
+  const root = path.join(appPath, "Contents", "Resources", "app.asar.unpacked");
+  const suffix = path.join("node-pty", "prebuilds", `darwin-${arch}`, "pty.node");
+  for (const candidate of [
+    path.join(root, "node_modules", suffix),
+    path.join(root, "node_modules", "@getpaseo", "server", "node_modules", suffix),
+  ]) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  if (fs.existsSync(root)) {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true, recursive: true })) {
+      if (!entry.isFile() || entry.name !== "pty.node") continue;
+      const fullPath = path.join(entry.parentPath || entry.path, entry.name);
+      if (fullPath.endsWith(suffix)) return fullPath;
+    }
+  }
+  throw new Error(`Bundled darwin-${arch} pty.node not found under ${root}`);
+}
+
+function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
+  if ((deps.platform ?? process.platform) !== "darwin") return;
+  const runSync = deps.spawnSync ?? spawnSync;
+  const log = deps.log ?? console.log;
+  const name = path.basename(getMacMainExecutablePath(appPath));
+  const bundles = [
+    { label: `${name}.app`, bundlePath: appPath, keys: [
+      "com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input",
+    ] },
+    ...["", " (GPU)", " (Renderer)"].map((suffix) => ({
+      label: `${name} Helper${suffix}.app`,
+      bundlePath: getMacHelperBundlePath(appPath, suffix),
+      keys: ["com.apple.security.cs.allow-jit"],
+    })),
+    { label: `${name} Helper (Plugin).app`, bundlePath: getMacHelperBundlePath(appPath, " (Plugin)"), keys: [
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.cs.allow-unsigned-executable-memory",
+      "com.apple.security.cs.disable-library-validation",
+    ] },
+  ];
+  for (const { label, bundlePath, keys } of bundles) {
+    const signed = runSyncChecked(runSync, "codesign", ["-d", "-v", bundlePath], {
+      encoding: "utf8", timeout: 15_000,
+    });
+    const output = `${signed.stderr ?? ""}\n${signed.stdout ?? ""}`;
+    if (signed.status !== 0 || !/flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i.test(output)) {
+      throw new Error(`Expected Hardened Runtime flag on ${label} (${bundlePath}): ${output}`);
+    }
+    const actual = readDarwinBundleEntitlements(bundlePath, runSync);
+    assert.deepEqual(actual, keys, `Unexpected macOS entitlements on ${label} (${bundlePath})`);
+    log(`Packaged desktop smoke: entitlements for ${label}: ${actual.join(", ")}`);
+  }
+
+  const pluginHelper = getMacHelperExecutablePath(appPath, " (Plugin)");
+  const genericHelper = getMacHelperExecutablePath(appPath);
+  assertExecutable(pluginHelper, "Packaged Plugin Helper executable");
+  assertExecutable(genericHelper, "Packaged generic Helper executable");
+  const findAddon = deps.findBundledDarwinPtyAddon ?? findBundledDarwinPtyAddon;
+  const addon = findAddon(appPath, deps.arch ?? process.arch);
+  const temporary = createTempDir("paseo-smoke-addon-");
+  try {
+    const copiedAddon = path.join(temporary, "pty.node");
+    fs.copyFileSync(addon, copiedAddon);
+    const signed = runSyncChecked(runSync, "codesign", ["--force", "--sign", "-", copiedAddon], {
+      encoding: "utf8", timeout: 15_000,
+    });
+    if (signed.status !== 0) throw new Error(`Ad-hoc codesign failed: ${signed.stderr || signed.stdout}`);
+    const script = 'const mod = { exports: {} }; process.dlopen(mod, process.argv[1]); console.log(Object.keys(mod.exports).sort().join(","));';
+    const options = {
+      encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 15_000,
+    };
+    const loaded = runSyncChecked(runSync, pluginHelper, ["-e", script, copiedAddon], options);
+    if (loaded.status !== 0 || !(loaded.stdout ?? "").includes("fork")) {
+      throw new Error(`Expected Helper (Plugin) to dlopen ad-hoc-signed addon: ${loaded.stderr || loaded.stdout}`);
+    }
+    log(`Packaged desktop smoke: Helper (Plugin) loaded ad-hoc-signed pty.node (${loaded.stdout.trim()})`);
+    const sip = runSync("csrutil", ["status"], { encoding: "utf8", timeout: 10_000 });
+    const sipDisabled = !sip.error && /System Integrity Protection status:\s*disabled/i.test(
+      `${sip.stdout ?? ""}\n${sip.stderr ?? ""}`,
+    );
+    const rejected = runSyncChecked(runSync, genericHelper, ["-e", script, copiedAddon], options);
+    const rejection = `${rejected.stderr ?? ""}\n${rejected.stdout ?? ""}`;
+    if (rejected.status !== 0 &&
+      /not valid for use in process|different Team IDs|mapping process and mapped file|library validation|code signature/i.test(rejection)) {
+      log(`Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node: ${rejection.trim()}`);
+    } else if (sipDisabled && rejected.status === 0) {
+      log("Packaged desktop smoke: generic Helper loaded the addon because host SIP is disabled; Hardened Runtime and entitlements were verified");
+    } else {
+      throw new Error(`Expected generic Helper to reject ad-hoc-signed addon: ${rejection}`);
+    }
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 function assertDarwinProcessDoesNotUseMainAppExecutable({ appPath, pid, label }) {
   const mainExecutablePath = getMacMainExecutablePath(appPath);
+  const pluginHelper = getMacHelperExecutablePath(appPath, " (Plugin)");
   assertExecutable(mainExecutablePath, "Packaged app executable");
+  assertExecutable(pluginHelper, "Packaged Plugin Helper executable");
 
   const textExecutables = listDarwinTextExecutables(pid);
   if (textExecutables.includes(mainExecutablePath)) {
@@ -317,6 +449,13 @@ function assertDarwinProcessDoesNotUseMainAppExecutable({ appPath, pid, label })
         "\n",
       )}`,
     );
+  }
+  const expectedPaths = new Set([pluginHelper]);
+  try {
+    expectedPaths.add(fs.realpathSync(pluginHelper));
+  } catch {}
+  if (!textExecutables.some((entry) => expectedPaths.has(entry))) {
+    throw new Error(`${label} PID ${pid} did not launch through Plugin Helper ${pluginHelper}.\nText executables:\n${textExecutables.join("\n")}`);
   }
 }
 
@@ -831,6 +970,7 @@ async function stopCliDaemon({ appPath, env }) {
 async function smokePackagedDesktopApp({ appPath }) {
   const executablePath = getExecutablePath(appPath);
   assertExecutable(executablePath, "Packaged app executable");
+  assertDarwinSigningAndLibraryValidation(appPath);
   ensureLinuxSandboxPermissions(appPath);
   await smokeColdCliDaemonStart({ appPath });
 
@@ -939,6 +1079,7 @@ async function smokePackagedDesktopApp({ appPath }) {
 }
 
 module.exports = {
+  assertDarwinSigningAndLibraryValidation,
   smokePackagedDesktopApp,
 };
 

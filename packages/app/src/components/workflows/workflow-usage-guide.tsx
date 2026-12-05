@@ -132,7 +132,7 @@ function CodeExample({
       </Text>
       <Button
         variant="ghost"
-        size="xs"
+        size="sm"
         leftIcon={Copy}
         onPress={handleCopy}
         style={styles.copyButton}

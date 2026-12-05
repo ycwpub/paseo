@@ -6,9 +6,11 @@ import {
   createProviderEnvSpec,
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
-import { buildSelfNodeCommand } from "../../../paseo-env.js";
-import { spawnProcess } from "../../../../utils/spawn.js";
+import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
+import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
+import { applyLaunchWrap } from "../../../../utils/launch-wrap.js";
 import { PROJECT_NETWORK_ENV } from "../../../../utils/project-network-process.js";
+import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 import {
   adaptAidenClaudeSpawnArgs,
   createAidenRuntimeEnvOverlay,
@@ -29,6 +31,8 @@ export interface ClaudeQueryContext {
   aidenConfigDir?: string;
   launchEnv?: Record<string, string>;
   managed?: boolean;
+  /** Start Claude Code as `[...wrap, command, ...args]`. */
+  wrap?: AgentLaunchContext["wrap"];
   queryFactory?: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
@@ -39,7 +43,7 @@ function isChildProcessWithStreams(child: ChildProcess): child is ChildProcessWi
 }
 
 function resolveClaudeSpawnCommand(
-  spawnOptions: SpawnOptions,
+  spawnOptions: Pick<SpawnOptions, "command" | "args">,
   runtimeSettings?: ProviderRuntimeSettings,
   customProviderId?: string,
 ): { command: string; args: string[] } {
@@ -72,11 +76,58 @@ function resolveClaudeSpawnCommand(
   };
 }
 
+type ClaudeLaunchEnvironment = Pick<
+  ClaudeQueryContext,
+  "runtimeSettings" | "customProviderId" | "aidenConfigDir" | "launchEnv"
+>;
+
+function createClaudeSpawnEnvSpec(
+  baseEnv: SpawnOptions["env"],
+  { runtimeSettings, customProviderId, aidenConfigDir, launchEnv }: ClaudeLaunchEnvironment,
+) {
+  const baseProviderEnv = createProviderEnv({ baseEnv, runtimeSettings, overlays: [launchEnv] });
+  const aidenRuntimeEnv = createAidenRuntimeEnvOverlay({
+    providerId: customProviderId,
+    target: "claude",
+    baseEnv: baseProviderEnv,
+    configDir: aidenConfigDir,
+  });
+  const spec = createProviderEnvSpec({
+    baseEnv,
+    runtimeSettings,
+    overlays: [launchEnv, aidenRuntimeEnv],
+  });
+  // Session-open hooks may supply a client identity. Clear inherited SDK/parent identities.
+  spec.envOverlay.CLAUDE_CODE_ENTRYPOINT = launchEnv?.CLAUDE_CODE_ENTRYPOINT;
+  return spec;
+}
+
+export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
+  executable: string;
+  cwd: string;
+  env: SpawnOptions["env"];
+}
+
+export function probeClaudeLaunchVersion(
+  launch: ClaudeLaunchVersionProbe,
+): Promise<{ stdout: string; stderr: string }> {
+  const { command, args } = resolveClaudeSpawnCommand(
+    { command: launch.executable, args: ["--version"] },
+    launch.runtimeSettings,
+  );
+  return execCommand(command, args, {
+    ...createClaudeSpawnEnvSpec(launch.env, launch),
+    cwd: launch.cwd,
+    shell: false,
+    timeout: 5_000,
+  });
+}
+
 function applyRuntimeSettingsToClaudeOptions(
   options: ClaudeOptions,
   context: ClaudeQueryContext,
 ): ClaudeOptions {
-  const { runtimeSettings, customProviderId, aidenConfigDir, launchEnv, onChildProcess } = context;
+  const { runtimeSettings, customProviderId, onChildProcess, wrap } = context;
   return {
     ...options,
     spawnClaudeCodeProcess: (spawnOptions) => {
@@ -108,33 +159,21 @@ function applyRuntimeSettingsToClaudeOptions(
       // When the SDK passes a native binary path (from pathToClaudeCodeExecutable)
       // or the user overrides the command via runtime settings, use that directly.
       const isDefaultRuntime = resolved.command === "node" || resolved.command === "bun";
-      const baseProviderEnv = createProviderEnv({
-        baseEnv: spawnOptions.env,
-        runtimeSettings,
-        overlays: [launchEnv],
-      });
-      const aidenRuntimeEnv = createAidenRuntimeEnvOverlay({
-        providerId: customProviderId,
-        target: "claude",
-        baseEnv: baseProviderEnv,
-        configDir: aidenConfigDir,
-      });
-      const providerEnvSpec = createProviderEnvSpec({
-        baseEnv: spawnOptions.env,
-        runtimeSettings,
-        overlays: [launchEnv, aidenRuntimeEnv],
-      });
-      const providerEnv = createProviderEnv({
-        baseEnv: spawnOptions.env,
-        runtimeSettings,
-        overlays: [launchEnv, aidenRuntimeEnv],
-      });
+      const providerEnvSpec = createClaudeSpawnEnvSpec(spawnOptions.env, context);
+      // Keep the SDK's own version marker. Without it and without an entrypoint, Claude Code
+      // labels the process a bare `claude -p` run (`sdk-cli`) and never writes the automatic
+      // chat title (`ai-title`) to the transcript. The SDK sets this to its own version on
+      // every query, so the value never comes from a parent Claude Code session.
+      providerEnvSpec.envOverlay.CLAUDE_AGENT_SDK_VERSION =
+        spawnOptions.env.CLAUDE_AGENT_SDK_VERSION;
+      const providerEnv = createExternalProcessEnv(spawnOptions.env, providerEnvSpec.envOverlay);
       const selfNodeCommand = isDefaultRuntime
         ? buildSelfNodeCommand(resolved.args, providerEnv)
         : null;
       const command = selfNodeCommand?.command ?? resolved.command;
       const args = selfNodeCommand?.args ?? resolved.args;
-      const child = spawnProcess(command, args, {
+      const launch = applyLaunchWrap({ command, args }, wrap);
+      const child = spawnProcess(launch.command, launch.args, {
         cwd: spawnOptions.cwd,
         ...(selfNodeCommand
           ? { env: selfNodeCommand.env, envMode: "internal" as const }

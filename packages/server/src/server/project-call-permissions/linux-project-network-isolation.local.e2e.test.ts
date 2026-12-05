@@ -16,7 +16,7 @@ const execFileAsync = promisify(execFile);
 const helperPath = process.env.PASEO_LINUX_NETWORK_HELPER_TEST_PATH!;
 const targetAddress = process.env.PASEO_LINUX_NETWORK_TARGET_ADDRESS!;
 
-describe("Linux Project network isolation", () => {
+describe("Linux Project network isolation", async () => {
   const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-linux-network-e2e-"));
   const project = { projectId: "project-linux-e2e", rootPath: "/tmp/project-linux-e2e" };
   const workspace = {
@@ -34,7 +34,7 @@ describe("Linux Project network isolation", () => {
   let token = "";
 
   beforeAll(async () => {
-    const write = writeProjectConfigForProject({
+    const write = await writeProjectConfigForProject({
       paseoHome,
       project,
       expectedRevision: null,

@@ -12,7 +12,7 @@ import {
   reconcileWorkspaceTabs,
   removeTabFromTree,
   reorderPaneTabsInLayout,
-  restoreEmptyPanesInLayout,
+  restoreWorkspaceLayout,
   selectTabInPaneInLayout,
   setPaneHiddenInLayout,
   type WorkspaceLayout,
@@ -23,6 +23,7 @@ import { DEFAULT_EXPLORER_TARGETS } from "@/stores/workspace-layout-explorer-tar
 
 export interface ExtendedWorkspaceTabSnapshot extends WorkspaceTabSnapshot {
   replaceableDraftTabId?: string | null;
+  knownAgentIds?: Iterable<string>;
 }
 
 function isDefaultWorkingDiffTab(tab: WorkspaceTab): boolean {
@@ -108,6 +109,7 @@ export function keepWorkspaceFocusOutOfExplorerSidebar(
 export function ensureExplorerSidebarDefaultTabs(
   layout: WorkspaceLayout,
   paneId: string,
+  includePullRequest = false,
 ): WorkspaceLayout {
   const pane = findPaneById(layout.root, paneId);
   if (!pane) {
@@ -120,6 +122,8 @@ export function ensureExplorerSidebarDefaultTabs(
     (wasHidden ? setPaneHiddenInLayout({ layout, paneId, hidden: false }) : null) ?? layout;
 
   for (const target of DEFAULT_EXPLORER_TARGETS) {
+    // PR detection may open this tab once. Restoring a layout must respect its later closure.
+    if (target.kind === "pull_request" && !includePullRequest) continue;
     const explorerPane = findPaneById(nextLayout.root, paneId);
     const matchingTabs = collectAllTabs(nextLayout.root).filter(
       (tab) => tab.target.kind === target.kind,
@@ -177,6 +181,7 @@ export function createExtendedWorkspaceLayoutWithExplorerSidebar(): WorkspaceLay
   const layout = ensureExplorerSidebarDefaultTabs(
     createWorkspaceLayoutWithExplorerSidebar(),
     EXPLORER_SIDEBAR_PANE_ID,
+    true,
   );
   const changesTab = collectAllTabs(layout.root).find((tab) => tab.target.kind === "changes_tree");
   if (!changesTab) {
@@ -195,9 +200,13 @@ export function restoreExtendedEmptyPanesInLayout(
   layout: WorkspaceLayout,
   explorerSidebarPaneId: string | null = null,
 ): WorkspaceLayout {
-  const restored = restoreEmptyPanesInLayout(layout, explorerSidebarPaneId);
+  const restored = restoreWorkspaceLayout(layout, explorerSidebarPaneId);
   return explorerSidebarPaneId
-    ? ensureExplorerSidebarDefaultTabs(restored, explorerSidebarPaneId)
+    ? ensureExplorerSidebarDefaultTabs(
+        restored,
+        explorerSidebarPaneId,
+        !findPaneById(layout.root, explorerSidebarPaneId),
+      )
     : restored;
 }
 
@@ -215,7 +224,7 @@ export function reconcileExtendedWorkspaceTabs(
       tab.target.kind === "agent" ? [tab.target.agentId] : [],
     ),
   );
-  const knownAgentIds = new Set(snapshot.knownAgentIds);
+  const knownAgentIds = new Set(snapshot.knownAgentIds ?? snapshot.activeAgentIds);
   const nextAgentId = [...new Set(snapshot.autoOpenAgentIds)]
     .sort()
     .find(
@@ -231,6 +240,7 @@ export function reconcileExtendedWorkspaceTabs(
     layout: state.layout,
     tabId: replaceableDraftTabId,
     agentId: nextAgentId,
+    explorerSidebarPaneId: state.explorerSidebarPaneId,
   });
   return reconcileWorkspaceTabs(
     converted ? { ...state, layout: converted.layout } : state,

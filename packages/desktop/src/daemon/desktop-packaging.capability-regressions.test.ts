@@ -23,10 +23,10 @@ function createFakeMacBundle(options: { includeHelper: boolean; appName?: string
   const helperPath = join(
     contentsPath,
     "Frameworks",
-    `${appName} Helper.app`,
+    `${appName} Helper (Plugin).app`,
     "Contents",
     "MacOS",
-    `${appName} Helper`,
+    `${appName} Helper (Plugin)`,
   );
   mkdirSync(dirname(shimPath), { recursive: true });
   mkdirSync(dirname(mainPath), { recursive: true });
@@ -48,12 +48,12 @@ function createFakeMacBundle(options: { includeHelper: boolean; appName?: string
   return { root, shimPath };
 }
 describe("desktop packaging", () => {
-  it("launches the packaged macOS CLI through a product-name-specific Helper", () => {
+  it("launches the packaged macOS CLI through a product-name-specific Plugin Helper", () => {
     if (process.platform === "win32") return;
     const bundle = createFakeMacBundle({ includeHelper: true, appName: "Paseo-Feishu-Test" });
     try {
       const result = spawnSync(bundle.shimPath, ["--version"], { encoding: "utf8" });
-      expect(result.status).toBe(0);
+      expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("helper env=1/production");
       expect(result.stdout).toContain("@getpaseo/cli/dist/index.js");
       expect(result.stdout).toContain("--version");

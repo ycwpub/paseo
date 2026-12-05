@@ -1,5 +1,4 @@
 import { describe, expect, test, vi } from "vitest";
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,8 +32,7 @@ interface CodexSessionTestAccess {
   latestUsage: AgentUsage | undefined;
   ensureThreadLoaded(): Promise<void>;
   handleToolApprovalRequest(params: unknown): Promise<unknown>;
-  handleNotification(method: string, params: unknown): void;
-  loadPersistedHistory(): Promise<void>;
+  handleNotification(method: string, params: unknown): Promise<void>;
   refreshResolvedCollaborationMode(): void;
   serviceTier: "fast" | null;
   planModeEnabled: boolean;
@@ -48,8 +46,9 @@ interface CodexClientLike {
   request: (method: string, ...rest: unknown[]) => Promise<unknown>;
 }
 type CodexTestSession = AgentSession & {
-  connected: boolean;
+  connectionState: "disconnected" | "history-ready" | "connected";
   currentThreadId: string | null;
+  savedThreadId: string | null;
   activeForegroundTurnId: string | null;
   client: CodexClientLike | null;
 };
@@ -118,13 +117,31 @@ function createSession(
     options.goalsEnabled === true,
     options.autoReviewEnabled === true,
   ) as CodexTestSession;
-  session.connected = true;
+  session.connectionState = "connected";
   session.currentThreadId = "test-thread";
+  session.savedThreadId = "test-thread";
+  castInternals<{ instructionSnapshot: { recordNewThread(id: string): void } }>(
+    session,
+  ).instructionSnapshot.recordNewThread("test-thread");
   session.activeForegroundTurnId = "test-turn";
   return session;
 }
 function asInternals(session: CodexTestSession): CodexSessionTestAccess {
-  return castInternals<CodexSessionTestAccess>(session);
+  const internals = castInternals<
+    CodexSessionTestAccess & {
+      processNotification(method: string, params: unknown): Promise<void>;
+    }
+  >(session);
+  return new Proxy(internals, {
+    get(target, property, receiver) {
+      if (property === "handleNotification") return target.processNotification.bind(target);
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    set(target, property, value) {
+      return Reflect.set(target, property, value, target);
+    },
+  });
 }
 type CapturedFakeCodexRecord = Record<string, unknown>;
 async function runCustomCodexProviderTurn(
@@ -138,6 +155,11 @@ async function runCustomCodexProviderTurn(
     fakeAppServerPath,
     `
 const fs = require("node:fs");
+
+if (process.argv.includes("--version")) {
+  process.stdout.write("codex 0.165.0\\n");
+  process.exit(0);
+}
 
 const capturePath = process.env.PASEO_FAKE_CODEX_CAPTURE;
 let buffer = "";
@@ -454,28 +476,33 @@ describe("Codex app-server provider", () => {
       async () => appServer.child,
     );
     await session.connect();
-    castInternals<CodexSessionTestAccess>(session).currentThreadId = "thread-with-custom-home";
+    const internals = castInternals<CodexSessionTestAccess & { savedThreadId: string | null }>(
+      session,
+    );
+    internals.currentThreadId = "thread-with-custom-home";
+    internals.savedThreadId = "thread-with-custom-home";
     expect(session.describePersistence()?.metadata.codexHome).toBe("/tmp/aiden-app-home");
     appServer.assertNoErrors();
     await session.close();
   });
   test("resumes a persisted thread with its recorded Codex home", async () => {
     const appServer = createFakeCodexAppServer();
-    const provider = new CodexAppServerAgentClient(createTestLogger());
     const launchEnvironments: Array<Record<string, string> | undefined> = [];
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: {
+        resolvePrefix: async () => ({ command: "codex", args: [] }),
+        spawn: ({ options }) => {
+          launchEnvironments.push(options.baseEnv);
+          return appServer.child;
+        },
+      },
+    });
     const internals = castInternals<{
       goalsEnabledPromise: Promise<boolean> | null;
       autoReviewEnabledPromise: Promise<boolean> | null;
-      spawnAppServer: (
-        launchEnv?: Record<string, string>,
-      ) => Promise<ChildProcessWithoutNullStreams>;
     }>(provider);
     internals.goalsEnabledPromise = Promise.resolve(false);
     internals.autoReviewEnabledPromise = Promise.resolve(false);
-    internals.spawnAppServer = async (launchEnv) => {
-      launchEnvironments.push(launchEnv);
-      return appServer.child;
-    };
     const session = await provider.resumeSession({
       sessionId: "thread-with-custom-home",
       metadata: {
@@ -485,7 +512,9 @@ describe("Codex app-server provider", () => {
         codexHome: "/tmp/aiden-app-home",
       },
     });
-    expect(launchEnvironments).toEqual([{ CODEX_HOME: "/tmp/aiden-app-home" }]);
+    expect(launchEnvironments).toEqual([
+      expect.objectContaining({ CODEX_HOME: "/tmp/aiden-app-home" }),
+    ]);
     appServer.assertNoErrors();
     await session.close();
   });
@@ -500,7 +529,7 @@ describe("Codex app-server provider", () => {
       OPENAI_BASE_URL: "https://custom-relay.example.com",
     });
     expect(capturedThreadStartConfig(capturedRequests)).toMatchObject({
-      model_provider: "codex-iisb",
+      model_provider: "paseo:codex-iisb",
       model_providers: {
         "codex-iisb": {
           name: "Custom Codex",
@@ -518,7 +547,7 @@ describe("Codex app-server provider", () => {
       "https://custom-relay.example.com/v1/",
     );
     expect(capturedThreadStartConfig(capturedRequests)).toMatchObject({
-      model_provider: "codex-custom",
+      model_provider: "paseo:codex-custom",
       model_providers: {
         "codex-custom": expect.objectContaining({
           base_url: "https://custom-relay.example.com/v1",
@@ -526,9 +555,9 @@ describe("Codex app-server provider", () => {
       },
     });
   });
-  test("maps Codex commentary messages to reasoning and final answers to assistant output", () => {
+  test("maps Codex commentary messages to reasoning and final answers to assistant output", async () => {
     expect(
-      threadItemToTimeline({
+      await threadItemToTimeline({
         type: "agentMessage",
         id: "commentary-history",
         phase: "commentary",
@@ -539,7 +568,7 @@ describe("Codex app-server provider", () => {
       text: "Inspecting the provider stream.",
     });
     expect(
-      threadItemToTimeline({
+      await threadItemToTimeline({
         type: "agentMessage",
         id: "final-history",
         phase: "final_answer",
@@ -551,9 +580,9 @@ describe("Codex app-server provider", () => {
       text: "The provider is fixed.",
     });
   });
-  test("extracts Codex reasoning text from structured summary entries", () => {
+  test("extracts Codex reasoning text from structured summary entries", async () => {
     expect(
-      threadItemToTimeline({
+      await threadItemToTimeline({
         type: "reasoning",
         id: "structured-reasoning",
         summary: [{ type: "summary_text", text: "Inspecting the provider stream." }],
@@ -613,7 +642,6 @@ describe("Codex app-server provider", () => {
         };
       }),
     };
-    await asInternals(session).loadPersistedHistory();
     const history: AgentStreamEvent[] = [];
     for await (const event of session.streamHistory()) {
       history.push(event);
@@ -662,9 +690,8 @@ describe("Codex app-server provider", () => {
         method: "thread/resume",
         params: {
           threadId: "archived-thread-id",
-          developerInstructions: expect.stringContaining(
-            "brief progress updates sent as commentary messages",
-          ),
+          cwd: "/tmp/codex-question-test",
+          excludeTurns: true,
         },
       },
     ]);
@@ -691,7 +718,7 @@ describe("Codex app-server provider", () => {
       }),
     };
     await expect(session.startTurn("continue the task")).resolves.toEqual({
-      turnId: "codex-turn-0",
+      turnId: expect.stringMatching(/^codex-turn-.+-0$/u),
     });
     expect(requests.map((request) => request.method)).toEqual(["thread/loaded/list", "turn/start"]);
   });
@@ -954,7 +981,7 @@ describe("Codex app-server provider", () => {
       },
     ]);
     expect(events.some((event) => event.type === "turn_failed")).toBe(false);
-    expect(session.connected).toBe(true);
+    expect(session.connectionState).toBe("connected");
     expect(session.currentThreadId).toBe("test-thread");
     expect(session.activeForegroundTurnId).toBe("test-turn");
     expect(internals.client).toBe(client);
@@ -1119,29 +1146,29 @@ describe("Codex app-server provider", () => {
       },
     ]);
   });
-  test("keeps a late assistant event attached to the Codex turn that produced it", () => {
+  test("keeps a late assistant event attached to the Codex turn that produced it", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
 
     session.activeForegroundTurnId = "foreground-turn-1";
-    asInternals(session).handleNotification("turn/started", {
+    await asInternals(session).handleNotification("turn/started", {
       threadId: "test-thread",
       turn: { id: "native-turn-1" },
     });
-    asInternals(session).handleNotification("turn/completed", {
+    await asInternals(session).handleNotification("turn/completed", {
       threadId: "test-thread",
       turn: { id: "native-turn-1", status: "completed", error: null },
     });
 
     session.activeForegroundTurnId = "foreground-turn-2";
-    asInternals(session).handleNotification("turn/started", {
+    await asInternals(session).handleNotification("turn/started", {
       threadId: "test-thread",
       turn: { id: "native-turn-2" },
     });
     events.length = 0;
 
-    asInternals(session).handleNotification("item/completed", {
+    await asInternals(session).handleNotification("item/completed", {
       threadId: "test-thread",
       turnId: "native-turn-1",
       item: {

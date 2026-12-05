@@ -7,7 +7,8 @@ import { RepositorySwitcher } from "@/git/repository-switcher";
 import { useProjectGitRepositories } from "@/git/use-project-git-repositories";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelPresentation } from "@/panels/panel-registry";
-import { PullRequestContent, usePullRequestData } from "@/panels/pull-request";
+import { PullRequestContent } from "@/panels/pull-request";
+import { useRetainedPullRequestData } from "@/panels/pull-request/data";
 
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const multiRepositoryPullRequestPresentation = {
@@ -75,7 +76,7 @@ function RepositoryPullRequestContent({
   workspaceId: string;
   cwd: string;
 }) {
-  const prPane = usePullRequestData({ serverId, cwd });
+  const prPane = useRetainedPullRequestData({ serverId, cwd }, "content");
   return (
     <PullRequestContent serverId={serverId} workspaceId={workspaceId} cwd={cwd} prPane={prPane} />
   );

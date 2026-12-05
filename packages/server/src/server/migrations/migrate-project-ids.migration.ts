@@ -39,7 +39,7 @@ export async function migrateLegacyProjectIds(options: {
     });
   }
 
-  for (const workspace of await options.workspaceRegistry.list()) {
+  for (const workspace of await options.workspaceRegistry.listAll()) {
     const nextProjectId = replacements.get(workspace.projectId);
     if (!nextProjectId) {
       continue;

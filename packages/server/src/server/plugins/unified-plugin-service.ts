@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type pino from "pino";
 import {
@@ -22,12 +22,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasDeclaredResources(pluginPath: string): boolean {
-  if (existsSync(path.join(pluginPath, ".codex-plugin", "plugin.json"))) return true;
+async function hasPath(filePath: string): Promise<boolean> {
+  return (await stat(filePath).catch(() => null)) !== null;
+}
+
+async function hasDeclaredResources(pluginPath: string): Promise<boolean> {
+  if (await hasPath(path.join(pluginPath, ".codex-plugin", "plugin.json"))) return true;
   const manifestPath = path.join(pluginPath, "paseo-plugin.json");
-  if (!existsSync(manifestPath)) return false;
+  if (!(await hasPath(manifestPath))) return false;
   try {
-    const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as unknown;
+    const parsed = JSON.parse(await readFile(manifestPath, "utf8")) as unknown;
     if (!isRecord(parsed)) return false;
     const resources = isRecord(parsed.resources) ? parsed.resources : {};
     if (
@@ -40,13 +44,17 @@ function hasDeclaredResources(pluginPath: string): boolean {
   } catch {
     return false;
   }
-  return ["skills", ".mcp.json", ".http.json", ".app.json"].some((entry) =>
-    existsSync(path.join(pluginPath, entry)),
-  );
+  return (
+    await Promise.all(
+      ["skills", ".mcp.json", ".http.json", ".app.json"].map((entry) =>
+        hasPath(path.join(pluginPath, entry)),
+      ),
+    )
+  ).some(Boolean);
 }
 
-function hasRuntimeManifest(pluginPath: string): boolean {
-  return existsSync(path.join(pluginPath, "paseo-plugin.json"));
+function hasRuntimeManifest(pluginPath: string): Promise<boolean> {
+  return hasPath(path.join(pluginPath, "paseo-plugin.json"));
 }
 
 function runtimeOnlySummary(plugin: PluginListItem): PluginSummary {
@@ -125,6 +133,7 @@ export class UnifiedPluginService extends PluginResourceService {
     mcpStore: McpStore;
     skillStore: SkillStore;
     bundledMarketplacePaths?: string[];
+    runtimeOptions?: ConstructorParameters<typeof PluginRuntimeService>[3];
   }) {
     super({
       paseoHome: options.paseoHome,
@@ -140,23 +149,30 @@ export class UnifiedPluginService extends PluginResourceService {
       options.logger,
       options.daemonConfigStore,
       options.daemonVersion,
-      { managedSources: new ManagedPluginSources(options.paseoHome) },
+      {
+        managedSources: new ManagedPluginSources(options.paseoHome),
+        ...options.runtimeOptions,
+      },
     );
   }
 
+  getRuntime(): PluginRuntimeService {
+    return this.runtime;
+  }
+
   override refresh(): PluginState {
-    return mergePluginState(super.refresh(), this.runtime.listPlugins());
+    return mergePluginState(super.refresh(), this.runtime.listPluginsSnapshot());
   }
 
   override getState(): PluginState {
-    return mergePluginState(super.getState(), this.runtime.listPlugins());
+    return mergePluginState(super.getState(), this.runtime.listPluginsSnapshot());
   }
 
   override async install(
     source: PluginInstallSource,
   ): Promise<{ plugin: PluginSummary; state: PluginState }> {
-    if (source.type === "local" && !hasDeclaredResources(source.path)) {
-      if (!hasRuntimeManifest(source.path)) {
+    if (source.type === "local" && !(await hasDeclaredResources(source.path))) {
+      if (!(await hasRuntimeManifest(source.path))) {
         throw new Error("插件目录缺少 paseo-plugin.json 或 .codex-plugin/plugin.json");
       }
       const runtime = await this.runtime.installDirectory({ path: source.path });
@@ -172,7 +188,7 @@ export class UnifiedPluginService extends PluginResourceService {
     const installed = await super.install(source);
     const pluginId = installed.plugin.pluginId;
     const packagePath = pluginId ? this.getInstalledPackagePath(pluginId) : null;
-    if (pluginId && packagePath && hasRuntimeManifest(packagePath)) {
+    if (pluginId && packagePath && (await hasRuntimeManifest(packagePath))) {
       await this.installOrReloadRuntime(packagePath, pluginId);
     }
     const state = this.getState();
@@ -191,7 +207,7 @@ export class UnifiedPluginService extends PluginResourceService {
     const resourceInstalled = super
       .getState()
       .plugins.some((plugin) => plugin.installed && plugin.pluginId === pluginId);
-    const runtimeInstalled = this.runtime.listPlugins().some((plugin) => plugin.id === pluginId);
+    const runtimeInstalled = (await this.runtime.listPlugins()).some((plugin) => plugin.id === pluginId);
     if (!resourceInstalled && !runtimeInstalled) throw new Error("Plugin not found");
 
     if (resourceInstalled) await super.setEnabled(pluginId, enabled);
@@ -206,7 +222,7 @@ export class UnifiedPluginService extends PluginResourceService {
   }
 
   override async uninstall(pluginId: string): Promise<{ ok: boolean; state: PluginState }> {
-    const runtimeInstalled = this.runtime.listPlugins().some((plugin) => plugin.id === pluginId);
+    const runtimeInstalled = (await this.runtime.listPlugins()).some((plugin) => plugin.id === pluginId);
     const resourceInstalled = super
       .getState()
       .plugins.some((plugin) => plugin.installed && plugin.pluginId === pluginId);
@@ -223,8 +239,9 @@ export class UnifiedPluginService extends PluginResourceService {
     this.runtime.bindPaseoSessionHost(sessionHost);
   }
 
-  start(): Promise<void> {
-    return this.runtime.start();
+  async start(): Promise<void> {
+    await this.runtime.start();
+    await this.runtime.listPlugins();
   }
 
   stopAllPlugins(): Promise<void> {
@@ -235,7 +252,7 @@ export class UnifiedPluginService extends PluginResourceService {
     return this.runtime.subscribe(listener);
   }
 
-  listPlugins(): PluginListItem[] {
+  listPlugins(): Promise<PluginListItem[]> {
     return this.runtime.listPlugins();
   }
 
@@ -257,7 +274,7 @@ export class UnifiedPluginService extends PluginResourceService {
 
   async installDirectory(input: { path: string; id?: string }): Promise<PluginListItem> {
     const installed = await this.runtime.installDirectory(input);
-    if (hasDeclaredResources(installed.path)) {
+    if (await hasDeclaredResources(installed.path)) {
       await super.install({ type: "local", path: installed.path });
     }
     return this.requireRuntimePlugin(installed.id);
@@ -270,7 +287,7 @@ export class UnifiedPluginService extends PluginResourceService {
     pluginPath?: string;
   }): Promise<PluginListItem> {
     const installed = await this.runtime.installSource(input);
-    if (hasDeclaredResources(installed.path)) {
+    if (await hasDeclaredResources(installed.path)) {
       await super.install({ type: "local", path: installed.path });
     }
     return this.requireRuntimePlugin(installed.id);
@@ -307,7 +324,7 @@ export class UnifiedPluginService extends PluginResourceService {
 
   private async installOrReloadRuntime(pluginPath: string, pluginId: string): Promise<void> {
     try {
-      const current = this.runtime.listPlugins().find((plugin) => plugin.id === pluginId);
+      const current = (await this.runtime.listPlugins()).find((plugin) => plugin.id === pluginId);
       if (current) {
         if (current.enabled) await this.runtime.reloadPlugin(pluginId);
         return;
@@ -321,8 +338,8 @@ export class UnifiedPluginService extends PluginResourceService {
     }
   }
 
-  private requireRuntimePlugin(pluginId: string): PluginListItem {
-    const plugin = this.runtime.listPlugins().find((entry) => entry.id === pluginId);
+  private async requireRuntimePlugin(pluginId: string): Promise<PluginListItem> {
+    const plugin = (await this.runtime.listPlugins()).find((entry) => entry.id === pluginId);
     if (!plugin) throw new Error(`Runtime plugin not found: ${pluginId}`);
     return plugin;
   }

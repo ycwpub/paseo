@@ -9,7 +9,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { MemorySettingsCard } from "./memory-settings-card";
 import { MemorySettingsEntrySection } from "./memory-settings-entry-section";

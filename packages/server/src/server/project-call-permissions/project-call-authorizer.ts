@@ -181,7 +181,7 @@ export class ProjectCallAuthorizer {
         }
       : this.resolveDecision(
           input.request,
-          this.readPolicy(input.request, project),
+          await this.readPolicy(input.request, project),
           input.httpsDomainOnly === true,
         );
     if (input.auditDeniedOriginOnly) {
@@ -263,14 +263,14 @@ export class ProjectCallAuthorizer {
     });
   }
 
-  private readPolicy(
+  private async readPolicy(
     request: ProjectCallRequest,
     project: ProjectCallProject,
-  ): Parameters<typeof evaluateProjectCallPermission>[0] {
+  ): Promise<Parameters<typeof evaluateProjectCallPermission>[0]> {
     if (request.kind === "http" && this.dependencies.isExternalProxyEnabled?.() === false) {
       return undefined;
     }
-    const config = readProjectConfigForProject({
+    const config = await readProjectConfigForProject({
       paseoHome: this.dependencies.paseoHome,
       project,
     });

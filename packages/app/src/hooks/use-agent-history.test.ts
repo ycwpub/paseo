@@ -1,4 +1,5 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import * as indexedDb from "fake-indexeddb";
+import { describe, expect, it } from "vitest";
 import type {
   DaemonClient,
   FetchAgentHistoryEntry,
@@ -13,18 +14,9 @@ import { allAgentHistoryQueryKey } from "./agent-history-query-key";
   }
 ).__DEV__ = false;
 
-type UseAgentHistoryModule = typeof import("./use-agent-history");
-
-let fetchAgentHistoryBatch: UseAgentHistoryModule["fetchAgentHistoryBatch"];
-let fetchAgentHistoryPage: UseAgentHistoryModule["fetchAgentHistoryPage"];
-let collectAgentHistoryHostErrors: UseAgentHistoryModule["collectAgentHistoryHostErrors"];
-
-beforeAll(async () => {
-  const module = await import("./use-agent-history");
-  fetchAgentHistoryBatch = module.fetchAgentHistoryBatch;
-  fetchAgentHistoryPage = module.fetchAgentHistoryPage;
-  collectAgentHistoryHostErrors = module.collectAgentHistoryHostErrors;
-});
+Object.assign(globalThis, indexedDb);
+const { fetchAgentHistoryBatch, fetchAgentHistoryPage, collectAgentHistoryHostErrors } =
+  await import("./use-agent-history");
 
 type FetchAgentHistory = DaemonClient["fetchAgentHistory"];
 type FetchAgentHistoryResult = Awaited<ReturnType<FetchAgentHistory>>;
@@ -311,7 +303,7 @@ describe("fetchAgentHistoryPage", () => {
     });
 
     expect(client.calls[0]?.search).toBe("stripe");
-    expect(page.searchScoreByAgentKey).toEqual({ "server-1:match": 1000 });
+    expect(page.agents.map((agent) => agent.id)).toEqual(["match"]);
   });
 
   it("keeps per-host scores apart when two hosts issue the same agent id", async () => {
@@ -396,8 +388,7 @@ describe("fetchAgentHistoryPage", () => {
   });
 
   it("reports truncation when two complete host pages overflow the merge", async () => {
-    // Neither host is locally truncated; together they exceed what the merged
-    // list can show, and the footer has to say so.
+    // Neither host is locally truncated; their union exceeds the ranked page.
     const buildHost = (serverId: string, count: number) =>
       createClient([
         historyPayload({
@@ -424,6 +415,9 @@ describe("fetchAgentHistoryPage", () => {
 
     expect(page.isSearchTruncated).toBe(true);
     expect(page.agents).toHaveLength(200);
+    expect(
+      page.agents.map((agent) => page.searchScoreByAgentKey[`${agent.serverId}:${agent.id}`]),
+    ).toEqual(Array.from({ length: 200 }, (_, index) => 1000 + Math.floor(index / 2)));
   });
 
   it("names the host that failed instead of quietly shortening the list", async () => {
@@ -588,6 +582,7 @@ describe("fetchAgentHistoryPage", () => {
         { serverId: "server-b", serverLabel: "Linux box", client: serverBClient },
       ] satisfies AgentHistoryHost[],
       cursorByServerId: { "server-b": "cursor-b" },
+      search: "match",
     });
 
     expect(page.agents.map((agent) => agent.id)).toEqual(["next-b"]);
@@ -596,6 +591,7 @@ describe("fetchAgentHistoryPage", () => {
       {
         sort: [{ key: "updated_at", direction: "desc" }],
         page: { limit: 200, cursor: "cursor-b" },
+        search: "match",
       } satisfies FetchAgentHistoryOptions,
     ]);
   });

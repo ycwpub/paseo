@@ -4,6 +4,7 @@ import type {
   ConnectionState,
   FetchAgentsEntry,
   FetchAgentsOptions,
+  DaemonConnectionTransport,
 } from "@getpaseo/client/internal/daemon-client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
@@ -11,9 +12,20 @@ import { defaultHostAppearance } from "@/hosts/appearance";
 import { useSessionStore } from "@/stores/session-store";
 import { DaemonConnectionApprovalRequiredError } from "@/utils/test-daemon-connection";
 import { HostRuntimeController, HostRuntimeStore, type HostRuntimeStorage } from "./host-runtime";
+import { subscriptionFixture } from "./subscription-fixture";
+
+vi.mock("@/runtime/frame-codecs", () => ({ createAppFrameCodecs: () => [] }));
+vi.mock("@/desktop/browser/automation/handler", () => ({
+  mountBrowserAutomationDaemonClientHandler: () => () => {},
+}));
+vi.mock("@/plugins/timeline", () => ({
+  createInstalledTimelineTransform: () => (item: unknown) => item,
+}));
+
 class FakeDaemonClient {
   private state: ConnectionState = { status: "idle" };
   private listeners = new Set<(status: ConnectionState) => void>();
+  private transportListeners = new Set<(transport: DaemonConnectionTransport | null) => void>();
   private error: string | null = null;
   private heartbeatRttMs: number | null = null;
   private latencyMeasurementFailure: Error | null = null;
@@ -28,6 +40,23 @@ class FakeDaemonClient {
   public sentAgentMessages: Array<Parameters<DaemonClient["sendAgentMessage"]>> = [];
   public sendAgentMessageFailures: Error[] = [];
   public sendAgentMessageResponses: Promise<void>[] = [];
+  supportsBackgroundWorkspaces(): boolean {
+    return false;
+  }
+  get isConnected(): boolean {
+    return this.state.status === "connected";
+  }
+  observeAgents(options: Parameters<DaemonClient["observeAgents"]>[0]) {
+    return subscriptionFixture(this.fetchAgents({ ...options, subscribe: {} }), (receive) =>
+      this.on("agent_update", receive),
+    );
+  }
+  observeEvents() {
+    return subscriptionFixture(Promise.resolve({}), () => () => {});
+  }
+  subscribeRawMessages(): () => void {
+    return () => {};
+  }
   private agentUpdateListeners = new Set<
     (
       message: Extract<
@@ -95,6 +124,7 @@ class FakeDaemonClient {
     if (response) await response;
     const failure = this.sendAgentMessageFailures.shift();
     if (failure) throw failure;
+    return {};
   }
   async waitForSentMessages(count: number): Promise<void> {
     if (this.sentAgentMessages.length >= count) return;
@@ -124,6 +154,19 @@ class FakeDaemonClient {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+  subscribeConnectionTransport(
+    listener: (transport: DaemonConnectionTransport | null) => void,
+  ): () => void {
+    this.transportListeners.add(listener);
+    listener(null);
+    return () => this.transportListeners.delete(listener);
+  }
+  setTransport(transport: DaemonConnectionTransport | null): void {
+    for (const listener of this.transportListeners) listener(transport);
+  }
+  transportListenerCount(): number {
+    return this.transportListeners.size;
   }
   get lastError(): string | null {
     return this.error;
@@ -266,6 +309,58 @@ function createMemoryHostRuntimeStorage(entries: Record<string, string> = {}): H
   };
 }
 describe("HostRuntimeController", () => {
+  it("keeps direct-upgrade transport tracking on an adopted approval client", async () => {
+    const host = makeHost();
+    const pendingClient = new FakeDaemonClient();
+    pendingClient.setConnectionState({
+      status: "awaiting_approval",
+      message: "无权限，联系服务端通过连接申请",
+    });
+    const controller = new HostRuntimeController({
+      host: makeHost({ connections: [host.connections[0]] }),
+      deps: {
+        createClient: () => {
+          throw new Error("Approval must keep its original client");
+        },
+        connectToDaemon: async () => {
+          throw new DaemonConnectionApprovalRequiredError(
+            "无权限，联系服务端通过连接申请",
+            { reason: null, lastError: null },
+            pendingClient as unknown as DaemonClient,
+          );
+        },
+        getClientId: async () => "cid_approval",
+      },
+    });
+    try {
+      await controller.runProbeCycleNow();
+      pendingClient.setConnectionState({ status: "connected" });
+      const relay: DaemonConnectionTransport = {
+        type: "relay",
+        endpoint: "wss://relay.paseo.sh",
+        e2ee: true,
+      };
+      const direct: DaemonConnectionTransport = {
+        type: "direct",
+        endpoint: "http://localhost:6767",
+        e2ee: true,
+        upgradedFromRelay: true,
+      };
+      pendingClient.setTransport(relay);
+      const epoch = controller.getSnapshot().connectionEpoch;
+      pendingClient.setTransport(direct);
+      expect(controller.getSnapshot()).toMatchObject({
+        connectionStatus: "online",
+        client: pendingClient,
+        transport: direct,
+        connectionEpoch: epoch + 1,
+      });
+    } finally {
+      await controller.stop();
+    }
+    expect(pendingClient.transportListenerCount()).toBe(0);
+  });
+
   it("keeps a pending approval probe active until the server approves it", async () => {
     const relay = makeHost().connections.find((connection) => connection.type === "relay")!;
     const host = makeHost({ connections: [relay], preferredConnectionId: relay.id });

@@ -279,9 +279,11 @@ describe("DaemonSession", () => {
           nodePath: process.execPath,
           startedAt: null,
           listen: "127.0.0.1:6767",
+          terminalCleanupUnconfirmed: [],
           relay: {
             enabled: true,
             endpoints: [],
+            pairingBaseUrls: [],
             local: {
               enabled: true,
               listen: "0.0.0.0:6769",

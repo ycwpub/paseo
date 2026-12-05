@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import type { WorkflowTargetInputMode } from "@getpaseo/protocol/workflow/types";
 import type { CommandError, CommandOptions } from "../../output/index.js";
 import { buildDaemonConnectionCommandError, connectToDaemon } from "../../utils/client.js";
+import type { DaemonTarget } from "../../utils/daemon-target.js";
 
 export interface WorkflowCommandOptions extends CommandOptions {
   background?: boolean;
@@ -13,11 +14,11 @@ export interface WorkflowCommandOptions extends CommandOptions {
   project?: string;
 }
 
-export async function connectWorkflowClient(host?: string) {
+export async function connectWorkflowClient(target: DaemonTarget) {
   try {
-    return await connectToDaemon({ host });
+    return await connectToDaemon({ target });
   } catch (error) {
-    throw buildDaemonConnectionCommandError({ host, error });
+    throw buildDaemonConnectionCommandError({ target, error });
   }
 }
 

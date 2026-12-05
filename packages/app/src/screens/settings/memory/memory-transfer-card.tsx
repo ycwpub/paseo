@@ -1,3 +1,4 @@
+import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -11,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { EditingTextInput as TextInput } from "@/components/ui/text-input";
-import { SettingsTextArea } from "@/components/settings-textarea";
+
 import { settingsStyles } from "@/styles/settings";
 import {
   buildMemoryTransferSelectionOptions,
@@ -147,12 +148,15 @@ export function MemoryTransferCard({
             : `合并时会保留现有记忆；替换只会先删除${selectionLabel}。`}
         </Text>
         <View style={styles.textAreaCard}>
-          <SettingsTextArea
+          <FormTextInput
+            appearance="flush"
+            multiline
+            numberOfLines={3}
             accessibilityLabel="记忆导入 JSON"
             value={importJson}
             onChangeText={setImportJson}
             placeholder="粘贴 Paseo 记忆导出内容"
-            style={styles.transferInput}
+            inputStyle={styles.transferInput}
           />
         </View>
         <View style={styles.importActions}>

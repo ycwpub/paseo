@@ -194,7 +194,7 @@ function TaskRow({
         <View style={styles.actions}>
           {canRetry ? (
             <Button
-              size="xs"
+              size="sm"
               variant="outline"
               leftIcon={RotateCcw}
               disabled={busy}
@@ -205,7 +205,7 @@ function TaskRow({
           ) : null}
           {canPause ? (
             <Button
-              size="xs"
+              size="sm"
               variant="outline"
               leftIcon={Pause}
               disabled={busy}
@@ -215,7 +215,7 @@ function TaskRow({
             </Button>
           ) : null}
           <Button
-            size="xs"
+            size="sm"
             variant="ghost"
             leftIcon={Trash2}
             disabled={busy}

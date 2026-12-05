@@ -8,7 +8,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { useHostFeature } from "@/runtime/host-features";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { LarkSubstituteModeRow } from "./lark-substitute-mode-row";
 import { useLarkSubstituteModes } from "./use-lark-substitute-modes";

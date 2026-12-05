@@ -17,6 +17,8 @@ function workspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescr
     workspaceKind: "directory",
     name: "默认 Workspace",
     status: "done",
+    createdAt: null,
+    lastUserMessageAt: null,
     statusEnteredAt: null,
     archivingAt: null,
     diffStat: null,

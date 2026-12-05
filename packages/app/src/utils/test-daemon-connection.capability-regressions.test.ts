@@ -1,13 +1,23 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionState, DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
 import type { DaemonConnectionDependencies, DaemonProbeClient } from "./test-daemon-connection";
+import { createHostLogger } from "@/runtime/host-logger";
+
+vi.mock("@/runtime/frame-codecs", () => ({ createAppFrameCodecs: () => [] }));
+
 class FakeDaemonClient implements DaemonProbeClient {
   readonly lastError: string | null;
+  readonly logger: DaemonClientConfig["logger"];
+  serverInfo: { serverId: string; hostname: string | null } | null = {
+    serverId: "srv_probe_test",
+    hostname: "probe-host",
+  };
   constructor(
     private readonly probe: FakeDaemonProbe,
     readonly config: DaemonClientConfig,
   ) {
     this.lastError = probe.nextLastError;
+    this.logger = config.logger;
   }
   async connect(): Promise<void> {
     if (this.probe.nextConnectError) {
@@ -15,12 +25,10 @@ class FakeDaemonClient implements DaemonProbeClient {
     }
   }
   getLastServerInfoMessage() {
-    return {
-      serverId: "srv_probe_test",
-      hostname: "probe-host",
-    };
+    return this.serverInfo;
   }
   async close(): Promise<void> {
+    this.serverInfo = null;
     this.probe.closedClients.push(this);
   }
 }
@@ -28,9 +36,16 @@ class FakeDaemonProbe {
   createdClients: FakeDaemonClient[] = [];
   closedClients: FakeDaemonClient[] = [];
   clientIdsRequested = 0;
+  diagnosticLines: string[] = [];
   nextConnectError: Error | null = null;
   nextLastError: string | null = null;
   readonly deps: DaemonConnectionDependencies<FakeDaemonClient> = {
+    createLogger: (readServerId) => {
+      const capture = (...values: unknown[]) => {
+        this.diagnosticLines.push(values.map(String).join(" "));
+      };
+      return createHostLogger(readServerId, { log: capture, warn: capture, error: capture });
+    },
     getClientId: async () => {
       this.clientIdsRequested += 1;
       return "cid_shared_probe_test";
@@ -83,6 +98,67 @@ describe("test-daemon-connection connectToDaemon", () => {
     ).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(DaemonConnectionApprovalRequiredError);
     expect(probe.closedClients).toHaveLength(0);
+  });
+
+  it("keeps the logger's learned identity after a pending approval client disconnects", async () => {
+    const { connectToDaemon, DaemonConnectionApprovalRequiredError } =
+      await import("./test-daemon-connection");
+    probe.failNextConnection(
+      new Error("无权限，联系服务端通过连接申请"),
+      "无权限，联系服务端通过连接申请",
+    );
+    const error = await connectToDaemon(
+      { id: "direct:test", type: "directTcp", endpoint: "localhost:6767" },
+      undefined,
+      probe.deps,
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(DaemonConnectionApprovalRequiredError);
+    const client = probe.createdClients[0]!;
+    const logger = client.logger!;
+    logger.error({}, "approved");
+    await client.close();
+    logger.error({}, "disconnected");
+    for (const line of probe.diagnosticLines) {
+      expect(JSON.parse(line.slice(line.indexOf(" ") + 1)).serverId).toBe("srv_probe_test");
+    }
+    expect(probe.diagnosticLines).toHaveLength(2);
+  });
+
+  it("rejects routed probes before constructing an address-based client", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    await expect(
+      connectToDaemon(
+        { id: "via:origin", type: "routed", originServerId: "origin" },
+        { serverId: "child" },
+        probe.deps,
+      ),
+    ).rejects.toThrow("Routed host connections are resolved by HostRuntime");
+    expect(probe.createdClients).toHaveLength(0);
+  });
+
+  it("keeps profile credentials and the protected relay floor on adoptable probes", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const localCredential = () => Promise.resolve("credential");
+    const result = await connectToDaemon(
+      {
+        id: "relay:test",
+        type: "relay",
+        relayEndpoint: "relay.paseo.sh:443",
+        daemonPublicKeyB64: "key",
+        minimumSecurityMode: "protected",
+      },
+      { serverId: "srv_probe_test", password: " password ", localCredential },
+      probe.deps,
+    );
+    expect(result.client.config).toMatchObject({
+      password: " password ",
+      localCredential,
+      e2ee: { minimumMode: "protected" },
+    });
+    expect(new URL(result.client.config.url).searchParams.get("clientId")).toBe(
+      "cid_shared_probe_test",
+    );
+    await result.client.close();
   });
 });
 describe("isClientAccessApprovalRequired", () => {

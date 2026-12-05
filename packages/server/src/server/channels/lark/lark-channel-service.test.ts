@@ -5,6 +5,7 @@ import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
@@ -240,6 +241,7 @@ describe("LarkChannelService", () => {
       get: vi.fn(() => null),
     } as unknown as TeamStore;
     const service = new LarkChannelService({
+      agentMessages: createAgentMessageDeliveryStub(),
       ...(options.withPrivatePoller || options.withUserMentionSource ? { paseoHome } : {}),
       store,
       adapter,
@@ -653,6 +655,7 @@ describe("LarkChannelService", () => {
       mentions: [{ key: "@_user_1", id: { open_id: "ou_substitute" } }],
     });
     const service = new LarkChannelService({
+      agentMessages: createAgentMessageDeliveryStub(),
       paseoHome,
       store: new LarkChannelStore({ paseoHome, logger: pino({ level: "silent" }) }),
       adapter: h.adapter,

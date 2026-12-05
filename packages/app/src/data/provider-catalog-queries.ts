@@ -6,7 +6,7 @@ import {
   ProviderSnapshotCacheMissError,
   type ProviderSnapshotCache,
 } from "@/data/provider-snapshot-cache";
-import { agentCommandsQueryRoot } from "@/hooks/agent-commands-query";
+import { agentCommandsQueryRoot } from "@/agent-commands/cache";
 import {
   isProvidersSnapshotHomeScope,
   providersSnapshotQueryKey,

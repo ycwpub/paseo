@@ -228,15 +228,15 @@ describe("loadAppSettingsFromStorage", () => {
     expect(legacySide.openInSidePane).not.toHaveProperty("pullRequests");
   });
 
-  it("uses the native terminal renderer by default", async () => {
+  it("does not seed the retired legacy terminal renderer preference", async () => {
     const deps = makeDeps();
 
     const result = await loadAppSettingsFromStorage(deps);
 
-    expect(result.useLegacyTerminalRenderer).toBe(false);
+    expect(result).not.toHaveProperty("useLegacyTerminalRenderer");
   });
 
-  it("loads the per-device legacy terminal renderer preference", async () => {
+  it("preserves the retired terminal renderer preference for older clients", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
         [APP_SETTINGS_KEY]: JSON.stringify({ useLegacyTerminalRenderer: true }),
@@ -245,7 +245,7 @@ describe("loadAppSettingsFromStorage", () => {
 
     const result = await loadAppSettingsFromStorage(deps);
 
-    expect(result.useLegacyTerminalRenderer).toBe(true);
+    expect(result).toMatchObject({ useLegacyTerminalRenderer: true });
   });
 
   it("loads configured terminal scrollback lines from app settings", async () => {
@@ -312,6 +312,7 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result).toEqual({
       ...DEFAULT_CLIENT_SETTINGS,
       theme: "dark",
+      chatDisplay: "full",
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
     });
     expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "null")).toEqual({
@@ -412,6 +413,7 @@ describe("loadSettingsFromStorage", () => {
     expect(result).toEqual({
       ...DEFAULT_APP_SETTINGS,
       theme: "light",
+      chatDisplay: "full",
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
     });
   });
@@ -433,6 +435,7 @@ describe("loadSettingsFromStorage", () => {
       isElectron: true,
       settings: {
         releaseChannel: "beta",
+        updates: { mode: "automatic" },
         notifications: { playSound: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
       },
@@ -456,6 +459,7 @@ describe("loadSettingsFromStorage", () => {
     expect(result).toEqual({
       ...DEFAULT_APP_SETTINGS,
       theme: "light",
+      chatDisplay: "full",
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
       manageBuiltInDaemon: false,
       releaseChannel: "beta",
@@ -477,12 +481,34 @@ describe("loadSettingsFromStorage", () => {
     expect(result).toEqual({
       ...DEFAULT_APP_SETTINGS,
       theme: "light",
+      chatDisplay: "full",
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
     });
   });
 });
 
 describe("saveAppSettings", () => {
+  it("round-trips the canonical send shortcut and sidebar preferences", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const sidebarNavItems = [
+      { key: "workflows", visible: true },
+      { key: "sessions", visible: false },
+    ];
+    const sidebarFooterItems = [{ key: "settings", visible: true }];
+
+    await saveAppSettings({
+      queryClient,
+      updates: { sendShortcut: "mod-enter", sidebarNavItems, sidebarFooterItems },
+      deps,
+    });
+
+    const loaded = await loadAppSettingsFromStorage(deps);
+    expect(loaded.sendShortcut).toBe("mod-enter");
+    expect(loaded.sidebarNavItems).toEqual(sidebarNavItems);
+    expect(loaded.sidebarFooterItems).toEqual(sidebarFooterItems);
+  });
+
   it("round-trips fields written by a newer build", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
@@ -553,7 +579,7 @@ describe("saveAppSettings", () => {
       ...DEFAULT_CLIENT_SETTINGS,
       theme: "light",
       contentFontSize: DEFAULT_UI_BASE_FONT_SIZE,
-      toolCallDetailLevel: "overview",
+      chatDisplay: "collapseToolCalls",
     });
   });
 
@@ -608,17 +634,17 @@ describe("appearance settings", () => {
     expect(result.contentFontSize).toBe(DEFAULT_UI_BASE_FONT_SIZE);
     expect(result.codeFontSize).toBe(DEFAULT_CODE_FONT_SIZE);
     expect(result.syntaxTheme).toBe("one");
-    expect(result.toolCallDetailLevel).toBe("detailed");
+    expect(result.chatDisplay).toBe("full");
   });
 
-  it("migrates the enabled compact tool call preference to overview", async () => {
+  it("migrates the enabled compact tool call preference to collapsed tool calls", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
         [APP_SETTINGS_KEY]: JSON.stringify({ compactToolCalls: true }),
       }),
     });
 
-    expect((await loadAppSettingsFromStorage(deps)).toolCallDetailLevel).toBe("overview");
+    expect((await loadAppSettingsFromStorage(deps)).chatDisplay).toBe("collapseToolCalls");
   });
 
   it("clears settings with an unrecognized tool call detail level", async () => {
@@ -628,7 +654,7 @@ describe("appearance settings", () => {
       }),
     });
 
-    expect((await loadAppSettingsFromStorage(deps)).toolCallDetailLevel).toBe("detailed");
+    expect((await loadAppSettingsFromStorage(deps)).chatDisplay).toBe("full");
   });
 
   it("migrates a switched-off checks row item to the hidden checks display", async () => {
@@ -659,8 +685,8 @@ describe("appearance settings", () => {
     expect(defaultUiBaseFontSize(false)).toBe(14);
   });
 
-  it("uses a 15px content default on mobile and web", () => {
-    expect(defaultContentFontSize(true)).toBe(15);
+  it("uses a 16px mobile content default and a 15px web default", () => {
+    expect(defaultContentFontSize(true)).toBe(16);
     expect(defaultContentFontSize(false)).toBe(15);
     expect(DEFAULT_CONTENT_FONT_SIZE).toBe(defaultContentFontSize(false));
   });

@@ -35,7 +35,7 @@ import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/prot
 import { useProjects } from "@/hooks/use-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { SettingsSection } from "@/screens/settings/settings-section";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -729,7 +729,7 @@ function CredentialsCard(props: CredentialsCardProps) {
         <Field label="机器人名称" testID="host-page-lark-bot-name">
           <FormTextInput
             initialValue={props.botName}
-            resetKey={`bot-name:${props.formRevision}`}
+            key={`bot-name:${props.formRevision}`}
             onChangeText={props.onBotNameChange}
             placeholder="机器人名称"
           />
@@ -737,7 +737,7 @@ function CredentialsCard(props: CredentialsCardProps) {
         <Field label="应用 ID" testID="host-page-lark-app-id">
           <FormTextInput
             initialValue={props.appId}
-            resetKey={`app-id:${props.formRevision}`}
+            key={`app-id:${props.formRevision}`}
             onChangeText={props.onAppIdChange}
             placeholder="cli_xxxxxxxxxx"
           />
@@ -753,7 +753,7 @@ function CredentialsCard(props: CredentialsCardProps) {
         >
           <FormTextInput
             initialValue={props.appSecret}
-            resetKey={`app-secret:${props.formRevision}`}
+            key={`app-secret:${props.formRevision}`}
             onChangeText={props.onAppSecretChange}
             placeholder={props.status?.hasAppSecret ? "••••••••••••••••" : "应用密钥"}
             secureTextEntry
@@ -936,7 +936,7 @@ function OptionalCredentialFields(props: CredentialsCardProps) {
       <Field label="加密密钥" testID="host-page-lark-encrypt-key">
         <FormTextInput
           initialValue={props.encryptKey}
-          resetKey={`encrypt-key:${props.formRevision}`}
+          key={`encrypt-key:${props.formRevision}`}
           onChangeText={props.onEncryptKeyChange}
           placeholder={props.status?.hasEncryptKey ? "已配置" : "可选"}
           secureTextEntry
@@ -945,7 +945,7 @@ function OptionalCredentialFields(props: CredentialsCardProps) {
       <Field label="校验令牌" testID="host-page-lark-verification-token">
         <FormTextInput
           initialValue={props.verificationToken}
-          resetKey={`verification-token:${props.formRevision}`}
+          key={`verification-token:${props.formRevision}`}
           onChangeText={props.onVerificationTokenChange}
           placeholder={props.status?.hasVerificationToken ? "已配置" : "可选"}
           secureTextEntry

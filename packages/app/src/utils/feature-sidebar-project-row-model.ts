@@ -14,13 +14,19 @@ const EMPTY_MULTIPLICITY_MAP: ReadonlyMap<string, boolean> = new Map();
 export function buildFeatureSidebarProjectRowModel(input: {
   project: SidebarProjectEntry;
   collapsed: boolean;
+  preferredServerId?: string | null;
   supportsMultiplicityByServerId?: ReadonlyMap<string, boolean>;
 }): SidebarProjectRowModel {
   const base = buildSidebarProjectRowModel(input);
   const supportsMultiplicityByServerId =
     input.supportsMultiplicityByServerId ?? EMPTY_MULTIPLICITY_MAP;
 
-  for (const host of input.project.hosts) {
+  const hosts = [...input.project.hosts].sort(
+    (left, right) =>
+      Number(right.serverId === input.preferredServerId) -
+      Number(left.serverId === input.preferredServerId),
+  );
+  for (const host of hosts) {
     const supportsMultiplicity = supportsMultiplicityByServerId.get(host.serverId) === true;
     if (host.worktreeSupport === "unsupported" && !supportsMultiplicity) {
       continue;

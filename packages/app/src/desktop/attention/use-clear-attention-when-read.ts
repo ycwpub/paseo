@@ -1,6 +1,7 @@
-import { useEffect, useRef } from "react";
-import { useWorkspaceStatusesForBadges } from "@/stores/session-store-hooks";
-import { deriveMacDockBadgeCountFromWorkspaceStatuses } from "@/utils/desktop-badge-state";
+import { useEffect, useMemo, useRef } from "react";
+import { useSessionStore } from "@/stores/session-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { createMacDockBadgeCountSelector } from "@/utils/desktop-badge-state";
 import { clearDesktopAttention } from "./desktop-attention";
 
 export function shouldClearDesktopAttention(
@@ -11,14 +12,18 @@ export function shouldClearDesktopAttention(
 }
 
 export function useClearDesktopAttentionWhenRead(): void {
-  const workspaceStatuses = useWorkspaceStatusesForBadges();
+  const showBackground = useSidebarViewStore((state) => state.showBackground);
+  const selectCount = useMemo(
+    () => createMacDockBadgeCountSelector({ showBackground }),
+    [showBackground],
+  );
+  const nextCount = useSessionStore(selectCount);
   const previousCountRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    const nextCount = deriveMacDockBadgeCountFromWorkspaceStatuses(workspaceStatuses);
     if (shouldClearDesktopAttention(previousCountRef.current, nextCount)) {
       clearDesktopAttention();
     }
     previousCountRef.current = nextCount;
-  }, [workspaceStatuses]);
+  }, [nextCount]);
 }

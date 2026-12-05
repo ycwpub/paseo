@@ -15,13 +15,13 @@ export const PluginHttpHandlerSchema = z.discriminatedUnion("mode", [
       workflowPath: z.string().trim().min(1),
       targetNodeId: z.string().trim().optional(),
     })
-    .strict(),
+    .passthrough(),
   z
     .object({
       mode: z.literal("custom_node"),
       step: WorkflowStepSchema,
     })
-    .strict(),
+    .passthrough(),
 ]);
 export type PluginHttpHandler = z.infer<typeof PluginHttpHandlerSchema>;
 

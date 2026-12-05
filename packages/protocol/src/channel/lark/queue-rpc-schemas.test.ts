@@ -144,6 +144,7 @@ describe("Lark relay queue RPC schemas", () => {
     expect(validateWSOutboundMessage(envelope)).toEqual({
       success: true,
       data: envelope,
+      skipped: [],
     });
   });
 

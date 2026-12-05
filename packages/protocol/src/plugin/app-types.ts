@@ -104,7 +104,7 @@ export const PluginAppProjectBindingSchema = z
     createNameLabel: z.string().trim().min(1).default("新 Project 名称"),
     createNamePlaceholder: z.string().default("输入自定义 Project 名称"),
   })
-  .strict();
+  .passthrough();
 export type PluginAppProjectBinding = z.infer<typeof PluginAppProjectBindingSchema>;
 
 export const DEFAULT_PLUGIN_APP_PROJECT_BINDING: PluginAppProjectBinding = {

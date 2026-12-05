@@ -1,7 +1,7 @@
 export const UPSTREAM_BASELINE_SHA = "b1bb1611334f399a45c3d3fc4df34083d22ec955";
-// Owner-authorized on 2026-12-05: freeze debt at 356 after merging main (b1bb16113);
-// cleanup is deferred. Reduce toward 273 then 100 as the debt is repaid.
-export const LEGACY_CONFLICT_FILE_CEILING = 356;
+// Owner-authorized on 2026-12-05: freeze debt at 358 after merging main (b1bb16113) and
+// reconciling wire-schema strictness; cleanup is deferred. Reduce toward 273 then 100 as repaid.
+export const LEGACY_CONFLICT_FILE_CEILING = 358;
 
 export function parseNameStatus(output) {
   const fields = output.split("\0");

@@ -26,14 +26,14 @@ export const ConfiguredAgentHookSchema = z
     timeoutMs: z.number().int().min(100).max(120_000).optional(),
     failureMode: z.enum(["continue", "block"]).optional(),
   })
-  .strict();
+  .passthrough();
 
 export const ConfiguredAgentHooksSchema = z
   .object({
     enabled: z.boolean(),
     hooks: z.array(ConfiguredAgentHookSchema).max(50),
   })
-  .strict();
+  .passthrough();
 
 export type AgentHookEvent = z.infer<typeof AgentHookEventSchema>;
 export type ConfiguredAgentHook = z.infer<typeof ConfiguredAgentHookSchema>;

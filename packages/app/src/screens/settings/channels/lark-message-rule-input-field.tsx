@@ -22,7 +22,7 @@ export function LarkMessageRuleInputField({
   const changeType = useCallback(
     (nextType: LarkMessageRuleInput["type"]) => {
       onChange(
-        nextType === "raw_message" ? { type: nextType, path: "content.text" } : { type: nextType },
+        nextType === "raw_message" ? { type: nextType, path: "content" } : { type: nextType },
       );
     },
     [onChange],

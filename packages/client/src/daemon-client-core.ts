@@ -1,3 +1,47 @@
+import type {
+  Team,
+  TeamCreateInput,
+  TeamUpdateInput,
+  McpServer,
+  McpServerCreateInput,
+  McpServerUpdateInput,
+  PaseoMemorySyncSelection,
+  PaseoMemorySyncSnapshot,
+  PaseoMemoryUpdateInput,
+  PluginInstallSource,
+  PluginAppDefaultAgent,
+  PluginAppState,
+  PluginHttpJob,
+  PluginHttpJobStatus,
+  PluginHttpProjectConfig,
+  PluginHttpTestTarget,
+  PluginMarketplaceSummary,
+  PluginState,
+  PluginSummary,
+  Skill,
+  SkillCreateInput,
+  SkillUpdateInput,
+  LarkReminderCreateInput,
+  LarkReminderUpdateInput,
+  LarkDirectoryPrivateUserScanRange,
+  LarkSubstituteModeCreateInput,
+  LarkSubstituteModeUpdateInput,
+  LarkSubstituteTaskScanRange,
+  LarkGroupMessageProcessorCreateInput,
+  LarkGroupMessageProcessorTaskScanRange,
+  LarkGroupMessageProcessorUpdateInput,
+  SecurityRequestHistoryDeleteRequest,
+  SecurityRequestHistoryListRequest,
+  AgentShareCreateRequest,
+  AgentShareDeleteRequest,
+} from "@getpaseo/protocol/messages";
+import { DaemonResourceRpcClient } from "./daemon-resource-rpc-client.js";
+import type {
+  ProjectCreateDirectorylessResponse,
+  AssistantCreateInput,
+  AssistantUpdateInput,
+} from "@getpaseo/protocol/messages";
+import { HelperInstallClient } from "./helper-install-client.js";
 import {
   DiffStreamRouter,
   DiffSubscriptionError,
@@ -76,6 +120,7 @@ import type {
   FileUploadResponse,
   NetworkTunnelCreateTicketPayload,
   FileExplorerResponse,
+  FileExplorerErrorCode,
   FileVersion,
   FileWriteResult,
   FetchAgentTimelineResponseMessage,
@@ -565,6 +610,7 @@ export type { TerminalStreamEvent };
 export type ConnectionState =
   | { status: "idle" }
   | { status: "connecting"; attempt: number }
+  | { status: "awaiting_approval"; message: string }
   | { status: "connected" }
   | { status: "disconnected"; reason?: string; nextRetryAt?: string; failureCode?: string }
   | { status: "disposed" };
@@ -614,7 +660,15 @@ export type DaemonEvent =
       type: "providers_snapshot_update";
       payload: Extract<SessionOutboundMessage, { type: "providers_snapshot_update" }>["payload"];
     }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  | {
+      type: "assistant.changed";
+      payload: Extract<SessionOutboundMessage, { type: "assistant.changed" }>["payload"];
+    }
+  | {
+      type: "channel.lark.status_changed";
+      payload: Extract<SessionOutboundMessage, { type: "channel.lark.status_changed" }>["payload"];
+    };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
 export type BrowserAutomationExecuteRequestMessage = BrowserAutomationExecuteRequest;
@@ -673,7 +727,7 @@ export interface DaemonClientConfig {
   runtimeMetricsWindowMs?: number;
   trace?: DaemonClientTrace;
   capabilities?: Partial<Record<ClientCapability, unknown>>;
-  /** Host-supplied stateless per-frame codecs (e.g. Node zlib, Web CompressionStream, native libz). */
+  /** Host-supplied stateless per-frame codecs. */
   frameCodecs?: readonly FrameCodec[];
   /**
    * Optional wire protocol codec. `DaemonClient` defaults to strict Zod/AOT validation;
@@ -691,6 +745,8 @@ export interface DaemonClientConfig {
   syncPersistence?: SyncPersistence;
   /** Retry delays after a synced resource fails. Defaults to 1 s doubling up to 30 s. */
   syncBackoff?: Partial<SyncBackoff>;
+  clientName?: string;
+  clientHostname?: string;
 }
 
 export interface DaemonClientTrace {
@@ -719,6 +775,8 @@ export interface SendMessageOptions {
   activeTurnBehavior?: AgentActiveTurnBehavior;
   images?: Array<{ data: string; mimeType: string }>;
   attachments?: SendAgentMessageRequest["attachments"];
+  selectedMcpServerIds?: string[];
+  selectedSkillIds?: string[];
 }
 
 export interface SwitchAgentProviderOptions {
@@ -788,6 +846,10 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   labels?: Record<string, string>;
   /** Plugin-owned data stored on the agent. Needs a host with `entityMetadata`. */
   metadata?: CreateAgentRequestMessage["metadata"];
+  assistantId?: string;
+  teamId?: string;
+  selectedMcpServerIds?: string[];
+  selectedSkillIds?: string[];
 }
 
 export interface CreateWorkspaceRequestOptions {
@@ -922,6 +984,7 @@ type ListCommandsDraftConfig = Pick<
 >;
 export interface WriteProjectConfigInput {
   repoRoot: string;
+  projectId?: string;
   config: PaseoConfigRaw;
   expectedRevision: PaseoConfigRevision | null;
   requestId?: string;
@@ -1207,10 +1270,19 @@ export interface CreateScheduleOptions {
           thinkingOptionId?: string;
           archiveOnFinish?: boolean;
           isolation?: "local" | "worktree";
+          assistantId?: string;
           title?: string | null;
           providerOptions?: AgentSessionConfig["providerOptions"];
           systemPrompt?: string;
           mcpServers?: AgentSessionConfig["mcpServers"];
+        };
+      }
+    | {
+        type: "bash";
+        config: {
+          cwd: string;
+          shell?: string;
+          timeoutMs?: number;
         };
       };
   maxRuns?: number;
@@ -1229,6 +1301,7 @@ export interface UpdateScheduleNewAgentConfig {
   thinkingOptionId?: string | null;
   archiveOnFinish?: boolean;
   isolation?: "local" | "worktree";
+  assistantId?: string | null;
   cwd?: string;
 }
 export interface UpdateScheduleOptions {
@@ -1241,6 +1314,7 @@ export interface UpdateScheduleOptions {
     timezone?: string;
   };
   newAgentConfig?: UpdateScheduleNewAgentConfig;
+  bashConfig?: UpdateScheduleBashConfig;
   maxRuns?: number | null;
   expiresAt?: string | null;
   requestId?: string;
@@ -1249,6 +1323,21 @@ export interface RenameBranchInput {
   cwd: string;
   branch: string;
   requestId?: string;
+}
+export interface UpdateScheduleBashConfig {
+  cwd?: string;
+  shell?: string | null;
+  timeoutMs?: number | null;
+}
+
+export class FileExplorerRequestError extends Error {
+  constructor(
+    message: string,
+    readonly code: FileExplorerErrorCode | null,
+  ) {
+    super(message);
+    this.name = "FileExplorerRequestError";
+  }
 }
 export interface RenameTerminalInput {
   terminalId: string;
@@ -1448,6 +1537,7 @@ const SEND_AGENT_MESSAGE_TIMEOUT_MS = 150_000;
 const RECENT_PROVIDER_SESSIONS_TIMEOUT_MS = 100_000;
 const PUSH_TOKEN_REVOCATION_TIMEOUT_MS = 2_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
+const DIRECT_UPGRADE_CONNECT_TIMEOUT_MS = 4_000;
 const DEFAULT_LIVENESS_TIMEOUT_MS = 5000;
 const LIVENESS_HEARTBEAT_INTERVAL_MS = 10_000;
 const LIVENESS_HEARTBEAT_TIMEOUT_MS = 15_000;
@@ -1697,6 +1787,9 @@ function buildFetchAgentsRequest(
 
 export class DaemonClientCore {
   private readonly codec: DaemonProtocolCodec;
+  private readonly resourceRpc = new DaemonResourceRpcClient((params) =>
+    this.sendCorrelatedSessionRequest(params),
+  );
   private readonly providerSnapshotUpdates = new ProviderSnapshotUpdates({
     active: (message) => this.owned.owns(message),
     fetch: (cwd) => this.requestProvidersSnapshot({ cwd }),
@@ -1993,19 +2086,7 @@ export class DaemonClientCore {
       });
       this.traceConnectionAttempt += 1;
       this.transport = transport;
-      this.frameTransport = new FrameTransport({
-        get supportsDrain() {
-          return transport.supportsDrain;
-        },
-        get frameBytes() {
-          return transport.maxFrameBytes ?? 32 * 1024 * 1024;
-        },
-        send: (frame) => transport.send(frame),
-        onFailure: () => transport.close(4003, "Transport send failed"),
-        onProtocolError: () => transport.close(4003, "Invalid frame transport"),
-        deliver: (frame) => this.handleTransportMessage(frame),
-        onActivity: () => this.recordTransportActivity(),
-      });
+      this.attachFrameTransport(transport);
       this.armHandshakeTimeout(attempt);
       this.transportCleanup = [
         transport.onOpen(() => {
@@ -2088,19 +2169,7 @@ export class DaemonClientCore {
             reasonCode: "transport_error",
           });
         }),
-        transport.onMessage((data) => {
-          if (this.transport !== transport) return;
-          const bytes = asUint8Array(data);
-          try {
-            if (typeof data === "string" || bytes) {
-              return this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
-            }
-            this.handleTransportMessage(data);
-          } catch (error) {
-            if (!(error instanceof FrameTransportProtocolError)) throw error;
-            transport.close(4003, "Invalid frame transport");
-          }
-        }),
+        transport.onMessage((data) => this.receiveTransportFrame(transport, data)),
       ];
     } catch (error) {
       if (this.connectionAttempt !== attempt) return;
@@ -2119,6 +2188,36 @@ export class DaemonClientCore {
     if (!isRelayTransport || !helloAuth || this.config.e2ee?.enabled === true) return;
     this.setReconnectEnabled(false);
     throw new Error("Relay credentials require E2EE");
+  }
+
+  private attachFrameTransport(transport: DaemonTransport): void {
+    this.frameTransport?.close();
+    this.frameTransport = new FrameTransport({
+      get supportsDrain() {
+        return transport.supportsDrain;
+      },
+      get frameBytes() {
+        return transport.maxFrameBytes ?? 32 * 1024 * 1024;
+      },
+      send: (frame) => transport.send(frame),
+      onFailure: () => transport.close(4003, "Transport send failed"),
+      onProtocolError: () => transport.close(4003, "Invalid frame transport"),
+      deliver: (frame) => this.handleTransportMessage(frame),
+      onActivity: () => this.recordTransportActivity(),
+    });
+  }
+
+  private receiveTransportFrame(transport: DaemonTransport, data: unknown): void {
+    if (this.transport !== transport) return;
+    const bytes = asUint8Array(data);
+    try {
+      if (typeof data === "string" || bytes)
+        this.frameTransport!.receive(typeof data === "string" ? data : bytes!);
+      else this.handleTransportMessage(data);
+    } catch (error) {
+      if (!(error instanceof FrameTransportProtocolError)) throw error;
+      transport.close(4003, "Invalid frame transport");
+    }
   }
 
   private resolveConnect(): void {
@@ -2140,6 +2239,7 @@ export class DaemonClientCore {
   }
 
   async close(): Promise<void> {
+    this.helperInstall.clear();
     if (this.connectionState.status === "disposed") {
       return;
     }
@@ -2156,6 +2256,7 @@ export class DaemonClientCore {
     await this.diffStreams.close();
     this.syncStores.clear();
     await this.owned.close();
+    this.legacySubscriptionHandles.clear();
     this.creations.close();
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
     this.rejectPingProbe(new Error("Daemon client closed"));
@@ -2638,8 +2739,46 @@ export class DaemonClientCore {
   }
 
   /** Resolves once connected, waiting out a connection that is still being established. */
-  private whenConnected(): Promise<void> {
-    return this.sendWhenConnected(() => undefined);
+  private whenConnected(timeout = DEFAULT_SEND_QUEUE_TIMEOUT_MS): Promise<void> {
+    const canWait = () =>
+      this.connectionState.status === "connecting" ||
+      (this.connectionState.status === "disconnected" &&
+        this.shouldReconnect &&
+        this.config.reconnect?.enabled !== false);
+    if (this.isConnected) return Promise.resolve();
+    if (!canWait()) return Promise.reject(this.unavailableError());
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let remove: (() => void) | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        remove?.();
+        if (error) reject(error);
+        else resolve();
+      };
+      remove = this.subscribeConnectionStatus(() => {
+        if (this.isConnected) finish();
+        else if (!canWait()) finish(this.unavailableError());
+      });
+      if (settled) {
+        remove();
+        return;
+      }
+      if (timeout > 0)
+        timer = setTimeout(
+          () =>
+            finish(
+              new DaemonConnectionError(
+                "Timed out waiting for connection to send message",
+                "DAEMON_REQUEST_TIMEOUT",
+              ),
+            ),
+          timeout,
+        );
+    });
   }
 
   private sendWhenConnected(send: () => void | Promise<void>): Promise<void> {
@@ -2718,8 +2857,14 @@ export class DaemonClientCore {
     /** Sends the request in another form, such as a binary frame; defaults to `message`. */
     transmit?: () => Promise<void>;
   }): Promise<T> {
-    const wire = this.owned.prepareRequest(params.message);
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
+    let responseTimeout = timeout;
+    if (this.connectionState.status === "disconnected") {
+      const started = Date.now();
+      await this.whenConnected(timeout);
+      responseTimeout = timeout > 0 ? Math.max(1, timeout - (Date.now() - started)) : timeout;
+    }
+    const wire = this.owned.prepareRequest(params.message);
     const { promise, cancel } = this.waitForWithCancel<RpcWaitResult<T>>(
       (msg) => {
         if (msg.type === "rpc_error" && msg.payload.requestId === params.requestId) {
@@ -2740,7 +2885,7 @@ export class DaemonClientCore {
         }
         return { kind: "ok", value };
       },
-      timeout,
+      responseTimeout,
       { ...params.options, requestId: params.requestId, requestType: params.message.type },
     );
 
@@ -3971,6 +4116,7 @@ export class DaemonClientCore {
       ...(options.env ? { env: options.env } : {}),
       ...(options.workspaceId !== undefined ? { workspaceId: options.workspaceId } : {}),
       ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
+      ...this.buildCreateAgentFeatureContext(options),
       ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
       idempotencyKey: options.idempotencyKey,
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
@@ -4729,6 +4875,17 @@ export class DaemonClientCore {
     );
   }
 
+  async setAgentTimelineSubscription(agentIds: string[]): Promise<void> {
+    if (!this.lastServerInfoMessage?.features?.selectiveAgentTimeline) return;
+    const previous = this.legacySubscriptionHandles.get("timeline");
+    if (previous) await previous.release();
+    this.legacySubscriptionHandles.delete("timeline");
+    if (agentIds.length === 0) return;
+    const observation = this.observeTimeline([...new Set(agentIds)].sort());
+    this.legacySubscriptionHandles.set("timeline", observation);
+    await observation.ready;
+  }
+
   subscribeAgentTimeline(
     agentId: string,
     handler: (message: TimelineMessage) => void,
@@ -4810,6 +4967,7 @@ export class DaemonClientCore {
       activeTurnBehavior,
       images: options.images,
       attachments: options.attachments,
+      ...this.buildCreateAgentResourceSelection(options),
     });
     const payload = await this.sendRequest({
       requestId,
@@ -5693,6 +5851,40 @@ export class DaemonClientCore {
     );
   }
 
+  async subscribeCheckoutDiff(
+    cwd: string,
+    compare: { mode: "uncommitted" | "base" | "all"; baseRef?: string; ignoreWhitespace?: boolean },
+    options?: { subscriptionId?: string; requestId?: string },
+  ): Promise<SubscribeCheckoutDiffPayload> {
+    const key = options?.subscriptionId;
+    if (key) await this.releaseLegacySubscription(`diff:${key}`);
+    const observation = this.observeCheckoutDiff(cwd, compare, options);
+    if (key) this.legacySubscriptionHandles.set(`diff:${key}`, observation);
+    try {
+      const payload = await observation.ready;
+      this.legacySubscriptionHandles.set(`diff:${payload.subscriptionId}`, observation);
+      return payload;
+    } catch (error) {
+      await observation.release();
+      if (key) this.legacySubscriptionHandles.delete(`diff:${key}`);
+      throw error;
+    }
+  }
+
+  unsubscribeCheckoutDiff(subscriptionId: string): void {
+    void this.releaseLegacySubscription(`diff:${subscriptionId}`).catch((error) =>
+      this.logger.error({ err: error }, "Diff subscription release failed"),
+    );
+  }
+
+  private async releaseLegacySubscription(key: string): Promise<void> {
+    const handle = this.legacySubscriptionHandles.get(key);
+    if (!handle) return;
+    for (const [alias, value] of this.legacySubscriptionHandles)
+      if (value === handle) this.legacySubscriptionHandles.delete(alias);
+    await handle.release();
+  }
+
   async checkoutCommit(
     cwd: string,
     input: { message?: string; addAll?: boolean },
@@ -6311,7 +6503,7 @@ export class DaemonClientCore {
   ): Promise<FileExplorerDirectoryPayload> {
     const payload = await this.requestFileExplorer(cwd, path, "list", requestId);
     if (payload.error) {
-      throw new Error(payload.error);
+      throw new FileExplorerRequestError(payload.error, payload.errorCode ?? null);
     }
     if (!payload.directory) {
       throw new Error("Directory listing unavailable.");
@@ -6885,12 +7077,13 @@ export class DaemonClientCore {
   async connectHub(
     hubUrl: string,
     token: string,
-    permissions: readonly string[] = [],
+    permissionsOrRequestId: readonly string[] | string = [],
     requestId?: string,
   ) {
     this.requireHubRelationshipSupport();
+    const permissions = typeof permissionsOrRequestId === "string" ? [] : permissionsOrRequestId;
     return this.sendCorrelatedSessionRequest({
-      requestId,
+      requestId: typeof permissionsOrRequestId === "string" ? permissionsOrRequestId : requestId,
       message: { type: "hub.management.daemon.connect.request", hubUrl, token, permissions },
       responseType: "hub.management.daemon.connect.response",
     });
@@ -6998,12 +7191,17 @@ export class DaemonClientCore {
     this.sendSessionMessageStrict(response);
   }
 
-  async readProjectConfig(repoRoot: string, requestId?: string): Promise<ReadProjectConfigPayload> {
+  async readProjectConfig(
+    repoRoot: string,
+    requestId?: string,
+    projectId?: string,
+  ): Promise<ReadProjectConfigPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
         type: "read_project_config_request",
         repoRoot,
+        projectId,
       },
       responseType: "read_project_config_response",
     });
@@ -7015,6 +7213,7 @@ export class DaemonClientCore {
       message: {
         type: "write_project_config_request",
         repoRoot: input.repoRoot,
+        projectId: input.projectId,
         config: input.config,
         expectedRevision: input.expectedRevision,
       },
@@ -7349,8 +7548,8 @@ export class DaemonClientCore {
     const requestId = this.createRequestId();
     const payload = await this.sendCorrelatedSessionRequest({
       requestId,
-      message: { type: "plugin.list.request", requestId },
-      responseType: "plugin.list.response",
+      message: { type: "plugin.runtime.list.request", requestId },
+      responseType: "plugin.runtime.list.response",
     });
     return payload.plugins;
   }
@@ -7835,6 +8034,23 @@ export class DaemonClientCore {
     );
   }
 
+  subscribeTerminals(input: { cwd: string; workspaceId?: string }): void {
+    const key = `terminals:${JSON.stringify([input.cwd, input.workspaceId ?? null])}`;
+    if (this.legacySubscriptionHandles.has(key)) return;
+    const observation = this.observeTerminals(input);
+    this.legacySubscriptionHandles.set(key, observation);
+    void observation.ready.catch((error) =>
+      this.logger.error({ err: error }, "Terminal directory observation failed"),
+    );
+  }
+
+  unsubscribeTerminals(input: { cwd: string; workspaceId?: string }): void {
+    const key = `terminals:${JSON.stringify([input.cwd, input.workspaceId ?? null])}`;
+    void this.releaseLegacySubscription(key).catch((error) =>
+      this.logger.error({ err: error }, "Terminal directory release failed"),
+    );
+  }
+
   async listTerminals(
     cwd?: string,
     requestId?: string,
@@ -7974,16 +8190,35 @@ export class DaemonClientCore {
 
   async subscribeTerminal(
     terminalId: string,
-    options?: {
-      restore?: SubscribeTerminalRequest["restore"];
-      signal?: AbortSignal;
-      requestId?: string;
-    },
+    optionsOrRequestId?:
+      | {
+          restore?: SubscribeTerminalRequest["restore"];
+          signal?: AbortSignal;
+          requestId?: string;
+        }
+      | string,
   ): Promise<
     SubscribeTerminalPayload & { subscription: OwnedSubscription<SubscribeTerminalPayload> }
   > {
+    const options =
+      typeof optionsOrRequestId === "string"
+        ? { requestId: optionsOrRequestId }
+        : optionsOrRequestId;
+    await this.releaseLegacySubscription(`terminal:${terminalId}`);
     const subscription = this.observeTerminal(terminalId, () => {}, options);
-    return { ...(await subscription.ready), subscription };
+    this.legacySubscriptionHandles.set(`terminal:${terminalId}`, subscription);
+    try {
+      return { ...(await subscription.ready), subscription };
+    } catch (error) {
+      await this.releaseLegacySubscription(`terminal:${terminalId}`);
+      throw error;
+    }
+  }
+
+  unsubscribeTerminal(terminalId: string): void {
+    void this.releaseLegacySubscription(`terminal:${terminalId}`).catch((error) =>
+      this.logger.error({ err: error }, "Terminal subscription release failed"),
+    );
   }
 
   sendTerminalInput(terminalId: string, message: TerminalInput["message"]): void {
@@ -8149,6 +8384,7 @@ export class DaemonClientCore {
         ...(options.prompt !== undefined ? { prompt: options.prompt } : {}),
         ...(options.cadence !== undefined ? { cadence: options.cadence } : {}),
         ...(options.newAgentConfig !== undefined ? { newAgentConfig: options.newAgentConfig } : {}),
+        ...(options.bashConfig !== undefined ? { bashConfig: options.bashConfig } : {}),
         ...(options.maxRuns !== undefined ? { maxRuns: options.maxRuns } : {}),
         ...(options.expiresAt !== undefined ? { expiresAt: options.expiresAt } : {}),
       },
@@ -8239,37 +8475,7 @@ export class DaemonClientCore {
 
     try {
       if (this.transport !== transport) return;
-      const auth = this.helloAuth;
-      const capabilities: Record<string, unknown> = {
-        ...DEFAULT_CLIENT_CAPABILITIES,
-        ...this.config.capabilities,
-      };
-      const advertised = this.advertisedFrameCodecs();
-      if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
-        delete capabilities[CLIENT_CAPS.frameCodecs];
-      } else if (Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs])) {
-        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
-          new Set(advertised.map((codec) => codec.id)),
-        );
-      } else if (advertised.length > 0) {
-        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
-          new Set(advertised.map((codec) => codec.id)),
-        );
-      }
-      this.sendJsonMessage("hello", "hello", {
-        type: "hello",
-        ...(this.config.sessionPermissions
-          ? { sessionPermissions: this.config.sessionPermissions }
-          : {}),
-        clientId: this.config.clientId,
-        clientType: this.config.clientType ?? "cli",
-        protocolVersion: 1,
-        ...(auth ? { auth } : {}),
-        capabilities,
-        ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
-        ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
-        ...(this.config.hostLink ? { hostLink: true } : {}),
-      });
+      this.sendJsonMessage("hello", "hello", this.createHelloMessage());
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to send hello message";
       this.lastErrorValue = message;
@@ -8281,7 +8487,46 @@ export class DaemonClientCore {
     }
   }
 
+  private createHelloMessage() {
+    const auth = this.helloAuth;
+    const capabilities: Record<string, unknown> = {
+      ...DEFAULT_CLIENT_CAPABILITIES,
+      ...this.config.capabilities,
+    };
+    const advertised = this.advertisedFrameCodecs();
+    if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
+      delete capabilities[CLIENT_CAPS.frameCodecs];
+    } else if (
+      Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs]) ||
+      advertised.length > 0
+    ) {
+      capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+        new Set(advertised.map((codec) => codec.id)),
+      );
+    }
+    return {
+      type: "hello",
+      ...(this.config.sessionPermissions
+        ? { sessionPermissions: this.config.sessionPermissions }
+        : {}),
+      clientId: this.config.clientId,
+      ...(this.config.clientName?.trim() ? { clientName: this.config.clientName.trim() } : {}),
+      ...(this.config.clientHostname?.trim()
+        ? { clientHostname: this.config.clientHostname.trim() }
+        : {}),
+      clientType: this.config.clientType ?? "cli",
+      protocolVersion: 1,
+      ...(auth ? { auth } : {}),
+      capabilities,
+      ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
+      ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
+      ...(this.config.hostLink ? { hostLink: true } : {}),
+    };
+  }
+
   private disposeTransport(code = 1001, reason = "Reconnecting"): void {
+    this.cancelDirectUpgrade(code, reason);
+    this.usingDirectUpgradeTransport = false;
     this.frameTransport?.close();
     this.frameTransport = null;
     this.owned.disconnected();
@@ -8365,6 +8610,7 @@ export class DaemonClientCore {
     try {
       // Record arrival before conversion: encoding a large text frame is JS work too.
       const rawBytes = asUint8Array(rawData);
+      if (rawBytes && this.helperInstall.handleFrame(rawBytes)) return;
       if (rawBytes && this.tryHandleBinaryFrame(rawBytes)) {
         return;
       }
@@ -8453,6 +8699,22 @@ export class DaemonClientCore {
       this.traceInstant("paseo.connection.rejected", { reason: rejection.reason });
       this.helloRejectionValue = rejection;
       this.lastErrorValue = describeHelloRejection(rejection);
+      return;
+    }
+
+    if (parsed.data.type === "connection.approval_required") {
+      this.clearConnectionAttempt();
+      this.lastErrorValue = parsed.data.message;
+      this.updateConnectionState(
+        { status: "awaiting_approval", message: parsed.data.message },
+        { event: "HELLO_APPROVAL_REQUIRED", reasonCode: "approval_required" },
+      );
+      this.rejectConnect(new Error(parsed.data.message));
+      return;
+    }
+
+    if (parsed.data.type === "transport.direct_offer") {
+      this.handleDirectConnectionOffer(parsed.data);
       return;
     }
 
@@ -8642,6 +8904,12 @@ export class DaemonClientCore {
   ): void {
     const previous = this.connectionState;
     this.connectionState = next;
+    if (next.status === "connected") {
+      if (!this.usingDirectUpgradeTransport)
+        this.updateConnectionTransport(this.resolveConfiguredConnectionTransport());
+    } else if (next.status !== "awaiting_approval") {
+      this.updateConnectionTransport(null);
+    }
     const reasonFromNext =
       next.status === "disconnected" && typeof next.reason === "string" ? next.reason : null;
     const reason = metadata?.reason ?? reasonFromNext;
@@ -8863,38 +9131,6 @@ export class DaemonClientCore {
     this.deliverSessionMessage(msg);
   }
 
-  /** Codecs this client may use on any connection, including hosts routed through it. */
-  getFrameCodecs(): readonly FrameCodec[] {
-    const installed = this.config.frameCodecs;
-    if (!installed?.length) return [];
-    const override = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
-    if (override === false) return [];
-    if (Array.isArray(override)) {
-      const allowed = new Set(override.filter((id): id is string => typeof id === "string"));
-      return installed.filter((codec) => allowed.has(codec.id));
-    }
-    return installed;
-  }
-
-  /** Compression costs CPU and saves no bandwidth when bytes never leave this machine. */
-  private advertisedFrameCodecs(): readonly FrameCodec[] {
-    const explicit = Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs]);
-    if (this.transport?.local === true && !explicit) return [];
-    return this.getFrameCodecs();
-  }
-
-  private applyServerFrameNegotiation(serverInfo: ServerInfoStatusPayload): void {
-    if (!this.frameTransport) return;
-    this.frameTransport.enabled =
-      serverInfo.features?.binaryChunkingV1 === true &&
-      this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false;
-    // COMPAT(frameCodecs): added in v0.20.0; older daemons omit features.frameCodecs and stay uncompressed.
-    this.frameTransport.codec = selectFrameCodec(
-      serverInfo.features?.frameCodecs,
-      this.advertisedFrameCodecs(),
-    );
-  }
-
   private deliverSessionMessage(msg: SessionOutboundMessage): void {
     const consumerMessage = normalizeProviderSnapshotUpdateMessage(
       msg,
@@ -8903,27 +9139,7 @@ export class DaemonClientCore {
 
     if (consumerMessage.type === "status") {
       const serverInfo = this.codec.parseServerInfo(consumerMessage.payload);
-      if (serverInfo) {
-        this.applyServerFrameNegotiation(serverInfo);
-        this.lastServerInfoMessage = serverInfo;
-        this.destinationServerId = serverInfo.serverId;
-        this.connectionFailure = undefined;
-        if (this.connectionState.status === "connecting") {
-          this.clearConnectionAttempt();
-          this.reconnectAttempt = 0;
-          this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
-          this.startLivenessHeartbeat();
-          this.diffStreams.connected(serverInfo.features?.diffSubscription === true);
-          this.owned.restore(serverInfo, {
-            ...DEFAULT_CLIENT_CAPABILITIES,
-            ...this.config.capabilities,
-          });
-          this.syncStores.connected();
-          this.creations.reconnect();
-          this.flushPendingSendQueue();
-          this.resolveConnect();
-        }
-      }
+      if (serverInfo) this.acceptServerInfo(serverInfo);
     }
 
     if (this.rawMessageListeners.size > 0) {
@@ -8962,6 +9178,70 @@ export class DaemonClientCore {
     }
     this.resolveWaiters(consumerMessage);
     this.owned.receive(consumerMessage);
+  }
+
+  getAdvertisedFrameCodecs(): readonly FrameCodec[] {
+    return this.advertisedFrameCodecs();
+  }
+
+  getFrameCodecs(): readonly FrameCodec[] {
+    const installed = this.config.frameCodecs;
+    if (!installed?.length) return [];
+    const override = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
+    if (override === false) return [];
+    if (Array.isArray(override)) {
+      const allowed = new Set(override.filter((id): id is string => typeof id === "string"));
+      return installed.filter((codec) => allowed.has(codec.id));
+    }
+    return installed;
+  }
+
+  private advertisedFrameCodecs(): readonly FrameCodec[] {
+    const explicit = Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs]);
+    if (this.transport?.local === true && !explicit) return [];
+    return this.getFrameCodecs();
+  }
+
+  private applyServerInfo(serverInfo: ServerInfoStatusPayload): void {
+    if (this.frameTransport) {
+      this.frameTransport.enabled =
+        serverInfo.features?.binaryChunkingV1 === true &&
+        this.config.capabilities?.[CLIENT_CAPS.binaryChunkingV1] !== false;
+      // COMPAT(frameCodecs): added in v0.20.0; older daemons omit features.frameCodecs and stay uncompressed.
+      this.frameTransport.codec = selectFrameCodec(
+        serverInfo.features?.frameCodecs,
+        this.advertisedFrameCodecs(),
+      );
+    }
+    this.lastServerInfoMessage = serverInfo;
+    this.destinationServerId = serverInfo.serverId;
+    this.connectionFailure = undefined;
+  }
+
+  private restoreSessionObservations(serverInfo: ServerInfoStatusPayload): void {
+    this.diffStreams.connected(serverInfo.features?.diffSubscription === true);
+    this.owned.restore(serverInfo, {
+      ...DEFAULT_CLIENT_CAPABILITIES,
+      ...this.config.capabilities,
+    });
+    this.syncStores.connected();
+    this.creations.reconnect();
+  }
+
+  private acceptServerInfo(serverInfo: ServerInfoStatusPayload): void {
+    this.applyServerInfo(serverInfo);
+    if (
+      this.connectionState.status !== "connecting" &&
+      this.connectionState.status !== "awaiting_approval"
+    )
+      return;
+    this.clearConnectionAttempt();
+    this.reconnectAttempt = 0;
+    this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
+    this.startLivenessHeartbeat();
+    this.restoreSessionObservations(serverInfo);
+    this.flushPendingSendQueue();
+    this.resolveConnect();
   }
 
   private resolveWaiters(msg: SessionOutboundMessage): void {
@@ -9064,6 +9344,10 @@ export class DaemonClientCore {
           type: "providers_snapshot_update",
           payload: msg.payload,
         };
+      case "assistant.changed":
+        return { type: "assistant.changed", payload: msg.payload };
+      case "channel.lark.status_changed":
+        return { type: "channel.lark.status_changed", payload: msg.payload };
       default:
         return null;
     }
@@ -9147,6 +9431,1509 @@ export class DaemonClientCore {
 
     return { promise, cancel };
   }
+
+  readonly helperInstall = new HelperInstallClient({
+    request: (message) => this.sendNamespacedCorrelatedSessionRequest({ message }),
+    // Authorization bytes bypass JSON request queues and tracing.
+    sendBinary: (frame) => {
+      if (!this.transport || this.connectionState.status !== "connected") {
+        throw new Error("Host 已断开，授权终端不可用");
+      }
+      this.transport.send(frame);
+    },
+  });
+
+  private directUpgradeTransport: DaemonTransport | null = null;
+
+  private directUpgradeCleanup: Array<() => void> = [];
+
+  private directUpgradeGeneration = 0;
+
+  private cancelDirectUpgradeProbe: (() => void) | null = null;
+
+  private legacySubscriptionHandles = new Map<string, { release(): Promise<void> }>();
+
+  private usingDirectUpgradeTransport = false;
+
+  private connectionTransportListeners = new Set<
+    (transport: DaemonConnectionTransport | null) => void
+  >();
+
+  private connectionTransport: DaemonConnectionTransport | null = null;
+
+  getClientId(): string {
+    return this.config.clientId;
+  }
+
+  getConnectionTransport(): DaemonConnectionTransport | null {
+    return this.connectionTransport;
+  }
+
+  subscribeConnectionTransport(
+    listener: (transport: DaemonConnectionTransport | null) => void,
+  ): () => void {
+    this.connectionTransportListeners.add(listener);
+    listener(this.connectionTransport);
+    return () => {
+      this.connectionTransportListeners.delete(listener);
+    };
+  }
+
+  listCliTools(options: { requestId?: string } = {}) {
+    return this.sendNamespacedCorrelatedSessionRequest<"cli_tools.list.response">({
+      requestId: options.requestId,
+      message: { type: "cli_tools.list.request" },
+    });
+  }
+
+  async createDirectorylessProject(
+    input: { name: string; parentProjectId?: string },
+    requestId?: string,
+  ): Promise<ProjectCreateDirectorylessPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"project.create_directoryless.response">({
+      requestId,
+      message: {
+        type: "project.create_directoryless.request",
+        name: input.name,
+        ...(input.parentProjectId ? { parentProjectId: input.parentProjectId } : {}),
+      },
+    });
+  }
+
+  private buildCreateAgentResourceSelection(
+    options: Pick<CreateAgentRequestOptions, "selectedMcpServerIds" | "selectedSkillIds">,
+  ): { selectedMcpServerIds?: string[]; selectedSkillIds?: string[] } {
+    return {
+      ...(options.selectedMcpServerIds !== undefined
+        ? { selectedMcpServerIds: options.selectedMcpServerIds }
+        : {}),
+      ...(options.selectedSkillIds !== undefined
+        ? { selectedSkillIds: options.selectedSkillIds }
+        : {}),
+    };
+  }
+
+  private buildCreateAgentFeatureContext(options: CreateAgentRequestOptions) {
+    return {
+      ...(options.assistantId ? { assistantId: options.assistantId } : {}),
+      ...(options.teamId ? { teamId: options.teamId } : {}),
+      ...this.buildCreateAgentResourceSelection(options),
+    };
+  }
+
+  async removeWorkspace(workspaceId: string, requestId?: string): Promise<void> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"workspace.remove.response">({
+      requestId,
+      message: {
+        type: "workspace.remove.request",
+        workspaceId,
+      },
+    });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "removeWorkspace rejected");
+    }
+  }
+
+  async listSecurityRequestHistory(
+    options: ListSecurityRequestHistoryOptions,
+  ): Promise<SecurityRequestHistoryListPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "security.request_history.list.request",
+        scope: options.scope,
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+        ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+        kind: options.kind,
+        ...(options.view ? { view: options.view } : {}),
+        ...(options.query ? { query: options.query } : {}),
+        ...(options.fromTimestamp ? { fromTimestamp: options.fromTimestamp } : {}),
+        ...(options.toTimestamp ? { toTimestamp: options.toTimestamp } : {}),
+        ...(options.cursor ? { cursor: options.cursor } : {}),
+        ...(options.limit ? { limit: options.limit } : {}),
+        ...(options.includeHttpRequestContent ? { includeHttpRequestContent: true } : {}),
+      },
+    });
+  }
+
+  async openBrowserProxyLease(workspaceId: string) {
+    const { lease, error } =
+      await this.sendNamespacedCorrelatedSessionRequest<"browser.proxy.lease.response">({
+        message: { type: "browser.proxy.lease.request", lease: { action: "open", workspaceId } },
+      });
+    if (!lease) throw new Error(error ?? "The workspace browser proxy is unavailable.");
+    return lease;
+  }
+
+  async releaseBrowserProxyLease(token: string): Promise<void> {
+    await this.sendNamespacedCorrelatedSessionRequest({
+      message: { type: "browser.proxy.lease.request", lease: { action: "release", token } },
+    });
+  }
+
+  async createAgentShare(options: CreateAgentShareOptions): Promise<AgentShareCreatePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "agent.share.create.request",
+        agentId: options.agentId,
+        ...(options.includeDetails === true ? { includeDetails: true } : {}),
+      },
+    });
+  }
+
+  async deleteAgentShare(options: DeleteAgentShareOptions): Promise<AgentShareDeletePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "agent.share.delete.request",
+        shareId: options.shareId,
+      },
+    });
+  }
+
+  async deleteSecurityRequestHistory(
+    options: DeleteSecurityRequestHistoryOptions,
+  ): Promise<SecurityRequestHistoryDeletePayload> {
+    return this.sendNamespacedCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "security.request_history.delete.request",
+        scope: options.scope,
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+        kind: options.kind,
+        recordIds: options.recordIds,
+      },
+    });
+  }
+
+  async listDaemonClientAccess(requestId?: string): Promise<DaemonClientAccessListPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "daemon.client_access.list.request",
+      },
+      responseType: "daemon.client_access.list.response",
+    });
+  }
+
+  async approveDaemonClientAccess(
+    clientId: string,
+    requestId?: string,
+  ): Promise<DaemonClientAccessApprovePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "daemon.client_access.approve.request",
+        clientId,
+      },
+      responseType: "daemon.client_access.approve.response",
+    });
+  }
+
+  async setDaemonClientAccessPaused(
+    clientId: string,
+    paused: boolean,
+    requestId?: string,
+  ): Promise<DaemonClientAccessSetPausedPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "daemon.client_access.set_paused.request",
+        clientId,
+        paused,
+      },
+      responseType: "daemon.client_access.set_paused.response",
+    });
+  }
+
+  async deleteDaemonClientAccess(
+    clientId: string,
+    requestId?: string,
+  ): Promise<DaemonClientAccessDeletePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "daemon.client_access.delete.request",
+        clientId,
+      },
+      responseType: "daemon.client_access.delete.response",
+    });
+  }
+
+  async deleteDaemonClientAccessHistory(
+    historyId: string,
+    requestId?: string,
+  ): Promise<DaemonClientAccessHistoryDeletePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "daemon.client_access.history.delete.request",
+        historyId,
+      },
+      responseType: "daemon.client_access.history.delete.response",
+    });
+  }
+
+  async deleteDaemonRelayHistory(
+    historyId: string,
+    requestId?: string,
+  ): Promise<DaemonRelayHistoryDeletePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "daemon.relay_history.delete.request",
+        historyId,
+      },
+      responseType: "daemon.relay_history.delete.response",
+    });
+  }
+
+  async createChatRoom(options: CreateChatRoomOptions): Promise<ChatCreatePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "chat/create",
+        name: options.name,
+        ...(options.purpose ? { purpose: options.purpose } : {}),
+      },
+      responseType: "chat/create/response",
+    });
+  }
+
+  async listChatRooms(requestId?: string): Promise<ChatListPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "chat/list",
+      },
+      responseType: "chat/list/response",
+    });
+  }
+
+  async inspectChatRoom(options: InspectChatRoomOptions): Promise<ChatInspectPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "chat/inspect",
+        room: options.room,
+      },
+      responseType: "chat/inspect/response",
+    });
+  }
+
+  async deleteChatRoom(options: DeleteChatRoomOptions): Promise<ChatDeletePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "chat/delete",
+        room: options.room,
+      },
+      responseType: "chat/delete/response",
+    });
+  }
+
+  async postChatMessage(options: PostChatMessageOptions): Promise<ChatPostPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "chat/post",
+        room: options.room,
+        body: options.body,
+        ...(options.authorAgentId ? { authorAgentId: options.authorAgentId } : {}),
+        ...(options.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
+      },
+      responseType: "chat/post/response",
+    });
+  }
+
+  async readChatMessages(options: ReadChatMessagesOptions): Promise<ChatReadPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "chat/read",
+        room: options.room,
+        ...(typeof options.limit === "number" ? { limit: options.limit } : {}),
+        ...(options.since ? { since: options.since } : {}),
+        ...(options.authorAgentId ? { authorAgentId: options.authorAgentId } : {}),
+      },
+      responseType: "chat/read/response",
+      timeout: options.timeout,
+    });
+  }
+
+  async waitForChatMessages(options: WaitForChatMessagesOptions): Promise<ChatWaitPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "chat/wait",
+        room: options.room,
+        ...(options.afterMessageId ? { afterMessageId: options.afterMessageId } : {}),
+        ...(typeof options.timeoutMs === "number" ? { timeoutMs: options.timeoutMs } : {}),
+      },
+      responseType: "chat/wait/response",
+      timeout: (options.timeoutMs ?? 0) + 10000,
+    });
+  }
+
+  async listAssistants(options?: AssistantRequestOptions): Promise<AssistantListPayload> {
+    return this.resourceRpc.listAssistants(options);
+  }
+
+  async createAssistant(options: CreateAssistantOptions): Promise<AssistantCreatePayload> {
+    return this.resourceRpc.createAssistant(options);
+  }
+
+  async updateAssistant(options: UpdateAssistantOptions): Promise<AssistantUpdatePayload> {
+    return this.resourceRpc.updateAssistant(options);
+  }
+
+  async deleteAssistant(options: DeleteAssistantOptions): Promise<AssistantDeletePayload> {
+    return this.resourceRpc.deleteAssistant(options);
+  }
+
+  async getMemoryState(options?: { requestId?: string }) {
+    return this.resourceRpc.getMemoryState(options);
+  }
+
+  async updateMemoryState(update: PaseoMemoryUpdateInput, options?: { requestId?: string }) {
+    return this.resourceRpc.updateMemoryState(update, options);
+  }
+
+  async clearMemory(options?: { requestId?: string }) {
+    return this.resourceRpc.clearMemory(options);
+  }
+
+  async getMemorySyncSnapshot(options?: {
+    requestId?: string;
+    selection?: PaseoMemorySyncSelection;
+  }) {
+    return this.resourceRpc.getMemorySyncSnapshot(options);
+  }
+
+  async mergeMemorySyncSnapshot(
+    snapshot: PaseoMemorySyncSnapshot,
+    options?: { requestId?: string },
+  ) {
+    return this.resourceRpc.mergeMemorySyncSnapshot(snapshot, options);
+  }
+
+  async cacheCloudDocument(options: {
+    scope: "global" | "project" | "assistant";
+    projectId?: string;
+    assistantId?: string;
+    source: string;
+    force?: boolean;
+    requestId?: string;
+  }) {
+    return this.resourceRpc.cacheCloudDocument(options);
+  }
+
+  async getCloudDocumentCacheStatus(options: {
+    scope: "global" | "project" | "assistant";
+    projectId?: string;
+    assistantId?: string;
+    source: string;
+    requestId?: string;
+  }) {
+    return this.resourceRpc.getCloudDocumentCacheStatus(options);
+  }
+
+  async exportLocalResource(options: { path: string; requestId?: string }) {
+    return this.resourceRpc.exportLocalResource(options);
+  }
+
+  async applyLocalResource(options: Parameters<DaemonResourceRpcClient["applyLocalResource"]>[0]) {
+    return this.resourceRpc.applyLocalResource(options);
+  }
+
+  async getBytedcliLarkAuthStatus(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.resourceRpc.getBytedcliLarkAuthStatus(options);
+  }
+
+  async startBytedcliLarkAuthorization(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.resourceRpc.startBytedcliLarkAuthorization(options);
+  }
+
+  async verifyBytedcliLarkAuthorization(options: BytedcliLarkAuthRequestOptions = {}) {
+    return this.resourceRpc.verifyBytedcliLarkAuthorization(options);
+  }
+
+  async translateReasoning(options: {
+    agentId: string;
+    text: string;
+    requestId?: string;
+  }): Promise<{ requestId: string; translatedText: string | null; error: string | null }> {
+    return this.resourceRpc.translateReasoning(options);
+  }
+
+  async listTeams(): Promise<{ teams: Team[]; error: string | null }> {
+    return this.resourceRpc.listTeams();
+  }
+
+  async createTeam(input: TeamCreateInput): Promise<{ team: Team | null; error: string | null }> {
+    return this.resourceRpc.createTeam(input);
+  }
+
+  async updateTeam(input: TeamUpdateInput): Promise<{ team: Team | null; error: string | null }> {
+    return this.resourceRpc.updateTeam(input);
+  }
+
+  async deleteTeam(id: string): Promise<{ ok: boolean; error: string | null }> {
+    return this.resourceRpc.deleteTeam(id);
+  }
+
+  async listMcpServers(options?: { refresh?: boolean }): Promise<{
+    servers: McpServer[];
+    error: string | null;
+  }> {
+    return this.resourceRpc.listMcpServers(options);
+  }
+
+  async createMcpServer(
+    input: McpServerCreateInput,
+  ): Promise<{ server: McpServer | null; error: string | null }> {
+    return this.resourceRpc.createMcpServer(input);
+  }
+
+  async updateMcpServer(
+    input: McpServerUpdateInput,
+  ): Promise<{ server: McpServer | null; error: string | null }> {
+    return this.resourceRpc.updateMcpServer(input);
+  }
+
+  async deleteMcpServer(id: string): Promise<{ ok: boolean; error: string | null }> {
+    return this.resourceRpc.deleteMcpServer(id);
+  }
+
+  async testMcpServerConnection(id: string): Promise<{
+    status: "connected" | "error";
+    tools?: { name: string; description?: string }[];
+    error: string | null;
+  }> {
+    return this.resourceRpc.testMcpServerConnection(id);
+  }
+
+  async listSkills(options?: {
+    refresh?: boolean;
+  }): Promise<{ skills: Skill[]; error: string | null }> {
+    return this.resourceRpc.listSkills(options);
+  }
+
+  async createSkill(
+    input: SkillCreateInput,
+  ): Promise<{ skill: Skill | null; error: string | null }> {
+    return this.resourceRpc.createSkill(input);
+  }
+
+  async updateSkill(
+    input: SkillUpdateInput,
+  ): Promise<{ skill: Skill | null; error: string | null }> {
+    return this.resourceRpc.updateSkill(input);
+  }
+
+  async deleteSkill(id: string): Promise<{ ok: boolean; error: string | null }> {
+    return this.resourceRpc.deleteSkill(id);
+  }
+
+  async listUnifiedPlugins(options?: {
+    refresh?: boolean;
+  }): Promise<PluginState & { error: string | null }> {
+    return this.resourceRpc.listUnifiedPlugins(options);
+  }
+
+  async addPluginMarketplace(path: string): Promise<
+    PluginState & {
+      marketplace: PluginMarketplaceSummary | null;
+      error: string | null;
+    }
+  > {
+    return this.resourceRpc.addPluginMarketplace(path);
+  }
+
+  async removePluginMarketplace(
+    marketplaceId: string,
+  ): Promise<PluginState & { ok: boolean; error: string | null }> {
+    return this.resourceRpc.removePluginMarketplace(marketplaceId);
+  }
+
+  async installPlugin(source: PluginInstallSource): Promise<{
+    plugin: PluginSummary | null;
+    state: PluginState;
+    error: string | null;
+  }> {
+    return this.resourceRpc.installPlugin(source);
+  }
+
+  async setPluginEnabled(
+    pluginId: string,
+    enabled: boolean,
+  ): Promise<{ plugin: PluginSummary | null; state: PluginState; error: string | null }> {
+    return this.resourceRpc.setPluginEnabled(pluginId, enabled);
+  }
+
+  async uninstallPlugin(
+    pluginId: string,
+  ): Promise<PluginState & { ok: boolean; error: string | null }> {
+    return this.resourceRpc.uninstallPlugin(pluginId);
+  }
+
+  async getPluginApp(
+    pluginId: string,
+    appId: string,
+    projectId: string,
+  ): Promise<{ app: PluginAppState | null; error: string | null }> {
+    return this.resourceRpc.getPluginApp(pluginId, appId, projectId);
+  }
+
+  async getPluginAppHtmlPreview(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+  }): Promise<{ html: string | null; htmlPath: string | null; error: string | null }> {
+    return this.resourceRpc.getPluginAppHtmlPreview(input);
+  }
+
+  async configurePluginApp(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    defaultAgent: PluginAppDefaultAgent;
+    data?: Record<string, unknown>;
+    credentials?: Record<string, string>;
+  }): Promise<{ app: PluginAppState | null; error: string | null }> {
+    return this.resourceRpc.configurePluginApp(input);
+  }
+
+  async enqueueAlertTroubleshooterRecord(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    uniqueId?: string;
+    resultId?: string;
+  }): Promise<{
+    queued: boolean;
+    uniqueId: string;
+    resultId: string | null;
+    error: string | null;
+  }> {
+    return this.resourceRpc.enqueueAlertTroubleshooterRecord(input);
+  }
+
+  async scanAlertTroubleshooterNow(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    lookbackMinutes: number;
+    excludeRecentMinutes: number;
+  }) {
+    return this.resourceRpc.scanAlertTroubleshooterNow(input);
+  }
+
+  async listAlertTroubleshooterTasks(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+  }) {
+    return this.resourceRpc.listAlertTroubleshooterTasks(input);
+  }
+
+  async pauseAlertTroubleshooterTasks(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    taskIds: string[];
+  }) {
+    return this.resourceRpc.pauseAlertTroubleshooterTasks(input);
+  }
+
+  async deleteAlertTroubleshooterTasks(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    taskIds: string[];
+  }) {
+    return this.resourceRpc.deleteAlertTroubleshooterTasks(input);
+  }
+
+  async listPluginAppProjects(
+    pluginId: string,
+    appId: string,
+  ): Promise<{ projects: PluginAppState[]; error: string | null }> {
+    return this.resourceRpc.listPluginAppProjects(pluginId, appId);
+  }
+
+  async copyPluginAppProject(input: {
+    pluginId: string;
+    appId: string;
+    sourceProjectId: string;
+    targetProjectId: string;
+  }): Promise<{ app: PluginAppState | null; error: string | null }> {
+    return this.resourceRpc.copyPluginAppProject(input);
+  }
+
+  async deletePluginAppProject(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+  }): Promise<{ projectId: string; deleted: boolean; error: string | null }> {
+    return this.resourceRpc.deletePluginAppProject(input);
+  }
+
+  async generatePluginApp(
+    pluginId: string,
+    appId: string,
+    projectId: string,
+    prompt: string,
+  ): Promise<{ app: PluginAppState | null; error: string | null }> {
+    return this.resourceRpc.generatePluginApp(pluginId, appId, projectId, prompt);
+  }
+
+  async submitPluginAppAction(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    componentId: string;
+    form: Record<string, unknown>;
+  }): Promise<{ job: PluginHttpJob | null; error: string | null }> {
+    return this.resourceRpc.submitPluginAppAction(input);
+  }
+
+  async submitPluginHttpService(input: {
+    pluginId: string;
+    serviceName: string;
+    input: unknown;
+  }): Promise<{ job: PluginHttpJob | null; error: string | null }> {
+    return this.resourceRpc.submitPluginHttpService(input);
+  }
+
+  async getPluginAppJob(
+    processId: string,
+  ): Promise<{ job: PluginHttpJob | null; error: string | null }> {
+    return this.resourceRpc.getPluginAppJob(processId);
+  }
+
+  async listPluginAppJobs(options: {
+    pluginId?: string;
+    serviceName?: string;
+    projectId?: string;
+    limit?: number;
+    filters?: {
+      statuses?: PluginHttpJobStatus[];
+      listenerId?: string;
+      routeId?: string;
+      createdBefore?: string;
+      createdAfter?: string;
+    };
+  }): Promise<{ jobs: PluginHttpJob[]; error: string | null }> {
+    return this.resourceRpc.listPluginAppJobs(options);
+  }
+
+  async updatePluginAppJob(
+    processId: string,
+    input: unknown,
+  ): Promise<{ job: PluginHttpJob | null; error: string | null }> {
+    return this.resourceRpc.updatePluginAppJob(processId, input);
+  }
+
+  async createPluginAppJobDraft(input: {
+    pluginId: string;
+    serviceName: string;
+    projectId: string;
+    input: unknown;
+  }): Promise<{ job: PluginHttpJob | null; error: string | null }> {
+    return this.resourceRpc.createPluginAppJobDraft(input);
+  }
+
+  async startPluginAppJob(
+    processId: string,
+  ): Promise<{ job: PluginHttpJob | null; error: string | null }> {
+    return this.resourceRpc.startPluginAppJob(processId);
+  }
+
+  async deletePluginAppJob(
+    processId: string,
+  ): Promise<{ processId: string; deleted: boolean; error: string | null }> {
+    return this.resourceRpc.deletePluginAppJob(processId);
+  }
+
+  getPluginHttpConfig(pluginId: string, projectId: string) {
+    return this.resourceRpc.getPluginHttpConfig(pluginId, projectId);
+  }
+
+  savePluginHttpConfig(config: Omit<PluginHttpProjectConfig, "updatedAt">) {
+    return this.resourceRpc.savePluginHttpConfig(config);
+  }
+
+  getPluginHttpLocalAddresses() {
+    return this.resourceRpc.getPluginHttpLocalAddresses();
+  }
+
+  testPluginHttpRoute(input: {
+    pluginId: string;
+    projectId: string;
+    listenerId: string;
+    target: PluginHttpTestTarget;
+    body?: Record<string, unknown>;
+  }) {
+    return this.resourceRpc.testPluginHttpRoute(input);
+  }
+
+  deletePluginHttpJobs(processIds: string[]) {
+    return this.resourceRpc.deletePluginHttpJobs(processIds);
+  }
+
+  cleanupPluginHttpJobs(pluginId: string, projectId: string) {
+    return this.resourceRpc.cleanupPluginHttpJobs(pluginId, projectId);
+  }
+
+  async getLarkChannelStatus(
+    options?: LarkChannelRequestOptions,
+  ): Promise<LarkChannelGetStatusPayload> {
+    return this.resourceRpc.getLarkChannelStatus(options);
+  }
+
+  async mutateLarkRelayQueue(
+    input: MutateLarkRelayQueueInput,
+  ): Promise<MutateLarkRelayQueueResponse> {
+    return this.resourceRpc.mutateLarkRelayQueue(input);
+  }
+
+  async applyLarkBot(options: ApplyLarkBotOptions = {}): Promise<LarkChannelApplyBotPayload> {
+    return this.resourceRpc.applyLarkBot(options);
+  }
+
+  async getLarkBotApplication(
+    options: GetLarkBotApplicationOptions,
+  ): Promise<LarkChannelGetBotApplicationPayload> {
+    return this.resourceRpc.getLarkBotApplication(options);
+  }
+
+  async configureLarkChannel(
+    options: ConfigureLarkChannelOptions,
+  ): Promise<LarkChannelConfigurePayload> {
+    return this.resourceRpc.configureLarkChannel(options);
+  }
+
+  async testLarkChannel(
+    options?: LarkChannelRequestOptions,
+  ): Promise<LarkChannelTestConnectionPayload> {
+    return this.resourceRpc.testLarkChannel(options);
+  }
+
+  async deleteLarkChannelBot(options: DeleteLarkBotOptions): Promise<LarkChannelDeleteBotPayload> {
+    return this.resourceRpc.deleteLarkChannelBot(options);
+  }
+
+  async setLarkChannelEnabled(
+    options: SetLarkChannelEnabledOptions,
+  ): Promise<LarkChannelSetEnabledPayload> {
+    return this.resourceRpc.setLarkChannelEnabled(options);
+  }
+
+  async approveLarkPairing(
+    options: ApproveLarkPairingOptions,
+  ): Promise<LarkChannelApprovePairingPayload> {
+    return this.resourceRpc.approveLarkPairing(options);
+  }
+
+  async rejectLarkPairing(
+    options: RejectLarkPairingOptions,
+  ): Promise<LarkChannelRejectPairingPayload> {
+    return this.resourceRpc.rejectLarkPairing(options);
+  }
+
+  async revokeLarkUser(options: RevokeLarkUserOptions): Promise<LarkChannelRevokeUserPayload> {
+    return this.resourceRpc.revokeLarkUser(options);
+  }
+
+  async resolveLarkDirectoryUsers(
+    options: ResolveLarkDirectoryUsersOptions,
+  ): Promise<LarkDirectoryResolveUsersPayload> {
+    return this.resourceRpc.resolveLarkDirectoryUsers(options);
+  }
+
+  async resolveLarkDirectoryUser(
+    options: ResolveLarkDirectoryUserOptions,
+  ): Promise<LarkDirectoryResolveUserPayload> {
+    return this.resourceRpc.resolveLarkDirectoryUser(options);
+  }
+
+  async resolveLarkDirectoryChats(
+    options: ResolveLarkDirectoryChatsOptions,
+  ): Promise<LarkDirectoryResolveChatsPayload> {
+    return this.resourceRpc.resolveLarkDirectoryChats(options);
+  }
+
+  async updateLarkDirectoryUser(
+    options: UpdateLarkDirectoryUserOptions,
+  ): Promise<LarkDirectoryUpdateUserPayload> {
+    return this.resourceRpc.updateLarkDirectoryUser(options);
+  }
+
+  async createLarkDirectoryUser(
+    options: CreateLarkDirectoryUserOptions,
+  ): Promise<LarkDirectoryCreateUserPayload> {
+    return this.resourceRpc.createLarkDirectoryUser(options);
+  }
+
+  async deleteLarkDirectoryUsers(
+    options: DeleteLarkDirectoryUsersOptions,
+  ): Promise<LarkDirectoryDeleteUsersPayload> {
+    return this.resourceRpc.deleteLarkDirectoryUsers(options);
+  }
+
+  async clearLarkDirectoryFirstMessages(
+    options: ClearLarkDirectoryFirstMessagesOptions,
+  ): Promise<LarkDirectoryClearFirstMessagesPayload> {
+    return this.resourceRpc.clearLarkDirectoryFirstMessages(options);
+  }
+
+  async scanLarkDirectoryPrivateUsers(
+    options: ScanLarkDirectoryPrivateUsersOptions,
+  ): Promise<LarkDirectoryScanPrivateUsersPayload> {
+    return this.resourceRpc.scanLarkDirectoryPrivateUsers(options);
+  }
+
+  async scanLarkDirectoryGroupUsers(
+    options: ScanLarkDirectoryGroupUsersOptions,
+  ): Promise<LarkDirectoryScanGroupUsersPayload> {
+    return this.resourceRpc.scanLarkDirectoryGroupUsers(options);
+  }
+
+  async addLarkDirectoryPrivateUser(
+    options: AddLarkDirectoryPrivateUserOptions,
+  ): Promise<LarkDirectoryAddPrivateUserPayload> {
+    return this.resourceRpc.addLarkDirectoryPrivateUser(options);
+  }
+
+  async getLarkUserOAuthStatus(
+    options: LarkUserOAuthGetStatusOptions,
+  ): Promise<LarkUserOAuthGetStatusPayload> {
+    return this.resourceRpc.getLarkUserOAuthStatus(options);
+  }
+
+  async verifyLarkUserOAuth(
+    options: LarkUserOAuthVerifyOptions,
+  ): Promise<LarkUserOAuthVerifyPayload> {
+    return this.resourceRpc.verifyLarkUserOAuth(options);
+  }
+
+  async startLarkUserOAuth(options: LarkUserOAuthStartOptions): Promise<LarkUserOAuthStartPayload> {
+    return this.resourceRpc.startLarkUserOAuth(options);
+  }
+
+  async completeLarkUserOAuth(
+    options: LarkUserOAuthCompleteOptions,
+  ): Promise<LarkUserOAuthCompletePayload> {
+    return this.resourceRpc.completeLarkUserOAuth(options);
+  }
+
+  async disconnectLarkUserOAuth(
+    options: LarkUserOAuthDisconnectOptions,
+  ): Promise<LarkUserOAuthDisconnectPayload> {
+    return this.resourceRpc.disconnectLarkUserOAuth(options);
+  }
+
+  async listLarkReminders(requestId?: string): Promise<LarkReminderListPayload> {
+    return this.resourceRpc.listLarkReminders(requestId);
+  }
+
+  async createLarkReminder(options: CreateLarkReminderOptions): Promise<LarkReminderCreatePayload> {
+    return this.resourceRpc.createLarkReminder(options);
+  }
+
+  async updateLarkReminder(options: UpdateLarkReminderOptions): Promise<LarkReminderUpdatePayload> {
+    return this.resourceRpc.updateLarkReminder(options);
+  }
+
+  async setLarkReminderEnabled(
+    options: SetLarkReminderEnabledOptions,
+  ): Promise<LarkReminderSetEnabledPayload> {
+    return this.resourceRpc.setLarkReminderEnabled(options);
+  }
+
+  async deleteLarkReminder(options: DeleteLarkReminderOptions): Promise<LarkReminderDeletePayload> {
+    return this.resourceRpc.deleteLarkReminder(options);
+  }
+
+  async listLarkSubstituteModes(requestId?: string): Promise<LarkSubstituteModeListPayload> {
+    return this.resourceRpc.listLarkSubstituteModes(requestId);
+  }
+
+  async createLarkSubstituteMode(
+    options: CreateLarkSubstituteModeOptions,
+  ): Promise<LarkSubstituteModeCreatePayload> {
+    return this.resourceRpc.createLarkSubstituteMode(options);
+  }
+
+  async updateLarkSubstituteMode(
+    options: UpdateLarkSubstituteModeOptions,
+  ): Promise<LarkSubstituteModeUpdatePayload> {
+    return this.resourceRpc.updateLarkSubstituteMode(options);
+  }
+
+  async setLarkSubstituteModeEnabled(
+    options: SetLarkSubstituteModeEnabledOptions,
+  ): Promise<LarkSubstituteModeSetEnabledPayload> {
+    return this.resourceRpc.setLarkSubstituteModeEnabled(options);
+  }
+
+  async deleteLarkSubstituteMode(
+    options: DeleteLarkSubstituteModeOptions,
+  ): Promise<LarkSubstituteModeDeletePayload> {
+    return this.resourceRpc.deleteLarkSubstituteMode(options);
+  }
+
+  async replyLarkSubstitute(
+    options: ReplyLarkSubstituteOptions,
+  ): Promise<LarkSubstituteReplyPayload> {
+    return this.resourceRpc.replyLarkSubstitute(options);
+  }
+
+  async listLarkSubstituteTasks(
+    options?: string | ListLarkSubstituteTasksOptions,
+  ): Promise<LarkSubstituteTaskListPayload> {
+    return this.resourceRpc.listLarkSubstituteTasks(options);
+  }
+
+  async scanLarkSubstituteTasks(
+    options?: string | ScanLarkSubstituteTasksOptions,
+  ): Promise<LarkSubstituteTaskScanPayload> {
+    return this.resourceRpc.scanLarkSubstituteTasks(options);
+  }
+
+  async pauseLarkSubstituteTasks(
+    options: PauseLarkSubstituteTasksOptions,
+  ): Promise<LarkSubstituteTaskPausePayload> {
+    return this.resourceRpc.pauseLarkSubstituteTasks(options);
+  }
+
+  async retryLarkSubstituteTasks(
+    options: RetryLarkSubstituteTasksOptions,
+  ): Promise<LarkSubstituteTaskRetryPayload> {
+    return this.resourceRpc.retryLarkSubstituteTasks(options);
+  }
+
+  async deleteLarkSubstituteTasks(
+    options: DeleteLarkSubstituteTasksOptions,
+  ): Promise<LarkSubstituteTaskDeletePayload> {
+    return this.resourceRpc.deleteLarkSubstituteTasks(options);
+  }
+
+  async listLarkGroupMessageProcessors(
+    requestId?: string,
+  ): Promise<LarkGroupMessageProcessorListPayload> {
+    return this.resourceRpc.listLarkGroupMessageProcessors(requestId);
+  }
+
+  async createLarkGroupMessageProcessor(
+    options: CreateLarkGroupMessageProcessorOptions,
+  ): Promise<LarkGroupMessageProcessorCreatePayload> {
+    return this.resourceRpc.createLarkGroupMessageProcessor(options);
+  }
+
+  async updateLarkGroupMessageProcessor(
+    options: UpdateLarkGroupMessageProcessorOptions,
+  ): Promise<LarkGroupMessageProcessorUpdatePayload> {
+    return this.resourceRpc.updateLarkGroupMessageProcessor(options);
+  }
+
+  async setLarkGroupMessageProcessorEnabled(
+    options: SetLarkGroupMessageProcessorEnabledOptions,
+  ): Promise<LarkGroupMessageProcessorSetEnabledPayload> {
+    return this.resourceRpc.setLarkGroupMessageProcessorEnabled(options);
+  }
+
+  async deleteLarkGroupMessageProcessor(
+    options: DeleteLarkGroupMessageProcessorOptions,
+  ): Promise<LarkGroupMessageProcessorDeletePayload> {
+    return this.resourceRpc.deleteLarkGroupMessageProcessor(options);
+  }
+
+  async listLarkGroupMessageProcessorTasks(
+    options: ListLarkGroupMessageProcessorTasksOptions,
+  ): Promise<LarkGroupMessageProcessorTaskListPayload> {
+    return this.resourceRpc.listLarkGroupMessageProcessorTasks(options);
+  }
+
+  async scanLarkGroupMessageProcessorTasks(
+    options: ScanLarkGroupMessageProcessorTasksOptions,
+  ): Promise<LarkGroupMessageProcessorTaskScanPayload> {
+    return this.resourceRpc.scanLarkGroupMessageProcessorTasks(options);
+  }
+
+  async pauseLarkGroupMessageProcessorTasks(
+    options: PauseLarkGroupMessageProcessorTasksOptions,
+  ): Promise<LarkGroupMessageProcessorTaskPausePayload> {
+    return this.resourceRpc.pauseLarkGroupMessageProcessorTasks(options);
+  }
+
+  async retryLarkGroupMessageProcessorTasks(
+    options: RetryLarkGroupMessageProcessorTasksOptions,
+  ): Promise<LarkGroupMessageProcessorTaskRetryPayload> {
+    return this.resourceRpc.retryLarkGroupMessageProcessorTasks(options);
+  }
+
+  async deleteLarkGroupMessageProcessorTasks(
+    options: DeleteLarkGroupMessageProcessorTasksOptions,
+  ): Promise<LarkGroupMessageProcessorTaskDeletePayload> {
+    return this.resourceRpc.deleteLarkGroupMessageProcessorTasks(options);
+  }
+
+  async workflowList(requestId?: string): Promise<WorkflowListPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "workflow/list",
+      },
+      responseType: "workflow/list/response",
+    });
+  }
+
+  async workflowInspect(options: InspectWorkflowOptions): Promise<WorkflowInspectPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "workflow/inspect",
+        scriptPath: options.scriptPath,
+      },
+      responseType: "workflow/inspect/response",
+    });
+  }
+
+  async workflowRun(options: RunWorkflowOptions): Promise<WorkflowRunPayload> {
+    if (options.targetNodeId && this.lastServerInfoMessage?.features?.workflowNodeRun !== true) {
+      throw new Error("Update the host to run an individual workflow node.");
+    }
+    if (
+      options.targetInputMode === "node_input" &&
+      this.lastServerInfoMessage?.features?.workflowNodeInputMode !== true
+    ) {
+      throw new Error("Update the host to pass a complete input directly to a workflow node.");
+    }
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "workflow/run",
+        scriptPath: options.scriptPath,
+        inputPayload: options.inputPayload,
+        ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+        ...(options.projectId ? { projectId: options.projectId } : {}),
+        ...(options.targetNodeId ? { targetNodeId: options.targetNodeId } : {}),
+        ...(options.targetInputMode ? { targetInputMode: options.targetInputMode } : {}),
+      },
+      responseType: "workflow/run/response",
+    });
+  }
+
+  async workflowGetRun(options: GetWorkflowRunOptions): Promise<WorkflowGetRunPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "workflow/get-run",
+        runId: options.runId,
+      },
+      responseType: "workflow/get-run/response",
+    });
+  }
+
+  async workflowCancelRun(options: CancelWorkflowRunOptions): Promise<WorkflowCancelRunPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "workflow/cancel-run",
+        runId: options.runId,
+      },
+      responseType: "workflow/cancel-run/response",
+    });
+  }
+
+  async workflowSave(options: SaveWorkflowOptions): Promise<WorkflowSavePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "workflow/save",
+        script: options.script,
+        ...(options.scriptPath ? { scriptPath: options.scriptPath } : {}),
+        ...(options.fileName ? { fileName: options.fileName } : {}),
+      },
+      responseType: "workflow/save/response",
+    });
+  }
+
+  async workflowDelete(options: DeleteWorkflowOptions): Promise<WorkflowDeletePayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "workflow/delete",
+        scriptPath: options.scriptPath,
+      },
+      responseType: "workflow/delete/response",
+    });
+  }
+
+  async loopRun(options: RunLoopOptions): Promise<LoopRunPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "loop/run",
+        prompt: options.prompt,
+        cwd: options.cwd,
+        ...(options.provider ? { provider: options.provider } : {}),
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.modeId ? { modeId: options.modeId } : {}),
+        ...(options.verifierProvider ? { verifierProvider: options.verifierProvider } : {}),
+        ...(options.verifierModel ? { verifierModel: options.verifierModel } : {}),
+        ...(options.verifierModeId ? { verifierModeId: options.verifierModeId } : {}),
+        ...(options.verifyPrompt ? { verifyPrompt: options.verifyPrompt } : {}),
+        ...(options.verifyChecks && options.verifyChecks.length > 0
+          ? { verifyChecks: options.verifyChecks }
+          : {}),
+        ...(options.name ? { name: options.name } : {}),
+        ...(typeof options.sleepMs === "number" ? { sleepMs: options.sleepMs } : {}),
+        ...(typeof options.maxIterations === "number"
+          ? { maxIterations: options.maxIterations }
+          : {}),
+        ...(typeof options.maxTimeMs === "number" ? { maxTimeMs: options.maxTimeMs } : {}),
+      },
+      responseType: "loop/run/response",
+    });
+  }
+
+  async loopList(requestId?: string): Promise<LoopListPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "loop/list",
+      },
+      responseType: "loop/list/response",
+    });
+  }
+
+  async loopInspect(options: string | InspectLoopOptions): Promise<LoopInspectPayload> {
+    const normalized = typeof options === "string" ? { id: options } : options;
+    return this.sendCorrelatedSessionRequest({
+      requestId: normalized.requestId,
+      message: {
+        type: "loop/inspect",
+        id: normalized.id,
+      },
+      responseType: "loop/inspect/response",
+    });
+  }
+
+  async loopLogs(options: string | LoopLogsOptions, afterSeq?: number): Promise<LoopLogsPayload> {
+    const normalized = typeof options === "string" ? { id: options, afterSeq } : options;
+    return this.sendCorrelatedSessionRequest({
+      requestId: normalized.requestId,
+      message: {
+        type: "loop/logs",
+        id: normalized.id,
+        ...(typeof normalized.afterSeq === "number" ? { afterSeq: normalized.afterSeq } : {}),
+      },
+      responseType: "loop/logs/response",
+    });
+  }
+
+  async loopStop(options: string | StopLoopOptions): Promise<LoopStopPayload> {
+    const normalized = typeof options === "string" ? { id: options } : options;
+    return this.sendCorrelatedSessionRequest({
+      requestId: normalized.requestId,
+      message: {
+        type: "loop/stop",
+        id: normalized.id,
+      },
+      responseType: "loop/stop/response",
+    });
+  }
+
+  private handleDirectConnectionOffer(offer: { candidates: string[]; expiresAt: string }): void {
+    if (
+      this.usingDirectUpgradeTransport ||
+      this.connectionState.status !== "connected" ||
+      this.config.e2ee?.enabled !== true ||
+      !this.config.e2ee.daemonPublicKeyB64 ||
+      !isRelayClientWebSocketUrl(this.config.url)
+    ) {
+      return;
+    }
+    const expiresAtMs = Date.parse(offer.expiresAt);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+      return;
+    }
+
+    this.cancelDirectUpgrade(1000, "Superseded direct upgrade offer");
+    const generation = this.directUpgradeGeneration;
+    void this.tryDirectUpgradeCandidates(offer.candidates, expiresAtMs, generation);
+  }
+
+  private async tryDirectUpgradeCandidates(
+    candidates: string[],
+    expiresAtMs: number,
+    generation: number,
+  ): Promise<void> {
+    for (const candidate of candidates) {
+      if (
+        generation !== this.directUpgradeGeneration ||
+        this.connectionState.status !== "connected" ||
+        expiresAtMs <= Date.now()
+      ) {
+        return;
+      }
+      try {
+        const { transport, serverInfo } = await this.probeDirectUpgradeCandidate(
+          candidate,
+          expiresAtMs,
+          generation,
+        );
+        if (generation !== this.directUpgradeGeneration) {
+          transport.close(1000, "Stale direct upgrade");
+          return;
+        }
+        this.activateDirectUpgradeTransport(transport, candidate, serverInfo);
+        return;
+      } catch (error) {
+        this.logger.debug(
+          {
+            err: error instanceof Error ? error.message : String(error),
+            candidate: redactDirectCandidate(candidate),
+          },
+          "LAN direct candidate failed",
+        );
+      }
+    }
+  }
+
+  private async probeDirectUpgradeCandidate(
+    candidate: string,
+    expiresAtMs: number,
+    generation: number,
+  ): Promise<{ transport: DaemonTransport; serverInfo: ServerInfoStatusPayload }> {
+    const { createEncryptedTransport } = await import("./daemon-client-relay-e2ee-transport.js");
+    if (generation !== this.directUpgradeGeneration) throw new Error("Direct upgrade superseded");
+    return new Promise((resolve, reject) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        reject(new Error("Invalid direct candidate URL"));
+        return;
+      }
+      if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+        reject(new Error("Unsupported direct candidate protocol"));
+        return;
+      }
+
+      const daemonPublicKeyB64 = this.config.e2ee?.daemonPublicKeyB64;
+      if (!daemonPublicKeyB64) {
+        reject(new Error("Missing daemon public key"));
+        return;
+      }
+      const baseFactory =
+        this.config.transportFactory ??
+        createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
+      const transport = createEncryptedTransport(baseFactory({ url: parsed.toString() }), {
+        daemonPublicKeyB64,
+        logger: this.logger,
+        minimumMode: this.relaySecurityFloorValue,
+        onSecurityMode: (mode) => {
+          if (mode === "protected") this.relaySecurityFloorValue = "protected";
+          this.config.e2ee?.onSecurityMode?.(mode);
+        },
+      });
+      this.directUpgradeTransport = transport;
+      let settled = false;
+      const timeoutMs = Math.max(
+        1,
+        Math.min(DIRECT_UPGRADE_CONNECT_TIMEOUT_MS, expiresAtMs - Date.now()),
+      );
+      const timeout = setTimeout(() => {
+        finish(new Error("Direct upgrade timed out"));
+      }, timeoutMs);
+      const cleanups: Array<() => void> = [];
+      const cleanup = () => {
+        clearTimeout(timeout);
+        for (const remove of cleanups) {
+          try {
+            remove();
+          } catch {
+            // no-op
+          }
+        }
+        if (this.directUpgradeCleanup === cleanups) {
+          this.directUpgradeCleanup = [];
+          this.cancelDirectUpgradeProbe = null;
+        }
+      };
+      const finish = (error?: Error, serverInfo?: ServerInfoStatusPayload) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) {
+          if (this.directUpgradeTransport === transport) {
+            this.directUpgradeTransport = null;
+          }
+          try {
+            transport.close(1000, "Direct upgrade probe failed");
+          } catch {
+            // no-op
+          }
+          reject(error);
+          return;
+        }
+        if (serverInfo) resolve({ transport, serverInfo });
+      };
+      this.cancelDirectUpgradeProbe = () => finish(new Error("Direct upgrade superseded"));
+
+      cleanups.push(
+        transport.onOpen(() => {
+          if (generation !== this.directUpgradeGeneration) {
+            finish(new Error("Direct upgrade superseded"));
+            return;
+          }
+          try {
+            transport.send(JSON.stringify(this.createHelloMessage()));
+          } catch (error) {
+            finish(error instanceof Error ? error : new Error(String(error)));
+          }
+        }),
+        transport.onMessage((data) => {
+          const serverInfo = readServerInfoTransportMessage(data, this.codec);
+          if (!serverInfo) return;
+          if (serverInfo.serverId !== this.lastServerInfoMessage?.serverId)
+            finish(new Error("Direct candidate belongs to a different host"));
+          else finish(undefined, serverInfo);
+        }),
+        transport.onClose((event) => {
+          finish(new Error(describeTransportClose(event)));
+        }),
+        transport.onError((event) => {
+          finish(new Error(describeTransportError(event)));
+        }),
+      );
+      this.directUpgradeCleanup = cleanups;
+    });
+  }
+
+  private activateDirectUpgradeTransport(
+    transport: DaemonTransport,
+    candidate: string,
+    serverInfo: ServerInfoStatusPayload,
+  ): void {
+    const previousTransport = this.transport;
+    if (!previousTransport || this.connectionState.status !== "connected") {
+      transport.close(1000, "Relay transport unavailable");
+      return;
+    }
+
+    this.directUpgradeTransport = null;
+    this.directUpgradeCleanup = [];
+    this.cleanupTransport();
+    this.owned.disconnected();
+    this.syncStores.disconnected();
+    this.diffStreams.disconnected();
+    this.providerSnapshotUpdates.clear();
+    this.clearWaiters(this.unavailableError(), true);
+    this.terminalStreams.clearSlots();
+    this.transport = transport;
+    this.attachFrameTransport(transport);
+    this.applyServerInfo(serverInfo);
+    this.usingDirectUpgradeTransport = true;
+    this.updateConnectionTransport({
+      type: "direct",
+      endpoint: formatConnectionTransportEndpoint(candidate),
+      e2ee: true,
+      upgradedFromRelay: true,
+    });
+    let failed = false;
+    const fallbackToRelay = (reason: string, event: string) => {
+      if (failed) return;
+      failed = true;
+      this.usingDirectUpgradeTransport = false;
+      this.scheduleReconnect({
+        reason,
+        event,
+        reasonCode: "direct_transport_lost",
+      });
+    };
+    this.transportCleanup = [
+      transport.onClose((event) => {
+        fallbackToRelay(describeTransportClose(event), "DIRECT_TRANSPORT_CLOSE");
+      }),
+      transport.onError((event) => {
+        fallbackToRelay(describeTransportError(event), "DIRECT_TRANSPORT_ERROR");
+      }),
+      transport.onMessage((data) => this.receiveTransportFrame(transport, data)),
+    ];
+    this.restoreSessionObservations(serverInfo);
+    try {
+      previousTransport.close(1000, "Upgraded to LAN direct E2EE");
+    } catch {
+      // no-op
+    }
+    this.logger.info(
+      { serverId: this.logServerId, clientIdHash: this.logClientIdHash },
+      "Upgraded Relay connection to LAN direct E2EE",
+    );
+  }
+
+  private cancelDirectUpgrade(code = 1001, reason = "Direct upgrade cancelled"): void {
+    this.directUpgradeGeneration += 1;
+    this.cancelDirectUpgradeProbe?.();
+    this.cancelDirectUpgradeProbe = null;
+    for (const cleanup of this.directUpgradeCleanup) {
+      try {
+        cleanup();
+      } catch {
+        // no-op
+      }
+    }
+    this.directUpgradeCleanup = [];
+    if (this.directUpgradeTransport) {
+      try {
+        this.directUpgradeTransport.close(code, reason);
+      } catch {
+        // no-op
+      }
+      this.directUpgradeTransport = null;
+    }
+  }
+
+  private updateConnectionTransport(next: DaemonConnectionTransport | null): void {
+    if (
+      this.connectionTransport?.type === next?.type &&
+      this.connectionTransport?.endpoint === next?.endpoint &&
+      this.connectionTransport?.e2ee === next?.e2ee &&
+      (this.connectionTransport?.type !== "direct" ||
+        next?.type !== "direct" ||
+        this.connectionTransport.upgradedFromRelay === next.upgradedFromRelay)
+    ) {
+      return;
+    }
+    this.connectionTransport = next;
+    for (const listener of this.connectionTransportListeners) {
+      try {
+        listener(next);
+      } catch {
+        // no-op
+      }
+    }
+  }
+
+  private resolveConfiguredConnectionTransport(): DaemonConnectionTransport {
+    const endpoint = formatConnectionTransportEndpoint(this.config.url);
+    const e2ee = this.config.e2ee?.enabled === true;
+    if (isRelayClientWebSocketUrl(this.config.url)) {
+      return { type: "relay", endpoint, e2ee };
+    }
+    return {
+      type: "direct",
+      endpoint,
+      e2ee,
+      upgradedFromRelay: false,
+    };
+  }
 }
 
 function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionConfig {
@@ -9173,6 +10960,10 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     requestId: _requestId,
     labels: _labels,
     metadata: _metadata,
+    assistantId: _assistantId,
+    teamId: _teamId,
+    selectedMcpServerIds: _selectedMcpServerIds,
+    selectedSkillIds: _selectedSkillIds,
     ...overrides
   } = options;
 
@@ -9196,3 +10987,897 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
 }
 
 export type { DiffCompare, DiffState, DiffEntry, ResolvedShas } from "./diff/index.js";
+
+export type DaemonConnectionTransport =
+  | {
+      type: "direct";
+      endpoint: string;
+      e2ee: boolean;
+      upgradedFromRelay: boolean;
+    }
+  | {
+      type: "relay";
+      endpoint: string;
+      e2ee: boolean;
+    };
+
+export type ProjectCreateDirectorylessPayload = ProjectCreateDirectorylessResponse["payload"];
+
+export type ListSecurityRequestHistoryOptions = Omit<
+  SecurityRequestHistoryListRequest,
+  "type" | "requestId"
+> & { requestId?: string };
+
+export type SecurityRequestHistoryListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "security.request_history.list.response" }
+>["payload"];
+
+export type CreateAgentShareOptions = Omit<AgentShareCreateRequest, "type" | "requestId"> & {
+  requestId?: string;
+  includeDetails?: boolean;
+};
+
+export type AgentShareCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.share.create.response" }
+>["payload"];
+
+export type DeleteAgentShareOptions = Omit<AgentShareDeleteRequest, "type" | "requestId"> & {
+  requestId?: string;
+};
+
+export type AgentShareDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.share.delete.response" }
+>["payload"];
+
+export type DeleteSecurityRequestHistoryOptions = Omit<
+  SecurityRequestHistoryDeleteRequest,
+  "type" | "requestId"
+> & { requestId?: string };
+
+export type SecurityRequestHistoryDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "security.request_history.delete.response" }
+>["payload"];
+
+type DaemonClientAccessListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "daemon.client_access.list.response" }
+>["payload"];
+
+type DaemonClientAccessApprovePayload = Extract<
+  SessionOutboundMessage,
+  { type: "daemon.client_access.approve.response" }
+>["payload"];
+
+type DaemonClientAccessSetPausedPayload = Extract<
+  SessionOutboundMessage,
+  { type: "daemon.client_access.set_paused.response" }
+>["payload"];
+
+type DaemonClientAccessDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "daemon.client_access.delete.response" }
+>["payload"];
+
+type DaemonClientAccessHistoryDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "daemon.client_access.history.delete.response" }
+>["payload"];
+
+type DaemonRelayHistoryDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "daemon.relay_history.delete.response" }
+>["payload"];
+
+export interface CreateChatRoomOptions {
+  name: string;
+  purpose?: string | null;
+  requestId?: string;
+}
+
+type ChatCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "chat/create/response" }
+>["payload"];
+
+type ChatListPayload = Extract<SessionOutboundMessage, { type: "chat/list/response" }>["payload"];
+
+export interface InspectChatRoomOptions {
+  room: string;
+  requestId?: string;
+}
+
+type ChatInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "chat/inspect/response" }
+>["payload"];
+
+export interface DeleteChatRoomOptions {
+  room: string;
+  requestId?: string;
+}
+
+type ChatDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "chat/delete/response" }
+>["payload"];
+
+export interface PostChatMessageOptions {
+  room: string;
+  body: string;
+  authorAgentId?: string;
+  replyToMessageId?: string | null;
+  requestId?: string;
+}
+
+type ChatPostPayload = Extract<SessionOutboundMessage, { type: "chat/post/response" }>["payload"];
+
+export interface ReadChatMessagesOptions {
+  room: string;
+  limit?: number;
+  since?: string;
+  authorAgentId?: string;
+  requestId?: string;
+  timeout?: number;
+}
+
+type ChatReadPayload = Extract<SessionOutboundMessage, { type: "chat/read/response" }>["payload"];
+
+export interface WaitForChatMessagesOptions {
+  room: string;
+  afterMessageId?: string | null;
+  timeoutMs?: number;
+  requestId?: string;
+}
+
+type ChatWaitPayload = Extract<SessionOutboundMessage, { type: "chat/wait/response" }>["payload"];
+
+export interface AssistantRequestOptions {
+  requestId?: string;
+}
+
+type AssistantListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "assistant.list.response" }
+>["payload"];
+
+export interface CreateAssistantOptions extends AssistantCreateInput {
+  requestId?: string;
+}
+
+type AssistantCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "assistant.create.response" }
+>["payload"];
+
+export interface UpdateAssistantOptions extends AssistantUpdateInput {
+  requestId?: string;
+}
+
+type AssistantUpdatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "assistant.update.response" }
+>["payload"];
+
+export interface DeleteAssistantOptions {
+  id: string;
+  requestId?: string;
+}
+
+type AssistantDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "assistant.delete.response" }
+>["payload"];
+
+export interface BytedcliLarkAuthRequestOptions {
+  requestId?: string;
+}
+
+export interface LarkChannelRequestOptions {
+  botId?: string;
+  requestId?: string;
+}
+
+type LarkChannelGetStatusPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.get_status.response" }
+>["payload"];
+
+export type MutateLarkRelayQueueInput = Omit<
+  Extract<SessionInboundMessage, { type: "channel.lark.queue.mutate.request" }>,
+  "type" | "requestId"
+> & { requestId?: string };
+
+export type MutateLarkRelayQueueResponse = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.queue.mutate.response" }
+>["payload"];
+
+export interface ApplyLarkBotOptions {
+  name?: string;
+  appId?: string;
+  botId?: string;
+  requestId?: string;
+}
+
+type LarkChannelApplyBotPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.apply_bot.response" }
+>["payload"];
+
+export interface GetLarkBotApplicationOptions {
+  applicationId: string;
+  requestId?: string;
+}
+
+type LarkChannelGetBotApplicationPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.get_bot_application.response" }
+>["payload"];
+
+export type ConfigureLarkChannelOptions = Omit<
+  ConfigureLarkChannelRequest,
+  "type" | "requestId"
+> & {
+  requestId?: string;
+};
+
+type LarkChannelConfigurePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.configure.response" }
+>["payload"];
+
+type LarkChannelTestConnectionPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.test_connection.response" }
+>["payload"];
+
+export interface DeleteLarkBotOptions {
+  botId: string;
+  requestId?: string;
+}
+
+type LarkChannelDeleteBotPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.delete_bot.response" }
+>["payload"];
+
+export interface SetLarkChannelEnabledOptions {
+  botId?: string;
+  enabled: boolean;
+  requestId?: string;
+}
+
+type LarkChannelSetEnabledPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.set_enabled.response" }
+>["payload"];
+
+export interface ApproveLarkPairingOptions {
+  botId?: string;
+  code: string;
+  requestId?: string;
+}
+
+type LarkChannelApprovePairingPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.approve_pairing.response" }
+>["payload"];
+
+export interface RejectLarkPairingOptions {
+  botId?: string;
+  code: string;
+  requestId?: string;
+}
+
+type LarkChannelRejectPairingPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.reject_pairing.response" }
+>["payload"];
+
+export interface RevokeLarkUserOptions {
+  botId?: string;
+  userId: string;
+  requestId?: string;
+}
+
+type LarkChannelRevokeUserPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.revoke_user.response" }
+>["payload"];
+
+export interface ResolveLarkDirectoryUsersOptions {
+  appId: string;
+  emails: string[];
+  requestId?: string;
+}
+
+type LarkDirectoryResolveUsersPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.resolve_users.response" }
+>["payload"];
+
+export interface ResolveLarkDirectoryUserOptions {
+  appId: string;
+  openId: string;
+  requestId?: string;
+}
+
+type LarkDirectoryResolveUserPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.resolve_user.response" }
+>["payload"];
+
+export interface ResolveLarkDirectoryChatsOptions {
+  appId: string;
+  query: string;
+  requestId?: string;
+}
+
+type LarkDirectoryResolveChatsPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.resolve_chats.response" }
+>["payload"];
+
+export interface UpdateLarkDirectoryUserOptions {
+  appId: string;
+  openId: string;
+  displayName: string | null;
+  email: string | null;
+  requestId?: string;
+}
+
+type LarkDirectoryUpdateUserPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.update_user.response" }
+>["payload"];
+
+export interface CreateLarkDirectoryUserOptions {
+  appId: string;
+  openId: string;
+  displayName: string | null;
+  email: string | null;
+  requestId?: string;
+}
+
+type LarkDirectoryCreateUserPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.create_user.response" }
+>["payload"];
+
+export interface DeleteLarkDirectoryUsersOptions {
+  appId: string;
+  openIds: string[];
+  requestId?: string;
+}
+
+type LarkDirectoryDeleteUsersPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.delete_users.response" }
+>["payload"];
+
+export interface ClearLarkDirectoryFirstMessagesOptions {
+  appId: string;
+  requestId?: string;
+}
+
+type LarkDirectoryClearFirstMessagesPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.clear_first_messages.response" }
+>["payload"];
+
+export interface ScanLarkDirectoryPrivateUsersOptions extends LarkDirectoryPrivateUserScanRange {
+  appId: string;
+  requestId?: string;
+}
+
+type LarkDirectoryScanPrivateUsersPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.scan_private_users.response" }
+>["payload"];
+
+export interface ScanLarkDirectoryGroupUsersOptions {
+  appId: string;
+  chatId: string;
+  lookbackMinutes: number;
+  startTime?: number;
+  endTime?: number;
+  requestId?: string;
+}
+
+type LarkDirectoryScanGroupUsersPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.scan_group_users.response" }
+>["payload"];
+
+export interface AddLarkDirectoryPrivateUserOptions {
+  appId: string;
+  openId: string;
+  displayName: string | null;
+  firstMessageContent: string;
+  firstMessageAt: string;
+  requestId?: string;
+}
+
+type LarkDirectoryAddPrivateUserPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.directory.add_private_user.response" }
+>["payload"];
+
+export interface LarkUserOAuthGetStatusOptions {
+  appId: string;
+  requestId?: string;
+}
+
+type LarkUserOAuthGetStatusPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.user_oauth.get_status.response" }
+>["payload"];
+
+export interface LarkUserOAuthVerifyOptions {
+  appId: string;
+  requestId?: string;
+}
+
+type LarkUserOAuthVerifyPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.user_oauth.verify.response" }
+>["payload"];
+
+export interface LarkUserOAuthStartOptions {
+  appId: string;
+  redirectUri: string;
+  requestId?: string;
+}
+
+type LarkUserOAuthStartPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.user_oauth.start.response" }
+>["payload"];
+
+export interface LarkUserOAuthCompleteOptions {
+  appId: string;
+  codeOrCallbackUrl: string;
+  state: string;
+  requestId?: string;
+}
+
+type LarkUserOAuthCompletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.user_oauth.complete.response" }
+>["payload"];
+
+export interface LarkUserOAuthDisconnectOptions {
+  appId: string;
+  requestId?: string;
+}
+
+type LarkUserOAuthDisconnectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.user_oauth.disconnect.response" }
+>["payload"];
+
+type LarkReminderListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.reminder.list.response" }
+>["payload"];
+
+export interface CreateLarkReminderOptions extends LarkReminderCreateInput {
+  requestId?: string;
+}
+
+type LarkReminderCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.reminder.create.response" }
+>["payload"];
+
+export interface UpdateLarkReminderOptions extends LarkReminderUpdateInput {
+  reminderId: string;
+  requestId?: string;
+}
+
+type LarkReminderUpdatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.reminder.update.response" }
+>["payload"];
+
+export interface SetLarkReminderEnabledOptions {
+  reminderId: string;
+  enabled: boolean;
+  requestId?: string;
+}
+
+type LarkReminderSetEnabledPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.reminder.set_enabled.response" }
+>["payload"];
+
+export interface DeleteLarkReminderOptions {
+  reminderId: string;
+  requestId?: string;
+}
+
+type LarkReminderDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.reminder.delete.response" }
+>["payload"];
+
+type LarkSubstituteModeListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute.list.response" }
+>["payload"];
+
+export interface CreateLarkSubstituteModeOptions extends LarkSubstituteModeCreateInput {
+  requestId?: string;
+}
+
+type LarkSubstituteModeCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute.create.response" }
+>["payload"];
+
+export interface UpdateLarkSubstituteModeOptions {
+  modeId: string;
+  mode: LarkSubstituteModeUpdateInput;
+  requestId?: string;
+}
+
+type LarkSubstituteModeUpdatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute.update.response" }
+>["payload"];
+
+export interface SetLarkSubstituteModeEnabledOptions {
+  modeId: string;
+  enabled: boolean;
+  requestId?: string;
+}
+
+type LarkSubstituteModeSetEnabledPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute.set_enabled.response" }
+>["payload"];
+
+export interface DeleteLarkSubstituteModeOptions {
+  modeId: string;
+  requestId?: string;
+}
+
+type LarkSubstituteModeDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute.delete.response" }
+>["payload"];
+
+export interface ReplyLarkSubstituteOptions {
+  agentId: string;
+  text: string;
+  requestId?: string;
+}
+
+type LarkSubstituteReplyPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute.reply.response" }
+>["payload"];
+
+export interface ListLarkSubstituteTasksOptions {
+  modeId?: string;
+  requestId?: string;
+}
+
+type LarkSubstituteTaskListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute_task.list.response" }
+>["payload"];
+
+export interface ScanLarkSubstituteTasksOptions {
+  modeId?: string;
+  scanRange?: LarkSubstituteTaskScanRange;
+  requestId?: string;
+}
+
+type LarkSubstituteTaskScanPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute_task.scan.response" }
+>["payload"];
+
+export interface PauseLarkSubstituteTasksOptions {
+  modeId?: string;
+  taskIds: string[];
+  requestId?: string;
+}
+
+type LarkSubstituteTaskPausePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute_task.pause.response" }
+>["payload"];
+
+export interface RetryLarkSubstituteTasksOptions {
+  modeId?: string;
+  taskIds: string[];
+  requestId?: string;
+}
+
+type LarkSubstituteTaskRetryPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute_task.retry.response" }
+>["payload"];
+
+export interface DeleteLarkSubstituteTasksOptions {
+  modeId?: string;
+  taskIds: string[];
+  requestId?: string;
+}
+
+type LarkSubstituteTaskDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.substitute_task.delete.response" }
+>["payload"];
+
+type LarkGroupMessageProcessorListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor.list.response" }
+>["payload"];
+
+export interface CreateLarkGroupMessageProcessorOptions extends LarkGroupMessageProcessorCreateInput {
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorCreatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor.create.response" }
+>["payload"];
+
+export interface UpdateLarkGroupMessageProcessorOptions {
+  processorId: string;
+  processor: LarkGroupMessageProcessorUpdateInput;
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorUpdatePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor.update.response" }
+>["payload"];
+
+export interface SetLarkGroupMessageProcessorEnabledOptions {
+  processorId: string;
+  enabled: boolean;
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorSetEnabledPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor.set_enabled.response" }
+>["payload"];
+
+export interface DeleteLarkGroupMessageProcessorOptions {
+  processorId: string;
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor.delete.response" }
+>["payload"];
+
+export interface ListLarkGroupMessageProcessorTasksOptions {
+  processorId: string;
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorTaskListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor_task.list.response" }
+>["payload"];
+
+export interface ScanLarkGroupMessageProcessorTasksOptions {
+  processorId: string;
+  scanRange?: LarkGroupMessageProcessorTaskScanRange;
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorTaskScanPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor_task.scan.response" }
+>["payload"];
+
+export interface PauseLarkGroupMessageProcessorTasksOptions {
+  processorId: string;
+  taskIds: string[];
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorTaskPausePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor_task.pause.response" }
+>["payload"];
+
+export interface RetryLarkGroupMessageProcessorTasksOptions {
+  processorId: string;
+  taskIds: string[];
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorTaskRetryPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor_task.retry.response" }
+>["payload"];
+
+export interface DeleteLarkGroupMessageProcessorTasksOptions {
+  processorId: string;
+  taskIds: string[];
+  requestId?: string;
+}
+
+type LarkGroupMessageProcessorTaskDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.group_processor_task.delete.response" }
+>["payload"];
+
+type WorkflowListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workflow/list/response" }
+>["payload"];
+
+export interface InspectWorkflowOptions {
+  scriptPath: string;
+  requestId?: string;
+}
+
+type WorkflowInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workflow/inspect/response" }
+>["payload"];
+
+export interface RunWorkflowOptions {
+  scriptPath: string;
+  inputPayload: string;
+  workspaceId?: string;
+  projectId?: string;
+  targetNodeId?: string;
+  targetInputMode?: import("@getpaseo/protocol/workflow/types").WorkflowTargetInputMode;
+  requestId?: string;
+}
+
+type WorkflowRunPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workflow/run/response" }
+>["payload"];
+
+export interface GetWorkflowRunOptions {
+  runId: string;
+  requestId?: string;
+}
+
+type WorkflowGetRunPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workflow/get-run/response" }
+>["payload"];
+
+export interface CancelWorkflowRunOptions {
+  runId: string;
+  requestId?: string;
+}
+
+type WorkflowCancelRunPayload = Extract<
+  SessionOutboundMessage,
+  { type: "workflow/cancel-run/response" }
+>["payload"];
+
+export interface SaveWorkflowOptions {
+  scriptPath?: string;
+  fileName?: string;
+  script: import("@getpaseo/protocol/workflow/types").WorkflowScript;
+  requestId?: string;
+}
+
+type WorkflowSavePayload = Extract<
+  SessionOutboundMessage,
+  { type: "workflow/save/response" }
+>["payload"];
+
+export interface DeleteWorkflowOptions {
+  scriptPath: string;
+  requestId?: string;
+}
+
+type WorkflowDeletePayload = Extract<
+  SessionOutboundMessage,
+  { type: "workflow/delete/response" }
+>["payload"];
+
+export interface RunLoopOptions {
+  prompt: string;
+  cwd: string;
+  provider?: string;
+  model?: string;
+  modeId?: string;
+  verifierProvider?: string;
+  verifierModel?: string;
+  verifierModeId?: string;
+  verifyPrompt?: string | null;
+  verifyChecks?: string[];
+  name?: string | null;
+  sleepMs?: number;
+  maxIterations?: number;
+  maxTimeMs?: number;
+  requestId?: string;
+}
+
+type LoopRunPayload = Extract<SessionOutboundMessage, { type: "loop/run/response" }>["payload"];
+
+type LoopListPayload = Extract<SessionOutboundMessage, { type: "loop/list/response" }>["payload"];
+
+export interface InspectLoopOptions {
+  id: string;
+  requestId?: string;
+}
+
+type LoopInspectPayload = Extract<
+  SessionOutboundMessage,
+  { type: "loop/inspect/response" }
+>["payload"];
+
+export interface LoopLogsOptions {
+  id: string;
+  afterSeq?: number;
+  requestId?: string;
+}
+
+type LoopLogsPayload = Extract<SessionOutboundMessage, { type: "loop/logs/response" }>["payload"];
+
+export interface StopLoopOptions {
+  id: string;
+  requestId?: string;
+}
+
+type LoopStopPayload = Extract<SessionOutboundMessage, { type: "loop/stop/response" }>["payload"];
+
+function redactDirectCandidate(candidate: string): string {
+  try {
+    const url = new URL(candidate);
+    url.search = "";
+    return url.toString();
+  } catch {
+    return "invalid";
+  }
+}
+
+function readServerInfoTransportMessage(
+  data: unknown,
+  codec: DaemonProtocolCodec,
+): ServerInfoStatusPayload | null {
+  const rawData =
+    data && typeof data === "object" && "data" in data ? (data as { data: unknown }).data : data;
+  const payload = decodeMessageData(rawData);
+  if (!payload) return null;
+  try {
+    const parsed = codec.validateOutbound(JSON.parse(payload) as unknown);
+    return parsed.success && parsed.data.type === "session" && parsed.data.message.type === "status"
+      ? codec.parseServerInfo(parsed.data.message.payload)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatConnectionTransportEndpoint(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.origin !== "null") {
+      return url.origin;
+    }
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return value;
+  }
+}
+
+type ConfigureLarkChannelRequest = Extract<
+  SessionInboundMessage,
+  { type: "channel.lark.configure.request" }
+>;

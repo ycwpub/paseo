@@ -100,7 +100,8 @@ export class LegacySubscriptions {
         receive: (value) => {
           if (value.type !== "subscribe_checkout_diff_response") return value;
           if (value.payload.requestId !== message.requestId) return value;
-          return { ...value, type: "checkout.diff.get.response" };
+          const { subscriptionId: _subscriptionId, ...payload } = value.payload;
+          return { ...value, type: "checkout.diff.get.response", payload };
         },
         finish: () => this.send({ type: "unsubscribe_checkout_diff_request", subscriptionId }),
       };

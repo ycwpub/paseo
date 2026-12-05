@@ -938,31 +938,55 @@ test("resubscribes checkout diff streams after reconnect", async () => {
     transportFactory: () => mock.transport,
   });
   clients.push(client);
-  const internal = client as unknown as {
-    checkoutDiffSubscriptions: Map<
-      string,
-      {
-        cwd: string;
-        compare: {
-          mode: "uncommitted" | "base";
-          baseRef?: string;
-        };
-      }
-    >;
-  };
-  internal.checkoutDiffSubscriptions.set("checkout-sub-1", {
-    cwd: "/tmp/project",
-    compare: { mode: "base", baseRef: "main" },
-  });
   const connectPromise = client.connect();
   mock.triggerOpen();
   await connectPromise;
+  const subscription = client.observeCheckoutDiff("/tmp/project", {
+    mode: "base",
+    baseRef: "main",
+  });
+  const initialRequest = parseSentFrame(mock.sent[0]);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "subscribe_checkout_diff_response",
+      payload: {
+        subscriptionId: initialRequest.subscriptionId,
+        requestId: initialRequest.requestId,
+        cwd: "/tmp/project",
+        files: [],
+        error: null,
+      },
+    }),
+  );
+  await subscription.ready;
+  mock.triggerClose({ code: 1001, reason: "Daemon restarting" });
+  const reconnect = client.connect();
+  mock.triggerOpen();
+  await reconnect;
   expect(mock.sent).toHaveLength(1);
   const request = parseSentFrame(mock.sent[0]);
   expect(request.type).toBe("subscribe_checkout_diff_request");
-  expect(request.subscriptionId).toBe("checkout-sub-1");
+  expect(request.subscriptionId).not.toBe(initialRequest.subscriptionId);
+  expect(z.string().parse(request.subscriptionId).length).toBeGreaterThan(0);
   expect(request.cwd).toBe("/tmp/project");
   expect(request.compare).toEqual({ mode: "base", baseRef: "main" });
   expect(typeof request.requestId).toBe("string");
   expect(z.string().parse(request.requestId).length).toBeGreaterThan(0);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "subscribe_checkout_diff_response",
+      payload: {
+        subscriptionId: request.subscriptionId,
+        requestId: request.requestId,
+        cwd: "/tmp/project",
+        files: [],
+        error: null,
+      },
+    }),
+  );
+  await subscription.release();
+  expect(parseSentFrame(mock.sent.at(-1))).toMatchObject({
+    type: "unsubscribe_checkout_diff_request",
+    subscriptionId: request.subscriptionId,
+  });
 });

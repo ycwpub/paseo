@@ -70,6 +70,18 @@ describe("paseo config file substrate", () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it("treats a file used as a project root as having no config", async () => {
+    const fileRoot = join(tempDir, "regular-file");
+    writeFileSync(fileRoot, "not a directory");
+    expect(await readPaseoConfigForEdit(fileRoot)).toEqual({
+      ok: true,
+      config: null,
+      revision: null,
+    });
+    expect(await statPaseoConfigPath(fileRoot)).toBeNull();
+    expect(await readPaseoConfig(fileRoot)).toEqual({ ok: true, config: null });
+  });
+
   it("rejects an oversized config before parsing its otherwise valid JSON", async () => {
     writeFileSync(
       join(tempDir, "paseo.json"),

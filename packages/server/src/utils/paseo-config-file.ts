@@ -69,7 +69,9 @@ export function readPaseoConfigJson(repoRoot: string): Promise<unknown> {
   return readPaseoConfigJsonFile(resolvePaseoConfigPath(repoRoot));
 }
 
-export async function readPaseoConfigFileForEdit(configPath: string): Promise<ReadPaseoConfigForEditResult> {
+export async function readPaseoConfigFileForEdit(
+  configPath: string,
+): Promise<ReadPaseoConfigForEditResult> {
   try {
     return (await projectConfig.read(configPath)).edit;
   } catch {
@@ -122,7 +124,8 @@ async function inspect(configPath: string): Promise<Stats | null> {
   try {
     return await stat(configPath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw error;
   }
 }
@@ -213,14 +216,19 @@ class ProjectConfigOwner {
   private readonly filesystemOperations = pLimit(2);
   private readonly pendingAliases = new Map<string, Promise<string>>();
   private readonly snapshots = new Map<string, Snapshot>();
-  private readonly pending = new Map<string, { kind: "read" | "write"; promise: Promise<unknown> }>();
+  private readonly pending = new Map<
+    string,
+    { kind: "read" | "write"; promise: Promise<unknown> }
+  >();
 
   async resolveRoot(repoRoot: string, activeRoots: Set<string>): Promise<string | null> {
     const root = resolve(repoRoot);
     if (activeRoots.has(root)) return root;
     let pending = this.pendingAliases.get(root);
     if (!pending) {
-      pending = this.filesystemOperations(() => realpath(root)).finally(() => this.pendingAliases.delete(root));
+      pending = this.filesystemOperations(() => realpath(root)).finally(() =>
+        this.pendingAliases.delete(root),
+      );
       this.pendingAliases.set(root, pending);
     }
     try {
@@ -231,7 +239,11 @@ class ProjectConfigOwner {
     }
   }
 
-  private async serialized<T>(path: string, kind: "read" | "write", operation: () => Promise<T>): Promise<T> {
+  private async serialized<T>(
+    path: string,
+    kind: "read" | "write",
+    operation: () => Promise<T>,
+  ): Promise<T> {
     const previous = this.pending.get(path);
     if (kind === "read" && previous?.kind === "read") return previous.promise as Promise<T>;
     const next = (async () => {
@@ -249,7 +261,8 @@ class ProjectConfigOwner {
   private remember(path: string, snapshot: Snapshot): Snapshot {
     this.snapshots.delete(path);
     this.snapshots.set(path, snapshot);
-    if (this.snapshots.size > MAX_SNAPSHOTS) this.snapshots.delete(this.snapshots.keys().next().value!);
+    if (this.snapshots.size > MAX_SNAPSHOTS)
+      this.snapshots.delete(this.snapshots.keys().next().value!);
     return snapshot;
   }
 
@@ -302,11 +315,14 @@ class ProjectConfigOwner {
     }
     const validated = json === null ? null : await validateConfig(json);
     const parsed = validated?.edit ?? null;
-    const edit: ReadPaseoConfigForEditResult = parsed === null
-      ? { ok: true, config: null, revision: null }
-      : parsed.success
-        ? { ok: true, config: parsed.data, revision: stats ? revision(stats) : null }
-        : { ok: false, error: { code: "invalid_project_config" } };
+    let edit: ReadPaseoConfigForEditResult;
+    if (parsed === null) {
+      edit = { ok: true, config: null, revision: null };
+    } else if (parsed.success) {
+      edit = { ok: true, config: parsed.data, revision: stats ? revision(stats) : null };
+    } else {
+      edit = { ok: false, error: { code: "invalid_project_config" } };
+    }
     return this.remember(path, {
       fingerprint: key,
       edit,
@@ -326,8 +342,12 @@ class ProjectConfigOwner {
       const { edit: parsed, runtime } = validated;
       if (!parsed.success) return { ok: false, error: { code: "invalid_project_config" } };
       const content = `${JSON.stringify(parsed.data, null, 2)}\n`;
-      if (Buffer.byteLength(content) > MAX_PASEO_CONFIG_BYTES) return { ok: false, error: { code: "invalid_project_config" } };
-      const tempPath = join(dirname(path), `.${PASEO_CONFIG_FILE_NAME}.${process.pid}.${randomUUID()}.tmp`);
+      if (Buffer.byteLength(content) > MAX_PASEO_CONFIG_BYTES)
+        return { ok: false, error: { code: "invalid_project_config" } };
+      const tempPath = join(
+        dirname(path),
+        `.${PASEO_CONFIG_FILE_NAME}.${process.pid}.${randomUUID()}.tmp`,
+      );
       try {
         await writeFile(tempPath, content, { flag: "wx" });
         const savedStats = await stat(tempPath);
@@ -356,7 +376,10 @@ class ProjectConfigOwner {
 
 const projectConfig = new ProjectConfigOwner();
 
-export function resolveProjectConfigRoot(repoRoot: string, activeRoots: Set<string>): Promise<string | null> {
+export function resolveProjectConfigRoot(
+  repoRoot: string,
+  activeRoots: Set<string>,
+): Promise<string | null> {
   return projectConfig.resolveRoot(repoRoot, activeRoots);
 }
 

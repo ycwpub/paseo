@@ -1,4 +1,5 @@
-export const HelperInstallOpcode = { Output: 0x30, Input: 0x31, Resize: 0x32 } as const;
+// 0x30/0x31 belong to host routing and compression; 0x40–0x4f belong to diff revisions.
+export const HelperInstallOpcode = { Output: 0x50, Input: 0x51, Resize: 0x52 } as const;
 export type HelperInstallOpcode = (typeof HelperInstallOpcode)[keyof typeof HelperInstallOpcode];
 export interface HelperInstallFrame {
   opcode: HelperInstallOpcode;

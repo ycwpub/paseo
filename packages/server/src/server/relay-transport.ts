@@ -6,10 +6,8 @@ import {
   type RelayDeviceType,
 } from "@getpaseo/protocol/relay-endpoint-config";
 import type { ExternalSocketMetadata } from "./websocket-server.js";
-import {
-  wrapDaemonEncryptedWebSocket,
-  type EncryptedWebSocketLike,
-} from "./encrypted-websocket.js";
+import type { EncryptedWebSocketLike } from "./encrypted-websocket.js";
+import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
 
 export interface RelayTransportOptions {
   logger: pino.Logger;
@@ -20,6 +18,7 @@ export interface RelayTransportOptions {
   serverHostname?: string;
   serverDeviceType?: RelayDeviceType;
   daemonKeyPair?: KeyPair;
+  requireProtectedMode?: () => boolean;
   onPairingBaseUrl?: (pairingBaseUrl: string) => void;
   createWebSocket?: RelayWebSocketFactory;
   namespaceConnectionIds?: boolean;
@@ -163,6 +162,7 @@ export function startRelayTransport({
   serverHostname,
   serverDeviceType,
   daemonKeyPair,
+  requireProtectedMode = () => true,
   onPairingBaseUrl,
   createWebSocket = createDefaultRelayWebSocket,
   namespaceConnectionIds = false,
@@ -457,6 +457,7 @@ export function startRelayTransport({
           relayLogger.child({ connectionId }),
           attachSocket,
           externalMetadata,
+          requireProtectedMode,
         );
       } else {
         void attachSocket(socket, externalMetadata);
@@ -490,16 +491,12 @@ async function attachEncryptedSocket(
   logger: pino.Logger,
   attachSocket: (ws: RelaySocketLike, metadata?: ExternalSocketMetadata) => Promise<void>,
   metadata?: ExternalSocketMetadata,
+  requireProtectedMode: () => boolean = () => true,
 ): Promise<void> {
-  try {
-    const encryptedSocket = await wrapDaemonEncryptedWebSocket(socket, daemonKeyPair, logger);
-    await attachSocket(encryptedSocket, metadata);
-  } catch (error) {
-    logger.warn({ err: error }, "relay_e2ee_handshake_failed");
-    try {
-      socket.close(1011, "E2EE handshake failed");
-    } catch {
-      // ignore
-    }
-  }
+  await admitSecuredRelaySocket(
+    socket,
+    { daemonKeyPair, logger, requireProtectedMode },
+    ({ socket: securedSocket, securityMode }) =>
+      attachSocket(securedSocket, { ...metadata, transport: "relay", securityMode }),
+  );
 }

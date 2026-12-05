@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import pino from "pino";
+import {
+  exportPublicKey,
+  generateKeyPair,
+  openClientSecureChannel,
+  type Transport,
+} from "@getpaseo/relay/e2ee";
 import { startRelayTransport } from "./relay-transport";
 
 function createMockLogger() {
@@ -142,6 +148,55 @@ describe("relay-transport control lifecycle", () => {
     await Promise.all(controllers.map((controller) => controller.stop()));
     controllers.length = 0;
     vi.useRealTimers();
+  });
+
+  test("attaches relay sessions with the negotiated protected security mode", async () => {
+    const daemonKeyPair = await generateKeyPair();
+    let resolveAttachment!: (metadata: unknown) => void;
+    const attached = new Promise<unknown>((resolve) => {
+      resolveAttachment = resolve;
+    });
+    const controller = startRelayTransport({
+      logger: pino({ level: "silent" }),
+      attachSocket: async (_socket, metadata) => resolveAttachment(metadata),
+      relayEndpoint: "relay.paseo.sh:443",
+      relayUseTls: true,
+      serverId: "srv_protected",
+      daemonKeyPair,
+      requireProtectedMode: () => true,
+      createWebSocket: relay.createWebSocket,
+    });
+    controllers.push(controller);
+    const control = relay.sockets[0];
+    control.open();
+    control.message(JSON.stringify({ type: "sync", connectionIds: ["protected-peer"] }));
+    const socket = relay.sockets[1];
+    socket.open();
+    const clientTransport: Transport = {
+      send: (data) => socket.message(data, data instanceof ArrayBuffer),
+      close: () => undefined,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+    socket.onSend = (data) => {
+      clientTransport.onmessage?.({
+        data: data instanceof Uint8Array ? data.slice().buffer : data,
+        isBinary: data instanceof ArrayBuffer || data instanceof Uint8Array,
+      });
+    };
+    const channel = await openClientSecureChannel(clientTransport, {
+      daemonPublicKeyB64: await exportPublicKey(daemonKeyPair.publicKey),
+    });
+    try {
+      await expect(attached).resolves.toMatchObject({
+        transport: "relay",
+        securityMode: "protected",
+        relayConnectionId: "protected-peer",
+      });
+    } finally {
+      channel.close();
+    }
   });
 
   test("logs relay_control_connected only after first valid control message", () => {

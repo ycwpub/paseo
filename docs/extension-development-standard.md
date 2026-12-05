@@ -390,6 +390,9 @@ replacement, actual namespace/credential validation, and dynamic discovery witho
 Success preserves the proxy draft and never enables it automatically. The protocol/client/session
 and WebSocket wiring, server resource staging, packaging regression tests, and Host UI are one
 feature; do not restore deb/rpm helper permission hooks or add these operations to Agent MCP.
+Authorization frames use the independent `0x50–0x52` range. Host routing (`0x30`),
+compression (`0x31`), and diff revisions (`0x40–0x4f`) must remain disjoint; both the
+client and daemon must use the same protocol package when changing this transport.
 
 macOS external proxy enforcement uses the feature-owned Seatbelt process resolver, actual kernel
 capability probe and adapter. Keep the shared spawn/PTY wiring thin. Agent creation, resume, import,

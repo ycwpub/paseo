@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { HOST_ROUTE_OPCODE } from "../binary-frames/host-route.js";
+import { DiffOpcode } from "../binary-frames/diff.js";
 import {
   decodeHelperInstallFrame,
   encodeHelperInstallFrame,
@@ -8,6 +10,13 @@ import {
 const taskId = "a128d136-6bb9-4315-ad92-79ce339bc1b0";
 
 describe("helper authorization binary transport", () => {
+  test("keeps authorization frames separate from host routing, compression and diff frames", () => {
+    const reserved = new Set<number>([HOST_ROUTE_OPCODE, 0x31, ...Object.values(DiffOpcode)]);
+    for (const opcode of Object.values(HelperInstallOpcode)) {
+      expect(reserved.has(opcode)).toBe(false);
+    }
+  });
+
   test("roundtrips terminal input with installation identity", () => {
     const frame = encodeHelperInstallFrame({
       opcode: HelperInstallOpcode.Input,

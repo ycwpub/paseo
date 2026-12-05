@@ -38,6 +38,7 @@ export const LarkSubstituteTaskSchema = z.object({
   senderOpenId: z.string().nullable(),
   senderName: z.string().nullable(),
   content: z.string(),
+  rawMessage: z.record(z.string(), z.unknown()).nullable().optional(),
   status: LarkSubstituteTaskStatusSchema,
   scheduledAt: z.string().nullable(),
   startedAt: z.string().nullable(),

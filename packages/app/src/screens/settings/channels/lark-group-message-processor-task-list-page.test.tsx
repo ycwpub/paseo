@@ -75,7 +75,13 @@ vi.mock("./use-lark-group-message-processor-tasks", () => ({
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: confirm }));
 vi.mock("./lark-task-message-content", () => ({
-  LarkTaskMessageContent: ({ content }: { content: string }) => <span>{content}</span>,
+  LarkTaskMessageContent: ({
+    content,
+    rawMessage,
+  }: {
+    content: string;
+    rawMessage?: Record<string, unknown> | null;
+  }) => <span data-raw-message={JSON.stringify(rawMessage)}>{content}</span>,
 }));
 vi.mock("@/components/ui/button", () => ({
   Button: ({
@@ -171,6 +177,14 @@ afterEach(() => {
 });
 
 describe("群消息处理任务批量选择", () => {
+  test("将原始消息 JSON 传给消息展示组件", () => {
+    const rawMessage = { message_id: "om_card", content: '{"elements":[]}' };
+    taskState.tasks = [{ ...task("card", "pending"), rawMessage }];
+    render(page());
+    expect(screen.getByText("消息 card").getAttribute("data-raw-message")).toBe(
+      JSON.stringify(rawMessage),
+    );
+  });
   test("支持全选、单项取消与取消全选", () => {
     taskState.tasks = [task("pending", "pending"), task("failed", "failed", "scan")];
     render(page());

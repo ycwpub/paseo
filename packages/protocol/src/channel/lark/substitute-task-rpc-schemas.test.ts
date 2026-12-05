@@ -32,6 +32,24 @@ const task = {
 };
 
 describe("Lark substitute task RPC schemas", () => {
+  it("retains original JSON in task responses and accepts missing or null JSON", () => {
+    const rawMessage = {
+      message_id: "om_message",
+      content: '{"text":"  original  "}',
+      mentions: [],
+    };
+    const response = LarkSubstituteTaskListResponseSchema.parse({
+      type: "channel.lark.substitute_task.list.response",
+      payload: {
+        requestId: "req_raw",
+        tasks: [{ ...task, rawMessage }, task, { ...task, rawMessage: null }],
+        error: null,
+      },
+    });
+    expect(response.payload.tasks[0]?.rawMessage).toEqual(rawMessage);
+    expect(response.payload.tasks[1]?.rawMessage).toBeUndefined();
+    expect(response.payload.tasks[2]?.rawMessage).toBeNull();
+  });
   it("parses task lists with source and lifecycle state", () => {
     const response = LarkSubstituteTaskListResponseSchema.parse({
       type: "channel.lark.substitute_task.list.response",

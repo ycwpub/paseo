@@ -43,6 +43,7 @@ export interface EnqueueLarkSubstituteTaskInput {
   senderOpenId: string | null;
   senderName: string | null;
   content: string;
+  rawMessage?: LarkSubstituteTask["rawMessage"];
   scheduledAt: string | null;
 }
 
@@ -58,11 +59,25 @@ export interface RecordLarkSubstituteTaskFailureInput {
   senderOpenId?: string | null;
   senderName?: string | null;
   content?: string | null;
+  rawMessage?: LarkSubstituteTask["rawMessage"];
   error: string;
 }
 
 function cloneTask(task: LarkSubstituteTask): LarkSubstituteTask {
   return LarkSubstituteTaskSchema.parse(JSON.parse(JSON.stringify(task)));
+}
+
+function resolveFailureRawMessage({
+  rawMessage,
+  existing,
+  messageId,
+}: {
+  rawMessage: LarkSubstituteTask["rawMessage"];
+  existing: LarkSubstituteTask;
+  messageId: string;
+}): LarkSubstituteTask["rawMessage"] {
+  if (rawMessage !== undefined) return structuredClone(rawMessage);
+  return existing.messageId === messageId ? existing.rawMessage : null;
 }
 
 export class LarkSubstituteTaskStore {
@@ -135,6 +150,7 @@ export class LarkSubstituteTaskStore {
       const updated = LarkSubstituteTaskSchema.parse({
         ...current,
         ...input,
+        rawMessage: structuredClone(input.rawMessage ?? null),
         failureStage: null,
         error: null,
         updatedAt: now,
@@ -146,6 +162,7 @@ export class LarkSubstituteTaskStore {
     }
     const task = LarkSubstituteTaskSchema.parse({
       ...input,
+      rawMessage: structuredClone(input.rawMessage),
       id: randomUUID(),
       status: "pending",
       startedAt: null,
@@ -218,6 +235,7 @@ export class LarkSubstituteTaskStore {
         senderOpenId: input.senderOpenId ?? existing.senderOpenId,
         senderName: input.senderName ?? existing.senderName,
         content: input.content?.trim() || existing.content,
+        rawMessage: resolveFailureRawMessage({ rawMessage: input.rawMessage, existing, messageId }),
         status: "failed",
         scheduledAt: null,
         completedAt: now,
@@ -240,6 +258,7 @@ export class LarkSubstituteTaskStore {
       senderOpenId: input.senderOpenId ?? null,
       senderName: input.senderName ?? null,
       content: input.content?.trim() || this.failureContent(input.stage),
+      rawMessage: structuredClone(input.rawMessage),
       status: "failed",
       scheduledAt: null,
       startedAt: null,

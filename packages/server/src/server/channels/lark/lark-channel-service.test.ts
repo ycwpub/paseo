@@ -1589,6 +1589,10 @@ describe("LarkChannelService", () => {
 
   test("creates one group-processor task for a human message and replies in its topic", async () => {
     const harness = createHarness();
+    const rawMessage = {
+      message_id: "om_group_processor",
+      content: '{"text":"请问发布失败如何排查？"}',
+    };
     const processor = harness.service.createGroupMessageProcessor({
       name: "研发群自动答疑",
       enabled: true,
@@ -1610,6 +1614,7 @@ describe("LarkChannelService", () => {
 
     await harness.service.handleIncomingEvent(harness.botId, {
       eventId: "evt_group_processor",
+      rawMessage,
       messageId: "om_group_processor",
       chatId: "oc_1",
       chatType: "group",
@@ -1646,7 +1651,7 @@ describe("LarkChannelService", () => {
     const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
     expect(tasks).toHaveLength(1);
     const task = tasks[0]!;
-    expect(task).toMatchObject({ status: "running", source: "listener" });
+    expect(task).toMatchObject({ status: "running", source: "listener", rawMessage });
     expect(harness.createAgent).toHaveBeenCalledTimes(1);
 
     harness.lastMessages.set("agent-created", "请先检查发布日志和变更记录。");
@@ -2157,9 +2162,8 @@ describe("LarkChannelService", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
       vi.mocked(harness.adapter.listChatMessages!).mockClear();
-      vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue([
-        apiMessage("om_timer", "oc_new"),
-      ]);
+      const rawMessage = apiMessage("om_timer", "oc_new");
+      vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue([rawMessage]);
 
       await vi.advanceTimersByTimeAsync(60 * 1_000);
 
@@ -2170,7 +2174,12 @@ describe("LarkChannelService", () => {
       expect(prompt).toContain("NEW-TIMER-PROMPT oc_new");
       expect(prompt).not.toContain("OLD-TIMER-PROMPT");
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
-        expect.objectContaining({ messageId: "om_timer", chatId: "oc_new", source: "scan" }),
+        expect.objectContaining({
+          messageId: "om_timer",
+          chatId: "oc_new",
+          source: "scan",
+          rawMessage,
+        }),
       ]);
     });
 
@@ -4183,6 +4192,10 @@ describe("LarkChannelService", () => {
 
   test("uses an independent substitute mode target and question policies", async () => {
     const harness = createHarness();
+    const rawMessage = {
+      message_id: "om_independent_substitute",
+      content: '{"text":"@张三 如何发布？"}',
+    };
     vi.mocked(harness.adapter.listChatBots).mockResolvedValue([
       { openId: "ou_reviewer", name: "Reviewer" },
     ]);
@@ -4239,6 +4252,7 @@ describe("LarkChannelService", () => {
 
     await harness.service.handleIncomingEvent(harness.botId, {
       eventId: "evt_independent_substitute",
+      rawMessage,
       messageId: "om_independent_substitute",
       chatId: "oc_1",
       chatType: "group",
@@ -4281,6 +4295,7 @@ describe("LarkChannelService", () => {
         source: "group_listener",
         status: "running",
         messageId: "om_independent_substitute",
+        rawMessage,
         agentId: "agent-created",
       }),
     ]);
@@ -4336,6 +4351,7 @@ describe("LarkChannelService", () => {
     );
     const event = {
       eventId: "evt_listener_failure",
+      rawMessage: { message_id: "om_listener_failure", content: '{"text":"@张三 请确认"}' },
       messageId: "om_listener_failure",
       chatId: "oc_1",
       chatType: "group",
@@ -4374,6 +4390,7 @@ describe("LarkChannelService", () => {
         status: "failed",
         failureStage: "listener",
         messageId: "om_listener_failure",
+        rawMessage: event.rawMessage,
         error: "监听消息处理失败",
       }),
     ]);

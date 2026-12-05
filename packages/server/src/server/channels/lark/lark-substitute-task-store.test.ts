@@ -23,6 +23,48 @@ const input = {
 };
 
 describe("LarkSubstituteTaskStore", () => {
+  it("persists original message JSON across reload and replaces it when pending messages coalesce", () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-raw-"));
+    const store = new LarkSubstituteTaskStore(home);
+    const rawMessage = {
+      message_id: "om_1",
+      content: '{"elements":[{"value":{"result_id":123}}]}',
+    };
+    const task = store.enqueue({ ...input, rawMessage }, "2026-09-07T06:00:00.000Z");
+    expect(new LarkSubstituteTaskStore(home).get(task.id)?.rawMessage).toEqual(rawMessage);
+    const nextRaw = { message_id: "om_2", content: '{"text":"next"}' };
+    expect(
+      store.enqueue(
+        { ...input, messageId: "om_2", rawMessage: nextRaw },
+        "2026-09-07T06:01:00.000Z",
+      ).rawMessage,
+    ).toEqual(nextRaw);
+    const withoutRaw = store.enqueue({ ...input, messageId: "om_3" }, "2026-09-07T06:02:00.000Z");
+    expect(withoutRaw.id).toBe(task.id);
+    expect(withoutRaw.rawMessage).toBeNull();
+    expect(new LarkSubstituteTaskStore(home).get(task.id)?.rawMessage).toBeNull();
+  });
+
+  it("retains same-message failure JSON but clears it when another failure replaces the message", () => {
+    const store = createStore();
+    const rawMessage = { message_id: "om_1", content: '{"text":"first"}' };
+    const failureInput = { ...input, stage: "processing" as const, error: "failed" };
+    const failure = store.recordOperationalFailure(
+      { ...failureInput, rawMessage },
+      "2026-09-07T06:00:00.000Z",
+    );
+    expect(failure.rawMessage).toEqual(rawMessage);
+    expect(
+      store.recordOperationalFailure(failureInput, "2026-09-07T06:01:00.000Z").rawMessage,
+    ).toEqual(rawMessage);
+    const replacement = store.recordOperationalFailure(
+      { ...failureInput, messageId: "om_2" },
+      "2026-09-07T06:02:00.000Z",
+    );
+    expect(replacement.id).toBe(failure.id);
+    expect(replacement.rawMessage).toBeNull();
+  });
+
   it("persists delivery identity with the task and removes it when the task is deleted", () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-authority-"));
     const store = new LarkSubstituteTaskStore(home);

@@ -4,9 +4,17 @@ import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
 
-export function LarkTaskMessageContent({ content }: { content: string }) {
+export function LarkTaskMessageContent({
+  content,
+  rawMessage,
+}: {
+  content: string;
+  rawMessage?: Record<string, unknown> | null;
+}) {
   const [expanded, setExpanded] = useState(false);
+  const [rawExpanded, setRawExpanded] = useState(false);
   const toggle = useCallback(() => setExpanded((current) => !current), []);
+  const toggleRaw = useCallback(() => setRawExpanded((current) => !current), []);
   return (
     <View style={styles.container}>
       <Text
@@ -25,9 +33,33 @@ export function LarkTaskMessageContent({ content }: { content: string }) {
           aria-expanded={expanded}
           onPress={toggle}
         >
-          {expanded ? "收起原始消息" : "查看原始消息"}
+          {expanded ? "收起消息文本" : "展开消息文本"}
         </Button>
       ) : null}
+      {rawMessage != null ? (
+        <>
+          <Button
+            size="sm"
+            variant="ghost"
+            style={styles.toggle}
+            aria-expanded={rawExpanded}
+            onPress={toggleRaw}
+          >
+            {rawExpanded ? "收起原始消息" : "查看原始消息"}
+          </Button>
+          {rawExpanded ? (
+            <Text
+              style={[styles.message, styles.expanded]}
+              selectable={isWeb ? undefined : true}
+              testID="lark-task-message-json"
+            >
+              {JSON.stringify(rawMessage, null, 2)}
+            </Text>
+          ) : null}
+        </>
+      ) : (
+        <Text style={styles.missing}>原始消息 JSON 未留存</Text>
+      )}
     </View>
   );
 }
@@ -44,6 +76,10 @@ const styles = StyleSheet.create((theme) => ({
     ...(isWeb ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : {}),
   },
   expanded: isWeb ? { userSelect: "text" } : {},
+  missing: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
   toggle: {
     alignSelf: "flex-start",
   },

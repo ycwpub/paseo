@@ -28,6 +28,7 @@ export default defineConfig({
     projects: undefined,
     setupFiles: [],
     globalSetup: [],
+    attachmentsDir: "/tmp/paseo-lark-task-message-attachments",
     include: ["e2e/browser/lark-task-message-content.browser.test.tsx"],
     exclude: [],
     browser: {

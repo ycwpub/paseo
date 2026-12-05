@@ -368,6 +368,10 @@ original Feishu message object as JSON, and `{{message_text}}` contains normaliz
 chat, sender, context, processor-name, and Project variables are available; built-in values take
 precedence. Unknown variables fail visibly without creating an Agent. Listener, scan, and retry
 retain original message payloads, and retries retain the source chat when an API payload omits it.
+New processor and substitute tasks persist the original Feishu message object. Both task pages
+display selectable formatted JSON through “查看原始消息”, independently from expandable message text.
+Legacy tasks without retained payloads explicitly show “原始消息 JSON 未留存”; task merging and failures
+must not expose a different message's stale payload.
 The protocol, channel session route, Server capability gates, bot capability registry, processor
 and task stores, matcher, scheduler, Agent lifecycle bridge, channel settings UI, and focused
 regression tests are changed together.

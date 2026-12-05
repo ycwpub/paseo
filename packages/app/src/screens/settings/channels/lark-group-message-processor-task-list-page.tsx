@@ -43,7 +43,7 @@ function TaskRow({
         <Text style={settingsStyles.rowHint}>
           {task.chatName ?? task.chatId} · {task.senderName ?? task.senderOpenId ?? "未知发送人"}
         </Text>
-        <LarkTaskMessageContent content={task.content} />
+        <LarkTaskMessageContent content={task.content} rawMessage={task.rawMessage} />
         <Text style={settingsStyles.rowHint}>
           创建：{formatDate(task.createdAt)}
           {task.agentId ? ` · Agent：${task.agentId}` : ""}

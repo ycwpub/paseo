@@ -116,7 +116,7 @@ function TaskRow({
         <Text style={settingsStyles.rowHint}>
           {chat} · {sender}
         </Text>
-        <LarkTaskMessageContent content={task.content} />
+        <LarkTaskMessageContent content={task.content} rawMessage={task.rawMessage} />
         <Text style={styles.metaText}>
           创建：{formatDate(task.createdAt)}
           {task.scheduledAt ? ` · 计划执行：${formatDate(task.scheduledAt)}` : ""}

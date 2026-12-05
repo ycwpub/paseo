@@ -31,6 +31,7 @@ export interface EnqueueLarkGroupMessageProcessorTaskInput {
   senderOpenId: string | null;
   senderName: string | null;
   content: string;
+  rawMessage?: LarkGroupMessageProcessorTask["rawMessage"];
   scheduledAt: string | null;
 }
 
@@ -46,6 +47,7 @@ export interface RecordLarkGroupMessageProcessorTaskFailureInput {
   senderOpenId?: string | null;
   senderName?: string | null;
   content?: string | null;
+  rawMessage?: LarkGroupMessageProcessorTask["rawMessage"];
   error: string;
 }
 
@@ -94,6 +96,7 @@ export class LarkGroupMessageProcessorTaskStore {
     if (existing) return cloneTask(existing);
     const task = LarkGroupMessageProcessorTaskSchema.parse({
       ...input,
+      rawMessage: structuredClone(input.rawMessage),
       id: randomUUID(),
       status: "pending",
       startedAt: null,
@@ -162,6 +165,8 @@ export class LarkGroupMessageProcessorTaskStore {
         senderOpenId: input.senderOpenId ?? existing.senderOpenId,
         senderName: input.senderName ?? existing.senderName,
         content: input.content?.trim() || existing.content,
+        rawMessage:
+          input.rawMessage === undefined ? existing.rawMessage : structuredClone(input.rawMessage),
         status: "failed",
         scheduledAt: null,
         completedAt: now,
@@ -184,6 +189,7 @@ export class LarkGroupMessageProcessorTaskStore {
       senderOpenId: input.senderOpenId ?? null,
       senderName: input.senderName ?? null,
       content: input.content?.trim() || this.failureContent(input.stage),
+      rawMessage: structuredClone(input.rawMessage),
       status: "failed",
       scheduledAt: null,
       startedAt: null,

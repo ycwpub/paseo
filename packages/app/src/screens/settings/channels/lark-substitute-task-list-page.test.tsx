@@ -258,6 +258,15 @@ afterEach(() => {
 });
 
 describe("LarkSubstituteTaskListPage", () => {
+  test("展示任务留存的原始消息 JSON", () => {
+    const rawMessage = { message_id: "om_card", content: '{"elements":[]}' };
+    taskState.current.tasks = [{ ...task("card", "pending", "group_listener"), rawMessage }];
+    renderTaskList();
+    fireEvent.click(screen.getByRole("button", { name: /^查看原始消息$/ }));
+    expect(screen.getByTestId("lark-task-message-json").textContent).toBe(
+      JSON.stringify(rawMessage, null, 2),
+    );
+  });
   test("立即执行一次群消息和私聊扫描", async () => {
     renderTaskList();
 

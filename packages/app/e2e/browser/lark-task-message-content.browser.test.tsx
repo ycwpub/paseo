@@ -6,6 +6,13 @@ import { afterEach, expect, test } from "vitest";
 import { LarkTaskMessageContent } from "@/screens/settings/channels/lark-task-message-content";
 
 const messageEnd = "原始消息最后一行 END-OF-ORIGINAL-MESSAGE";
+const cardRawMessage = {
+  message_id: "om_card",
+  message_type: "interactive",
+  content: JSON.stringify({ elements: [{ tag: "button", value: { result_id: 123 } }] }),
+  mentions: [{ id: { open_id: "ou_sender" } }],
+};
+const emptyRawMessage = { content: "{}" };
 const longMessage = [
   "  原始消息：保留开头空格",
   "第一行  两个空格\t制表符",
@@ -63,12 +70,12 @@ test("expands the visible message end without truncation and collapses to three 
   expect(messageEndIsVisible()).toBe(false);
   expect(getComputedStyle(messageText()).webkitLineClamp).toBe("3");
 
-  const expand = page.getByRole("button", { name: "查看原始消息", exact: true });
+  const expand = page.getByRole("button", { name: "展开消息文本", exact: true });
   await expect.element(expand).toBeVisible();
   await expect.element(expand).toHaveAttribute("aria-expanded", "false");
   await expand.click();
 
-  const collapse = page.getByRole("button", { name: "收起原始消息", exact: true });
+  const collapse = page.getByRole("button", { name: "收起消息文本", exact: true });
   await expect.element(collapse).toBeVisible();
   await expect.element(collapse).toHaveAttribute("aria-expanded", "true");
   expect(messageEndIsVisible()).toBe(true);
@@ -100,9 +107,9 @@ test("shows the empty-content placeholder without an expand control", async () =
 test("preserves whitespace-only original content rather than treating it as empty", async () => {
   const whitespace = "  \n\t\n  ";
   mountContent(<LarkTaskMessageContent content={whitespace} />);
-  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  await page.getByRole("button", { name: "展开消息文本", exact: true }).click();
   await expect
-    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .element(page.getByRole("button", { name: "收起消息文本", exact: true }))
     .toBeVisible();
   expect(messageText().textContent).toBe(whitespace);
   window.getSelection()?.selectAllChildren(messageText());
@@ -113,9 +120,9 @@ test("wraps long unbroken original text within a narrow content column", async (
   await page.viewport(390, 900);
   const unbrokenMessage = `${"message".repeat(60)} END`;
   mountContent(<LarkTaskMessageContent content={unbrokenMessage} />, 240);
-  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  await page.getByRole("button", { name: "展开消息文本", exact: true }).click();
   await expect
-    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .element(page.getByRole("button", { name: "收起消息文本", exact: true }))
     .toBeVisible();
   expect(messageText().textContent).toBe(unbrokenMessage);
   expect(messageText().scrollWidth).toBeLessThanOrEqual(messageText().clientWidth);
@@ -129,25 +136,56 @@ test("keeps expansion independent for multiple task messages", async () => {
       <LarkTaskMessageContent content="另一条任务消息" />
     </>,
   );
-  await page.getByRole("button", { name: "查看原始消息", exact: true }).nth(0).click();
+  await page.getByRole("button", { name: "展开消息文本", exact: true }).nth(0).click();
   await expect
-    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .element(page.getByRole("button", { name: "收起消息文本", exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "查看原始消息", exact: true }))
+    .element(page.getByRole("button", { name: "展开消息文本", exact: true }))
     .toBeVisible();
   expect(
     getComputedStyle(page.getByTestId("lark-task-message-text").nth(1).element()).webkitLineClamp,
   ).toBe("3");
-  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  await page.getByRole("button", { name: "展开消息文本", exact: true }).click();
   await expect
-    .element(page.getByRole("button", { name: "收起原始消息", exact: true }).nth(1))
+    .element(page.getByRole("button", { name: "收起消息文本", exact: true }).nth(1))
     .toBeVisible();
-  await page.getByRole("button", { name: "收起原始消息", exact: true }).nth(0).click();
+  await page.getByRole("button", { name: "收起消息文本", exact: true }).nth(0).click();
   await expect
-    .element(page.getByRole("button", { name: "收起原始消息", exact: true }))
+    .element(page.getByRole("button", { name: "收起消息文本", exact: true }))
     .toBeVisible();
   expect(
     getComputedStyle(page.getByTestId("lark-task-message-text").nth(1).element()).webkitLineClamp,
   ).toBe("none");
+});
+
+test("shows formatted original card JSON independently of the text preview", async () => {
+  mountContent(<LarkTaskMessageContent content="卡片预览" rawMessage={cardRawMessage} />, 240);
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  const rawText = page.getByTestId("lark-task-message-json").element();
+  expect(rawText.textContent).toBe(JSON.stringify(cardRawMessage, null, 2));
+  expect(JSON.parse(rawText.textContent!)).toEqual(cardRawMessage);
+  expect(rawText.scrollWidth).toBeLessThanOrEqual(rawText.clientWidth);
+  window.getSelection()?.selectAllChildren(rawText);
+  expect(window.getSelection()?.toString()).toBe(JSON.stringify(cardRawMessage, null, 2));
+  expect(getComputedStyle(messageText()).webkitLineClamp).toBe("3");
+  window.getSelection()?.removeAllRanges();
+  await page.getByTestId("lark-task-message-json").screenshot({
+    path: "/tmp/paseo-lark-raw-json-preview.png",
+  });
+  await page.getByRole("button", { name: "收起原始消息", exact: true }).click();
+  await expect.element(page.getByTestId("lark-task-message-json")).not.toBeInTheDocument();
+});
+
+test("identifies missing legacy JSON and allows JSON without a text preview", async () => {
+  mountContent(<LarkTaskMessageContent content="历史文本" />);
+  await expect.element(page.getByText("原始消息 JSON 未留存", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "查看原始消息", exact: true }))
+    .not.toBeInTheDocument();
+  flushSync(() => root?.render(<LarkTaskMessageContent content="" rawMessage={emptyRawMessage} />));
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  expect(page.getByTestId("lark-task-message-json").element().textContent).toBe(
+    '{\n  "content": "{}"\n}',
+  );
 });

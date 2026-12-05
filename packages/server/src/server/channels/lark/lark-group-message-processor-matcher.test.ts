@@ -1,7 +1,11 @@
 import { describe, expect, test } from "vitest";
 import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
 
-import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import {
+  normalizeLarkApiMessage,
+  normalizeLarkMessageEvent,
+  type NormalizedLarkMessageEvent,
+} from "./lark-message-format.js";
 import {
   matchLarkGroupMessageProcessor,
   selectLarkGroupMessageProcessorScanChats,
@@ -57,6 +61,64 @@ function event(overrides: Partial<NormalizedLarkMessageEvent> = {}): NormalizedL
 }
 
 describe("matchLarkGroupMessageProcessor", () => {
+  test.each(["realtime", "scan"])("extracts content from a normalized %s message", (source) => {
+    const content = JSON.stringify({ text: "原始字符串" });
+    const message = { message_id: "om_raw", chat_id: "oc_group", chat_type: "group" };
+    const normalized =
+      source === "realtime"
+        ? normalizeLarkMessageEvent({ message: { ...message, message_type: "text", content } })
+        : normalizeLarkApiMessage({ ...message, msg_type: "text", body: { content } }, "oc_group");
+    expect(normalized).not.toBeNull();
+    if (!normalized) throw new Error("Message did not normalize");
+    const value = processor();
+    value.messageAllowlist = [
+      {
+        id: "a",
+        type: "equals",
+        value: "原始字符串",
+        input: {
+          type: "raw_message",
+          path: source === "realtime" ? "content.text" : "body.content.text",
+        },
+      },
+    ];
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: { ...normalized, text: "不同的归一化正文" },
+        chatName: "研发群",
+      }),
+    ).toBe(true);
+  });
+
+  test("passes original message fields to whitelist and blacklist evaluation", () => {
+    const value = processor();
+    value.messageAllowlist = [
+      {
+        id: "a",
+        type: "equals",
+        value: "om_allowed",
+        input: { type: "raw_message", path: "message_id" },
+      },
+    ];
+    const input = {
+      processor: value,
+      event: event({ rawMessage: { message_id: "om_allowed" } }),
+      chatName: "支付研发群",
+    };
+    expect(matchLarkGroupMessageProcessor(input)).toBe(true);
+    expect(matchLarkGroupMessageProcessor({ ...input, event: event() })).toBe(false);
+    value.messageDenylist = [
+      {
+        id: "d",
+        type: "contains",
+        value: "allowed",
+        input: { type: "raw_message", path: "message_id" },
+      },
+    ];
+    expect(matchLarkGroupMessageProcessor(input)).toBe(false);
+  });
+
   test("applies regex message deny rules before processing", () => {
     const value = processor();
     value.messageDenylist = [{ id: "d", type: "regex", pattern: "失败" }];

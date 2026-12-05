@@ -7,6 +7,7 @@ import type {
   LarkSubstituteMode,
   LarkSubstituteQuestionRule,
 } from "@getpaseo/protocol/messages";
+import { LarkMessageRuleInputSchema } from "@getpaseo/protocol/messages";
 
 export type LarkSubstituteConversationRuleType = LarkSubstituteAudienceConversationRule["type"];
 export type LarkSubstituteUserRuleType = LarkSubstituteAudienceUserRule["type"];
@@ -17,6 +18,20 @@ export interface LarkSubstituteRuleFormLists {
   audienceDenyRuleGroups: LarkSubstituteAudienceRuleGroup[];
   messageAllowlist: LarkSubstituteMessageRule[];
   messageDenylist: LarkSubstituteMessageRule[];
+}
+
+export function assertLarkMessageRuleInputSupported(
+  lists: {
+    messageAllowlist?: readonly LarkSubstituteMessageRule[];
+    messageDenylist?: readonly LarkSubstituteMessageRule[];
+  },
+  supported: boolean,
+): void {
+  if (supported) return;
+  const rules = [...(lists.messageAllowlist ?? []), ...(lists.messageDenylist ?? [])];
+  if (rules.some((rule) => rule.type !== "ai" && rule.input?.type === "raw_message")) {
+    throw new Error("请更新 Paseo daemon 后再保存使用原始消息字段取值的规则。");
+  }
 }
 
 let nextRuleSequence = 0;
@@ -375,6 +390,13 @@ function validateMessageRules(
       const description = rule.description.trim();
       if (!description) throw new Error(`${location}请输入 AI 描述`);
       return { ...rule, description };
+    }
+    if (rule.input) {
+      const parsed = LarkMessageRuleInputSchema.safeParse(rule.input);
+      if (!parsed.success) {
+        throw new Error(`${location}请输入有效的取值路径，例如 content.text 或 body.content.text`);
+      }
+      rule = { ...rule, input: parsed.data };
     }
     if (rule.type === "regex") {
       const pattern = rule.pattern.trim();

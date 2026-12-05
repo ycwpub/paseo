@@ -91,6 +91,26 @@ describe.each([
     { ...legacy, id: "processor", createdAt: "2026-12-04", updatedAt: "2026-12-04" },
   ],
 ])("group processor %s defaults and limits", (_name, schema, input) => {
+  test("retains extracted inputs in whitelist and blacklist configurations", () => {
+    const rule = {
+      id: "field",
+      type: "regex",
+      pattern: "^ots",
+      input: { type: "raw_message", path: "body.content.text" },
+    };
+    const parsed = schema.parse(
+      JSON.parse(
+        JSON.stringify({
+          ...input,
+          messageAllowlist: [rule],
+          messageDenylist: [rule],
+        }),
+      ),
+    );
+    expect(parsed.messageAllowlist).toEqual([rule]);
+    expect(parsed.messageDenylist).toEqual([rule]);
+  });
+
   test("leaves legacy dialogue rounds optional with a runtime fallback of ten", () => {
     const parsed = schema.parse(input);
     expect(parsed.maxBotDialogueRounds).toBeUndefined();

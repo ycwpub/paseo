@@ -31,6 +31,7 @@ interface RulesFieldsProps {
   resolveDirectoryUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   resolveDirectoryChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   disabled: boolean;
+  inputSupported?: boolean;
   onChange: (fields: ProcessorRuleFields) => void;
 }
 
@@ -144,6 +145,7 @@ function MessageListField({
       hint={copy.hint}
       rules={rules}
       disabled={props.disabled}
+      inputSupported={props.inputSupported}
       onChange={change}
     />
   );

@@ -26,6 +26,7 @@ import { useTeams } from "@/hooks/use-teams";
 import { LarkUserOAuthCard } from "@/projects/lark/lark-user-oauth-card";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
+import { assertLarkMessageRuleInputSupported } from "./lark-substitute-rule-form-model";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
@@ -352,6 +353,7 @@ export function LarkSubstituteModeEditor({
   const client = useHostRuntimeClient(serverId);
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
+  const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const teams = useTeams(serverId, { enabled: supportsTeams });
   const providers = useProvidersSnapshot(serverId);
@@ -401,6 +403,7 @@ export function LarkSubstituteModeEditor({
     let createdProjectId: string | null = null;
     let createdProjectCwd: string | null = null;
     try {
+      assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
       const baseInput = buildSubstituteModeInput({
         form,
         selectedBot,
@@ -469,6 +472,7 @@ export function LarkSubstituteModeEditor({
     setCwd,
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
+    supportsMessageRuleInput,
     upsertProject,
   ]);
   const handleNameChange = useCallback(
@@ -763,12 +767,14 @@ export function LarkSubstituteModeEditor({
             label="消息白名单"
             hint="配置后消息必须命中至少一条（AI 语义 / 正则 / Python 脚本）；空列表不限制。"
             rules={form.messageAllowlist}
+            inputSupported={supportsMessageRuleInput}
             onChange={controller.setMessageAllowlist}
           />
           <LarkSubstituteMessageRuleListEditor
             label="消息黑名单"
             hint="命中任意一条即不回答，优先级高于消息白名单。"
             rules={form.messageDenylist}
+            inputSupported={supportsMessageRuleInput}
             onChange={controller.setMessageDenylist}
           />
           <SelectField

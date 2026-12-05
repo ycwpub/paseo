@@ -19,6 +19,7 @@ import { useProjects } from "@/hooks/use-projects";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useTeams } from "@/hooks/use-teams";
 import { useHostFeature } from "@/runtime/host-features";
+import { assertLarkMessageRuleInputSupported } from "./lark-substitute-rule-form-model";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
@@ -176,6 +177,7 @@ export function LarkGroupMessageProcessorEditor({
   const client = useHostRuntimeClient(serverId);
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
+  const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
   const teams = useTeams(serverId, { enabled: supportsTeams });
   const providerSnapshot = useProvidersSnapshot(serverId);
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
@@ -276,6 +278,7 @@ export function LarkGroupMessageProcessorEditor({
     let createdProjectId: string | null = null;
     try {
       setError(null);
+      assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
       const validated = validateProcessorForm(form, projectMode);
       const selectedProjectId =
         findLarkProjectIdByCwd(projects, serverId, form.cwd) ??
@@ -332,6 +335,7 @@ export function LarkGroupMessageProcessorEditor({
     serverId,
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
+    supportsMessageRuleInput,
     upsertProject,
   ]);
   const savePressed = useCallback(() => void save(), [save]);
@@ -470,6 +474,7 @@ export function LarkGroupMessageProcessorEditor({
           resolveDirectoryUsers={resolveDirectoryUsers}
           resolveDirectoryChats={resolveDirectoryChats}
           disabled={processors.isMutating}
+          inputSupported={supportsMessageRuleInput}
           onChange={updateRules}
         />
         <ProcessorTextField

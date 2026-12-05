@@ -1,4 +1,9 @@
 export {
+  LarkMessageRuleInputSchema,
+  resolveLarkMessageRuleInput,
+  type LarkMessageRuleInput,
+} from "./channel/lark/message-rule-input.js";
+export {
   DEFAULT_PLUGIN_APP_PROJECT_BINDING,
   PluginAppComponentSchema,
   PluginAppConversationMessageSchema,

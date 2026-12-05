@@ -6,6 +6,7 @@ import {
   createMessageRule,
   createSubstituteRuleFormLists,
   createUserRule,
+  assertLarkMessageRuleInputSupported,
   validateSubstituteRuleFormLists,
 } from "./lark-substitute-rule-form-model";
 
@@ -42,6 +43,76 @@ function mode(overrides: Partial<LarkSubstituteMode> = {}): LarkSubstituteMode {
 }
 
 describe("Lark substitute rule form model", () => {
+  test("rejects raw-field rules on older hosts while preserving body matching", () => {
+    const raw = {
+      messageAllowlist: [],
+      messageDenylist: [
+        {
+          id: "d",
+          type: "contains" as const,
+          value: "x",
+          input: { type: "raw_message" as const, path: "content.text" },
+        },
+      ],
+    };
+    expect(() => assertLarkMessageRuleInputSupported(raw, false)).toThrow(/更新.*daemon/u);
+    expect(() => assertLarkMessageRuleInputSupported(raw, true)).not.toThrow();
+    expect(() =>
+      assertLarkMessageRuleInputSupported(
+        {
+          messageAllowlist: [{ id: "a", type: "equals", value: "x" }],
+          messageDenylist: [
+            { id: "d", type: "contains", value: "x", input: { type: "message_text" } },
+          ],
+        },
+        false,
+      ),
+    ).not.toThrow();
+  });
+
+  test("trims and retains extraction paths in both lists through edit and save", () => {
+    const lists = createSubstituteRuleFormLists(
+      mode({
+        messageAllowlist: [
+          {
+            id: "allow",
+            type: "equals",
+            value: " x ",
+            input: { type: "raw_message", path: " content.text " },
+          },
+        ],
+        messageDenylist: [
+          {
+            id: "deny",
+            type: "regex",
+            pattern: "^x$",
+            input: { type: "raw_message", path: " body.content.text " },
+          },
+        ],
+      }),
+    );
+    expect(validateSubstituteRuleFormLists(lists)).toMatchObject({
+      messageAllowlist: [{ input: { type: "raw_message", path: "content.text" } }],
+      messageDenylist: [{ input: { type: "raw_message", path: "body.content.text" } }],
+    });
+  });
+
+  test.each(["", "content..text", "content[*]"])("rejects invalid extraction path %j", (path) => {
+    const lists = createSubstituteRuleFormLists(
+      mode({
+        messageAllowlist: [
+          {
+            id: "allow",
+            type: "contains",
+            value: "x",
+            input: { type: "raw_message", path },
+          },
+        ],
+      }),
+    );
+    expect(() => validateSubstituteRuleFormLists(lists)).toThrow(/消息白名单第 1 行.*取值路径/u);
+  });
+
   test("splits legacy audience and message rules into four lists", () => {
     const lists = createSubstituteRuleFormLists(
       mode({

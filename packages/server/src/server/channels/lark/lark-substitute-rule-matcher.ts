@@ -81,6 +81,7 @@ export function matchLarkSubstituteMode(input: {
         ruleLists.messageDenylist,
         input.event.text,
         python,
+        input.event.rawMessage,
       ),
     );
     if (!message.proceed) continue;

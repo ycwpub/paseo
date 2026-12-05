@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import { i18n } from "@/i18n/i18next";
 import type { LarkDirectory } from "@getpaseo/protocol/messages";
+import { LarkGroupMessageProcessorCreateInputSchema } from "@getpaseo/protocol/messages";
 import {
   buildProcessorInput,
   formFromProcessor,
@@ -189,6 +190,60 @@ test("renders group-only lists and time controls and saves their scope without c
   await page.getByTestId("processor-rules-harness").screenshot({
     path: "/tmp/paseo-group-processor-rules-ui.png",
   });
+});
+
+test("configures extracted message values, switches matchers, and saves both lists", async () => {
+  await page.viewport(1280, 1100);
+  mountHarness();
+  await page.getByRole("button", { name: "添加规则", exact: true }).nth(0).click();
+  await page.getByRole("button", { name: "匹配方式 (AI 语义)", exact: true }).click();
+  await page.getByRole("button", { name: "正则表达式", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "取值方式 (消息正文)", exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "取值方式 (消息正文)", exact: true }).click();
+  await page.getByRole("button", { name: "原始消息字段", exact: true }).click();
+  await expect.element(page.getByText("取值路径", { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/字段缺失或不是字符串时不命中/u)).toBeVisible();
+  await page.getByPlaceholder("例如：content.text").fill(" body.content.text ");
+  await page.getByRole("button", { name: "匹配方式 (正则表达式)", exact: true }).click();
+  await page.getByRole("button", { name: "完全相等", exact: true }).click();
+  await expect
+    .element(page.getByPlaceholder("例如：content.text"))
+    .toHaveValue(" body.content.text ");
+  await page.getByPlaceholder("输入要匹配的文本").fill("目标字符串");
+
+  await page.getByRole("button", { name: "添加规则", exact: true }).nth(1).click();
+  await page.getByRole("button", { name: "匹配方式 (AI 语义)", exact: true }).click();
+  await page.getByRole("button", { name: "包含", exact: true }).click();
+  await page.getByRole("button", { name: "取值方式 (消息正文)", exact: true }).click();
+  await page.getByRole("button", { name: "原始消息字段", exact: true }).click();
+  await page.getByPlaceholder("例如：content.text").nth(1).fill("message_id");
+  await page.getByPlaceholder("输入要匹配的文本").nth(1).fill("blocked");
+  await page.getByRole("button", { name: "Save Scope", exact: true }).click();
+
+  await expect.poll(savedPayload).toMatchObject({
+    messageAllowlist: [
+      {
+        type: "equals",
+        value: "目标字符串",
+        input: { type: "raw_message", path: "body.content.text" },
+      },
+    ],
+    messageDenylist: [
+      {
+        type: "contains",
+        value: "blocked",
+        input: { type: "raw_message", path: "message_id" },
+      },
+    ],
+  });
+  expect(
+    LarkGroupMessageProcessorCreateInputSchema.parse(savedPayload()).messageAllowlist?.[0],
+  ).toMatchObject({
+    input: { type: "raw_message", path: "body.content.text" },
+  });
+  await page.screenshot({ path: "/tmp/paseo-message-rule-input.png", fullPage: true });
 });
 
 test("keeps legacy lists absent on save until the user explicitly enables a list", async () => {

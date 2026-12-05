@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkMessageRuleInputSchema } from "./message-rule-input.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import { LarkChannelTargetSchema } from "./types.js";
 
@@ -70,36 +71,42 @@ const LarkSubstituteMessageRegexRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("regex"),
   pattern: z.string().trim().min(1),
+  input: LarkMessageRuleInputSchema.optional(),
 });
 
 const LarkSubstituteMessagePythonRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("python"),
   script: z.string().trim().min(1),
+  input: LarkMessageRuleInputSchema.optional(),
 });
 
 const LarkSubstituteMessageEqualsRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("equals"),
   value: z.string().trim().min(1),
+  input: LarkMessageRuleInputSchema.optional(),
 });
 
 const LarkSubstituteMessageContainsRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("contains"),
   value: z.string().trim().min(1),
+  input: LarkMessageRuleInputSchema.optional(),
 });
 
 const LarkSubstituteMessageStartsWithRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("starts_with"),
   value: z.string().trim().min(1),
+  input: LarkMessageRuleInputSchema.optional(),
 });
 
 const LarkSubstituteMessageEndsWithRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("ends_with"),
   value: z.string().trim().min(1),
+  input: LarkMessageRuleInputSchema.optional(),
 });
 
 export const LarkSubstituteMessageRuleSchema = z.discriminatedUnion("type", [

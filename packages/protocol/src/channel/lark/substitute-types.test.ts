@@ -40,6 +40,22 @@ describe.each([
     { ...legacyInput, id: "mode", createdAt: "2026-12-04", updatedAt: "2026-12-04" },
   ],
 ])("substitute %s configuration", (_name, schema, input) => {
+  test("retains message input extraction in both lists", () => {
+    const rule = {
+      id: "field",
+      type: "equals",
+      value: "研发",
+      input: { type: "raw_message", path: "content.text" },
+    };
+    const parsed = schema.parse({
+      ...input,
+      messageAllowlist: [rule],
+      messageDenylist: [rule],
+    });
+    expect(parsed.messageAllowlist).toEqual([rule]);
+    expect(parsed.messageDenylist).toEqual([rule]);
+  });
+
   test("leaves legacy rounds optional with a runtime fallback of ten", () => {
     const parsed = schema.parse(input);
     expect(parsed.maxBotDialogueRounds).toBeUndefined();

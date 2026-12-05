@@ -186,6 +186,96 @@ describe("Lark substitute rule list editors", () => {
     expect(onChange.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ type: "ai" })]);
   });
 
+  test("shows extraction settings and preserves the path when changing static matchers", () => {
+    const onChange = vi.fn();
+    render(
+      <LarkSubstituteMessageRuleListEditor
+        label="消息白名单"
+        hint="命中即处理"
+        rules={[
+          {
+            id: "field",
+            type: "regex",
+            pattern: "ots",
+            input: { type: "raw_message", path: "content.text" },
+          },
+        ]}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "取值方式" })).toHaveProperty(
+      "value",
+      "raw_message",
+    );
+    expect(screen.getByPlaceholderText("例如：content.text")).toHaveProperty(
+      "value",
+      "content.text",
+    );
+    fireEvent.change(screen.getByRole("combobox", { name: "匹配方式" }), {
+      target: { value: "equals" },
+    });
+    expect(onChange).toHaveBeenLastCalledWith([
+      expect.objectContaining({
+        type: "equals",
+        input: { type: "raw_message", path: "content.text" },
+      }),
+    ]);
+    fireEvent.change(screen.getByPlaceholderText("例如：content.text"), {
+      target: { value: "message_id" },
+    });
+    expect(onChange).toHaveBeenLastCalledWith([
+      expect.objectContaining({
+        input: { type: "raw_message", path: "message_id" },
+      }),
+    ]);
+    fireEvent.change(screen.getByRole("combobox", { name: "匹配方式" }), {
+      target: { value: "ai" },
+    });
+    expect(onChange.mock.lastCall?.[0][0]).not.toHaveProperty("input");
+  });
+
+  test("defaults legacy static rules to message text and can choose raw fields", () => {
+    const onChange = vi.fn();
+    render(
+      <LarkSubstituteMessageRuleListEditor
+        label="消息黑名单"
+        hint="命中即拒绝"
+        rules={[{ id: "body", type: "contains", value: "支付" }]}
+        onChange={onChange}
+      />,
+    );
+    expect(screen.getByRole("combobox", { name: "取值方式" })).toHaveProperty(
+      "value",
+      "message_text",
+    );
+    expect(screen.queryByPlaceholderText("例如：content.text")).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "取值方式" }), {
+      target: { value: "raw_message" },
+    });
+    expect(onChange).toHaveBeenLastCalledWith([
+      {
+        id: "body",
+        type: "contains",
+        value: "支付",
+        input: { type: "raw_message", path: "content.text" },
+      },
+    ]);
+  });
+
+  test("requires a host update before exposing field extraction on an older host", () => {
+    render(
+      <LarkSubstituteMessageRuleListEditor
+        label="消息白名单"
+        hint="命中即处理"
+        rules={[{ id: "a", type: "contains", value: "x" }]}
+        inputSupported={false}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("combobox", { name: "取值方式" })).toBeNull();
+    expect(screen.getByText(/更新 Paseo daemon 后可从原始消息字段取值/u)).not.toBeNull();
+  });
+
   test("selects a user whitelist entry from the current bot contact directory", () => {
     const onChange = vi.fn();
     render(

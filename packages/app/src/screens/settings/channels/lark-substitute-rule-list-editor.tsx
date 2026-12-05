@@ -8,6 +8,7 @@ import type {
   LarkSubstituteAudienceRuleGroup,
   LarkSubstituteAudienceUserRule,
   LarkSubstituteMessageRule,
+  LarkMessageRuleInput,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -30,6 +31,7 @@ import {
   type LarkSubstituteUserRuleType,
 } from "./lark-substitute-rule-form-model";
 import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
+import { LarkMessageRuleInputField } from "./lark-message-rule-input-field";
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -814,19 +816,30 @@ function MessageRuleRow({
   index,
   rules,
   disabled,
+  inputSupported,
   onChange,
 }: {
   rule: LarkSubstituteMessageRule;
   index: number;
   rules: LarkSubstituteMessageRule[];
   disabled: boolean;
+  inputSupported: boolean;
   onChange: (rules: LarkSubstituteMessageRule[]) => void;
 }) {
   const options = getLarkSubstituteRuleListOptions().message;
   const handleTypeChange = useCallback(
-    (type: LarkSubstituteMessageRuleType) =>
-      onChange(replaceRule(rules, { ...createMessageRule(type), id: rule.id })),
-    [onChange, rule.id, rules],
+    (type: LarkSubstituteMessageRuleType) => {
+      const next = { ...createMessageRule(type), id: rule.id };
+      if (next.type !== "ai" && rule.type !== "ai" && rule.input) next.input = rule.input;
+      onChange(replaceRule(rules, next));
+    },
+    [onChange, rule, rules],
+  );
+  const handleInputChange = useCallback(
+    (input: LarkMessageRuleInput) => {
+      if (rule.type !== "ai") onChange(replaceRule(rules, { ...rule, input }));
+    },
+    [onChange, rule, rules],
   );
   const handleDescriptionChange = useCallback(
     (description: string) => {
@@ -870,6 +883,13 @@ function MessageRuleRow({
           emptyText="暂无匹配方式"
           disabled={disabled}
         />
+        {rule.type !== "ai" && inputSupported ? (
+          <LarkMessageRuleInputField
+            input={rule.input}
+            disabled={disabled}
+            onChange={handleInputChange}
+          />
+        ) : null}
         {rule.type === "ai" ? (
           <FormTextInput
             value={rule.description}
@@ -892,7 +912,7 @@ function MessageRuleRow({
         {rule.type === "python" ? (
           <Field
             label="Python 脚本"
-            hint="脚本经 stdin 接收消息文本字符串到变量 value，需给 result 赋布尔值"
+            hint="脚本经 stdin 接收取值后的字符串到变量 value，需给 result 赋布尔值"
           >
             <FormTextInput
               value={rule.script}
@@ -926,12 +946,14 @@ export function LarkSubstituteMessageRuleListEditor({
   hint,
   rules,
   disabled = false,
+  inputSupported = true,
   onChange,
 }: {
   label: string;
   hint: string;
   rules: LarkSubstituteMessageRule[];
   disabled?: boolean;
+  inputSupported?: boolean;
   onChange: (rules: LarkSubstituteMessageRule[]) => void;
 }) {
   const addRule = useCallback(() => onChange([...rules, createMessageRule()]), [onChange, rules]);
@@ -946,6 +968,9 @@ export function LarkSubstituteMessageRuleListEditor({
           添加规则
         </Button>
       </View>
+      {!inputSupported ? (
+        <Text style={settingsStyles.rowHint}>更新 Paseo daemon 后可从原始消息字段取值。</Text>
+      ) : null}
       {rules.length === 0 ? (
         <Text style={settingsStyles.rowHint}>未配置规则。</Text>
       ) : (
@@ -956,6 +981,7 @@ export function LarkSubstituteMessageRuleListEditor({
             index={index}
             rules={rules}
             disabled={disabled}
+            inputSupported={inputSupported}
             onChange={onChange}
           />
         ))

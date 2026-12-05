@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import type { LarkSubstituteMessageRule } from "@getpaseo/protocol/messages";
 import {
   evaluateLarkMessageRules,
   resolveLarkMessageRuleDecision,
@@ -6,6 +7,46 @@ import {
 
 describe("evaluateLarkMessageRules", () => {
   const text = "线上支付失败排查";
+
+  const rawMessage = { content: JSON.stringify({ text: "order=ots_123" }) };
+  const input = { type: "raw_message" as const, path: "content.text" };
+  const fieldRules: LarkSubstituteMessageRule[] = [
+    { id: "regex", type: "regex", pattern: "^order=ots_\\d+$", input },
+    { id: "equals", type: "equals", value: "order=ots_123", input },
+    { id: "contains", type: "contains", value: "ots_123", input },
+    { id: "starts", type: "starts_with", value: "order=", input },
+    { id: "ends", type: "ends_with", value: "_123", input },
+    { id: "python", type: "python", script: "result = value == 'order=ots_123'", input },
+  ];
+
+  test.each(fieldRules)("matches $type against the extracted string", (rule) => {
+    const python = vi.fn((_script: string, value: string) => value === "order=ots_123");
+    expect(evaluateLarkMessageRules([rule], [], text, python, rawMessage).staticAllow).toBe(true);
+    if (rule.type === "python") {
+      expect(python).toHaveBeenCalledWith(rule.script, "order=ots_123");
+    }
+  });
+
+  test("does not match missing or non-string fields, including Python", () => {
+    const python = vi.fn(() => true);
+    for (const raw of [undefined, {}, { content: '{"text":null}' }, { content: '{"text":42}' }]) {
+      for (const rule of fieldRules) {
+        expect(evaluateLarkMessageRules([rule], [], text, python, raw).staticAllow).toBe(false);
+      }
+    }
+    expect(python).not.toHaveBeenCalled();
+  });
+
+  test("applies extracted deny values before a matching body allow rule", () => {
+    const evaluation = evaluateLarkMessageRules(
+      [{ id: "allow", type: "equals", value: text }],
+      [{ id: "deny", type: "contains", value: "ots", input }],
+      text,
+      undefined,
+      rawMessage,
+    );
+    expect(resolveLarkMessageRuleDecision(evaluation).proceed).toBe(false);
+  });
 
   test("matches equals rules only when the text is identical", () => {
     expect(

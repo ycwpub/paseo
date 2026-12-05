@@ -69,6 +69,44 @@ const groupEvent = {
   ],
 };
 
+test("matches substitute rules against original fields and honors extracted deny values", () => {
+  const value = mode({
+    audienceAllowRuleGroups: [
+      {
+        id: "all",
+        conversationRules: [{ id: "groups", type: "all_groups" }],
+        userRules: [{ id: "users", type: "all_users" }],
+      },
+    ],
+    messageAllowlist: [
+      {
+        id: "a",
+        type: "equals",
+        value: "om_allowed",
+        input: { type: "raw_message", path: "message_id" },
+      },
+    ],
+  });
+  const input = {
+    modes: [value],
+    botId: "bot-1",
+    appId: "cli_test",
+    directory: null,
+    event: { ...groupEvent, rawMessage: { message_id: "om_allowed" } },
+  };
+  expect(matchLarkSubstituteMode(input)?.mode.id).toBe("mode-1");
+  expect(matchLarkSubstituteMode({ ...input, event: groupEvent })).toBeNull();
+  value.messageDenylist = [
+    {
+      id: "d",
+      type: "contains",
+      value: "allowed",
+      input: { type: "raw_message", path: "message_id" },
+    },
+  ];
+  expect(matchLarkSubstituteMode(input)).toBeNull();
+});
+
 const directory = {
   users: [
     {

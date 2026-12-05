@@ -94,6 +94,7 @@ export function matchLarkGroupMessageProcessor(input: {
       deny,
       input.event.text,
       input.python ?? evaluateLarkPythonPredicate,
+      input.event.rawMessage,
     ),
   );
   return decision.proceed;

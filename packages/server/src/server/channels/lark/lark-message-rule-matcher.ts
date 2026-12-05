@@ -6,6 +6,7 @@ import type {
   LarkSubstituteMessageRule,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
+import { resolveLarkMessageRuleInput } from "@getpaseo/protocol/messages";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { evaluateLarkPythonPredicate } from "./lark-python-predicate.js";
 
@@ -29,9 +30,12 @@ function testMessageRegex(pattern: string, text: string): boolean {
 
 function testStaticMessageRule(
   rule: Exclude<LarkSubstituteMessageRule, { type: "ai" }>,
-  text: string,
+  messageText: string,
   python: LarkPythonPredicate,
+  rawMessage?: Record<string, unknown>,
 ): boolean {
+  const text = resolveLarkMessageRuleInput({ input: rule.input, text: messageText, rawMessage });
+  if (text === null) return false;
   switch (rule.type) {
     case "regex":
       return testMessageRegex(rule.pattern, text);
@@ -53,6 +57,7 @@ export function evaluateLarkMessageRules(
   deny: readonly LarkSubstituteMessageRule[],
   text: string,
   python: LarkPythonPredicate = evaluateLarkPythonPredicate,
+  rawMessage?: Record<string, unknown>,
 ): LarkMessageRuleEvaluation {
   const aiAllowRules: string[] = [];
   const aiDenyRules: string[] = [];
@@ -62,14 +67,14 @@ export function evaluateLarkMessageRules(
     if (rule.type === "ai") {
       aiDenyRules.push(rule.description);
     } else {
-      staticDeny ||= testStaticMessageRule(rule, text, python);
+      staticDeny ||= testStaticMessageRule(rule, text, python, rawMessage);
     }
   }
   for (const rule of allow) {
     if (rule.type === "ai") {
       aiAllowRules.push(rule.description);
     } else {
-      staticAllow ||= testStaticMessageRule(rule, text, python);
+      staticAllow ||= testStaticMessageRule(rule, text, python, rawMessage);
     }
   }
   return { aiAllowRules, aiDenyRules, staticAllow, staticDeny, allowExists: allow.length > 0 };

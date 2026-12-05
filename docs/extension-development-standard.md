@@ -538,6 +538,18 @@ for platform support, settings, and limits.
 `lark-task-message-content.tsx`、`lark-task-message-body.ts` 与对应任务列表；验收见
 [群消息自动处理](product-extensions/lark-group-message-processors.md)。
 
+### Lark message rule inputs
+
+替身与群消息处理器的六种非 AI 消息规则共享取值配置，默认使用消息正文，
+也可通过原始 message 字段路径提取字符串后进行匹配。点路径、数组下标及中间
+JSON 字符串解析在公共取值模块中实现；缺失字段或非字符串不命中，提取值保持原样。
+白名单与黑名单使用同一取值逻辑，切换非 AI 匹配方式保留路径。界面和保存入口通过
+`larkMessageRuleInput` 检测宿主能力，旧宿主须更新后才能使用原始字段取值。
+
+接线点：协议 `channel/lark/message-rule-input.ts`、消息规则 schema 和公共导出、
+daemon 两条 matcher 调用链、app `lark-message-rule-input-field.tsx`、名单编辑器及
+两侧表单保存校验。验收覆盖实时/扫描消息、六种静态匹配、配置保存和 Chromium 交互。
+
 ### Bamboo native ingestion and configurable prompts
 
 Bamboo realtime messages and scheduled/manual group scans share Paseo's native Lark reader and

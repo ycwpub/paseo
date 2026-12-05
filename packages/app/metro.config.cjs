@@ -80,6 +80,11 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
 }
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  // Expo Router supplies a vendored navigation context. Resolve application
+  // hooks to that same instance instead of the separately installed package.
+  if (moduleName === "@react-navigation/native") {
+    return resolveWithCustomWebOverlay(context, "expo-router/react-navigation", platform);
+  }
   if (
     isWatchdogBuild &&
     platform === "android" &&

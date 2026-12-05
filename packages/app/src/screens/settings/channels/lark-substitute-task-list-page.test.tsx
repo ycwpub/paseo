@@ -258,10 +258,14 @@ afterEach(() => {
 });
 
 describe("LarkSubstituteTaskListPage", () => {
-  test("展示任务留存的原始消息 JSON", () => {
-    const rawMessage = { message_id: "om_card", content: '{"elements":[]}' };
+  test("展示任务原始消息 JSON 和反序列化的 content", () => {
+    const body = { elements: [{ tag: "button", value: { result_id: 123 } }] };
+    const rawMessage = { message_id: "om_card", content: JSON.stringify(body) };
     taskState.current.tasks = [{ ...task("card", "pending", "group_listener"), rawMessage }];
     renderTaskList();
+    expect(screen.getByTestId("lark-task-message-text").textContent).toBe(
+      JSON.stringify(body, null, 2),
+    );
     fireEvent.click(screen.getByRole("button", { name: /^查看原始消息$/ }));
     expect(screen.getByTestId("lark-task-message-json").textContent).toBe(
       JSON.stringify(rawMessage, null, 2),

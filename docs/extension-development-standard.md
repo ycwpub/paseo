@@ -369,7 +369,10 @@ chat, sender, context, processor-name, and Project variables are available; buil
 precedence. Unknown variables fail visibly without creating an Agent. Listener, scan, and retry
 retain original message payloads, and retries retain the source chat when an API payload omits it.
 New processor and substitute tasks persist the original Feishu message object. Both task pages
-display selectable formatted JSON through “查看原始消息”, independently from expandable message text.
+display selectable formatted JSON through “查看原始消息”, independently from expandable message content.
+Message content preserves card structure and button values from the original content field;
+display and fallback semantics are documented in
+[Lark group message processors](product-extensions/lark-group-message-processors.md).
 Legacy tasks without retained payloads explicitly show “原始消息 JSON 未留存”; task merging and failures
 must not expose a different message's stale payload.
 The protocol, channel session route, Server capability gates, bot capability registry, processor
@@ -532,7 +535,7 @@ for platform support, settings, and limits.
 任务刷新后移除失效选择，操作成功清空选择，失败保留选择并展示错误。
 
 接线点：`lark-substitute-bot-loop-guard.ts`、`lark-channel-service.ts`、两个协议和表单模型、
-`lark-task-message-content.tsx` 与对应任务列表；验收见
+`lark-task-message-content.tsx`、`lark-task-message-body.ts` 与对应任务列表；验收见
 [群消息自动处理](product-extensions/lark-group-message-processors.md)。
 
 ### Bamboo native ingestion and configurable prompts

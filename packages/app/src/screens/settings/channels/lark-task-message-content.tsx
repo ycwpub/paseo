@@ -1,8 +1,9 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
+import { formatLarkTaskMessageBody } from "./lark-task-message-body";
 
 export function LarkTaskMessageContent({
   content,
@@ -13,6 +14,10 @@ export function LarkTaskMessageContent({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [rawExpanded, setRawExpanded] = useState(false);
+  const messageBody = useMemo(
+    () => formatLarkTaskMessageBody(content, rawMessage),
+    [content, rawMessage],
+  );
   const toggle = useCallback(() => setExpanded((current) => !current), []);
   const toggleRaw = useCallback(() => setRawExpanded((current) => !current), []);
   return (
@@ -23,9 +28,9 @@ export function LarkTaskMessageContent({
         selectable={isWeb ? undefined : expanded}
         testID="lark-task-message-text"
       >
-        {content || "（无文本内容）"}
+        {messageBody || "（无消息内容）"}
       </Text>
-      {content ? (
+      {messageBody ? (
         <Button
           size="sm"
           variant="ghost"
@@ -33,7 +38,7 @@ export function LarkTaskMessageContent({
           aria-expanded={expanded}
           onPress={toggle}
         >
-          {expanded ? "收起消息文本" : "展开消息文本"}
+          {expanded ? "收起消息内容" : "展开消息内容"}
         </Button>
       ) : null}
       {rawMessage != null ? (

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/cli",
-  "version": "0.19.1",
+  "version": "0.19.2",
   "description": "Paseo CLI - control your AI coding agents from the command line",
   "bin": {
     "paseo": "bin/paseo"
@@ -36,12 +36,12 @@
     "@clack/prompts": "^1.0.0",
     "@codemirror/language": "6.12.4",
     "@codemirror/legacy-modes": "^6.5.3",
-    "@getpaseo/client": "0.19.1",
-    "@getpaseo/highlight": "0.19.1",
-    "@getpaseo/plugin": "0.19.1",
-    "@getpaseo/protocol": "0.19.1",
-    "@getpaseo/relay": "0.19.1",
-    "@getpaseo/server": "0.19.1",
+    "@getpaseo/client": "0.19.2",
+    "@getpaseo/highlight": "0.19.2",
+    "@getpaseo/plugin": "0.19.2",
+    "@getpaseo/protocol": "0.19.2",
+    "@getpaseo/relay": "0.19.2",
+    "@getpaseo/server": "0.19.2",
     "@isaacs/ttlcache": "^2.1.4",
     "@larksuiteoapi/node-sdk": "^1.73.0",
     "@lezer/common": "^1.5.0",

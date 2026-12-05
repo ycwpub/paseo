@@ -72,15 +72,17 @@ substantially changed.
 ## Upstream-owned file budget
 
 The branch target is at most 100 conflict-bearing paths that already existed at the fixed upstream
-baseline `463415ae846cbcfef0df691e413a1a73a9213757`.
+baseline `c174f475c8157f9b19e3427cf3a313b4837f4fd4`.
 
 The overlay migration exposed 264 legacy conflict-bearing paths. On 2026-12-03, the repository
 owner explicitly authorized continuing at the existing 273-path debt and deferring consolidated
-cleanup. The checker therefore uses 273 as the temporary hard non-growth ceiling while continuing
-to report the 100-file target. This exception admits only the existing debt; new upstream-owned
-paths must still be offset by extraction or restoration. Reduce the ceiling to 264 when that debt
-is repaid, then continue reducing it toward 100. Remove the temporary ceiling once the branch
-reaches the 100-file target. All pre-commit checks remain enabled.
+cleanup. On 2026-12-05, after merging main (`c174f475c`) into `feature_paseo`, the owner authorized
+freezing the debt at 356 conflict-bearing paths and deferring consolidated cleanup. The checker
+therefore uses 356 as the temporary hard non-growth ceiling while continuing to report the
+100-file target. This exception admits only the existing debt; new upstream-owned paths must still
+be offset by extraction or restoration. Reduce the ceiling toward 273, then 100, as that debt is
+repaid. Remove the temporary ceiling once the branch reaches the 100-file target. All pre-commit
+checks remain enabled.
 
 - Put most business implementation, state, tests, and documentation for a branch feature in new
   feature-owned files.

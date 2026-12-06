@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { ProviderInstallationSection } from "@/components/provider-installation-section";
+import { AidenClaudeProviderSettings } from "@/components/aiden-claude-provider-settings";
 import { useProviderInstallation } from "@/components/provider-installation";
 import {
   SettingsCard,
@@ -125,6 +126,7 @@ export function ProviderDetail({
     <View testID="provider-detail">
       {sections.error !== null ? <ProviderErrorAlert label={label} error={sections.error} /> : null}
       <EnabledCard serverId={serverId} entry={entry} />
+      <AidenClaudeProviderSettings provider={provider} />
       <ProviderInstallationSection
         state={shownInstallation}
         updates={installation.updates}

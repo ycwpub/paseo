@@ -4,7 +4,7 @@ import {
   getDesktopAgentAttentionDecision,
 } from "@/desktop/attention/agent-attention-policy";
 describe("getAgentAttentionRouting", () => {
-  it("signals the local desktop for completed tasks even when another client owns notifications", () => {
+  it("processes local island completion even when another client owns system notifications", () => {
     expect(
       getAgentAttentionRouting({
         reason: "finished",
@@ -12,7 +12,7 @@ describe("getAgentAttentionRouting", () => {
       }),
     ).toEqual({
       shouldSignalDesktop: true,
-      shouldProcessNotification: false,
+      shouldProcessNotification: true,
     });
   });
   it("keeps server-selected notification delivery separate from desktop attention", () => {
@@ -32,7 +32,7 @@ describe("getAgentAttentionRouting", () => {
       }),
     ).toEqual({
       shouldSignalDesktop: false,
-      shouldProcessNotification: false,
+      shouldProcessNotification: true,
     });
   });
 });

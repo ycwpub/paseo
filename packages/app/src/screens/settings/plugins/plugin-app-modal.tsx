@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { Monitor } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useTranslation } from "react-i18next";
 import type {
   PluginAppComponent,
   PluginAppDefinition,
@@ -34,6 +35,7 @@ import {
   PluginProjectBoundary,
   type PluginProjectContext,
 } from "@/plugins/project/plugin-project-boundary";
+import { usePluginAppGeneration } from "./use-plugin-app-generation";
 
 const EMPTY_FORM_VALUES: Record<string, unknown> = {};
 const EMPTY_HIDDEN_FIELD_IDS: readonly string[] = [];
@@ -402,6 +404,27 @@ function usePluginAppController({
   const job = jobQuery.data ?? submittedJob;
   const jobQueryError = errorMessage(jobQuery.error);
   const running = submitting || Boolean(job && !isTerminalPluginAppJob(job) && !jobQueryError);
+  const handleGenerated = useCallback(
+    (generated: PluginAppState) => {
+      setApp(generated);
+      setSubmittedJob(null);
+      const nextForm = initialForm(generated.document, {
+        ...initialFormValues,
+        ...fixedFormValues,
+      });
+      setForm(nextForm);
+      onFormValuesChange?.(nextForm);
+    },
+    [initialFormValues, fixedFormValues, onFormValuesChange],
+  );
+  const generation = usePluginAppGeneration({
+    active: visible && Boolean(appDefinition && !appDefinition.initialDocument),
+    client,
+    pluginId: plugin?.pluginId ?? "",
+    appId: appDefinition?.id ?? "",
+    projectId,
+    onGenerated: handleGenerated,
+  });
 
   useEffect(() => {
     if (!visible || !client || !plugin?.pluginId || !appDefinition) return;
@@ -530,6 +553,8 @@ function usePluginAppController({
     refreshJob: jobQuery.refetch,
     handleRun,
     loadHtmlPreview,
+    generation,
+    canGenerate: Boolean(appDefinition && !appDefinition.initialDocument && client),
   };
 }
 
@@ -647,6 +672,7 @@ function PluginAppContent({
   previewTitle?: string;
   supportsHtmlPreview: boolean;
 }) {
+  const { t } = useTranslation();
   const {
     app,
     form,
@@ -660,6 +686,8 @@ function PluginAppContent({
     refreshJob,
     handleRun,
     loadHtmlPreview,
+    generation,
+    canGenerate,
   } = controller;
   const [htmlPreviewVisible, setHtmlPreviewVisible] = useState(false);
   const [htmlPreview, setHtmlPreview] = useState<PluginAppHtmlPreview | null>(null);
@@ -681,10 +709,40 @@ function PluginAppContent({
       .finally(() => setPreviewingHtml(false));
   }, [loadHtmlPreview]);
   const closeHtmlPreview = useCallback(() => setHtmlPreviewVisible(false), []);
+  const generatePage = generation.generate;
+  const handleGeneratePage = useCallback(() => void generatePage(), [generatePage]);
 
   return (
     <>
       <View style={styles.singleColumn}>
+        {canGenerate ? (
+          <View style={styles.previewCard}>
+            <Field label={t("pluginAppGeneration.requirements")}>
+              <FormTextInput
+                value={generation.prompt}
+                onChangeText={generation.setPrompt}
+                placeholder={t("pluginAppGeneration.placeholder")}
+                accessibilityLabel={t("pluginAppGeneration.requirements")}
+                multiline
+                editable={!loading && !running && !generation.generating}
+                testID="plugin-app-generation-prompt"
+              />
+            </Field>
+            <Button
+              onPress={handleGeneratePage}
+              disabled={loading || running || generation.generating || !generation.prompt.trim()}
+              loading={generation.generating}
+              testID="plugin-app-generate"
+            >
+              {t(app?.document ? "pluginAppGeneration.update" : "pluginAppGeneration.generate")}
+            </Button>
+            {generation.error ? (
+              <Text style={styles.errorText} testID="plugin-app-generation-error">
+                {t("pluginAppGeneration.failed", { error: generation.error })}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
         <PreviewPane
           app={app}
           form={form}

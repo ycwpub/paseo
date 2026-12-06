@@ -37,6 +37,7 @@ export interface AgentProfileFormOption {
   id: string;
   value: string;
   label: string;
+  sourceLabel?: string;
   description?: string;
   testID: string;
 }
@@ -223,6 +224,7 @@ function resolveThinkingOptions(
 function formOption(input: {
   id: string;
   label: string;
+  sourceLabel?: string;
   description: string | undefined;
   testID: string;
 }): AgentProfileFormOption {
@@ -230,6 +232,7 @@ function formOption(input: {
     id: input.id,
     value: input.id,
     label: input.label,
+    ...(input.sourceLabel !== undefined ? { sourceLabel: input.sourceLabel } : {}),
     ...(input.description ? { description: input.description } : {}),
     testID: input.testID,
   };
@@ -313,6 +316,7 @@ function buildModeOptions(modes: readonly AgentMode[]): AgentProfileFormOption[]
     formOption({
       id: mode.id,
       label: formatAgentModeLabel(mode),
+      sourceLabel: mode.label ?? mode.id,
       description: mode.description,
       testID: `agent-profile-mode-option-${mode.id}`,
     }),
@@ -324,6 +328,7 @@ function buildThinkingOptions(options: readonly AgentSelectOption[]): AgentProfi
     formOption({
       id: option.id,
       label: formatThinkingOptionLabel(option),
+      sourceLabel: option.label ?? option.id,
       description: option.description,
       testID: `agent-profile-thinking-option-${option.id}`,
     }),

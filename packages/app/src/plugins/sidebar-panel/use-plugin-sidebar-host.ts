@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { PluginState } from "@getpaseo/protocol/messages";
 import { pluginsQueryKey } from "@/data/plugin";
 import { useAuthoritativeReplicaQueries } from "@/data/query";
@@ -14,6 +15,7 @@ import {
   useHostRuntimeConnectionStatuses,
   useHosts,
 } from "@/runtime/host-runtime";
+import { observePluginSidebarCatalog } from "./catalog-feed";
 
 export function usePluginSidebarHost(
   currentServerId: string | null | undefined,
@@ -27,6 +29,26 @@ export function usePluginSidebarHost(
   );
   const connectionStatuses = useHostRuntimeConnectionStatuses(candidateServerIds);
   const runtimeStore = getHostRuntimeStore();
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const cleanups = candidateServerIds.flatMap((serverId) => {
+      const client = runtimeStore.getSnapshot(serverId)?.client;
+      if (
+        !client ||
+        connectionStatuses.get(serverId) !== "online" ||
+        client.getLastServerInfoMessage()?.features?.plugins === false
+      )
+        return [];
+      return [
+        observePluginSidebarCatalog(client, () => {
+          void queryClient.invalidateQueries({ queryKey: pluginsQueryKey(serverId) });
+        }),
+      ];
+    });
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [candidateServerIds, connectionStatuses, queryClient, runtimeStore]);
   // The sidebar is a navigation surface, so it must reconcile persisted replicas on mount instead
   // of letting an old empty catalog hide every plugin after an App restart.
   const queries = useAuthoritativeReplicaQueries<PluginState>(
@@ -42,7 +64,7 @@ export function usePluginSidebarHost(
         advertisedPlugins !== false;
       return {
         queryKey: pluginsQueryKey(serverId),
-        pushEvent: "plugin.changed",
+        pushEvent: "status.plugin_catalog_changed",
         enabled,
         queryFn: async () => {
           if (!client) throw new Error("Host is disconnected");

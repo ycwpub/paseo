@@ -40,7 +40,7 @@ export interface BulkArchiveWorkspacesDeps {
 function defaultPurgeWorkspaceState(workspace: WorkspaceArchiveTarget): void {
   const workspaceKey = buildWorkspaceTabPersistenceKey(workspace);
   if (workspaceKey) {
-    useWorkspaceLayoutStore.getState().purgeWorkspace(workspaceKey);
+    useWorkspaceLayoutStore.getState().retainArchivedWorkspaceTabs(workspaceKey);
   }
 }
 

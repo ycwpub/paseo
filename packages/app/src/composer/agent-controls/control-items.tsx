@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { DensityIcon } from "@/components/ui/density-icon";
 import type { AgentOptionControl, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { getAgentFeatureIcon, ThinkingIcon } from "@/agent-controls/icons";
+import { formatAgentOptionControl } from "@/agent-controls/labels";
 import {
   getControlTooltip,
   isControlActive,
@@ -37,11 +38,12 @@ function getFeatureHighlight(
 }
 
 function toFeatureItem(
-  control: AgentOptionControl,
+  sourceControl: AgentOptionControl,
   optionControls: ComposerOptionControls,
   surface: ComposerControlSurface,
   t: TFunction,
 ): ComposerControlItem {
+  const control = formatAgentOptionControl(sourceControl, t);
   const { options, onSetOption } = optionControls;
   const base = {
     id: `feature-${control.key}`,

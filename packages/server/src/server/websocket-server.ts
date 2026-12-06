@@ -4006,40 +4006,33 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private async dispatchClientAccessMessage(
-    ws: WebSocketLike,
     activeConnection: TrustedSessionConnection,
     message: SessionInboundMessage,
   ): Promise<boolean> {
     if (message.type === "daemon.client_access.list.request") {
-      this.sendToClient(
-        ws,
-        wrapSessionMessage({
-          type: "daemon.client_access.list.response",
-          payload: {
-            requestId: message.requestId,
-            clients: await this.listClientAccessEntries(),
-            history: await this.clientAccessStore.listHistory(),
-            historyRetentionDays: CLIENT_ACCESS_HISTORY_RETENTION_DAYS,
-          },
-        }),
-      );
+      activeConnection.session.delivery.reply({
+        type: "daemon.client_access.list.response",
+        payload: {
+          requestId: message.requestId,
+          clients: await this.listClientAccessEntries(),
+          history: await this.clientAccessStore.listHistory(),
+          historyRetentionDays: CLIENT_ACCESS_HISTORY_RETENTION_DAYS,
+        },
+      });
       return true;
     }
 
     if (message.type === "daemon.client_access.approve.request") {
       const client = await this.approveClientAccess(message.clientId);
-      this.sendToClient(
-        ws,
-        wrapSessionMessage({
-          type: "daemon.client_access.approve.response",
-          payload: {
-            requestId: message.requestId,
-            client,
-            success: client !== null,
-            error: client ? null : "连接申请不存在",
-          },
-        }),
-      );
+      activeConnection.session.delivery.reply({
+        type: "daemon.client_access.approve.response",
+        payload: {
+          requestId: message.requestId,
+          client,
+          success: client !== null,
+          error: client ? null : "连接申请不存在",
+        },
+      });
       return true;
     }
 
@@ -4055,18 +4048,15 @@ export class VoiceAssistantWebSocketServer {
       } else if (!client) {
         error = "客户端不存在";
       }
-      this.sendToClient(
-        ws,
-        wrapSessionMessage({
-          type: "daemon.client_access.set_paused.response",
-          payload: {
-            requestId: message.requestId,
-            client,
-            success: client !== null,
-            error,
-          },
-        }),
-      );
+      activeConnection.session.delivery.reply({
+        type: "daemon.client_access.set_paused.response",
+        payload: {
+          requestId: message.requestId,
+          client,
+          success: client !== null,
+          error,
+        },
+      });
       return true;
     }
 
@@ -4080,36 +4070,30 @@ export class VoiceAssistantWebSocketServer {
       } else if (!success) {
         error = "客户端不存在";
       }
-      this.sendToClient(
-        ws,
-        wrapSessionMessage({
-          type: "daemon.client_access.delete.response",
-          payload: {
-            requestId: message.requestId,
-            clientId,
-            success,
-            error,
-          },
-        }),
-      );
+      activeConnection.session.delivery.reply({
+        type: "daemon.client_access.delete.response",
+        payload: {
+          requestId: message.requestId,
+          clientId,
+          success,
+          error,
+        },
+      });
       return true;
     }
 
     if (message.type === "daemon.client_access.history.delete.request") {
       const historyId = message.historyId.trim();
       const success = await this.clientAccessStore.deleteHistory(historyId);
-      this.sendToClient(
-        ws,
-        wrapSessionMessage({
-          type: "daemon.client_access.history.delete.response",
-          payload: {
-            requestId: message.requestId,
-            historyId,
-            success,
-            error: success ? null : "历史记录不存在",
-          },
-        }),
-      );
+      activeConnection.session.delivery.reply({
+        type: "daemon.client_access.history.delete.response",
+        payload: {
+          requestId: message.requestId,
+          historyId,
+          success,
+          error: success ? null : "历史记录不存在",
+        },
+      });
       return true;
     }
 
@@ -4162,8 +4146,11 @@ export class VoiceAssistantWebSocketServer {
     if (
       activeConnection.kind === "trusted" &&
       activeConnection.session.allowsInbound(message.message) &&
-      (await this.dispatchClientAccessMessage(ws, activeConnection, message.message))
+      message.message.type.startsWith("daemon.client_access.")
     ) {
+      await activeConnection.session.delivery.request(ws, message.message, async () => {
+        await this.dispatchClientAccessMessage(activeConnection, message.message);
+      });
       return;
     }
 
@@ -4520,8 +4507,8 @@ export class VoiceAssistantWebSocketServer {
     this.logger.info(loggedMetrics, "ws_runtime_metrics");
   }
 
-  private getClientActivityState(session: Session): ClientPresenceState {
-    const activity = session.getClientActivity();
+  private getClientActivityState(session: Session, source: WebSocketLike): ClientPresenceState {
+    const activity = session.getClientActivity(source);
     if (!activity) {
       return {
         appVisible: false,
@@ -4543,6 +4530,7 @@ export class VoiceAssistantWebSocketServer {
     agentId: string;
     provider: AgentProvider;
     reason: "finished" | "error" | "permission";
+    finishedTurnId?: string;
   }): Promise<void> {
     const clientEntries: Array<{
       ws: WebSocketLike;
@@ -4550,12 +4538,15 @@ export class VoiceAssistantWebSocketServer {
     }> = [];
 
     for (const [ws, connection] of this.sessions) {
-      if (connection.kind !== "trusted") {
+      if (
+        connection.kind !== "trusted" ||
+        !connection.session.wantsSourceEvent(ws, "agent_attention_required")
+      ) {
         continue;
       }
       clientEntries.push({
         ws,
-        state: this.getClientActivityState(connection.session),
+        state: this.getClientActivityState(connection.session, ws),
       });
     }
 
@@ -4565,7 +4556,10 @@ export class VoiceAssistantWebSocketServer {
     if (!agent?.workspaceId) {
       return;
     }
-    const assistantMessage = await this.agentManager.getLastAssistantMessage(params.agentId);
+    const assistantMessage = await this.agentManager.getLastAssistantMessage(
+      params.agentId,
+      params.finishedTurnId,
+    );
     const notification = buildAgentAttentionNotificationPayload({
       reason: params.reason,
       serverId: this.serverId,
@@ -4599,30 +4593,35 @@ export class VoiceAssistantWebSocketServer {
         shouldNotify,
         notification,
       };
-      const message = wrapSessionMessage(
-        connection?.session.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, ws)
-          ? {
-              type: "agent_attention_required",
-              payload: attentionPayload,
-            }
-          : {
-              type: "agent_stream",
-              payload: {
-                agentId: params.agentId,
-                event: {
-                  type: "attention_required",
-                  provider: params.provider,
-                  reason: params.reason,
-                  timestamp,
-                  shouldNotify,
-                  notification,
-                },
-                timestamp,
-              },
+      if (
+        connection &&
+        (connection.session.delivery.isModern(ws) ||
+          connection.session.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, ws))
+      ) {
+        connection.session.publishToSource(ws, {
+          type: "agent_attention_required",
+          payload: attentionPayload,
+        });
+        continue;
+      }
+      this.sendToClient(
+        ws,
+        wrapSessionMessage({
+          type: "agent_stream",
+          payload: {
+            agentId: params.agentId,
+            event: {
+              type: "attention_required",
+              provider: params.provider,
+              reason: params.reason,
+              timestamp,
+              shouldNotify,
+              notification,
             },
+            timestamp,
+          },
+        }),
       );
-
-      this.sendToClient(ws, message);
     }
   }
 
@@ -4639,12 +4638,15 @@ export class VoiceAssistantWebSocketServer {
     }> = [];
 
     for (const [ws, connection] of this.sessions) {
-      if (connection.kind !== "trusted") {
+      if (
+        connection.kind !== "trusted" ||
+        !connection.session.wantsSourceEvent(ws, "terminal_attention_required")
+      ) {
         continue;
       }
       clientEntries.push({
         ws,
-        state: this.getClientActivityState(connection.session),
+        state: this.getClientActivityState(connection.session, ws),
       });
     }
 
@@ -4684,7 +4686,7 @@ export class VoiceAssistantWebSocketServer {
 
     for (const [clientIndex, { ws }] of clientEntries.entries()) {
       const shouldNotify = clientIndex === plan.inAppRecipientIndex;
-      const message = wrapSessionMessage({
+      const message: SessionOutboundMessage = {
         type: "terminal_attention_required",
         payload: {
           serverId: this.serverId,
@@ -4696,8 +4698,8 @@ export class VoiceAssistantWebSocketServer {
           body,
           shouldNotify,
         },
-      });
-      this.sendToClient(ws, message);
+      };
+      this.sessions.get(ws)?.session.publishToSource(ws, message);
     }
   }
 }

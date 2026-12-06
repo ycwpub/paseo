@@ -175,7 +175,7 @@ export function useSidebarWorkspaceBulkArchive(
         }
         const persistenceKey = buildWorkspaceTabPersistenceKey(workspace);
         if (persistenceKey) {
-          useWorkspaceLayoutStore.getState().purgeWorkspace(persistenceKey);
+          useWorkspaceLayoutStore.getState().retainArchivedWorkspaceTabs(persistenceKey);
         }
       }
 

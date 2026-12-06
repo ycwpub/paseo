@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import type { SingleResult } from "../../output/index.js";
-import type { WorkflowRun } from "@getpaseo/protocol/workflow/types";
+import type { WorkflowRun, WorkflowScriptFile } from "@getpaseo/protocol/workflow/types";
+import type { WorkflowDryRunPlan } from "./dry-run.js";
 import { workflowRunSchema } from "./schema.js";
 import { assertWorkflowCommandProtocol } from "./protocol.js";
 import {
@@ -16,21 +17,44 @@ export async function runWorkflowCommand(
   inputPayload: string | undefined,
   options: WorkflowCommandOptions,
   _command: Command,
-): Promise<SingleResult<WorkflowRun>> {
+): Promise<SingleResult<WorkflowRun> | SingleResult<WorkflowDryRunPlan>> {
   const client = await connectWorkflowClient(options.daemonTarget);
   try {
     assertWorkflowCommandProtocol(client.getLastServerInfoMessage());
+    assertSimulationOptions(options);
     const resolvedScriptPath = resolveWorkflowCliPath(scriptPath);
     const targetInputMode = resolveWorkflowTargetInputMode(options.inputType, options.node);
     if (targetInputMode === "node_input" && options.preset) {
       throw new Error("--preset cannot be used with --input-type node-input");
+    }
+    let scriptFile: WorkflowScriptFile | undefined;
+    if (options.dryRun) {
+      if (options.background) {
+        throw new Error("--background cannot be used with --dry-run");
+      }
+      scriptFile = await inspectWorkflowScript(client, resolvedScriptPath);
     }
     const resolvedInputPayload = await resolveWorkflowInputPayload({
       client,
       scriptPath: resolvedScriptPath,
       inputPayload,
       presetId: options.preset,
+      scriptFile,
     });
+    if (scriptFile) {
+      const { buildWorkflowDryRunPlan, workflowDryRunSchema } = await import("./dry-run.js");
+      return {
+        type: "single",
+        data: await buildWorkflowDryRunPlan({
+          scriptFile,
+          inputPayload: resolvedInputPayload,
+          targetNodeId: options.node,
+          targetInputMode,
+          mocks: options.mocks,
+        }),
+        schema: workflowDryRunSchema,
+      };
+    }
     const payload = await client.workflowRun({
       scriptPath: resolvedScriptPath,
       inputPayload: resolvedInputPayload,
@@ -59,11 +83,18 @@ export async function runWorkflowCommand(
   }
 }
 
+function assertSimulationOptions(options: WorkflowCommandOptions): void {
+  if (options.mocks !== undefined && !options.dryRun) {
+    throw new Error("--mocks requires --dry-run or the dry-run command");
+  }
+}
+
 async function resolveWorkflowInputPayload(input: {
   client: Awaited<ReturnType<typeof connectWorkflowClient>>;
   scriptPath: string;
   inputPayload: string | undefined;
   presetId: string | undefined;
+  scriptFile?: WorkflowScriptFile;
 }): Promise<string> {
   if (!input.presetId) {
     if (!input.inputPayload) {
@@ -71,11 +102,9 @@ async function resolveWorkflowInputPayload(input: {
     }
     return input.inputPayload;
   }
-  const inspected = await input.client.workflowInspect({ scriptPath: input.scriptPath });
-  if (inspected.error || !inspected.script) {
-    throw new Error(inspected.error ?? `Workflow not found: ${input.scriptPath}`);
-  }
-  const preset = inspected.script.script.inputPresets?.find(
+  const scriptFile =
+    input.scriptFile ?? (await inspectWorkflowScript(input.client, input.scriptPath));
+  const preset = scriptFile.script.inputPresets?.find(
     (candidate) => candidate.id === input.presetId,
   );
   if (!preset) {
@@ -86,6 +115,17 @@ async function resolveWorkflowInputPayload(input: {
     ...preset.payload,
     ...override,
   });
+}
+
+async function inspectWorkflowScript(
+  client: Awaited<ReturnType<typeof connectWorkflowClient>>,
+  scriptPath: string,
+): Promise<WorkflowScriptFile> {
+  const inspected = await client.workflowInspect({ scriptPath });
+  if (inspected.error || !inspected.script) {
+    throw new Error(inspected.error ?? `Workflow not found: ${scriptPath}`);
+  }
+  return inspected.script;
 }
 
 function parseInputObject(value: string): Record<string, unknown> {

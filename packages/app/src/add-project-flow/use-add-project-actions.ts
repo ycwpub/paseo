@@ -15,12 +15,20 @@ import {
   failAddProjectSubmission,
   startAddProjectSubmission,
   type AddProjectFlowState,
+  type AddProjectLocalError,
   type GithubRepositoryChoice,
 } from "./model";
 
 /** A failure found before any work starts, shown the same way as one the host reports. */
-function rejectSubmission(state: AddProjectFlowState, message: string): AddProjectFlowState {
-  return failAddProjectSubmission(startAddProjectSubmission(state), message);
+function rejectSubmission(
+  state: AddProjectFlowState,
+  localError: AddProjectLocalError,
+): AddProjectFlowState {
+  return failAddProjectSubmission(
+    startAddProjectSubmission(state),
+    LOCAL_ERROR_MESSAGES[localError],
+    localError,
+  );
 }
 
 export interface AddProjectActions {
@@ -35,7 +43,20 @@ export interface AddProjectActions {
 /** What a submission's work reports: the project to open, or why it failed. */
 type SubmissionOutcome =
   | { ok: true; project: WorkspaceProjectDescriptorPayload }
-  | { ok: false; error: string };
+  | { ok: false; error: string; localError?: AddProjectLocalError };
+
+const LOCAL_ERROR_MESSAGES: Record<AddProjectLocalError, string> = {
+  folderNotFound: "Folder not found",
+  open: "Unable to add project",
+  browse: "Unable to browse for a folder",
+  clone: "Unable to clone project",
+  createFolder: "Unable to create folder",
+  createProject: "Unable to create project",
+};
+
+function localFailure(localError: AddProjectLocalError): SubmissionOutcome {
+  return { ok: false, error: LOCAL_ERROR_MESSAGES[localError], localError };
+}
 
 /**
  * The three ways a project gets added. Each one records its progress and failure in the flow
@@ -69,7 +90,7 @@ export function useAddProjectActions(input: {
     async (
       serverId: string,
       work: () => Promise<SubmissionOutcome>,
-      fallbackError: string,
+      fallbackError: AddProjectLocalError,
       directoryless = false,
     ) => {
       if (submissionRef.current) return;
@@ -81,13 +102,15 @@ export function useAddProjectActions(input: {
       try {
         outcome = await work();
       } catch (error) {
-        const message = error instanceof Error && error.message ? error.message : fallbackError;
-        outcome = { ok: false, error: message };
+        outcome =
+          error instanceof Error && error.message
+            ? { ok: false, error: error.message }
+            : localFailure(fallbackError);
       }
       if (!isCurrent()) return;
       submissionRef.current = null;
       if (!outcome.ok) {
-        setState((state) => failAddProjectSubmission(state, outcome.error));
+        setState((state) => failAddProjectSubmission(state, outcome.error, outcome.localError));
         return;
       }
       onClose();
@@ -117,11 +140,11 @@ export function useAddProjectActions(input: {
           const result = await openProject(path);
           if (result.ok) return { ok: true, project: result.project };
           if (getOpenProjectFailureReason(result) === "directory_not_found") {
-            return { ok: false, error: "Folder not found" };
+            return localFailure("folderNotFound");
           }
-          return { ok: false, error: result.error ?? "Unable to add project" };
+          return result.error == null ? localFailure("open") : { ok: false, error: result.error };
         },
-        "Unable to add project",
+        "open",
       );
     },
     [hostId, openProject, run],
@@ -135,7 +158,7 @@ export function useAddProjectActions(input: {
         const path = await pickDirectory();
         if (path) openFolder(path);
       } catch {
-        setState((state) => rejectSubmission(state, "Unable to browse for a folder"));
+        setState((state) => rejectSubmission(state, "browse"));
       }
     })();
   }, [hostId, openFolder, setState]);
@@ -151,11 +174,15 @@ export function useAddProjectActions(input: {
             location,
             repository.cloneProtocol,
           );
-          if (!result.ok) return { ok: false, error: result.error ?? "Unable to clone project" };
+          if (!result.ok) {
+            return result.error == null
+              ? localFailure("clone")
+              : { ok: false, error: result.error };
+          }
           rememberLocation(hostId, location);
           return { ok: true, project: result.project };
         },
-        "Unable to clone project",
+        "clone",
       );
     },
     [cloneGithubProject, hostId, rememberLocation, run],
@@ -167,13 +194,15 @@ export function useAddProjectActions(input: {
       void run(
         hostId,
         async () => {
-          if (!client) return { ok: false, error: "Unable to create folder" };
+          if (!client) return localFailure("createFolder");
           const payload = await client.createProjectDirectory({
             parentPath: location,
             name: name.trim(),
           });
           if (payload.error || !payload.project) {
-            return { ok: false, error: payload.error ?? "Unable to create folder" };
+            return payload.error == null
+              ? localFailure("createFolder")
+              : { ok: false, error: payload.error };
           }
           registerProjectDescriptor({
             serverId: hostId,
@@ -185,7 +214,7 @@ export function useAddProjectActions(input: {
           rememberLocation(hostId, location);
           return { ok: true, project: payload.project };
         },
-        "Unable to create folder",
+        "createFolder",
       );
     },
     [client, hostId, rememberLocation, run, setHasHydratedWorkspaces],
@@ -197,13 +226,15 @@ export function useAddProjectActions(input: {
       void run(
         hostId,
         async () => {
-          if (!client) return { ok: false, error: "Unable to create project" };
+          if (!client) return localFailure("createProject");
           const payload = await client.createDirectorylessProject({
             name: name.trim(),
             ...(request.parentProjectId ? { parentProjectId: request.parentProjectId } : {}),
           });
           if (payload.error || !payload.project) {
-            return { ok: false, error: payload.error ?? "Unable to create project" };
+            return payload.error == null
+              ? localFailure("createProject")
+              : { ok: false, error: payload.error };
           }
           registerProjectDescriptor({
             serverId: hostId,
@@ -214,7 +245,7 @@ export function useAddProjectActions(input: {
           });
           return { ok: true, project: payload.project };
         },
-        "Unable to create project",
+        "createProject",
         true,
       );
     },

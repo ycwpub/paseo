@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { queryClient as appQueryClient } from "@/data/query-client";
@@ -10,6 +10,7 @@ import {
   useDesktopSettings,
 } from "@/desktop/settings/desktop-settings";
 import { isElectronRuntime } from "@/desktop/host";
+import { isWeb } from "@/constants/platform";
 import {
   APP_SETTINGS_KEY,
   APP_SETTINGS_QUERY_KEY,
@@ -158,6 +159,19 @@ export function useAppSettings(): UseAppSettingsReturn {
     staleTime: Infinity,
     gcTime: Infinity,
   });
+
+  useEffect(() => {
+    if (!isWeb || typeof window === "undefined") return;
+    const handleStorage = (event: StorageEvent) => {
+      if (event.storageArea !== window.localStorage) return;
+      if (event.key !== APP_SETTINGS_KEY && event.key !== null) return;
+      // AsyncStorage on web uses this exact localStorage key. Re-read through the
+      // normal loader so defaults and validation also apply to external writes.
+      void queryClient.invalidateQueries({ queryKey: APP_SETTINGS_QUERY_KEY, exact: true });
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [queryClient]);
 
   const updateSettings = useCallback(
     async (updates: AppSettingsUpdate) => {

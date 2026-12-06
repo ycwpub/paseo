@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, readdir, rename, rm, rmdir } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, realpath, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import type { PersistedProjectRecord } from "../workspace-registry.js";
 import { projectPathExists, runProjectStorageOperation } from "./project-filesystem.js";
@@ -218,6 +218,23 @@ async function ensureProjectStorageRoot(paseoHome: string, projectId: string): P
       await rmdir(legacyCodeReposPath);
     } catch {
       // Keep unresolved conflicts in code_repos rather than deleting data.
+    }
+  }
+
+  // Explorer always offers these managed roots, even without knowledge configuration.
+  // Never initialize through a redirected Project root or replace existing entries.
+  const canonicalRoot = path.join(
+    await realpath(paseoHome),
+    "projects",
+    path.basename(projectStorageRoot),
+  );
+  if ((await realpath(projectStorageRoot)) === canonicalRoot) {
+    for (const name of ["knowledge", ".agents", ".agent", ".claude", ".codex", ".trae"]) {
+      try {
+        await mkdir(path.join(canonicalRoot, name));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
     }
   }
   return projectStorageRoot;

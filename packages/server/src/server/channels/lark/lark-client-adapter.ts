@@ -751,7 +751,7 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
         {
           method: "POST",
           url: `${client.domain}/open-apis/search/v1/user`,
-          data: { query, page_size: 20 },
+          data: { query, page_size: "20" },
         },
         lark.withUserAccessToken(userAccessToken),
       )) as {

@@ -154,9 +154,9 @@ describe("Lark user OAuth callback route", () => {
     expect(response.getBody()).toContain("授权结果已返回 Paseo");
   });
 
-  it("consumes a relayed callback by state", () => {
+  it("consumes a relayed callback by state", async () => {
     const response = createResponseHarness();
-    const consumeAuthorizationCallback = vi.fn(() => ({
+    const consumeAuthorizationCallback = vi.fn(async () => ({
       code: "remote-code",
       error: null,
     }));
@@ -172,6 +172,7 @@ describe("Lark user OAuth callback route", () => {
 
     route(createRequest({ state: "remote-state" }), response.response, vi.fn());
 
+    await vi.waitFor(() => expect(response.response.json).toHaveBeenCalledTimes(1));
     expect(consumeAuthorizationCallback).toHaveBeenCalledWith("remote-state");
     expect(JSON.parse(response.getBody())).toEqual({
       callback: { code: "remote-code", error: null },

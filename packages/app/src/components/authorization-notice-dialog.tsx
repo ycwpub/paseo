@@ -2,6 +2,8 @@ import { useCallback, useState } from "react";
 import { Modal, Text, View } from "react-native";
 import { Button } from "@/components/ui/button";
 import { StyleSheet } from "react-native-unistyles";
+import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
+import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 
 export interface AuthorizationNotice {
   key: string;
@@ -27,6 +29,24 @@ export function AuthorizationNoticeDialog({
   const [opening, setOpening] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
   const [verifying, setVerifying] = useState(false);
+  const layer = useGlobalOverlayLayer("modal", notice !== null);
+  const handleKeyDown = useCallback(
+    (event: KeyboardInputEvent) => {
+      if (event.key !== "Escape") return false;
+      event.preventDefault();
+      onDismiss();
+      return true;
+    },
+    [onDismiss],
+  );
+  // The native Web modal traps focus too. Register this dialog above any open menu so
+  // both focus managers agree on the owner instead of redirecting focus to each other.
+  const setScope = useOverlayRegistration({
+    active: notice !== null,
+    layer,
+    keys: ["Escape"],
+    onKeyDown: handleKeyDown,
+  });
   const setup = useCallback(async () => {
     if (!notice?.setupAuthorization) return;
     setError(null);
@@ -69,7 +89,7 @@ export function AuthorizationNoticeDialog({
   if (!notice) return null;
   return (
     <Modal transparent visible animationType="fade" onRequestClose={onDismiss}>
-      <View style={styles.backdrop}>
+      <View ref={setScope} style={styles.backdrop} testID="authorization-notice-dialog">
         <View style={styles.dialog}>
           <Text style={styles.title}>{notice.title}</Text>
           <Text selectable style={styles.message}>

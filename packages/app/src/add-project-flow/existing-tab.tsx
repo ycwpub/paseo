@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Folder, FolderOpen, Search } from "lucide-react-native";
@@ -26,6 +27,7 @@ export function useExistingTab(input: {
   recommendedPaths: string[];
   actions: AddProjectActions;
 }): AddProjectTabView {
+  const { t } = useTranslation();
   const { state, host, recommendedPaths, actions } = input;
   const { query } = state.existing;
   const canAddProject = host?.canAddProject === true;
@@ -50,12 +52,12 @@ export function useExistingTab(input: {
         return {
           id: option.path,
           title: option.kind === "path" ? shortPath : pathBaseName(option.path),
-          subtitle: option.kind === "path" ? "Open this path" : shortPath,
+          subtitle: option.kind === "path" ? t("addProjectFlow.openPath") : shortPath,
           icon: Folder,
           testID: `add-project-flow-folder-${encodeURIComponent(option.path)}`,
         };
       }),
-    [paths],
+    [paths, t],
   );
   // While the search for new text runs, the rows on screen answer the old text. None of them is
   // picked until the new answer arrives or the user picks one, unless it is the typed path.
@@ -65,23 +67,37 @@ export function useExistingTab(input: {
   const activePath = paths[activeIndex]?.path ?? null;
 
   return useMemo<AddProjectTabView>(() => {
-    const unavailable = canAddProject ? null : "Update the host to add projects";
+    const unavailable = canAddProject ? null : t("addProjectFlow.unavailable.open");
     let notice: AddProjectTabView["notice"] = null;
     if (unavailable) notice = { kind: "empty", text: unavailable };
     else if (search.error) notice = { kind: "error", text: search.error };
-    else if (search.pending) notice = { kind: "pending", text: "Searching..." };
-    else notice = { kind: "empty", text: query.trim() ? "No matching folders" : "No folders yet" };
+    else if (search.pending) notice = { kind: "pending", text: t("addProjectFlow.searching") };
+    else
+      notice = {
+        kind: "empty",
+        text: t(query.trim() ? "addProjectFlow.noFolders" : "addProjectFlow.noFoldersYet"),
+      };
     return {
       rows,
       activeIndex,
       notice,
       unavailable,
       primary: {
-        label: "Open project",
+        label: t("addProjectFlow.open"),
         submit: activePath ? () => actions.openFolder(activePath) : null,
       },
     };
-  }, [actions, activeIndex, activePath, canAddProject, query, rows, search.error, search.pending]);
+  }, [
+    actions,
+    activeIndex,
+    activePath,
+    canAddProject,
+    query,
+    rows,
+    search.error,
+    search.pending,
+    t,
+  ]);
 }
 
 export function ExistingTab({
@@ -104,6 +120,7 @@ export function ExistingTab({
   onSelectRow: (index: number) => void;
   onBrowse: () => void;
 }) {
+  const { t } = useTranslation();
   const editable = !disabled && !view.unavailable;
   return (
     <View style={styles.body}>
@@ -114,8 +131,8 @@ export function ExistingTab({
             onChangeText={onQueryChange}
             onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
             leading={searchIcon}
-            placeholder="Search folders or enter a path"
-            accessibilityLabel="Search folders"
+            placeholder={t("addProjectFlow.folderSearchPlaceholder")}
+            accessibilityLabel={t("addProjectFlow.searchFolders")}
             autoFocus={autoFocus}
             autoCapitalize="none"
             autoCorrect={false}
@@ -132,7 +149,7 @@ export function ExistingTab({
             disabled={!editable}
             testID="add-project-flow-browse"
           >
-            Browse
+            {t("addProjectFlow.browse")}
           </Button>
         ) : null}
       </View>

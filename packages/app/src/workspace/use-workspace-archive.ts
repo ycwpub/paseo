@@ -22,10 +22,10 @@ import {
   type WorkspaceArchiveTarget,
 } from "@/workspace/workspace-archive";
 
-function purgeArchivedWorkspaceState(input: { serverId: string; workspaceId: string }): void {
+function retainArchivedWorkspaceTabs(input: { serverId: string; workspaceId: string }): void {
   const workspaceKey = buildWorkspaceTabPersistenceKey(input);
   if (workspaceKey) {
-    useWorkspaceLayoutStore.getState().purgeWorkspace(workspaceKey);
+    useWorkspaceLayoutStore.getState().retainArchivedWorkspaceTabs(workspaceKey);
   }
 }
 
@@ -98,12 +98,12 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
             workspace,
             force: options?.force,
             toast,
-            onArchiveCommitted: () => purgeArchivedWorkspaceState(workspace),
+            onArchiveCommitted: () => retainArchivedWorkspaceTabs(workspace),
           });
         } else {
           // COMPAT(workspaceArchiveUndo): hosts before v0.15.3 cannot undo; remove after 2027-05-06.
           await archiveWorkspaceOptimistically({ client, workspace, force: options?.force });
-          purgeArchivedWorkspaceState(workspace);
+          retainArchivedWorkspaceTabs(workspace);
         }
       } catch (error) {
         toast.error(

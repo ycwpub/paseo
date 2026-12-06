@@ -52,7 +52,12 @@ export class CloudDocumentCacheService {
     options?: { force?: boolean },
   ): Promise<ResolvedCloudDocument> {
     const normalized = this.normalizeTarget(target);
-    const key = `${normalized.scope}:${normalized.projectId ?? ""}:${normalized.source}`;
+    const key = JSON.stringify([
+      normalized.scope,
+      normalized.projectId ?? null,
+      normalized.assistantId ?? null,
+      normalized.source,
+    ]);
     const existing = this.inFlight.get(key);
     if (existing) return existing;
     const operation = this.resolveUnlocked(normalized, options?.force === true).finally(() => {

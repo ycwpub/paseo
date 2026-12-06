@@ -2,7 +2,17 @@ import type {
   AgentAttentionNotificationPayload,
   AgentAttentionReason,
 } from "@getpaseo/protocol/agent-attention-notification";
-import { showDesktopIsland } from "./desktop-island";
+import { dismissDesktopIsland, showDesktopIsland } from "./desktop-island";
+
+export function handleAgentTurnIsland(
+  input: Parameters<typeof showAgentRunningIsland>[0] & { eventType: string },
+): void {
+  if (input.eventType === "turn_started") {
+    showAgentRunningIsland(input);
+  } else if (input.eventType === "turn_canceled") {
+    dismissDesktopIsland(`${input.serverId}:${input.agentId}`);
+  }
+}
 
 export function showAgentAttentionIsland(input: {
   serverId: string;

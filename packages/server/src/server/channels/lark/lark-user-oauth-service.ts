@@ -283,7 +283,7 @@ export class LarkUserOAuthService {
       refreshTokenExpiresAt: token.refreshTokenExpiresIn
         ? addSeconds(now, token.refreshTokenExpiresIn)
         : null,
-      scope: token.scope ?? USER_OAUTH_SCOPES,
+      scope: token.scope ?? null,
       openId: user.openId?.trim() || null,
       email: user.email?.trim() || null,
       displayName: user.displayName?.trim() || null,
@@ -381,7 +381,13 @@ export class LarkUserOAuthService {
       return credential.userAccessToken;
     }
     const existing = this.refreshes.get(normalizedAppId);
-    if (existing) return existing;
+    if (existing) {
+      const accessToken = await existing;
+      if (!hasRequiredScopes(this.store.get(normalizedAppId)?.scope, requiredScopes)) {
+        throw new LarkUserAuthorizationRequiredError(normalizedAppId);
+      }
+      return accessToken;
+    }
     const refresh = this.refreshCredential(credential, requiredScopes).finally(() => {
       this.refreshes.delete(normalizedAppId);
     });
@@ -443,9 +449,6 @@ export class LarkUserOAuthService {
         throw new Error("飞书刷新接口未返回新的 access token");
       }
       const refreshedScope = token.scope ?? credential.scope;
-      if (!hasRequiredScopes(refreshedScope, requiredScopes)) {
-        throw new Error("飞书刷新后的用户授权缺少当前操作所需权限");
-      }
       await this.store.set({
         ...credential,
         userAccessToken: token.accessToken,
@@ -457,8 +460,13 @@ export class LarkUserOAuthService {
         scope: refreshedScope,
         updatedAt: new Date(now).toISOString(),
       });
+      // A reduced grant may still support other operations; retain the rotated tokens.
+      if (!hasRequiredScopes(refreshedScope, requiredScopes)) {
+        throw new LarkUserAuthorizationRequiredError(credential.appId);
+      }
       return token.accessToken;
     } catch (error) {
+      if (error instanceof LarkUserAuthorizationRequiredError) throw error;
       if (!isDefinitiveUserOAuthFailure(error)) {
         throw new LarkUserOAuthTemporaryError(toUserOAuthFailureMessage(error), { cause: error });
       }

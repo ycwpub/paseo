@@ -103,7 +103,13 @@ export function createBottomSheetVisibilityTracker(opts: {
     syncDesired(next) {
       visible = next.visible;
       isEnabled = next.isEnabled;
-      if (isEnabled === false) return;
+      if (isEnabled === false) {
+        // Desktop owns the still-visible editor while the compact presentation is
+        // unmounted. A later compact controller must start a fresh presentation.
+        setPhase("closed");
+        hasNotifiedClose = false;
+        return;
+      }
       if (visible) {
         present();
         return;

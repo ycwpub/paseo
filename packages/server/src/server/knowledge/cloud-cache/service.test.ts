@@ -79,6 +79,41 @@ describe("CloudDocumentCacheService", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps concurrent Assistant caches isolated for the same source", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-cloud-cache-concurrent-"));
+    roots.push(paseoHome);
+    const service = new CloudDocumentCacheService({
+      paseoHome,
+      logger: createTestLogger(),
+      reader: {
+        fetch: async () => ({
+          content: "shared document",
+          etag: null,
+          lastModified: null,
+          notModified: false,
+        }),
+      },
+    });
+    const assistantIds = ["assistant-1", "assistant-2"];
+
+    const resolved = await Promise.all(
+      assistantIds.map((assistantId) =>
+        service.resolve({
+          scope: "assistant",
+          assistantId,
+          source: "https://example.com/shared",
+        }),
+      ),
+    );
+
+    for (const [index, document] of resolved.entries()) {
+      expect(document.localPath).toContain(
+        path.join("assistants", assistantIds[index]!, "knowledge", "cloud-documents"),
+      );
+      expect(readFileSync(document.localPath!, "utf8")).toBe("shared document");
+    }
+  });
+
   it("rejects unsafe Assistant cache identifiers", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-cloud-cache-unsafe-"));
     roots.push(paseoHome);

@@ -1,4 +1,6 @@
 import { Command } from "commander";
+import type { WorkflowRun } from "@getpaseo/protocol/workflow/types";
+import type { WorkflowDryRunPlan } from "./dry-run.js";
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { runWorkflowInspectCommand } from "./inspect.js";
@@ -32,11 +34,40 @@ export function createWorkflowCommand(): Command {
       "Node input type: upstream-output or node-input (requires --node)",
     )
     .option("--background", "Return immediately after starting the workflow")
+    .option(
+      "--dry-run",
+      "Simulate conditions, variables and serial loops without executing steps or registering a run",
+    )
+    .option("--mocks <json>", "Dry-run only: node ID to result envelope, or an array per visit")
     .addHelpText(
       "after",
       "\nBash/Python protocol: read JSON from stdin; write logs to stdout/stderr; write exactly one result JSON to file descriptor 3. stdout is never parsed as a result.",
     );
-  addJsonAndDaemonHostOptions(run).action(withOutput(runWorkflowCommand));
+  addJsonAndDaemonHostOptions(run).action(
+    withOutput<WorkflowRun | WorkflowDryRunPlan, [string, string | undefined]>(runWorkflowCommand),
+  );
+
+  addJsonAndDaemonHostOptions(
+    workflow
+      .command("dry-run")
+      .description(
+        "Simulate conditions, variables and serial loops without executing steps or registering a run",
+      )
+      .argument("<script>", "Workflow JSON script path on the daemon host")
+      .argument("[input-json]", "Initial JSON object matching the first node input schema")
+      .option("--preset <preset-id>", "Start from a reusable input preset defined by the workflow")
+      .option("--node <node-id>", "Preview the workflow node with this ID")
+      .option("--mocks <json>", "Node ID to explicit result envelope, or an array per visit")
+      .option(
+        "--input-type <type>",
+        "Node input type: upstream-output or node-input (requires --node)",
+      ),
+  ).action(
+    withOutput<WorkflowRun | WorkflowDryRunPlan, [string, string | undefined]>(
+      (script, input, options, command) =>
+        runWorkflowCommand(script, input, { ...options, dryRun: true }, command),
+    ),
+  );
 
   addJsonAndDaemonHostOptions(
     workflow.command("ls").description("List installed workflows"),

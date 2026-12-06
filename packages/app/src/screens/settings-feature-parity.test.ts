@@ -27,7 +27,7 @@ describe("feature_paseo integration parity", () => {
     expect(layout).toContain(
       'name="settings/hosts/[serverId]/projects/[projectId]/memories/index"',
     );
-    expect(layout).toContain("<DesktopPluginContentHost>");
+    expect(layout).toContain("<DesktopPluginContentHost compact={isCompactLayout}>");
     expect(layout).toContain("<PluginAppPanelHost compact");
   });
 

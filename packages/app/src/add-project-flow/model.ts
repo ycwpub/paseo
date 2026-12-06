@@ -47,10 +47,18 @@ interface NewFolderDraft {
   location: string | null;
 }
 
+export type AddProjectLocalError =
+  | "folderNotFound"
+  | "open"
+  | "browse"
+  | "clone"
+  | "createFolder"
+  | "createProject";
+
 export type AddProjectSubmission =
   | { status: "idle" }
   | { status: "submitting"; tab: AddProjectTab }
-  | { status: "failed"; tab: AddProjectTab; message: string };
+  | { status: "failed"; tab: AddProjectTab; message: string; localError?: AddProjectLocalError };
 
 export interface AddProjectFlowState {
   hosts: AddProjectHost[];
@@ -212,9 +220,18 @@ export function startAddProjectSubmission(state: AddProjectFlowState): AddProjec
 export function failAddProjectSubmission(
   state: AddProjectFlowState,
   message: string,
+  localError?: AddProjectLocalError,
 ): AddProjectFlowState {
   if (state.submission.status !== "submitting") return state;
-  return { ...state, submission: { status: "failed", tab: state.submission.tab, message } };
+  return {
+    ...state,
+    submission: {
+      status: "failed",
+      tab: state.submission.tab,
+      message,
+      ...(localError ? { localError } : {}),
+    },
+  };
 }
 
 export function moveAddProjectActiveIndex(

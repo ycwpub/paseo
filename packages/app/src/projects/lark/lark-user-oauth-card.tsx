@@ -103,8 +103,9 @@ function ExpiredAuthorizationDialog({
         <View style={styles.dialog}>
           <Text style={styles.dialogTitle}>飞书用户授权已失效</Text>
           <Text selectable style={styles.dialogMessage}>
-            App ID “{appId}”的用户授权已过期、被撤销或缺少所需权限。请先在飞书开发者后台的 “开发配置
-            → 安全设置 → 重定向 URL”中登记以下地址，保存并发布后再重新授权。
+            App ID “{appId}”的用户授权已过期、被撤销或缺少所需权限。若缺少权限，请先在飞书开发者后台
+            “权限管理”中开通对应用户权限并发布，再由本人重新授权。若回调地址尚未配置，请在 “开发配置
+            → 安全设置 → 重定向 URL”中登记以下地址。
           </Text>
           <Text selectable style={styles.redirectUri}>
             {DEFAULT_LARK_USER_OAUTH_REDIRECT_URI}
@@ -169,7 +170,9 @@ export function LarkUserOAuthCard({ serverId, appId }: { serverId: string; appId
         setExpiredAuthorizationError("飞书用户授权已失效，请重新完成授权。");
         return;
       }
-      setVerificationMessage("权限校验通过，当前用户授权有效。");
+      setVerificationMessage(
+        "用户身份校验通过，当前授权有效；不代表所有接口权限均已开通。缺少用户权限时需开通并重新授权，刷新 Token 不会增加权限。",
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (isLarkUserOAuthRequiredError(message)) {

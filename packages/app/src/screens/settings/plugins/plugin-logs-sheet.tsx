@@ -36,7 +36,7 @@ export function PluginLogsSheet({
   }, [logs]);
   const header = useMemo<SheetHeader>(
     () => ({
-      title: t("settings.plugins.logs.title", { id: pluginId }),
+      title: t("settings.plugins.logs.title", { name: pluginId }),
       actions: (
         <Button variant="outline" size="sm" onPress={refresh} disabled={logs.isFetching}>
           {logs.isFetching

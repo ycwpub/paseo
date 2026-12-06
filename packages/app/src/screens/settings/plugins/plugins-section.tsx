@@ -48,12 +48,10 @@ function capabilitySummary(plugin: PluginSummary): string {
     parts.push("运行时代码");
   }
   if (plugin.skills.length > 0) {
-    parts.push(`${plugin.skills.length} skill${plugin.skills.length === 1 ? "" : "s"}`);
+    parts.push(`${plugin.skills.length} 个技能`);
   }
   if (plugin.mcpServers.length > 0) {
-    parts.push(
-      `${plugin.mcpServers.length} MCP server${plugin.mcpServers.length === 1 ? "" : "s"}`,
-    );
+    parts.push(`${plugin.mcpServers.length} 个 MCP 服务`);
   }
   if (plugin.httpServices.length > 0) {
     parts.push(`${plugin.httpServices.length} 个 HTTP 服务`);
@@ -153,7 +151,7 @@ function PluginRow({
         <Text style={settingsStyles.rowHint}>{plugin.description}</Text>
         <Text style={styles.capabilityText}>{capabilitySummary(plugin)}</Text>
         {plugin.skills.length > 0 ? (
-          <Text style={styles.resourceText}>Skills：{plugin.skills.join(", ")}</Text>
+          <Text style={styles.resourceText}>技能：{plugin.skills.join(", ")}</Text>
         ) : null}
         {plugin.mcpServers.length > 0 ? (
           <Text style={styles.resourceText}>MCP: {plugin.mcpServers.join(", ")}</Text>
@@ -167,7 +165,7 @@ function PluginRow({
               {service.submitUrl ??
                 `http://${service.host}:${service.configuredPort}${service.path}`}
             </Text>
-            <Text style={styles.pathText}>Workflow: {service.workflowPath}</Text>
+            <Text style={styles.pathText}>工作流：{service.workflowPath}</Text>
             {service.error ? <Text style={styles.warningText}>{service.error}</Text> : null}
           </View>
         ))}
@@ -179,7 +177,7 @@ function PluginRow({
           </View>
         ) : null}
         {plugin.marketplaceName ? (
-          <Text style={styles.pathText}>Source: {plugin.marketplaceName}</Text>
+          <Text style={styles.pathText}>来源：{plugin.marketplaceName}</Text>
         ) : null}
         {plugin.sourcePath ? <Text style={styles.pathText}>{plugin.sourcePath}</Text> : null}
         {plugin.runtime?.path && plugin.runtime.path !== plugin.sourcePath ? (
@@ -187,7 +185,7 @@ function PluginRow({
         ) : null}
         {plugin.unsupportedComponents.length > 0 ? (
           <Text style={styles.warningText}>
-            Not active in Paseo yet: {plugin.unsupportedComponents.join(", ")}
+            尚未在 Paseo 中启用：{plugin.unsupportedComponents.join(", ")}
           </Text>
         ) : null}
         {plugin.warnings.map((warning) => (

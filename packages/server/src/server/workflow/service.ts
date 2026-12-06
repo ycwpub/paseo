@@ -76,6 +76,7 @@ import {
   resolveOptionalWorkflowExpression,
   resolveWorkflowExpression,
   resolveWorkflowNodeInput,
+  workflowValuesEqual,
 } from "./workflow-data-mapping.js";
 import {
   validateWorkflowNodeData,
@@ -2691,13 +2692,6 @@ function resolveForControl(step: WorkflowForStep, state: ExecutionState): string
     }
     throw new WorkflowExecutionError(error.message, state, "WORKFLOW_INVALID_INPUT");
   }
-}
-
-function workflowValuesEqual(left: unknown, right: unknown, caseSensitive: boolean): boolean {
-  if (typeof left === "string" && typeof right === "string" && !caseSensitive) {
-    return left.toLowerCase() === right.toLowerCase();
-  }
-  return JSON.stringify(left) === JSON.stringify(right);
 }
 
 function formatWorkflowValue(value: unknown): string {

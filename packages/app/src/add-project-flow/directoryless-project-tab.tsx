@@ -1,4 +1,6 @@
 import { View } from "react-native";
+import { useTranslation } from "react-i18next";
+import { i18n } from "@/i18n/i18next";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { isWeb } from "@/constants/platform";
 import type { AddProjectHost } from "./model";
@@ -15,9 +17,9 @@ export function directorylessProjectView(
     rows: [],
     activeIndex: 0,
     notice: null,
-    unavailable: available ? null : "Update the host to create multi-directory projects",
+    unavailable: available ? null : i18n.t("addProjectFlow.unavailable.multiDirectory"),
     primary: {
-      label: "Create project",
+      label: i18n.t("addProjectFlow.create"),
       submit: available && name.trim() ? () => actions.createDirectorylessProject(name) : null,
     },
   };
@@ -36,15 +38,16 @@ export function DirectorylessProjectTab({
   autoFocus: boolean;
   onNameChange: (name: string) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <View>
-      <Field label="Name" hint={view.unavailable ?? undefined}>
+      <Field label={t("addProjectFlow.name")} hint={view.unavailable ?? undefined}>
         <FormTextInput
           initialValue={name}
           onChangeText={onNameChange}
           onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
-          placeholder="Multi-directory project name"
-          accessibilityLabel="Multi-directory project name"
+          placeholder={t("addProjectFlow.multiDirectoryName")}
+          accessibilityLabel={t("addProjectFlow.multiDirectoryName")}
           autoFocus={autoFocus}
           autoCapitalize="none"
           autoCorrect={false}

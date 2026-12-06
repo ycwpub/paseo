@@ -348,6 +348,7 @@ describe("Lark runnable conversation facade", () => {
       sourceMessageId: "om-source",
     };
     const sending = h.transport.sendText(target, config, "answer", "om-root");
+    await vi.waitFor(() => expect(typeof release).toBe("function"));
     const recalling = h.cards().onMessageDeleted!({
       appId: "app",
       chatId: "chat",

@@ -8,6 +8,12 @@ import type {
   ProviderOptions,
 } from "@getpaseo/protocol/agent-types";
 import { readSelectOption, readToggleOption } from "@/agent-controls/option-controls";
+import {
+  formatAgentControlDescription,
+  formatAgentModeLabel,
+  formatAgentOptionControl,
+  formatThinkingOptionLabel,
+} from "@/agent-controls/labels";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import {
   SettingsCard,
@@ -83,24 +89,47 @@ function ThinkingField({
   onSegmentChange: (value: string) => void;
 }): ReactElement | null {
   const { t } = useTranslation();
+  const localizedThinkingOptions = useMemo(
+    () =>
+      state.thinkingOptions.map((option) => ({
+        ...option,
+        label: formatThinkingOptionLabel(
+          { id: option.id, label: option.sourceLabel ?? option.label },
+          t,
+        ),
+      })),
+    [state.thinkingOptions, t],
+  );
   const thinkingOptions = useMemo(
-    () => toSelectOptions(state.thinkingOptions),
-    [state.thinkingOptions],
+    () => toSelectOptions(localizedThinkingOptions),
+    [localizedThinkingOptions],
   );
   const segmentedThinkingOptions = useMemo<SegmentedControlOption<string>[]>(
     () =>
-      state.thinkingOptions.map((option) => ({
+      localizedThinkingOptions.map((option) => ({
         value: option.value,
         label: option.label,
         disabled: state.isSubmitting,
         testID: option.testID,
       })),
-    [state.isSubmitting, state.thinkingOptions],
+    [state.isSubmitting, localizedThinkingOptions],
+  );
+  const thinkingDisplay = useMemo(
+    () =>
+      state.thinkingDisplay
+        ? {
+            ...state.thinkingDisplay,
+            label:
+              localizedThinkingOptions.find((option) => option.value === state.thinkingOptionId)
+                ?.label ?? state.thinkingDisplay.label,
+          }
+        : null,
+    [localizedThinkingOptions, state.thinkingDisplay, state.thinkingOptionId],
   );
   if (!state.disclosure.showThinkingField) {
     return null;
   }
-  if (canUseSegmentedThinking(state.thinkingOptions)) {
+  if (canUseSegmentedThinking(localizedThinkingOptions)) {
     return (
       <Field
         label={t("settings.host.agentProfiles.thinkingLabel")}
@@ -121,7 +150,7 @@ function ThinkingField({
     <SelectField
       label={t("settings.host.agentProfiles.thinkingLabel")}
       value={state.thinkingOptionId || UNSET_VALUE}
-      selectedDisplay={state.thinkingDisplay}
+      selectedDisplay={thinkingDisplay}
       options={thinkingOptions}
       onChange={onSelectChange}
       placeholder={t("settings.host.agentProfiles.thinkingLabel")}
@@ -137,7 +166,7 @@ function ThinkingField({
 }
 
 function AgentProfileControlRow({
-  control,
+  control: sourceControl,
   options,
   disabled,
   model,
@@ -147,6 +176,8 @@ function AgentProfileControlRow({
   disabled: boolean;
   model: AgentProfileFormModel;
 }): ReactElement {
+  const { t } = useTranslation();
+  const control = formatAgentOptionControl(sourceControl, t);
   const handleToggle = useCallback(
     (value: boolean) => model.setOption(control.key, value),
     [control.key, model],
@@ -206,7 +237,32 @@ function AgentProfileAdvancedFields({
   onThinkingSegmentChange: (value: string) => void;
 }): ReactElement {
   const { t } = useTranslation();
-  const modeOptions = useMemo(() => toSelectOptions(state.modeOptions), [state.modeOptions]);
+  const modeOptions = useMemo(
+    () =>
+      toSelectOptions(
+        state.modeOptions.map((option) => ({
+          ...option,
+          label: formatAgentModeLabel(
+            { id: option.id, label: option.sourceLabel ?? option.label },
+            t,
+          ),
+          description: formatAgentControlDescription(option.description, t),
+        })),
+      ),
+    [state.modeOptions, t],
+  );
+  const modeDisplay = useMemo(
+    () =>
+      state.modeDisplay
+        ? {
+            ...state.modeDisplay,
+            label:
+              modeOptions.find((option) => option.value === state.modeId)?.label ??
+              state.modeDisplay.label,
+          }
+        : null,
+    [modeOptions, state.modeDisplay, state.modeId],
+  );
   const providerOptionsTitle = state.providerDisplay?.label
     ? t("settings.host.agentProfiles.providerOptionsLabel", {
         provider: state.providerDisplay.label,
@@ -226,7 +282,7 @@ function AgentProfileAdvancedFields({
         <SelectField
           label={t("settings.host.agentProfiles.modeLabel")}
           value={state.modeId || UNSET_VALUE}
-          selectedDisplay={state.modeDisplay}
+          selectedDisplay={modeDisplay}
           options={modeOptions}
           onChange={onModeChange}
           placeholder={t("settings.host.agentProfiles.modeLabel")}
@@ -443,10 +499,30 @@ export function AgentProfileFormFields({
   const defaultsSummary = useMemo(() => {
     const parts: string[] = [];
     if (state.modeDisplay?.label) {
-      parts.push(state.modeDisplay.label);
+      const option = state.modeOptions.find((candidate) => candidate.value === state.modeId);
+      parts.push(
+        formatAgentModeLabel(
+          {
+            id: state.modeId,
+            label: option?.sourceLabel ?? state.modeDisplay.label,
+          },
+          t,
+        ),
+      );
     }
     if (state.thinkingDisplay?.label) {
-      parts.push(state.thinkingDisplay.label);
+      const option = state.thinkingOptions.find(
+        (candidate) => candidate.value === state.thinkingOptionId,
+      );
+      parts.push(
+        formatThinkingOptionLabel(
+          {
+            id: state.thinkingOptionId,
+            label: option?.sourceLabel ?? state.thinkingDisplay.label,
+          },
+          t,
+        ),
+      );
     }
     if (state.controls.length > 0) {
       parts.push(
@@ -466,9 +542,13 @@ export function AgentProfileFormFields({
     hasRuntimeDefaults,
     state.controls.length,
     state.modeDisplay?.label,
+    state.modeId,
+    state.modeOptions,
     state.notes,
     state.systemPrompt,
     state.thinkingDisplay?.label,
+    state.thinkingOptionId,
+    state.thinkingOptions,
     t,
   ]);
 

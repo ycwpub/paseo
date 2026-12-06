@@ -32,6 +32,7 @@ export function renderWorkspaceRouteGate(input: {
   serverId: string;
   state: WorkspaceRouteState;
   actions: WorkspaceRouteStateActions;
+  archivedHistory?: React.ReactNode;
 }): React.ReactNode {
   switch (input.state.kind) {
     case "loading":
@@ -49,6 +50,7 @@ export function renderWorkspaceRouteGate(input: {
         <ArchivedWorkspaceRecovery
           state={input.state}
           onRecover={input.actions.onRecoverWorkspace}
+          history={input.archivedHistory}
         />
       );
     case "needsHostUpgrade":
@@ -122,9 +124,11 @@ export function WorkspaceLoading({ waitingFor }: { waitingFor: WorkspaceLoadingS
 function ArchivedWorkspaceRecovery({
   state,
   onRecover,
+  history,
 }: {
   state: Extract<WorkspaceRouteState, { kind: "archived" }>;
   onRecover: () => void;
+  history?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const { recovery } = state;
@@ -152,8 +156,8 @@ function ArchivedWorkspaceRecovery({
     });
   }
 
-  return (
-    <View style={styles.emptyState}>
+  const recoveryView = (
+    <View style={history ? styles.historyRecovery : styles.emptyState}>
       {isRestoring ? (
         <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
       ) : null}
@@ -182,6 +186,14 @@ function ArchivedWorkspaceRecovery({
         </Button>
       </View>
     </View>
+  );
+  return history ? (
+    <View style={styles.historyRoot}>
+      {recoveryView}
+      {history}
+    </View>
+  ) : (
+    recoveryView
   );
 }
 
@@ -302,6 +314,12 @@ function WorkspaceEmptyState({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  historyRoot: { flex: 1, minHeight: 0 },
+  historyRecovery: {
+    alignItems: "center",
+    gap: theme.spacing[2],
+    padding: theme.spacing[3],
+  },
   emptyState: {
     flex: 1,
     alignItems: "center",

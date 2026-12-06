@@ -45,6 +45,7 @@
     "pretest": "npm run generate:validators"
   },
   "dependencies": {
+    "ajv": "^8.20.0",
     "semver": "^7.8.5",
     "zod": "^4.4.3"
   },

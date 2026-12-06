@@ -41,6 +41,7 @@ import { WorkflowExpandableReadonlyValue } from "@/components/workflows/workflow
 import { WorkflowGraph } from "@/components/workflows/workflow-graph";
 import { WorkflowInputConfiguration } from "@/components/workflows/workflow-input-configuration";
 import { WorkflowRunInput } from "@/components/workflows/workflow-run-input";
+import { WorkflowSimulationPanel } from "@/components/workflows/workflow-simulation-panel";
 import { WorkflowSchemaCompatibilityAlert } from "@/components/workflows/workflow-schema-compatibility-alert";
 import { WorkflowStepDetailsSheet } from "@/components/workflows/workflow-step-details-sheet";
 import { WorkflowStepListEditor } from "@/components/workflows/workflow-step-editor";
@@ -975,6 +976,13 @@ function WorkflowsScreenContent(): ReactElement {
                       style={styles.inputJson}
                     />
                   </Field>
+                  <WorkflowSimulationPanel
+                    key={`${selectedHost}:${draftPath ?? "draft"}`}
+                    script={draft}
+                    inputJson={inputJson}
+                    targetNodeId={targetNodeId}
+                    targetInputMode={targetInputMode}
+                  />
                   {activeRun ? (
                     <WorkflowRunPanel
                       run={activeRun}

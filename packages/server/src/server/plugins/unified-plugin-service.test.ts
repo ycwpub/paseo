@@ -127,7 +127,10 @@ it("awaits resource persistence across unified install, enable, restart and unin
     );
     const service = createService();
     await service.initialize();
+    const notifications: string[] = [];
+    const unsubscribe = service.subscribe((id) => notifications.push(id));
     const installed = await service.install({ type: "local", path: pluginRoot });
+    expect(notifications).toEqual(["resource-demo"]);
     expect(installed.state.plugins).toContainEqual(
       expect.objectContaining({
         pluginId: "resource-demo",
@@ -137,9 +140,12 @@ it("awaits resource persistence across unified install, enable, restart and unin
     );
     expect(await service.getInstalledPackagePath("resource-demo")).toBeTypeOf("string");
     const disabled = await service.setEnabled("resource-demo", false);
+    expect(notifications).toEqual(["resource-demo", "resource-demo"]);
     expect(disabled.plugin.enabled).toBe(false);
     const restored = createService();
     await restored.initialize();
+    const restoredNotifications: string[] = [];
+    const stopRestored = restored.subscribe((id) => restoredNotifications.push(id));
     expect((await restored.refresh()).plugins).toContainEqual(
       expect.objectContaining({
         pluginId: "resource-demo",
@@ -151,6 +157,12 @@ it("awaits resource persistence across unified install, enable, restart and unin
     const removed = await restored.uninstall("resource-demo");
     expect(removed.ok).toBe(true);
     expect(removed.state.plugins.some((plugin) => plugin.installed)).toBe(false);
+    expect(restoredNotifications).toEqual(["resource-demo", "resource-demo"]);
+    unsubscribe();
+    const count = notifications.length;
+    await service.uninstall("resource-demo");
+    expect(notifications).toHaveLength(count);
+    stopRestored();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

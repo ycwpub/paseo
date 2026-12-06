@@ -124,6 +124,7 @@ export function mergePluginState(
 export class UnifiedPluginService extends PluginResourceService {
   private readonly runtime: PluginRuntimeService;
   private readonly unifiedLogger: pino.Logger;
+  private readonly resourceListeners = new Set<(pluginId: string) => void>();
 
   constructor(options: {
     paseoHome: string;
@@ -192,6 +193,7 @@ export class UnifiedPluginService extends PluginResourceService {
       await this.installOrReloadRuntime(packagePath, pluginId);
     }
     const state = await this.getState();
+    if (pluginId) this.notifyResourceChange(pluginId);
     return {
       plugin:
         state.plugins.find((plugin) => plugin.pluginId === pluginId && plugin.installed) ??
@@ -220,6 +222,7 @@ export class UnifiedPluginService extends PluginResourceService {
     const state = await this.getState();
     const plugin = state.plugins.find((entry) => entry.installed && entry.pluginId === pluginId);
     if (!plugin) throw new Error("Plugin not found");
+    this.notifyResourceChange(pluginId);
     return { plugin, state };
   }
 
@@ -234,7 +237,9 @@ export class UnifiedPluginService extends PluginResourceService {
     const resourceResult = resourceInstalled
       ? await super.uninstall(pluginId)
       : { ok: runtimeInstalled, state: await super.getState() };
-    return { ok: resourceResult.ok || runtimeInstalled, state: await this.getState() };
+    const state = await this.getState();
+    if (resourceResult.ok || runtimeInstalled) this.notifyResourceChange(pluginId);
+    return { ok: resourceResult.ok || runtimeInstalled, state };
   }
 
   bindPaseoSessionHost(
@@ -253,7 +258,12 @@ export class UnifiedPluginService extends PluginResourceService {
   }
 
   subscribe(listener: (pluginId: string) => void): () => void {
-    return this.runtime.subscribe(listener);
+    const unsubscribe = this.runtime.subscribe(listener);
+    this.resourceListeners.add(listener);
+    return () => {
+      unsubscribe();
+      this.resourceListeners.delete(listener);
+    };
   }
 
   listPlugins(): Promise<PluginListItem[]> {
@@ -280,6 +290,7 @@ export class UnifiedPluginService extends PluginResourceService {
     const installed = await this.runtime.installDirectory(input);
     if (await hasDeclaredResources(installed.path)) {
       await super.install({ type: "local", path: installed.path });
+      this.notifyResourceChange(installed.id);
     }
     return this.requireRuntimePlugin(installed.id);
   }
@@ -293,6 +304,7 @@ export class UnifiedPluginService extends PluginResourceService {
     const installed = await this.runtime.installSource(input);
     if (await hasDeclaredResources(installed.path)) {
       await super.install({ type: "local", path: installed.path });
+      this.notifyResourceChange(installed.id);
     }
     return this.requireRuntimePlugin(installed.id);
   }
@@ -308,7 +320,10 @@ export class UnifiedPluginService extends PluginResourceService {
   async reloadPlugin(pluginId: string): Promise<PluginListItem> {
     const plugin = await this.runtime.reloadPlugin(pluginId);
     const packagePath = await this.getInstalledPackagePath(pluginId);
-    if (packagePath) await super.install({ type: "local", path: packagePath });
+    if (packagePath) {
+      await super.install({ type: "local", path: packagePath });
+      this.notifyResourceChange(pluginId);
+    }
     return plugin;
   }
 
@@ -346,5 +361,10 @@ export class UnifiedPluginService extends PluginResourceService {
     const plugin = (await this.runtime.listPlugins()).find((entry) => entry.id === pluginId);
     if (!plugin) throw new Error(`Runtime plugin not found: ${pluginId}`);
     return plugin;
+  }
+
+  private notifyResourceChange(pluginId: string): void {
+    // Runtime notifications can precede resource persistence; publish the completed unified change.
+    for (const listener of this.resourceListeners) listener(pluginId);
   }
 }

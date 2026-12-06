@@ -1,5 +1,29 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-06 验收矩阵修复
+
+本次合入保留此前各轮的验收修复，既有 PASS 结论仍以原始运行证据为准：
+
+- 本地 Workflow 的 CLI `workflow dry-run`、`workflow run --dry-run` 与编辑器模拟面板
+  复用 protocol 纯内存模拟器。显式 mock、变量、串行循环和轨迹可用；缺 mock、
+  并行循环或预算耗尽阻塞，不创建真实运行或执行外部节点。
+  protocol 显式依赖 Ajv 8.20.0，锁文件记录独立安装位置，避免依赖 CLI 或 server 的副本。
+- 授权提示接入共享 modal overlay，避免与语言菜单互相重定向焦点。通用设置、
+  Browser tools、模式、思考、插件日志、项目创建及错误包装补齐中英文翻译。
+  设置跨窗口切换与响应式调整保留未保存草稿；完整中文与通知矩阵仍有未覆盖项。
+- 保留归档工作区的历史入口，等待归档落盘后才关闭界面；批量归档维持同一语义。
+  Project 删除拒绝残留子项目，工作区归档事件向插件生命周期分发。
+- 统一插件资源安装和目录订阅，热卸载后侧栏及时移除入口。网页应用生成支持
+  官方 Skill 的无模板起点；插件 SDK 全部贡献点尚未逐项实测。
+- 恢复现代客户端订阅归属及旧客户端通知交付、工作区托管文件访问和 MCP 路径边界。
+  原生灵动岛悬停展开、过程视图压缩标记以及 OAuth 权限刷新与恢复提示保留。
+- 云文档缓存默认 24 小时及强制刷新语义保持；自然到期验收仍是独立运行证据，
+  本次提交、合并或删除工作树不能作为到期通过依据。
+
+修复来源为 `fix/feature-matrix-20261206`，验收报告位于工作区根目录
+`feature-live-remediation-20261206/round4/report.md`；最终矩阵为
+58 PASS、10 PARTIAL、4 USER_DEFERRED，不将未覆盖项视为通过。
+
 This document applies only when the current branch is `feature_paseo`. It is the source of truth for
 the branch's feature inventory and for development or rebasing work performed on the branch.
 
@@ -82,9 +106,35 @@ the owner authorized the two verified UI gap fixes and raised the frozen ceiling
 The added debt is `packages/app/src/components/adaptive-modal-sheet.tsx` (retained-panel portal
 dismissal) and `packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx` (wheel hook
 integration). Consolidated cleanup must repay those two shared-file additions.
-The checker uses 360 as the temporary hard non-growth ceiling while continuing to report the
+Later on 2026-12-06, the owner explicitly authorized freezing the ceiling at 381 to retain the
+verified feature-matrix repairs. The additional 21 upstream-owned paths are recorded below and
+must be repaid through consolidated extraction or restoration:
+
+- `packages/app/src/add-project-flow/clone-tab.tsx`
+- `packages/app/src/add-project-flow/existing-tab.tsx`
+- `packages/app/src/add-project-flow/location-field.tsx`
+- `packages/app/src/add-project-flow/new-folder-tab.tsx`
+- `packages/app/src/add-project-flow/options.ts`
+- `packages/app/src/agent-controls/labels.test.ts`
+- `packages/app/src/agent-controls/labels.ts`
+- `packages/app/src/agent-profiles/internal/profile-form-model.ts`
+- `packages/app/src/agent-profiles/settings/agent-profile-form-fields.tsx`
+- `packages/app/src/agent-stream/chat-outline/geometry.ts`
+- `packages/app/src/components/ui/isolated-bottom-sheet-modal/visibility-tracker.test.ts`
+- `packages/app/src/components/ui/isolated-bottom-sheet-modal/visibility-tracker.ts`
+- `packages/app/src/composer/agent-controls/control-items.tsx`
+- `packages/app/src/composer/agent-controls/mode-control.tsx`
+- `packages/app/src/contexts/session-notifications.ts`
+- `packages/app/src/screens/workspace/workspace-route-state-views.tsx`
+- `packages/app/src/screens/workspace/workspace-route-state.test.ts`
+- `packages/app/src/sidebar-selection/internal/archive-selected.test.ts`
+- `packages/app/src/sidebar-selection/internal/archive-selected.ts`
+- `packages/protocol/package.json`
+- `packages/server/src/server/owned-subscriptions.e2e.test.ts`
+
+The checker uses 381 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
-be offset by extraction or restoration. Reduce the ceiling toward 358, 273, then 100, as that debt
+be offset by extraction or restoration. Reduce the ceiling toward 360, 358, 273, then 100, as that debt
 is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
 All pre-commit checks remain enabled.
 

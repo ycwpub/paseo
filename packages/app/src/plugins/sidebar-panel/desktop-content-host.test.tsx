@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import React from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesktopPluginContentHost } from "./desktop-content-host";
 
@@ -127,5 +127,40 @@ describe("DesktopPluginContentHost", () => {
     );
 
     await waitFor(() => expect(panelState.close).not.toHaveBeenCalled());
+  });
+
+  it("keeps an unsaved route mounted while compact presentation gives plugins to the mobile host", () => {
+    panelState.selection = { pluginId: "byte-development" };
+    function Draft() {
+      const [value, setValue] = React.useState("");
+      const handleChange = React.useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
+        setValue(event.target.value);
+      }, []);
+      return <input aria-label="draft" value={value} onChange={handleChange} />;
+    }
+    const view = render(
+      <DesktopPluginContentHost compact={false}>
+        <Draft />
+      </DesktopPluginContentHost>,
+    );
+    const input = screen.getByRole("textbox", { name: "draft" });
+    fireEvent.change(input, { target: { value: "unsaved" } });
+    view.rerender(
+      <DesktopPluginContentHost compact>
+        <Draft />
+      </DesktopPluginContentHost>,
+    );
+    expect(screen.getByRole("textbox", { name: "draft" })).toBe(input);
+    expect((input as HTMLInputElement).value).toBe("unsaved");
+    expect(screen.getByTestId("desktop-route-content").getAttribute("data-display")).toBeNull();
+    expect(screen.queryByTestId("plugin-app-side-panel")).toBeNull();
+    view.rerender(
+      <DesktopPluginContentHost compact={false}>
+        <Draft />
+      </DesktopPluginContentHost>,
+    );
+    expect(screen.getByRole("textbox", { name: "draft" })).toBe(input);
+    expect(screen.getByTestId("desktop-route-content").getAttribute("data-display")).toBe("none");
+    expect(screen.getByTestId("plugin-app-side-panel")).toBeTruthy();
   });
 });

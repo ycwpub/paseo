@@ -75,6 +75,7 @@ import { LarkGroupMessageProcessorSection } from "./lark-group-message-processor
 import { LarkGroupMessageProcessorEditor } from "./lark-group-message-processor-editor";
 import { LarkGroupMessageProcessorTaskListPage } from "./lark-group-message-processor-task-list-page";
 import { LarkUserOAuthCard } from "@/projects/lark/lark-user-oauth-card";
+import { LarkBotListRow } from "./lark-bot-list-row";
 
 const LARK_DOCS_URL = "https://open.larkoffice.com/document/server-docs/server-side-sdk";
 const LEGACY_LARK_BOT_ID = "__legacy_lark_bot__";
@@ -643,44 +644,20 @@ function resolveSelectedBotStatus(input: {
   return input.botStatuses[0] ?? null;
 }
 
-function BotListRow({
-  bot,
-  isFirst,
-  onEdit,
-}: {
-  bot: LarkChannelBotStatus;
-  isFirst: boolean;
-  onEdit: (botId: string) => void;
-}) {
-  const handleEdit = useCallback(() => onEdit(bot.id), [bot.id, onEdit]);
-
-  return (
-    <View style={isFirst ? settingsStyles.row : [settingsStyles.row, settingsStyles.rowBorder]}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{getBotDisplayName(bot)}</Text>
-        <Text style={settingsStyles.rowHint}>{getBotListDescription(bot)}</Text>
-      </View>
-      <View style={styles.inlineActions}>
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={handleEdit}
-          testID={`host-page-lark-bot-edit-${bot.id}`}
-        >
-          编辑
-        </Button>
-      </View>
-    </View>
-  );
-}
-
 function BotListCard({ bots, creating, onEdit, onAdd }: BotListCardProps) {
   return (
     <SettingsSection title={`飞书机器人列表（${bots.length}）`}>
       <View style={settingsStyles.card}>
         {bots.length > 0 ? (
           bots.map((bot, index) => (
-            <BotListRow key={bot.id} bot={bot} isFirst={index === 0} onEdit={onEdit} />
+            <LarkBotListRow
+              key={bot.id}
+              bot={bot}
+              title={getBotDisplayName(bot)}
+              description={getBotListDescription(bot)}
+              isFirst={index === 0}
+              onEdit={onEdit}
+            />
           ))
         ) : (
           <View style={settingsStyles.row}>

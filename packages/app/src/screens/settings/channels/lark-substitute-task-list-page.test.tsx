@@ -84,6 +84,22 @@ const confirmState = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
 }));
 
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: navigate }));
+vi.mock("@/runtime/host-runtime", () => ({ getHostRuntimeStore: vi.fn() }));
+vi.mock("@/stores/session-store", () => ({
+  useSessionStore: {
+    getState: () => ({
+      sessions: {
+        "server-1": {
+          agents: new Map([["agent-1", { workspaceId: "task-workspace" }]]),
+          agentDetails: new Map([["archived-agent", { workspaceId: "archived-workspace" }]]),
+        },
+      },
+    }),
+  },
+}));
+
 vi.mock("./use-lark-substitute-tasks", () => ({
   useLarkSubstituteTasks: () => taskState.current,
 }));
@@ -235,6 +251,7 @@ function renderTaskList() {
 
 afterEach(() => {
   cleanup();
+  navigate.mockReset();
   taskState.current.tasks = [];
   taskState.current.isLoading = false;
   taskState.current.isMutating = false;
@@ -258,6 +275,44 @@ afterEach(() => {
 });
 
 describe("LarkSubstituteTaskListPage", () => {
+  test("opens the linked Agent workspace even if the task was archived automatically", () => {
+    taskState.current.tasks = [
+      { ...task("completed", "completed", "group_listener"), agentId: "archived-agent" },
+      task("pending", "pending", "private_scan"),
+    ];
+    renderTaskList();
+    const buttons = screen.getAllByRole("button", { name: "打开 workspace" });
+    fireEvent.click(buttons[0]);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      serverId: "server-1",
+      agentId: "archived-agent",
+      workspaceId: "archived-workspace",
+      pin: true,
+      asTab: true,
+    });
+    expect((buttons[1] as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("任务尚未关联 Agent").textContent).toBe("任务尚未关联 Agent");
+  });
+
+  test("shows navigation errors and allows retry without mutating task status", () => {
+    taskState.current.tasks = [
+      { ...task("running", "running", "group_listener"), agentId: "agent-1" },
+    ];
+    navigate.mockImplementationOnce(() => {
+      throw new Error("无法切换 workspace");
+    });
+    renderTaskList();
+    const button = screen.getByRole("button", { name: "打开 workspace" });
+    fireEvent.click(button);
+    expect(screen.getByText(/无法切换 workspace/).textContent).toBe(
+      "打开 workspace 失败：无法切换 workspace",
+    );
+    fireEvent.click(button);
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/无法切换 workspace/)).toBeNull();
+    expect(taskState.current.retryTasks).not.toHaveBeenCalled();
+  });
+
   test("展示任务原始消息 JSON 和反序列化的 content", () => {
     const body = { elements: [{ tag: "button", value: { result_id: 123 } }] };
     const rawMessage = { message_id: "om_card", content: JSON.stringify(body) };

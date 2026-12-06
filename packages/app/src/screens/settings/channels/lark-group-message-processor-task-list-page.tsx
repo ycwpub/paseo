@@ -8,6 +8,7 @@ import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { LarkTaskMessageContent } from "./lark-task-message-content";
 import { LarkTaskSelection } from "./lark-task-selection";
+import { LarkTaskWorkspaceAction } from "./lark-task-workspace-action";
 import { useLarkGroupMessageProcessorTasks } from "./use-lark-group-message-processor-tasks";
 
 function formatDate(value: string | null): string {
@@ -17,11 +18,13 @@ function formatDate(value: string | null): string {
 }
 
 function TaskRow({
+  serverId,
   task,
   selected,
   disabled,
   onToggle,
 }: {
+  serverId: string;
   task: ReturnType<typeof useLarkGroupMessageProcessorTasks>["tasks"][number];
   selected: boolean;
   disabled: boolean;
@@ -48,6 +51,7 @@ function TaskRow({
           创建：{formatDate(task.createdAt)}
           {task.agentId ? ` · Agent：${task.agentId}` : ""}
         </Text>
+        <LarkTaskWorkspaceAction key={task.agentId} serverId={serverId} agentId={task.agentId} />
         {task.error ? (
           <Text style={settingsStyles.rowError}>
             失败阶段：{task.failureStage ?? "未知"} · {task.error}
@@ -235,6 +239,7 @@ export function LarkGroupMessageProcessorTaskListPage({
           state.tasks.map((task, index) => (
             <View key={task.id} style={index === 0 ? undefined : settingsStyles.rowBorder}>
               <TaskRow
+                serverId={serverId}
                 task={task}
                 selected={selectedIds.has(task.id)}
                 disabled={isBusy}

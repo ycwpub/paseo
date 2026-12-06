@@ -14,6 +14,7 @@ import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { LarkTaskMessageContent } from "./lark-task-message-content";
 import { LarkTaskSelection } from "./lark-task-selection";
+import { LarkTaskWorkspaceAction } from "./lark-task-workspace-action";
 import {
   getLarkSubstituteManualScanRangeDefaults,
   parseLarkSubstituteManualScanRange,
@@ -122,6 +123,7 @@ function TaskRow({
           {task.scheduledAt ? ` · 计划执行：${formatDate(task.scheduledAt)}` : ""}
           {task.agentId ? ` · Agent：${task.agentId}` : ""}
         </Text>
+        <LarkTaskWorkspaceAction key={task.agentId} serverId={serverId} agentId={task.agentId} />
         {task.error ? (
           <View style={styles.failureDetails}>
             <Text style={styles.failureStage}>

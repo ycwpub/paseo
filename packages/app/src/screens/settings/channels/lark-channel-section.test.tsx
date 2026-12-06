@@ -80,6 +80,9 @@ const projectRuntime = vi.hoisted(() => ({
   setHasHydratedWorkspaces: vi.fn(),
 }));
 
+const openConsole = vi.hoisted(() => vi.fn(async (_url: string) => {}));
+vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: openConsole }));
+
 vi.mock("react-native-unistyles", () => ({
   StyleSheet: {
     create: (factory: unknown) => (typeof factory === "function" ? factory(theme) : factory),
@@ -764,6 +767,7 @@ describe("LarkChannelSection", () => {
 
   afterEach(() => {
     cleanup();
+    openConsole.mockReset();
     channelState.current.status = null;
     channelState.current.application = null;
     channelState.current.configure.mockReset();
@@ -792,6 +796,43 @@ describe("LarkChannelSection", () => {
     projectRuntime.upsertProject.mockReset();
     projectRuntime.removeProjectFromStore.mockReset();
     projectRuntime.setHasHydratedWorkspaces.mockReset();
+  });
+
+  test("opens the management console for the selected bot without editing it", async () => {
+    channelState.current.status = makeStatus([
+      makeBot(),
+      makeBot({ id: "bot-2", appId: "cli_ops", domain: "lark" }),
+    ]);
+    render(<LarkChannelSection serverId="server-1" />);
+    const buttons = screen.getAllByRole("button", { name: "后台管理" });
+    fireEvent.click(buttons[0]);
+    await waitFor(() =>
+      expect(openConsole).toHaveBeenCalledWith("https://open.feishu.cn/app/cli_settle"),
+    );
+    fireEvent.click(buttons[1]);
+    await waitFor(() =>
+      expect(openConsole).toHaveBeenCalledWith("https://open.larksuite.com/app/cli_ops"),
+    );
+    expect(channelState.current.configure).not.toHaveBeenCalled();
+    expect(screen.queryByText("机器人配置")).toBeNull();
+  });
+
+  test("disables the console without an App ID and displays opening failures for retry", async () => {
+    channelState.current.status = makeStatus([makeBot({ appId: null }), makeBot({ id: "bot-2" })]);
+    openConsole.mockRejectedValueOnce(new Error("浏览器启动失败"));
+    render(<LarkChannelSection serverId="server-1" />);
+    const buttons = screen.getAllByRole("button", { name: "后台管理" });
+    expect((buttons[0] as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("未配置 App ID").textContent).toBe("未配置 App ID");
+    fireEvent.click(buttons[1]);
+    await waitFor(() =>
+      expect(screen.getByText(/浏览器启动失败/).textContent).toBe("打开后台失败：浏览器启动失败"),
+    );
+    fireEvent.click(buttons[1]);
+    await waitFor(() => {
+      expect(openConsole).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/浏览器启动失败/)).toBeNull();
+    });
   });
 
   test("shows multiple configured Lark bots and loads the selected bot", async () => {

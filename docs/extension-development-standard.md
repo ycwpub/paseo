@@ -132,6 +132,24 @@ node scripts/check-upstream-file-budget.mjs \
 
 ## Feature inventory
 
+### Lark bot and task navigation
+
+The Channels bot list provides “后台管理” beside each bot's edit action. It opens that bot's
+encoded App ID on the Feishu or Lark developer console through the shared external URL opener;
+missing App IDs disable the action, and opening failures remain visible and retryable.
+
+Group-message processor and substitute task lists share “打开 workspace”. The action resolves
+the task Agent's actual workspace from the current Host's Agent/details cache, existing local
+cache restoration, or the existing read-only Agent lookup RPC. It opens and focuses a pinned
+ordinary Agent tab, preserving archived tasks in split-pane and compact layouts. Missing Agent
+IDs disable the action; pending lookups prevent duplicate clicks, and leaving the page or
+changing tasks invalidates late navigation. Processor/mode workspace configuration is not used
+to guess the task's destination.
+
+Feature-owned implementations are `lark-bot-console-action.tsx`, `lark-bot-list-row.tsx`, and
+`lark-task-workspace-action.tsx`; the Channels page and both task lists supply minimal wiring.
+Focused list/component tests and the Lark navigation Chromium fixture cover these entry points.
+
 ### Workspace wheel scrolling and retained sheet dismissal
 
 Overflowing desktop workspace tabs accept ordinary vertical mouse-wheel panning on web.

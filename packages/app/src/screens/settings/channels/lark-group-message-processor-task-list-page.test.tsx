@@ -74,6 +74,21 @@ vi.mock("./use-lark-group-message-processor-tasks", () => ({
   useLarkGroupMessageProcessorTasks: () => taskState,
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: confirm }));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@/utils/navigate-to-agent", () => ({ navigateToAgent: navigate }));
+vi.mock("@/runtime/host-runtime", () => ({ getHostRuntimeStore: vi.fn() }));
+vi.mock("@/stores/session-store", () => ({
+  useSessionStore: {
+    getState: () => ({
+      sessions: {
+        "server-1": {
+          agents: new Map([["agent-completed", { workspaceId: "task-workspace" }]]),
+          agentDetails: new Map(),
+        },
+      },
+    }),
+  },
+}));
 vi.mock("./lark-task-message-content", () => ({
   LarkTaskMessageContent: ({
     content,
@@ -177,6 +192,26 @@ afterEach(() => {
 });
 
 describe("群消息处理任务批量选择", () => {
+  test("opens the task Agent workspace on the current host and disables unassigned tasks", () => {
+    taskState.tasks = [
+      { ...task("completed", "completed"), agentId: "agent-completed" },
+      task("pending", "pending"),
+    ];
+    render(page());
+    const buttons = screen.getAllByRole("button", { name: "打开 workspace" });
+    fireEvent.click(buttons[0]);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      serverId: "server-1",
+      agentId: "agent-completed",
+      workspaceId: "task-workspace",
+      pin: true,
+      asTab: true,
+    });
+    expect((buttons[1] as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("任务尚未关联 Agent").textContent).toBe("任务尚未关联 Agent");
+    expect(taskState.deleteTasks).not.toHaveBeenCalled();
+  });
+
   test("将原始消息 JSON 传给消息展示组件", () => {
     const rawMessage = { message_id: "om_card", content: '{"elements":[]}' };
     taskState.tasks = [{ ...task("card", "pending"), rawMessage }];

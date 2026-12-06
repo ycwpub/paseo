@@ -3589,8 +3589,9 @@ export class Session {
     msg: SessionInboundMessage,
   ): Promise<void> | undefined {
     if (msg.type === "plugin.source.install.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      return this.pluginRuntime
+      const installer = this.pluginService ?? this.pluginRuntime;
+      if (!installer) throw new Error("Plugin service is unavailable");
+      return installer
         .installSource({
           // COMPAT(plugin-source-path): accepted for v0.7 clients; remove after 2027-09-01.
           source: formatPluginSourceReference(msg.source, msg.pluginPath),
@@ -3648,8 +3649,9 @@ export class Session {
       });
     }
     if (msg.type === "plugin.directory.install.request") {
-      if (!this.pluginRuntime) throw new Error("Plugin service is unavailable");
-      return this.pluginRuntime.installDirectory({ path: msg.path, id: msg.id }).then((plugin) => {
+      const installer = this.pluginService ?? this.pluginRuntime;
+      if (!installer) throw new Error("Plugin service is unavailable");
+      return installer.installDirectory({ path: msg.path, id: msg.id }).then((plugin) => {
         this.emit({
           type: "plugin.directory.install.response",
           payload: { requestId: msg.requestId, plugin },
@@ -3674,7 +3676,7 @@ export class Session {
     pluginRuntime: SessionOptions["pluginRuntime"],
   ): (() => void) | null {
     if (!pluginRuntime) return null;
-    const catalog = pluginRuntime.subscribe((pluginId) => {
+    const catalog = (this.pluginService ?? pluginRuntime).subscribe((pluginId) => {
       this.emit({ type: "status", payload: { status: "plugin_catalog_changed", pluginId } });
       if (this.pluginService) {
         void this.pluginService
@@ -3800,7 +3802,7 @@ export class Session {
         this.eventSubscriptions.set(owner.id, {
           owner,
           events: new Set(msg.events),
-          notifications: msg.notifications === true,
+          notifications: msg.notifications === true || !this.delivery.isModern(source),
         });
         this.emitForSource(
           {
@@ -5026,6 +5028,15 @@ export class Session {
     try {
       const project = await this.projectRegistry.get(projectId);
       const resolvedProjectId = project?.projectId ?? projectId;
+      if (
+        (await this.projectRegistry.list()).some(
+          (candidate) => candidate.parentProjectId === resolvedProjectId,
+        )
+      ) {
+        throw new Error(
+          "Cannot remove a project with child projects. Remove its child projects first.",
+        );
+      }
       const projectWorkspaces = (await this.workspaceRegistry.listActive()).filter(
         (workspace) => workspace.projectId === resolvedProjectId,
       );
@@ -9923,7 +9934,10 @@ export class Session {
       }
 
       const archivedWorkspace = await this.workspaceRegistry.get(request.workspaceId);
-      const archivedAt = archivedWorkspace?.archivedAt ?? new Date().toISOString();
+      const archivedAt = archivedWorkspace?.archivedAt;
+      if (!archivedAt) {
+        throw new Error(`Workspace archive did not persist: ${request.workspaceId}`);
+      }
       this.emit({
         type: "archive_workspace_response",
         payload: {

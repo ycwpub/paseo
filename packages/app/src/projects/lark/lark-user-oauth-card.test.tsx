@@ -99,6 +99,14 @@ vi.mock("@/utils/open-external-url", () => ({
 }));
 
 describe("LarkUserOAuthCard", () => {
+  test("does not claim all API permissions were verified by a user-info check", async () => {
+    oauth.verify.mockResolvedValue({ ...oauth.status });
+    render(<LarkUserOAuthCard serverId="server-1" appId="cli_test" />);
+    fireEvent.click(screen.getByRole("button", { name: "一键校验权限" }));
+    expect(await screen.findByText(/用户身份校验通过/u)).toBeTruthy();
+    expect(screen.getByText(/不代表所有接口权限均已开通/u)).toBeTruthy();
+  });
+
   afterEach(() => {
     cleanup();
     oauth.verify.mockReset();

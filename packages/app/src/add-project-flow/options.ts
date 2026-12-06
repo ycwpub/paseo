@@ -4,6 +4,7 @@ import {
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
 import type { GithubRepositoryChoice } from "./model";
+import { i18n } from "@/i18n/i18next";
 
 export function pathBaseName(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
@@ -27,7 +28,7 @@ export function buildManualGithubRepositoryChoices(query: string): GithubReposit
         id: `${MANUAL_CHOICE_PREFIX}${repo}`,
         nameWithOwner: identity?.repo ?? remoteName,
         cloneUrl: repo,
-        description: "Clone this repository URL",
+        description: i18n.t("addProjectFlow.cloneUrl"),
         updatedAt: null,
       },
     ];
@@ -41,7 +42,7 @@ export function buildManualGithubRepositoryChoices(query: string): GithubReposit
     nameWithOwner,
     cloneUrl: nameWithOwner,
     cloneProtocol,
-    description: `Clone owner/repo via ${cloneProtocol.toUpperCase()}`,
+    description: i18n.t("addProjectFlow.cloneVia", { protocol: cloneProtocol.toUpperCase() }),
     updatedAt: null,
   }));
 }
@@ -101,9 +102,10 @@ export function checkoutName(nameWithOwner: string): string {
 
 export function validateNewFolderName(name: string): string | null {
   const trimmed = name.trim();
-  if (!trimmed || trimmed === "." || trimmed === "..") return "Enter a folder name";
-  if (/[\\/]/.test(trimmed)) return "Use a name without slashes";
+  if (!trimmed || trimmed === "." || trimmed === "..")
+    return i18n.t("addProjectFlow.validation.name");
+  if (/[\\/]/.test(trimmed)) return i18n.t("addProjectFlow.validation.slashes");
   // The host rejects a drive prefix on every platform.
-  if (/^[A-Za-z]:/u.test(trimmed)) return "Use a name without a drive letter";
+  if (/^[A-Za-z]:/u.test(trimmed)) return i18n.t("addProjectFlow.validation.driveLetter");
   return null;
 }

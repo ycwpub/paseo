@@ -7,6 +7,8 @@ import type { DaemonTarget } from "../../utils/daemon-target.js";
 
 export interface WorkflowCommandOptions extends CommandOptions {
   background?: boolean;
+  dryRun?: boolean;
+  mocks?: string;
   inputType?: string;
   node?: string;
   preset?: string;

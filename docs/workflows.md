@@ -558,7 +558,27 @@ daemon.
 
 `plan` validates through the daemon, expands the node graph, and lists declared side effects. It
 does not execute a subset of nodes because skipped Agent or write nodes would leave downstream
-inputs undefined. `status` returns the complete run record. `logs` shows each attempt's input,
+inputs undefined.
+
+Use `dry-run` or `run --dry-run` to preview that static graph with validated launch input:
+
+```bash
+paseo workflow dry-run /absolute/path/workflow.json '{"project":"paseo"}' --json
+paseo workflow run /absolute/path/workflow.json '{"project":"paseo"}' --dry-run --json
+paseo workflow run /absolute/path/workflow.json --preset smoke --dry-run --json
+```
+
+Dry-run does not execute steps, create run directories, or register a run. Its result is marked
+`mode: "static_preview"`, not a successful Workflow run. It validates JSON, preset overrides, and
+the first node's input schema. With `--node --input-type node-input`, it validates the complete
+input envelope and the selected node's data schema. Upstream-output mode uses the first node's
+schema, as normal launch does. `--background` cannot be combined with `--dry-run`.
+
+The graph includes all branches and loop bodies. Dry-run does not evaluate mappings, expressions,
+downstream inputs or outputs, check runtime resources or authorization, or infer undeclared side
+effects. An exit code of zero means static preview completed, not simulated execution passed.
+
+`status` returns the complete run record. `logs` shows each attempt's input,
 output, timestamps, command diagnostics, Agent ID, errors, and artifacts.
 
 ## Deliberate boundaries

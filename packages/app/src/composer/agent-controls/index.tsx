@@ -12,7 +12,7 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { Settings2 } from "lucide-react-native";
 import { readSelectOption, type ComposerOptionControls } from "@/agent-controls/option-controls";
-import { formatThinkingOptionLabel } from "@/agent-controls/labels";
+import { formatAgentOptionControl, formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import {
   buildProviderSelectorProviders,
@@ -270,10 +270,13 @@ function resolveHasAnyControl({
   );
 }
 
-function toThinkingControlOptions(options: AgentControlOption[] | undefined): AgentControlOption[] {
+function toThinkingControlOptions(
+  options: AgentControlOption[] | undefined,
+  t: ReturnType<typeof useTranslation>["t"],
+): AgentControlOption[] {
   return (options ?? []).map((option) => ({
     id: option.id,
-    label: formatThinkingOptionLabel(option),
+    label: formatThinkingOptionLabel(option, t),
   }));
 }
 
@@ -492,8 +495,8 @@ function ControlledAgentControls({
   const { width: pluginItemsWidth, onLayout: handlePluginItemsLayout } = usePluginToolbarWidth();
 
   const formattedThinkingOptions = useMemo(
-    () => toThinkingControlOptions(thinkingOptions),
-    [thinkingOptions],
+    () => toThinkingControlOptions(thinkingOptions, t),
+    [thinkingOptions, t],
   );
   const displayThinking = findOptionLabel(
     formattedThinkingOptions,
@@ -510,7 +513,8 @@ function ControlledAgentControls({
   });
   const featureControls = useMemo(
     () =>
-      (optionControls?.controls ?? []).map((control) => {
+      (optionControls?.controls ?? []).map((sourceControl) => {
+        const control = formatAgentOptionControl(sourceControl, t);
         if (control.type === "toggle") return { type: "toggle" as const };
         if (control.desktopTrigger === "icon") return { type: "select" as const, label: null };
         const selected = readSelectOption(control, optionControls?.options ?? {});
@@ -520,7 +524,7 @@ function ControlledAgentControls({
           label: choice?.label ?? control.label,
         };
       }),
-    [optionControls],
+    [optionControls, t],
   );
   const controlPresence = useMemo(
     () => ({
@@ -1165,6 +1169,7 @@ export const AgentControls = memo(function AgentControls({
   isCompactLayout,
 }: AgentControlsProps) {
   const { preferences, updatePreferences } = useFormPreferences();
+  const { t } = useTranslation();
   const agent = useSessionStore(
     useShallow((state) => selectAgentControlsSlice(state, serverId, agentId)),
   );
@@ -1250,9 +1255,9 @@ export const AgentControls = memo(function AgentControls({
   const thinkingOptions = useMemo<AgentControlOption[]>(() => {
     return (modelSelection.thinkingOptions ?? []).map((option) => ({
       id: option.id,
-      label: formatThinkingOptionLabel(option),
+      label: formatThinkingOptionLabel(option, t),
     }));
-  }, [modelSelection.thinkingOptions]);
+  }, [modelSelection.thinkingOptions, t]);
 
   const agentProvider = agent?.provider;
   const activeModelId = modelSelection.activeModelId;
@@ -1771,9 +1776,10 @@ export function DraftAgentControls({
   serverId: string;
   showToolbar: boolean;
 }) {
+  const { t } = useTranslation();
   const mappedThinkingOptions = useMemo<AgentControlOption[]>(() => {
-    return toThinkingControlOptions(thinkingOptions);
-  }, [thinkingOptions]);
+    return toThinkingControlOptions(thinkingOptions, t);
+  }, [thinkingOptions, t]);
 
   const effectiveSelectedThinkingOption = selectedThinkingOptionId || mappedThinkingOptions[0]?.id;
 

@@ -359,6 +359,7 @@ import { McpStore } from "./mcp/mcp-store.js";
 import { SkillMaterializer } from "./skill/skill-materializer.js";
 import { SkillStore } from "./skill/skill-store.js";
 import { UnifiedPluginService } from "./plugins/unified-plugin-service.js";
+import { subscribeWorkspaceArchiveLifecycle } from "./workspace-archive-lifecycle.js";
 import { PluginHttpServiceManager } from "./plugin/plugin-http-service-manager.js";
 import { PluginAppService } from "./plugin/plugin-app-service.js";
 import { BambooTroubleshooterManager } from "./plugin/bamboo-troubleshooter-manager.js";
@@ -1618,6 +1619,10 @@ async function assemblePaseoDaemon({
     },
   });
   const pluginRuntime: ReturnType<UnifiedPluginService["getRuntime"]> = pluginService.getRuntime();
+  const unsubscribeWorkspaceArchiveLifecycle = subscribeWorkspaceArchiveLifecycle(
+    workspaceRegistry,
+    pluginRuntime,
+  );
   try {
     await pluginService.initialize();
   } catch (error) {
@@ -3335,6 +3340,7 @@ async function assemblePaseoDaemon({
       await hubRelationships.stop();
       projectIndexService.stop();
       workspaceReconciliation.dispose();
+      unsubscribeWorkspaceArchiveLifecycle();
       await argosTroubleshooterManager?.stop().catch(() => undefined);
       await bambooTroubleshooterManager?.stop().catch(() => undefined);
       await projectLarkContextService.stop().catch(() => undefined);

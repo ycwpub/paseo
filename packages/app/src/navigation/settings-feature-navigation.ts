@@ -74,7 +74,12 @@ export function openHostResourceSync(serverId: string, page: HostResourceSyncPag
 }
 
 function isCoreSettingsView(view: SettingsView): view is CoreSettingsView {
-  return view.kind === "root" || view.kind === "section" || view.kind === "project";
+  return (
+    view.kind === "root" ||
+    view.kind === "section" ||
+    view.kind === "project" ||
+    view.kind === "plugin"
+  );
 }
 
 function isProjectResourceView(

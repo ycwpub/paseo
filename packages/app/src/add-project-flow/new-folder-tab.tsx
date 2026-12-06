@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -22,6 +23,7 @@ export function useNewFolderTab(input: {
   defaultLocation: string;
   actions: AddProjectActions;
 }): NewFolderTabView {
+  const { t } = useTranslation();
   const { state, host, defaultLocation, actions } = input;
   const { name } = state.newFolder;
   const location = state.newFolder.location ?? defaultLocation;
@@ -39,14 +41,14 @@ export function useNewFolderTab(input: {
       notice: null,
       location,
       destination: previewName ? joinDirectoryPath(location, previewName) : location,
-      unavailable: canCreate ? null : "Update the host to create folders",
+      unavailable: canCreate ? null : t("addProjectFlow.unavailable.createFolder"),
       nameError,
       primary: {
-        label: "Create project",
+        label: t("addProjectFlow.create"),
         submit: canCreate && previewName ? () => actions.createFolder(name, location) : null,
       },
     }),
-    [actions, canCreate, location, name, nameError, previewName],
+    [actions, canCreate, location, name, nameError, previewName, t],
   );
 }
 
@@ -70,11 +72,12 @@ export function NewFolderTab({
   onNameChange: (name: string) => void;
   onLocationChange: (location: string) => void;
 }) {
+  const { t } = useTranslation();
   const editable = !disabled && !view.unavailable;
   return (
     <View style={styles.body}>
       <Field
-        label="Name"
+        label={t("addProjectFlow.name")}
         hint={view.unavailable ?? undefined}
         error={view.nameError}
         testID="add-project-flow-name-field"
@@ -83,8 +86,8 @@ export function NewFolderTab({
           initialValue={name}
           onChangeText={onNameChange}
           onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
-          placeholder="my-project"
-          accessibilityLabel="Folder name"
+          placeholder={t("addProjectFlow.folderPlaceholder")}
+          accessibilityLabel={t("addProjectFlow.folderName")}
           autoFocus={autoFocus}
           autoCapitalize="none"
           autoCorrect={false}

@@ -619,7 +619,17 @@ export class FileBackedProjectRegistry
   }
 
   override async remove(projectId: string): Promise<void> {
-    const project = await this.removeIfPresent(projectId);
+    const project = await this.mutateCache((records) => {
+      const existing = records.get(projectId);
+      if (!existing) return null;
+      if ([...records.values()].some((candidate) => candidate.parentProjectId === projectId)) {
+        throw new Error(
+          "Cannot remove a project with child projects. Remove its child projects first.",
+        );
+      }
+      records.delete(projectId);
+      return existing;
+    });
     if (!project) return;
     await this.notifyMutation({ kind: "remove", projectId, project: null });
   }

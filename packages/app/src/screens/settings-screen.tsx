@@ -1921,48 +1921,47 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
     );
   }
 
-  // Mobile detail: full-screen content with a back header.
-  if (isCompactLayout) {
-    return (
-      <View style={styles.container}>
-        <SettingsMobileDetailHeader
-          detailHeader={detailHeader}
-          fallbackBack={handleBackFromDetail}
-          iconColor={theme.colors.foregroundMuted}
-        />
-        <ScrollView style={styles.scrollView} contentContainerStyle={insetBottomStyle}>
-          <View style={styles.content}>{content}</View>
-        </ScrollView>
-      </View>
-    );
-  }
-
-  // Desktop split view — mirrors AppContainer: sidebar owns the titlebar drag
-  // region + traffic-light padding; detail pane renders whatever header the
+  // Keep the detail ancestry stable across breakpoints: child pages own open
+  // dialogs and unsaved form sessions that must survive a sidebar/header switch.
   return (
     <View style={styles.container}>
       <View style={desktopStyles.row}>
-        <WindowChromeRegion corners="top-left">
-          <SettingsSidebar
-            view={view}
-            onSelectSection={handleSelectSection}
-            onSelectHostSection={handleSelectHostSection}
-            onSelectHost={handleSelectHost}
-            onAddHost={handleAddHost}
-            onBackToWorkspace={handleBackToWorkspace}
-            activeHostServerId={activeHostServerId}
-            layout="desktop"
-          />
-        </WindowChromeRegion>
-        <WindowChromeRegion corners="top-right">
-          <View style={desktopStyles.contentPane} testID="settings-detail-pane">
-            <ScreenHeader
-              borderless={!detailHeader}
-              left={desktopDetailHeaderLeft}
-              leftStyle={desktopStyles.detailLeft}
+        {!isCompactLayout ? (
+          <WindowChromeRegion key="sidebar" corners="top-left">
+            <SettingsSidebar
+              view={view}
+              onSelectSection={handleSelectSection}
+              onSelectHostSection={handleSelectHostSection}
+              onSelectHost={handleSelectHost}
+              onAddHost={handleAddHost}
+              onBackToWorkspace={handleBackToWorkspace}
+              activeHostServerId={activeHostServerId}
+              layout="desktop"
             />
+          </WindowChromeRegion>
+        ) : null}
+        <WindowChromeRegion key="detail" corners={isCompactLayout ? "both" : "top-right"}>
+          <View style={desktopStyles.contentPane} testID="settings-detail-pane">
+            {isCompactLayout ? (
+              <SettingsMobileDetailHeader
+                detailHeader={detailHeader}
+                fallbackBack={handleBackFromDetail}
+                iconColor={theme.colors.foregroundMuted}
+              />
+            ) : (
+              <ScreenHeader
+                borderless={!detailHeader}
+                left={desktopDetailHeaderLeft}
+                leftStyle={desktopStyles.detailLeft}
+              />
+            )}
             <ScrollView style={styles.scrollView} contentContainerStyle={insetBottomStyle}>
-              <View style={[styles.content, view.kind === "memory" && styles.wideContent]}>
+              <View
+                style={[
+                  styles.content,
+                  !isCompactLayout && view.kind === "memory" && styles.wideContent,
+                ]}
+              >
                 {content}
               </View>
             </ScrollView>

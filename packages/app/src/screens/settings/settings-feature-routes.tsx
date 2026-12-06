@@ -1,6 +1,7 @@
-import type { ComponentType, ReactNode } from "react";
+import { useMemo, type ComponentType, type ReactNode } from "react";
 import {
   BookOpen,
+  Blocks,
   Bot,
   Brain,
   MessageCircle,
@@ -26,6 +27,7 @@ import {
 } from "@/screens/settings/host-page";
 import { HostResourceSyncPage } from "@/screens/settings/shared/host-resource-sync-page";
 import { HOST_RESOURCE_SYNC_PAGE_TITLES } from "@/screens/settings/shared/host-resource-sync-model";
+import { PluginPage, type PluginPageSubject } from "@/plugins/gallery/plugin-page";
 
 export interface SettingsDetailHeader {
   title: string;
@@ -34,11 +36,27 @@ export interface SettingsDetailHeader {
   onBack?: () => void;
 }
 
+function InstalledPluginSettingsPage({
+  view,
+  onBack,
+}: {
+  view: Extract<SettingsView, { kind: "plugin" }>;
+  onBack: () => void;
+}) {
+  const subject = useMemo<PluginPageSubject>(
+    () => ({ kind: "installed", pluginId: view.pluginId, screenId: view.screenId }),
+    [view.pluginId, view.screenId],
+  );
+  return <PluginPage serverId={view.serverId} subject={subject} onBack={onBack} />;
+}
+
 export function renderNestedSettingsContent(
   view: SettingsView,
   onDone: () => void,
 ): ReactNode | undefined {
   switch (view.kind) {
+    case "plugin":
+      return <InstalledPluginSettingsPage view={view} onBack={onDone} />;
     case "project":
       return (
         <ProjectSettingsScreen
@@ -126,6 +144,8 @@ export function getResourceDetailHeader(
   onBack: () => void,
 ): SettingsDetailHeader | null {
   switch (view.kind) {
+    case "plugin":
+      return { title: view.pluginId, Icon: Blocks, onBack };
     case "assistant":
       return { title: view.assistantId ? "编辑助手" : "创建助手", Icon: Bot, onBack };
     case "assistant-memory":

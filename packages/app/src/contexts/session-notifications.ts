@@ -15,6 +15,7 @@ import { APP_SETTINGS_QUERY_KEY, type AppSettings } from "@/hooks/use-settings/s
 import type { SessionState } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import { getIsAppActivelyVisible } from "@/utils/app-visibility";
+import { localizeAgentAttentionNotification } from "@/desktop/attention/agent-attention-policy";
 
 type TerminalAttentionPayload = Extract<
   SessionOutboundMessage,
@@ -90,19 +91,23 @@ export function resolveAgentAttentionNotification(
   input: AgentAttentionNotificationInput,
 ): AgentAttentionNotificationPayload | null {
   if (input.notification) {
-    return input.notification.data.workspaceId ? input.notification : null;
+    return input.notification.data.workspaceId
+      ? localizeAgentAttentionNotification(input.notification)
+      : null;
   }
   if (!input.workspaceId) {
     return null;
   }
-  return buildAgentAttentionNotificationPayload({
-    reason: input.reason,
-    serverId: input.serverId,
-    workspaceId: input.workspaceId,
-    agentId: input.agentId,
-    assistantMessage: input.reason === "finished" ? input.assistantMessage : null,
-    permissionRequest: input.reason === "permission" ? input.permissionRequest : null,
-  });
+  return localizeAgentAttentionNotification(
+    buildAgentAttentionNotificationPayload({
+      reason: input.reason,
+      serverId: input.serverId,
+      workspaceId: input.workspaceId,
+      agentId: input.agentId,
+      assistantMessage: input.reason === "finished" ? input.assistantMessage : null,
+      permissionRequest: input.reason === "permission" ? input.permissionRequest : null,
+    }),
+  );
 }
 
 export function deliverAgentAttentionOsNotification(input: {

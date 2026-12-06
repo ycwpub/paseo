@@ -163,6 +163,7 @@ import {
 } from "@/screens/workspace/workspace-header-source";
 import {
   resolveWorkspaceRouteState,
+  resolveArchivedWorkspaceHistoryAgentId,
   shouldMountWorkspaceContent,
   type WorkspaceRouteState,
 } from "@/screens/workspace/workspace-route-state";
@@ -178,6 +179,7 @@ import {
   renderWorkspaceRouteGate,
   WorkspaceLoading,
 } from "@/screens/workspace/workspace-route-state-views";
+import { ArchivedWorkspaceHistory } from "@/screens/workspace/archived-workspace-history";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
@@ -478,9 +480,21 @@ function WorkspaceScreenRouteBoundary({
     );
   }
 
+  const archivedHistoryAgentId = resolveArchivedWorkspaceHistoryAgentId({
+    state: workspaceRouteState,
+    target: pendingOpenTarget,
+  });
   const workspaceScreenGate = renderWorkspaceRouteGate({
     serverId: normalizedServerId,
     state: workspaceRouteState,
+    archivedHistory: archivedHistoryAgentId ? (
+      <ArchivedWorkspaceHistory
+        serverId={normalizedServerId}
+        workspaceId={normalizedWorkspaceId}
+        agentId={archivedHistoryAgentId}
+        isRouteFocused={isRouteFocused}
+      />
+    ) : null,
     actions: {
       onRetryHost: handleRetryHost,
       onManageHost: handleManageHost,

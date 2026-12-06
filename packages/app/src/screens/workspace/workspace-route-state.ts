@@ -2,6 +2,7 @@ import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-clie
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 export type WorkspaceRouteState =
   | { kind: "ready" }
@@ -33,13 +34,24 @@ export type WorkspaceRouteState =
 /**
  * Keep workspace-dependent hooks and native renderers out of the route while
  * its descriptor is still being restored. The route gate is deliberately the
- * only mounted surface until the state is ready.
+ * only mounted surface until the state is ready; explicit archived history is
+ * rendered separately without workspace-dependent panels.
  */
 export function shouldMountWorkspaceContent(input: {
   workspace: WorkspaceDescriptor | null;
   state: WorkspaceRouteState;
 }): boolean {
   return input.workspace !== null && input.state.kind === "ready";
+}
+
+export function resolveArchivedWorkspaceHistoryAgentId(input: {
+  state: WorkspaceRouteState;
+  target: WorkspaceTabTarget | null;
+}): string | null {
+  if (input.state.kind !== "archived" || input.state.recovery.phase === "restoring") {
+    return null;
+  }
+  return input.target?.kind === "agent" ? input.target.agentId : null;
 }
 /**
  * What a missing workspace is waiting on. The local cache answers without the host; "connection"

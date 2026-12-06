@@ -27,8 +27,6 @@ import type { ResumableViewedTimelineOwner } from "@/timeline/resumable-viewed-t
 import type { AgentAttachment, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { parseServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import {
-  buildAgentAttentionNotificationPayload,
-  type AgentAttentionReason,
   type AgentAttentionNotificationPayload,
   type NotificationPermissionRequest,
 } from "@getpaseo/protocol/agent-attention-notification";
@@ -48,6 +46,7 @@ import {
 } from "@/stores/session-store";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { sendOsNotification } from "@/utils/os-notifications";
+import { handleAgentTurnIsland, showAgentAttentionIsland } from "@/desktop/island/agent-island";
 import { signalDesktopAttention } from "@/desktop/attention/desktop-attention";
 import {
   getAgentAttentionRouting,
@@ -69,6 +68,7 @@ import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import { applyCheckoutStatusUpdateFromEvent } from "@/git/checkout-status-cache";
 import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
+import { resolveAgentAttentionNotification } from "./session-notifications";
 
 // Re-export types from session-store and draft-store for backward compatibility
 export type { DraftInput } from "@/stores/draft-store";
@@ -156,35 +156,6 @@ const getLatestPermissionRequest = (
 
   return null;
 };
-
-interface AgentAttentionNotificationInput {
-  notification?: AgentAttentionNotificationPayload;
-  reason: AgentAttentionReason;
-  serverId: string;
-  workspaceId: string | undefined;
-  agentId: string;
-  assistantMessage: string | null;
-  permissionRequest: NotificationPermissionRequest | null;
-}
-
-function resolveAgentAttentionNotification(
-  input: AgentAttentionNotificationInput,
-): AgentAttentionNotificationPayload | null {
-  if (input.notification) {
-    return input.notification.data.workspaceId ? input.notification : null;
-  }
-  if (!input.workspaceId) {
-    return null;
-  }
-  return buildAgentAttentionNotificationPayload({
-    reason: input.reason,
-    serverId: input.serverId,
-    workspaceId: input.workspaceId,
-    agentId: input.agentId,
-    assistantMessage: input.reason === "finished" ? input.assistantMessage : null,
-    permissionRequest: input.reason === "permission" ? input.permissionRequest : null,
-  });
-}
 
 type WorkspaceSetupProgressPayload = Extract<
   SessionOutboundMessage,
@@ -300,12 +271,36 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       agentId: string;
       reason: "finished" | "error" | "permission";
       timestamp: string;
+      shouldNotify: boolean;
       notification?: AgentAttentionNotificationPayload;
     }) => {
       const appState = appStateRef.current;
       const session = useSessionStore.getState().sessions[serverId];
       const attentionFocusedAgentId = session?.focusedAgentId ?? null;
-      if (params.reason === "error") {
+      const agent = session?.agents?.get(params.agentId);
+      const head = session?.agentStreamHead.get(params.agentId) ?? [];
+      const tail = session?.agentStreamTail.get(params.agentId) ?? [];
+      const assistantMessage =
+        findLatestAssistantMessageText(head) ?? findLatestAssistantMessageText(tail);
+      const permissionRequest = getLatestPermissionRequest(session, params.agentId);
+      const workspaceId = agent?.workspaceId;
+      const notification = resolveAgentAttentionNotification({
+        notification: params.notification,
+        reason: params.reason,
+        serverId,
+        workspaceId,
+        agentId: params.agentId,
+        assistantMessage,
+        permissionRequest,
+      });
+      showAgentAttentionIsland({
+        serverId,
+        agentId: params.agentId,
+        agentTitle: agent?.title,
+        reason: params.reason,
+        notification,
+      });
+      if (!params.shouldNotify || params.reason === "error") {
         return;
       }
       const isActivelyVisible = getIsAppActivelyVisible(appState);
@@ -321,22 +316,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       }
       attentionNotifiedRef.current.set(params.agentId, timestampMs);
 
-      const head = session?.agentStreamHead.get(params.agentId) ?? [];
-      const tail = session?.agentStreamTail.get(params.agentId) ?? [];
-      const assistantMessage =
-        findLatestAssistantMessageText(head) ?? findLatestAssistantMessageText(tail);
-      const permissionRequest = getLatestPermissionRequest(session, params.agentId);
-      const workspaceId = session?.agents?.get(params.agentId)?.workspaceId;
-
-      const notification = resolveAgentAttentionNotification({
-        notification: params.notification,
-        reason: params.reason,
-        serverId,
-        workspaceId,
-        agentId: params.agentId,
-        assistantMessage,
-        permissionRequest,
-      });
       if (!notification) {
         return;
       }
@@ -443,6 +422,15 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
               ) {
                 voiceRuntime?.onTurnEvent(serverId, agentId, event.type);
               }
+              const agent = useSessionStore.getState().sessions[serverId]?.agents.get(agentId);
+              handleAgentTurnIsland({
+                serverId,
+                agentId,
+                eventType: event.type,
+                agentTitle: agent?.title,
+                workspaceId: agent?.workspaceId,
+                body: t("settings.notifications.islandWorking"),
+              });
               sync.applyStreamEvent(agentId, {
                 event,
                 seq,
@@ -568,6 +556,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     serverId,
     setInitializingAgents,
     setViewedTimelineSync,
+    t,
     voiceRuntime,
   ]);
 

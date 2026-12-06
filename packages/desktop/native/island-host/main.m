@@ -18,6 +18,8 @@
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) id pendingState;
 @property(nonatomic, strong) id outsideClickMonitor;
+@property(nonatomic, strong) NSTrackingArea *hoverTrackingArea;
+@property(nonatomic, assign) NSUInteger hoverGeneration;
 @property(nonatomic, assign) BOOL webReady;
 @property(nonatomic, assign) BOOL readyEmitted;
 @property(nonatomic, assign) BOOL expanded;
@@ -60,6 +62,7 @@
     return;
   }
   if ([type isEqualToString:@"hide"]) {
+    self.hoverGeneration += 1;
     self.expanded = NO;
     [self.panel orderOut:nil];
     return;
@@ -93,6 +96,7 @@
   panel.movable = NO;
   panel.releasedWhenClosed = NO;
   panel.ignoresMouseEvents = NO;
+  panel.acceptsMouseMovedEvents = YES;
   panel.animationBehavior = NSWindowAnimationBehaviorNone;
   panel.sharingType = NSWindowSharingReadOnly;
   panel.level = NSScreenSaverWindowLevel;
@@ -105,8 +109,39 @@
 
   self.panel = panel;
   self.webView = webView;
+  // WebKit's hover tracking is inactive while this nonactivating panel is not key.
+  // Track entry independently so revealing unread details never steals focus.
+  self.hoverTrackingArea = [[NSTrackingArea alloc]
+      initWithRect:NSZeroRect
+           options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways |
+                    NSTrackingInVisibleRect)
+             owner:self
+          userInfo:nil];
+  [webView addTrackingArea:self.hoverTrackingArea];
   [self installOutsideClickMonitor];
   [webView loadHTMLString:html baseURL:nil];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+  NSUInteger generation = ++self.hoverGeneration;
+  __weak PaseoIslandHost *weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC),
+                 dispatch_get_main_queue(), ^{
+                   PaseoIslandHost *strongSelf = weakSelf;
+                   if (strongSelf == nil || strongSelf.hoverGeneration != generation ||
+                       strongSelf.expanded || !strongSelf.panel.isVisible ||
+                       !NSPointInRect(NSEvent.mouseLocation, strongSelf.panel.frame)) {
+                     return;
+                   }
+                   id state = strongSelf.pendingState;
+                   id items = [state isKindOfClass:[NSDictionary class]] ? state[@"items"] : nil;
+                   if (![items isKindOfClass:[NSArray class]] || [items count] == 0) return;
+                   [strongSelf emit:@{@"type" : @"setExpanded", @"expanded" : @YES}];
+                 });
+}
+
+- (void)mouseExited:(NSEvent *)event {
+  self.hoverGeneration += 1;
 }
 
 - (void)installOutsideClickMonitor {

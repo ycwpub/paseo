@@ -31,9 +31,16 @@ const USER_OAUTH_TEMPORARY_ERROR_MARKERS = [
 ];
 
 export function isLarkUserOAuthRequiredError(message: string): boolean {
+  if (isLarkBotPermissionRequiredError(message) || message.includes("under the tenant identity")) {
+    return false;
+  }
   return (
-    (message.includes("OAuth") || message.includes("用户身份权限")) &&
-    USER_OAUTH_REQUIRED_ERROR_MARKERS.some((marker) => message.includes(marker))
+    ((message.includes("OAuth") || message.includes("用户身份权限")) &&
+      USER_OAUTH_REQUIRED_ERROR_MARKERS.some((marker) => message.includes(marker))) ||
+    message.includes("应用未获取所需的用户授权") ||
+    /request user re-authorization|required one of.*privileges under the user identity/iu.test(
+      message,
+    )
   );
 }
 

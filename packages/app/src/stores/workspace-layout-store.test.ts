@@ -4715,6 +4715,87 @@ describe("workspace-layout-store actions", () => {
   });
 });
 
+it.each(["compact", "split-panes"] as const)(
+  "retains archived workspace tabs and file state across reload in %s layouts",
+  async (mode) => {
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: async (key: string) => saved.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        saved.set(key, value);
+      },
+      removeItem: async (key: string) => {
+        saved.delete(key);
+      },
+    };
+    const source = createWorkspaceLayoutStore(workspaceLayoutIds, storage);
+    await source.persist.rehydrate();
+    source.getState().setLayoutMode(mode);
+    const workspaceKey = "server-1:archived-history";
+    const actions = source.getState();
+    actions.openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "original" },
+      intent: "background",
+    });
+    const fileId = actions.openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/notes.md" },
+      intent: "reveal",
+      asTab: true,
+    })!;
+    actions.setTabState(workspaceKey, fileId, { treeVisible: true, treeWidth: 320 });
+    actions.openTab({
+      workspaceKey,
+      target: { kind: "terminal", terminalId: "original-terminal" },
+      intent: "background",
+    });
+    const before = source.getState().layoutByWorkspace[workspaceKey];
+    const beforeTabs = actions.getWorkspaceTabs(workspaceKey);
+
+    actions.retainArchivedWorkspaceTabs(workspaceKey);
+
+    expect(source.getState().layoutByWorkspace[workspaceKey]).toBe(before);
+    expect(source.getState().pinnedAgentIdsByWorkspace[workspaceKey]).toEqual(
+      new Set(["original"]),
+    );
+    const restored = createWorkspaceLayoutStore(workspaceLayoutIds, storage);
+    await restored.persist.rehydrate();
+    expect(restored.getState().layoutByWorkspace[workspaceKey]).toEqual(before);
+    restored.getState().reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: [],
+      autoOpenAgentIds: [],
+      knownAgentIds: ["original"],
+      standaloneTerminalIds: [],
+    });
+    expect(
+      restored
+        .getState()
+        .getWorkspaceTabs(workspaceKey)
+        .map((tab) => tab.target),
+    ).toEqual(beforeTabs.filter((tab) => tab.target.kind !== "terminal").map((tab) => tab.target));
+    expect(
+      restored
+        .getState()
+        .getWorkspaceTabs(workspaceKey)
+        .find((tab) => tab.tabId === fileId)?.state,
+    ).toEqual({ treeVisible: true, treeWidth: 320 });
+
+    restored.getState().reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: ["original"],
+      autoOpenAgentIds: ["original"],
+      standaloneTerminalIds: [],
+    });
+    expect(restored.getState().pinnedAgentIdsByWorkspace[workspaceKey]).toBeUndefined();
+    restored.getState().purgeWorkspace(workspaceKey);
+    expect(restored.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();
+  },
+);
+
 it("persists the once-only PR add after closing, and clears it when purging the workspace", async () => {
   await AsyncStorage.removeItem("workspace-layout-state");
   const source = createWorkspaceLayoutStore(workspaceLayoutIds);

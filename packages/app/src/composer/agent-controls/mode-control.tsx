@@ -104,8 +104,8 @@ export function AgentModeControl({
   const selectedModeLabel = selectedMode ? formatAgentModeLabel(selectedMode) : "";
 
   const allOptions = useMemo<ComboboxOption[]>(
-    () => modeOptions.map((m) => ({ id: m.id, label: formatAgentModeLabel(m) })),
-    [modeOptions],
+    () => modeOptions.map((m) => ({ id: m.id, label: formatAgentModeLabel(m, t) })),
+    [modeOptions, t],
   );
   const options = useMemo<ComboboxOption[]>(() => {
     const q = normalizeSearchQuery(searchQuery);

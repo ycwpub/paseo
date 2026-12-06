@@ -1,5 +1,11 @@
-import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  McpTool,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
+import { StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type pino from "pino";
+import { connectMcpServer } from "../agent/mcp-client-connection.js";
 import { McpStore } from "./mcp-store.js";
 
 export type McpSessionRequest = Extract<
@@ -97,8 +103,9 @@ export class McpSession {
           });
           return;
         }
-        case "mcp.test_connection.request":
-          if (!(await this.store.get(message.id))) {
+        case "mcp.test_connection.request": {
+          const server = await this.store.get(message.id);
+          if (!server) {
             this.host.emit({
               type: "mcp.test_connection.response",
               payload: {
@@ -109,11 +116,30 @@ export class McpSession {
             });
             return;
           }
-          // TODO: replace this optimistic smoke result with a real MCP handshake.
+          const connection = await connectMcpServer({
+            config: server.transport,
+            cwd: process.cwd(),
+            env: process.env,
+            clientName: "paseo-mcp-test",
+          }).catch(async (error: unknown) => {
+            await this.store.updateTestResult(message.id, {
+              lastTestStatus: "error",
+              tools: [],
+            });
+            await this.emitChanged();
+            throw error;
+          });
+          const lastConnected = Date.now();
+          await connection.close();
+          const tools = connection.tools.map(({ name, description, inputSchema }) => {
+            const tool: McpTool = { name, inputSchema };
+            if (description !== undefined) tool.description = description;
+            return tool;
+          });
           await this.store.updateTestResult(message.id, {
             lastTestStatus: "connected",
-            tools: [],
-            lastConnected: Date.now(),
+            tools,
+            lastConnected,
           });
           await this.emitChanged();
           this.host.emit({
@@ -121,15 +147,20 @@ export class McpSession {
             payload: {
               requestId: message.requestId,
               status: "connected",
-              tools: [],
+              tools,
               error: null,
             },
           });
           return;
+        }
       }
     } catch (error) {
       this.logger.warn({ err: error, requestType: message.type }, "MCP RPC failed");
-      await this.emitErrorResponse(message, error instanceof Error ? error.message : String(error));
+      let errorMessage = error instanceof Error ? error.message : String(error);
+      if (error instanceof StreamableHTTPError && error.code !== undefined) {
+        errorMessage = `HTTP ${error.code}: ${error.message}`;
+      }
+      await this.emitErrorResponse(message, errorMessage);
     }
   }
 

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { HardDrive } from "lucide-react-native";
@@ -36,6 +37,7 @@ export function LocationField({
   disabled,
   testID,
 }: LocationFieldProps) {
+  const { t } = useTranslation();
   const anchorRef = useRef<View>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -60,11 +62,11 @@ export function LocationField({
         (option): ComboboxOption => ({
           id: option.path,
           label: shortenPath(option.path),
-          description: option.kind === "path" ? "Use this folder" : undefined,
+          description: option.kind === "path" ? t("addProjectFlow.useFolder") : undefined,
           kind: "directory",
         }),
       ),
-    [pickerOptions],
+    [pickerOptions, t],
   );
   // Like the Existing tab: while a new search runs, only a typed path is picked for Enter.
   const awaitingOptions = search.pending && pickerOptions[0]?.kind !== "path";
@@ -80,8 +82,8 @@ export function LocationField({
       <FieldTrigger
         ref={anchorRef}
         variant="field"
-        label="Location"
-        accessibilityLabel="Project location"
+        label={t("addProjectFlow.location")}
+        accessibilityLabel={t("addProjectFlow.projectLocation")}
         icon={locationIcon}
         value={shortenPath(destination)}
         onPress={handleOpen}
@@ -96,9 +98,12 @@ export function LocationField({
         remoteSearch
         remoteSearchPending={awaitingOptions}
         onSearchQueryChange={setQuery}
-        searchPlaceholder="Search folders or enter a path"
-        emptyText={search.error ?? (search.pending ? "Searching..." : "No matching folders")}
-        title="Location"
+        searchPlaceholder={t("addProjectFlow.folderSearchPlaceholder")}
+        emptyText={
+          search.error ??
+          t(search.pending ? "addProjectFlow.searching" : "addProjectFlow.noFolders")
+        }
+        title={t("addProjectFlow.location")}
         open={open}
         onOpenChange={handleOpenChange}
         anchorRef={anchorRef}

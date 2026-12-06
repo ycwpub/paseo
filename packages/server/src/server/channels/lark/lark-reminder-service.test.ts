@@ -84,6 +84,7 @@ describe("LarkReminderService", () => {
     });
 
     await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => expect(service.list()[0]?.sendCount).toBe(1));
     expect(adapter.sendText).toHaveBeenCalledWith(
       expect.any(Object),
       "oc_team",
@@ -138,8 +139,8 @@ describe("LarkReminderService", () => {
       emitChanged: vi.fn(),
     });
 
-    expect(async () => {
-      await service.create({
+    await expect(
+      service.create({
         botId,
         chatId: "oc_team",
         targetOpenIds: ["ou_alice"],
@@ -149,8 +150,8 @@ describe("LarkReminderService", () => {
         // @ts-expect-error User identity sending is intentionally unsupported.
         sender: { type: "user" },
         enabled: true,
-      });
-    }).toThrow();
+      }),
+    ).rejects.toThrow();
   });
 
   it("migrates old user-authored reminders to bot identity", async () => {
@@ -223,7 +224,7 @@ describe("LarkReminderService", () => {
       enabled: true,
     });
     await vi.runOnlyPendingTimersAsync();
-    expect(service.list()[0]?.sendCount).toBe(1);
+    await vi.waitFor(() => expect(service.list()[0]?.sendCount).toBe(1));
 
     const updated = await service.update(reminder.id, {
       name: "更新后的提醒",
@@ -248,6 +249,7 @@ describe("LarkReminderService", () => {
     expect(updated.createdAt).toBe(reminder.createdAt);
 
     await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => expect(service.list()[0]?.sendCount).toBe(2));
     expect(adapter.sendText).toHaveBeenLastCalledWith(
       expect.any(Object),
       "oc_updated",
@@ -299,6 +301,7 @@ describe("LarkReminderService", () => {
       enabled: true,
     });
     await vi.runOnlyPendingTimersAsync();
+    await vi.waitFor(() => expect(first.list()[0]?.sendCount).toBe(1));
     await first.stop();
 
     const secondAdapter = createAdapter();
@@ -311,6 +314,7 @@ describe("LarkReminderService", () => {
     });
     second.start();
     await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(second.list()[0]?.sendCount).toBe(2));
 
     expect(secondAdapter.sendText).toHaveBeenCalledTimes(1);
     expect(second.list()[0]?.sendCount).toBe(2);

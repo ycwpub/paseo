@@ -20,30 +20,6 @@ const runtime = vi.hoisted(() => ({
   verifyBytedcliLarkAuthorization: vi.fn(),
 }));
 const openExternalUrl = vi.hoisted(() => vi.fn());
-const theme = vi.hoisted(() => ({
-  spacing: { 1: 4, 2: 8, 3: 12, 4: 16, 6: 24 },
-  borderRadius: { md: 6, lg: 8 },
-  borderWidth: { 1: 1 },
-  fontSize: { sm: 13, base: 15 },
-  fontWeight: { medium: "500" },
-  colors: {
-    surface1: "#111",
-    border: "#444",
-    foreground: "#fff",
-    foregroundMuted: "#aaa",
-    destructive: "#f00",
-    accent: "#0a0",
-    accentForeground: "#fff",
-  },
-}));
-
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: {
-    absoluteFillObject: {},
-    create: (factory: unknown) => (typeof factory === "function" ? factory(theme) : factory),
-  },
-}));
-
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => [{ serverId: "server-1" }],
   useHostRuntimeClient: () => runtime,
@@ -319,7 +295,7 @@ describe("PermissionAuthorizationMonitor", () => {
 
     render(<PermissionAuthorizationMonitor />);
 
-    expect(await screen.findByText("bytedcli 飞书授权已失效")).toBeTruthy();
+    expect(await screen.findByText("bytedcli 飞书需要授权")).toBeTruthy();
     expect(runtime.startBytedcliLarkAuthorization).toHaveBeenCalledTimes(1);
     expect(
       screen.getByText("https://accounts.feishu.cn/oauth/v1/device/verify?user_code=ABCD-EFGH"),

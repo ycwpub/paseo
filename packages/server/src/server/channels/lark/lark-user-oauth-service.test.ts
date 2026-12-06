@@ -67,6 +67,89 @@ async function createHarness(gatewayOverrides: Partial<LarkUserOAuthGateway> = {
 }
 
 describe("LarkUserOAuthService", () => {
+  it("does not assume requested scopes were granted when the exchange omits scope", async () => {
+    const { service, store } = await createHarness({
+      exchangeAuthorizationCode: vi.fn(async () => ({
+        accessToken: "u-token",
+        refreshToken: "r-token",
+        expiresIn: 7200,
+      })),
+    });
+    const authorization = await service.startAuthorization(
+      "cli_test",
+      DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
+    );
+    await expect(
+      service.completeAuthorization("cli_test", "oauth-code", authorization.state),
+    ).resolves.toMatchObject({ authorized: false, needsAuthorization: true, scope: null });
+    expect(store.get("cli_test")?.scope).toBeNull();
+  });
+
+  it("preserves a rotated grant with reduced scopes and requests authorization for the missing operation", async () => {
+    const { service, store } = await createHarness({
+      refreshAccessToken: vi.fn(async () => ({
+        accessToken: "u-token-rotated",
+        refreshToken: "r-token-rotated",
+        expiresIn: 7200,
+        scope: "offline_access im:chat:read",
+      })),
+    });
+    const authorization = await service.startAuthorization(
+      "cli_test",
+      DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
+    );
+    await service.completeAuthorization("cli_test", "oauth-code", authorization.state);
+    await store.set({
+      ...store.get("cli_test")!,
+      expiresAt: new Date(Date.now() - 1).toISOString(),
+    });
+
+    await expect(service.getValidUserAccessToken("cli_test")).rejects.toBeInstanceOf(
+      LarkUserAuthorizationRequiredError,
+    );
+    expect(store.get("cli_test")).toMatchObject({
+      userAccessToken: "u-token-rotated",
+      refreshToken: "r-token-rotated",
+      scope: "offline_access im:chat:read",
+    });
+    await expect(
+      service.getValidUserAccessToken("cli_test", ["offline_access", "im:chat:read"]),
+    ).resolves.toBe("u-token-rotated");
+  });
+
+  it("checks each concurrent caller's scopes after a shared refresh", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { service, store } = await createHarness({
+      refreshAccessToken: vi.fn(async () => {
+        await pending;
+        return {
+          accessToken: "u-token-rotated",
+          refreshToken: "r-token-rotated",
+          expiresIn: 7200,
+          scope: "offline_access im:chat:read",
+        };
+      }),
+    });
+    const authorization = await service.startAuthorization(
+      "cli_test",
+      DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
+    );
+    await service.completeAuthorization("cli_test", "oauth-code", authorization.state);
+    await store.set({
+      ...store.get("cli_test")!,
+      expiresAt: new Date(Date.now() - 1).toISOString(),
+    });
+    const lookup = service.getValidUserAccessToken("cli_test", ["offline_access", "im:chat:read"]);
+    const substitute = service.getValidUserAccessToken("cli_test");
+    const rejected = expect(substitute).rejects.toBeInstanceOf(LarkUserAuthorizationRequiredError);
+    release();
+    await expect(lookup).resolves.toBe("u-token-rotated");
+    await rejected;
+  });
+
   it("rejects custom-scheme redirects before creating pending authorization", async () => {
     const { service } = await createHarness();
 

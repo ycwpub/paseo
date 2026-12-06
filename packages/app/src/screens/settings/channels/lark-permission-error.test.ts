@@ -5,6 +5,27 @@ import {
 } from "./lark-permission-error";
 
 describe("Lark permission error actions", () => {
+  test("offers OAuth recovery for explicit user-identity scope errors without guessing from the code", () => {
+    expect(
+      isLarkUserOAuthRequiredError(
+        "Lark API error: Unauthorized. Please request user re-authorization and try again. required one of these privileges under the user identity: [im:message:send, im:message, im:message:send_as_bot] (code: 99991679)",
+      ),
+    ).toBe(true);
+    expect(
+      isLarkUserOAuthRequiredError(
+        "Lark API error: 应用未获取所需的用户授权：[im:message:send] (code: 99991679)",
+      ),
+    ).toBe(true);
+    expect(isLarkUserOAuthRequiredError("Lark API error: Unauthorized (code: 99991679)")).toBe(
+      false,
+    );
+    expect(
+      isLarkUserOAuthRequiredError(
+        "Lark API error: required one of these privileges under the tenant identity: [im:message:send_as_bot] (code: 99991679)",
+      ),
+    ).toBe(false);
+  });
+
   test("distinguishes user OAuth failures from bot permission failures", () => {
     expect(
       isLarkUserOAuthRequiredError(

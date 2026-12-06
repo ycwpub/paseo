@@ -1,6 +1,76 @@
 // Simplified Chinese resource changes that extend or intentionally replace upstream copy.
 // Runtime resources merge these overrides after the stable upstream resource and feature additions.
 export const chineseTranslationOverrides = {
+  pluginAppGeneration: {
+    requirements: "页面生成要求",
+    placeholder: "描述需要生成的字段与内容",
+    generate: "生成页面",
+    update: "更新页面",
+    failed: "页面生成失败：{{error}}",
+  },
+  addProjectFlow: {
+    title: "添加项目",
+    tabs: {
+      existing: "已有目录",
+      clone: "克隆",
+      newFolder: "新建文件夹",
+      multiDirectory: "多目录",
+    },
+    name: "名称",
+    folderName: "文件夹名称",
+    folderPlaceholder: "我的项目",
+    multiDirectoryName: "多目录项目名称",
+    host: "主机",
+    projectHost: "项目主机",
+    offline: "{{host}} 已离线",
+    noHosts: "没有已连接的主机",
+    addHost: "添加主机",
+    move: "移动",
+    switch: "切换",
+    browse: "浏览",
+    open: "打开项目",
+    clone: "克隆项目",
+    create: "创建项目",
+    searchFolders: "搜索文件夹",
+    folderSearchPlaceholder: "搜索文件夹或输入路径",
+    searchGithub: "搜索 GitHub",
+    githubSearchPlaceholder: "搜索 GitHub 或粘贴 Git URL",
+    pasteGitUrl: "粘贴 Git URL 或 owner/repo",
+    searching: "正在搜索...",
+    noProjects: "没有匹配的项目",
+    noFolders: "没有匹配的文件夹",
+    noFoldersYet: "暂无文件夹",
+    openPath: "打开此路径",
+    useFolder: "使用此文件夹",
+    location: "位置",
+    projectLocation: "项目位置",
+    repositoryVia: "通过 {{protocol}} 克隆 {{repository}}",
+    cloneUrl: "克隆此仓库 URL",
+    cloneVia: "通过 {{protocol}} 克隆 owner/repo",
+    unavailable: {
+      open: "请更新主机以添加项目",
+      clone: "请更新主机以克隆项目",
+      createFolder: "请更新主机以创建文件夹",
+      multiDirectory: "请更新主机以创建多目录项目",
+    },
+    validation: {
+      name: "请输入文件夹名称",
+      slashes: "名称不能包含斜杠",
+      driveLetter: "名称不能包含盘符",
+    },
+    errors: {
+      folderNotFound: "未找到文件夹",
+      open: "无法添加项目",
+      browse: "无法浏览文件夹",
+      clone: "无法克隆项目",
+      createFolder: "无法创建文件夹",
+      createProject: "无法创建项目",
+      hostUnavailable: "主机不可用",
+      searchFolders: "无法搜索文件夹",
+      searchGithub: "无法搜索 GitHub",
+      githubUnavailable: "GitHub 搜索不可用",
+    },
+  },
   common: {
     actions: {
       save: "保存",
@@ -14,7 +84,6 @@ export const chineseTranslationOverrides = {
   shell: {
     commandCenter: {
       placeholder: "搜索命令、文件、工作区和 智能体...",
-      agents: "智能体",
       newAgent: "新建智能体",
       addProject: "添加项目",
     },
@@ -65,6 +134,8 @@ export const chineseTranslationOverrides = {
     thinking: {
       title: "思考",
       extraHigh: "极高",
+      select: "选择思考选项",
+      selectWithValue: "选择思考选项（{{value}}）",
     },
     model: {
       unknown: "未知 模型",
@@ -75,12 +146,77 @@ export const chineseTranslationOverrides = {
     },
     mode: {
       title: "模式",
-      searchPlaceholder: "搜索 模式s...",
+      searchPlaceholder: "搜索模式...",
       selectWithValue: "选择智能体模式（{{value}}）",
     },
     hints: {
       thinking: "思考模式",
       model: "切换 模型",
+    },
+    runtimeLabels: {
+      plan: "计划",
+      planMode: "计划模式",
+      default: "默认",
+      defaultPermissions: "默认权限",
+      alwaysAsk: "始终询问",
+      ask: "询问",
+      acceptEdits: "自动接受编辑",
+      acceptFileEdits: "自动接受文件编辑",
+      auto: "自动",
+      autoMode: "自动模式",
+      autoReview: "自动审核",
+      bypass: "跳过确认",
+      bypassPermissions: "跳过权限确认",
+      dontAsk: "不询问",
+      fullAccess: "完全访问",
+      agent: "智能体",
+      build: "构建",
+      allowAll: "全部允许",
+      writeApproval: "写入需审批",
+      readOnly: "只读",
+      autonomous: "自主模式",
+      chat: "对话",
+      code: "编码",
+      edit: "编辑",
+      loadTest: "负载测试",
+      approvalTest: "审批测试",
+      off: "关闭",
+      none: "无",
+      disabled: "已禁用",
+      enabled: "已启用",
+      on: "开启",
+      minimal: "极低",
+      low: "低",
+      medium: "中",
+      high: "高",
+      extraHigh: "极高",
+      max: "最高",
+      think: "思考",
+      thinkHard: "深度思考",
+      fast: "快速",
+      fastMode: "快速模式",
+      speed: "速度",
+      normal: "普通",
+      standard: "标准",
+      autoAccept: "自动接受",
+      webSearch: "联网搜索",
+    },
+    runtimeTooltips: {
+      toggleFast: "切换快速模式",
+      togglePlan: "切换计划模式",
+      selectSpeed: "选择速度",
+      autoAccept: "自动接受权限请求",
+      selectCopilotAgent: "选择 Copilot 智能体",
+      selectCursorFast: "选择 Cursor 快速模式",
+      copilotProfile: "使用 Copilot 自定义智能体配置",
+    },
+    runtimeDescriptions: {
+      codexDefault: "按照 Codex 默认审批流程编辑文件和运行命令。",
+      codexAutoReview:
+        "与默认模式具有相同的工作区写入权限，符合条件的 on-request 审批交由自动审核子智能体处理。",
+      fullAccess: "编辑文件、运行命令和访问网络，无需额外提示。",
+      speed: "选择处理速度。更快的档位会增加用量。",
+      codexPlan: "将 Codex 切换为仅规划的协作模式",
     },
   },
   agentStream: {
@@ -124,13 +260,13 @@ export const chineseTranslationOverrides = {
     },
     unavailable: {
       selectedHost: "选中的 主机",
-      unknownHost: "无法打开此 智能体，因为此设备上未配置 {{服务端Label}}。",
+      unknownHost: "无法打开此智能体，因为此设备上未配置 {{serverLabel}}。",
       addHost: "请在设置中添加 主机，或打开已配置 服务端 上的智能体后继续。",
-      preparingSession: "正在准备 {{服务端Label}} 会话...",
-      connecting: "正在连接 {{服务端Label}}...",
+      preparingSession: "正在准备 {{serverLabel}} 会话...",
+      connecting: "正在连接 {{serverLabel}}...",
       showSoon: "稍后将显示此 智能体。",
       showWhenOnline: "主机在线后将显示此智能体。",
-      reconnectingTo: "正在重新连接 {{服务端Label}}...",
+      reconnectingTo: "正在重新连接 {{serverLabel}}...",
       showAgainWhenReachable: "主机 可访问后将再次显示此 智能体。",
     },
     archived: {
@@ -235,7 +371,6 @@ export const chineseTranslationOverrides = {
       toasts: {
         agentIdCopiedLabel: "智能体 ID",
         terminalIdCopiedLabel: "终端 ID",
-        filePathCopiedLabel: "文件路径",
         reloadingAgent: "正在重新加载 智能体...",
         reloadedAgent: "已重新加载 智能体",
         failedToReloadAgent: "重新加载智能体失败",
@@ -280,15 +415,33 @@ export const chineseTranslationOverrides = {
         runScript: "运行 {{scriptName}} 脚本",
         script: "{{scriptName}} 脚本",
       },
-      routes: {
-        paseo: "Paseo",
-      },
       states: {
         exitCode: "退出码 {{code}}",
       },
     },
     git: {
       actions: {
+        mergePr: {
+          squash: "合并 PR（压缩提交）",
+          merge: "合并 PR（合并提交）",
+          rebase: "合并 PR（变基）",
+          pending: "正在合并 PR...",
+          success: "PR 已合并",
+          squash_mr: "合并 MR（压缩提交）",
+          merge_mr: "合并 MR（合并提交）",
+          rebase_mr: "合并 MR（变基）",
+          pending_mr: "正在合并 MR...",
+          success_mr: "MR 已合并",
+        },
+        autoMerge: {
+          enableSquash: "自动合并（压缩提交）",
+          enableMerge: "自动合并（合并提交）",
+          enableRebase: "自动合并（变基）",
+          enabled: "已启用自动合并",
+          enabling: "正在启用自动合并...",
+          disabling: "正在停用自动合并...",
+          disabled: "已停用自动合并",
+        },
         commit: {
           label: "提交",
           pending: "正在提交...",
@@ -310,8 +463,26 @@ export const chineseTranslationOverrides = {
       },
       pr: {
         sections: {
-          reviews: "审查s",
+          checks: "检查",
+          pipeline: "流水线",
+          reviews: "审查",
+          activity: "动态",
         },
+        accessibility: {
+          pullRequest: "拉取请求 #{{number}}",
+          pullRequest_mr: "合并请求 !{{number}}",
+          commentActions: "评论操作",
+          threadActions: "讨论串操作",
+        },
+      },
+      diff: {
+        unified: "统一差异",
+        split: "并排差异",
+        switchToUnified: "切换为统一差异",
+        switchToSplit: "切换为并排差异",
+        options: "差异选项",
+        inlineDiff: "行内差异",
+        base: "基准",
       },
     },
   },
@@ -329,6 +500,7 @@ export const chineseTranslationOverrides = {
     actions: {
       addProject: "添加项目",
       hosts: "主机",
+      home: "首页",
     },
     worktreeSetup: {
       title: "设置 工作树 scripts",
@@ -527,6 +699,32 @@ export const chineseTranslationOverrides = {
     },
   },
   workflows: {
+    simulation: {
+      title: "工作流模拟",
+      hint: "使用当前草稿和运行输入进行模拟，无需保存或启动运行。外部节点需要显式模拟结果，缺少时阻塞该路径。界面最多模拟 200 个步骤和 200 次循环，请使用绝对 filePath。",
+      mocks: "节点模拟结果（JSON）",
+      mocksHint:
+        '以节点 ID 对应结果信封，例如 {"probe":{"data":{"answer":42}}}。循环中多次访问可使用信封数组，不会自动生成模拟输出。',
+      action: "模拟执行",
+      output: "模拟输出",
+      variables: "工作流变量",
+      trace: "步骤轨迹",
+      limitationsTitle: "模拟范围",
+      status: {
+        completed: "模拟完成",
+        blocked: "模拟阻塞",
+        failed: "模拟失败",
+        mocked: "使用模拟结果",
+        simulated: "已模拟",
+      },
+      limitations: {
+        external: "不执行命令、Python 或智能体；外部输出与变量修改仅来自显式模拟结果。",
+        resources: "不创建或检查文件、运行产物、持久化运行记录和运行资源。",
+        runtime: "不模拟重试、超时、智能体生命周期、提供方可用性、授权和外部副作用。",
+        parallel: "并行循环会阻塞，因为无法预测调度和共享变量竞争。",
+        budget: "模拟有步骤和循环次数上限。“模拟完成”仅表示模拟路径完成，不能保证真实运行成功。",
+      },
+    },
     title: "本地工作流",
     actions: {
       refresh: "刷新",
@@ -769,7 +967,7 @@ export const chineseTranslationOverrides = {
       agentAnswer: "智能体回答",
       agentProcess: "智能体执行过程",
       errorCode: "错误码",
-      workflow: "Workflow",
+      workflow: "工作流",
       workflowRunId: "子流程运行 ID",
       expandedInstruction: "展开后的命令或提示词",
       cwd: "工作目录",
@@ -1164,19 +1362,37 @@ export const chineseTranslationOverrides = {
     },
   },
   modelSelector: {
-    selectedModel: "选择模型（{{模式l}}）",
+    title: "选择模型提供方",
+    selectedModel: "选择模型（{{model}}）",
+  },
+  providerCatalog: {
+    title: "添加模型提供方",
+    search: "搜索模型提供方",
+    noProviders: "未找到模型提供方",
+    errors: {
+      unableToInstall: "无法安装模型提供方",
+    },
+  },
+  agentAutocomplete: {
+    skillTag: "技能",
+    searchingWorkspace: "正在搜索工作区...",
+    loadingCommands: "正在加载命令...",
+    noCommands: "未找到命令",
+    loadingProviderCommands: "正在加载 {{provider}} 命令...",
+    commandsFailed: "无法加载命令",
+    providerCommandsFailed: "无法加载 {{provider}} 命令",
   },
   providerSelection: {
     readiness: {
       initialPromptRequired: "初始提示词必填",
-      noProviders: "所选 主机 上没有可用的 provider",
+      noProviders: "所选主机上没有可用的模型提供方",
+      noModelAvailable: "所选模型提供方没有可用模型",
       workspaceDirectoryNotFound: "工作区 目录未找到",
       hostDisconnected: "主机 未连接",
     },
   },
   pairing: {
     direct: {
-      helper: "输入 Paseo 服务端 的地址。",
       fields: {
         host: "主机",
       },
@@ -1235,19 +1451,28 @@ export const chineseTranslationOverrides = {
     },
     file: {
       editor: {
-        vimMode: "Vim 模式 {{模式}}",
+        vimMode: "Vim 模式 {{mode}}",
       },
     },
   },
-  toolCallDetails: {
-    subAgentActivity: "子智能体 活动",
-  },
+  toolCallDetails: {},
   review: {
     comment: {
       label: "审查 评论",
     },
   },
   settings: {
+    plugins: {
+      logs: {
+        action: "日志",
+        title: "日志：{{name}}",
+        loading: "正在加载日志...",
+        refresh: "刷新",
+        refreshing: "正在刷新...",
+        errorTitle: "无法加载插件日志",
+        empty: "暂无插件输出",
+      },
+    },
     projectList: {
       hostLoadFailed: "无法从 主机 {{hostName}} 加载 项目：{{message}}",
       hostLoadTimedOut: "主机 {{hostName}} 未及时响应，请重试。",
@@ -1288,10 +1513,18 @@ export const chineseTranslationOverrides = {
             label: "从改动中打开拉取请求",
             description: "在改动旁打开拉取请求详情",
           },
+          serviceUrls: {
+            label: "打开脚本的服务地址",
+          },
         },
       },
     },
     notifications: {
+      agentAttention: {
+        finished: { title: "智能体已完成", body: "任务已完成。" },
+        error: { title: "智能体需要关注", body: "发生错误。" },
+        permission: { title: "智能体需要权限", body: "已请求权限。" },
+      },
       enabled: "发送系统通知",
       enabledHint: "任务完成或需要处理时，发送 macOS 系统通知。",
       disabledHint: "请先开启系统通知再进行测试",
@@ -1303,6 +1536,7 @@ export const chineseTranslationOverrides = {
       islandTestHint: "发送一条测试消息，检查灵动岛是否正常显示。",
       islandTestTitle: "Paseo 灵动岛测试",
       islandTestBody: "如果你看到这条消息，说明灵动岛可正常工作。",
+      islandWorking: "正在处理任务",
       islandTestSuccess: "测试消息已发送",
       islandTestSuccessHint: "请查看 Mac 屏幕顶部的 Paseo 灵动岛。",
       islandTestFailed: "测试发送失败",
@@ -1327,6 +1561,10 @@ export const chineseTranslationOverrides = {
       terminals: "终端",
     },
     general: {
+      serviceUrls: {
+        label: "脚本服务地址",
+        description: "选择工作区脚本产生的服务地址的打开方式",
+      },
       defaultSend: {
         descriptions: {
           interrupt: "智能体 运行时，Enter 会中断。Command/Ctrl+Enter 会排队。",
@@ -1334,6 +1572,13 @@ export const chineseTranslationOverrides = {
           queue: "智能体 运行时，Enter 会排队。Command/Ctrl+Enter 会提交。",
         },
       },
+    },
+    browserTools: {
+      title: "浏览器工具",
+      warning:
+        "允许智能体访问和控制 Paseo 浏览器标签页，包括已登录的浏览器状态。请仅为你信任的智能体启用。",
+      updating: "正在更新浏览器工具…",
+      enable: "启用浏览器工具",
     },
     diagnostics: {
       app: {
@@ -1396,10 +1641,10 @@ export const chineseTranslationOverrides = {
       },
     },
     host: {
-      notFound: "主机 未找到",
-      pairDevices: {
-        rowHint: "扫描二维码或复制链接，将手机连接到这个 主机",
+      badges: {
+        relay: "中继",
       },
+      notFound: "主机 未找到",
       skills: {
         sectionTitle: "编排技能",
         title: "编排技能",
@@ -1413,7 +1658,6 @@ export const chineseTranslationOverrides = {
         uninstallFailed: "无法卸载编排技能。",
         saveSelectionFailed: "无法保存编排技能选择。",
         updateTitle: "更新 Paseo 技能？",
-        updateFallback: "将内置技能同步到此主机。",
         uninstallTitle: "卸载 Paseo 技能？",
         uninstallMessage: "会从 ~/.agents、~/.claude、~/.codex 移除所有 Paseo 编排技能。",
         choose: "选择技能",
@@ -1464,6 +1708,7 @@ export const chineseTranslationOverrides = {
         emptyState: "还没有终端配置。添加配置后可使用指定命令启动终端。",
       },
       agentProfiles: {
+        systemPromptLabel: "系统提示词",
         sectionTitle: "智能体 配置",
         unavailable: "连接到这个 主机 以管理智能体配置",
         unsupported: "此主机运行的守护进程尚不支持智能体配置",
@@ -1539,6 +1784,15 @@ export const chineseTranslationOverrides = {
       unavailable: "连接到此主机以查看模型提供方",
       addErrorTitle: "无法添加模型提供方",
       updateErrorTitle: "无法更新模型提供方",
+      list: {
+        add: "模型提供方",
+      },
+      detail: {
+        backToProviders: "返回模型提供方列表",
+        notOnHost: "此主机上没有这个模型提供方",
+        status: "模型提供方状态",
+        removeHint: "从 config.json 中删除此模型提供方",
+      },
       actions: {
         menu: "{{name}} 操作",
         remove: "移除模型提供方",
@@ -1551,6 +1805,12 @@ export const chineseTranslationOverrides = {
         errorTitle: "无法移除模型提供方",
       },
       models: {
+        title: "模型",
+        shownInfo: "勾选的模型会优先显示在选择器中，其余模型仍可搜索。",
+        allShown: "显示全部模型",
+        resetShownLabel: "在选择器中显示全部模型",
+        shownReset: "正在显示全部模型",
+        failedToSaveShown: "无法保存显示的模型",
         one: "1 个模型",
         many: "{{count}} 个模型",
         addModel: "添加 模型",

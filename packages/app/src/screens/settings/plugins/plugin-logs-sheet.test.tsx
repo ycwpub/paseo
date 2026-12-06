@@ -4,7 +4,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Test fixtures intentionally create isolated clients and callbacks. */
 import { i18n as testI18n } from "@/i18n/i18next";
 import React from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginLogEntry } from "@getpaseo/protocol/messages";
@@ -33,7 +33,7 @@ vi.mock("@/components/adaptive-modal-sheet", async () => {
   };
 });
 
-function renderSheet(logs: PluginLogEntry[]) {
+function renderSheet(logs: PluginLogEntry[], pluginId = "demo-plugin") {
   const client = {
     getPluginLogs: vi.fn(async () => logs),
   } as unknown as DaemonClient;
@@ -44,7 +44,7 @@ function renderSheet(logs: PluginLogEntry[]) {
     <QueryClientProvider client={queryClient}>
       <PluginLogsSheet
         client={client}
-        pluginId="demo-plugin"
+        pluginId={pluginId}
         serverId="host-a"
         onClose={() => undefined}
       />
@@ -58,9 +58,10 @@ describe("PluginLogsSheet", () => {
     vi.stubGlobal("React", React);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
     vi.unstubAllGlobals();
+    await testI18n.changeLanguage("en");
   });
 
   it("shows runtime logs in the unified plugin experience", async () => {
@@ -75,5 +76,15 @@ describe("PluginLogsSheet", () => {
 
     await waitFor(() => expect(client.getPluginLogs).toHaveBeenCalledWith("demo-plugin"));
     expect(await screen.findByText("plugin ready")).toBeDefined();
+  });
+
+  it("interpolates the real plugin ID and updates the open log sheet when language changes", async () => {
+    await testI18n.changeLanguage("zh-CN");
+    renderSheet([], "vendor/原始-plugin-id");
+    expect(screen.getByRole("heading").textContent).toBe("日志：vendor/原始-plugin-id");
+    await act(() => testI18n.changeLanguage("en"));
+    expect(screen.getByRole("heading").textContent).toBe("Logs: vendor/原始-plugin-id");
+    await act(() => testI18n.changeLanguage("zh-CN"));
+    expect(screen.getByRole("heading").textContent).toBe("日志：vendor/原始-plugin-id");
   });
 });

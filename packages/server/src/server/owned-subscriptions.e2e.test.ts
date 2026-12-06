@@ -1267,8 +1267,12 @@ test("notification ownership is separate from data demand and another socket's f
       workspaceId: workspace.id,
       title: "Attention",
     });
-    const observer = await SubscriptionPeer.connect(daemon.port, "attention-sources");
-    const passive = await SubscriptionPeer.connect(daemon.port, "attention-sources");
+    const observer = await SubscriptionPeer.connect(daemon.port, "attention-sources", {
+      selective_agent_timeline: true,
+    });
+    const passive = await SubscriptionPeer.connect(daemon.port, "attention-sources", {
+      selective_agent_timeline: true,
+    });
     peers.push(observer, passive);
     for (const requestId of ["data-a", "data-b", "notifications"]) {
       await observer.request({
@@ -1423,6 +1427,10 @@ test("a tool-only turn uses the generic finish notification", async () => {
 
 test("background finish notifications preview only the completed turn", async () => {
   class BackgroundSession extends MockLoadTestAgentSession {
+    override readonly capabilities = {
+      ...new MockLoadTestAgentClient().capabilities,
+      supportsMcpServers: true,
+    };
     private readonly subscribers = new Set<Parameters<MockLoadTestAgentSession["subscribe"]>[0]>();
     model: string | undefined;
 
@@ -1469,7 +1477,11 @@ test("background finish notifications preview only the completed turn", async ()
   try {
     await client.connect();
     await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
-    const agent = await client.createAgent({ provider: "mock", cwd: daemon.staticDir });
+    const agent = await client.createAgent({
+      provider: "mock",
+      cwd: daemon.staticDir,
+      mcpServers: {},
+    });
 
     for (const [turnId, reply, model, expectedBody] of [
       ["first", "Previous report is ready.", undefined, "Previous report is ready."],

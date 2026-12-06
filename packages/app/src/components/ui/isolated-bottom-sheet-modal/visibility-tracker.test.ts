@@ -306,3 +306,20 @@ it("does not cancel the owner's editor when the compact sheet leaves the tree on
   expect(context.closeCount()).toBe(0);
   expect(context.backPress.press()).toBe(false);
 });
+
+it("presents the same visible editor on every return from desktop to compact", () => {
+  const context = setup();
+  context.tracker.syncDesired({ visible: true, isEnabled: false });
+  for (let pass = 0; pass < 3; pass += 1) {
+    const sheet = new FakeBottomSheet();
+    context.tracker.attachController(sheet);
+    context.tracker.syncDesired({ visible: true, isEnabled: true });
+    expect(sheet.events).toEqual([{ type: "present" }]);
+    context.tracker.handleSheetIndexChange(0);
+    context.tracker.attachController(null);
+    context.tracker.syncDesired({ visible: true, isEnabled: false });
+    context.tracker.handleSheetDismiss();
+    expect(context.closeCount()).toBe(0);
+    expect(context.backPress.press()).toBe(false);
+  }
+});

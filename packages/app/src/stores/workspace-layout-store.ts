@@ -253,6 +253,7 @@ interface WorkspaceLayoutStore {
   unpinAgent: (workspaceKey: string, agentId: string) => void;
   hideAgent: (workspaceKey: string, agentId: string) => void;
   unhideAgent: (workspaceKey: string, agentId: string) => void;
+  retainArchivedWorkspaceTabs: (workspaceKey: string) => void;
   purgeWorkspace: (workspaceKey: string) => void;
 }
 
@@ -2354,6 +2355,25 @@ export function createWorkspaceLayoutStore(
             return {
               hiddenAgentIdsByWorkspace: nextHiddenAgentIdsByWorkspace,
             };
+          });
+        },
+        retainArchivedWorkspaceTabs: (workspaceKey) => {
+          const normalizedWorkspaceKey = trimNonEmpty(workspaceKey);
+          if (!normalizedWorkspaceKey) return;
+          // Archive closes runtimes, not the client's saved files and layout.
+          // Pins keep the old chats until normal reconciliation sees them active again.
+          const tabs = get().getWorkspaceTabs(normalizedWorkspaceKey);
+          set((state) => {
+            let pinnedAgentIdsByWorkspace = state.pinnedAgentIdsByWorkspace;
+            for (const tab of tabs) {
+              if (tab.target.kind !== "agent") continue;
+              pinnedAgentIdsByWorkspace = addAgentIdToWorkspaceSet(
+                pinnedAgentIdsByWorkspace,
+                normalizedWorkspaceKey,
+                tab.target.agentId,
+              );
+            }
+            return { pinnedAgentIdsByWorkspace };
           });
         },
         purgeWorkspace: (workspaceKey) => {

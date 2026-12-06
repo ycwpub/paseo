@@ -24,6 +24,7 @@ import { CommandCenterRootActions } from "@/command-center/root-registration";
 import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
+import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
 import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary";
 import { WorktreeSetupCalloutSource } from "@/components/worktree-setup-callout-source";
@@ -455,15 +456,9 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       keyboardShortcutsEnabled={keyboardShortcutsEnabled}
     />
   );
-  const defaultRouteContent = (
-    <View style={rowStyle}>
-      <View style={flexStyle}>{children}</View>
-    </View>
-  );
-  const routeContent = isCompactLayout ? (
-    defaultRouteContent
-  ) : (
-    <DesktopPluginContentHost>{children}</DesktopPluginContentHost>
+  // Keep the navigator's ancestors mounted when the window crosses a breakpoint.
+  const routeContent = (
+    <DesktopPluginContentHost compact={isCompactLayout}>{children}</DesktopPluginContentHost>
   );
   const workspaceChrome = (
     <View style={rowStyle}>
@@ -512,6 +507,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <CommandCenterRootActions />
         <CommandCenterWorkspaceActions />
         <PluginCommandCenterActions />
+        <PluginExecutionApprovalSheet />
         <WorkspacePinShortcutHandler />
         <WorkspaceRenameHost />
         <CommandCenter />
@@ -529,18 +525,32 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     </View>
   );
 
-  const content = isCompactLayout ? (
-    <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>
-  ) : (
-    surface
-  );
-
   return (
     <ComposerEditingSessionsProvider>
       <CommandCenterProvider>
-        <SheetHostScope enabled={isCompactLayout}>{content}</SheetHostScope>
+        <ResponsiveAppSurface compact={isCompactLayout} chromeEnabled={chromeEnabled}>
+          {surface}
+        </ResponsiveAppSurface>
       </CommandCenterProvider>
     </ComposerEditingSessionsProvider>
+  );
+}
+
+function ResponsiveAppSurface({
+  children,
+  compact,
+  chromeEnabled,
+}: {
+  children: ReactNode;
+  compact: boolean;
+  chromeEnabled: boolean;
+}) {
+  return (
+    <SheetHostScope enabled={compact}>
+      <MobileGestureWrapper chromeEnabled={chromeEnabled && compact}>
+        {children}
+      </MobileGestureWrapper>
+    </SheetHostScope>
   );
 }
 

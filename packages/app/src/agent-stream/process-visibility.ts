@@ -65,8 +65,13 @@ function projectTurn(input: {
   const expanded = input.isTurnExpanded(turnId, input.isActive);
   const resultItems = input.isActive ? [] : findCompletedResultItems(input.items);
   const resultIds = new Set(resultItems.map((item) => item.id));
-  const processItems =
-    resultItems.length > 0 ? input.items.filter((item) => !resultIds.has(item.id)) : input.items;
+  const processItems = input.items.filter((item) => {
+    if (item.kind === "compaction" || item.kind === "provider_switch") {
+      visibleIds.add(item.id);
+      return false;
+    }
+    return !resultIds.has(item.id);
+  });
   const hasProcess = processItems.length > 0;
   const finalAssistant = resultItems.findLast((item) => item.kind === "assistant_message");
   const disclosure: ProcessDisclosure = {

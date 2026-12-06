@@ -11,32 +11,16 @@ import {
   type NormalizedLarkMessageEvent,
 } from "./lark-message-format.js";
 import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
-import { appendLarkSubstituteMessageContext } from "./lark-substitute-message-context.js";
+import { buildLarkPromptVariables, renderLarkPromptTemplate } from "./lark-prompt-variables.js";
 import { getLarkGroupMessageProcessorAudience } from "./lark-group-message-processor-matcher.js";
 import { resolveLarkTargetProjectId } from "./lark-project-target.js";
 import { readProjectConfigForProject } from "../../project/project-config-storage.js";
 import { FileBackedProjectRegistry } from "../../workspace-registry.js";
 
-export function renderLarkGroupMessageProcessorTemplate(
-  template: string,
-  variables: Record<string, string | undefined>,
-): string {
-  const missing = new Set<string>();
-  const rendered = template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/gu, (_match, name: string) => {
-    const value = Object.hasOwn(variables, name) ? variables[name] : undefined;
-    if (value === undefined) {
-      missing.add(name);
-      return "";
-    }
-    return value;
-  });
-  if (missing.size)
-    throw new Error(`处理提示词包含未知变量或缺少原始数据：${[...missing].join("、")}`);
-  return rendered;
-}
+export const renderLarkGroupMessageProcessorTemplate = renderLarkPromptTemplate;
 
 export async function readLarkGroupMessageProcessorProjectVariables(input: {
-  processor: LarkGroupMessageProcessor;
+  processor: Pick<LarkGroupMessageProcessor, "target">;
   paseoHome: string;
   logger: pino.Logger;
 }): Promise<Record<string, string>> {
@@ -70,45 +54,30 @@ export async function readLarkGroupMessageProcessorProjectVariables(input: {
   };
 }
 
-export function formatLarkGroupMessageProcessorPrompt(input: {
+export async function formatLarkGroupMessageProcessorPrompt(input: {
   processor: LarkGroupMessageProcessor;
   event: NormalizedLarkMessageEvent;
   supplementalEvents: readonly NormalizedLarkMessageEvent[];
   audience: Awaited<ReturnType<typeof getLarkGroupMessageProcessorAudience>>;
   chatName: string | null;
   projectVariables: Record<string, string>;
-}): string {
+}): Promise<string> {
   const { processor, event } = input;
-  const context = appendLarkSubstituteMessageContext({
-    prompt: formatLarkUserPrompt(event),
-    latestEvent: event,
+  const variables = await buildLarkPromptVariables({
+    event,
     supplementalEvents: input.supplementalEvents,
+    chatName: input.chatName,
+    name: processor.name,
+    projectVariables: input.projectVariables,
+    promptVariables: processor.promptVariables,
   });
-  const variables = {
-    ...input.projectVariables,
-    message: event.rawMessage ? JSON.stringify(event.rawMessage) : undefined,
-    message_text: event.text,
-    message_id: event.messageId,
-    message_time:
-      event.createTime !== null && Number.isFinite(event.createTime)
-        ? new Date(
-            event.createTime < 10_000_000_000 ? event.createTime * 1_000 : event.createTime,
-          ).toISOString()
-        : "",
-    chat_id: event.chatId,
-    chat_name: input.chatName ?? "",
-    sender_open_id: event.openId ?? "",
-    sender_name: event.displayName,
-    processor_name: processor.name,
-    context,
-  };
   const replyPrompt = renderLarkGroupMessageProcessorTemplate(
     processor.replyPrompt.trim(),
     variables,
   );
   const { allow, deny } = resolveMessageRuleLists(processor);
   return [
-    context,
+    ...(processor.includeCurrentMessage !== false ? [formatLarkUserPrompt(event)] : []),
     "",
     "<lark_group_message_processor>",
     ...formatLarkMessageTypePolicy({

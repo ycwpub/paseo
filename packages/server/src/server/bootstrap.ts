@@ -73,6 +73,10 @@ import {
 } from "./workspace-automation-gate.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
+import {
+  WorkspaceActivityOperations,
+  installWorkspaceTerminalActivity,
+} from "./workspace-activity-operations.js";
 import { unarchiveAgentState } from "./agent/agent-prompt.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
@@ -297,8 +301,11 @@ import { buildHostKnowledgePromptWithCloudCache } from "./knowledge/host-cloud-k
 import { CloudDocumentCacheService } from "./knowledge/cloud-cache/service.js";
 import { ScriptHealthMonitor } from "./script-health-monitor.js";
 import { createScriptStatusEmitter } from "./script-status-projection.js";
-import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
-import { createWorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
+import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
+import {
+  createWorkspaceScriptRuntimeStore,
+  createWorkspaceScriptsServiceWithActivity as createWorkspaceScriptsService,
+} from "./workspace-script-activity.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import {
   createManagedProcessRegistry,
@@ -339,6 +346,8 @@ import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { LarkChannelStore } from "./channels/lark/lark-channel-store.js";
 import { OfficialLarkChannelClientAdapter } from "./channels/lark/lark-client-adapter.js";
 import { LarkChannelService } from "./channels/lark/lark-channel-service.js";
+import { hasLarkTaskWorkspaceResources } from "./channels/lark/lark-task-workspace-resources.js";
+import { createLarkTaskWorkspaceArchiveHost } from "./channels/lark/lark-task-workspace-archive-host.js";
 import { LarkReminderService } from "./channels/lark/lark-reminder-service.js";
 import { LarkDirectoryService } from "./channels/lark/lark-directory-service.js";
 import { LarkDirectoryStore } from "./channels/lark/lark-directory-store.js";
@@ -1014,6 +1023,8 @@ async function assemblePaseoDaemon({
     getTerminalActivityUrl: () => loopbackAgentEndpoint?.getTerminalActivityUrl() ?? null,
     eagerLaunch: !dependencies.lazyTerminalWorker,
   });
+  const workspaceActivityOperations = new WorkspaceActivityOperations();
+  const runWorkspaceActivity = workspaceActivityOperations.run.bind(workspaceActivityOperations);
   const terminalManager = withTerminalCreateHook(terminalWorker, {
     before: (name, request) => pluginRuntime.before(name, request),
   });
@@ -1022,7 +1033,7 @@ async function assemblePaseoDaemon({
   const tunnelManager = new TunnelManager({ logger });
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   const workspaceArchiveOperations = new WorkspaceArchiveOperations();
-  const scriptRuntimeStore = new WorkspaceScriptRuntimeStore();
+  const scriptRuntimeStore = createWorkspaceScriptRuntimeStore(runWorkspaceActivity);
   const workspaceSetupRuntime = new WorkspaceSetupRuntime();
   let configuredHostnames = startupOptions.configuredHostnames;
   let appBaseUrl = startupOptions.appBaseUrl;
@@ -1510,6 +1521,7 @@ async function assemblePaseoDaemon({
   workspaceRegistry = new FileBackedWorkspaceRegistry(
     path.join(config.paseoHome, "projects", "workspaces.json"),
     logger,
+    { runWorkspaceActivity },
   );
   const workspaceLabelService = createWorkspaceLabelService({
     paseoHome: config.paseoHome,
@@ -1636,6 +1648,7 @@ async function assemblePaseoDaemon({
   const hasActiveVoiceTools = (agentId: string): boolean =>
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const agentManager: AgentManager = new AgentManager({
+    runWorkspaceActivity,
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
     paseoHome: config.paseoHome,
@@ -2087,6 +2100,7 @@ async function assemblePaseoDaemon({
     ...(mitm ? { mitmCa: mitm.ca } : {}),
   });
   const browserProxyLeases = new ProjectBrowserProxyLeases({
+    runWorkspaceActivity,
     credentials: projectEgressProxyCredentials,
     proxy: projectEgressProxyServer,
     getWorkspace: async (workspaceId) => {
@@ -2157,6 +2171,7 @@ async function assemblePaseoDaemon({
     manager: terminalManager,
     enforcer: projectNetworkEnforcer,
   });
+  installWorkspaceTerminalActivity(terminalManager, runWorkspaceActivity);
   const createAgentCommandDependencies: CreateAgentCommandDependencies = {
     agentManager,
     agentStorage,
@@ -2179,12 +2194,18 @@ async function assemblePaseoDaemon({
   };
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
-  const archiveWorkspaceByIdExternal = (targetWorkspaceId: string, requestId: string) =>
+  const archiveWorkspaceByIdExternal = (
+    targetWorkspaceId: string,
+    requestId: string,
+    options?: { signal: AbortSignal | undefined; checkoutLocked: true },
+  ) =>
     archiveByScope(
       {
         lifecycle: pluginRuntime,
         worktreeManagers: pluginRuntime,
-        workspaceArchiveOperations,
+        workspaceArchiveOperations: options?.checkoutLocked
+          ? undefined
+          : workspaceArchiveOperations,
         assertWorkspaceAutomationAllowed: (workspaceId) =>
           assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, workspaceId),
         isCheckoutUntrusted: (cwd) => isCheckoutUntrusted(workspaceRegistry, cwd),
@@ -2207,7 +2228,11 @@ async function assemblePaseoDaemon({
         stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
         sessionLogger: logger,
       },
-      { scope: { kind: "workspace", workspaceId: targetWorkspaceId }, requestId },
+      {
+        scope: { kind: "workspace", workspaceId: targetWorkspaceId },
+        requestId,
+        signal: options?.signal,
+      },
     );
   const hubAgentLifecycle = new CreateAgentLifecycleDispatch({
     lifecycle: pluginRuntime,
@@ -2361,6 +2386,25 @@ async function assemblePaseoDaemon({
     reminderService: larkReminderService,
     directoryService: larkDirectoryService,
     userOAuthService: larkUserOAuthService,
+    taskWorkspaceArchiveHost: createLarkTaskWorkspaceArchiveHost({
+      workspaceRegistry,
+      workspaceArchiveOperations,
+      workspaceActivityOperations,
+      paseoHome: config.paseoHome,
+      paseoWorktreesBaseRoot: config.worktreesRoot,
+      listLiveAgents: () => agentManager.listAgents({ includeInternal: true }),
+      listStoredAgents: (workspaceId) => agentStorage.listByWorkspace(workspaceId),
+      hasResources: (workspaceId) =>
+        hasLarkTaskWorkspaceResources(
+          { terminalManager, scriptRuntimeStore, browserProxyLeases },
+          workspaceId,
+        ),
+      archiveWorkspace: (workspaceId, signal) =>
+        archiveWorkspaceByIdExternal(workspaceId, `lark-task-archive:${workspaceId}`, {
+          signal,
+          checkoutLocked: true,
+        }),
+    }),
     incomingMessageObserver: async (botId, event) => {
       await Promise.all([
         projectLarkContextService.observeIncomingMessage(botId, event),

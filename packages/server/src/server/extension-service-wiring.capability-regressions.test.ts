@@ -68,9 +68,14 @@ describe("extension server integration regressions", () => {
     const bootstrap = source("./bootstrap.ts");
     const websocketServer = source("./websocket-server.ts");
     expect(bootstrap).toContain("startPaused: true");
-    expect(bootstrap).toMatch(
-      /await pluginService\.start\(\);\s+wsServer\.beginAcceptingConnections\(\);/,
+    const pluginStartIndex = bootstrap.indexOf("await pluginService.start();");
+    const providersSettledIndex = bootstrap.indexOf(
+      "providerSnapshotManager.settlePluginProviders();",
     );
+    const acceptingConnectionsIndex = bootstrap.indexOf("wsServer.beginAcceptingConnections();");
+    expect(pluginStartIndex).toBeGreaterThan(-1);
+    expect(providersSettledIndex).toBeGreaterThan(pluginStartIndex);
+    expect(acceptingConnectionsIndex).toBeGreaterThan(providersSettledIndex);
     expect(websocketServer).toContain(
       'private connectionLifecycle: "starting" | "accepting" | "stopping"',
     );

@@ -1,5 +1,6 @@
 import type { ProjectEgressProxyCredentials } from "./project-egress-proxy-credentials.js";
 import type { ProjectEgressProxyServer } from "./project-egress-proxy-server.js";
+import type { WorkspaceActivityRunner } from "../workspace-activity-operations.js";
 
 const MAX_BROWSER_PROXY_LEASES = 256;
 const MAX_BROWSER_PROXY_LEASES_PER_CLIENT = 32;
@@ -7,6 +8,7 @@ const MAX_BROWSER_PROXY_LEASES_PER_CLIENT = 32;
 export const PROJECT_BROWSER_PROXY_SOURCE = "paseo_browser";
 
 interface Options {
+  runWorkspaceActivity?: WorkspaceActivityRunner;
   credentials: Pick<ProjectEgressProxyCredentials, "issue" | "remainingTtlMs" | "revoke">;
   proxy: Pick<ProjectEgressProxyServer, "start" | "closeConnections">;
   getWorkspace(
@@ -30,6 +32,13 @@ export class ProjectBrowserProxyLeases {
   constructor(private readonly options: Options) {}
 
   async open(owner: object, workspaceId: string, onRevoke?: () => void) {
+    const run = () => this.openLease(owner, workspaceId, onRevoke);
+    return this.options.runWorkspaceActivity
+      ? this.options.runWorkspaceActivity(workspaceId, run)
+      : run();
+  }
+
+  private async openLease(owner: object, workspaceId: string, onRevoke?: () => void) {
     if (this.disconnected.has(owner)) throw new Error("Browser Host disconnected");
     if (this.size + this.pending.size >= MAX_BROWSER_PROXY_LEASES) {
       throw new Error("Browser proxy lease limit reached");
@@ -88,6 +97,15 @@ export class ProjectBrowserProxyLeases {
   close(owner: object): void {
     this.disconnected.add(owner);
     for (const token of this.owners.get(owner)?.keys() ?? []) this.release(owner, token);
+  }
+
+  hasWorkspace(workspaceId: string): boolean {
+    return (
+      [...this.pending].some((entry) => entry.workspaceId === workspaceId && !entry.revoked) ||
+      [...this.owners.values()].some((leases) =>
+        [...leases.values()].some((lease) => lease.workspaceId === workspaceId),
+      )
+    );
   }
 
   revokeWorkspace(workspaceId: string): void {

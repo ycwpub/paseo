@@ -4,6 +4,7 @@ import {
 } from "../usage/provider-start-failure-cleanup.js";
 import { syncAgentWaitState, updateAgentWaitEvent, clearCanceledAgentWait } from "./wait-state.js";
 import { awaitAdmission, PromptAdmission } from "./prompt-admission.js";
+import type { WorkspaceActivityRunner } from "../workspace-activity-operations.js";
 import { type AgentFeature } from "./agent-sdk-types.js";
 import { inferWritableProjectDirectoriesFromSystemPrompt } from "./project-directory-access.js";
 import { inferReadOnlyProjectDirectoriesFromSystemPrompt } from "./project-reference-directory-access.js";
@@ -625,6 +626,7 @@ export interface CreateAgentOptions {
 }
 
 export interface AgentManagerOptions {
+  runWorkspaceActivity?: WorkspaceActivityRunner;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
   clients?: ProviderClientMap;
@@ -1395,8 +1397,10 @@ export class AgentManager {
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
   private acceptingAgentRegistrations = true;
+  private readonly runWorkspaceActivity?: WorkspaceActivityRunner;
 
   constructor(options: AgentManagerOptions) {
+    this.runWorkspaceActivity = options.runWorkspaceActivity;
     this.paseoHome = options.paseoHome;
     this.invocationAccounting = options.invocationAccounting;
     this.daemonKnowledgePromptComposer = options.daemonKnowledgePromptComposer ?? null;
@@ -2214,11 +2218,17 @@ export class AgentManager {
     options: CreateAgentOptions,
   ): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(agentId ?? this.idFactory(), "createAgent");
-    return this.trackAgentRegistrationOperation(
-      this.runLifecycleMutation(resolvedAgentId, () =>
-        this.createAgentInternal(config, resolvedAgentId, options),
-      ),
-    );
+    const run = () =>
+      this.trackAgentRegistrationOperation(
+        this.runLifecycleMutation(resolvedAgentId, () =>
+          this.createAgentInternal(config, resolvedAgentId, options),
+        ),
+      );
+    return options.workspaceId ? this.withWorkspaceActivity(options.workspaceId, run) : run();
+  }
+
+  withWorkspaceActivity<T>(workspaceId: string, run: () => Promise<T>): Promise<T> {
+    return this.runWorkspaceActivity ? this.runWorkspaceActivity(workspaceId, run) : run();
   }
 
   /**
@@ -4486,9 +4496,9 @@ export class AgentManager {
     agentId: string,
     updates?: { workspaceId?: string; labels?: AgentLabelPatch },
   ): Promise<boolean> {
-    return this.runLifecycleMutation(agentId, () =>
-      this.unarchiveSnapshotUnlocked(agentId, updates),
-    );
+    const run = () =>
+      this.runLifecycleMutation(agentId, () => this.unarchiveSnapshotUnlocked(agentId, updates));
+    return updates?.workspaceId ? this.withWorkspaceActivity(updates.workspaceId, run) : run();
   }
 
   private async unarchiveSnapshotUnlocked(

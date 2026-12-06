@@ -1,6 +1,7 @@
 import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
+  LarkPromptVariable,
   LarkSubstituteAudienceRuleGroup,
   LarkSubstituteMessageRule,
   LarkSubstituteMode,
@@ -28,6 +29,7 @@ import {
   createSubstituteRuleFormLists,
   validateSubstituteRuleFormLists,
 } from "./lark-substitute-rule-form-model";
+import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
@@ -48,6 +50,9 @@ export interface LarkSubstituteModeFormState {
   disclosureEnabled: boolean;
   disclosurePrompt: string;
   customPrompt: string;
+  includeCurrentMessage: boolean;
+  includeInvocationContext: boolean;
+  promptVariables: LarkPromptVariable[];
   maxBotDialogueRounds: string;
   delaySeconds: string;
   privatePreviousMessageCount: string;
@@ -140,6 +145,9 @@ function createDefaultFormState(
     disclosureEnabled: true,
     disclosurePrompt: "【机器人代答】",
     customPrompt: DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
+    includeCurrentMessage: true,
+    includeInvocationContext: true,
+    promptVariables: [],
     maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     delaySeconds: String(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS),
     privatePreviousMessageCount: String(DEFAULT_LARK_SUBSTITUTE_PRIVATE_PREVIOUS_MESSAGE_COUNT),
@@ -186,6 +194,9 @@ function createModeBehaviorFields(
   | "disclosureEnabled"
   | "disclosurePrompt"
   | "customPrompt"
+  | "includeCurrentMessage"
+  | "includeInvocationContext"
+  | "promptVariables"
   | "maxBotDialogueRounds"
   | "delaySeconds"
   | "privatePreviousMessageCount"
@@ -211,6 +222,9 @@ function createModeBehaviorFields(
     disclosureEnabled: mode.disclosure.enabled,
     disclosurePrompt: mode.disclosure.prompt,
     customPrompt: mode.customPrompt,
+    includeCurrentMessage: mode.includeCurrentMessage ?? true,
+    includeInvocationContext: mode.includeInvocationContext ?? true,
+    promptVariables: (mode.promptVariables ?? []).slice(),
     maxBotDialogueRounds: String(mode.maxBotDialogueRounds ?? DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     delaySeconds: String(mode.delaySeconds),
     privatePreviousMessageCount: String(messageContext.privatePreviousMessageCount),
@@ -416,6 +430,9 @@ export function buildSubstituteModeInput(input: {
       prompt: form.disclosurePrompt.trim() || "【机器人代答】",
     },
     customPrompt: form.customPrompt,
+    includeCurrentMessage: form.includeCurrentMessage,
+    includeInvocationContext: form.includeInvocationContext,
+    promptVariables: validateLarkPromptVariables(form.promptVariables),
     maxBotDialogueRounds: parseBotDialogueRounds(form.maxBotDialogueRounds),
     delaySeconds: parseDelaySeconds(form.delaySeconds),
     messageContext: {

@@ -13,6 +13,7 @@ import {
   type PersistedWorkspaceKind,
 } from "./workspace-registry-model.js";
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
+import type { WorkspaceActivityRunner } from "./workspace-activity-operations.js";
 
 const UntrustedWorkspaceSourceSchema = z.object({
   kind: z.literal("change_request"),
@@ -637,6 +638,7 @@ export class FileBackedWorkspaceRegistry
   extends FileBackedRegistry<PersistedWorkspaceRecord>
   implements WorkspaceRegistry
 {
+  private readonly runWorkspaceActivity?: WorkspaceActivityRunner;
   private readonly mutationListeners = new Set<
     (mutation: WorkspaceMutation) => void | Promise<void>
   >();
@@ -652,6 +654,7 @@ export class FileBackedWorkspaceRegistry
     filePath: string,
     logger: Logger,
     options?: {
+      runWorkspaceActivity?: WorkspaceActivityRunner;
       writeRecords?: (
         filePath: string,
         records: readonly PersistedWorkspaceRecord[],
@@ -666,6 +669,7 @@ export class FileBackedWorkspaceRegistry
       component: "workspaces",
       writeRecords: options?.writeRecords,
     });
+    this.runWorkspaceActivity = options?.runWorkspaceActivity;
   }
 
   subscribeToMutations(
@@ -760,6 +764,14 @@ export class FileBackedWorkspaceRegistry
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord | null> {
+    const run = () => this.updateWorkspace(workspaceId, updater);
+    return this.runWorkspaceActivity ? this.runWorkspaceActivity(workspaceId, run) : run();
+  }
+
+  private async updateWorkspace(
+    workspaceId: string,
+    updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
+  ): Promise<PersistedWorkspaceRecord | null> {
     const workspace = await super.update(workspaceId, updater);
     if (!workspace) return null;
     if (workspace.archivedAt) {
@@ -773,6 +785,14 @@ export class FileBackedWorkspaceRegistry
   }
 
   override async upsert(
+    record: PersistedWorkspaceRecord,
+    context?: WorkspaceMutationContext,
+  ): Promise<void> {
+    const run = () => this.upsertWorkspace(record, context);
+    return this.runWorkspaceActivity ? this.runWorkspaceActivity(record.workspaceId, run) : run();
+  }
+
+  private async upsertWorkspace(
     record: PersistedWorkspaceRecord,
     context?: WorkspaceMutationContext,
   ): Promise<void> {

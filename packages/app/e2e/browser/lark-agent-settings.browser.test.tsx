@@ -27,6 +27,7 @@ const runtime = vi.hoisted(() => ({
   create: vi.fn(async (input: unknown) => input),
   update: vi.fn(async (_id: string, input: unknown) => input),
   onSaved: vi.fn(),
+  promptSettingsSupported: true,
 }));
 
 const entries: ProviderSnapshotEntry[] = [
@@ -82,7 +83,10 @@ vi.mock("@/hooks/use-assistants", () => ({ useAssistants: () => ({ assistants: [
 vi.mock("@/hooks/use-teams", () => ({ useTeams: () => ({ teams: [] }) }));
 vi.mock("@/hooks/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
 vi.mock("@/hooks/open-project", () => ({ registerProjectDescriptor: vi.fn() }));
-vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => true }));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_serverId: string, feature: string) =>
+    feature === "larkPromptSettings" ? runtime.promptSettingsSupported : true,
+}));
 vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeClient: () => null }));
 vi.mock("@/stores/session-store", () => ({
   useSessionStore: (selector: (state: unknown) => unknown) =>
@@ -194,8 +198,9 @@ function payload() {
   return runtime.update.mock.calls.at(-1)?.[1];
 }
 async function save() {
+  const savedCount = runtime.onSaved.mock.calls.length;
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
-  await expect.poll(() => runtime.onSaved.mock.calls.length).toBeGreaterThan(0);
+  await expect.poll(() => runtime.onSaved.mock.calls.length).toBe(savedCount + 1);
 }
 afterEach(() => {
   flushSync(() => root?.unmount());
@@ -203,7 +208,227 @@ afterEach(() => {
   root = null;
   container = null;
   vi.clearAllMocks();
+  runtime.promptSettingsSupported = true;
 });
+
+test.each(["group", "substitute"] as const)(
+  "%s editor gates only new prompt controls on old hosts and preserves saved settings",
+  async (kind) => {
+    runtime.promptSettingsSupported = false;
+    const stored = {
+      ...(kind === "group" ? group : substitute),
+      includeCurrentMessage: false,
+      includeInvocationContext: false,
+      promptVariables: [{ name: "order_id", type: "regex" as const, pattern: "(.*)" }],
+    };
+    mount(kind, stored);
+    await expect
+      .element(page.getByText("更新宿主后可配置提示词开关和自定义变量", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("switch", { name: "携带当前消息", exact: true }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("switch", { name: "携带 lark_invocation_context", exact: true }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "添加提示词变量", exact: true }))
+      .not.toBeInTheDocument();
+    await save();
+    expect(payload()).toMatchObject({
+      includeCurrentMessage: false,
+      includeInvocationContext: false,
+      promptVariables: stored.promptVariables,
+    });
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s editor validates reserved and duplicate prompt variables and recovers before save",
+  async (kind) => {
+    mount(kind, kind === "group" ? group : substitute);
+    await page.getByRole("button", { name: "添加提示词变量", exact: true }).click();
+    const name = page.getByRole("textbox", { name: "变量名 1", exact: true });
+    await name.fill("message");
+    await page.getByRole("textbox", { name: "正则表达式 1", exact: true }).fill("(.*)");
+    await page.getByRole("button", { name: "保存修改", exact: true }).click();
+    await expect
+      .element(page.getByText("提示词变量：自定义变量不能覆盖内置变量", { exact: true }))
+      .toBeVisible();
+    expect(runtime.update).not.toHaveBeenCalled();
+    expect(runtime.onSaved).not.toHaveBeenCalled();
+    await name.fill("order_id");
+    await page.getByRole("button", { name: "添加提示词变量", exact: true }).click();
+    await page.getByRole("textbox", { name: "变量名 2", exact: true }).fill("order_id");
+    await page.getByRole("textbox", { name: "正则表达式 2", exact: true }).fill("(.*)");
+    await page.getByRole("button", { name: "保存修改", exact: true }).click();
+    await expect
+      .element(page.getByText("提示词变量：自定义变量名不能重复", { exact: true }))
+      .toBeVisible();
+    expect(runtime.update).not.toHaveBeenCalled();
+    await page.getByRole("textbox", { name: "变量名 2", exact: true }).fill("summary");
+    await save();
+    expect(payload()).toMatchObject({
+      promptVariables: [
+        { name: "order_id", type: "regex", pattern: "(.*)" },
+        { name: "summary", type: "regex", pattern: "(.*)" },
+      ],
+    });
+    await expect
+      .element(page.getByText("提示词变量：自定义变量名不能重复", { exact: true }))
+      .not.toBeInTheDocument();
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s editor saves preset regex inputs and can return to message text",
+  async (kind) => {
+    mount(kind, kind === "group" ? group : substitute);
+    await page.getByRole("button", { name: "添加提示词变量", exact: true }).click();
+    await page.getByRole("textbox", { name: "变量名 1", exact: true }).fill("extracted");
+    await page.getByRole("textbox", { name: "正则表达式 1", exact: true }).fill("(.*)");
+    let selectedLabel = "消息正文（message_text）";
+    for (const path of ["content", "message_id", "chat_id"]) {
+      await page
+        .getByRole("button", { name: `正则取值原字段 1 (${selectedLabel})`, exact: true })
+        .click();
+      selectedLabel = `原始 ${path}`;
+      await page.getByRole("button", { name: selectedLabel, exact: true }).click();
+      await save();
+      expect(payload()).toMatchObject({
+        promptVariables: [
+          {
+            name: "extracted",
+            type: "regex",
+            pattern: "(.*)",
+            input: { type: "raw_message", path },
+          },
+        ],
+      });
+      mount(kind, { ...(kind === "group" ? group : substitute), ...(payload() as object) });
+      await expect
+        .element(
+          page.getByRole("button", { name: `正则取值原字段 1 (${selectedLabel})`, exact: true }),
+        )
+        .toBeVisible();
+      await expect
+        .element(page.getByRole("textbox", { name: "字段路径 1", exact: true }))
+        .not.toBeInTheDocument();
+    }
+    await page
+      .getByRole("button", { name: `正则取值原字段 1 (${selectedLabel})`, exact: true })
+      .click();
+    await page.getByRole("button", { name: "其他路径", exact: true }).click();
+    await page.getByRole("textbox", { name: "字段路径 1", exact: true }).fill("message_text");
+    await save();
+    expect(payload()).toMatchObject({
+      promptVariables: [{ input: { type: "raw_message", path: "message_text" } }],
+    });
+    mount(kind, { ...(kind === "group" ? group : substitute), ...(payload() as object) });
+    await expect
+      .element(page.getByRole("textbox", { name: "字段路径 1", exact: true }))
+      .toHaveValue("message_text");
+    await page.getByRole("button", { name: "正则取值原字段 1 (其他路径)", exact: true }).click();
+    await page.getByRole("button", { name: "消息正文（message_text）", exact: true }).click();
+    await save();
+    expect(payload()).toMatchObject({ promptVariables: [{ input: { type: "message_text" } }] });
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s editor adds, saves, reloads and removes regex and Python prompt variables",
+  async (kind) => {
+    mount(kind, kind === "group" ? group : substitute);
+    await page.getByRole("button", { name: "添加提示词变量", exact: true }).click();
+    await page.getByRole("textbox", { name: "变量名 1", exact: true }).fill("order_id");
+    await page.getByRole("textbox", { name: "正则表达式 1", exact: true }).fill("order=(\\w+)");
+    await page
+      .getByRole("button", { name: "正则取值原字段 1 (消息正文（message_text）)", exact: true })
+      .click();
+    await page.getByRole("button", { name: "其他路径", exact: true }).click();
+    await page.getByRole("textbox", { name: "字段路径 1", exact: true }).fill("content.text");
+    await page.getByRole("button", { name: "添加提示词变量", exact: true }).click();
+    await page.getByRole("textbox", { name: "变量名 2", exact: true }).fill("summary");
+    await page.getByRole("button", { name: "提取方式 2 (正则)", exact: true }).click();
+    await page.getByRole("button", { name: "Python", exact: true }).click();
+    await page
+      .getByRole("textbox", { name: "Python 脚本 2", exact: true })
+      .fill('result = message_text + "!"');
+    await save();
+    const variables = [
+      {
+        name: "order_id",
+        type: "regex",
+        pattern: "order=(\\w+)",
+        input: { type: "raw_message", path: "content.text" },
+      },
+      { name: "summary", type: "python", script: 'result = message_text + "!"' },
+    ];
+    expect(payload()).toMatchObject({ promptVariables: variables });
+    mount(kind, { ...(kind === "group" ? group : substitute), ...(payload() as object) });
+    await expect
+      .element(page.getByRole("textbox", { name: "变量名 1", exact: true }))
+      .toHaveValue("order_id");
+    await expect
+      .element(page.getByRole("textbox", { name: "字段路径 1", exact: true }))
+      .toHaveValue("content.text");
+    await expect
+      .element(page.getByRole("textbox", { name: "Python 脚本 2", exact: true }))
+      .toHaveValue('result = message_text + "!"');
+    await expect
+      .element(
+        page.getByText("在提示词中使用 {{name}} 引用变量。Python 必须将字符串赋给 result。", {
+          exact: true,
+        }),
+      )
+      .toBeVisible();
+    await page.viewport(1100, 1400);
+    await page.getByTestId("lark-prompt-settings").screenshot({
+      path: `/Users/bytedance/paseo/artifacts/lark-prompt-controls-20261206/prompt-settings-${kind}.png`,
+    });
+    await page.viewport(1100, 1000);
+    await page.getByRole("button", { name: "删除提示词变量 1", exact: true }).click();
+    await expect
+      .element(page.getByRole("textbox", { name: "变量名 1", exact: true }))
+      .toHaveValue("summary");
+    await save();
+    expect(payload()).toMatchObject({ promptVariables: [variables[1]] });
+    await page.getByRole("button", { name: "删除提示词变量 1", exact: true }).click();
+    await save();
+    expect(payload()).toMatchObject({ promptVariables: [] });
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s editor independently saves and reloads prompt inputs",
+  async (kind) => {
+    mount(kind, kind === "group" ? group : substitute);
+    const current = page.getByRole("switch", { name: "携带当前消息", exact: true });
+    const invocation = page.getByRole("switch", {
+      name: "携带 lark_invocation_context",
+      exact: true,
+    });
+    await expect.element(current).toHaveAttribute("aria-checked", "true");
+    await expect.element(invocation).toHaveAttribute("aria-checked", "true");
+    await current.click();
+    await save();
+    expect(payload()).toMatchObject({
+      includeCurrentMessage: false,
+      includeInvocationContext: true,
+      promptVariables: [],
+    });
+    mount(kind, { ...(kind === "group" ? group : substitute), ...(payload() as object) });
+    await expect.element(current).toHaveAttribute("aria-checked", "false");
+    await expect.element(invocation).toHaveAttribute("aria-checked", "true");
+    await current.click();
+    await invocation.click();
+    await save();
+    expect(payload()).toMatchObject({
+      includeCurrentMessage: true,
+      includeInvocationContext: false,
+    });
+  },
+);
 
 test.each(["group", "substitute"] as const)(
   "%s editor selects, saves, reloads and clears Agent settings",
@@ -231,7 +456,10 @@ test.each(["group", "substitute"] as const)(
       .toBeVisible();
     await expect.element(archive).toHaveAttribute("aria-checked", String(kind !== "group"));
     await page.viewport(1100, 3400);
-    await page.screenshot({ path: `/tmp/paseo-lark-agent-settings-${kind}.png`, fullPage: true });
+    await page.screenshot({
+      path: `/Users/bytedance/paseo/artifacts/lark-prompt-controls-20261206/agent-settings-${kind}.png`,
+      fullPage: true,
+    });
     await page.viewport(1100, 1000);
 
     await page.getByRole("button", { name: /^模型(?:（可选）)? \(GPT\)$/u }).click();

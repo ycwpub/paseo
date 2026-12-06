@@ -860,7 +860,128 @@ describe("LarkChannelService", () => {
       },
     });
   }
+  test.each([
+    ["substitute", false, false],
+    ["substitute", false, true],
+    ["substitute", true, false],
+    ["substitute", true, true],
+    ["processor", false, false],
+    ["processor", false, true],
+    ["processor", true, false],
+    ["processor", true, true],
+  ] as const)(
+    "prompt controls %s current=%s invocation=%s retain internal binding",
+    async (kind, current, invocation) => {
+      const h = await createHarness();
+      const settings = {
+        includeCurrentMessage: current,
+        includeInvocationContext: invocation,
+        promptVariables: [{ name: "extracted", type: "regex" as const, pattern: "结算(.*)" }],
+      };
+      if (kind === "substitute") {
+        const mode = await userMentionMode(h);
+        await h.service.updateSubstituteMode(mode.id, {
+          ...mode,
+          ...settings,
+          customPrompt: "提取={{extracted}}",
+        });
+      } else {
+        const processor = await createCheckpointProcessor(h);
+        await h.service.updateGroupMessageProcessor(processor.id, {
+          ...processor,
+          ...settings,
+          replyPrompt: "提取={{extracted}}",
+        });
+      }
+      const source = {
+        ...userMentionEvent(),
+        text: "@张三 结算问题",
+        rawMessage: { content: '{"text":"@张三 结算问题"}' },
+      };
+      if (kind === "processor") {
+        source.mentions = [];
+        source.eventId = "prompt-processor";
+        source.senderType = "user";
+      }
+      await h.service.handleIncomingEvent(h.botId, source);
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+      const prompt = vi.mocked(h.agentManager.streamAgent).mock.calls[0]![1];
+      expect(prompt).toContain("提取=问题");
+      expect(prompt.includes("@张三 结算问题")).toBe(current);
+      expect(prompt.includes("<lark_invocation_context>")).toBe(invocation);
+      expect(prompt).not.toContain("lark_substitute_message_context");
+      expect(h.service.getCurrentLarkInvocationContext("agent-created")).toMatchObject({
+        messageId: source.messageId,
+        chatId: source.chatId,
+      });
+      if (!current && kind === "substitute")
+        expect(h.adapter.listThreadMessages).not.toHaveBeenCalled();
+      await h.service.stop();
+    },
+  );
 
+  test("zero-window substitute context does not read unavailable surrounding history", async () => {
+    const h = await createHarness();
+    const mode = await userMentionMode(h);
+    await h.service.updateSubstituteMode(mode.id, {
+      ...mode,
+      includeCurrentMessage: false,
+      customPrompt: "{{context}}",
+      messageContext: {
+        privatePreviousMessageCount: 0,
+        groupPreviousMessageCount: 0,
+        groupFollowingMessageCount: 0,
+      },
+    });
+    vi.mocked(h.adapter.listChatMessages!).mockRejectedValue(new Error("history unavailable"));
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    expect(h.adapter.listChatMessages).not.toHaveBeenCalled();
+    expect(vi.mocked(h.agentManager.streamAgent).mock.calls[0]?.[1]).toContain("帮忙排查结算问题");
+    await h.service.stop();
+  });
+  test.each(["substitute", "processor"] as const)(
+    "prompt extraction failures in %s are visible before creating an Agent",
+    async (kind) => {
+      const h = await createHarness();
+      const settings = {
+        promptVariables: [{ name: "order", type: "regex" as const, pattern: "订单：(.*)" }],
+      };
+      const source = { ...userMentionEvent(), text: "未提供订单", senderType: "user" };
+      if (kind === "substitute") {
+        const mode = await userMentionMode(h);
+        await h.service.updateSubstituteMode(mode.id, {
+          ...mode,
+          ...settings,
+          customPrompt: "{{order}}",
+        });
+      } else {
+        const processor = await createCheckpointProcessor(h);
+        await h.service.updateGroupMessageProcessor(processor.id, {
+          ...processor,
+          ...settings,
+          replyPrompt: "{{order}}",
+        });
+        source.eventId = "prompt-failure";
+        source.mentions = [];
+      }
+      await h.service.handleIncomingEvent(h.botId, source);
+      await vi.waitFor(() => {
+        const tasks =
+          kind === "substitute"
+            ? h.service.listSubstituteTasks()
+            : h.service.listGroupMessageProcessorTasks();
+        expect(tasks[0]).toMatchObject({
+          status: "failed",
+          failureStage: "processing",
+          error: expect.stringContaining("order"),
+        });
+      });
+      expect(h.createAgent).not.toHaveBeenCalled();
+      expect(h.agentManager.streamAgent).not.toHaveBeenCalled();
+      await h.service.stop();
+    },
+  );
   test.each([
     ["normal", "plan"],
     ["normal", "question"],
@@ -954,7 +1075,13 @@ describe("LarkChannelService", () => {
           expect(h.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe("running");
       }
       await h.emitAgentState("agent-created", "running");
-      h.lastMessages.set("agent-created", "Actual answer after both checkpoints");
+      const taskId = processor
+        ? h.service.listGroupMessageProcessorTasks(processor.id)[0]!.id
+        : null;
+      h.lastMessages.set(
+        "agent-created",
+        `Actual answer after both checkpoints${taskId ? `\n<paseo_group_task_result>${JSON.stringify({ taskId, status: "completed" })}</paseo_group_task_result>` : ""}`,
+      );
       await h.emitAgentState("agent-created", "idle");
       expect(transport.sent).toHaveLength(3);
       expect(JSON.parse(transport.sent[2]!.content).text).toContain(
@@ -1706,7 +1833,9 @@ describe("LarkChannelService", () => {
 
       harness.lastMessages.set(
         "agent-created",
-        outcome === "skipped" ? LARK_SUBSTITUTE_SKIP_ANSWER : "请先检查发布日志和变更记录。",
+        outcome === "skipped"
+          ? LARK_SUBSTITUTE_SKIP_ANSWER
+          : `请先检查发布日志和变更记录。\n<paseo_group_task_result>${JSON.stringify({ taskId: task.id, status: "completed" })}</paseo_group_task_result>`,
       );
       if (outcome === "reply") {
         vi.mocked(harness.adapter.replyToMessageInThread).mockRejectedValue(

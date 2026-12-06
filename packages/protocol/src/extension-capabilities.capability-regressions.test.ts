@@ -55,6 +55,7 @@ describe("extension protocol capability regressions", () => {
       "larkChannel",
       "larkReminders",
       "larkSubstituteModes",
+      "larkPromptSettings",
       "larkGroupMessageProcessors",
       "larkGroupMessageProcessorTasks",
       "larkDirectory",

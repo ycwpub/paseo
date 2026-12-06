@@ -8,7 +8,7 @@ export interface LarkPythonMessagePredicateOptions extends LarkPythonPredicateOp
   messageText?: string;
 }
 
-const MESSAGE_CONTEXT = [
+export const LARK_PYTHON_MESSAGE_CONTEXT = [
   "_paseo_input = json.loads(value)",
   "value = _paseo_input['value']",
   "message = _paseo_input['message']",
@@ -39,7 +39,11 @@ export async function evaluateLarkPythonMessagePredicate(
       message: options.message ?? {},
       message_text: options.messageText ?? input,
     });
-    return await evaluateLarkPythonPredicate(`${MESSAGE_CONTEXT}\n${script}`, context, options);
+    return await evaluateLarkPythonPredicate(
+      `${LARK_PYTHON_MESSAGE_CONTEXT}\n${script}`,
+      context,
+      options,
+    );
   } catch {
     return false;
   }

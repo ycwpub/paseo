@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
+import type { LarkGroupMessageProcessor, LarkPromptVariable } from "@getpaseo/protocol/messages";
 import * as messages from "@getpaseo/protocol/messages";
 import {
   buildProcessorInput,
@@ -37,6 +37,103 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test.each([
+    [{ name: "context", type: "regex", pattern: "(.*)" }],
+    [
+      { name: "duplicate", type: "regex", pattern: "(.*)" },
+      { name: "duplicate", type: "python", script: 'result = "ok"' },
+    ],
+    [{ name: " ", type: "regex", pattern: "(.*)" }],
+    [{ name: "invalid-name", type: "regex", pattern: "(.*)" }],
+    [{ name: "value", type: "regex", pattern: "[" }],
+    [
+      {
+        name: "value",
+        type: "regex",
+        pattern: "(.*)",
+        input: { type: "raw_message", path: "content..text" },
+      },
+    ],
+    [{ name: "value", type: "python", script: " " }],
+  ] satisfies LarkPromptVariable[][])(
+    "rejects invalid prompt variables before Project creation and on save: %j",
+    (...promptVariables) => {
+      const form = { ...validForm(), promptVariables };
+      expect(() => validateProcessorForm(form, "create")).toThrow("提示词变量");
+      const validated = validateProcessorForm(validForm(), "create");
+      expect(() =>
+        buildProcessorInput({ form, ...validated, cwd: "/repo", projectId: null }),
+      ).toThrow("提示词变量");
+    },
+  );
+
+  test.each([
+    [false, true],
+    [true, false],
+    [false, false],
+    [true, true],
+  ])(
+    "round trips independent prompt inputs %s/%s and extraction settings",
+    (includeCurrentMessage, includeInvocationContext) => {
+      const promptVariables: LarkPromptVariable[] = [
+        {
+          name: "order_id",
+          type: "regex",
+          pattern: "order=(\\w+)",
+          input: { type: "raw_message", path: "content.text" },
+        },
+        { name: "summary", type: "python", script: 'result = message_text + "!"' },
+      ];
+      const processor = {
+        ...storedProcessor(),
+        includeCurrentMessage,
+        includeInvocationContext,
+        promptVariables,
+      };
+      const form = formFromProcessor(processor, []);
+      expect(form).toMatchObject({
+        includeCurrentMessage,
+        includeInvocationContext,
+        promptVariables,
+      });
+      expect(saveForm(form)).toMatchObject({
+        includeCurrentMessage,
+        includeInvocationContext,
+        promptVariables,
+      });
+      expect(processor.promptVariables).toEqual(promptVariables);
+    },
+  );
+
+  test("defaults new and legacy prompt settings to independent enabled inputs and no variables", () => {
+    const legacy = storedProcessor();
+    delete legacy.includeCurrentMessage;
+    delete legacy.includeInvocationContext;
+    delete legacy.promptVariables;
+    for (const processor of [null, legacy]) {
+      const form = formFromProcessor(processor, []);
+      expect(form).toMatchObject({
+        includeCurrentMessage: true,
+        includeInvocationContext: true,
+        promptVariables: [],
+      });
+      expect(
+        saveForm({
+          ...validForm(),
+          ...form,
+          name: "processor",
+          botId: "bot",
+          provider: "codex",
+          cwd: "/repo",
+        }),
+      ).toMatchObject({
+        includeCurrentMessage: true,
+        includeInvocationContext: true,
+        promptVariables: [],
+      });
+    }
+  });
+
   test.each([true, false])("preserves Agent controls and archive choice %s on edit", (archive) => {
     const processor = storedProcessor();
     processor.target = { ...processor.target, modeId: "read-only", thinkingOptionId: "high" };

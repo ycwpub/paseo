@@ -9,6 +9,7 @@ import {
   DEFAULT_LARK_SUBSTITUTE_PRIVATE_SCAN_EXCLUDE_RECENT_MINUTES,
   type LarkChannelBotStatus,
   type LarkSubstituteMode,
+  type LarkPromptVariable,
 } from "@getpaseo/protocol/messages";
 import {
   buildSubstituteModeInput,
@@ -47,6 +48,89 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test.each([
+    [{ name: "message_text", type: "regex", pattern: "(.*)" }],
+    [
+      { name: "duplicate", type: "regex", pattern: "(.*)" },
+      { name: "duplicate", type: "python", script: 'result = "ok"' },
+    ],
+    [{ name: " ", type: "regex", pattern: "(.*)" }],
+    [{ name: "invalid-name", type: "regex", pattern: "(.*)" }],
+    [{ name: "value", type: "regex", pattern: "[" }],
+    [
+      {
+        name: "value",
+        type: "regex",
+        pattern: "(.*)",
+        input: { type: "raw_message", path: "content..text" },
+      },
+    ],
+    [{ name: "value", type: "python", script: " " }],
+  ] satisfies LarkPromptVariable[][])(
+    "rejects invalid prompt variables on save: %j",
+    (...promptVariables) => {
+      expect(() => saveForm({ ...validForm(), promptVariables })).toThrow("提示词变量");
+    },
+  );
+
+  test.each([
+    [false, true],
+    [true, false],
+    [false, false],
+    [true, true],
+  ])(
+    "round trips independent prompt inputs %s/%s and extraction settings",
+    (includeCurrentMessage, includeInvocationContext) => {
+      const promptVariables: LarkPromptVariable[] = [
+        {
+          name: "order_id",
+          type: "regex",
+          pattern: "order=(\\w+)",
+          input: { type: "raw_message", path: "content.text" },
+        },
+        { name: "summary", type: "python", script: 'result = message_text + "!"' },
+      ];
+      const mode = {
+        ...storedMode(),
+        includeCurrentMessage,
+        includeInvocationContext,
+        promptVariables,
+      };
+      const form = createSubstituteModeFormState(mode, [testBot]);
+      expect(form).toMatchObject({
+        includeCurrentMessage,
+        includeInvocationContext,
+        promptVariables,
+      });
+      expect(saveForm(form)).toMatchObject({
+        includeCurrentMessage,
+        includeInvocationContext,
+        promptVariables,
+      });
+      expect(mode.promptVariables).toEqual(promptVariables);
+    },
+  );
+
+  test("defaults new and legacy prompt settings to independent enabled inputs and no variables", () => {
+    const legacy = storedMode();
+    delete legacy.includeCurrentMessage;
+    delete legacy.includeInvocationContext;
+    delete legacy.promptVariables;
+    for (const mode of [null, legacy]) {
+      const form = createSubstituteModeFormState(mode, [testBot]);
+      expect(form).toMatchObject({
+        includeCurrentMessage: true,
+        includeInvocationContext: true,
+        promptVariables: [],
+      });
+      expect(saveForm({ ...form, name: "替身", provider: "codex", model: "gpt" })).toMatchObject({
+        includeCurrentMessage: true,
+        includeInvocationContext: true,
+        promptVariables: [],
+      });
+    }
+  });
+
   test.each([true, false])("preserves Agent controls and archive choice %s on edit", (archive) => {
     const mode = storedMode();
     mode.target = { ...mode.target, modeId: "read-only", thinkingOptionId: "high" };

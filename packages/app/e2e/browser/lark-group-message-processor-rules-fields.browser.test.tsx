@@ -206,7 +206,7 @@ test("configures extracted message values, switches matchers, and saves both lis
   await expect.element(page.getByText("取值路径", { exact: true })).toBeVisible();
   await expect
     .element(page.getByPlaceholder("例如：message.content、message_content.text 或 message_text"))
-    .toHaveValue("message.content");
+    .toHaveValue("message_content");
   await expect.element(page.getByText(/字段缺失或不是字符串时不命中/u)).toBeVisible();
   await page
     .getByPlaceholder("例如：message.content、message_content.text 或 message_text")
@@ -227,7 +227,7 @@ test("configures extracted message values, switches matchers, and saves both lis
     .element(
       page.getByPlaceholder("例如：message.content、message_content.text 或 message_text").nth(1),
     )
-    .toHaveValue("message.content");
+    .toHaveValue("message_content");
   await page.getByPlaceholder("输入要匹配的文本").nth(1).fill("blocked");
   await page.getByRole("button", { name: "Save Scope", exact: true }).click();
 
@@ -243,7 +243,7 @@ test("configures extracted message values, switches matchers, and saves both lis
       {
         type: "contains",
         value: "blocked",
-        input: { type: "raw_message", path: "message.content" },
+        input: { type: "raw_message", path: "message_content" },
       },
     ],
   });

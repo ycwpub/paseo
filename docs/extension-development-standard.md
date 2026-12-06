@@ -635,7 +635,8 @@ for platform support, settings, and limits.
 JSON 字符串解析在公共取值模块中实现；缺失字段或非字符串不命中，提取值保持原样。
 白名单与黑名单使用同一取值逻辑，切换非 AI 匹配方式保留路径。界面和保存入口通过
 `larkMessageRuleInput` 检测宿主能力，旧宿主须更新后才能使用原始字段取值。
-切换到“原始消息字段”时，取值路径默认填入 `message.content`；支持的变量路径见
+切换到“原始消息字段”时，取值路径默认填入 `message_content`，读取完整原始
+content 字符串；支持的变量路径见
 [群消息自动处理](product-extensions/lark-group-message-processors.md)。界面示例、预设、
 表单校验与公共解析器使用同一变量前缀，不接受 `content.text` 等无前缀路径。
 

@@ -1,6 +1,7 @@
 import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, test } from "vitest";
+import { page } from "vitest/browser";
 import {
   LarkMessageRuleInputSchema,
   resolveLarkMessageRuleInput,
@@ -16,12 +17,14 @@ import { i18n } from "@/i18n/i18next";
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 let current: LarkMessageRuleInput;
+const textInput: LarkMessageRuleInput = { type: "message_text" };
 
-function Harness() {
-  const [input, setInput] = useState<LarkMessageRuleInput>({
-    type: "raw_message",
-    path: "message.content",
-  });
+function Harness({
+  initialInput = { type: "raw_message", path: "message_content" },
+}: {
+  initialInput?: LarkMessageRuleInput;
+}) {
+  const [input, setInput] = useState<LarkMessageRuleInput>(initialInput);
   current = input;
   return (
     <I18nextProvider i18n={i18n}>
@@ -42,13 +45,14 @@ test("edits supported formats in the real field and rejects bare content/body ro
   act(() => root!.render(<Harness />));
   const input = container.querySelector<HTMLInputElement>("input");
   if (!input) throw new Error("Expected extraction path input");
-  expect(input.value).toBe("message.content");
+  expect(input.value).toBe("message_content");
   expect(input.placeholder).toBe("例如：message.content、message_content.text 或 message_text");
   expect(container.textContent).toContain("message_content.text");
   expect(container.textContent).not.toContain("body.content.text");
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   const rawMessage = { content: '{"text":"结算报警"}' };
   for (const [path, expected] of [
+    ["message_content", rawMessage.content],
     ["message.content", rawMessage.content],
     ["message_content.text", "结算报警"],
     ["message_text", "正文"],
@@ -65,4 +69,28 @@ test("edits supported formats in the real field and rejects bare content/body ro
       expected,
     );
   }
+});
+
+test("selecting raw message fields defaults to a valid message_content path", async () => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root!.render(<Harness initialInput={textInput} />));
+  await act(async () => {
+    await page.getByRole("button", { name: "取值方式 (消息正文)" }).click();
+  });
+  await act(async () => {
+    await page.getByRole("button", { name: "原始消息字段", exact: true }).click();
+  });
+  expect(container.querySelector<HTMLInputElement>("input")?.value).toBe("message_content");
+  expect(current).toEqual({ type: "raw_message", path: "message_content" });
+  expect(LarkMessageRuleInputSchema.safeParse(current).success).toBe(true);
+  const content = '{"title":"bamboo","text":"第一行\\n第二行"}';
+  expect(
+    resolveLarkMessageRuleInput({
+      input: current,
+      text: "消息正文",
+      rawMessage: { content },
+    }),
+  ).toBe(content);
 });

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 // A bounded field path, not an expression evaluator or recursive JSON query.
 const FIELD_PATH =
-  /^(?:message_text|(?:message|message_content)\.[A-Za-z_][\w$-]*(?:(?:\.[A-Za-z_][\w$-]*)|(?:\[\d+\]))*)$/u;
+  /^(?:message_text|message_content|(?:message|message_content)\.[A-Za-z_][\w$-]*(?:(?:\.[A-Za-z_][\w$-]*)|(?:\[\d+\]))*)$/u;
 
 export const LarkMessageRuleInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message_text") }),
@@ -15,7 +15,7 @@ export const LarkMessageRuleInputSchema = z.discriminatedUnion("type", [
       .max(500)
       .regex(
         FIELD_PATH,
-        "取值路径支持 message.content、message_content.text、message_text，不支持 content.text 等无变量前缀的路径",
+        "取值路径支持 message_content、message.xxx、message_content.xxx、message_text，不支持 content.text 等无变量前缀的路径",
       ),
   }),
 ]);

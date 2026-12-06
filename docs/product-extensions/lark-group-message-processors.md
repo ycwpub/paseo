@@ -38,7 +38,8 @@ Python 匹配脚本在消息、用户和群范围中均可直接使用：
 
 例如：`result = (message.get("message_type") or message.get("msg_type")) == "interactive" and "结算" in message_text`，或通过 `message_content.get("elements", [])` 检查卡片按钮字段。脚本必须给 `result` 赋布尔值；错误、超时和非布尔结果按不匹配处理。替身与群消息处理器使用相同上下文。
 
-消息规则和正则提示词变量的“取值路径”支持 `message.content`（完整原始 content）、
+消息规则切换到“原始消息字段”时，“取值路径”默认填入 `message_content`。
+消息规则和正则提示词变量的路径支持 `message_content`、`message.content`（完整原始 content 字符串）、
 `message_content.text`（解析 content JSON 后的字段）及 `message_text`（归一化正文）。
 其他原始字段以 `message.` 开头，例如 `message.message_id`；嵌套 JSON 与数组下标
 可用于 `message_content.zh_cn.content[0][0].text`。`message_content.` 同时适用于

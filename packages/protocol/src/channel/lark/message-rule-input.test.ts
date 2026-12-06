@@ -30,6 +30,7 @@ describe("resolveLarkMessageRuleInput", () => {
     ["message.message_id", "om_123"],
     ["message.content.text", "原始正文"],
     ["message.content", rawMessage.content],
+    ["message_content", rawMessage.content],
     ["message_content.text", "原始正文"],
     ["message_content.title", "任意字段"],
     ["message.body.content.text", ""],
@@ -44,7 +45,6 @@ describe("resolveLarkMessageRuleInput", () => {
     "",
     "$",
     "message",
-    "message_content",
     "message_content.",
     "message.",
     "content",
@@ -67,6 +67,34 @@ describe("resolveLarkMessageRuleInput", () => {
       resolveLarkMessageRuleInput({ input: { type: "raw_message", path }, text, rawMessage }),
     ).toBeNull();
   });
+
+  test.each([
+    { content: ' {"text":" x\\n "} ' },
+    { body: { content: ' {"text":" x\\n "} ' } },
+    { content: ' {"text":" x\\n "} ', body: { content: '{"text":"body"}' } },
+  ])("reads message_content as the complete raw content string", (sourceMessage) => {
+    const input = { type: "raw_message" as const, path: " message_content " };
+    expect(LarkMessageRuleInputSchema.parse(input)).toEqual({
+      type: "raw_message",
+      path: "message_content",
+    });
+    expect(resolveLarkMessageRuleInput({ input, text, rawMessage: sourceMessage })).toBe(
+      ' {"text":" x\\n "} ',
+    );
+  });
+
+  test.each([undefined, {}, { content: null }, { content: { text: "object" } }])(
+    "does not stringify missing or non-string message_content",
+    (sourceMessage) => {
+      expect(
+        resolveLarkMessageRuleInput({
+          input: { type: "raw_message", path: "message_content" },
+          text,
+          rawMessage: sourceMessage,
+        }),
+      ).toBeNull();
+    },
+  );
 
   test.each([
     undefined,

@@ -23,7 +23,7 @@ export function LarkMessageRuleInputField({
     (nextType: LarkMessageRuleInput["type"]) => {
       onChange(
         nextType === "raw_message"
-          ? { type: nextType, path: "message.content" }
+          ? { type: nextType, path: "message_content" }
           : { type: nextType },
       );
     },
@@ -49,7 +49,7 @@ export function LarkMessageRuleInputField({
       {input?.type === "raw_message" ? (
         <Field
           label="取值路径"
-          hint="支持 message.xxx、message_content.xxx 和 message_text。message.content 读取完整原始 content；message_content.text 解析 content JSON 后取字段；message_text 读取消息正文。数组例如 message_content.zh_cn.content[0][0].text。字段缺失或不是字符串时不命中。"
+          hint="支持 message_content、message.xxx、message_content.xxx 和 message_text。message_content 读取完整原始 content；message_content.text 解析 content JSON 后取字段；message_text 读取消息正文。数组例如 message_content.zh_cn.content[0][0].text。字段缺失或不是字符串时不命中。"
         >
           <FormTextInput
             value={input.path}

@@ -261,7 +261,7 @@ describe("Lark substitute rule list editors", () => {
         id: "body",
         type: "contains",
         value: "支付",
-        input: { type: "raw_message", path: "message.content" },
+        input: { type: "raw_message", path: "message_content" },
       },
     ]);
   });

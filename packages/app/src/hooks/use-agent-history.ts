@@ -8,11 +8,13 @@ import type { AgentSearchMatch } from "@getpaseo/protocol/messages";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/shallow";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
 import { getHostRuntimeStore, isHostRuntimeConnected, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { buildAgentDirectoryState } from "@/utils/agent-directory-sync";
 import { agentHistoryQueryKey, allAgentHistoryQueryKey } from "./agent-history-query-key";
+import { projectAgentHistoryEntry } from "./agent-history-selection";
 
 const AGENT_HISTORY_PAGE_LIMIT = 200;
 const AGENT_HISTORY_SORT: NonNullable<FetchAgentHistoryOptions["sort"]> = [
@@ -470,12 +472,30 @@ export function useAgentHistory(options: {
     void fetchNextPage();
   }, [enabled, fetchNextPage, hasNextPage, isFetchingNextPage, targetHosts.length]);
 
+  const historyAgents = useMemo(
+    () => (data?.pages ?? []).flatMap((page) => page.agents),
+    [data?.pages],
+  );
+  const historyServerIds = useMemo(
+    () => [...new Set(historyAgents.map((agent) => agent.serverId))],
+    [historyAgents],
+  );
+  // Live archives must reach cached rows before the next history refetch.
+  const historyAgentMaps = useSessionStore(
+    useShallow((state) =>
+      historyServerIds.flatMap((id) => [
+        state.sessions[id]?.agents,
+        state.sessions[id]?.agentDetails,
+      ]),
+    ),
+  );
   const agents = useMemo(() => {
-    const pages = data?.pages ?? [];
-    const historyAgents = pages.flatMap((page) => page.agents);
     const labelledAgents = historyAgents.map((agent) =>
-      Object.assign({}, agent, {
+      projectAgentHistoryEntry(agent, {
         serverLabel: serverLabelById.get(agent.serverId) ?? agent.serverLabel,
+        snapshot:
+          historyAgentMaps[historyServerIds.indexOf(agent.serverId) * 2]?.get(agent.id) ??
+          historyAgentMaps[historyServerIds.indexOf(agent.serverId) * 2 + 1]?.get(agent.id),
       }),
     );
     if (!search) {
@@ -485,10 +505,10 @@ export function useAgentHistory(options: {
     // after relabelling rather than stitching a stream back together.
     const searchScoreByAgentKey = Object.assign(
       {},
-      ...pages.map((page) => page.searchScoreByAgentKey),
+      ...(data?.pages ?? []).map((page) => page.searchScoreByAgentKey),
     ) as Record<string, number>;
     return mergeByRelevance(labelledAgents, searchScoreByAgentKey, AGENT_HISTORY_PAGE_LIMIT);
-  }, [data?.pages, search, serverLabelById]);
+  }, [data?.pages, historyAgents, historyAgentMaps, historyServerIds, search, serverLabelById]);
   const isInitialLoad = isLoading && agents.length === 0;
   const isRevalidating = isFetching && !isFetchingNextPage && agents.length > 0;
   const isSearchTruncated = Boolean(search && data?.pages.some((page) => page.isSearchTruncated));

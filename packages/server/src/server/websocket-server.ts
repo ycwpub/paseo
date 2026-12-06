@@ -669,13 +669,12 @@ export function formatHelloRejectedFrame(
   if (!hello.auth && hello.capabilities?.[CLIENT_CAPS.helloRejection] !== true) return null;
   // COMPAT(evolvableHelloRejection): added in v0.20.0, remove after 2027-06-03 once client floor >= v0.20.0.
   const acceptsPassword = accepts.includes("password");
-  const legacyReason: KnownHelloRejectedReason = KNOWN_HELLO_REJECTED_REASON_SET.has(
-    rejection.reason,
-  )
-    ? (rejection.reason as KnownHelloRejectedReason)
-    : acceptsPassword
-      ? "password_required"
-      : "incompatible_protocol";
+  let legacyReason: KnownHelloRejectedReason = "incompatible_protocol";
+  if (KNOWN_HELLO_REJECTED_REASON_SET.has(rejection.reason)) {
+    legacyReason = rejection.reason as KnownHelloRejectedReason;
+  } else if (acceptsPassword) {
+    legacyReason = "password_required";
+  }
   return {
     type: "hello.rejected",
     reason: legacyReason,
@@ -4039,7 +4038,10 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
     if (message.message.type === "browser.proxy.lease.request") {
-      await this.handleBrowserProxyLease(ws, activeConnection, message.message);
+      const request = message.message;
+      await activeConnection.session.delivery.request(ws, request, () =>
+        this.handleBrowserProxyLease(ws, activeConnection, request),
+      );
       return;
     }
     this.recordInboundSessionRequestType(message.message.type);
@@ -4142,7 +4144,8 @@ export class VoiceAssistantWebSocketServer {
       let identity = connection.kind === "trusted" ? connection.lastIdentity : null;
       let viaSessionId: string | null = null;
       for (const socket of sockets) {
-        identity = this.toConnectedClientIdentity(socket, this.socketIdentities.get(socket)) ?? identity;
+        identity =
+          this.toConnectedClientIdentity(socket, this.socketIdentities.get(socket)) ?? identity;
         viaSessionId ??= this.socketViaSessionIds.get(socket) ?? null;
       }
       if (sockets.length === 0 && connection.kind === "trusted")
@@ -4229,13 +4232,10 @@ export class VoiceAssistantWebSocketServer {
         error = "The workspace browser proxy is unavailable.";
       }
     }
-    this.sendToClient(
-      socket,
-      wrapSessionMessage({
-        type: "browser.proxy.lease.response",
-        payload: { requestId: request.requestId, lease, error },
-      }),
-    );
+    connection.session.delivery.reply({
+      type: "browser.proxy.lease.response",
+      payload: { requestId: request.requestId, lease, error },
+    });
   }
 
   private handleRawMessageError(params: {
@@ -4831,8 +4831,12 @@ function defaultPortForOriginProtocol(protocol: string): string | null {
 
 function isLoopbackAlias(hostname: string): boolean {
   const normalized = stripIpv6Brackets(hostname).toLowerCase();
-  return normalized === "localhost" || normalized === "127.0.0.1" ||
-    normalized === "::1" || normalized === "0:0:0:0:0:0:0:1";
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "0:0:0:0:0:0:0:1"
+  );
 }
 
 export function isDaemonOriginAllowed(
@@ -4840,8 +4844,11 @@ export function isDaemonOriginAllowed(
   requestHost: string | null,
   allowedOrigins: Set<string>,
 ): boolean {
-  return allowedOrigins.has("*") || allowedOrigins.has(origin) ||
-    isWebSocketSameOrigin(origin, requestHost);
+  return (
+    allowedOrigins.has("*") ||
+    allowedOrigins.has(origin) ||
+    isWebSocketSameOrigin(origin, requestHost)
+  );
 }
 
 export function isWebSocketSameOrigin(

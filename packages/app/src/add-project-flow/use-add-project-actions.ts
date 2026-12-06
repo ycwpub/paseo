@@ -10,6 +10,7 @@ import type { AddProjectFlowRequest } from "@/stores/add-project-flow-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
+import { getProjectDescriptorSourceDirectory } from "@/projects/host-project-model";
 import {
   failAddProjectSubmission,
   startAddProjectSubmission,
@@ -99,7 +100,7 @@ export function useAddProjectActions(input: {
         buildNewWorkspaceRoute({
           serverId,
           projectId: outcome.project.projectId,
-          sourceDirectory: outcome.project.projectRootPath,
+          sourceDirectory: getProjectDescriptorSourceDirectory(outcome.project),
           displayName: outcome.project.projectDisplayName,
         }),
       );

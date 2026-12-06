@@ -1,4 +1,4 @@
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
 import type {
   FeatureWorkspaceStructureHostPlacement,
   FeatureWorkspaceStructureProject,
@@ -18,6 +18,12 @@ export interface HostProjectRouteContext {
 function trimOptional(value: string | undefined): string | undefined {
   const trimmed = value?.trim() ?? "";
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function getProjectDescriptorSourceDirectory(
+  project: Pick<ProjectDescriptor, "projectRootPath" | "projectSourceDirectory">,
+): string {
+  return project.projectSourceDirectory ?? project.projectRootPath;
 }
 
 export function canCreateWorktreeForProjectKind(
@@ -83,6 +89,7 @@ export function hostProjectFromWorkspace(input: {
         serverId: input.serverId,
         projectId: input.workspace.projectId,
         iconWorkingDir,
+        sourceDirectory: getProjectDescriptorSourceDirectory(input.workspace),
         worktreeSupport: canCreate ? "supported" : "unsupported",
         customIconRevision: input.workspace.projectCustomIconRevision,
       },

@@ -23,6 +23,7 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { storeFetchedAgentDetail } from "@/utils/store-fetched-agent-detail";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import { openAgentHistoryEntry } from "@/hooks/agent-history-selection";
 import { HighlightedText } from "@/components/ui/highlighted-text";
 import { ArchivedBadge } from "@/components/archived-badge";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
@@ -377,35 +378,18 @@ export function AgentList({
         return;
       }
 
-      const serverId = agent.serverId;
-      const agentId = agent.id;
-
       onAgentSelect?.();
-      if (agent.archivedAt) {
-        const client = useSessionStore.getState().sessions[serverId]?.client ?? null;
-        if (client) {
-          try {
-            const result = await client.fetchAgent({ agentId });
-            if (result) {
-              const fetched = storeFetchedAgentDetail({ serverId, result });
-              navigateToAgent({
-                serverId,
-                agentId,
-                workspaceId: fetched.workspaceId,
-                pin: true,
-              });
-              return;
-            }
-          } catch {
-            // Fall through to the archived history entry's workspace metadata.
-          }
-        }
-      }
-      navigateToAgent({
-        serverId,
-        agentId,
-        workspaceId: agent.workspaceId,
-        pin: Boolean(agent.archivedAt),
+      await openAgentHistoryEntry(agent, {
+        readAgentSnapshot: (serverId, agentId) => {
+          const session = useSessionStore.getState().sessions[serverId];
+          return session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+        },
+        fetchAgentDetail: async (serverId, agentId) => {
+          const client = useSessionStore.getState().sessions[serverId]?.client;
+          const result = client ? await client.fetchAgent({ agentId }) : null;
+          return result ? storeFetchedAgentDetail({ serverId, result }) : null;
+        },
+        navigateToAgent,
       });
     },
     [isActionSheetVisible, onAgentSelect],

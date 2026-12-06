@@ -22,9 +22,14 @@ type WorkspaceStructureInput = Parameters<typeof buildWorkspaceStructureProjects
 export function buildFeatureWorkspaceStructureProjects(
   input: WorkspaceStructureInput,
 ): FeatureWorkspaceStructureProject[] {
-  const projects = buildWorkspaceStructureProjects(input);
+  // Store selectors pass one-shot Map iterators; both projections need the same descriptors.
+  const sessions = input.sessions.map((session) => ({
+    ...session,
+    projects: Array.from(session.projects),
+  }));
+  const projects = buildWorkspaceStructureProjects({ ...input, sessions });
   const descriptorByPlacement = new Map(
-    input.sessions.flatMap((session) =>
+    sessions.flatMap((session) =>
       Array.from(
         session.projects,
         (project) => [`${session.serverId}:${project.projectId}`, project] as const,

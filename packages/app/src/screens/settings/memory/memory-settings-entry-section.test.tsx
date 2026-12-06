@@ -15,6 +15,11 @@ vi.mock("expo-router", () => ({
 }));
 
 vi.mock("react-native", () => ({
+  Platform: {
+    OS: "web",
+    select: (values: Record<string, unknown>) =>
+      Object.hasOwn(values, "web") ? values.web : values.default,
+  },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));

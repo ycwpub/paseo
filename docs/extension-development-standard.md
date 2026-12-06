@@ -24,6 +24,14 @@
 `feature-live-remediation-20261206/round4/report.md`；最终矩阵为
 58 PASS、10 PARTIAL、4 USER_DEFERRED，不将未覆盖项视为通过。
 
+## 2026-12-06 rebase 过程分支甄别
+
+`merge/main-into-feature-paseo-v2-20261202` 与 `rebuild` 的残留不整体覆盖当前实现。
+仅迁入插件目录同步和记忆设置入口的两处测试适配。插件组件测试按当前契约验证
+断线与重连保留安装和缓存，卸载时仅清理一次；保留现行审批和订阅归属。
+旧导航 API、未接通的 AI 过滤字段和会退化的取消逻辑不恢复。
+此迁入不变更产品入口或运行时行为，不替代功能矩阵和真实流量验收。
+
 This document applies only when the current branch is `feature_paseo`. It is the source of truth for
 the branch's feature inventory and for development or rebasing work performed on the branch.
 

@@ -501,7 +501,8 @@ async function canReplaceDesktopDaemon(
   reason: DesktopDaemonStopReason,
 ): Promise<boolean> {
   if (reason !== "app_update" && reason !== "version_mismatch") return false;
-  if (!instance || (!instance.desktopManaged && !isTestDesktopBuild())) return false;
+  const testBuildReplacement = reason === "version_mismatch" && isTestDesktopBuild();
+  if (!instance || (instance.desktopManaged !== true && !testBuildReplacement)) return false;
   return (await getDesktopSettingsStore().get()).daemon.manageBuiltInDaemon;
 }
 
@@ -646,7 +647,13 @@ async function getDaemonPairing(): Promise<DesktopPairingOffer> {
     };
   }
 
-  const payload = await runExternalCliJsonCommand(["daemon", "pair", "--json"]);
+  const payload = await runExternalCliJsonCommand([
+    "daemon",
+    "pair",
+    "--home",
+    getPaseoHome(),
+    "--json",
+  ]);
   if (!isRecord(payload)) {
     throw new Error("Daemon pairing response was not an object.");
   }

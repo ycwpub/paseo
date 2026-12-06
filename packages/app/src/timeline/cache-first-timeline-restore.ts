@@ -13,8 +13,10 @@ export async function restoreCachedTimelineFirst(input: {
   storage: CachedTimelineRestoreStorage;
   prepareAgent: (agentId: string) => Promise<void>;
   isTurnSettled?: () => boolean;
+  isCurrent?: () => boolean;
 }): Promise<CachedTimeline | undefined> {
   const before = useSessionStore.getState().sessions[input.serverId];
+  const clientGeneration = before?.clientGeneration;
   const beforeTimeline = selectAgentTimelineState(before, input.agentId);
   if (beforeTimeline.status === "synced") return undefined;
   const beforeHead = before?.agentStreamHead.get(input.agentId);
@@ -28,8 +30,14 @@ export async function restoreCachedTimelineFirst(input: {
     .then((stored) => {
       if (!stored) return undefined;
       const session = useSessionStore.getState().sessions[input.serverId];
+      if (
+        !session ||
+        input.isCurrent?.() === false ||
+        session.clientGeneration !== clientGeneration
+      )
+        return undefined;
       const currentTimeline = selectAgentTimelineState(session, input.agentId);
-      const currentHead = session?.agentStreamHead.get(input.agentId);
+      const currentHead = session.agentStreamHead.get(input.agentId);
       if (currentTimeline.status === "synced") return undefined;
       if (!stored.range) {
         if (currentHead !== beforeHead) return undefined;
@@ -51,7 +59,7 @@ export async function restoreCachedTimelineFirst(input: {
             previousTail: [],
             previousHead: liveItems,
             sendingClientMessageIds: getSendingClientMessageIds(
-              session?.messageSubmissions.get(input.agentId),
+              session.messageSubmissions.get(input.agentId),
             ),
             preserveContinuity: true,
             canonicalCoverage: stored.range,

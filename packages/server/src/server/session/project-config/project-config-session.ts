@@ -12,6 +12,7 @@ import {
   ensureManagedProjectStorageRoot,
   resolveProjectPath,
 } from "../../project/project-storage-paths.js";
+import { hasUncommittedWorktreeSetupChanges } from "./worktree-setup-commit-status.js";
 
 export interface ProjectConfigSessionHost {
   emit(msg: SessionOutboundMessage): void;
@@ -83,6 +84,10 @@ export class ProjectConfigSession {
       );
     }
 
+    const setupCommitStatus = await this.readSetupCommitStatus(
+      result.mode === "single" ? project.rootPath : null,
+      result.config,
+    );
     this.host.emit({
       type: "read_project_config_response",
       payload: {
@@ -91,6 +96,9 @@ export class ProjectConfigSession {
         ok: true,
         config: result.config,
         revision: result.revision,
+        ...(setupCommitStatus === null
+          ? {}
+          : { hasUncommittedWorktreeSetupChanges: setupCommitStatus }),
       },
     });
   }
@@ -159,6 +167,10 @@ export class ProjectConfigSession {
       },
       "Project config written",
     );
+    const setupCommitStatus = await this.readSetupCommitStatus(
+      result.mode === "single" ? result.projectRoot : null,
+      result.config,
+    );
     this.host.emit({
       type: "write_project_config_response",
       payload: {
@@ -167,8 +179,24 @@ export class ProjectConfigSession {
         ok: true,
         config: result.config,
         revision: result.revision,
+        ...(setupCommitStatus === null
+          ? {}
+          : { hasUncommittedWorktreeSetupChanges: setupCommitStatus }),
       },
     });
+  }
+
+  private async readSetupCommitStatus(
+    repoRoot: string | null,
+    config: Parameters<typeof hasUncommittedWorktreeSetupChanges>[0]["currentConfig"],
+  ): Promise<boolean | null> {
+    if (!repoRoot) return null;
+    try {
+      return await hasUncommittedWorktreeSetupChanges({ repoRoot, currentConfig: config });
+    } catch (error) {
+      this.logger.debug({ repoRoot, error }, "Could not inspect committed worktree setup");
+      return null;
+    }
   }
 
   private emitProjectConfigReadFailure(

@@ -1,9 +1,18 @@
 import { createHash, randomUUID, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
+import { rm } from "node:fs/promises";
+import path from "node:path";
 import type { App, FromPartitionOptions, Session, WebContents } from "electron";
 import { DaemonClient } from "@getpaseo/client";
 import { WebSocket } from "ws";
 import type { DesktopDaemonStatus } from "../daemon/daemon-manager.js";
+import {
+  DEFAULT_BROWSER_PROFILE_SLUG,
+  isNamedBrowserProfileSlug,
+  PASEO_BROWSER_PROFILE_PARTITION,
+  parseBrowserPartition,
+} from "./browser-partition.js";
+import { listBrowserPartitionDirectories } from "./browser-profile.js";
 
 const LOCAL_PROXY_HOST = "127.0.0.1";
 const POLICY_UNAVAILABLE =
@@ -66,12 +75,56 @@ interface BrowserIdentity {
   serverId: string;
   workspaceId: string;
   browserId: string;
+  partition?: string;
+}
+
+function browserProfileIdentity(input: BrowserIdentity): {
+  partition: string;
+  profileSlug: string;
+} {
+  const partition = input.partition ?? PASEO_BROWSER_PROFILE_PARTITION;
+  const parsed = parseBrowserPartition(partition);
+  if (!parsed) throw new Error("Invalid browser profile partition");
+  return { partition, profileSlug: parsed.profileSlug };
+}
+
+function managedBrowserPartition(input: BrowserIdentity): string {
+  const { partition, profileSlug } = browserProfileIdentity(input);
+  const scope = [input.serverId, input.workspaceId];
+  // Preserve the existing default profile hash. Named profiles remain discoverable on disk.
+  if (profileSlug !== DEFAULT_BROWSER_PROFILE_SLUG) scope.push(partition);
+  const hash = createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+  return `persist:paseo-browser-managed-${hash}${
+    profileSlug === DEFAULT_BROWSER_PROFILE_SLUG ? "" : `-profile-${profileSlug}`
+  }`;
+}
+
+export function managedBrowserProfileSlug(partition: unknown): string | null {
+  if (typeof partition !== "string") return null;
+  const match = /^persist:paseo-browser-managed-[0-9a-f]{64}(?:-profile-(.+))?$/u.exec(partition);
+  if (!match) return null;
+  if (match[1] === undefined) return DEFAULT_BROWSER_PROFILE_SLUG;
+  return isNamedBrowserProfileSlug(match[1]) ? match[1] : null;
+}
+
+export async function deleteManagedBrowserProfilePartitions(
+  userData: string,
+  slug: string,
+): Promise<void> {
+  if (!isNamedBrowserProfileSlug(slug)) throw new Error("Invalid named browser profile");
+  const directories = await listBrowserPartitionDirectories(userData);
+  await Promise.all(
+    directories
+      .filter((name) => managedBrowserProfileSlug(`persist:${name}`) === slug)
+      .map((name) => rm(path.join(userData, "Partitions", name), { recursive: true, force: true })),
+  );
 }
 
 interface Binding {
   partition: string;
   serverId: string;
   workspaceId: string;
+  profileSlug: string;
   owners: Map<number, Set<string>>;
   session: Session;
   live: boolean;
@@ -103,9 +156,14 @@ export class BrowserEgressSessions {
   }
 
   async prepare(owner: WebContents, input: BrowserIdentity): Promise<string> {
-    const partition = `persist:paseo-browser-managed-${createHash("sha256")
-      .update(JSON.stringify([input.serverId, input.workspaceId]))
-      .digest("hex")}`;
+    const partition = managedBrowserPartition(input);
+    for (const previous of this.bindings.values()) {
+      if (previous.partition === partition) continue;
+      const owned = previous.owners.get(owner.id);
+      if (!owned?.delete(input.browserId)) continue;
+      if (!owned.size) previous.owners.delete(owner.id);
+      if (!previous.owners.size) this.dispose(previous);
+    }
     let binding = this.bindings.get(partition);
     if (!binding) {
       if (this.bindings.size >= 64) throw new Error(POLICY_UNAVAILABLE);
@@ -116,6 +174,7 @@ export class BrowserEgressSessions {
         partition,
         serverId: input.serverId,
         workspaceId: input.workspaceId,
+        profileSlug: browserProfileIdentity(input).profileSlug,
         owners: new Map(),
         session,
         live: false,
@@ -153,13 +212,14 @@ export class BrowserEgressSessions {
 
   getRegisteredSession(
     ownerId: number,
-    identity: { browserId: string; serverId: string; workspaceId: string },
+    identity: { browserId: string; serverId: string; workspaceId: string; partition?: string },
   ): Session | null {
     for (const binding of this.bindings.values()) {
       if (
         binding.live &&
         binding.serverId === identity.serverId &&
         binding.workspaceId === identity.workspaceId &&
+        (identity.partition === undefined || binding.partition === identity.partition) &&
         binding.owners.get(ownerId)?.has(identity.browserId)
       ) {
         return binding.session;
@@ -168,8 +228,34 @@ export class BrowserEgressSessions {
     return null;
   }
 
-  listSessions(): Session[] {
-    return [...this.sessions.keys()];
+  listSessions(slug?: string, directories: readonly string[] = []): Session[] {
+    if (
+      slug !== undefined &&
+      slug !== DEFAULT_BROWSER_PROFILE_SLUG &&
+      !isNamedBrowserProfileSlug(slug)
+    )
+      throw new Error("Invalid browser profile");
+    const sessions = new Set(
+      [...this.bindings.values()]
+        .filter((binding) => slug === undefined || binding.profileSlug === slug)
+        .map((binding) => binding.session),
+    );
+    for (const name of directories) {
+      const partition = `persist:${name}`;
+      const profileSlug = managedBrowserProfileSlug(partition);
+      if (profileSlug !== null && (slug === undefined || profileSlug === slug)) {
+        sessions.add(this.options.fromPartition(partition, { cache: false }));
+      }
+    }
+    return [...sessions];
+  }
+
+  releaseProfile(slug: string): void {
+    if (slug !== DEFAULT_BROWSER_PROFILE_SLUG && !isNamedBrowserProfileSlug(slug))
+      throw new Error("Invalid browser profile");
+    for (const binding of this.bindings.values()) {
+      if (binding.profileSlug === slug) this.dispose(binding);
+    }
   }
 
   release(ownerId: number, browserId?: string): void {
@@ -209,13 +295,19 @@ export class BrowserEgressSessions {
       if (state.status === "disconnected" || state.status === "disposed") this.dispose(binding);
     });
     await client.connect();
+    if (this.bindings.get(binding.partition) !== binding) throw new Error(POLICY_UNAVAILABLE);
     const status = await client.getDaemonStatus({ timeout: 5_000 });
     if (
       status.serverId !== serverId ||
       (status.pid !== daemon.pid && status.supervisorPid !== daemon.pid)
     )
       throw new Error(POLICY_UNAVAILABLE);
+    if (this.bindings.get(binding.partition) !== binding) throw new Error(POLICY_UNAVAILABLE);
     const lease = await client.openBrowserProxyLease(binding.workspaceId);
+    if (this.bindings.get(binding.partition) !== binding) {
+      await client.releaseBrowserProxyLease(lease.token).catch(() => {});
+      throw new Error(POLICY_UNAVAILABLE);
+    }
     binding.credential = lease;
     installCertificateVerification(binding.session, lease.caPem);
     await binding.session.setProxy({

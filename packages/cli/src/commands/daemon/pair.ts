@@ -18,6 +18,7 @@ import {
   formatPairingOfferText,
   type PairingOffer,
 } from "./pairing-offer-output.js";
+import { getCompleteDaemonPairingOffer } from "./pairing-offer-reconcile.js";
 
 export type { PairingOffer } from "./pairing-offer-output.js";
 
@@ -161,9 +162,7 @@ async function resolveDaemonPairingOffer(
         throw new Error("Update the Paseo daemon before enabling relay from this command.");
       }
       await client.patchDaemonConfig({ relay: { enabled: true } });
-      offer = await client.getDaemonPairingOffer({
-        timeout: PAIRING_DAEMON_RPC_TIMEOUT_MS,
-      });
+      offer = await getCompleteDaemonPairingOffer(client, PAIRING_DAEMON_RPC_TIMEOUT_MS);
     }
     return {
       relayEnabled: offer.relayEnabled,

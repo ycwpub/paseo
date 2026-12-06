@@ -342,7 +342,7 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
       })`);
     });
 
-    expect(mounted.container.textContent).toBe("This plugin panel is unavailable.");
+    expect(mounted.container.textContent).toBe("此插件面板不可用。");
   });
 
   it("validates and applies schema defaults when rendering a restored tab target", async () => {

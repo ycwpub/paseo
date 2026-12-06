@@ -93,7 +93,11 @@ import {
   createElectronBrowserProxyController,
   applyProxiedWebContentsPolicy,
 } from "./features/browser-proxy/index.js";
-import { BrowserEgressSessions } from "./features/browser-egress.js";
+import {
+  BrowserEgressSessions,
+  deleteManagedBrowserProfilePartitions,
+  managedBrowserProfileSlug,
+} from "./features/browser-egress.js";
 import { buildBrowserPopupWebPreferences } from "./features/browser-webviews/window-open.js";
 import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
 import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js";
@@ -204,7 +208,7 @@ function readAttachedBrowserInput(input: unknown): AttachedBrowserInput | null {
   if (
     typeof record.partition !== "string" ||
     (!parseBrowserPartition(record.partition) &&
-      !/^persist:paseo-browser-managed-[0-9a-f]{64}$/.test(record.partition))
+      managedBrowserProfileSlug(record.partition) === null)
   )
     return null;
   if (typeof record.serverId !== "string" || !record.serverId.trim()) return null;
@@ -506,7 +510,7 @@ function normalizeBrowserCaptureRect(
 
 ipcMain.handle("paseo:browser:prepare-egress", (event, input: unknown) => {
   const record = input as Record<string, unknown> | null;
-  const { browserId, workspaceId, serverId } = record ?? {};
+  const { browserId, workspaceId, serverId, partition } = record ?? {};
   if (
     event.senderFrame !== event.sender.mainFrame ||
     typeof browserId !== "string" ||
@@ -517,11 +521,17 @@ ipcMain.handle("paseo:browser:prepare-egress", (event, input: unknown) => {
     workspaceId.length > 512 ||
     typeof serverId !== "string" ||
     !serverId.trim() ||
-    serverId.length > 512
+    serverId.length > 512 ||
+    (partition !== undefined && !parseBrowserPartition(partition))
   ) {
     throw new Error("Invalid browser workspace identity");
   }
-  return browserEgress.prepare(event.sender, { browserId, workspaceId, serverId });
+  return browserEgress.prepare(event.sender, {
+    browserId,
+    workspaceId,
+    serverId,
+    partition: partition as string | undefined,
+  });
 });
 
 ipcMain.handle("paseo:browser:register-attached", (event, rawInput: unknown) => {
@@ -621,11 +631,17 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
   const removed = await profileCatalog.remove({ slug });
   if (!removed.ok) return removed;
   const userData = app.getPath("userData");
-  const profileSessions = getPaseoBrowserProfileSessions(
-    session,
-    await listBrowserPartitionDirectories(userData),
-    { slug, hostPartitions: browserProxy.manager.listKnownPartitions() },
-  );
+  const directories = await listBrowserPartitionDirectories(userData);
+  const profileSessions = [
+    ...new Set([
+      ...getPaseoBrowserProfileSessions(session, directories, {
+        slug,
+        hostPartitions: browserProxy.manager.listKnownPartitions(),
+      }),
+      ...browserEgress.listSessions(slug, directories),
+    ]),
+  ];
+  browserEgress.releaseProfile(slug);
   browserProxy.manager.releaseProfile(slug);
   for (const guest of listPaseoBrowserProfileGuests({
     profileSessions,
@@ -646,6 +662,7 @@ ipcMain.handle("paseo:browser:remove-profile", async (_event, input: unknown) =>
     });
     for (const profile of profileSessions) profile.flushStorageData();
     await deleteBrowserProfilePartitionDirectories(userData, slug);
+    await deleteManagedBrowserProfilePartitions(userData, slug);
   } catch (error) {
     log.warn("[browser-profile] failed to clear removed profile", { slug, error });
   }
@@ -705,21 +722,29 @@ ipcMain.handle("paseo:browser:open-devtools", (event, browserId: unknown) => {
   return result;
 });
 
-ipcMain.handle("paseo:browser:clear-profile", async (_event, _rawLegacyBrowserIds: unknown) => {
-  const profileSessions = getPaseoBrowserProfileSessions(
-    session,
-    await listBrowserPartitionDirectories(app.getPath("userData")),
-    {
-      hostPartitions: browserProxy.manager.listKnownPartitions(),
-      liveSessions: browserEgress.listSessions(),
-    },
-  );
-  const managedSessions = browserEgress.listSessions();
+ipcMain.handle("paseo:browser:clear-profile", async (_event, input: unknown) => {
+  const slug =
+    typeof input === "object" && input !== null && !Array.isArray(input)
+      ? (input as { slug?: unknown }).slug
+      : undefined;
+  if (
+    slug !== undefined &&
+    (typeof slug !== "string" || (slug !== "default" && !isNamedBrowserProfileSlug(slug)))
+  )
+    throw new Error("Invalid browser profile");
+  const directories = await listBrowserPartitionDirectories(app.getPath("userData"));
+  const managedSessions = browserEgress.listSessions(slug, directories);
+  const profileSessions = getPaseoBrowserProfileSessions(session, directories, {
+    slug,
+    hostPartitions: browserProxy.manager.listKnownPartitions(),
+    liveSessions: managedSessions,
+  });
+  const sessions = [...new Set([...profileSessions, ...managedSessions])];
   await clearPaseoBrowserProfile({
-    profileSessions: [...profileSessions, ...managedSessions],
+    profileSessions: sessions,
     listGuests: () =>
       listPaseoBrowserProfileGuests({
-        profileSessions: [...profileSessions, ...managedSessions],
+        profileSessions: sessions,
         webContents: webContents.getAllWebContents(),
       }),
     logReloadError: (webContentsId, error) => {

@@ -25,6 +25,7 @@ import {
   useBrowserStore,
   waitForBrowserHydration,
 } from "@/desktop/browser/store";
+import { getBrowserProfilePartition } from "@/desktop/browser/profiles";
 import { useSessionStore } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
@@ -473,7 +474,7 @@ async function openBrowserTabForRequest(params: {
   try {
     if (browserHost?.prepareEgress) {
       profileHost = await prepareBrowserWorkspaceEgress(
-        { browserId, workspaceId, serverId },
+        { browserId, workspaceId, serverId, partition: getBrowserProfilePartition("default") },
         browserHost,
       );
     }

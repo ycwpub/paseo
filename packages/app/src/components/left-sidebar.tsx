@@ -42,6 +42,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
+import { useImportSession } from "@/hooks/use-import-session";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
@@ -109,6 +110,7 @@ interface SidebarSharedProps {
   handleRefresh: () => void;
   handleWorkspaceNavigate: () => void;
   handleOpenProject: () => void;
+  handleImportSession: () => void;
   handleHome: () => void;
   handleSettings: () => void;
   labels: SidebarLabels;
@@ -191,6 +193,12 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   }, [isRevalidating, isManualRefresh]);
 
   const openProjectPicker = useOpenAddProject();
+  const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
+
+  const handleImportSession = useCallback(() => {
+    closePluginPanel();
+    openImportSession();
+  }, [closePluginPanel, openImportSession]);
 
   const handleOpenProjectMobile = useCallback(() => {
     closePluginPanel();
@@ -311,47 +319,54 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     setProjectHidden,
     handleRefresh,
     handleWorkspaceNavigate,
+    handleImportSession,
     labels,
     newWorkspaceKeys,
   };
 
   if (isCompactLayout) {
     return (
-      <RetainedPanelActivity active={active}>
-        <MobileSidebar
-          {...sharedProps}
-          insetsTop={insets.top}
-          insetsBottom={insets.bottom}
-          closeSidebar={showMobileAgent}
-          handleOpenProject={handleOpenProjectMobile}
-          handleHome={handleHomeMobile}
-          handleSettings={handleSettingsMobile}
-          handleAddHost={handleAddHostMobile}
-          handleOpenHostSettings={handleOpenHostSettingsMobile}
-          handleViewMoreNavigate={handleViewMoreNavigate}
-          handleViewSchedulesNavigate={handleViewSchedulesNavigate}
-          handleViewWorkflowsNavigate={handleViewWorkflowsNavigate}
-        />
-      </RetainedPanelActivity>
+      <>
+        <RetainedPanelActivity active={active}>
+          <MobileSidebar
+            {...sharedProps}
+            insetsTop={insets.top}
+            insetsBottom={insets.bottom}
+            closeSidebar={showMobileAgent}
+            handleOpenProject={handleOpenProjectMobile}
+            handleHome={handleHomeMobile}
+            handleSettings={handleSettingsMobile}
+            handleAddHost={handleAddHostMobile}
+            handleOpenHostSettings={handleOpenHostSettingsMobile}
+            handleViewMoreNavigate={handleViewMoreNavigate}
+            handleViewSchedulesNavigate={handleViewSchedulesNavigate}
+            handleViewWorkflowsNavigate={handleViewWorkflowsNavigate}
+          />
+        </RetainedPanelActivity>
+        {importSessionSheet}
+      </>
     );
   }
 
   return (
-    <RetainedPanelActivity active={active}>
-      <DesktopSidebar
-        {...sharedProps}
-        insetsTop={insets.top}
-        active={active}
-        handleOpenProject={handleOpenProjectDesktop}
-        handleHome={handleHomeDesktop}
-        handleSettings={handleSettingsDesktop}
-        handleAddHost={handleAddHostDesktop}
-        handleOpenHostSettings={handleOpenHostSettingsDesktop}
-        handleViewMore={handleViewMoreNavigate}
-        handleViewSchedules={handleViewSchedulesNavigate}
-        handleViewWorkflows={handleViewWorkflowsNavigate}
-      />
-    </RetainedPanelActivity>
+    <>
+      <RetainedPanelActivity active={active}>
+        <DesktopSidebar
+          {...sharedProps}
+          insetsTop={insets.top}
+          active={active}
+          handleOpenProject={handleOpenProjectDesktop}
+          handleHome={handleHomeDesktop}
+          handleSettings={handleSettingsDesktop}
+          handleAddHost={handleAddHostDesktop}
+          handleOpenHostSettings={handleOpenHostSettingsDesktop}
+          handleViewMore={handleViewMoreNavigate}
+          handleViewSchedules={handleViewSchedulesNavigate}
+          handleViewWorkflows={handleViewWorkflowsNavigate}
+        />
+      </RetainedPanelActivity>
+      {importSessionSheet}
+    </>
   );
 });
 
@@ -677,6 +692,7 @@ function MobileSidebar({
   handleWorkspaceNavigate,
   newWorkspaceKeys,
   handleOpenProject,
+  handleImportSession,
   handleHome,
   handleSettings,
   labels,
@@ -716,6 +732,11 @@ function MobileSidebar({
     handleWorkspaceNavigate();
     closeSidebar();
   }, [closeSidebar, handleWorkspaceNavigate]);
+
+  const handleImport = useCallback(() => {
+    closeSidebar();
+    handleImportSession();
+  }, [closeSidebar, handleImportSession]);
 
   const mobileSidebarInsetStyle = useMemo(
     () => ({
@@ -815,6 +836,7 @@ function MobileSidebar({
             onRefresh={handleRefresh}
             onWorkspacePress={handleWorkspacePress}
             onAddProject={handleOpenProject}
+            onImportSession={handleImport}
             parentGestureRef={closeGestureRef}
             dragGestureHostActive={dragGestureHostActive}
             listFooterComponent={installedPluginSection}
@@ -860,6 +882,7 @@ function DesktopSidebar({
   handleWorkspaceNavigate,
   newWorkspaceKeys,
   handleOpenProject,
+  handleImportSession,
   handleHome,
   handleSettings,
   labels,
@@ -1042,6 +1065,7 @@ function DesktopSidebar({
             onRefresh={handleRefresh}
             onWorkspacePress={handleWorkspaceNavigate}
             onAddProject={handleOpenProject}
+            onImportSession={handleImportSession}
             listHeaderComponent={workspacesSectionHeaderElement}
           />
         )}

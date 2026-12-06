@@ -69,7 +69,7 @@ export function isGroupableToolCall(
   item: StreamItem,
   autoExpandReasoning = false,
 ): item is GroupableItem {
-  if (item.kind === "thought") return !autoExpandReasoning;
+  if (item.kind === "thought") return item.source !== "text" && !autoExpandReasoning;
   if (item.kind !== "tool_call" || isTurnTrigger(item)) {
     return false;
   }

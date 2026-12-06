@@ -7,9 +7,29 @@ import { page } from "vitest/browser";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { i18n } from "@/i18n/i18next";
 import type { TurnTiming } from "@/timeline/turn-time";
-import type { StreamItem } from "@/types/stream";
+import type { AssistantMessageItem, StreamItem } from "@/types/stream";
 import { createNativeStreamStrategy } from "./strategy-native";
 import { CompletedTurnFooterRow } from "./turn-footer";
+import { TurnMemoryProvider } from "./turn-memory-feedback";
+import type { PaseoMemoryState } from "@getpaseo/protocol/messages";
+
+const memoryState = vi.hoisted(() => ({
+  memory: null as PaseoMemoryState | null,
+  updateMemory: vi.fn(async (_update: unknown) => undefined),
+}));
+vi.mock("@/hooks/use-memory", () => ({
+  useMemory: () => ({
+    memory: memoryState.memory,
+    isConnected: true,
+    isMutating: false,
+    mutationError: null,
+    updateMemory: memoryState.updateMemory,
+  }),
+}));
+vi.mock("@/runtime/host-features", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/runtime/host-features")>()),
+  useHostFeature: () => true,
+}));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -21,12 +41,81 @@ let root: Root;
 let host: HTMLDivElement;
 
 beforeEach(() => {
+  memoryState.memory = null;
+  memoryState.updateMemory.mockClear();
   vi.stubGlobal("React", React);
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
   host = document.createElement("div");
   host.style.width = "880px";
   document.body.appendChild(host);
   root = createRoot(host);
+});
+
+it("shows the completed reply's observed memory sources and submits feedback", async () => {
+  memoryState.memory = {
+    settings: {
+      enabled: true,
+      autoExtract: true,
+      maxInjectedChars: 8_000,
+      maxRetrievedDetails: 3,
+      showSources: true,
+    },
+    summary: "",
+    summaryPath: "/tmp/summary.md",
+    details: [
+      {
+        id: "memory-1",
+        title: "Response style",
+        category: "preference",
+        keywords: ["concise"],
+        path: "/tmp/memory-1.md",
+        charCount: 28,
+        content: "Prefer concise Chinese answers.",
+        confidence: 1,
+        sourceAgentIds: ["agent"],
+        createdAt: "2026-08-17T00:00:00.000Z",
+        updatedAt: "2026-08-18T00:00:00.000Z",
+        lastAccessedAt: null,
+        scope: { type: "global" },
+      },
+    ],
+    recentUsages: [
+      {
+        id: "usage",
+        agentId: "agent",
+        assistantMessageId: "provider-message",
+        memoryIds: ["memory-1"],
+        createdAt: "2026-08-18T00:00:00.000Z",
+      },
+    ],
+    stats: {
+      detailCount: 1,
+      pendingExtractions: 0,
+      lastExtractedAt: null,
+      lastExtractionError: null,
+    },
+  };
+  const sourceReply: StreamItem = { ...reply, messageId: "provider-message" };
+  act(() =>
+    root.render(
+      <TurnMemoryProvider serverId="host" agentId="agent">
+        <CompletedTurnFooterRow
+          strategy={createNativeStreamStrategy()}
+          items={[sourceReply]}
+          timing={COMPLETED_TIMING}
+          startIndex={0}
+          supportsTimelineCursor={false}
+        />
+      </TurnMemoryProvider>,
+    ),
+  );
+  await expect.element(page.getByText("已读 1 条记忆")).toBeVisible();
+  await act(() => page.getByTestId("turn-memory-sources-trigger").click());
+  await expect.element(page.getByText("Response style")).toBeVisible();
+  await act(() => page.getByRole("button", { name: "有帮助", exact: true }).click());
+  expect(memoryState.updateMemory).toHaveBeenCalledWith({
+    feedback: [{ id: "memory-1", value: "helpful" }],
+  });
 });
 
 afterEach(async () => {
@@ -37,7 +126,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const reply: StreamItem = {
+const reply: AssistantMessageItem = {
   kind: "assistant_message",
   id: "reply",
   text: "Done.",

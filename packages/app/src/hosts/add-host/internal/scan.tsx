@@ -131,7 +131,8 @@ export function PairScanContent({
 
   const [scan] = useState(() =>
     openPairScan({
-      importConnectionLink: (link) => getHostRuntimeStore().importConnectionLink(link, "hostRoot"),
+      importConnectionLink: (link, options) =>
+        getHostRuntimeStore().importConnectionLink(link, "hostRoot", options),
       onConnected,
     }),
   );
@@ -209,6 +210,9 @@ export function PairScanContent({
               </View>
               {scanState.status === "pairing" ? (
                 <Text style={styles.helperText}>{t("pairing.scan.pairing")}</Text>
+              ) : null}
+              {scanState.status === "awaitingApproval" ? (
+                <Text style={styles.helperText}>{t("pairing.link.awaitingApproval")}</Text>
               ) : null}
               <PairScanStoppedError scanState={scanState} />
               {scanState.status === "stopped" ? (

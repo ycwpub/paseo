@@ -563,6 +563,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     );
     expect(prepareReply).toHaveBeenCalledWith(
       expect.objectContaining({
+        botAppId: "cli_test",
         event: expect.objectContaining({ messageId: "om_override" }),
       }),
     );

@@ -53,7 +53,11 @@ import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
-import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
+import {
+  connectToDaemon,
+  getConnectionHelloRejection,
+  waitForDaemonApproval,
+} from "@/utils/test-daemon-connection";
 import { isPasswordRefusal } from "@/hosts/host-refusal";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
@@ -133,10 +137,19 @@ export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "of
 export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
 export type HostRegistryStatus = "loading" | "ready";
 
+export interface LinkPairingSubmitOptions {
+  signal?: AbortSignal;
+  onAwaitingApproval?: () => void;
+}
+
 /** One pairing flow started with `HostRuntimeStore.beginLinkPairing`. */
 export interface LinkPairing {
   /** Probes the linked host and saves it. Connection and password errors throw. */
-  submit(link: string, password?: string): Promise<LinkPairingResult>;
+  submit(
+    link: string,
+    password?: string,
+    options?: LinkPairingSubmitOptions,
+  ): Promise<LinkPairingResult>;
 }
 
 export type LinkPairingResult =
@@ -2438,6 +2451,7 @@ export class HostRuntimeStore {
     projectIconCache.reconcileServerId(oldServerId, newServerId);
     this.directorySyncByServer.get(oldServerId)?.dispose();
     this.directorySyncByServer.delete(oldServerId);
+    this.timelineReplicaByServer.get(oldServerId)?.dispose?.();
     this.timelineReplicaByServer.delete(oldServerId);
     const directory = this.startDirectory(newServerId, controller);
     controller.adoptReconciledServerId(newServerId);
@@ -2608,9 +2622,24 @@ export class HostRuntimeStore {
   // A pairing link (a URL, a QR code, or a pasted link) asks the user to
   // confirm when it adds a new host or changes a saved host's key, relay, or
   // TLS setting. The answer needs the saved hosts, so it waits for them to load.
-  private async confirmLink(offer: ConnectionOffer): Promise<boolean> {
+  private async confirmLink(offer: ConnectionOffer, signal?: AbortSignal): Promise<boolean> {
     await this.loadRegistry();
-    return this.hostConfirmations.confirmLink(offer, this.hosts);
+    if (signal?.aborted) return false;
+    const previousId = this.hostConfirmations.getPending()?.id;
+    const confirmation = this.hostConfirmations.confirmLink(offer, this.hosts);
+    const requestId = this.hostConfirmations.getPending()?.id;
+    const cancel = () => {
+      if (requestId !== undefined && requestId !== previousId) {
+        this.hostConfirmations.answer(requestId, false);
+      }
+    };
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    try {
+      return await confirmation;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   getPendingHostConfirmation(): HostConfirmationRequest | null {
@@ -2633,14 +2662,21 @@ export class HostRuntimeStore {
   beginLinkPairing(): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
     return {
-      submit: async (link, password) => {
+      submit: async (link, password, options) => {
+        if (options?.signal?.aborted) return { status: "cancelled" };
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
         if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
-          if (!(await this.confirmLink(offer))) return { status: "cancelled" };
+          options?.onAwaitingApproval?.();
+          if (!(await this.confirmLink(offer, options?.signal))) return { status: "cancelled" };
           approvedOffer = offer;
         }
-        const result = await this.probeAndUpsertOffer(offer, password ?? linkPassword);
-        return { status: "connected", ...result };
+        if (options?.signal?.aborted) return { status: "cancelled" };
+        try {
+          return await this.probeAndUpsertOffer(offer, password ?? linkPassword, options);
+        } catch (error) {
+          if (options?.signal?.aborted) return { status: "cancelled" };
+          throw error;
+        }
       },
     };
   }
@@ -2648,16 +2684,20 @@ export class HostRuntimeStore {
   async importConnectionLink(
     url: string,
     target: PairingNavigationTarget,
+    options?: LinkPairingSubmitOptions,
   ): Promise<ConnectionLinkImport> {
     if (target === "openProject") {
+      if (options?.signal?.aborted) return { status: "cancelled" };
       const { offer, password } = parseOfferConnectionUrl(url);
-      if (!(await this.confirmLink(offer))) return { status: "cancelled" };
+      options?.onAwaitingApproval?.();
+      if (!(await this.confirmLink(offer, options?.signal))) return { status: "cancelled" };
+      if (options?.signal?.aborted) return { status: "cancelled" };
       const profile = await this.upsertConnectionFromOffer(offer, undefined, password);
       return { status: "connected", serverId: profile.serverId };
     }
     const pairing = this.beginLinkPairing();
     try {
-      const result = await pairing.submit(url);
+      const result = await pairing.submit(url, undefined, options);
       if (result.status === "cancelled") return result;
       return { status: "connected", serverId: result.serverId };
     } catch (error) {
@@ -2692,7 +2732,8 @@ export class HostRuntimeStore {
   private async probeAndUpsertOffer(
     offer: ConnectionOffer,
     password: string | undefined,
-  ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
+    options?: LinkPairingSubmitOptions,
+  ): Promise<LinkPairingResult> {
     const connection = relayConnectionFromOffer(offer);
     const probeHost: HostProfile = {
       serverId: offer.serverId,
@@ -2705,10 +2746,33 @@ export class HostRuntimeStore {
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     };
-    const { client, hostname } = await this.deps.connectToDaemon({ host: probeHost, connection });
-    await client.close().catch(() => undefined);
+    const probe: { client: DaemonClient | null } = { client: null };
+    let hostname: string | null;
+    try {
+      try {
+        const result = await this.deps.connectToDaemon({ host: probeHost, connection });
+        probe.client = result.client;
+        hostname = result.hostname;
+      } catch (error) {
+        probe.client = approvalPendingClient(error);
+        if (!probe.client) throw error;
+        if (options?.signal?.aborted) return { status: "cancelled" };
+        options?.onAwaitingApproval?.();
+        const serverInfo = await waitForDaemonApproval(probe.client, options?.signal);
+        hostname = serverInfo.hostname;
+      }
+    } catch (error) {
+      if (!getConnectionHelloRejection(error) && probe.client?.helloRejection) {
+        throw createHelloRejectedError(probe.client.helloRejection);
+      }
+      throw error;
+    } finally {
+      await probe.client?.close().catch(() => undefined);
+    }
+    // Closing a probe can be asynchronous; cancellation still wins before registry insertion.
+    if (options?.signal?.aborted) return { status: "cancelled" };
     const profile = await this.upsertConnectionFromOffer(offer, hostname ?? undefined, password);
-    return { profile, serverId: offer.serverId, hostname };
+    return { status: "connected", profile, serverId: offer.serverId, hostname };
   }
 
   async upsertConnectionFromListen(input: {
@@ -3013,6 +3077,7 @@ export class HostRuntimeStore {
       this.connectionStatusStartedAtByServer.delete(serverId);
       this.directorySyncByServer.get(serverId)?.dispose();
       this.directorySyncByServer.delete(serverId);
+      this.timelineReplicaByServer.get(serverId)?.dispose?.();
       this.timelineReplicaByServer.delete(serverId);
       this.clearHostReplica(serverId);
       void controller.stop();

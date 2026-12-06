@@ -228,6 +228,13 @@ describe("daemon-manager capability regressions", () => {
         },
       ],
     });
+    expect(mocks.runExternalCliJsonCommand).toHaveBeenLastCalledWith([
+      "daemon",
+      "pair",
+      "--home",
+      mocks.paseoHome,
+      "--json",
+    ]);
   });
 
   it("reports pairing command failures instead of claiming Relay is disabled", async () => {
@@ -361,6 +368,54 @@ describe("daemon-manager capability regressions", () => {
         mode: "managed",
       }),
     );
+  });
+
+  it("leaves an unowned unmarked daemon running when the test app updates", async () => {
+    setProcessRuntime({
+      execPath: "/Applications/Paseo-Feishu-Test.app/Contents/MacOS/Paseo-Feishu-Test",
+      resourcesPath: "/Applications/Paseo-Feishu-Test.app/Contents/Resources",
+    });
+    mocks.instance!.desktopManaged = false;
+    mocks.runExternalCliJsonCommand.mockResolvedValue(runningStatus({ desktopManaged: false }));
+
+    await expect(
+      createDaemonCommandHandlers().stop_desktop_daemon({ reason: "app_update" }),
+    ).resolves.toMatchObject({ status: "running", pid: 7675 });
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+    expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("still replaces a desktop-marked daemon during a test app update", async () => {
+    setProcessRuntime({
+      execPath: "/Applications/Paseo-Feishu-Test.app/Contents/MacOS/Paseo-Feishu-Test",
+      resourcesPath: "/Applications/Paseo-Feishu-Test.app/Contents/Resources",
+    });
+    mocks.runExternalCliJsonCommand.mockResolvedValue({ action: "shutdown_requested" });
+
+    await expect(
+      createDaemonCommandHandlers().stop_desktop_daemon({ reason: "app_update" }),
+    ).resolves.toMatchObject({ status: "stopped" });
+    expect(mocks.stopDaemonInstance).toHaveBeenCalledWith(
+      mocks.paseoHome,
+      expect.objectContaining({ instance: expect.objectContaining({ pid: 7675 }) }),
+    );
+  });
+
+  it("respects built-in daemon management being off during automatic replacement", async () => {
+    setProcessRuntime({
+      execPath: "/Applications/Paseo-Feishu-Test.app/Contents/MacOS/Paseo-Feishu-Test",
+      resourcesPath: "/Applications/Paseo-Feishu-Test.app/Contents/Resources",
+    });
+    mocks.settings = {
+      ...DEFAULT_DESKTOP_SETTINGS,
+      daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, manageBuiltInDaemon: false },
+    };
+    mocks.runExternalCliJsonCommand.mockResolvedValue(runningStatus({}));
+
+    await expect(
+      createDaemonCommandHandlers().stop_desktop_daemon({ reason: "app_update" }),
+    ).resolves.toMatchObject({ status: "running" });
+    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
   });
 
   it("stops the captured unmarked unresponsive daemon for test builds before starting", async () => {

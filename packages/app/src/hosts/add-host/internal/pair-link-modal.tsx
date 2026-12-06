@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -90,6 +90,8 @@ function PairLinkModalContent({
   const targetTracker = useRef(new PairingTargetTracker(initialUrl));
   const inputRef = useRef<EditingTextInputHandle>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isAwaitingApproval, setIsAwaitingApproval] = useState(false);
+  const pairingAbortRef = useRef<AbortController | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [refusalPresentation, setRefusalPresentation] = useState<HostRefusalPresentation | null>(
     null,
@@ -97,6 +99,8 @@ function PairLinkModalContent({
   const [password, setPassword] = useState("");
   const [needsPassword, setNeedsPassword] = useState(passwordRequired !== undefined);
   const [passwordResetKey, resetPasswordInput] = useReducer((key: number) => key + 1, 0);
+
+  useEffect(() => () => pairingAbortRef.current?.abort(), []);
 
   const clearInput = useCallback(() => {
     offerUrlRef.current = "";
@@ -110,19 +114,31 @@ function PairLinkModalContent({
 
   const pairIcon = useMemo(() => <ThemedLink size={16} />, []);
 
-  const handleClose = useCallback(() => {
-    if (isSaving) return;
+  const resetAndClose = useCallback(() => {
+    pairingAbortRef.current?.abort();
+    pairingAbortRef.current = null;
     clearInput();
     setErrorMessage("");
+    setIsAwaitingApproval(false);
+    setIsSaving(false);
     onClose();
-  }, [isSaving, clearInput, onClose]);
+  }, [clearInput, onClose]);
+
+  const handleClose = useCallback(() => {
+    if (isSaving && !isAwaitingApproval) return;
+    resetAndClose();
+  }, [isSaving, isAwaitingApproval, resetAndClose]);
 
   const handleCancel = useCallback(() => {
-    if (isSaving) return;
+    if (isSaving && !isAwaitingApproval) return;
+    pairingAbortRef.current?.abort();
+    pairingAbortRef.current = null;
     clearInput();
     setErrorMessage("");
+    setIsAwaitingApproval(false);
+    setIsSaving(false);
     (onCancel ?? onClose)();
-  }, [isSaving, clearInput, onCancel, onClose]);
+  }, [isSaving, isAwaitingApproval, clearInput, onCancel, onClose]);
 
   const handleSave = useCallback(
     async (input?: string) => {
@@ -137,17 +153,26 @@ function PairLinkModalContent({
         return;
       }
 
+      const abort = new AbortController();
+      pairingAbortRef.current = abort;
       try {
         setIsSaving(true);
+        setIsAwaitingApproval(false);
         setErrorMessage("");
         setRefusalPresentation(null);
-        const result = await pairing.submit(raw, password || undefined);
-        if (result.status === "cancelled") return;
+        const result = await pairing.submit(raw, password || undefined, {
+          signal: abort.signal,
+          onAwaitingApproval: () => {
+            if (!abort.signal.aborted) setIsAwaitingApproval(true);
+          },
+        });
+        if (abort.signal.aborted || result.status === "cancelled") return;
         const { profile, serverId, hostname } = result;
         const isNewHost = !daemons.some((daemon) => daemon.serverId === serverId);
         onSaved?.({ profile, serverId, hostname, isNewHost });
-        handleClose();
+        resetAndClose();
       } catch (error) {
+        if (abort.signal.aborted) return;
         const rejection = getConnectionHelloRejection(error);
         if (rejection) {
           const presentation = resolveHostRefusal({
@@ -168,10 +193,14 @@ function PairLinkModalContent({
           Alert.alert(t("pairing.link.alert.failedTitle"), message);
         }
       } finally {
-        setIsSaving(false);
+        if (pairingAbortRef.current === abort) {
+          pairingAbortRef.current = null;
+          setIsAwaitingApproval(false);
+          setIsSaving(false);
+        }
       }
     },
-    [daemons, handleClose, isMobile, isSaving, onSaved, password, t, pairing],
+    [daemons, resetAndClose, isMobile, isSaving, onSaved, password, t, pairing],
   );
 
   const handleChangeOfferUrl = useCallback((next: string) => {
@@ -199,6 +228,9 @@ function PairLinkModalContent({
       testID="pair-link-modal"
     >
       <Text style={styles.helper}>{t("pairing.link.helper")}</Text>
+      {isAwaitingApproval ? (
+        <Text style={styles.helper}>{t("pairing.link.awaitingApproval")}</Text>
+      ) : null}
 
       <Field label={t("pairing.link.label")} error={errorMessage || null}>
         <FormTextInput
@@ -244,7 +276,7 @@ function PairLinkModalContent({
           style={FLEX_ONE_STYLE}
           variant="secondary"
           onPress={handleCancel}
-          disabled={isSaving}
+          disabled={isSaving && !isAwaitingApproval}
           testID="pair-link-cancel"
           accessibilityRole="button"
           accessibilityLabel={t("pairing.link.actions.cancel")}

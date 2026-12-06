@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
+import type { ProjectDescriptor } from "@/stores/session-store";
 import { ReplicaCache } from ".";
 import { replicaPayloadBytes } from "./payload-bytes";
 import type {
@@ -89,6 +90,91 @@ function createCache(storage: MemoryStorage, maxBytes?: number): ReplicaCache {
   return cache;
 }
 describe("ReplicaCache", () => {
+  it("round-trips completed turn changes without losing certified timeline coverage", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const turnChanges = {
+      repositories: [
+        {
+          cwd: "/repo",
+          files: [
+            {
+              path: "new.ts",
+              oldPath: "old.ts",
+              isNew: false,
+              isDeleted: false,
+              additions: 4,
+              deletions: 2,
+            },
+          ],
+        },
+      ],
+    };
+    const item: StreamItem = {
+      kind: "assistant_message",
+      id: "answer",
+      text: "Done",
+      timestamp: new Date("2026-08-27T10:00:00.000Z"),
+      turnChanges,
+      timelineCursor: { epoch: "epoch", seq: 1, anchorSeq: 1 },
+    };
+    writer.commitTimeline(SERVER_ID, "agent", {
+      agentId: "agent",
+      items: [item],
+      range: { epoch: "epoch", startSeq: 1, endSeq: 1 },
+      hasOlder: false,
+    });
+    await writer.flush();
+    const restored = await createCache(storage).readTimeline(SERVER_ID, "agent");
+    expect(restored?.items).toEqual([item]);
+    expect(restored?.range).toEqual({ epoch: "epoch", startSeq: 1, endSeq: 1 });
+  });
+
+  it.each([
+    { parentProjectId: "parent", projectSourceDirectory: "/source", projectDirectoryless: true },
+    { parentProjectId: null, projectSourceDirectory: "", projectDirectoryless: false },
+    {},
+  ])("round-trips optional Project hierarchy fields: %j", async (fields) => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const project: ProjectDescriptor = {
+      projectId: "child",
+      projectKey: "key",
+      projectDisplayName: "Child",
+      projectCustomName: null,
+      projectCustomIconRevision: null,
+      projectRootPath: "/managed",
+      projectKind: "directory",
+      ...fields,
+    };
+    writer.replaceDirectoryBaseline(SERVER_ID, {
+      agents: new Map(),
+      workspaces: new Map(),
+      projects: new Map([[project.projectId, project]]),
+    });
+    await writer.flush();
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored?.projects.get(project.projectId)).toEqual(project);
+  });
+
+  it("rejects invalid cached turn changes instead of restoring them", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitTimeline(SERVER_ID, "agent", {
+      agentId: "agent",
+      items: [{ kind: "assistant_message", id: "answer", text: "Done", timestamp: new Date(0) }],
+      range: null,
+      hasOlder: false,
+    });
+    await writer.flush();
+    const row = storage.rows.get(`${SERVER_ID}:timeline:agent`)!;
+    const payload = JSON.parse(row.payload);
+    payload.items[0].turnChanges = { repositories: [{ cwd: "/repo", files: "invalid" }] };
+    storage.rows.set(`${SERVER_ID}:timeline:agent`, { ...row, payload: JSON.stringify(payload) });
+    expect(await createCache(storage).readTimeline(SERVER_ID, "agent")).toBeUndefined();
+    expect(storage.rows.size).toBe(0);
+  });
+
   it("retains a complete tool-heavy turn with authoritative older-history coverage", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);

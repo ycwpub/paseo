@@ -163,14 +163,20 @@ async function startAgentRunWithPluginRecovery(
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
   try {
-    await agentManager.reloadStalePluginSession(agentId);
+    await awaitAdmission(
+      agentManager.reloadStalePluginSession(agentId),
+      options?.runOptions?.startupSignal,
+    );
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   } catch (error) {
     if (!isStaleProviderSessionError(error)) throw error;
     logger.info({ agentId, err: error }, "Provider session went stale; reopening from persistence");
     // The live session belongs to a retired plugin runtime. Reload swaps in a
     // fresh session on the current runtime while preserving history and labels.
-    await agentManager.reloadAgentSession(agentId);
+    await awaitAdmission(
+      agentManager.reloadAgentSession(agentId),
+      options?.runOptions?.startupSignal,
+    );
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
 }
@@ -213,7 +219,16 @@ function withPromptAdmission(
   admission: PromptAdmission | undefined,
 ): StartAgentRunOptions | undefined {
   if (!admission) return options;
-  return { ...options, runOptions: { ...options?.runOptions, startupSignal: admission.signal } };
+  const callerSignal = options?.runOptions?.startupSignal;
+  return {
+    ...options,
+    runOptions: {
+      ...options?.runOptions,
+      startupSignal: callerSignal
+        ? AbortSignal.any([admission.signal, callerSignal])
+        : admission.signal,
+    },
+  };
 }
 
 export async function startAgentRun(
@@ -227,27 +242,36 @@ export async function startAgentRun(
   // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
-  const admit = options?.admit;
-  const admitCommand = admit
-    ? () => {
-        if (!admit()) throw new Error("Queued agent message was withdrawn");
-      }
-    : undefined;
-  if (
-    await agentManager.tryRunOutOfBand(
-      agentId,
-      prompt,
-      toSubmissionOptions(options?.runOptions, options?.uploadedImages),
-      admitCommand,
-    )
-  ) {
-    options?.onDispatch?.("out_of_band");
-    return { disposition: "out_of_band" };
-  }
-  const promptStart = new ForegroundPromptStart(agentId, admit, options?.switchReservationToken);
   const admission = resolvePromptAdmission(options);
   const admittedOptions = withPromptAdmission(options, admission);
+  const signal = admittedOptions?.runOptions?.startupSignal;
+  const admit = () => {
+    admission?.assertActive();
+    signal?.throwIfAborted();
+    return options?.admit?.() ?? true;
+  };
+  const admitCommand = () => {
+    if (!admit()) throw new Error("Queued agent message was withdrawn");
+  };
+  const promptStart = new ForegroundPromptStart(agentId, admit, options?.switchReservationToken);
   try {
+    admission?.assertActive();
+    signal?.throwIfAborted();
+    if (
+      await awaitAdmission(
+        agentManager.tryRunOutOfBand(
+          agentId,
+          prompt,
+          toSubmissionOptions(admittedOptions?.runOptions, options?.uploadedImages),
+          admitCommand,
+        ),
+        signal,
+      )
+    ) {
+      promptStart.end();
+      options?.onDispatch?.("out_of_band");
+      return { disposition: "out_of_band" };
+    }
     const result = await awaitAdmission(
       startAgentRunWithPluginRecovery(
         agentManager,
@@ -257,9 +281,10 @@ export async function startAgentRun(
         admittedOptions,
         promptStart,
       ),
-      admission?.signal,
+      signal,
     );
-    if (admission && result.disposition === "turn_started") await admission.wait(result.started);
+    if (admission && result.disposition === "turn_started")
+      await awaitAdmission(result.started, signal);
     return result;
   } catch (error) {
     admission?.abort(error);
@@ -278,14 +303,18 @@ async function startAgentRunInner(
   options: StartAgentRunOptions | undefined,
   promptStart: ForegroundPromptStart,
 ): Promise<PromptDispatchResult> {
+  const { idleOnly, runOptions, switchReservationToken } = options ?? {};
+  const startupSignal = runOptions?.startupSignal;
+  startupSignal?.throwIfAborted();
   const snapshot = agentManager.getAgent(agentId);
-  const steered = options?.idleOnly
+  const steered = idleOnly
     ? null
     : await steerOrReplaceActiveRun(agentManager, agentId, prompt, options, promptStart);
+  startupSignal?.throwIfAborted();
   if (
-    options?.idleOnly &&
+    idleOnly &&
     agentManager.hasInFlightRun(agentId, {
-      ignoreSwitchReservationToken: options.switchReservationToken,
+      ignoreSwitchReservationToken: switchReservationToken,
     })
   ) {
     throw new AgentTurnBusyError(`Agent ${agentId} is running`);
@@ -317,7 +346,8 @@ async function startAgentRunInner(
           { agentId, err: error },
           "Provider session went stale; reopening from persistence",
         );
-        await agentManager.reloadAgentSession(agentId);
+        await awaitAdmission(agentManager.reloadAgentSession(agentId), startupSignal);
+        startupSignal?.throwIfAborted();
         const retry = await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
         await drainAgentRunIterator(retry.iterator);
       }

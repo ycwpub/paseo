@@ -1134,11 +1134,36 @@ function isTruthyEnvValue(value: string | undefined): boolean {
   );
 }
 
+function claudeAutoModeUnavailableOn(env: NodeJS.ProcessEnv): "Bedrock" | "Vertex" | null {
+  if (isTruthyEnvValue(env.CLAUDE_CODE_USE_BEDROCK)) return "Bedrock";
+  if (isTruthyEnvValue(env.CLAUDE_CODE_USE_VERTEX)) return "Vertex";
+  return null;
+}
+
 function claudeDefaultMode(env: NodeJS.ProcessEnv): PermissionMode {
-  return isTruthyEnvValue(env.CLAUDE_CODE_USE_BEDROCK) ||
-    isTruthyEnvValue(env.CLAUDE_CODE_USE_VERTEX)
-    ? "default"
-    : "auto";
+  return claudeAutoModeUnavailableOn(env) ? "default" : "auto";
+}
+
+function claudeModeCatalog(env: NodeJS.ProcessEnv): {
+  modes: AgentMode[];
+  defaultModeId: PermissionMode;
+} {
+  return {
+    modes: claudeAutoModeUnavailableOn(env)
+      ? DEFAULT_MODES.filter((mode) => mode.id !== "auto")
+      : DEFAULT_MODES,
+    defaultModeId: claudeDefaultMode(env),
+  };
+}
+
+function assertClaudeModeCanRun(mode: PermissionMode, env: NodeJS.ProcessEnv): void {
+  if (mode !== "auto") return;
+  const transport = claudeAutoModeUnavailableOn(env);
+  if (transport) {
+    throw new Error(
+      `Claude Auto 模式不支持 ${transport}。请选择其他权限模式，或禁用环境变量 CLAUDE_CODE_USE_${transport === "Bedrock" ? "BEDROCK" : "VERTEX"}。`,
+    );
+  }
 }
 
 function coerceSessionMetadata(
@@ -2014,7 +2039,7 @@ export class ClaudeAgentClient implements AgentClient {
       }),
     );
     const env = this.buildProviderEnv();
-    return { models, modes: DEFAULT_MODES, defaultModeId: claudeDefaultMode(env) };
+    return { models, ...claudeModeCatalog(env) };
   }
 
   private async fetchClaudeCatalog(context?: ProviderRefreshContext): Promise<ProviderCatalog> {
@@ -2062,8 +2087,7 @@ export class ClaudeAgentClient implements AgentClient {
     );
     return {
       models,
-      modes: DEFAULT_MODES,
-      defaultModeId: claudeDefaultMode(env),
+      ...claudeModeCatalog(env),
       ...(incomplete ? { incomplete } : {}),
     };
   }
@@ -2863,6 +2887,9 @@ class ClaudeAgentSession implements AgentSession {
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
     this.harnessEnvironment = this.buildSdkEnv();
+    if (!this.managedModel) {
+      this.availableModes = claudeModeCatalog(this.harnessEnvironment).modes;
+    }
     this.persistSession = options.persistSession;
     this.logger = options.logger.child({ agentId: this.agentId });
     this.queryFactory = options.queryFactory;
@@ -3243,6 +3270,9 @@ class ClaudeAgentSession implements AgentSession {
     const normalized = isPermissionMode(modeId) ? modeId : "default";
     if (this.managedModel && !["default", "acceptEdits"].includes(normalized)) {
       throw new Error("Managed Claude supports only default and accept edits modes");
+    }
+    if (!this.managedModel) {
+      assertClaudeModeCanRun(normalized, this.harnessEnvironment);
     }
     const previousMode = this.currentMode;
     const previousQuery = this.query;
@@ -4484,6 +4514,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async buildUnmanagedOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
+    assertClaudeModeCanRun(permissionMode, this.harnessEnvironment);
     const { thinking, effort } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const {
@@ -6167,7 +6198,9 @@ class ClaudeAgentSession implements AgentSession {
       threadStartedSessionId = newSessionId;
       notice = this.createClaudeSessionChangedNotice(existingSessionId, newSessionId);
     }
-    this.availableModes = DEFAULT_MODES;
+    this.availableModes = this.managedModel
+      ? DEFAULT_MODES
+      : claudeModeCatalog(this.harnessEnvironment).modes;
     this.observePermissionMode(message.permissionMode);
     this.persistence = null;
     if (message.model) {

@@ -52,7 +52,7 @@ function getBrowserBridge(override?: BrowserWebviewProfileHost): BrowserWebviewP
 }
 
 export async function prepareBrowserWorkspaceEgress(
-  input: Omit<BrowserWebviewIdentity, "partition">,
+  input: Omit<BrowserWebviewIdentity, "partition"> & { partition?: string },
   browser = getDesktopHost()?.browser,
 ): Promise<BrowserWebviewProfileHost> {
   if (!isAttachedBrowserBridge(browser)) {

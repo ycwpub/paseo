@@ -10,6 +10,7 @@ import { execCommand } from "../utils/spawn.js";
 import { resolveSshHostname } from "../utils/ssh-hostname.js";
 import {
   CLI_AUTH_PROBE_TIMEOUT_MS,
+  createCachedCliPathResolver,
   createForgeCliRunner,
   ForgeAuthenticationError,
   ForgeCliMissingError,
@@ -1108,7 +1109,9 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     // A custom runner is already the executable dependency boundary. Requiring
     // the host machine to also have `gh` installed makes injected runners
     // unusable in tests and embedders.
-    resolveGhPath: options.resolveGhPath ?? (options.runner ? async () => "gh" : resolveGhPath),
+    resolveGhPath: createCachedCliPathResolver(
+      options.resolveGhPath ?? (options.runner ? async () => "gh" : resolveGhPath),
+    ),
     now: options.now ?? Date.now,
     resolveRepoHost: options.resolveRepoHost ?? resolveGitHubEnterpriseHost,
     resolveRepoSlug: options.resolveRepoSlug ?? resolveGitHubSlugFromOrigin,

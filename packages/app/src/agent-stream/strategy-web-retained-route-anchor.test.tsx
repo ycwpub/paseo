@@ -108,111 +108,124 @@ describe("web retained route bottom anchoring", () => {
     vi.restoreAllMocks();
   });
 
-  it("restores the newest message when a detached retained conversation is entered again", async () => {
-    let scrollTop = 0;
-    let scrollHeight = 1800;
-    const scrollTo = vi.fn(function (
-      this: HTMLElement,
-      options?: ScrollToOptions | number,
-      y?: number,
-    ) {
-      const requestedTop = typeof options === "object" ? (options.top ?? 0) : (y ?? 0);
-      scrollTop = Math.min(requestedTop, Math.max(0, scrollHeight - this.clientHeight));
-    });
-    HTMLElement.prototype.scrollTo = scrollTo;
+  it.each(["stable", "delayed measurement"] as const)(
+    "restores the newest message on retained re-entry with %s",
+    async (measurement) => {
+      let scrollTop = 0;
+      let scrollHeight = 1800;
+      const scrollTo = vi.fn(function (
+        this: HTMLElement,
+        options?: ScrollToOptions | number,
+        y?: number,
+      ) {
+        const requestedTop = typeof options === "object" ? (options.top ?? 0) : (y ?? 0);
+        scrollTop = Math.min(requestedTop, Math.max(0, scrollHeight - this.clientHeight));
+      });
+      HTMLElement.prototype.scrollTo = scrollTo;
 
-    const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
-    const viewportRef = React.createRef<StreamViewportHandle>();
-    const onNearHistoryStart = vi.fn().mockReturnValue(true);
-    const historyVirtualized = Array.from({ length: 120 }, (_, index) => userMessage(index));
-    const baseInput: StreamRenderInput = {
-      contentMaxWidth: 800,
-      agentId: "agent",
-      segments: {
-        historyVirtualized,
-        historyMounted: [userMessage(121)],
-        liveHead: [],
-      },
-      boundary: {
-        hasVirtualizedHistory: true,
-        hasMountedHistory: true,
-        hasLiveHead: false,
-      },
-      renderers: createRenderers(),
-      listEmptyComponent: null,
-      viewportRef,
-      routeBottomAnchorRequest: {
+      const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
+      const viewportRef = React.createRef<StreamViewportHandle>();
+      const onNearHistoryStart = vi.fn().mockReturnValue(true);
+      const historyVirtualized = Array.from({ length: 120 }, (_, index) => userMessage(index));
+      const baseInput: StreamRenderInput = {
+        contentMaxWidth: 800,
         agentId: "agent",
-        reason: "resume",
-        requestKey: "server:agent:resume:activation-1",
-      },
-      isAuthoritativeHistoryReady: true,
-      onNearBottomChange: vi.fn(),
-      onNearHistoryStart,
-      isLoadingOlderHistory: false,
-      hasOlderHistory: true,
-      olderHistoryProgressKey: "history-120",
-      scrollEnabled: true,
-      listStyle: null,
-      baseListContentContainerStyle: null,
-      forwardListContentContainerStyle: null,
-    };
-    const renderWithActivity = (active: boolean, input = baseInput) => (
-      <RetainedPanelActivity active={active}>{strategy.render(input)}</RetainedPanelActivity>
-    );
-
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => root?.render(renderWithActivity(true)));
-
-    const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
-    if (!(scrollContainer instanceof HTMLElement)) {
-      throw new Error("Expected agent chat scroll container");
-    }
-    Object.defineProperties(scrollContainer, {
-      clientHeight: { configurable: true, value: 500 },
-      scrollHeight: { configurable: true, get: () => scrollHeight },
-      scrollTop: {
-        configurable: true,
-        get: () => scrollTop,
-        set: (value: number) => {
-          scrollTop = value;
+        segments: {
+          historyVirtualized,
+          historyMounted: [userMessage(121)],
+          liveHead: [],
         },
-      },
-    });
+        boundary: {
+          hasVirtualizedHistory: true,
+          hasMountedHistory: true,
+          hasLiveHead: false,
+        },
+        renderers: createRenderers(),
+        listEmptyComponent: null,
+        viewportRef,
+        routeBottomAnchorRequest: {
+          agentId: "agent",
+          reason: "resume",
+          requestKey: "server:agent:resume:activation-1",
+        },
+        isAuthoritativeHistoryReady: true,
+        onNearBottomChange: vi.fn(),
+        onNearHistoryStart,
+        isLoadingOlderHistory: false,
+        hasOlderHistory: true,
+        olderHistoryProgressKey: "history-120",
+        scrollEnabled: true,
+        listStyle: null,
+        baseListContentContainerStyle: null,
+        forwardListContentContainerStyle: null,
+      };
+      const renderWithActivity = (active: boolean, input = baseInput) => (
+        <RetainedPanelActivity active={active}>{strategy.render(input)}</RetainedPanelActivity>
+      );
 
-    await flushAnimationFrames(4);
-    expect(scrollTop).toBe(1300);
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => root?.render(renderWithActivity(true)));
 
-    act(() => {
-      scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 }));
-      scrollTop = 200;
-      scrollContainer.dispatchEvent(new Event("scroll"));
-    });
-    expect(scrollTop).toBe(200);
-
-    act(() => root?.render(renderWithActivity(false)));
-    scrollTo.mockClear();
-    onNearHistoryStart.mockClear();
-    scrollHeight = 2600;
-
-    act(() =>
-      root?.render(
-        renderWithActivity(true, {
-          ...baseInput,
-          routeBottomAnchorRequest: {
-            agentId: "agent",
-            reason: "resume",
-            requestKey: "server:agent:resume:activation-2",
+      const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
+      if (!(scrollContainer instanceof HTMLElement)) {
+        throw new Error("Expected agent chat scroll container");
+      }
+      Object.defineProperties(scrollContainer, {
+        clientHeight: { configurable: true, value: 500 },
+        scrollHeight: { configurable: true, get: () => scrollHeight },
+        scrollTop: {
+          configurable: true,
+          get: () => scrollTop,
+          set: (value: number) => {
+            scrollTop = value;
           },
-        }),
-      ),
-    );
-    await flushAnimationFrames(4);
+        },
+      });
 
-    expect(scrollTop).toBe(2100);
-    expect(scrollTo).toHaveBeenCalled();
-    expect(onNearHistoryStart).not.toHaveBeenCalled();
-  });
+      await flushAnimationFrames(4);
+      expect(scrollTop).toBe(1300);
+
+      act(() => {
+        scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -400 }));
+        scrollTop = 200;
+        scrollContainer.dispatchEvent(new Event("scroll"));
+      });
+      expect(scrollTop).toBe(200);
+
+      act(() => root?.render(renderWithActivity(false)));
+      scrollTo.mockClear();
+      onNearHistoryStart.mockClear();
+      scrollHeight = 2600;
+
+      act(() =>
+        root?.render(
+          renderWithActivity(true, {
+            ...baseInput,
+            routeBottomAnchorRequest: {
+              agentId: "agent",
+              reason: "resume",
+              requestKey: "server:agent:resume:activation-2",
+            },
+          }),
+        ),
+      );
+      await flushAnimationFrames(1);
+      if (measurement === "delayed measurement") {
+        const rows = container.querySelectorAll<HTMLElement>("[data-history-row-id][data-index]");
+        expect(rows.length).toBeGreaterThan(0);
+        for (const row of rows) {
+          Object.defineProperty(row, "offsetHeight", { configurable: true, value: 48 });
+        }
+        await flushAnimationFrames(6);
+        scrollHeight = 3200;
+      }
+      await flushAnimationFrames(4);
+
+      expect(scrollTop).toBe(measurement === "delayed measurement" ? 2700 : 2100);
+      expect(scrollTo).toHaveBeenCalled();
+      expect(onNearHistoryStart).not.toHaveBeenCalled();
+    },
+  );
 });

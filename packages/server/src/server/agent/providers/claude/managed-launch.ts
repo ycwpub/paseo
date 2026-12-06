@@ -10,6 +10,7 @@ import {
 } from "../../../project-call-permissions/managed-model-gateway.js";
 import { PROJECT_NETWORK_ENV } from "../../../../utils/project-network-process.js";
 import { execCommand } from "../../../../utils/spawn.js";
+import { LARK_TASK_CLI_ENV_KEYS } from "../../../channels/lark/lark-agent-bot-binding.js";
 
 // Restricted mode changes between native releases. Opt in only the version
 // exercised with the SDK and Project isolation.
@@ -114,6 +115,13 @@ export async function managedClaudeEnvironment(input: {
         launchEnv[key] === undefined ? [] : [[key, launchEnv[key]]],
       ),
     ),
+    ...(launchEnv.LARKSUITE_CLI_CONFIG_DIR && launchEnv.LARKSUITE_CLI_PROFILE
+      ? {
+          ...Object.fromEntries(LARK_TASK_CLI_ENV_KEYS.map((key) => [key, ""])),
+          LARKSUITE_CLI_CONFIG_DIR: launchEnv.LARKSUITE_CLI_CONFIG_DIR,
+          LARKSUITE_CLI_PROFILE: launchEnv.LARKSUITE_CLI_PROFILE,
+        }
+      : {}),
   };
   const version = await execCommand(executable, ["--version"], {
     cwd,

@@ -10,10 +10,11 @@ import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions, addJsonOption } from "../../utils/command-options.js";
 import { scaffoldPluginDirectory, type PluginScaffold } from "./scaffold.js";
 import { withPluginLogsClient, withPluginSourceClient } from "./shared.js";
+import { runPluginListCommand } from "./list.js";
+export { runPluginListCommand } from "./list.js";
 import {
   actOnUnifiedPlugin,
   installUnifiedPlugin,
-  listUnifiedPlugins,
   removeUnifiedPlugin,
   unifiedPluginSchema,
 } from "./unified-catalog.js";
@@ -79,17 +80,6 @@ export async function runPluginInitCommand(
     type: "single",
     data: await scaffoldPluginDirectory(directory, options.id),
     schema: scaffoldSchema,
-  };
-}
-
-export async function runPluginListCommand(
-  options: PluginOptions,
-  _command: Command,
-): Promise<ListResult<PluginSummary>> {
-  return {
-    type: "list",
-    data: await listUnifiedPlugins(options.daemonTarget),
-    schema: unifiedPluginSchema,
   };
 }
 
@@ -165,7 +155,9 @@ async function remove(
   };
 }
 
-export function createPluginCommand(): Command {
+export function createPluginCommand(
+  runList: typeof runPluginListCommand = runPluginListCommand,
+): Command {
   const plugin = new Command("plugin").description("Manage trusted plugins");
   addJsonOption(
     plugin
@@ -174,8 +166,12 @@ export function createPluginCommand(): Command {
       .argument("<directory>")
       .option("--id <id>", "Manifest plugin ID (defaults to the directory name)"),
   ).action(withOutput(runPluginInitCommand));
-  addJsonAndDaemonHostOptions(plugin.command("ls").description("List configured plugins")).action(
-    withOutput(runPluginListCommand),
+  addJsonAndDaemonHostOptions(
+    plugin.command("ls").description("List configured plugins").argument("[id]"),
+  ).action(
+    withOutput<PluginSummary, [string | undefined]>((id, options, command) =>
+      runList(id, options, command),
+    ),
   );
   addJsonAndDaemonHostOptions(
     plugin.command("logs").description("Show recent plugin output").argument("<id>"),

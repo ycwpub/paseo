@@ -22,6 +22,7 @@ import { SyncedLoader } from "@/components/synced-loader";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { collectAssistantTurnItems } from "./turn-items";
 import { TurnChanges } from "./turn-changes";
+import { TurnMemoryFeedback } from "./turn-memory-feedback";
 import type { ToastApi } from "@/components/toast-host";
 import { AgentWaitIndicator, usePendingAgentStartWait } from "./wait-state/agent-wait-indicator";
 
@@ -160,6 +161,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
         supportsTimelineCursor={supportsTimelineCursor}
         onForkAssistantTurn={onForkAssistantTurn}
       />
+      <TurnMemoryFeedback item={items[startIndex]} />
       {changes ? (
         <TurnChanges {...changes} items={changeItems ?? turnItems} snapshot={snapshot} />
       ) : null}

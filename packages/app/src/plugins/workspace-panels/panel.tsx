@@ -222,11 +222,7 @@ function PluginPanel() {
   return <ThemedPluginPanelBody uniProps={pluginThemeMapping} />;
 }
 
-function PluginPanelUnavailable({
-  message = "This plugin panel is unavailable.",
-}: {
-  message?: string;
-}) {
+function PluginPanelUnavailable({ message = "此插件面板不可用。" }: { message?: string }) {
   return (
     <View style={styles.unavailable}>
       <Text style={styles.unavailableText}>{message}</Text>
@@ -246,7 +242,7 @@ function usePluginPanelDescriptor(
     return {
       label: "插件不可用",
       subtitle: target.pluginId,
-      tooltip: "This plugin panel is unavailable",
+      tooltip: "此插件面板不可用",
       titleState: "ready",
       icon: CircleAlert,
       statusBucket: null,

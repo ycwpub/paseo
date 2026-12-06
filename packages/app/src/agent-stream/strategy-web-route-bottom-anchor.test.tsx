@@ -107,6 +107,138 @@ describe("web route bottom anchoring", () => {
     vi.restoreAllMocks();
   });
 
+  function mountAnchor(input: { scrollHeight: number; ready: boolean }) {
+    let scrollTop = 0;
+    let scrollHeight = input.scrollHeight;
+    const scrollTo = vi.fn(function (
+      this: HTMLElement,
+      options?: ScrollToOptions | number,
+      y?: number,
+    ) {
+      const top = typeof options === "object" ? (options.top ?? 0) : (y ?? 0);
+      scrollTop = Math.min(top, Math.max(0, scrollHeight - this.clientHeight));
+    });
+    HTMLElement.prototype.scrollTo = scrollTo;
+    const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
+    const onNearHistoryStart = vi.fn().mockReturnValue(true);
+    const renderInput: StreamRenderInput = {
+      contentMaxWidth: 800,
+      agentId: "agent",
+      segments: {
+        historyVirtualized: Array.from({ length: 120 }, (_, index) => userMessage(index)),
+        historyMounted: [userMessage(121)],
+        liveHead: [],
+      },
+      boundary: { hasVirtualizedHistory: true, hasMountedHistory: true, hasLiveHead: false },
+      renderers: createRenderers(),
+      listEmptyComponent: null,
+      viewportRef: React.createRef<StreamViewportHandle>(),
+      routeBottomAnchorRequest: {
+        agentId: "agent",
+        reason: "initial-entry",
+        requestKey: "workspace:agent:initial-entry",
+      },
+      isAuthoritativeHistoryReady: input.ready,
+      onNearBottomChange: vi.fn(),
+      onNearHistoryStart,
+      isLoadingOlderHistory: false,
+      hasOlderHistory: true,
+      olderHistoryProgressKey: "history-120",
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
+    };
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root?.render(strategy.render(renderInput)));
+    const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
+    if (!(scrollContainer instanceof HTMLElement))
+      throw new Error("Expected chat scroll container");
+    Object.defineProperties(scrollContainer, {
+      clientHeight: { configurable: true, value: 500 },
+      scrollHeight: { configurable: true, get: () => scrollHeight },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value) => {
+          scrollTop = value;
+        },
+      },
+    });
+    return {
+      scrollTo,
+      onNearHistoryStart,
+      getScrollTop: () => scrollTop,
+      setScrollHeight: (height: number) => {
+        scrollHeight = height;
+      },
+      ready: () =>
+        act(() =>
+          root?.render(
+            strategy.render({
+              ...renderInput,
+              isAuthoritativeHistoryReady: true,
+            }),
+          ),
+        ),
+    };
+  }
+
+  it("keeps anchoring through stable frames while DOM row measurements are delayed", async () => {
+    const viewport = mountAnchor({ scrollHeight: 1600, ready: false });
+    viewport.ready();
+    await flushAnimationFrames(1);
+    expect(viewport.getScrollTop()).toBe(1100);
+    const rows = container!.querySelectorAll<HTMLElement>("[data-history-row-id][data-index]");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      // The DOM has grown, but its ResizeObserver measurement has not arrived.
+      Object.defineProperty(row, "offsetHeight", { configurable: true, value: 48 });
+    }
+    await flushAnimationFrames(6);
+    viewport.setScrollHeight(2400);
+    await flushAnimationFrames(2);
+    expect(viewport.getScrollTop()).toBe(1900);
+    expect(viewport.onNearHistoryStart).not.toHaveBeenCalled();
+  });
+
+  it("does not fetch underfilled older history before route anchoring settles", async () => {
+    const viewport = mountAnchor({ scrollHeight: 500, ready: false });
+    viewport.ready();
+    expect(viewport.onNearHistoryStart).not.toHaveBeenCalled();
+    await flushAnimationFrames(1);
+    expect(viewport.onNearHistoryStart).not.toHaveBeenCalled();
+    await flushAnimationFrames(6);
+    expect(viewport.onNearHistoryStart).toHaveBeenCalledOnce();
+  });
+
+  it("settles when fractional DOM heights agree with rounded virtual measurements", async () => {
+    const viewport = mountAnchor({ scrollHeight: 1600, ready: false });
+    viewport.ready();
+    const rows = container!.querySelectorAll<HTMLElement>("[data-history-row-id][data-index]");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        right: 800,
+        bottom: 24.4,
+        width: 800,
+        height: 24.4,
+        toJSON: () => ({}),
+      });
+    }
+    await flushAnimationFrames(6);
+    viewport.scrollTo.mockClear();
+    await flushAnimationFrames(3);
+    expect(viewport.scrollTo).not.toHaveBeenCalled();
+    expect(viewport.getScrollTop()).toBe(1100);
+  });
+
   it("remains at the newest message while virtualized history continues growing", async () => {
     let scrollTop = 0;
     let scrollHeight = 500;

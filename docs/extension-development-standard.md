@@ -27,10 +27,37 @@
 ## 2026-12-06 rebase 过程分支甄别
 
 `merge/main-into-feature-paseo-v2-20261202` 与 `rebuild` 的残留不整体覆盖当前实现。
-仅迁入插件目录同步和记忆设置入口的两处测试适配。插件组件测试按当前契约验证
+迁入插件目录同步和记忆设置入口的两处测试适配。插件组件测试按当前契约验证
 断线与重连保留安装和缓存，卸载时仅清理一次；保留现行审批和订阅归属。
+对话记忆来源由 `agent-stream/turn-memory-feedback.tsx` 提供单一查询与反馈所有者，
+`view.tsx` 和 `turn-footer.tsx` 仅接线；来源使用原始回复 ID，隐藏、断线或只读时
+禁止反馈写入。文本 commentary 保持单独一行并打断工具分组；思考内容仍遵循
+展开设置，分组不跨规范 turn ID。
+时间线缓存读取在释放、销毁或连接换代后拒绝迟到写入；缓存保留项目层级与
+`turnChanges`。底部路由定位等待实际虚拟行测量完成。
+视图 owner 关闭只释放自己等待中的缓存读取；Host 继续持有共享 replica，
+连接或界面 owner 重建后仍可恢复缓存。Host 删除或身份重建才永久销毁 replica。
+项目配置复用现有只读 Git helper 报告未提交的 worktree setup；不适用或缺少
+Git/HEAD 证据时不报告布尔值。入场取消同时约束带外命令、调用者启动等待和
+重载后的继续执行，保留现有 run/start 所有权。
+Host 出站策略启用时拒绝原始隧道 ticket 与 hello，并撤销存量 ticket 和连接。
+受管 Browser 分区区分命名 profile，删除仅作用于目标 profile；默认分区标识、
+代理、请求拦截与 Host/Workspace/Browser 所有权核对均保留。
+Host 链接和扫描配对接续原待审批 probe；取消、关闭、隐藏或卸载时取消当前
+attempt，拒绝迟到保存和导航，保留密码重试与原拒绝原因。实际扫描 adapter
+必须把 signal 交给公共 runtime。
+侧栏空项目入口接入现有会话导入 sheet，桌面与紧凑布局保持相同入口；导入完成
+复用现有工作区导航。计划行的相对时间订阅现有共享 ticker。
+CLI 的停止态 restart 拒绝启动，定向验证隔离 home 不被创建；旧 daemon 验收
+脚本中的 Local Daemon 文案及已删除参数不作为当前契约恢复。
+补充审计固定核对 61 项来源 blob：36 项已有或等价、13 项采纳适配、12 项拒绝。
+采纳范围包含配对 offer 有限协调、CLI 状态和列表、桌面配对 home 与更新代际、
+Claude 传输模式目录和启动约束、GitHub CLI 路径预检及启动失败清理；具体实现
+与定向证据记录在本次过程分支回执，不将历史邻接文件计作全等认证。
 旧导航 API、未接通的 AI 过滤字段和会退化的取消逻辑不恢复。
-此迁入不变更产品入口或运行时行为，不替代功能矩阵和真实流量验收。
+这些恢复使用定向回归与组件 Chromium 验证，不替代功能矩阵、真实流量验收或
+整树行为全等证明。原暂存区、补丁、未跟踪证据和分支 bundle 保留在
+`~/.paseo/recovery/process-branch-salvage-20261206`。
 
 This document applies only when the current branch is `feature_paseo`. It is the source of truth for
 the branch's feature inventory and for development or rebasing work performed on the branch.
@@ -654,6 +681,7 @@ for platform support, settings, and limits.
 | Lark group directory scan | The contact directory can scan one selected group for one to seven days, or an explicit local start/end time range, using only the configured bot identity. It expands every discovered `thread_id`, reads topic replies, deduplicates messages, and filters replies to the requested window before extracting human `ou_` senders, visible names, and each sender's latest message. Scanning returns candidates without mutating the local directory; the user selects which candidates to add. Existing contacts are marked and cannot be selected again. The flow never expands application contact visibility, requests new scopes, resolves users through Contact APIs, or sends messages. Reminder recipients are selected only from this local directory; the reminder form does not perform email lookup. | Optional protocol feature/RPC, bot chat-and-thread history directory service and pure sender collector, main Lark Session routing, client RPC, contact-directory candidate/selection form, local-only reminder picker, and focused security/regression tests. |
 | Lark private relay groups | 私聊替身群以双方真实姓名去除首尾空白后按 JavaScript 默认字典序排序，命名为“替身-用户A名-用户B名”，角色互换保持同名。群名最多 100 个完整 Unicode 字符，保留前缀及双方姓名；搜索关键词最多 64 个完整 Unicode 字符。保留带当前群名的本地映射复用；旧缓存或姓名变化重新搜索，精确核对同名且仅含双方真人用户，匹配后复用并确认机器人已入群，没有匹配群才新建。查询或入群失败不创建新群；同一域名及应用下同名同一对用户的并发请求合并，不同姓名或用户独立执行。 | `lark-substitute-relay-chat-name.ts`、`lark-substitute-private-poller.ts`、`lark-substitute-private-relay-store.ts`、`lark-substitute-relay-chat.ts` 和 Lark client adapter 接线；命名、private poller 与 adapter transport 回归。 |
 | Lark invocation history | Every Lark delivery retains an immutable receiving-bot and source-history-bot binding on the server. Prompt display defaults on and is independently configurable for substitute and group-processor replies. Local substitute relays retain their original bot, topic and root. Topic context includes bot answers and exposes failed or truncated reads when automatic current-message content is enabled. A generated Skill uses the local read-only `paseo lark history` entry for bounded index, full message, quote and attachment reads; no shared CLI bot default or credentials enter the prompt. Attribution travels in each send's run options, not stale Agent labels. | Owned `channels/lark/lark-invocation-context.ts`, `lark-event-history-prompt.ts`, `lark-invocation-history.ts`, `lark-history-command.ts`, `lark-history-transport.ts`, `lark-history-skill.ts`, and CLI `commands/lark/history.ts`. Shared wiring: `lark-channel-service.ts`, `lark-message-format.ts`, `extension-exports.ts`, CLI `cli.ts`, and the transport adapter's newest-first list option. Regressions: `lark-conversation-context.capability-regressions.test.ts`, `lark-history-command.test.ts`, `lark-invocation-history.test.ts`, CLI `history.capability-regressions.test.ts`, and existing channel/format tests. |
+| Lark task CLI identity | Substitute and group-processor Agents pin their original bot and App ID in the protected `paseo.*` label namespace. Provider shell calls use an isolated native lark-cli Profile; the CLI renews bot tokens without changing host OAuth or storing secrets in Agent/plugin records. Reopen resolves current credentials for the same application. Unpinned legacy Agents cannot execute; historical browsing remains available. Task retries and substitute delay/recovery reject changed bot bindings before reading messages. This default binding covers native provider shell calls to lark-cli, not old bytedcli, host terminals, child Agents or independent MCP authentication. | Owned `channels/lark/lark-agent-bot-binding.ts` and `lark-task-bot-identity.ts`, each with a matching test. Shared wiring: bootstrap, channel service, group task schema/store, and managed Claude environment. Regressions also cover channel service, protected caller labels and managed launch. Operational boundaries and CLI version evidence: [task binding plan](superpowers/plans/2026-12-06-lark-task-bot-binding.md). |
 
 | Feature                                 | Preserved Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Owned Implementation and Critical Wiring                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

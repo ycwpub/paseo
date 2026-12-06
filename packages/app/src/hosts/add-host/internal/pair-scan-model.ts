@@ -1,6 +1,10 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
-import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
+import type {
+  ConnectionLinkImport,
+  LinkPairingSubmitOptions,
+  PasswordRequiredPairing,
+} from "@/runtime/host-runtime";
 import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
 import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 
@@ -14,6 +18,7 @@ import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 export type PairScanState =
   | { status: "scanning" }
   | { status: "pairing" }
+  | { status: "awaitingApproval" }
   | { status: "passwordRequired"; passwordRequired: PasswordRequiredPairing }
   | {
       status: "stopped";
@@ -36,13 +41,17 @@ export interface PairScanModel {
 }
 
 export interface PairScanDependencies {
-  importConnectionLink: (link: string) => Promise<ConnectionLinkImport>;
+  importConnectionLink: (
+    link: string,
+    options?: LinkPairingSubmitOptions,
+  ) => Promise<ConnectionLinkImport>;
   onConnected: (serverId: string) => void;
 }
 
 export function openPairScan(deps: PairScanDependencies): PairScanModel {
   let state: PairScanState = { status: "scanning" };
   let closed = false;
+  let attemptAbort: AbortController | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: PairScanState): void {
@@ -55,9 +64,16 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
   async function pair(link: string): Promise<void> {
     publish({ status: "pairing" });
+    const abort = new AbortController();
+    attemptAbort = abort;
     try {
-      const outcome = await deps.importConnectionLink(link);
-      if (closed) return;
+      const outcome = await deps.importConnectionLink(link, {
+        signal: abort.signal,
+        onAwaitingApproval: () => {
+          if (!abort.signal.aborted) publish({ status: "awaitingApproval" });
+        },
+      });
+      if (closed || abort.signal.aborted) return;
       if (outcome.status === "connected") {
         publish({ status: "connected" });
         deps.onConnected(outcome.serverId);
@@ -70,6 +86,7 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
       }
       publish({ status: "stopped", error: null });
     } catch (error) {
+      if (closed || abort.signal.aborted) return;
       const helloRejection = getConnectionHelloRejection(error);
       publish({
         status: "stopped",
@@ -77,6 +94,8 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
         helloRejection,
         hostName: hostNameFromLink(link),
       });
+    } finally {
+      if (attemptAbort === abort) attemptAbort = null;
     }
   }
 
@@ -104,6 +123,8 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
     },
     close() {
       closed = true;
+      attemptAbort?.abort();
+      attemptAbort = null;
       listeners.clear();
     },
   };

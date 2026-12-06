@@ -290,11 +290,11 @@ export function PluginSurfaceScreenView({
       <>
         {hostSwitcher}
         <HeaderToggleButton
-          accessibilityLabel="Close plugin"
+          accessibilityLabel="关闭插件"
           onPress={onClose}
           testID="plugin-surface-close"
           tooltipKeys={EMPTY_SHORTCUT_KEYS}
-          tooltipLabel="Close"
+          tooltipLabel="关闭"
           tooltipSide="bottom"
         >
           <ThemedX size={18} uniProps={mutedColorMapping} />

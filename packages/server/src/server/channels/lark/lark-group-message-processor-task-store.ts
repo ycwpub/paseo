@@ -25,6 +25,7 @@ export interface EnqueueLarkGroupMessageProcessorTaskInput {
   processorId: string;
   processorName: string;
   botId: string;
+  botAppId?: string;
   source: LarkGroupMessageProcessorTaskSource;
   chatId: string;
   chatName: string | null;

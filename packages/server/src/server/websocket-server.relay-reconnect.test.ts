@@ -21,6 +21,8 @@ import {
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import type { SessionOptions } from "./session.js";
+import type { NetworkTunnelService } from "./network-tunnel/index.js";
+import { SessionDelivery } from "./session/owned-subscriptions/index.js";
 
 type SocketListener = (...args: unknown[]) => void;
 
@@ -364,6 +366,7 @@ function createServer(options?: {
   requireClientApproval?: boolean;
   startPaused?: boolean;
   projectExternalProxy?: boolean;
+  externalProxyEnabled?: boolean;
   browserToolsBroker?: BrowserToolsBroker;
   larkQueueActions?: boolean;
 }) {
@@ -372,6 +375,7 @@ function createServer(options?: {
   const mutableConfig = {
     providers: {},
     clientAccess: { requireApproval: options?.requireClientApproval ?? true },
+    externalProxy: { enabled: options?.externalProxyEnabled ?? false },
   };
   const daemonConfigStore = {
     get: vi.fn(() => mutableConfig),
@@ -464,6 +468,12 @@ function createServer(options?: {
     options?.larkQueueActions ? createStub<LarkChannelService>({}) : undefined,
   );
   return Object.assign(server, {
+    setExternalProxyEnabledForTest(enabled: boolean) {
+      mutableConfig.externalProxy.enabled = enabled;
+      daemonConfigChangeListener?.(mutableConfig as Parameters<DaemonConfigChangeListener>[0], {
+        removedProviders: [],
+      });
+    },
     setRequireClientApprovalForTest(requireApproval: boolean) {
       mutableConfig.clientAccess.requireApproval = requireApproval;
       daemonConfigChangeListener?.(mutableConfig as Parameters<DaemonConfigChangeListener>[0], {
@@ -711,6 +721,130 @@ describe("relay external socket reconnect behavior", () => {
     vi.useRealTimers();
   });
 
+  test("Host outbound policy denies raw tunnel ticket creation", async () => {
+    const server = createServer({ requireClientApproval: false, externalProxyEnabled: true });
+    const socket = new MockSocket();
+    try {
+      const info = await attachDirectAndHello({ server, socket, clientId: "policy-client" });
+      const createTicket = sessionMock.instances.at(-1)!.args
+        .createNetworkTunnelTicket as NonNullable<SessionOptions["createNetworkTunnelTicket"]>;
+      expect(() => createTicket(["workspace.write"])).toThrow("Host outbound policy");
+      expect(info.features?.networkTunnel).toBe(false);
+      expect(info.features?.routedNetworkTunnel).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("Host outbound policy rejects tunnel hello before ticket redemption", async () => {
+    const server = createServer({ requireClientApproval: false, externalProxyEnabled: true });
+    const socket = new MockSocket();
+    try {
+      await server.attachExternalSocket(socket, { transport: "relay" });
+      socket.emit("message", JSON.stringify({ type: "tunnel_hello", ticket: "not-admitted" }));
+      expect(socket.sent.map((frame) => JSON.parse(String(frame)))).toContainEqual({
+        type: "tunnel_error",
+        code: "policy_denied",
+        message: "Raw network tunnels are unavailable under Host outbound policy",
+      });
+      expect(socket.readyState).toBe(3);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("policy denial waits for the transport error frame before closing", async () => {
+    const server = createServer({ requireClientApproval: false, externalProxyEnabled: true });
+    const socket = new MockSocket();
+    let finishSend!: () => void;
+    const pendingSend = new Promise<void>((resolve) => {
+      finishSend = resolve;
+    });
+    vi.spyOn(socket, "send").mockImplementation((data) => {
+      socket.sent.push(data);
+      return pendingSend;
+    });
+    try {
+      await server.attachExternalSocket(socket, { transport: "relay" });
+      socket.emit("message", JSON.stringify({ type: "tunnel_hello", ticket: "not-admitted" }));
+      expect(socket.sent).toHaveLength(1);
+      expect(JSON.parse(String(socket.sent[0]))).toMatchObject({
+        type: "tunnel_error",
+        code: "policy_denied",
+      });
+      expect(socket.closeCalls).toHaveLength(0);
+      finishSend();
+      await vi.waitFor(() => expect(socket.closeCalls).toHaveLength(1));
+    } finally {
+      finishSend();
+      await server.close();
+    }
+  });
+
+  test("enabling policy closes active tunnels and invalidates old tickets after disabling", async () => {
+    const server = createServer({ requireClientApproval: false });
+    const control = new MockSocket();
+    const socket = new MockSocket();
+    try {
+      const info = await attachDirectAndHello({
+        server,
+        socket: control,
+        clientId: "tunnel-client",
+      });
+      expect(info.features?.networkTunnel).toBe(true);
+      const createTicket = sessionMock.instances.at(-1)!.args
+        .createNetworkTunnelTicket as NonNullable<SessionOptions["createNetworkTunnelTicket"]>;
+      const issued = createTicket(["workspace.write"]);
+      const outstanding = createTicket(["workspace.write"]);
+      const tunnel = asInternals<{ networkTunnel: NetworkTunnelService }>(server).networkTunnel;
+      await server.attachExternalSocket(socket, { transport: "relay" });
+      socket.emit("message", JSON.stringify({ type: "tunnel_hello", ticket: issued.ticket }));
+      expect(tunnel.activeSessionCount).toBe(1);
+      server.setExternalProxyEnabledForTest(true);
+      expect(tunnel.activeSessionCount).toBe(0);
+      expect(socket.readyState).toBe(3);
+      server.setExternalProxyEnabledForTest(false);
+      expect(tunnel.redeemTicket(outstanding.ticket)).toBeNull();
+      const fresh = createTicket(["workspace.write"]);
+      expect(tunnel.redeemTicket(fresh.ticket)).toMatchObject({
+        principalId: "owner",
+        sessionId: "mock-session-id",
+        permissions: ["workspace.write"],
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("policy disabled preserves ticket replay and permission rejection", async () => {
+    const server = createServer({ requireClientApproval: false });
+    const control = new MockSocket();
+    const denied = new MockSocket();
+    const replay = new MockSocket();
+    try {
+      await attachDirectAndHello({ server, socket: control, clientId: "ticket-client" });
+      const createTicket = sessionMock.instances.at(-1)!.args
+        .createNetworkTunnelTicket as NonNullable<SessionOptions["createNetworkTunnelTicket"]>;
+      const tunnel = asInternals<{ networkTunnel: NetworkTunnelService }>(server).networkTunnel;
+      const invalidScope = createTicket(["workspace.read"]);
+      await server.attachExternalSocket(denied, { transport: "relay" });
+      denied.emit("message", JSON.stringify({ type: "tunnel_hello", ticket: invalidScope.ticket }));
+      expect(JSON.parse(String(denied.sent[0]))).toMatchObject({
+        type: "tunnel_error",
+        code: "unauthorized",
+      });
+      await server.attachExternalSocket(replay, { transport: "relay" });
+      replay.emit("message", JSON.stringify({ type: "tunnel_hello", ticket: invalidScope.ticket }));
+      expect(JSON.parse(String(replay.sent[0]))).toMatchObject({
+        type: "tunnel_error",
+        code: "invalid_ticket",
+      });
+      expect(tunnel.activeSessionCount).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+
   test("blocks an external client until its connection request is approved", async () => {
     const server = createServer();
     const socket = new MockSocket();
@@ -821,6 +955,11 @@ describe("relay external socket reconnect behavior", () => {
     const socket = new MockSocket();
 
     await attachRelayAndHello({ server, socket, clientId });
+    Object.assign(sessionMock.instances[0]!, {
+      delivery: new SessionDelivery((_source, message) => {
+        socket.send(JSON.stringify({ type: "session", message }));
+      }),
+    });
     const sentBeforeRequests = socket.sent.length;
 
     socket.emit(

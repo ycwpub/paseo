@@ -10,8 +10,9 @@ import { runResumeCommand } from "./resume.js";
 import { runDeleteCommand } from "./delete.js";
 import { runRunOnceCommand } from "./run-once.js";
 import { runUpdateCommand } from "./update.js";
+import type { ScheduleRow } from "./shared.js";
 
-export function createScheduleCommand(): Command {
+export function createScheduleCommand(runList: typeof runLsCommand = runLsCommand): Command {
   const schedule = new Command("schedule").description("Manage recurring schedules");
 
   addJsonAndDaemonHostOptions(
@@ -45,9 +46,12 @@ export function createScheduleCommand(): Command {
       .option("--expires-in <duration>", "Time to live for the schedule"),
   ).action(withOutput(runCreateCommand));
 
-  addJsonAndDaemonHostOptions(schedule.command("ls").description("List schedules")).action(
-    withOutput(runLsCommand),
-  );
+  addJsonAndDaemonHostOptions(
+    schedule
+      .command("ls")
+      .description("List schedules")
+      .option("--all", "Include schedules targeting existing agents"),
+  ).action(withOutput<ScheduleRow, []>((options, command) => runList(options, command)));
 
   addJsonAndDaemonHostOptions(
     schedule.command("inspect").description("Inspect a schedule").argument("<id>", "Schedule ID"),

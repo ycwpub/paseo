@@ -144,6 +144,16 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     kind: z.literal("assistant_message"),
     messageId: z.string().optional(),
     turnMetrics: z.array(AgentMetricSchema).optional(),
+    turnChanges: z
+      .custom<NonNullable<Extract<StreamItem, { kind: "assistant_message" }>["turnChanges"]>>(
+        (value) =>
+          AgentTimelineItemPayloadSchema.safeParse({
+            type: "assistant_message",
+            text: "",
+            turnChanges: value,
+          }).success,
+      )
+      .optional(),
     text: z.string(),
     // Reject old caches containing display fragments; refetch the complete source text.
   }),
@@ -386,12 +396,15 @@ const StoredWorkspaceSchema = z.strictObject({
 
 const StoredProjectSchema = z.strictObject({
   projectId: z.string(),
+  parentProjectId: z.string().nullable().optional(),
   projectKey: z.string().optional(),
   projectDisplayName: z.string(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
   projectIconRevision: z.string().optional(),
   projectRootPath: z.string(),
+  projectSourceDirectory: z.string().optional(),
+  projectDirectoryless: z.boolean().optional(),
   projectKind: z.enum(["git", "non_git", "directory"]),
 });
 
@@ -561,6 +574,7 @@ function serializeAssistantMessageItem(
     kind: item.kind,
     ...(item.messageId ? { messageId: item.messageId } : {}),
     ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+    ...(item.turnChanges ? { turnChanges: item.turnChanges } : {}),
     text: item.text,
   };
 }
@@ -744,6 +758,7 @@ function deserializeBuiltinTimelineItem(
         kind: item.kind,
         ...(item.messageId ? { messageId: item.messageId } : {}),
         ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+        ...(item.turnChanges ? { turnChanges: item.turnChanges } : {}),
         text: item.text,
       };
     case "thought":
@@ -948,12 +963,19 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
 function serializeProject(project: ProjectDescriptor): StoredProject {
   return {
     projectId: project.projectId,
+    ...(project.parentProjectId !== undefined ? { parentProjectId: project.parentProjectId } : {}),
     ...(project.projectKey ? { projectKey: project.projectKey } : {}),
     projectDisplayName: project.projectDisplayName,
     projectCustomName: project.projectCustomName,
     projectCustomIconRevision: project.projectCustomIconRevision ?? null,
     projectIconRevision: project.projectIconRevision,
     projectRootPath: project.projectRootPath,
+    ...(project.projectSourceDirectory !== undefined
+      ? { projectSourceDirectory: project.projectSourceDirectory }
+      : {}),
+    ...(project.projectDirectoryless !== undefined
+      ? { projectDirectoryless: project.projectDirectoryless }
+      : {}),
     projectKind: project.projectKind,
   };
 }

@@ -15,6 +15,27 @@ import {
 import { withOutput, toCommandError, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
+import { resolveCliVersion } from "../../version.js";
+import { selectObservedRelayStatus, selectRelayStatus } from "./relay-status.js";
+
+export { selectRelayStatus } from "./relay-status.js";
+
+export interface StatusObservationDependencies {
+  readDaemonInstance: typeof readDaemonInstance;
+  connectToDaemon(
+    options: Parameters<typeof connectToDaemon>[0],
+  ): Promise<
+    Pick<
+      Awaited<ReturnType<typeof connectToDaemon>>,
+      "getDaemonStatus" | "getLastServerInfoMessage" | "isConnected" | "close"
+    >
+  >;
+}
+
+const statusObservationDependencies: StatusObservationDependencies = {
+  readDaemonInstance,
+  connectToDaemon,
+};
 
 function getMainListenAddress(listen: string): string {
   const isSocketPath =
@@ -26,44 +47,38 @@ function getMainListenAddress(listen: string): string {
   return isSocketPath ? listen : listen.split(",", 1)[0].trim();
 }
 
-export function daemonStatusCommand(): Command {
+export function daemonStatusCommand(
+  runStatus: typeof runStatusCommand = runStatusCommand,
+): Command {
   return addJsonAndDaemonHostOptions(
     new Command("status").description("Observe the selected daemon and its published endpoint"),
-  ).action(withOutput(runStatusCommand));
+  ).action(
+    withOutput<Record<string, unknown>, []>((options, command) => runStatus(options, command)),
+  );
 }
 
-export function selectRelayStatus(input: {
-  persisted: {
-    enabled: boolean;
-    endpoint?: string | null;
-    publicEndpoint?: string | null;
-    publicUseTls?: boolean;
-  };
-  live?: {
-    enabled: boolean;
-    endpoint?: string | null;
-    publicEndpoint?: string | null;
-    publicUseTls?: boolean;
-  };
-}): string {
-  const relay = input.live ?? input.persisted;
-  if (!relay.enabled) return "disabled";
-  const endpoint = relay.publicEndpoint ?? relay.endpoint;
-  return endpoint ? `${relay.publicUseTls ? "wss" : "ws"}://${endpoint}` : "LAN Relay enabled";
-}
-
-export async function runStatusCommand(options: CommandOptions, _command: Command) {
+export async function runStatusCommand(
+  options: CommandOptions,
+  _command: Command,
+  dependencies: StatusObservationDependencies = statusObservationDependencies,
+) {
   const target = options.daemonTarget;
-  const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
+  const instance =
+    target.kind === "instance" ? await dependencies.readDaemonInstance(target.home) : null;
   const local =
     target.kind === "instance"
       ? localStatus(target.home, instance)
       : { host: describeDaemonTarget(target) };
   const observed =
     target.kind === "endpoint" || instance?.listen
-      ? await probeDaemonStatus(target, instance, local)
+      ? await probeDaemonStatus(target, instance, local, dependencies)
       : { connectedDaemon: "not_probed" };
-  const data: Record<string, unknown> = { ...local, ...observed };
+  const data: Record<string, unknown> = {
+    cliNode: process.execPath,
+    cliVersion: resolveCliVersion(),
+    ...local,
+    ...observed,
+  };
   return {
     type: "single" as const,
     data,
@@ -86,14 +101,19 @@ async function probeDaemonStatus(
   target: DaemonTarget,
   instance: Awaited<ReturnType<typeof readDaemonInstance>>,
   local: Record<string, unknown>,
+  dependencies: StatusObservationDependencies,
 ) {
   const timeout = defaultConnectTimeout(target, 1_500);
   let connectedDaemon = "unreachable";
   let note: string | undefined;
   let live: Record<string, unknown> = {};
-  let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
+  let client: Awaited<ReturnType<StatusObservationDependencies["connectToDaemon"]>> | undefined;
   try {
-    client = await connectToDaemon({ target, instance: instance ?? undefined, timeout });
+    client = await dependencies.connectToDaemon({
+      target,
+      instance: instance ?? undefined,
+      timeout,
+    });
   } catch (error) {
     const failure = buildDaemonConnectionCommandError({ target, error });
     if (target.kind === "endpoint") throw failure;
@@ -108,7 +128,8 @@ async function probeDaemonStatus(
       requestError = error;
       return null;
     });
-    const current = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
+    const current =
+      target.kind === "instance" ? await dependencies.readDaemonInstance(target.home) : null;
     if (instance && (!current || !isSameDaemonInstance(instance, current)))
       throw new DaemonInstanceError(
         "DAEMON_REPLACED",
@@ -135,6 +156,7 @@ async function probeDaemonStatus(
         daemonNode: status.nodePath,
         providers: status.providers,
         relay: status.relay,
+        relayStatus: selectObservedRelayStatus(status.relay, local.relayStatus),
         tailscale: status.tailscale,
         extraListeners: status.extraListeners,
         ...(status.terminalsUnavailable ? { terminals: status.terminalsUnavailable } : {}),
@@ -164,6 +186,15 @@ function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemo
     localDaemon: resolveLocalDaemonState(instance),
     desktopManaged: instance?.desktopManaged === true,
     logPath: daemonLogPath(home),
+    relayStatus: selectRelayStatus({
+      persisted: {
+        enabled: config.relayEnabled ?? false,
+        endpoint: config.relayEndpoint,
+        publicEndpoint: config.relayPublicEndpoint,
+        useTls: config.relayUseTls,
+        publicUseTls: config.relayPublicUseTls,
+      },
+    }),
   };
 }
 

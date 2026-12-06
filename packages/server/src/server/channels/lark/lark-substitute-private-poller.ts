@@ -34,6 +34,7 @@ interface LarkSubstitutePrivatePollerAdapter extends Pick<
 
 export interface LarkPrivateSubstituteReplyPreparationInput {
   botId: string;
+  botAppId?: string;
   modeId: string;
   taskId?: string;
   matchedMode: MatchedLarkSubstituteMode;
@@ -492,6 +493,7 @@ export class LarkSubstitutePrivatePoller {
     try {
       prepared = await this.options.prepareReply({
         botId: mode.botId,
+        botAppId: config.appId,
         modeId: mode.id,
         ...(taskId ? { taskId } : {}),
         matchedMode,

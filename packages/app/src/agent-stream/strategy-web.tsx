@@ -692,7 +692,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       return null;
     }
     const bottomAnchorSettled =
-      !followOutputRef.current || isScrollContainerNearBottom(scrollContainer);
+      (!hasRouteBottomAnchorRequest || routeBottomAnchorSettledRef.current) &&
+      (!followOutputRef.current || isScrollContainerNearBottom(scrollContainer));
     const isUnderfilled =
       (rowsHostRef.current?.getBoundingClientRect().height ?? 0) +
         (auxiliaryRef.current?.getBoundingClientRect().height ?? 0) <
@@ -926,7 +927,22 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       getIsActive: () => isActiveRef.current,
       getIsReady: () => activationReadyRef.current,
       getShouldFollowOutput: () => followOutputRef.current,
-      getHasPendingMeasurements: () => deferredLayoutFrameRef.current !== null,
+      getHasPendingMeasurements: () => {
+        if (deferredLayoutFrameRef.current !== null) return true;
+        const virtualizer = rowVirtualizerRef.current;
+        for (const element of contentRef.current?.querySelectorAll<HTMLElement>(
+          "[data-history-row-id][data-index]",
+        ) ?? []) {
+          const measurement = virtualizer?.measurementsCache[Number(element.dataset.index)];
+          if (
+            !virtualizer ||
+            !measurement ||
+            measurement.size !== measureVirtualElement(element, undefined, virtualizer)
+          )
+            return true;
+        }
+        return false;
+      },
       getGeometry: () => {
         const scrollContainer = scrollContainerRef.current;
         if (!scrollContainer) {

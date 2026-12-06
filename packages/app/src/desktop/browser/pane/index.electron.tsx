@@ -64,6 +64,7 @@ import {
   RESPONSIVE_BROWSER_VIEWPORT,
   useBrowserStore,
 } from "@/desktop/browser/store";
+import { getBrowserProfilePartition } from "@/desktop/browser/profiles";
 import {
   applyInactiveBrowserWebviewViewport,
   prepareBrowserWebview,
@@ -599,6 +600,7 @@ export function BrowserPane({
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const browser = useBrowserStore((state) => state.browsersById[browserId] ?? null);
+  const profilePartition = getBrowserProfilePartition(browser?.profileSlug ?? "default");
   const updateBrowser = useBrowserStore((state) => state.updateBrowser);
   const setBrowserViewport = useBrowserStore((state) => state.setBrowserViewport);
   const browserViewport = browser?.viewport ?? RESPONSIVE_BROWSER_VIEWPORT;
@@ -612,12 +614,14 @@ export function BrowserPane({
     browserId: string;
     serverId: string;
     workspaceId: string;
+    partition: string;
     profile: BrowserWebviewProfileHost;
   } | null>(null);
   const profileHost =
     egress?.browserId === browserId &&
     egress.serverId === serverId &&
-    egress.workspaceId === workspaceId
+    egress.workspaceId === workspaceId &&
+    egress.partition === profilePartition
       ? egress.profile
       : null;
   const webviewHostRef = useRef<HTMLDivElement | null>(null);
@@ -736,9 +740,15 @@ export function BrowserPane({
   useEffect(() => {
     if (!isElectronRuntime()) return;
     let active = true;
-    void prepareBrowserWorkspaceEgress({ browserId, serverId, workspaceId }).then(
+    void prepareBrowserWorkspaceEgress({
+      browserId,
+      serverId,
+      workspaceId,
+      partition: profilePartition,
+    }).then(
       (profile) => {
-        if (active) setEgress({ browserId, serverId, workspaceId, profile });
+        if (active)
+          setEgress({ browserId, serverId, workspaceId, partition: profilePartition, profile });
         return undefined;
       },
       (error: unknown) => {
@@ -753,7 +763,7 @@ export function BrowserPane({
     return () => {
       active = false;
     };
-  }, [browserId, serverId, workspaceId, updateBrowser]);
+  }, [browserId, serverId, workspaceId, profilePartition, updateBrowser]);
 
   useEffect(() => {
     if (!isElectronRuntime() || !profileHost) {
@@ -772,7 +782,14 @@ export function BrowserPane({
       initialUrlRef.current,
       browserErrorLabelsRef.current,
     );
-    const residentWebview = takeResidentBrowserWebview(browserId) as ElectronWebview | null;
+    let residentWebview = takeResidentBrowserWebview(browserId) as ElectronWebview | null;
+    if (
+      residentWebview &&
+      residentWebview.getAttribute("partition") !== profileHost.profilePartition
+    ) {
+      removeResidentBrowserWebview(browserId);
+      residentWebview = null;
+    }
     const webview = residentWebview ?? (document.createElement("webview") as ElectronWebview);
     webviewRef.current = webview;
     if (!residentWebview) {

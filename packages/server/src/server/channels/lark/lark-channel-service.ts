@@ -136,6 +136,8 @@ import {
 import { createLarkSubstituteScanDispatchOptions } from "./lark-substitute-scan-dispatch.js";
 import { getLarkSubstituteTaskSource } from "./lark-substitute-task-source.js";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
+import { createLarkAgentBotLabels, hasLarkAgentBotBinding } from "./lark-agent-bot-binding.js";
+import { requireLarkTaskBotIdentity } from "./lark-task-bot-identity.js";
 import {
   isLarkBotAuthoredMessage,
   isLarkMessageFromCurrentBot,
@@ -1739,13 +1741,43 @@ export class LarkChannelService {
     return taskIds.filter((taskId) => modeTaskIds.has(taskId));
   }
 
+  private substituteTaskBotAppId(taskId: string, fallback?: string | null): string | undefined {
+    return this.substituteTaskStore.getDeliveryAuthority(taskId)?.appId ?? fallback ?? undefined;
+  }
+
+  private requireSubstituteTaskBot(taskId: string, botId: string, botAppId?: string | null) {
+    const task = this.substituteTaskStore.get(taskId);
+    if (!task) throw new Error("替身任务不存在");
+    return requireLarkTaskBotIdentity({
+      task: {
+        botId: task.botId,
+        botAppId: this.substituteTaskBotAppId(taskId, botAppId),
+      },
+      configuredBotId: this.substituteModeStore.get(task.modeId)?.botId ?? botId,
+      bot: this.store.getBot(botId),
+    });
+  }
+
   private async executeSubstituteTaskRetry(task: LarkSubstituteTask): Promise<void> {
     const current = this.substituteTaskStore.get(task.id);
     if (!current || current.status !== "pending") return;
     const mode = this.substituteModeStore.get(task.modeId);
     if (!mode) throw new Error("替身模式不存在");
     if (!mode.enabled) throw new Error("替身模式已停用，无法重试任务");
+    const storedBot = requireLarkTaskBotIdentity({
+      task: {
+        botId: task.botId,
+        botAppId: this.substituteTaskStore.getDeliveryAuthority(task.id)?.appId,
+      },
+      configuredBotId: mode.botId,
+      bot: this.store.getBot(task.botId),
+    });
     await this.substituteTaskStore.markRunning(task.id, new Date().toISOString());
+    requireLarkTaskBotIdentity({
+      task: { botId: task.botId, botAppId: storedBot.config.appId ?? undefined },
+      configuredBotId: this.substituteModeStore.get(task.modeId)?.botId ?? mode.botId,
+      bot: this.store.getBot(task.botId),
+    });
 
     if (isLarkSubstituteOperationalFailure(task)) {
       await this.retrySubstituteOperationalFailure(mode, task);
@@ -1757,8 +1789,6 @@ export class LarkChannelService {
       return;
     }
 
-    const storedBot = this.store.getBot(task.botId);
-    if (!storedBot) throw new Error("替身绑定的飞书机器人不存在");
     const rawMessage =
       task.source === "group_listener"
         ? await this.readGroupSubstituteTaskMessage(storedBot.config, task.messageId)
@@ -1810,7 +1840,15 @@ export class LarkChannelService {
       const bot = this.store.getBot(task.botId);
       if (!mode?.enabled || !bot?.config.enabled) continue;
       try {
-        const raw = await this.readGroupSubstituteTaskMessage(bot.config, task.messageId);
+        const originalBot = requireLarkTaskBotIdentity({
+          task: {
+            botId: task.botId,
+            botAppId: this.substituteTaskStore.getDeliveryAuthority(task.id)?.appId,
+          },
+          configuredBotId: mode.botId,
+          bot,
+        });
+        const raw = await this.readGroupSubstituteTaskMessage(originalBot.config, task.messageId);
         const event = normalizeLarkApiMessage(raw, task.chatId);
         if (!event) throw new Error("原群 @ 消息无法解析");
         await this.handleIncomingEvent(
@@ -1937,6 +1975,7 @@ export class LarkChannelService {
     event: NormalizedLarkMessageEvent,
     internal: LarkIncomingEventInternalOptions = {},
   ): Promise<void> {
+    if (internal.substituteTaskId) this.requireSubstituteTaskBot(internal.substituteTaskId, botId);
     const prepared = await this.prepareIncomingEvent(botId, event, internal);
     if (!prepared) return;
     const {
@@ -2048,6 +2087,8 @@ export class LarkChannelService {
         matchedMode,
         chatId: enrichedEvent.chatId,
       });
+      if (substituteTaskId)
+        this.requireSubstituteTaskBot(substituteTaskId, botId, effectiveConfig.appId);
       if (reusableAgent) {
         await this.relayToExistingAgent({
           botId,
@@ -2190,11 +2231,18 @@ export class LarkChannelService {
         input.event,
         input.matchedMode,
         createLarkSubstituteScanDispatchOptions(input.modeId),
+        input.botAppId ?? storedBot.config.appId,
       ));
     await this.substituteTaskStore.markRunning(taskId, new Date().toISOString());
     let pendingAgentId: string | null = null;
     let answerPromise: Promise<PreparedLarkPrivateSubstituteAnswer> | null = null;
     try {
+      const botAppId = this.substituteTaskBotAppId(
+        taskId,
+        input.botAppId ?? storedBot.config.appId,
+      );
+      const requireOriginalBot = () => this.requireSubstituteTaskBot(taskId, input.botId, botAppId);
+      requireOriginalBot();
       const config = withSubstituteModeTarget(storedBot.config, input.matchedMode);
       const trigger = createModeSubstituteTrigger(input.matchedMode, input.event);
       const participants: LarkMessageParticipants = {
@@ -2219,7 +2267,7 @@ export class LarkChannelService {
       });
       const target = this.resolveTarget(config, input.event, prompt, {
         channel: "lark",
-        "lark.botId": input.botId,
+        ...createLarkAgentBotLabels(requireOriginalBot()),
         "lark.chatId": input.event.chatId,
         "lark.threadId": "",
         "lark.userId": participants.userId,
@@ -2233,6 +2281,7 @@ export class LarkChannelService {
         input.matchedMode.mode,
         input.event.chatId,
       );
+      requireOriginalBot();
       let previousMessage: string | null = null;
       if (agentId) {
         previousMessage = await this.agentManager.getLastAssistantMessage(agentId);
@@ -2273,6 +2322,7 @@ export class LarkChannelService {
         await this.completeSubstituteTask(taskId, "skipped");
         return { kind: "skip" };
       }
+      requireOriginalBot();
       await sendPromptToAgent({
         agentManager: this.agentManager,
         agentMessages: this.agentMessages,
@@ -2422,6 +2472,7 @@ export class LarkChannelService {
           processorId: processor.id,
           processorName: processor.name,
           botId,
+          botAppId: bot.config.appId ?? undefined,
           source,
           chatId: event.chatId,
           chatName,
@@ -2491,8 +2542,11 @@ export class LarkChannelService {
     if (!current || current.status !== "pending") return null;
     const processor = this.groupMessageProcessorStore.get(task.processorId);
     if (!processor) return null;
-    const bot = this.store.getBot(processor.botId);
-    if (!bot) throw new Error("群消息处理器绑定的飞书机器人不存在");
+    const bot = requireLarkTaskBotIdentity({
+      task,
+      configuredBotId: processor.botId,
+      bot: this.store.getBot(task.botId),
+    });
     const chatName =
       this.findGroupMessageProcessorChatName(bot.config.appId, event.chatId) ?? task.chatName;
     const ruleInput = {
@@ -2616,7 +2670,7 @@ export class LarkChannelService {
     const targetConfig: StoredLarkChannelConfig = { ...bot.config, target: processor.target };
     const target = this.resolveTarget(targetConfig, event, prompt, {
       channel: "lark",
-      "lark.botId": processor.botId,
+      ...createLarkAgentBotLabels(bot),
       "lark.chatId": event.chatId,
       "lark.groupProcessorId": processor.id,
       "lark.groupProcessorTaskId": task.id,
@@ -2693,8 +2747,11 @@ export class LarkChannelService {
   private async retryGroupMessageProcessorTask(task: LarkGroupMessageProcessorTask): Promise<void> {
     const processor = this.groupMessageProcessorStore.get(task.processorId);
     if (!processor?.enabled) throw new Error("群消息处理器不存在或已停用");
-    const bot = this.store.getBot(task.botId);
-    if (!bot) throw new Error("群消息处理器绑定的飞书机器人不存在");
+    const bot = requireLarkTaskBotIdentity({
+      task,
+      configuredBotId: processor.botId,
+      bot: this.store.getBot(task.botId),
+    });
     const rawMessage = await this.adapter.getMessage(bot.config, task.messageId);
     const event = normalizeLarkApiMessage(rawMessage, task.chatId);
     if (!event) throw new Error("无法读取原始飞书群消息");
@@ -2922,7 +2979,13 @@ export class LarkChannelService {
     const substituteTaskId =
       internal.substituteTaskId ??
       (matchedMode
-        ? await this.enqueueSubstituteTask(botId, enrichedEvent, matchedMode, internal)
+        ? await this.enqueueSubstituteTask(
+            botId,
+            enrichedEvent,
+            matchedMode,
+            internal,
+            config.appId,
+          )
         : null);
     if (
       this.scheduleSubstituteModeReply(
@@ -3120,6 +3183,16 @@ export class LarkChannelService {
         const task = this.substituteTaskStore.get(substituteTaskId);
         if (!task || task.status !== "pending") return;
         try {
+          const currentMode = this.substituteModeStore.get(task.modeId);
+          if (!currentMode?.enabled) throw new Error("替身模式不存在或已停用");
+          const originalBot = requireLarkTaskBotIdentity({
+            task: {
+              botId: task.botId,
+              botAppId: this.substituteTaskStore.getDeliveryAuthority(task.id)?.appId,
+            },
+            configuredBotId: currentMode.botId,
+            bot: this.store.getBot(botId),
+          });
           let supplementalEvents = message.bufferedEvents;
           try {
             supplementalEvents = await collectLarkSubstituteMessageContext({
@@ -3127,7 +3200,12 @@ export class LarkChannelService {
               bufferedEvents: message.bufferedEvents,
               limits: getLarkSubstituteMessageContext(matchedMode.mode),
               listChatMessages: this.adapter.listChatMessages
-                ? async (window) => this.listChatMessages(botId, message.latestEvent.chatId, window)
+                ? async (window) =>
+                    this.listChatMessagesWithConfig(
+                      originalBot.config,
+                      message.latestEvent.chatId,
+                      window,
+                    )
                 : undefined,
             });
           } catch (error) {
@@ -3178,6 +3256,7 @@ export class LarkChannelService {
     event: NormalizedLarkMessageEvent,
     matchedMode: MatchedLarkSubstituteMode,
     internal: LarkIncomingEventInternalOptions,
+    appId: string | null,
   ): Promise<string> {
     const now = new Date();
     const delayMs = internal.bypassSubstituteDelay ? 0 : matchedMode.mode.delaySeconds * 1_000;
@@ -3198,7 +3277,6 @@ export class LarkChannelService {
       },
       now.toISOString(),
     );
-    const appId = this.store.getBot(botId)?.config.appId;
     if (appId)
       await this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
         appId,
@@ -3601,7 +3679,9 @@ export class LarkChannelService {
       },
     });
     if (!agentId) return null;
-    return (await this.agentStorage.get(agentId)) ? agentId : null;
+    const record = await this.agentStorage.get(agentId);
+    const bot = this.store.getBot(mode.botId);
+    return record && bot && hasLarkAgentBotBinding(record.labels ?? {}, bot) ? agentId : null;
   }
 
   private async resolveReusableSubstituteAgent(input: {
@@ -3609,7 +3689,18 @@ export class LarkChannelService {
     matchedMode: MatchedLarkSubstituteMode | null;
     chatId: string;
   }): Promise<ReusableLarkSubstituteAgent | null> {
-    if (input.existing) {
+    const existingBot = input.matchedMode ? this.store.getBot(input.matchedMode.mode.botId) : null;
+    const existingRecord =
+      input.existing && input.matchedMode
+        ? await this.agentStorage.get(input.existing.agentId)
+        : null;
+    if (
+      input.existing &&
+      (!input.matchedMode ||
+        (existingBot &&
+          existingRecord &&
+          hasLarkAgentBotBinding(existingRecord.labels ?? {}, existingBot)))
+    ) {
       return {
         agentId: input.existing.agentId,
         previousMentionAt: input.existing.lastInboundAt,
@@ -3820,7 +3911,7 @@ export class LarkChannelService {
     if (this.transport.sourceRevoked(invocationContext)) return;
     const baseLabels = {
       channel: "lark",
-      "lark.botId": input.botId,
+      ...createLarkAgentBotLabels({ id: input.botId, config: input.config }),
       "lark.chatId": input.event.chatId,
       "lark.threadId": input.threadId,
       "lark.userId": input.participants.userId,

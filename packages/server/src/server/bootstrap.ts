@@ -344,6 +344,7 @@ import {
 } from "./hub/relationship-remote.js";
 import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { LarkChannelStore } from "./channels/lark/lark-channel-store.js";
+import { withLarkAgentBotSessions } from "./channels/lark/lark-agent-bot-binding.js";
 import { OfficialLarkChannelClientAdapter } from "./channels/lark/lark-client-adapter.js";
 import { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { hasLarkTaskWorkspaceResources } from "./channels/lark/lark-task-workspace-resources.js";
@@ -1652,10 +1653,16 @@ async function assemblePaseoDaemon({
   const invocationUsage = createAgentInvocationAccounting(config.paseoHome, logger);
   const hasActiveVoiceTools = (agentId: string): boolean =>
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
+  const larkChannelStore = new LarkChannelStore({ paseoHome: config.paseoHome, logger });
+  await larkChannelStore.initialize();
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
     pluginLifecycle: pluginRuntime,
-    pluginSessions: pluginRuntime,
+    pluginSessions: withLarkAgentBotSessions(
+      pluginRuntime,
+      (botId) => larkChannelStore.getBot(botId),
+      (err) => logger.warn({ err }, "Failed to clean up Lark task CLI credentials"),
+    ),
     paseoHome: config.paseoHome,
     invocationAccounting: invocationUsage.accounting,
     clients: initialAgentManagerState.clients,
@@ -2298,11 +2305,6 @@ async function assemblePaseoDaemon({
       }),
   });
 
-  const larkChannelStore = new LarkChannelStore({
-    paseoHome: config.paseoHome,
-    logger,
-  });
-  await larkChannelStore.initialize();
   const bambooBotCredentialStore = new BambooBotCredentialStore(config.paseoHome);
   const bambooBotCredentialResolver = new BambooBotCredentialResolver(
     larkChannelStore,
@@ -3329,28 +3331,98 @@ async function assemblePaseoDaemon({
       bambooTroubleshooterManager.start();
       argosTroubleshooterManager.start();
     } catch (error) {
+      const cleanupErrors: unknown[] = [];
+      const cleanup = async (label: string, run: () => unknown) => {
+        try {
+          await run();
+        } catch (cleanupError) {
+          cleanupErrors.push(new Error(label, { cause: cleanupError }));
+        }
+      };
+      // A failed start owns the assembled resources too; one release must not block the rest.
       localCredential = null;
-      await deleteLocalCredential(config.paseoHome);
-      unsubscribePluginProviders();
-      unsubscribeObservedUsage();
-      await agentProviderRuntime.shutdown().catch(() => undefined);
-      await listeners.stop();
-      await loopbackAgentEndpoint?.stop();
-      await argosTroubleshooterManager?.stop().catch(() => undefined);
-      await bambooTroubleshooterManager?.stop().catch(() => undefined);
-      await projectLarkContextService.stop().catch(() => undefined);
-      await pluginService.stopAllPlugins().catch(() => undefined);
-      await pluginHttpServiceManager.stop().catch(() => undefined);
-      detachProjectHttpPolicyListener();
-      await projectEgressProxyServer.stop().catch(() => undefined);
-      await serviceProxy.stopStandalone().catch(() => undefined);
-      if (mainStarted) {
-        httpServer.closeAllConnections();
-        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await cleanup("freeze websocket ingress", () => wsServer?.prepareForShutdown());
+      await cleanup("freeze agent registration", () => agentManager.prepareForShutdown());
+      clearInterval(idleAgentCollectionTimer);
+      await cleanup("finish idle agent collection", () => inFlightIdleAgentCollection);
+      await cleanup("unsubscribe idle runtime config", unsubscribeIdleRuntimeCleanup);
+      await cleanup("close idle runtime cleanup", () => idleRuntimeCleanup.close());
+      await cleanup("close change request watches", () => changeRequestWatches.close());
+      await cleanup("close finish subscriptions", () => finishSubscriptions.close());
+      await cleanup("close agent message dispatches", () =>
+        withTimeout({
+          promise: wsServer?.agentMessages.close() ?? Promise.resolve(),
+          timeoutMs: 5_000,
+          label: "finish failed-start agent message dispatches",
+        }),
+      );
+      await cleanup("delete local credential", () => deleteLocalCredential(config.paseoHome));
+      await cleanup("unsubscribe plugin providers", unsubscribePluginProviders);
+      await cleanup("unsubscribe observed usage", unsubscribeObservedUsage);
+      await cleanup("unsubscribe service tunnel status", unsubscribeServiceTunnelStatus);
+      await cleanup("stop listeners", () => listeners.stop());
+      await cleanup("dispose memory workspace index", () => memoryWorkspaceProjectIndex.dispose());
+      await cleanup("stop memory service", () => memoryService.stop());
+      await cleanup("stop hub relationships", () => hubRelationships.stop());
+      await cleanup("stop project index", () => projectIndexService.stop());
+      await cleanup("dispose workspace reconciliation", () => workspaceReconciliation.dispose());
+      await cleanup(
+        "unsubscribe workspace archive lifecycle",
+        unsubscribeWorkspaceArchiveLifecycle,
+      );
+      await cleanup("stop Argos manager", () => argosTroubleshooterManager?.stop());
+      await cleanup("stop Bamboo manager", () => bambooTroubleshooterManager?.stop());
+      await cleanup("stop project Lark context", () => projectLarkContextService.stop());
+      await cleanup("stop Lark channel", () => larkChannelService.stop());
+      await cleanup("stop script health monitor", () => scriptHealthMonitor.stop());
+      await cleanup("close agents", () => closeAllAgents(logger, agentManager));
+      await cleanup("stop invocation usage", () => invocationUsage.stop());
+      await cleanup("detach agent storage persistence", detachAgentStoragePersistence);
+      await cleanup("flush agent storage", () => agentStorage.flush());
+      await cleanup("shutdown agent providers", () => agentProviderRuntime.shutdown());
+      await cleanup("close service tunnels", () => tunnelManager.closeAll());
+      await cleanup("detach terminal worker", () =>
+        terminalWorker.detach({ afterPendingRequests: true }),
+      );
+      await cleanup("stop speech service", () => speechService.stop());
+      await cleanup("stop plugins", () => pluginService.stopAllPlugins());
+      await cleanup("stop plugin HTTP services", () => pluginHttpServiceManager.stop());
+      await cleanup("detach project HTTP policy", detachProjectHttpPolicyListener);
+      await cleanup("stop project egress proxy", () => projectEgressProxyServer.stop());
+      await cleanup("stop workflows", () => workflowService.stop());
+      await cleanup("stop schedules", () => scheduleService.stop());
+      relayReconcileStopped = true;
+      await cleanup("unsubscribe relay config", () => disposeRelayConfigListener?.());
+      disposeRelayConfigListener = null;
+      relayReconcileGeneration += 1;
+      await cleanup("finish relay reconciliation", () => relayReconcileQueue);
+      for (const controller of relayTransports.values()) {
+        await cleanup("stop relay transport", () => controller.stop());
       }
-      await wsServer?.agentMessages.close().catch(() => undefined);
-      await timeline.close();
-      database.close();
+      relayTransports.clear();
+      await cleanup("stop local relay", () => localRelayServer?.stop());
+      localRelayServer = null;
+      await cleanup("close websocket server", () => wsServer?.close());
+      await cleanup("dispose forge resolver", () => forgeResolver.dispose());
+      await cleanup("stop loopback agent endpoint", () => loopbackAgentEndpoint?.stop());
+      await cleanup("stop standalone service proxy", () => serviceProxy.stopStandalone());
+      if (mainStarted) {
+        await cleanup("close HTTP server", async () => {
+          httpServer.closeAllConnections();
+          await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+          if (listenTarget.type === "socket" && existsSync(listenTarget.path)) {
+            unlinkSync(listenTarget.path);
+          }
+        });
+      }
+      await cleanup("close timeline", () => timeline.close());
+      await cleanup("close database", () => database.close());
+      if (cleanupErrors.length > 0) {
+        logger.warn(
+          { err: new AggregateError(cleanupErrors, "Failed-start cleanup errors") },
+          "Failed-start cleanup encountered errors",
+        );
+      }
       throw error;
     }
   };

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import pino from "pino";
 import { ProjectConfigSession, type ProjectConfigSessionHost } from "./project-config-session.js";
 import type { PersistedProjectRecord } from "../../workspace-registry.js";
 import type { SessionOutboundMessage } from "../../messages.js";
+import type { PaseoConfigRaw } from "@getpaseo/protocol/paseo-config-schema";
 import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
 
 const tempDirs: string[] = [];
@@ -20,6 +22,32 @@ function makeRoot(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "project-config-session-test-")));
   tempDirs.push(root);
   return root;
+}
+
+function makeGitRepo(config?: PaseoConfigRaw): string {
+  const repoRoot = makeRoot();
+  if (config) writeFileSync(join(repoRoot, "paseo.json"), JSON.stringify(config));
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot });
+  if (config) execFileSync("git", ["add", "paseo.json"], { cwd: repoRoot });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@test.com",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "fixture",
+    ],
+    { cwd: repoRoot },
+  );
+  return repoRoot;
 }
 
 function projectRecord(rootPath: string, archivedAt: string | null = null): PersistedProjectRecord {
@@ -59,6 +87,97 @@ function makeSubsystem(records: PersistedProjectRecord[]) {
 }
 
 describe("ProjectConfigSession", () => {
+  test.each([false, true])(
+    "read reports uncommitted setup changes in a directory repo: %s",
+    async (changed) => {
+      const config = { worktree: { setup: "npm ci" } };
+      const repoRoot = makeGitRepo(config);
+      if (changed) {
+        writeFileSync(
+          join(repoRoot, "paseo.json"),
+          JSON.stringify({ worktree: { setup: "npm install" } }),
+        );
+      }
+      const project = projectRecord(repoRoot);
+      const { subsystem, emitted } = makeSubsystem([project]);
+
+      await subsystem.handleReadProjectConfigRequest({
+        type: "read_project_config_request",
+        requestId: "read-setup-status",
+        repoRoot,
+        projectId: project.projectId,
+      });
+
+      expect(emitted[0]).toMatchObject({
+        type: "read_project_config_response",
+        payload: { ok: true, hasUncommittedWorktreeSetupChanges: changed },
+      });
+    },
+  );
+
+  test("write reports setup changes against the directory repo, not managed storage", async () => {
+    const repoRoot = makeGitRepo();
+    const project = projectRecord(repoRoot);
+    const { subsystem, emitted } = makeSubsystem([project]);
+
+    await subsystem.handleWriteProjectConfigRequest({
+      type: "write_project_config_request",
+      requestId: "write-setup-status",
+      repoRoot,
+      projectId: project.projectId,
+      config: { worktree: { setup: "npm ci" } },
+      expectedRevision: null,
+    });
+
+    expect(emitted[0]).toMatchObject({
+      type: "write_project_config_response",
+      payload: { ok: true, hasUncommittedWorktreeSetupChanges: true },
+    });
+
+    await subsystem.handleWriteProjectConfigRequest({
+      type: "write_project_config_request",
+      requestId: "write-multiple-setup-status",
+      repoRoot,
+      projectId: project.projectId,
+      config: {
+        project: { directoryMode: "multiple", directories: { project: [repoRoot] } },
+        worktree: { setup: "npm ci" },
+      },
+      expectedRevision:
+        emitted[0]?.type === "write_project_config_response" && emitted[0].payload.ok
+          ? emitted[0].payload.revision
+          : null,
+    });
+    expect(emitted[1]).toMatchObject({
+      type: "write_project_config_response",
+      payload: { ok: true },
+    });
+    if (emitted[1]?.type !== "write_project_config_response") throw new Error("Missing response");
+    expect(emitted[1].payload).not.toHaveProperty("hasUncommittedWorktreeSetupChanges");
+  });
+
+  test("read omits optional setup status when HEAD evidence is unavailable", async () => {
+    const repoRoot = makeRoot();
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot });
+    writeFileSync(join(repoRoot, "paseo.json"), JSON.stringify({ worktree: { setup: "npm ci" } }));
+    const project = projectRecord(repoRoot);
+    const { subsystem, emitted } = makeSubsystem([project]);
+
+    await subsystem.handleReadProjectConfigRequest({
+      type: "read_project_config_request",
+      requestId: "read-unborn",
+      repoRoot,
+      projectId: project.projectId,
+    });
+
+    expect(emitted[0]).toMatchObject({
+      type: "read_project_config_response",
+      payload: { ok: true, config: { worktree: { setup: "npm ci" } } },
+    });
+    if (emitted[0]?.type !== "read_project_config_response") throw new Error("Missing response");
+    expect(emitted[0].payload).not.toHaveProperty("hasUncommittedWorktreeSetupChanges");
+  });
+
   test("read resolves a known root despite a trailing slash and returns the raw config + revision", async () => {
     const repoRoot = makeRoot();
     writeFileSync(join(repoRoot, "paseo.json"), JSON.stringify({ worktree: { setup: "npm ci" } }));

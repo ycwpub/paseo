@@ -23,7 +23,7 @@ import {
   resolveScheduleTitle,
   scheduleProductName,
 } from "@/utils/schedule-format";
-import { formatTimeAgo } from "@/utils/time";
+import { useTimeAgo } from "@/hooks/use-time-ago";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 
 // Themed lucide wrappers — module-scope so only the icon re-renders on theme
@@ -104,11 +104,13 @@ function buildMeta(
   state: ScheduleDerivedState,
   serverName: string | undefined,
   singleHost: boolean,
+  createdAgo: string,
+  lastRunAgo: string,
 ): string {
   const parts = [
     formatCadence(schedule.cadence),
-    `创建于 ${formatTimeAgo(new Date(schedule.createdAt))}`,
-    schedule.lastRunAt ? `上次运行 ${formatTimeAgo(new Date(schedule.lastRunAt))}` : "从未运行",
+    `创建于 ${createdAgo}`,
+    schedule.lastRunAt ? `上次运行 ${lastRunAgo}` : "从未运行",
   ];
   if (state === "active") {
     const next = formatNextRun(schedule.nextRunAt);
@@ -120,6 +122,21 @@ function buildMeta(
     parts.unshift(serverName);
   }
   return parts.join(" · ");
+}
+
+function ScheduleMeta({
+  schedule,
+  state,
+  serverName,
+  singleHost,
+}: Pick<ScheduleRowProps, "schedule" | "state" | "serverName" | "singleHost">): ReactElement {
+  const createdAgo = useTimeAgo(new Date(schedule.createdAt));
+  const lastRunAgo = useTimeAgo(schedule.lastRunAt ? new Date(schedule.lastRunAt) : null);
+  return (
+    <Text style={settingsStyles.rowHint} numberOfLines={1}>
+      {buildMeta(schedule, state, serverName, singleHost ?? false, createdAgo, lastRunAgo)}
+    </Text>
+  );
 }
 
 /** Small provider glyph. Reads the icon color off a StyleSheet object so the
@@ -172,7 +189,6 @@ export function ScheduleRow({
   const title = resolveScheduleTitle(schedule);
   const productName = scheduleProductName(schedule);
   const badge = stateBadge(state);
-  const meta = buildMeta(schedule, state, serverName, singleHost ?? false);
   const isRunnable = isRunnableSchedule(schedule);
   const canRun = isRunnable && (state === "active" || state === "paused");
   const canResume =
@@ -213,9 +229,12 @@ export function ScheduleRow({
             <Text style={styles.target} numberOfLines={1}>
               {targetLabel}
             </Text>
-            <Text style={settingsStyles.rowHint} numberOfLines={1}>
-              {meta}
-            </Text>
+            <ScheduleMeta
+              schedule={schedule}
+              state={state}
+              serverName={serverName}
+              singleHost={singleHost}
+            />
           </View>
         </View>
 

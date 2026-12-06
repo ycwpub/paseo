@@ -1103,6 +1103,8 @@ export class VoiceAssistantWebSocketServer {
       updateProviderRegistry: (state) => this.agentManager.updateProviderRegistry(state),
     });
     const unsubscribeChange = this.daemonConfigStore.onChange((config) => {
+      // Raw TCP cannot enforce workspace-bound HTTP policy.
+      if (config.externalProxy.enabled) this.networkTunnel.close();
       if (!config.clientAccess.requireApproval) {
         void this.acceptPendingClientAdmissions().catch((error) => {
           this.logger.warn({ err: error }, "Failed to accept pending client admissions");
@@ -2121,6 +2123,9 @@ export class VoiceAssistantWebSocketServer {
       },
       createNetworkTunnelTicket: (permissions) => {
         if (!connection) throw new Error("Session connection is not initialized");
+        if (this.daemonConfigStore.get().externalProxy.enabled) {
+          throw new Error("Raw network tunnels are unavailable under Host outbound policy");
+        }
         return this.networkTunnel.createTicket({
           principalId: connection.principalId,
           permissions,
@@ -2813,7 +2818,7 @@ export class VoiceAssistantWebSocketServer {
         usageSources: true,
         usageSetting: true,
         daemonPasswordManagement: true,
-        networkTunnel: true,
+        networkTunnel: !this.daemonConfigStore.get().externalProxy.enabled,
         relayProtectedSecurity: true,
         connectedHosts: true,
         hostMultiplexing: true,
@@ -2878,7 +2883,7 @@ export class VoiceAssistantWebSocketServer {
         fsEntryDuplicate: true,
         checkoutDiscardChanges: true,
         checkoutDiffAll: true,
-        routedNetworkTunnel: true,
+        routedNetworkTunnel: !this.daemonConfigStore.get().externalProxy.enabled,
         providerShownModels: true,
         uploadedImageAttachments: true,
         cliToolCatalog: true,
@@ -3870,6 +3875,13 @@ export class VoiceAssistantWebSocketServer {
     this.clearPendingConnection(ws);
     this.socketIdentities.delete(ws);
     this.applicationSocketLease.release(ws);
+    if (this.daemonConfigStore.get().externalProxy.enabled) {
+      this.rejectTunnelHello(ws, {
+        code: "policy_denied",
+        message: "Raw network tunnels are unavailable under Host outbound policy",
+      });
+      return;
+    }
     const ticket = this.networkTunnel.redeemTicket(message.ticket);
     const admittedPermissions = pending.admission?.permissions;
     if (
@@ -3880,10 +3892,7 @@ export class VoiceAssistantWebSocketServer {
       const error = ticket
         ? { code: "unauthorized", message: "Principal is not authorized to open network tunnels" }
         : { code: "invalid_ticket", message: "Tunnel ticket is invalid, expired, or already used" };
-      const close = () => ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, error.message);
-      const sent = ws.send(JSON.stringify({ type: "tunnel_error", ...error }));
-      if (sent) void sent.catch(() => undefined).finally(close);
-      else close();
+      this.rejectTunnelHello(ws, error);
       return;
     }
     // Mark handed off synchronously before attaching TunnelSession so subsequent
@@ -3896,6 +3905,13 @@ export class VoiceAssistantWebSocketServer {
       sessionId: ticket.sessionId,
       logger: pending.connectionLogger,
     });
+  }
+
+  private rejectTunnelHello(ws: WebSocketLike, error: { code: string; message: string }): void {
+    const close = () => ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, error.message);
+    const sent = ws.send(JSON.stringify({ type: "tunnel_error", ...error }));
+    if (sent) void sent.catch(() => undefined).finally(close);
+    else close();
   }
 
   private handleRawMessage(

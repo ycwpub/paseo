@@ -48,11 +48,14 @@ export interface TimelineReplica {
   catchUpSettled(agentId: string): void;
   /** Forgets a released chat's cached range, so showing it again reads the cache afresh. */
   release(agentId: string): void;
+  dispose?(): void;
 }
 
 class TimelineReplicaOwner implements TimelineReplica {
   private readonly cachedRanges = new Map<string, AgentTimelineCursorState>();
   private readonly preparations = new Map<string, Promise<void>>();
+  private readonly preparationTokens = new Map<string, object>();
+  private disposed = false;
   // A cache read in flight still carries the turn as it was saved. Once the catch-up has
   // settled, that turn must not come back with the cached messages.
   private readonly settledDuringPreparation = new Set<string>();
@@ -64,6 +67,7 @@ class TimelineReplicaOwner implements TimelineReplica {
   ) {}
 
   async prepare(agentId: string): Promise<void> {
+    if (this.disposed) return;
     const existing = this.preparations.get(agentId);
     if (existing) return existing;
     const timeline = selectAgentTimelineState(
@@ -75,8 +79,17 @@ class TimelineReplicaOwner implements TimelineReplica {
     if (timeline.status !== "cold" && this.cachedRanges.has(agentId)) {
       return;
     }
-    const preparation = this.load(agentId).finally(() => {
-      if (this.preparations.get(agentId) === preparation) {
+    const token = {};
+    this.preparationTokens.set(agentId, token);
+    const clientGeneration = useSessionStore.getState().sessions[this.serverId]?.clientGeneration;
+    const isCurrent = () =>
+      !this.disposed &&
+      this.preparationTokens.get(agentId) === token &&
+      clientGeneration !== undefined &&
+      useSessionStore.getState().sessions[this.serverId]?.clientGeneration === clientGeneration;
+    const preparation = this.load(agentId, isCurrent).finally(() => {
+      if (this.preparationTokens.get(agentId) === token) {
+        this.preparationTokens.delete(agentId);
         this.preparations.delete(agentId);
         this.settledDuringPreparation.delete(agentId);
       }
@@ -85,15 +98,20 @@ class TimelineReplicaOwner implements TimelineReplica {
     return preparation;
   }
 
-  private async load(agentId: string): Promise<void> {
+  private async load(agentId: string, isCurrent: () => boolean): Promise<void> {
     const stored = await restoreCachedTimelineFirst({
       serverId: this.serverId,
       agentId,
       storage: this.storage,
       prepareAgent: this.prepareAgent,
       isTurnSettled: () => this.settledDuringPreparation.has(agentId),
-    }).finally(() => useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId));
-    if (!stored) return;
+      isCurrent,
+    }).finally(() => {
+      if (isCurrent()) {
+        useSessionStore.getState().markCachedTimelineRestored(this.serverId, agentId);
+      }
+    });
+    if (!stored || !isCurrent()) return;
     if (stored.range) {
       this.cachedRanges.set(agentId, stored.range);
     }
@@ -135,7 +153,18 @@ class TimelineReplicaOwner implements TimelineReplica {
   }
 
   release(agentId: string): void {
+    this.preparationTokens.delete(agentId);
+    this.preparations.delete(agentId);
     this.cachedRanges.delete(agentId);
+    this.settledDuringPreparation.delete(agentId);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.preparationTokens.clear();
+    this.preparations.clear();
+    this.cachedRanges.clear();
+    this.settledDuringPreparation.clear();
   }
 }
 
@@ -509,6 +538,8 @@ export function createViewedTimelineOwner(input: {
   ports: ViewedTimelineOwnerPorts;
 }): ViewedTimelineOwner {
   const forcedTailReplacements = new Set<string>();
+  const pendingPreparations = new Map<string, object>();
+  let disposed = false;
   const isArchived = (agentId: string) =>
     isAgentArchived(useSessionStore.getState().sessions[input.serverId], agentId);
   // Active chats stay resident while hidden so switching back needs no fetch. An archived
@@ -527,9 +558,15 @@ export function createViewedTimelineOwner(input: {
       }
     },
     prepare: async (agentId) => {
-      await input.replica.prepare(agentId);
+      const preparation = {};
+      pendingPreparations.set(agentId, preparation);
+      try {
+        await input.replica.prepare(agentId);
+      } finally {
+        if (pendingPreparations.get(agentId) === preparation) pendingPreparations.delete(agentId);
+      }
       // A cache read that lands after its archived chat was left paints a chat nobody shows.
-      releaseHiddenArchivedTimelines();
+      if (!disposed) releaseHiddenArchivedTimelines();
     },
     readCursor: (agentId) => input.replica.readCursor(agentId) ?? input.ports.readCursor(agentId),
     replaceDemandedAgentIds: input.replaceDemandedAgentIds,
@@ -618,9 +655,13 @@ export function createViewedTimelineOwner(input: {
       streamQueue.flushAgent(agentId);
     },
     dispose() {
+      disposed = true;
       stopObservingArchive();
       streamQueue.dispose({ flush: true });
       sync.dispose();
+      // The Host retains this replica across client and view-owner replacement.
+      for (const agentId of pendingPreparations.keys()) input.replica.release(agentId);
+      pendingPreparations.clear();
     },
   };
 }

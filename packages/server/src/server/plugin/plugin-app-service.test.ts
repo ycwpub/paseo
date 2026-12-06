@@ -30,13 +30,13 @@ describe("PluginAppService", () => {
         submit: async () => {
           throw new Error("unused");
         },
-        getJob: () => null,
-        listJobs: () => [],
+        getJob: async () => null,
+        listJobs: async () => [],
         updateJob: async () => null,
         deleteJob: async () => false,
         stop: async () => undefined,
       },
-      resolveApp: () => ({
+      resolveApp: async () => ({
         definition: {
           id: "dashboard",
           category: "Productivity",
@@ -50,7 +50,7 @@ describe("PluginAppService", () => {
         },
         pluginRoot: tempRoot!,
       }),
-      listHttpTargets: () => [{ pluginId: "processor-plugin", serviceName: "processor" }],
+      listHttpTargets: async () => [{ pluginId: "processor-plugin", serviceName: "processor" }],
       generate: async ({ prompt }) => ({
         message: `Created from: ${prompt}`,
         document: {
@@ -80,7 +80,7 @@ describe("PluginAppService", () => {
       now: () => new Date("2026-08-18T10:00:00.000Z"),
     });
 
-    const configured = service.configure({
+    const configured = await service.configure({
       pluginId: "ui-plugin",
       appId: "dashboard",
       projectId: "project-1",
@@ -108,17 +108,17 @@ describe("PluginAppService", () => {
         content: "Created from: Build a troubleshooting form",
       }),
     ]);
-    expect(service.get("ui-plugin", "dashboard", "project-1")).toEqual(generated);
+    expect(await service.get("ui-plugin", "dashboard", "project-1")).toEqual(generated);
     expect(generated.projectId).toBe("project-1");
-    expect(service.get("ui-plugin", "dashboard", "project-2")).toMatchObject({
+    expect(await service.get("ui-plugin", "dashboard", "project-2")).toMatchObject({
       projectId: "project-2",
       defaultAgent: null,
       document: null,
       conversation: [],
     });
-    expect(service.listProjects("ui-plugin", "dashboard")).toEqual([generated]);
-    expect(service.deleteProject("ui-plugin", "dashboard", "project-1")).toBe(true);
-    expect(service.listProjects("ui-plugin", "dashboard")).toEqual([]);
+    expect(await service.listProjects("ui-plugin", "dashboard")).toEqual([generated]);
+    expect(await service.deleteProject("ui-plugin", "dashboard", "project-1")).toBe(true);
+    expect(await service.listProjects("ui-plugin", "dashboard")).toEqual([]);
   });
 
   it("does not run Agent generation before the plugin project is saved", async () => {
@@ -135,17 +135,17 @@ describe("PluginAppService", () => {
         submit: async () => {
           throw new Error("unused");
         },
-        getJob: () => null,
-        listJobs: () => [],
+        getJob: async () => null,
+        listJobs: async () => [],
         updateJob: async () => null,
         deleteJob: async () => false,
         stop: async () => undefined,
       },
-      resolveApp: () => ({
+      resolveApp: async () => ({
         definition: { id: "dashboard" },
         pluginRoot: tempRoot!,
       }),
-      listHttpTargets: () => [],
+      listHttpTargets: async () => [],
       generate: async () => {
         throw new Error("generation should not start");
       },
@@ -181,8 +181,8 @@ describe("PluginAppService", () => {
       reconcile: async () => undefined,
       getStatus: () => null,
       submit,
-      getJob: () => null,
-      listJobs: () => [],
+      getJob: async () => null,
+      listJobs: async () => [],
       updateJob: async () => null,
       deleteJob: async () => false,
       stop: async () => undefined,
@@ -194,7 +194,7 @@ describe("PluginAppService", () => {
       providerSnapshotManager: {} as Pick<ProviderSnapshotManager, "listProviders">,
       readDaemonConfig: () => ({}),
       httpRuntime,
-      resolveApp: () => ({
+      resolveApp: async () => ({
         definition: {
           id: "dashboard",
           project: {
@@ -207,7 +207,7 @@ describe("PluginAppService", () => {
         },
         pluginRoot: tempRoot!,
       }),
-      listHttpTargets: () => [],
+      listHttpTargets: async () => [],
       generate: async () => ({
         message: "Ready",
         document: {
@@ -240,7 +240,7 @@ describe("PluginAppService", () => {
         },
       }),
     });
-    service.configure({
+    await service.configure({
       pluginId: "ui-plugin",
       appId: "dashboard",
       projectId: "project-1",

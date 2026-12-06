@@ -30,9 +30,7 @@ function workspace(input: {
 }
 
 function ids(rows: readonly CommandCenterWorkspaceResult[], query: string): string[] {
-  return createWorkspaceRanker()(rows, query).map(
-    (row) => row.id,
-  );
+  return createWorkspaceRanker()(rows, query).map((row) => row.id);
 }
 
 describe("filterAndRankWorkspaces", () => {

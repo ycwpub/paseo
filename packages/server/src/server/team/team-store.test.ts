@@ -14,20 +14,23 @@ describe("TeamStore", () => {
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-team-store-"));
     const logger = pino({ level: "silent" });
-    assistants = new AssistantStore({ paseoHome, logger });
-    store = new TeamStore({ paseoHome, logger, assistantStore: assistants });
+    assistants = await AssistantStore.open({ paseoHome, logger });
+    store = await TeamStore.open({ paseoHome, logger, assistantStore: assistants });
   });
 
   afterEach(async () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
-  test("creates and updates a team with one leader and multiple assistants", () => {
-    const leader = assistants.create({ name: "Lead", prompt: "Plan and delegate." });
-    const implementer = assistants.create({ name: "Implementer", prompt: "Implement tasks." });
-    const reviewer = assistants.create({ name: "Reviewer", prompt: "Review changes." });
+  test("creates and updates a team with one leader and multiple assistants", async () => {
+    const leader = await assistants.create({ name: "Lead", prompt: "Plan and delegate." });
+    const implementer = await assistants.create({
+      name: "Implementer",
+      prompt: "Implement tasks.",
+    });
+    const reviewer = await assistants.create({ name: "Reviewer", prompt: "Review changes." });
 
-    const created = store.create({
+    const created = await store.create({
       name: "Delivery",
       leaderAssistantId: leader.id,
       assistantIds: [leader.id, implementer.id],
@@ -53,7 +56,7 @@ describe("TeamStore", () => {
       }),
     ]);
 
-    const updated = store.update({
+    const updated = await store.update({
       id: created.id,
       assistantIds: [leader.id, implementer.id, reviewer.id],
       leaderAssistantId: reviewer.id,
@@ -70,7 +73,7 @@ describe("TeamStore", () => {
       thinkingOptionId: "high",
     });
 
-    const cleared = store.update({
+    const cleared = await store.update({
       id: created.id,
       memberSettings: {},
     });
@@ -87,25 +90,25 @@ describe("TeamStore", () => {
     expect(store.isAssistantInUse("missing")).toBe(false);
   });
 
-  test("rejects invalid membership", () => {
-    const leader = assistants.create({ name: "Lead", prompt: "Lead." });
-    const teammate = assistants.create({ name: "Teammate", prompt: "Work." });
+  test("rejects invalid membership", async () => {
+    const leader = await assistants.create({ name: "Lead", prompt: "Lead." });
+    const teammate = await assistants.create({ name: "Teammate", prompt: "Work." });
 
-    expect(() =>
+    await expect(
       store.create({
         name: "Too small",
         leaderAssistantId: leader.id,
         assistantIds: [leader.id],
       }),
-    ).toThrow(/assistantIds|>=2/);
-    expect(() =>
+    ).rejects.toThrow(/assistantIds|>=2/);
+    await expect(
       store.create({
         name: "Wrong leader",
         leaderAssistantId: "missing",
         assistantIds: [leader.id, teammate.id],
       }),
-    ).toThrow("leader must be a team member");
-    expect(() =>
+    ).rejects.toThrow("leader must be a team member");
+    await expect(
       store.create({
         name: "Unknown settings member",
         leaderAssistantId: leader.id,
@@ -114,6 +117,6 @@ describe("TeamStore", () => {
           missing: { model: "codex/gpt-5.4" },
         },
       }),
-    ).toThrow("is not a team member");
+    ).rejects.toThrow("is not a team member");
   });
 });

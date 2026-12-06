@@ -5,7 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { SecurityRequestType, SecurityRequestTypeSummary } from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { SearchField } from "@/components/ui/search-field";
 import { useProjects } from "@/hooks/use-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { SettingsGroup } from "@/components/settings/headings/settings-group";
@@ -248,7 +248,9 @@ export function SecurityRequestTypesPage(props: SecurityRequestTypesPageProps) {
               <View style={styles.filters}>
                 <View style={styles.filterField}>
                   <Text style={settingsStyles.rowHint}>请求类型</Text>
-                  <TextInput
+                  <SearchField
+                    fullWidth
+                    clearAccessibilityLabel="清除请求类型"
                     value={queryText}
                     onChangeText={setQueryText}
                     placeholder="工具名或指令参数"

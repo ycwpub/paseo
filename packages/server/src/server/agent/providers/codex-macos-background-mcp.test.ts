@@ -17,13 +17,13 @@ import { asInternals } from "../../test-utils/class-mocks.js";
 import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
 
 interface CodexMcpInternals {
-  buildCodexInnerConfig(): {
+  buildCodexInnerConfig(): Promise<{
     "mcp_servers.node_repl"?: {
       command?: string;
       args?: string[];
       env?: Record<string, string>;
     };
-  } | null;
+  } | null>;
 }
 
 const tempDirectories: string[] = [];
@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 describe("Codex app-server macOS MCP launch", () => {
-  test("runs Codex-bundled node_repl from a private path outside the app bundle", () => {
+  test("runs Codex-bundled node_repl from a private path outside the app bundle", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
 
     const root = mkdtempSync(path.join(os.tmpdir(), "paseo-codex-mcp-"));
@@ -83,7 +83,7 @@ describe("Codex app-server macOS MCP launch", () => {
       },
     );
 
-    const innerConfig = asInternals<CodexMcpInternals>(session).buildCodexInnerConfig();
+    const innerConfig = await asInternals<CodexMcpInternals>(session).buildCodexInnerConfig();
     const server = innerConfig?.["mcp_servers.node_repl"];
 
     expect(server).toMatchObject({

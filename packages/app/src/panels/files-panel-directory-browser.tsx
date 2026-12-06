@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { ComboboxItem } from "@/components/ui/combobox";
 import { Files } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { FileExplorerPane } from "@/components/file-explorer-pane";
@@ -258,17 +260,18 @@ function DirectoryScopeTab({
 }) {
   const handlePress = useCallback(() => onSelect(id), [id, onSelect]);
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole="tab"
       accessibilityState={selected ? SELECTED_TAB_STATE : UNSELECTED_TAB_STATE}
       onPress={handlePress}
       style={[styles.scopeTab, selected && styles.scopeTabSelected]}
+      highlightStyle={styles.scopeTabSelected}
       testID={`files-panel-directory-scope-${id}`}
     >
       <Text numberOfLines={1} style={[styles.scopeLabel, selected && styles.scopeLabelSelected]}>
         {label}
       </Text>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -279,18 +282,13 @@ function renderDirectoryRootOption({
   onPress,
 }: SelectFieldRenderOptionInput<number>) {
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={option.label}
-      accessibilityState={selected ? SELECTED_TAB_STATE : UNSELECTED_TAB_STATE}
+    <ComboboxItem
+      label={formatProjectResourceDirectoryPath(option.label)}
+      selected={selected}
+      active={active}
       onPress={onPress}
-      style={[styles.rootOption, (selected || active) && styles.rootOptionActive]}
       testID={option.testID}
-    >
-      <Text style={[styles.rootOptionText, selected && styles.rootOptionTextSelected]}>
-        {formatProjectResourceDirectoryPath(option.label)}
-      </Text>
-    </Pressable>
+    />
   );
 }
 

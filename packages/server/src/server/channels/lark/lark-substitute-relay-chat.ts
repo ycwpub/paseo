@@ -140,7 +140,7 @@ export class LarkSubstituteRelayChats {
     token: string,
   ): Promise<string> {
     const requestOptions = lark.withUserAccessToken(token);
-    const get = (url: string, params: Record<string, string | number | undefined>) =>
+    const get = async (url: string, params: Record<string, string | number | undefined>) =>
       withLarkRateLimitRetry(async () => {
         const result = await client.request<ChatPage>(
           { method: "GET", url, params },

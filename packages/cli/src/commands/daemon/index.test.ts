@@ -36,20 +36,17 @@ describe("integrated daemon command surface", () => {
     ["restart", daemonRestartCommand],
     ["status", daemonStatusCommand],
     ["stop", daemonStopCommand],
-  ] as const)(
-    "reuses lifecycle target and safety options from %s",
-    (_name, factory) => {
-      const expected = factory();
-      new Command("daemon").addCommand(expected);
-      const actual = createDaemonCommand().commands.find(
-        (command) => command.name() === expected.name(),
-      );
-      expect(actual?.helpInformation()).toBe(expected.helpInformation());
-      expect(actual?.options.map((option) => option.flags)).toEqual(
-        expected.options.map((option) => option.flags),
-      );
-    },
-  );
+  ] as const)("reuses lifecycle target and safety options from %s", (_name, factory) => {
+    const expected = factory();
+    new Command("daemon").addCommand(expected);
+    const actual = createDaemonCommand().commands.find(
+      (command) => command.name() === expected.name(),
+    );
+    expect(actual?.helpInformation()).toBe(expected.helpInformation());
+    expect(actual?.options.map((option) => option.flags)).toEqual(
+      expected.options.map((option) => option.flags),
+    );
+  });
 
   it("keeps password removal available without weakening local-home selection", () => {
     const password = createDaemonCommand().commands.find(

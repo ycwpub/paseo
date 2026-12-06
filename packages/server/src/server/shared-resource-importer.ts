@@ -1,18 +1,12 @@
-import {
-  existsSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-  type Dirent,
-} from "node:fs";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type pino from "pino";
 import type { McpServerCreateInput, McpTransport } from "@getpaseo/protocol/messages";
 import type { McpStore } from "./mcp/mcp-store.js";
 import type { SkillStore } from "./skill/skill-store.js";
+import { pathExists } from "./plugin/async-io.js";
 
 export interface SharedResourceImportResult {
   skillsImported: number;
@@ -123,21 +117,21 @@ function parseFrontMatter(content: string): { name?: string; description?: strin
   };
 }
 
-function discoverSkillsFromDir(input: {
+async function discoverSkillsFromDir(input: {
   dir: string;
   provider: ProviderImportSource["provider"];
   paseoHome: string;
   logger: pino.Logger;
-}): DiscoveredSkill[] {
-  if (!existsSync(input.dir)) return [];
+}): Promise<DiscoveredSkill[]> {
+  if (!(await pathExists(input.dir))) return [];
   const materializedRootPath = path.join(input.paseoHome, "skills-materialized");
-  const materializedRoot = existsSync(materializedRootPath)
-    ? realpathSync(materializedRootPath)
+  const materializedRoot = (await pathExists(materializedRootPath))
+    ? await realpath(materializedRootPath)
     : materializedRootPath;
   const result: DiscoveredSkill[] = [];
   let entries: Dirent[];
   try {
-    entries = readdirSync(input.dir, { withFileTypes: true });
+    entries = await readdir(input.dir, { withFileTypes: true });
   } catch (error) {
     input.logger.warn({ err: error, dir: input.dir }, "Failed to scan provider skill directory");
     return result;
@@ -147,20 +141,20 @@ function discoverSkillsFromDir(input: {
     const entryPath = path.join(input.dir, entry.name);
     try {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      const entryStats = lstatSync(entryPath);
+      const entryStats = await lstat(entryPath);
       if (entryStats.isSymbolicLink()) {
-        const targetPath = realpathSync(entryPath);
+        const targetPath = await realpath(entryPath);
         if (pathContainsOrEquals(materializedRoot, targetPath)) {
           continue;
         }
       }
-      const resolvedEntryPath = realpathSync(entryPath);
+      const resolvedEntryPath = await realpath(entryPath);
       if (pathContainsOrEquals(materializedRoot, resolvedEntryPath)) {
         continue;
       }
       const skillPath = path.join(entryPath, "SKILL.md");
-      if (!existsSync(skillPath) || !statSync(skillPath).isFile()) continue;
-      const content = readFileSync(skillPath, "utf8");
+      if (!(await pathExists(skillPath)) || !(await stat(skillPath)).isFile()) continue;
+      const content = await readFile(skillPath, "utf8");
       if (!content.trim()) continue;
       const frontMatter = parseFrontMatter(content);
       result.push({
@@ -417,14 +411,14 @@ function normalizeMcpServer(input: {
   };
 }
 
-function discoverMcpServersFromFile(input: {
+async function discoverMcpServersFromFile(input: {
   configFile: ProviderImportSource["mcpConfigFiles"][number];
   provider: ProviderImportSource["provider"];
   logger: pino.Logger;
-}): DiscoveredMcpServer[] {
-  if (!existsSync(input.configFile.path)) return [];
+}): Promise<DiscoveredMcpServer[]> {
+  if (!(await pathExists(input.configFile.path))) return [];
   try {
-    const content = readFileSync(input.configFile.path, "utf8");
+    const content = await readFile(input.configFile.path, "utf8");
     let rawServers: Record<string, Record<string, unknown>>;
     if (input.configFile.format === "json") {
       rawServers = parseJsonMcpServers(content);
@@ -515,9 +509,9 @@ function toMcpCreateInput(server: DiscoveredMcpServer): McpServerCreateInput {
   };
 }
 
-export function importProviderResources(
+export async function importProviderResources(
   options: SharedResourceImporterOptions,
-): SharedResourceImportResult {
+): Promise<SharedResourceImportResult> {
   const homeDir = options.homeDir ?? os.homedir();
   const codexHome = options.codexHome ?? process.env.CODEX_HOME ?? path.join(homeDir, ".codex");
   const logger = options.logger.child({ module: "shared-resource-importer" });
@@ -529,7 +523,7 @@ export function importProviderResources(
 
   for (const source of sources) {
     for (const skillDir of source.skillDirs) {
-      for (const skill of discoverSkillsFromDir({
+      for (const skill of await discoverSkillsFromDir({
         dir: skillDir,
         provider: source.provider,
         paseoHome: options.paseoHome,
@@ -538,7 +532,7 @@ export function importProviderResources(
         const canonical = canonicalName(skill.name);
         if (seenSkillNames.has(canonical)) continue;
         seenSkillNames.add(canonical);
-        options.skillStore.upsertImported({
+        await options.skillStore.upsertImported({
           name: skill.name,
           description: skill.description,
           content: skill.content,
@@ -552,7 +546,7 @@ export function importProviderResources(
     }
 
     for (const configFile of source.mcpConfigFiles) {
-      for (const server of discoverMcpServersFromFile({
+      for (const server of await discoverMcpServersFromFile({
         configFile,
         provider: source.provider,
         logger,
@@ -560,7 +554,7 @@ export function importProviderResources(
         const canonical = canonicalName(server.name);
         if (seenMcpNames.has(canonical)) continue;
         seenMcpNames.add(canonical);
-        options.mcpStore.upsertImported(toMcpCreateInput(server));
+        await options.mcpStore.upsertImported(toMcpCreateInput(server));
         mcpServersImported += 1;
       }
     }

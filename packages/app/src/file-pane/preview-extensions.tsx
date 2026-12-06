@@ -1,10 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { usePaneContext } from "@/panels/pane-context";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
-import {
-  useWorkspaceLayoutStore,
-  collectAllTabs,
-} from "@/stores/workspace-layout-store";
+import { useWorkspaceLayoutStore, collectAllTabs } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
@@ -27,7 +24,7 @@ export function FilePreviewExtensions({
   const directory = useWorkspaceDirectory(pane.serverId, pane.workspaceId);
   const workspaceKey = buildWorkspaceTabPersistenceKey(pane);
   const layout = useWorkspaceLayoutStore((state) =>
-    workspaceKey ? state.layoutByWorkspace[workspaceKey] : undefined
+    workspaceKey ? state.layoutByWorkspace[workspaceKey] : undefined,
   );
   const panelActive = useRetainedPanelActive();
   const appVisible = useAppActivelyVisible();
@@ -43,10 +40,11 @@ export function FilePreviewExtensions({
       void file.readText().then(
         (text) => {
           if (current && generation === request) setHtml(text);
+          return;
         },
         () => {
           if (current && generation === request) setHtml(null);
-        }
+        },
       );
     };
     read();
@@ -70,14 +68,7 @@ export function FilePreviewExtensions({
       revision: pane.panelRevision ?? 0,
       active,
     }),
-    [
-      pane.serverId,
-      pane.workspaceId,
-      pane.panelRevision,
-      sessionKey,
-      path,
-      active,
-    ]
+    [pane.serverId, pane.workspaceId, pane.panelRevision, sessionKey, path, active],
   );
   if (pane.target.kind !== "file" || !directory) return null;
   if (isDocumentPreviewPath(path)) {
@@ -94,13 +85,7 @@ export function FilePreviewExtensions({
   if (!htmlPanel || html === null) return null;
   return (
     <PreviewConversationFeedback
-      key={JSON.stringify([
-        pane.serverId,
-        pane.workspaceId,
-        pane.tabId,
-        path,
-        context.revision,
-      ])}
+      key={JSON.stringify([pane.serverId, pane.workspaceId, pane.tabId, path, context.revision])}
       html={html}
       context={context}
       tabs={tabs}

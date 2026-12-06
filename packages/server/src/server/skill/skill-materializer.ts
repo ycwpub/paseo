@@ -1,17 +1,10 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readlinkSync,
-  rmSync,
-  symlinkSync,
-} from "node:fs";
+import { lstat, mkdir, readdir, readlink, rm, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type pino from "pino";
 import type { Skill } from "@getpaseo/protocol/messages";
-import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../private-files.js";
+import { writePrivateFileAtomic } from "../private-files.js";
+import { AsyncQueue, ensurePrivateDirectoryAsync, pathExists } from "../plugin/async-io.js";
 import { copyPluginSkillSource } from "./plugin-skill-source.js";
 
 export interface SkillMaterializerSyncOptions {
@@ -96,6 +89,7 @@ function resolveSymlinkTarget(linkPath: string, rawTarget: string): string {
 }
 
 export class SkillMaterializer {
+  private readonly operations = new AsyncQueue();
   private readonly logger: pino.Logger;
   private readonly sourceRoot: string;
   private readonly targetDirs: string[];
@@ -113,50 +107,54 @@ export class SkillMaterializer {
     ];
   }
 
-  sync(skills: readonly Skill[], options: SkillMaterializerSyncOptions = {}): void {
-    const materialized = this.materializeEnabledSkills(skills);
-    this.cleanupMaterializedSources(new Set(materialized.map((entry) => entry.sourceDir)));
-    this.syncLinksToTargetDirs(materialized, this.targetDirs, options);
+  async sync(skills: readonly Skill[], options: SkillMaterializerSyncOptions = {}): Promise<void> {
+    return this.operations.run(async () => {
+      const materialized = await this.materializeEnabledSkills(skills);
+      await this.cleanupMaterializedSources(new Set(materialized.map((entry) => entry.sourceDir)));
+      await this.syncLinksToTargetDirs(materialized, this.targetDirs, options);
+    });
   }
 
-  syncForWorkspace(
+  async syncForWorkspace(
     cwd: string,
     skills: readonly Skill[],
     selectedSkillIds: readonly string[],
     options: SkillMaterializerSyncOptions = {},
-  ): void {
-    const selected = new Set(selectedSkillIds);
-    const materialized = this.materializeEnabledSkills(skills).filter((entry) =>
-      selected.has(entry.skill.id),
-    );
-    this.syncLinksToTargetDirs(materialized, this.workspaceTargetDirs(cwd), {
-      ...options,
-      ensureNativeDirs: true,
+  ): Promise<void> {
+    return this.operations.run(async () => {
+      const selected = new Set(selectedSkillIds);
+      const materialized = (await this.materializeEnabledSkills(skills)).filter((entry) =>
+        selected.has(entry.skill.id),
+      );
+      await this.syncLinksToTargetDirs(materialized, this.workspaceTargetDirs(cwd), {
+        ...options,
+        ensureNativeDirs: true,
+      });
     });
   }
 
-  private syncLinksToTargetDirs(
+  private async syncLinksToTargetDirs(
     materialized: readonly MaterializedSkill[],
     targetDirs: readonly string[],
     options: SkillMaterializerSyncOptions = {},
-  ): void {
+  ): Promise<void> {
     const shouldEnsureTargetDirs = options.ensureNativeDirs === true || materialized.length > 0;
     if (!shouldEnsureTargetDirs) {
       for (const targetDir of targetDirs) {
-        this.cleanupProviderLinks(new Set(), targetDir);
+        await this.cleanupProviderLinks(new Set(), targetDir);
       }
       return;
     }
 
     for (const targetDir of targetDirs) {
-      mkdirSync(targetDir, { recursive: true });
+      await mkdir(targetDir, { recursive: true });
       const desiredLinkPaths = new Set<string>();
       for (const entry of materialized) {
         const linkPath = path.join(targetDir, entry.linkName);
         desiredLinkPaths.add(linkPath);
-        this.ensureSymlink(linkPath, entry.sourceDir, entry.skill.name);
+        await this.ensureSymlink(linkPath, entry.sourceDir, entry.skill.name);
       }
-      this.cleanupProviderLinks(desiredLinkPaths, targetDir);
+      await this.cleanupProviderLinks(desiredLinkPaths, targetDir);
     }
   }
 
@@ -169,8 +167,8 @@ export class SkillMaterializer {
     ];
   }
 
-  private materializeEnabledSkills(skills: readonly Skill[]): MaterializedSkill[] {
-    ensurePrivateDirectory(this.sourceRoot);
+  private async materializeEnabledSkills(skills: readonly Skill[]): Promise<MaterializedSkill[]> {
+    await ensurePrivateDirectoryAsync(this.sourceRoot);
     const seenNames = new Set<string>();
     const result: MaterializedSkill[] = [];
 
@@ -189,26 +187,30 @@ export class SkillMaterializer {
 
       const linkName = sanitizePathSegment(name);
       const sourceDir = path.join(this.sourceRoot, `${linkName}-${skill.id}`);
-      if (!copyPluginSkillSource(skill, sourceDir)) {
-        ensurePrivateDirectory(sourceDir);
+      if (!(await copyPluginSkillSource(skill, sourceDir))) {
+        await ensurePrivateDirectoryAsync(sourceDir);
       }
-      writePrivateFileAtomicSync(path.join(sourceDir, "SKILL.md"), formatSkillMarkdown(skill));
+      await writePrivateFileAtomic(path.join(sourceDir, "SKILL.md"), formatSkillMarkdown(skill));
       result.push({ skill, sourceDir, linkName });
     }
 
     return result;
   }
 
-  private ensureSymlink(linkPath: string, sourceDir: string, skillName: string): void {
+  private async ensureSymlink(
+    linkPath: string,
+    sourceDir: string,
+    skillName: string,
+  ): Promise<void> {
     try {
-      const stats = lstatSync(linkPath);
+      const stats = await lstat(linkPath);
       if (stats.isSymbolicLink()) {
-        const existingTarget = resolveSymlinkTarget(linkPath, readlinkSync(linkPath));
+        const existingTarget = resolveSymlinkTarget(linkPath, await readlink(linkPath));
         if (existingTarget === sourceDir) {
           return;
         }
         if (pathContains(this.sourceRoot, existingTarget)) {
-          rmSync(linkPath, { force: true });
+          await rm(linkPath, { force: true });
         } else {
           this.logger.warn(
             { linkPath, existingTarget, skillName },
@@ -229,35 +231,38 @@ export class SkillMaterializer {
       }
     }
 
-    symlinkSync(sourceDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+    await symlink(sourceDir, linkPath, process.platform === "win32" ? "junction" : "dir");
   }
 
-  private cleanupMaterializedSources(desiredSourceDirs: ReadonlySet<string>): void {
-    if (!existsSync(this.sourceRoot)) return;
-    for (const entry of readdirSync(this.sourceRoot, { withFileTypes: true })) {
+  private async cleanupMaterializedSources(desiredSourceDirs: ReadonlySet<string>): Promise<void> {
+    if (!(await pathExists(this.sourceRoot))) return;
+    for (const entry of await readdir(this.sourceRoot, { withFileTypes: true })) {
       const entryPath = path.join(this.sourceRoot, entry.name);
       if (desiredSourceDirs.has(entryPath)) continue;
       if (entry.isDirectory() || entry.isSymbolicLink()) {
-        rmSync(entryPath, { recursive: true, force: true });
+        await rm(entryPath, { recursive: true, force: true });
       }
     }
   }
 
-  private cleanupProviderLinks(desiredLinkPaths: ReadonlySet<string>, targetDir?: string): void {
+  private async cleanupProviderLinks(
+    desiredLinkPaths: ReadonlySet<string>,
+    targetDir?: string,
+  ): Promise<void> {
     const dirs = targetDir ? [targetDir] : this.targetDirs;
     for (const dir of dirs) {
-      if (!existsSync(dir)) continue;
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!(await pathExists(dir))) continue;
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
         const linkPath = path.join(dir, entry.name);
         if (desiredLinkPaths.has(linkPath) || !entry.isSymbolicLink()) continue;
         let target: string;
         try {
-          target = resolveSymlinkTarget(linkPath, readlinkSync(linkPath));
+          target = resolveSymlinkTarget(linkPath, await readlink(linkPath));
         } catch {
           continue;
         }
         if (target === this.sourceRoot || pathContains(this.sourceRoot, target)) {
-          rmSync(linkPath, { force: true });
+          await rm(linkPath, { force: true });
         }
       }
     }

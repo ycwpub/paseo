@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   ProjectCallPermissionDecision,
@@ -8,6 +8,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { formatHttpsInspectionFailureReason } from "@getpaseo/protocol/security/request-history-rpc-schemas";
 import { SecurityRequestHistoryStore } from "./security-request-history-store.js";
+import { runAuditFileOperation } from "./audit-file-operations.js";
 
 export interface ProjectCallAuditRecord {
   timestamp: string;
@@ -56,7 +57,6 @@ export class ProjectCallAuditStore {
   private readonly securityHistory: SecurityRequestHistoryStore;
 
   public constructor(input: { directory: string; maxEntries?: number }) {
-    mkdirSync(input.directory, { recursive: true });
     this.filePath = path.join(input.directory, "project-call-audit.jsonl");
     this.maxEntries = input.maxEntries ?? 2_000;
     this.securityHistory = new SecurityRequestHistoryStore({
@@ -85,7 +85,6 @@ export class ProjectCallAuditStore {
       });
       return;
     }
-    const records = this.readRawRecords();
     const record: ProjectCallAuditRecord = {
       timestamp: new Date().toISOString(),
       projectId: input.projectId,
@@ -105,15 +104,20 @@ export class ProjectCallAuditStore {
       enforcement: input.decision.enforcement,
       durationMs: Math.max(0, Math.round(input.durationMs)),
     };
-    records.push(record);
-    const retained = records.slice(-this.maxEntries);
-    const temporaryPath = `${this.filePath}.tmp`;
-    writeFileSync(
-      temporaryPath,
-      retained.map((entry) => JSON.stringify(entry)).join("\n") + (retained.length > 0 ? "\n" : ""),
-      { encoding: "utf8", mode: 0o600 },
-    );
-    renameSync(temporaryPath, this.filePath);
+    return runAuditFileOperation(this.filePath, async () => {
+      const records = await this.readRawRecords();
+      records.push(record);
+      const retained = records.slice(-this.maxEntries);
+      const temporaryPath = `${this.filePath}.tmp`;
+      await mkdir(path.dirname(this.filePath), { recursive: true });
+      await writeFile(
+        temporaryPath,
+        retained.map((entry) => JSON.stringify(entry)).join("\n") +
+          (retained.length > 0 ? "\n" : ""),
+        { encoding: "utf8", mode: 0o600 },
+      );
+      await rename(temporaryPath, this.filePath);
+    });
   }
 
   public appendHttpsInspectionFailure(
@@ -138,16 +142,27 @@ export class ProjectCallAuditStore {
     });
   }
 
-  public list(input: { projectId?: string; limit?: number } = {}): ProjectCallAuditRecord[] {
-    const filtered = input.projectId
-      ? this.readAll().filter((record) => record.projectId === input.projectId)
-      : this.readAll();
-    return filtered.slice(-(input.limit ?? this.maxEntries));
+  public list(
+    input: { projectId?: string; limit?: number } = {},
+  ): Promise<ProjectCallAuditRecord[]> {
+    return runAuditFileOperation(this.filePath, async () => {
+      const records = await this.readAll();
+      const filtered = input.projectId
+        ? records.filter((record) => record.projectId === input.projectId)
+        : records;
+      return filtered.slice(-(input.limit ?? this.maxEntries));
+    });
   }
 
-  private readRawRecords(): unknown[] {
-    if (!existsSync(this.filePath)) return [];
-    return readFileSync(this.filePath, "utf8")
+  private async readRawRecords(): Promise<unknown[]> {
+    let contents: string;
+    try {
+      contents = await readFile(this.filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return contents
       .split("\n")
       .filter(Boolean)
       .flatMap((line) => {
@@ -159,8 +174,8 @@ export class ProjectCallAuditStore {
       });
   }
 
-  private readAll(): ProjectCallAuditRecord[] {
-    return this.readRawRecords().flatMap((raw) => {
+  private async readAll(): Promise<ProjectCallAuditRecord[]> {
+    return (await this.readRawRecords()).flatMap((raw) => {
       try {
         if (!raw || typeof raw !== "object") return [];
         const parsed = raw as Record<string, unknown>;

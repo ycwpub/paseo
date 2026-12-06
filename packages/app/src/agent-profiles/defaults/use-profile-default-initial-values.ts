@@ -6,6 +6,16 @@ import { useAgentProfiles } from "../internal/use-agent-profiles";
 import { materializeAgentProfile } from "../internal/materialize-profile";
 import { resolveProfileDefault } from "./profile-defaults";
 
+function hasExplicitProfileSelection(values: FormInitialValues | undefined): boolean {
+  return (
+    values?.provider != null ||
+    values?.model != null ||
+    values?.modeId != null ||
+    values?.thinkingOptionId != null ||
+    values?.systemPrompt != null
+  );
+}
+
 export function useProfileDefaultInitialValues(input: {
   serverId: string | null;
   selectionKey?: string;
@@ -29,12 +39,7 @@ export function useProfileDefaultInitialValues(input: {
   )
     seeded.current = null;
   const explicit = input.initialValues;
-  const hasExplicitSelection =
-    explicit?.provider != null ||
-    explicit?.model != null ||
-    explicit?.modeId != null ||
-    explicit?.thinkingOptionId != null ||
-    explicit?.systemPrompt != null;
+  const hasExplicitSelection = hasExplicitProfileSelection(explicit);
   const shouldSeed = input.isVisible && isSupported && !hasExplicitSelection;
   const isLoading =
     shouldSeed &&
@@ -44,7 +49,8 @@ export function useProfileDefaultInitialValues(input: {
       input.entries === undefined ||
       input.entries.some((entry) => entry.status === "loading"));
   return useMemo(() => {
-    if (!shouldSeed) return { initialValues: explicit, isLoading: false, providerOptions: undefined };
+    if (!shouldSeed)
+      return { initialValues: explicit, isLoading: false, providerOptions: undefined };
     if (
       !seeded.current &&
       input.serverId &&

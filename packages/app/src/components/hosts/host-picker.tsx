@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import type { GestureResponderEvent } from "react-native";
 import { Plus, Server, Settings } from "lucide-react-native";
 // oxlint-disable-next-line no-restricted-imports -- Preserves the upstream grandfathered implementation in the branch overlay.
@@ -99,14 +100,9 @@ export function HostPickerOption({
   const trailingSlot = useMemo(() => {
     if (!onOpenHostSettings) return undefined;
     return (
-      <Pressable
-        onPress={handleSettingsPress}
-        hitSlop={8}
-        accessibilityRole="button"
-        accessibilityLabel={`Open ${label} settings`}
-      >
+      <ToolbarButton onPress={handleSettingsPress} hitSlop={8} label={`Open ${label} settings`}>
         <Settings size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-      </Pressable>
+      </ToolbarButton>
     );
   }, [
     handleSettingsPress,

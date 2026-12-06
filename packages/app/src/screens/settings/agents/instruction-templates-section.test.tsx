@@ -33,26 +33,6 @@ const daemonState = vi.hoisted(() => ({
 
 const toast = vi.hoisted(() => ({ show: vi.fn() }));
 
-vi.mock("react-native", () => ({
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  Pressable: ({
-    children,
-    onPress,
-    accessibilityLabel,
-    testID,
-  }: {
-    children?: ReactNode;
-    onPress?: () => void;
-    accessibilityLabel?: string;
-    testID?: string;
-  }) => (
-    <button type="button" aria-label={accessibilityLabel} data-testid={testID} onClick={onPress}>
-      {children}
-    </button>
-  ),
-}));
-
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, options?: { id?: string }) => {

@@ -8,24 +8,15 @@ import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
-import {
-  type ComposerEditingSession,
-  useComposerFullscreen,
-} from "@/composer/editing-session";
+import { type ComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useProfileDefaultAgentInputDraft as useAgentInputDraft } from "@/agent-profiles/defaults/use-profile-default-draft";
 import { useAssistantTeamSelection } from "@/composer/assistant-selector/use-assistant-team-selection";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
-import {
-  useDraftAgentCreateFlow,
-  type DraftCreateAttempt,
-} from "@/composer/draft/create-flow";
-import {
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -43,19 +34,13 @@ import {
 import { DRAFT_CAPABILITIES } from "@/composer/draft/timeline";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type {
-  AttachmentMetadata,
-  WorkspaceComposerAttachment,
-} from "@/attachments/types";
+import type { AttachmentMetadata, WorkspaceComposerAttachment } from "@/attachments/types";
 import {
   useDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
-import {
-  COMPACT_CONTENT_WIDTH,
-  useIsCompactFormFactor,
-} from "@/constants/layout";
+import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import {
   buildWorkspaceTabPersistenceKey,
@@ -75,7 +60,7 @@ interface AutoSubmitConfig {
 }
 
 function resolveDraftAssistantSelection(
-  setup: WorkspaceDraftTabSetup | null
+  setup: WorkspaceDraftTabSetup | null,
 ): Pick<WorkspaceDraftTabSetup, "assistantId" | "teamId"> {
   return {
     assistantId: setup?.assistantId ?? null,
@@ -101,7 +86,7 @@ function resolveAutoSubmitConfig(
     thinkingOptionId?: string | null;
     providerOptions?: Record<string, unknown>;
     systemPrompt?: string | null;
-  } | null
+  } | null,
 ): AutoSubmitConfig | null {
   if (!pending) return null;
   return {
@@ -163,16 +148,12 @@ function resolveDraftCreateConfig(input: {
     provider,
     cwd,
     ...modeIdOverride,
-    model:
-      autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined),
+    model: autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined),
     thinkingOptionId:
-      autoSubmitConfig?.thinkingOptionId ??
-      (composerState.effectiveThinkingOptionId || undefined),
-    providerOptions:
-      autoSubmitConfig?.providerOptions ?? composerState.providerOptions,
+      autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
+    providerOptions: autoSubmitConfig?.providerOptions ?? composerState.providerOptions,
     systemPrompt:
-      autoSubmitConfig?.systemPrompt ??
-      (composerState.selectedSystemPrompt || undefined),
+      autoSubmitConfig?.systemPrompt ?? (composerState.selectedSystemPrompt || undefined),
   });
 }
 
@@ -237,10 +218,7 @@ async function submitDraftCreateRequest(input: {
 
   const attachmentsArray = Array.isArray(attachments) ? attachments : [];
   const imagePayload = await prepareImageAttachmentsForSend({ client, images });
-  const mergedAttachments = [
-    ...attachmentsArray,
-    ...(imagePayload.attachments ?? []),
-  ];
+  const mergedAttachments = [...attachmentsArray, ...(imagePayload.attachments ?? [])];
   const request = {
     config,
     workspaceId,
@@ -251,9 +229,7 @@ async function submitDraftCreateRequest(input: {
       selectedSkillIds,
     }),
     clientMessageId: attempt.clientMessageId,
-    ...(Object.keys(composerState.metadata).length > 0
-      ? { metadata: composerState.metadata }
-      : {}),
+    ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   };
@@ -283,21 +259,12 @@ function buildDraftAgentSnapshot(input: {
   };
   selectModelMessage: string;
 }): Agent {
-  const {
-    attempt,
-    serverId,
-    tabId,
-    workspaceDirectory,
-    autoSubmitConfig,
-    composerState,
-  } = input;
+  const { attempt, serverId, tabId, workspaceDirectory, autoSubmitConfig, composerState } = input;
   invariant(workspaceDirectory, "Workspace directory is required");
   const now = attempt.timestamp;
-  const model =
-    autoSubmitConfig?.model ?? (composerState.effectiveModelId || null);
+  const model = autoSubmitConfig?.model ?? (composerState.effectiveModelId || null);
   const thinkingOptionId =
-    autoSubmitConfig?.thinkingOptionId ??
-    (composerState.effectiveThinkingOptionId || null);
+    autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || null);
   const modeId = resolveDraftModeId({
     autoSubmitConfig,
     effectiveModeId: composerState.effectiveModeId,
@@ -354,9 +321,7 @@ function buildCreateAgentResourceSelection(input: {
     ...(input.selectedMcpServerIds !== undefined
       ? { selectedMcpServerIds: input.selectedMcpServerIds }
       : {}),
-    ...(input.selectedSkillIds !== undefined
-      ? { selectedSkillIds: input.selectedSkillIds }
-      : {}),
+    ...(input.selectedSkillIds !== undefined ? { selectedSkillIds: input.selectedSkillIds } : {}),
   };
 }
 
@@ -374,7 +339,7 @@ interface WorkspaceDraftComposerProps {
 
 function resolveImportPillPress(
   onOpenImportSheet: (() => void) | undefined,
-  isSubmitting: boolean
+  isSubmitting: boolean,
 ): (() => void) | null {
   if (isSubmitting) {
     return null;
@@ -421,7 +386,7 @@ export function WorkspaceDraftComposer({
         agentId: tabId,
         draftId,
       }),
-    [draftId, serverId, tabId]
+    [draftId, serverId, tabId],
   );
   const draftInput = useAgentInputDraft({
     draftKey: draftStoreKey,
@@ -448,18 +413,14 @@ export function WorkspaceDraftComposer({
   const setDraftAttachments = draftInput.setAttachments;
   const pendingAutoSubmit = useWorkspaceDraftSubmissionStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
-    return pending?.serverId === serverId && pending.workspaceId === workspaceId
-      ? pending
-      : null;
+    return pending?.serverId === serverId && pending.workspaceId === workspaceId ? pending : null;
   });
   const pendingCreateAttempt = useCreateFlowStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
-    return pending?.serverId === serverId && pending.lifecycle === "active"
-      ? pending
-      : null;
+    return pending?.serverId === serverId && pending.lifecycle === "active" ? pending : null;
   }) as ResourceAwarePendingCreateAttempt | undefined;
   const consumePendingAutoSubmit = useWorkspaceDraftSubmissionStore(
-    (state) => state.consumePending
+    (state) => state.consumePending,
   );
   const autoSubmitConfig = resolveAutoSubmitConfig(pendingAutoSubmit);
   const initialCreateAttempt = useMemo<DraftCreateAttempt | null>(() => {
@@ -473,8 +434,7 @@ export function WorkspaceDraftComposer({
       ...(pendingCreateAttempt.images && pendingCreateAttempt.images.length > 0
         ? { images: pendingCreateAttempt.images }
         : {}),
-      ...(pendingCreateAttempt.attachments &&
-      pendingCreateAttempt.attachments.length > 0
+      ...(pendingCreateAttempt.attachments && pendingCreateAttempt.attachments.length > 0
         ? { attachments: pendingCreateAttempt.attachments }
         : {}),
       ...(pendingCreateAttempt.selectedMcpServerIds !== undefined
@@ -488,10 +448,12 @@ export function WorkspaceDraftComposer({
   const allowsEmptyAutoSubmit = pendingAutoSubmit?.allowEmptyText === true;
   const isCompactFormFactor = useIsCompactFormFactor();
   const isComposerFullscreen = useComposerFullscreen(editingSession);
-  const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } =
-    useContainerWidthBelow(COMPACT_CONTENT_WIDTH, {
+  const { onLayout: onInputAreaLayout, isBelow: isCompactComposerLayout } = useContainerWidthBelow(
+    COMPACT_CONTENT_WIDTH,
+    {
       initialIsBelow: isCompactFormFactor,
-    });
+    },
+  );
   const workspaceAttachmentScopeKey = useWorkspaceAttachmentScopeKey({
     serverId,
     cwd: composerState.workingDir,
@@ -500,12 +462,11 @@ export function WorkspaceDraftComposer({
   const draftAttachmentScopeKey = useDraftWorkspaceAttachmentScopeKey(draftId);
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const attachmentScopeKeys = useMemo(
-    () =>
-      [draftAttachmentScopeKey, workspaceAttachmentScopeKey].filter(Boolean),
-    [draftAttachmentScopeKey, workspaceAttachmentScopeKey]
+    () => [draftAttachmentScopeKey, workspaceAttachmentScopeKey].filter(Boolean),
+    [draftAttachmentScopeKey, workspaceAttachmentScopeKey],
   );
   const clearWorkspaceAttachments = useWorkspaceAttachmentsStore(
-    (state) => state.clearWorkspaceAttachments
+    (state) => state.clearWorkspaceAttachments,
   );
   const handleOpenWorkspaceAttachment = useCallback(
     (attachment: WorkspaceComposerAttachment) => {
@@ -522,65 +483,47 @@ export function WorkspaceDraftComposer({
         preferences: openInSidePane,
       });
     },
-    [isCompactFormFactor, openInSidePane, serverId, workspaceId]
+    [isCompactFormFactor, openInSidePane, serverId, workspaceId],
   );
 
-  const {
-    formErrorMessage,
-    isSubmitting,
-    handleCreateFromInput,
-    continueCreateFromAttempt,
-  } = useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
-    draftId,
-    getPendingServerId: () => serverId,
-    initialAttempt: initialCreateAttempt,
-    allowEmptyText: allowsEmptyAutoSubmit,
-    validateBeforeSubmit: ({ text, attachments }) => {
-      const allowsEmptyDraftText = shouldAllowEmptyDraftText({
-        allowsEmptyAutoSubmit,
-        attachments,
-      });
-      return validateDraftSubmission({
-        text,
-        allowsEmptyAutoSubmit: allowsEmptyDraftText,
-        composerState,
-        autoSubmitConfig,
-        workspaceDirectory: draftWorkingDirectory,
-        isConnected,
-      });
-    },
-    onBeforeSubmit: async () => {
-      await composerState.persistFormPreferences();
-      if (isWeb) {
-        (document.activeElement as HTMLElement | null)?.blur?.();
-      }
-      Keyboard.dismiss();
-    },
-    buildDraftAgent: (attempt) =>
-      buildDraftAgentSnapshot({
-        attempt,
-        serverId,
-        tabId,
-        workspaceDirectory: draftWorkingDirectory,
-        autoSubmitConfig,
-        composerState,
-        selectModelMessage: t("workspaceSetup.errors.selectModel"),
-      }),
-    createRequest: async ({
-      attempt,
-      text,
-      images,
-      attachments,
-      selectedMcpServerIds,
-      selectedSkillIds,
-      cwd,
-    }) => {
-      if (pendingAutoSubmit?.agentCreation) {
-        const result = await pendingAutoSubmit.agentCreation.result;
-        return { agentId: result.id, result };
-      }
-      return submitDraftCreateRequest({
-        draftId,
+  const { formErrorMessage, isSubmitting, handleCreateFromInput, continueCreateFromAttempt } =
+    useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
+      draftId,
+      getPendingServerId: () => serverId,
+      initialAttempt: initialCreateAttempt,
+      allowEmptyText: allowsEmptyAutoSubmit,
+      validateBeforeSubmit: ({ text, attachments }) => {
+        const allowsEmptyDraftText = shouldAllowEmptyDraftText({
+          allowsEmptyAutoSubmit,
+          attachments,
+        });
+        return validateDraftSubmission({
+          text,
+          allowsEmptyAutoSubmit: allowsEmptyDraftText,
+          composerState,
+          autoSubmitConfig,
+          workspaceDirectory: draftWorkingDirectory,
+          isConnected,
+        });
+      },
+      onBeforeSubmit: async () => {
+        await composerState.persistFormPreferences();
+        if (isWeb) {
+          (document.activeElement as HTMLElement | null)?.blur?.();
+        }
+        Keyboard.dismiss();
+      },
+      buildDraftAgent: (attempt) =>
+        buildDraftAgentSnapshot({
+          attempt,
+          serverId,
+          tabId,
+          workspaceDirectory: draftWorkingDirectory,
+          autoSubmitConfig,
+          composerState,
+          selectModelMessage: t("workspaceSetup.errors.selectModel"),
+        }),
+      createRequest: async ({
         attempt,
         text,
         images,
@@ -588,32 +531,46 @@ export function WorkspaceDraftComposer({
         selectedMcpServerIds,
         selectedSkillIds,
         cwd,
-        client,
-        workspaceDirectory: draftWorkingDirectory,
-        workspaceId: workspaceFields?.id ?? null,
-        autoSubmitConfig,
-        composerState: {
-          ...composerState,
-          assistantId: assistantSelection.assistantId,
-          teamId: assistantSelection.teamId,
-        },
-        hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
-        selectModelMessage: t("workspaceSetup.errors.selectModel"),
-      });
-    },
-    onCreateSuccess: ({ result }) => {
-      clearDraftInput("sent");
-      clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
-      useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
-      onCreated(result);
-    },
-  });
+      }) => {
+        if (pendingAutoSubmit?.agentCreation) {
+          const result = await pendingAutoSubmit.agentCreation.result;
+          return { agentId: result.id, result };
+        }
+        return submitDraftCreateRequest({
+          draftId,
+          attempt,
+          text,
+          images,
+          attachments,
+          selectedMcpServerIds,
+          selectedSkillIds,
+          cwd,
+          client,
+          workspaceDirectory: draftWorkingDirectory,
+          workspaceId: workspaceFields?.id ?? null,
+          autoSubmitConfig,
+          composerState: {
+            ...composerState,
+            assistantId: assistantSelection.assistantId,
+            teamId: assistantSelection.teamId,
+          },
+          hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
+          selectModelMessage: t("workspaceSetup.errors.selectModel"),
+        });
+      },
+      onCreateSuccess: ({ result }) => {
+        clearDraftInput("sent");
+        clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
+        useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
+        onCreated(result);
+      },
+    });
   const isReadyForPendingAutoSubmit = Boolean(
     pendingAutoSubmit &&
-      draftInput.isHydrated &&
-      draftWorkingDirectory &&
-      client &&
-      !composerState.isModelLoading
+    draftInput.isHydrated &&
+    draftWorkingDirectory &&
+    client &&
+    !composerState.isModelLoading,
   );
   const autoSubmitKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -651,9 +608,7 @@ export function WorkspaceDraftComposer({
         });
     void createPromise.catch(() => {
       replaceDraftText(submission.text);
-      setDraftAttachments(
-        composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments)
-      );
+      setDraftAttachments(composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments));
       autoSubmitKeyRef.current = null;
     });
   }, [
@@ -678,23 +633,17 @@ export function WorkspaceDraftComposer({
   const handleDropdownCloseFocus = useCallback(() => {
     focusInputRef.current?.();
   }, []);
-  const importPillPress = resolveImportPillPress(
-    onOpenImportSheet,
-    isSubmitting
-  );
+  const importPillPress = resolveImportPillPress(onOpenImportSheet, isSubmitting);
   const composerAgentControls = useMemo(
     () => ({
       ...composerState.agentControls,
       onDropdownClose: handleDropdownCloseFocus,
       disabled: isSubmitting || composerState.agentControls.disabled,
     }),
-    [composerState.agentControls, handleDropdownCloseFocus, isSubmitting]
+    [composerState.agentControls, handleDropdownCloseFocus, isSubmitting],
   );
   return (
-    <View
-      style={animatedStaticStyles.inputAreaWrapper}
-      onLayout={onInputAreaLayout}
-    >
+    <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       {importPillPress && !isComposerFullscreen ? (
         <View style={styles.importPillRow} dataSet={CHAT_COLUMN_RAIL_DATASET}>
           <View style={styles.importPillContent}>

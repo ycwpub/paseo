@@ -1,5 +1,6 @@
+import { StoreOperations, pathExists } from "../async-storage.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -10,7 +11,7 @@ import {
   type LarkGroupMessageProcessorTaskStatus,
 } from "@getpaseo/protocol/messages";
 
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 
 const STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -56,6 +57,19 @@ function cloneTask(task: LarkGroupMessageProcessorTask): LarkGroupMessageProcess
 }
 
 export class LarkGroupMessageProcessorTaskStore {
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (!this.loaded) await this.load();
+    });
+  }
+
+  private readonly operations = new StoreOperations();
+  static async open(paseoHome: string): Promise<LarkGroupMessageProcessorTaskStore> {
+    const store = new LarkGroupMessageProcessorTaskStore(paseoHome);
+    await store.initialize();
+    return store;
+  }
+
   private readonly filePath: string;
   private loaded = false;
   private payload: Payload = { version: STORE_VERSION, tasks: [] };
@@ -85,192 +99,217 @@ export class LarkGroupMessageProcessorTaskStore {
     );
   }
 
-  enqueue(
+  async enqueue(
     input: EnqueueLarkGroupMessageProcessorTaskInput,
     now: string,
-  ): LarkGroupMessageProcessorTask {
-    this.ensureLoaded();
-    const existing = this.payload.tasks.find(
-      (task) => task.processorId === input.processorId && task.messageId === input.messageId,
-    );
-    if (existing) return cloneTask(existing);
-    const task = LarkGroupMessageProcessorTaskSchema.parse({
-      ...input,
-      rawMessage: structuredClone(input.rawMessage),
-      id: randomUUID(),
-      status: "pending",
-      startedAt: null,
-      completedAt: null,
-      agentId: null,
-      error: null,
-      failureStage: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-    this.persist([...this.payload.tasks, task]);
-    return cloneTask(task);
-  }
-
-  markRunning(taskId: string, now: string): LarkGroupMessageProcessorTask | null {
-    return this.update(taskId, {
-      status: "running",
-      startedAt: now,
-      completedAt: null,
-      error: null,
-      failureStage: null,
-      updatedAt: now,
-    });
-  }
-
-  attachAgent(taskId: string, agentId: string, now: string): LarkGroupMessageProcessorTask | null {
-    return this.update(taskId, { agentId, updatedAt: now });
-  }
-
-  markCompleted(
-    taskId: string,
-    status: Extract<LarkGroupMessageProcessorTaskStatus, "completed" | "skipped" | "failed">,
-    now: string,
-    error: string | null = null,
-    failureStage: LarkGroupMessageProcessorTaskFailureStage | null = null,
-  ): LarkGroupMessageProcessorTask | null {
-    return this.update(taskId, {
-      status,
-      completedAt: now,
-      error,
-      failureStage: status === "failed" ? (failureStage ?? "processing") : null,
-      updatedAt: now,
-    });
-  }
-
-  recordOperationalFailure(
-    input: RecordLarkGroupMessageProcessorTaskFailureInput,
-    now: string,
-  ): LarkGroupMessageProcessorTask {
-    this.ensureLoaded();
-    const chatId = input.chatId?.trim() || `${input.source}:${input.processorId}`;
-    const messageId = input.messageId?.trim() || `${input.source}-failure:${input.stage}:${chatId}`;
-    const existing = this.payload.tasks.find(
-      (task) =>
-        task.processorId === input.processorId &&
-        task.messageId === messageId &&
-        (task.status === "failed" || Boolean(input.messageId)),
-    );
-    if (existing) {
-      const updated = this.update(existing.id, {
-        processorName: input.processorName,
-        botId: input.botId,
-        source: input.source,
-        chatId,
-        chatName: input.chatName ?? existing.chatName,
-        senderOpenId: input.senderOpenId ?? existing.senderOpenId,
-        senderName: input.senderName ?? existing.senderName,
-        content: input.content?.trim() || existing.content,
-        rawMessage:
-          input.rawMessage === undefined ? existing.rawMessage : structuredClone(input.rawMessage),
-        status: "failed",
-        scheduledAt: null,
-        completedAt: now,
-        error: input.error,
-        failureStage: input.stage,
-        updatedAt: now,
-      });
-      if (!updated) throw new Error(`无法更新群消息处理器失败任务 ${existing.id}`);
-      return updated;
-    }
-    const task = LarkGroupMessageProcessorTaskSchema.parse({
-      id: randomUUID(),
-      processorId: input.processorId,
-      processorName: input.processorName,
-      botId: input.botId,
-      source: input.source,
-      chatId,
-      chatName: input.chatName ?? null,
-      messageId,
-      senderOpenId: input.senderOpenId ?? null,
-      senderName: input.senderName ?? null,
-      content: input.content?.trim() || this.failureContent(input.stage),
-      rawMessage: structuredClone(input.rawMessage),
-      status: "failed",
-      scheduledAt: null,
-      startedAt: null,
-      completedAt: now,
-      agentId: null,
-      error: input.error,
-      failureStage: input.stage,
-      createdAt: now,
-      updatedAt: now,
-    });
-    this.persist([...this.payload.tasks, task]);
-    return cloneTask(task);
-  }
-
-  pause(taskIds: readonly string[], now: string): string[] {
-    this.ensureLoaded();
-    const requested = new Set(taskIds);
-    const pausedTaskIds: string[] = [];
-    const tasks = this.payload.tasks.map((task) => {
-      if (!requested.has(task.id) || task.status !== "pending") return task;
-      pausedTaskIds.push(task.id);
-      return LarkGroupMessageProcessorTaskSchema.parse({
-        ...task,
-        status: "paused",
-        scheduledAt: null,
-        updatedAt: now,
-      });
-    });
-    if (pausedTaskIds.length > 0) this.persist(tasks);
-    return pausedTaskIds;
-  }
-
-  pausePendingForProcessor(processorId: string, now: string): string[] {
-    this.ensureLoaded();
-    return this.pause(
-      this.payload.tasks
-        .filter((task) => task.processorId === processorId && task.status === "pending")
-        .map((task) => task.id),
-      now,
-    );
-  }
-
-  resetFailedForRetry(taskIds: readonly string[], now: string): string[] {
-    this.ensureLoaded();
-    const requested = new Set(taskIds);
-    const retriedTaskIds: string[] = [];
-    const tasks = this.payload.tasks.map((task) => {
-      if (!requested.has(task.id) || task.status !== "failed") return task;
-      retriedTaskIds.push(task.id);
-      return LarkGroupMessageProcessorTaskSchema.parse({
-        ...task,
+  ): Promise<LarkGroupMessageProcessorTask> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const existing = this.payload.tasks.find(
+        (task) => task.processorId === input.processorId && task.messageId === input.messageId,
+      );
+      if (existing) return cloneTask(existing);
+      const task = LarkGroupMessageProcessorTaskSchema.parse({
+        ...input,
+        rawMessage: structuredClone(input.rawMessage),
+        id: randomUUID(),
         status: "pending",
-        scheduledAt: null,
         startedAt: null,
         completedAt: null,
         agentId: null,
         error: null,
         failureStage: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await this.persist([...this.payload.tasks, task]);
+      return cloneTask(task);
+    });
+  }
+
+  async markRunning(taskId: string, now: string): Promise<LarkGroupMessageProcessorTask | null> {
+    return await this.operations.run(async () => {
+      return await this.update(taskId, {
+        status: "running",
+        startedAt: now,
+        completedAt: null,
+        error: null,
+        failureStage: null,
         updatedAt: now,
       });
     });
-    if (retriedTaskIds.length > 0) this.persist(tasks);
-    return retriedTaskIds;
   }
 
-  deleteMany(taskIds: readonly string[]): string[] {
-    this.ensureLoaded();
-    const requested = new Set(taskIds);
-    const deletedTaskIds = this.payload.tasks
-      .filter((task) => requested.has(task.id))
-      .map((task) => task.id);
-    if (deletedTaskIds.length > 0) {
-      this.persist(this.payload.tasks.filter((task) => !requested.has(task.id)));
-    }
-    return deletedTaskIds;
+  async attachAgent(
+    taskId: string,
+    agentId: string,
+    now: string,
+  ): Promise<LarkGroupMessageProcessorTask | null> {
+    return await this.operations.run(async () => {
+      return await this.update(taskId, { agentId, updatedAt: now });
+    });
   }
 
-  private update(
+  async markCompleted(
+    taskId: string,
+    status: Extract<LarkGroupMessageProcessorTaskStatus, "completed" | "skipped" | "failed">,
+    now: string,
+    error: string | null = null,
+    failureStage: LarkGroupMessageProcessorTaskFailureStage | null = null,
+  ): Promise<LarkGroupMessageProcessorTask | null> {
+    return await this.operations.run(async () => {
+      return await this.update(taskId, {
+        status,
+        completedAt: now,
+        error,
+        failureStage: status === "failed" ? (failureStage ?? "processing") : null,
+        updatedAt: now,
+      });
+    });
+  }
+
+  async recordOperationalFailure(
+    input: RecordLarkGroupMessageProcessorTaskFailureInput,
+    now: string,
+  ): Promise<LarkGroupMessageProcessorTask> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const chatId = input.chatId?.trim() || `${input.source}:${input.processorId}`;
+      const messageId =
+        input.messageId?.trim() || `${input.source}-failure:${input.stage}:${chatId}`;
+      const existing = this.payload.tasks.find(
+        (task) =>
+          task.processorId === input.processorId &&
+          task.messageId === messageId &&
+          (task.status === "failed" || Boolean(input.messageId)),
+      );
+      if (existing) {
+        const updated = await this.update(existing.id, {
+          processorName: input.processorName,
+          botId: input.botId,
+          source: input.source,
+          chatId,
+          chatName: input.chatName ?? existing.chatName,
+          senderOpenId: input.senderOpenId ?? existing.senderOpenId,
+          senderName: input.senderName ?? existing.senderName,
+          content: input.content?.trim() || existing.content,
+          rawMessage:
+            input.rawMessage === undefined
+              ? existing.rawMessage
+              : structuredClone(input.rawMessage),
+          status: "failed",
+          scheduledAt: null,
+          completedAt: now,
+          error: input.error,
+          failureStage: input.stage,
+          updatedAt: now,
+        });
+        if (!updated) throw new Error(`无法更新群消息处理器失败任务 ${existing.id}`);
+        return updated;
+      }
+      const task = LarkGroupMessageProcessorTaskSchema.parse({
+        id: randomUUID(),
+        processorId: input.processorId,
+        processorName: input.processorName,
+        botId: input.botId,
+        source: input.source,
+        chatId,
+        chatName: input.chatName ?? null,
+        messageId,
+        senderOpenId: input.senderOpenId ?? null,
+        senderName: input.senderName ?? null,
+        content: input.content?.trim() || this.failureContent(input.stage),
+        rawMessage: structuredClone(input.rawMessage),
+        status: "failed",
+        scheduledAt: null,
+        startedAt: null,
+        completedAt: now,
+        agentId: null,
+        error: input.error,
+        failureStage: input.stage,
+        createdAt: now,
+        updatedAt: now,
+      });
+      await this.persist([...this.payload.tasks, task]);
+      return cloneTask(task);
+    });
+  }
+
+  async pause(taskIds: readonly string[], now: string): Promise<string[]> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const requested = new Set(taskIds);
+      const pausedTaskIds: string[] = [];
+      const tasks = this.payload.tasks.map((task) => {
+        if (!requested.has(task.id) || task.status !== "pending") return task;
+        pausedTaskIds.push(task.id);
+        return LarkGroupMessageProcessorTaskSchema.parse({
+          ...task,
+          status: "paused",
+          scheduledAt: null,
+          updatedAt: now,
+        });
+      });
+      if (pausedTaskIds.length > 0) await this.persist(tasks);
+      return pausedTaskIds;
+    });
+  }
+
+  async pausePendingForProcessor(processorId: string, now: string): Promise<string[]> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      return await this.pause(
+        this.payload.tasks
+          .filter((task) => task.processorId === processorId && task.status === "pending")
+          .map((task) => task.id),
+        now,
+      );
+    });
+  }
+
+  async resetFailedForRetry(taskIds: readonly string[], now: string): Promise<string[]> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const requested = new Set(taskIds);
+      const retriedTaskIds: string[] = [];
+      const tasks = this.payload.tasks.map((task) => {
+        if (!requested.has(task.id) || task.status !== "failed") return task;
+        retriedTaskIds.push(task.id);
+        return LarkGroupMessageProcessorTaskSchema.parse({
+          ...task,
+          status: "pending",
+          scheduledAt: null,
+          startedAt: null,
+          completedAt: null,
+          agentId: null,
+          error: null,
+          failureStage: null,
+          updatedAt: now,
+        });
+      });
+      if (retriedTaskIds.length > 0) await this.persist(tasks);
+      return retriedTaskIds;
+    });
+  }
+
+  async deleteMany(taskIds: readonly string[]): Promise<string[]> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const requested = new Set(taskIds);
+      const deletedTaskIds = this.payload.tasks
+        .filter((task) => requested.has(task.id))
+        .map((task) => task.id);
+      if (deletedTaskIds.length > 0) {
+        await this.persist(this.payload.tasks.filter((task) => !requested.has(task.id)));
+      }
+      return deletedTaskIds;
+    });
+  }
+
+  private async update(
     taskId: string,
     patch: Partial<LarkGroupMessageProcessorTask>,
-  ): LarkGroupMessageProcessorTask | null {
+  ): Promise<LarkGroupMessageProcessorTask | null> {
     this.ensureLoaded();
     const index = this.payload.tasks.findIndex((task) => task.id === taskId);
     if (index < 0) return null;
@@ -280,16 +319,22 @@ export class LarkGroupMessageProcessorTaskStore {
     });
     const tasks = [...this.payload.tasks];
     tasks[index] = updated;
-    this.persist(tasks);
+    await this.persist(tasks);
     return cloneTask(updated);
   }
 
   private ensureLoaded(): void {
-    if (this.loaded) return;
-    if (existsSync(this.filePath)) {
-      ensurePrivateFile(this.filePath);
+    this.operations.assertAvailable();
+    if (!this.loaded)
+      throw new Error(
+        "LarkGroupMessageProcessorTaskStore is not loaded; await LarkGroupMessageProcessorTaskStore.open()",
+      );
+  }
+  private async load(): Promise<void> {
+    if (await pathExists(this.filePath)) {
+      await ensurePrivateFileAsync(this.filePath);
       const parsed = PayloadSchema.parse(
-        JSON.parse(readFileSync(this.filePath, "utf8")) as unknown,
+        JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
       const now = new Date().toISOString();
       const tasks = parsed.tasks.map((task) =>
@@ -305,17 +350,17 @@ export class LarkGroupMessageProcessorTaskStore {
           : task,
       );
       this.payload = { version: STORE_VERSION, tasks };
-      if (tasks.some((task, index) => task !== parsed.tasks[index])) this.persist(tasks);
+      if (tasks.some((task, index) => task !== parsed.tasks[index])) await this.persist(tasks);
     }
     this.loaded = true;
   }
 
-  private persist(tasks: LarkGroupMessageProcessorTask[]): void {
+  private async persist(tasks: LarkGroupMessageProcessorTask[]): Promise<void> {
     const limited = [...tasks]
       .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
       .slice(-MAX_STORED_TASKS);
     const payload = PayloadSchema.parse({ version: STORE_VERSION, tasks: limited });
-    writePrivateFileAtomicSync(this.filePath, JSON.stringify(payload, null, 2));
+    await writePrivateFileAtomic(this.filePath, JSON.stringify(payload, null, 2));
     this.payload = payload;
     this.loaded = true;
   }

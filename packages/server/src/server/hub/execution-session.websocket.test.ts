@@ -11,11 +11,12 @@ vi.mock("../shared-resource-importer.js", async (importOriginal) => {
     ...actual,
     importProviderResourcesOnStartup: (
       options: Parameters<typeof actual.importProviderResourcesOnStartup>[0],
-    ) => actual.importProviderResourcesOnStartup({
-      ...options,
-      homeDir: options.paseoHome,
-      codexHome: path.join(options.paseoHome, ".codex"),
-    }),
+    ) =>
+      actual.importProviderResourcesOnStartup({
+        ...options,
+        homeDir: options.paseoHome,
+        codexHome: path.join(options.paseoHome, ".codex"),
+      }),
   };
 });
 
@@ -92,19 +93,18 @@ test("Hub execute can list daemon projects but cannot rename them", async () => 
     type: "project.list.response",
     payload: {
       requestId: "list-projects",
-      projects: [{
-        projectId: expect.any(String),
-        projectSourceDirectory: hub.repoRoot(),
-      }],
+      projects: [
+        {
+          projectId: expect.any(String),
+          projectSourceDirectory: hub.repoRoot(),
+        },
+      ],
     },
   });
   if (listed.type !== "project.list.response") throw new Error("Expected project list response");
-  expect(listed.payload.projects[0]?.projectRootPath).toBe(path.join(
-    hub.repoRoot(),
-    ".paseo",
-    "projects",
-    listed.payload.projects[0]!.projectId,
-  ));
+  expect(listed.payload.projects[0]?.projectRootPath).toBe(
+    path.join(hub.repoRoot(), ".paseo", "projects", listed.payload.projects[0]!.projectId),
+  );
 
   expect(
     await hub.requestOrdinary({

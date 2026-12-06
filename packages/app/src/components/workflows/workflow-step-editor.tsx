@@ -1,6 +1,9 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Recursive workflow controls bind edits to their current node and branch values. */
 import { memo, useCallback, useMemo, useState, type ReactElement } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
@@ -476,13 +479,14 @@ function WorkflowStepCard({
     <>
       <View style={[styles.stepCard, depth > 0 && styles.stepCardNested]}>
         <View style={styles.stepHeader}>
-          <Pressable
+          <PressHighlight
             onPress={openDetails}
             style={({ hovered, pressed }) => [
               styles.stepHeaderMain,
               hovered && styles.stepHeaderMainHovered,
               pressed && styles.stepHeaderMainPressed,
             ]}
+            highlightStyle={styles.stepHeaderMainHovered}
             accessibilityRole="button"
             accessibilityLabel={t("workflows.nodes.openDetails", {
               name: step.name || step.id,
@@ -503,7 +507,7 @@ function WorkflowStepCard({
                 {step.id}
               </Text>
             </View>
-          </Pressable>
+          </PressHighlight>
           <View style={styles.stepHeaderActions}>
             <WorkflowStepHelp step={step} typeLabel={t(meta.labelKey)} />
             <IconButton
@@ -1558,6 +1562,7 @@ const WORKFLOW_VARIABLE_COPY = {
 
 function WorkflowVariableHelp({ kind }: { kind: WorkflowVariableKind }) {
   const { t } = useTranslation();
+  const variableHelpStyle = useIconButtonChromeStyle({ size: "small", round: true });
   const copy = WORKFLOW_VARIABLE_COPY[kind];
   let usage: string;
   if (kind === "bash") {
@@ -1664,16 +1669,14 @@ function WorkflowVariableHelp({ kind }: { kind: WorkflowVariableKind }) {
       openOnPress
       dismissOnTriggerPressOnly
     >
-      <TooltipTrigger asChild>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("workflows.nodes.variables.showHelp")}
-          hitSlop={8}
-          style={styles.variableHelpButton}
-          testID={`workflow-${kind}-variable-help`}
-        >
-          <CircleHelp size={16} color={styles.variableHelpIcon.color} />
-        </Pressable>
+      <TooltipTrigger
+        accessibilityRole="button"
+        accessibilityLabel={t("workflows.nodes.variables.showHelp")}
+        style={variableHelpStyle}
+        hitSlop={8}
+        testID={`workflow-${kind}-variable-help`}
+      >
+        <CircleHelp size={16} color={styles.variableHelpIcon.color} />
       </TooltipTrigger>
       <TooltipContent
         side="bottom"
@@ -2294,20 +2297,9 @@ function IconButton({
     ? styles.iconButtonDestructiveColor.color
     : styles.iconButtonColor.color;
   return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ hovered, pressed }) => [
-        styles.iconButton,
-        hovered && styles.iconButtonHovered,
-        pressed && styles.iconButtonPressed,
-        disabled && styles.iconButtonDisabled,
-      ]}
-    >
+    <ToolbarButton onPress={onPress} disabled={disabled} label={label}>
       <Icon size={14} color={color} />
-    </Pressable>
+    </ToolbarButton>
   );
 }
 
@@ -2456,27 +2448,11 @@ const styles = StyleSheet.create((theme) => ({
     marginLeft: "auto",
     gap: theme.spacing[1],
   },
-  iconButton: {
-    width: 28,
-    height: 28,
-    borderRadius: theme.borderRadius.md,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   iconButtonColor: {
     color: theme.colors.foregroundMuted,
   },
   iconButtonDestructiveColor: {
     color: theme.colors.destructive,
-  },
-  iconButtonHovered: {
-    backgroundColor: theme.colors.surface3,
-  },
-  iconButtonPressed: {
-    opacity: theme.opacity[50],
-  },
-  iconButtonDisabled: {
-    opacity: theme.opacity[50],
   },
   stepFields: {
     gap: theme.spacing[4],
@@ -2528,13 +2504,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     width: 640,
     maxWidth: "100%",
-  },
-  variableHelpButton: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.full,
   },
   variableHelpIcon: {
     color: theme.colors.foregroundMuted,

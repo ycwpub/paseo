@@ -28,7 +28,7 @@ export interface PluginHttpServiceRuntime {
     input: unknown,
   ): Promise<PluginHttpJob>;
   startJob(processId: string): Promise<PluginHttpJob | null>;
-  getJob(processId: string): PluginHttpJob | null;
+  getJob(processId: string): Promise<PluginHttpJob | null>;
   listJobs(options: {
     pluginId?: string;
     serviceName?: string;
@@ -39,7 +39,7 @@ export interface PluginHttpServiceRuntime {
     routeId?: string;
     createdBefore?: string;
     createdAfter?: string;
-  }): PluginHttpJob[];
+  }): Promise<PluginHttpJob[]>;
   updateJob(processId: string, input: unknown): Promise<PluginHttpJob | null>;
   deleteJob(processId: string): Promise<boolean>;
   deleteJobs(processIds: string[]): Promise<{
@@ -49,10 +49,10 @@ export interface PluginHttpServiceRuntime {
   getProjectConfig(
     pluginId: string,
     projectId: string,
-  ): {
+  ): Promise<{
     config: PluginHttpProjectConfig;
     runtimes: PluginHttpListenerRuntime[];
-  };
+  }>;
   saveProjectConfig(config: Omit<PluginHttpProjectConfig, "updatedAt">): Promise<{
     config: PluginHttpProjectConfig;
     runtimes: PluginHttpListenerRuntime[];

@@ -29,7 +29,10 @@ export interface DesktopWindowOwner<TNavigationTarget> {
     initialRoute?: string | null;
     pendingProjectPath?: string | null;
   }): Promise<void>;
-  openAdditional(input?: { pendingProjectPath?: string | null; initialRoute?: string | null }): Promise<void>;
+  openAdditional(input?: {
+    pendingProjectPath?: string | null;
+    initialRoute?: string | null;
+  }): Promise<void>;
   openOrFocusNavigation(
     target: TNavigationTarget,
     options?: { preferredWindow?: OwnedDesktopWindow<TNavigationTarget> | null },

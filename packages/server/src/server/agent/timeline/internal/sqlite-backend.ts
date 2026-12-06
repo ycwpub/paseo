@@ -467,7 +467,8 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       if (footer === null) return null;
       const record = sql.get<RowRecord>(
         "SELECT seq_start, item_type, row FROM timeline_rows WHERE scope_id = ? AND seq_start = ?",
-        id, footer,
+        id,
+        footer,
       )!;
       const previous = parseRow(record);
       if (previous.item.type !== "assistant_message") return null;

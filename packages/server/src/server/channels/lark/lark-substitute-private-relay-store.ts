@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { StoreOperations, pathExists } from "../async-storage.js";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 
 const LARK_SUBSTITUTE_PRIVATE_RELAY_STORE_VERSION = 1;
 const LarkSubstitutePrivateRelaySchema = z.object({
@@ -26,6 +27,19 @@ type Payload = z.infer<typeof PayloadSchema>;
 const MAX_PROCESSED_MESSAGE_IDS = 2_000;
 
 export class LarkSubstitutePrivateRelayStore {
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (!this.loaded) await this.load();
+    });
+  }
+
+  private readonly operations = new StoreOperations();
+  static async open(paseoHome: string): Promise<LarkSubstitutePrivateRelayStore> {
+    const store = new LarkSubstitutePrivateRelayStore(paseoHome);
+    await store.initialize();
+    return store;
+  }
+
   private readonly filePath: string;
   private loaded = false;
   private payload: Payload = {
@@ -47,22 +61,26 @@ export class LarkSubstitutePrivateRelayStore {
     );
   }
 
-  upsert(relay: LarkSubstitutePrivateRelay): void {
-    this.ensureLoaded();
-    const relays = this.payload.relays.filter(
-      (entry) => !(entry.modeId === relay.modeId && entry.peerOpenId === relay.peerOpenId),
-    );
-    relays.push(LarkSubstitutePrivateRelaySchema.parse(relay));
-    this.persist({ ...this.payload, relays });
+  async upsert(relay: LarkSubstitutePrivateRelay): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const relays = this.payload.relays.filter(
+        (entry) => !(entry.modeId === relay.modeId && entry.peerOpenId === relay.peerOpenId),
+      );
+      relays.push(LarkSubstitutePrivateRelaySchema.parse(relay));
+      await this.persist({ ...this.payload, relays });
+    });
   }
 
-  remove(modeId: string, peerOpenId: string): void {
-    this.ensureLoaded();
-    this.persist({
-      ...this.payload,
-      relays: this.payload.relays.filter(
-        (entry) => !(entry.modeId === modeId && entry.peerOpenId === peerOpenId),
-      ),
+  async remove(modeId: string, peerOpenId: string): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      await this.persist({
+        ...this.payload,
+        relays: this.payload.relays.filter(
+          (entry) => !(entry.modeId === modeId && entry.peerOpenId === peerOpenId),
+        ),
+      });
     });
   }
 
@@ -71,39 +89,49 @@ export class LarkSubstitutePrivateRelayStore {
     return this.payload.processedMessageIds.includes(messageId);
   }
 
-  markProcessed(messageId: string): void {
-    this.ensureLoaded();
-    if (this.payload.processedMessageIds.includes(messageId)) return;
-    this.persist({
-      ...this.payload,
-      processedMessageIds: [...this.payload.processedMessageIds, messageId].slice(
-        -MAX_PROCESSED_MESSAGE_IDS,
-      ),
+  async markProcessed(messageId: string): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      if (this.payload.processedMessageIds.includes(messageId)) return;
+      await this.persist({
+        ...this.payload,
+        processedMessageIds: [...this.payload.processedMessageIds, messageId].slice(
+          -MAX_PROCESSED_MESSAGE_IDS,
+        ),
+      });
     });
   }
 
-  deleteMode(modeId: string): void {
-    this.ensureLoaded();
-    const relays = this.payload.relays.filter((entry) => entry.modeId !== modeId);
-    if (relays.length !== this.payload.relays.length) {
-      this.persist({ ...this.payload, relays });
-    }
+  async deleteMode(modeId: string): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const relays = this.payload.relays.filter((entry) => entry.modeId !== modeId);
+      if (relays.length !== this.payload.relays.length) {
+        await this.persist({ ...this.payload, relays });
+      }
+    });
   }
 
   private ensureLoaded(): void {
-    if (this.loaded) return;
-    if (existsSync(this.filePath)) {
-      ensurePrivateFile(this.filePath);
+    this.operations.assertAvailable();
+    if (!this.loaded)
+      throw new Error(
+        "LarkSubstitutePrivateRelayStore is not loaded; await LarkSubstitutePrivateRelayStore.open()",
+      );
+  }
+  private async load(): Promise<void> {
+    if (await pathExists(this.filePath)) {
+      await ensurePrivateFileAsync(this.filePath);
       this.payload = PayloadSchema.parse(
-        JSON.parse(readFileSync(this.filePath, "utf8")) as unknown,
+        JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
     }
     this.loaded = true;
   }
 
-  private persist(payload: Payload): void {
+  private async persist(payload: Payload): Promise<void> {
     const parsed = PayloadSchema.parse(payload);
-    writePrivateFileAtomicSync(this.filePath, JSON.stringify(parsed, null, 2));
+    await writePrivateFileAtomic(this.filePath, JSON.stringify(parsed, null, 2));
     this.payload = parsed;
     this.loaded = true;
   }

@@ -34,10 +34,11 @@ export function useRevisedHistoryRows(
   const displayStateById = revision?.displayStateById;
   const contentById = revision?.contentById;
   const globallyRevisedRows = useMemo(
-    () => items.map((item) => {
-      const variant = getHistoryRowDisplayVariant(item, globalDisplayState);
-      return globalDisplayRevision === 0 ? variant : { ...variant };
-    }),
+    () =>
+      items.map((item) => {
+        const variant = getHistoryRowDisplayVariant(item, globalDisplayState);
+        return globalDisplayRevision === 0 ? variant : { ...variant };
+      }),
     [items, globalDisplayState, globalDisplayRevision],
   );
   const displayStateRevisedRows = useMemo(

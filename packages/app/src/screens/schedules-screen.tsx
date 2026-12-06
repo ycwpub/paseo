@@ -362,7 +362,11 @@ function SchedulesEndedEmptyState(): ReactElement {
   );
 }
 
-function ScheduleHostWarningsBanner({ warnings }: { warnings: ScheduleHostWarning[] }): ReactElement {
+function ScheduleHostWarningsBanner({
+  warnings,
+}: {
+  warnings: ScheduleHostWarning[];
+}): ReactElement {
   return (
     <View style={styles.errorsBannerWrap}>
       <View style={styles.errorsBanner} testID="schedules-host-errors">

@@ -21,10 +21,18 @@ test("offline pairing requires relay consent and saves it in the selected home",
     );
     expect(existsSync(home)).toBe(false);
     await mkdir(home);
-    await writeFile(path.join(home, "config.json"), JSON.stringify({
-      version: 1,
-      daemon: { relay: { enabled: false, endpoints: [{ endpoint: "relay.example.test:443", useTls: true }] } },
-    }));
+    await writeFile(
+      path.join(home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: {
+          relay: {
+            enabled: false,
+            endpoints: [{ endpoint: "relay.example.test:443", useTls: true }],
+          },
+        },
+      }),
+    );
     const offer = await resolveLocalPairingOffer({ paseoHome: home, enableRelay: true });
     expect(offer.relayEnabled).toBe(true);
     expect(offer.url).toContain("offer=");

@@ -58,13 +58,11 @@ interface UseQueuedMessageEditInput {
   setAttachments: (
     value:
       | UserComposerAttachment[]
-      | ((current: UserComposerAttachment[]) => UserComposerAttachment[])
+      | ((current: UserComposerAttachment[]) => UserComposerAttachment[]),
   ) => void;
   setSelectedMcpServerIds?: Dispatch<SetStateAction<string[]>>;
   setSelectedSkillIds?: Dispatch<SetStateAction<string[]>>;
-  suppressCurrentWorkspaceAttachments: (
-    attachments: readonly ComposerAttachment[]
-  ) => void;
+  suppressCurrentWorkspaceAttachments: (attachments: readonly ComposerAttachment[]) => void;
   resetWorkspaceAttachmentSuppression: () => void;
   focusInput: () => void;
   clearError: () => void;
@@ -85,15 +83,14 @@ interface UseQueuedMessageEditResult {
   removeAttachment: (index: number) => boolean;
 }
 
-export function useQueuedMessageEdit(
-  input: UseQueuedMessageEditInput
-): UseQueuedMessageEditResult {
+export function useQueuedMessageEdit(input: UseQueuedMessageEditInput): UseQueuedMessageEditResult {
   const {
     serverId,
     agentId,
     queue,
     queuedMessages,
     text: draftText,
+    getText,
     attachments,
     currentDraftAttachments,
     selectedMcpServerIds,
@@ -110,8 +107,7 @@ export function useQueuedMessageEdit(
   } = input;
   const [edit, setEdit] = useState<ActiveEdit | null>(null);
   const editRef = useRef<ActiveEdit | null>(null);
-  const isCurrent =
-    edit?.serverId === serverId && edit.queueSession.agentId === agentId;
+  const isCurrent = edit?.serverId === serverId && edit.queueSession.agentId === agentId;
   const activeEdit = isCurrent ? edit : null;
 
   const updateEdit = useCallback((next: ActiveEdit | null) => {
@@ -121,15 +117,10 @@ export function useQueuedMessageEdit(
 
   const selectedAttachments = useMemo<ComposerAttachment[]>(
     () =>
-      activeEdit
-        ? [...attachments, ...activeEdit.workspaceAttachments]
-        : currentDraftAttachments,
-    [activeEdit, attachments, currentDraftAttachments]
+      activeEdit ? [...attachments, ...activeEdit.workspaceAttachments] : currentDraftAttachments,
+    [activeEdit, attachments, currentDraftAttachments],
   );
-  const visibleMessages = useMemo(
-    () => getVisibleQueuedMessages(queuedMessages),
-    [queuedMessages]
-  );
+  const visibleMessages = useMemo(() => getVisibleQueuedMessages(queuedMessages), [queuedMessages]);
 
   const restoreDraft = useCallback(
     (currentEdit: ActiveEdit) => {
@@ -149,7 +140,7 @@ export function useQueuedMessageEdit(
       setSelectedSkillIds,
       setText,
       updateEdit,
-    ]
+    ],
   );
 
   const begin = useCallback(
@@ -166,25 +157,21 @@ export function useQueuedMessageEdit(
         serverId,
         queueSession,
         previousDraft: {
-          text: input.getText?.() ?? draftText,
+          text: getText?.() ?? draftText,
           attachments: [...attachments],
           selectedMcpServerIds: [...(selectedMcpServerIds ?? [])],
           selectedSkillIds: [...(selectedSkillIds ?? [])],
         },
-        workspaceAttachments: queueSession.message.attachments.filter(
-          isWorkspaceAttachment
-        ),
+        workspaceAttachments: queueSession.message.attachments.filter(isWorkspaceAttachment),
       };
       suppressCurrentWorkspaceAttachments(currentDraftAttachments);
       updateEdit(nextEdit);
       setText(queueSession.message.text);
       setAttachments(userAttachmentsOnly(queueSession.message.attachments));
       setSelectedMcpServerIds?.(
-        queueSession.message.selectedMcpServerIds ?? selectedMcpServerIds ?? []
+        queueSession.message.selectedMcpServerIds ?? selectedMcpServerIds ?? [],
       );
-      setSelectedSkillIds?.(
-        queueSession.message.selectedSkillIds ?? selectedSkillIds ?? []
-      );
+      setSelectedSkillIds?.(queueSession.message.selectedSkillIds ?? selectedSkillIds ?? []);
       clearError();
       focusInput();
     },
@@ -204,9 +191,9 @@ export function useQueuedMessageEdit(
       setText,
       suppressCurrentWorkspaceAttachments,
       draftText,
-      input.getText,
+      getText,
       updateEdit,
-    ]
+    ],
   );
 
   const cancel = useCallback(() => {
@@ -229,13 +216,9 @@ export function useQueuedMessageEdit(
         text: nextText,
         attachments: selectedAttachments,
         selectedMcpServerIds:
-          selectedMcpServerIds ??
-          currentEdit.queueSession.message.selectedMcpServerIds ??
-          [],
+          selectedMcpServerIds ?? currentEdit.queueSession.message.selectedMcpServerIds ?? [],
         selectedSkillIds:
-          selectedSkillIds ??
-          currentEdit.queueSession.message.selectedSkillIds ??
-          [],
+          selectedSkillIds ?? currentEdit.queueSession.message.selectedSkillIds ?? [],
         queue,
       });
       if (!finished) return true;
@@ -244,14 +227,7 @@ export function useQueuedMessageEdit(
       resumeQueue();
       return true;
     },
-    [
-      queue,
-      restoreDraft,
-      resumeQueue,
-      selectedMcpServerIds,
-      selectedAttachments,
-      selectedSkillIds,
-    ]
+    [queue, restoreDraft, resumeQueue, selectedMcpServerIds, selectedAttachments, selectedSkillIds],
   );
 
   const removeAttachment = useCallback(
@@ -261,7 +237,7 @@ export function useQueuedMessageEdit(
       const attachment = selectedAttachments[index];
       if (!isWorkspaceAttachment(attachment)) {
         setAttachments((current) =>
-          current.filter((_item, currentIndex) => currentIndex !== index)
+          current.filter((_item, currentIndex) => currentIndex !== index),
         );
         return true;
       }
@@ -269,12 +245,12 @@ export function useQueuedMessageEdit(
       const workspaceIndex = index - attachments.length;
       if (workspaceIndex < 0) return true;
       const workspaceAttachments = currentEdit.workspaceAttachments.filter(
-        (_item, currentIndex) => currentIndex !== workspaceIndex
+        (_item, currentIndex) => currentIndex !== workspaceIndex,
       );
       updateEdit({ ...currentEdit, workspaceAttachments });
       return true;
     },
-    [attachments.length, selectedAttachments, setAttachments, updateEdit]
+    [attachments.length, selectedAttachments, setAttachments, updateEdit],
   );
 
   useEffect(
@@ -306,7 +282,7 @@ export function useQueuedMessageEdit(
       serverId,
       setAttachments,
       setText,
-    ]
+    ],
   );
 
   return {

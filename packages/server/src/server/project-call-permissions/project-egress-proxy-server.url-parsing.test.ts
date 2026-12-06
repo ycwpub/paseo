@@ -177,8 +177,8 @@ describe("URL parsing at the proxy wire boundary", async () => {
 
   it("rejects ambiguous TLS requests and identity conflicts without weak fallback or path capture", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "paseo-url-parser-"));
-    const ca = generateMitmCertificateAuthority();
-    const originCa = generateMitmCertificateAuthority();
+    const ca = await generateMitmCertificateAuthority();
+    const originCa = await generateMitmCertificateAuthority();
     const leaf = signMitmLeafCertificate(originCa, "example.test", false);
     const roots = tls.getCACertificates("default");
     const observed: string[] = [];
@@ -280,11 +280,13 @@ describe("URL parsing at the proxy wire boundary", async () => {
       // A TLS identity rejection must not turn the next CONNECT into an opaque tunnel.
       expect(await request("/v1/../secret")).toContain("400 Bad Request");
       expect(observed).toEqual([signed]);
-      const records = history.list({
-        scope: "global",
-        kind: "external_proxy",
-        view: "history",
-      }).records;
+      const records = (
+        await history.list({
+          scope: "global",
+          kind: "external_proxy",
+          view: "history",
+        })
+      ).records;
       expect(
         records.some((row) => !row.allowed && row.reason.includes("PROJECT_PROXY_AMBIGUOUS_PATH")),
       ).toBe(true);
@@ -313,7 +315,7 @@ describe("URL parsing at the proxy wire boundary", async () => {
   });
 
   it("binds concurrent HTTPS requests to their CONNECT Project despite spoofed inner credentials", async () => {
-    const ca = generateMitmCertificateAuthority();
+    const ca = await generateMitmCertificateAuthority();
     const originLeaf = signMitmLeafCertificate(ca, "example.test", false);
     const roots = tls.getCACertificates("default");
     const authorized: { projectId?: string; url: string }[] = [];

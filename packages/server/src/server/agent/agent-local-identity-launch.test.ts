@@ -37,23 +37,23 @@ test("universal launch context replaces user-supplied identity with a host-issue
     expect(env?.PASEO_AGENT_ID).toBe(agent.id);
     expect(env?.PASEO_AGENT_IDENTITY).toMatch(/^agent_v1\./u);
     expect(JSON.stringify(manager.getAgent(agent.id))).not.toContain(env?.PASEO_AGENT_IDENTITY);
-    expect(() =>
+    await expect(
       validateAgentLocalIdentityCredential({
         paseoHome: home,
         agentId: agent.id,
         agentIdentityCredential: env?.PASEO_AGENT_IDENTITY,
       }),
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
     await manager.reloadAgentSession(agent.id);
     const reloaded = resume.mock.calls.at(-1)?.[2]?.env;
     expect(reloaded?.PASEO_AGENT_ID).toBe(agent.id);
-    expect(() =>
+    await expect(
       validateAgentLocalIdentityCredential({
         paseoHome: home,
         agentId: agent.id,
         agentIdentityCredential: reloaded?.PASEO_AGENT_IDENTITY,
       }),
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
     expect(reloaded?.PASEO_AGENT_IDENTITY).not.toBe(env?.PASEO_AGENT_IDENTITY);
   } finally {
     await manager.closeAgent(agent.id);

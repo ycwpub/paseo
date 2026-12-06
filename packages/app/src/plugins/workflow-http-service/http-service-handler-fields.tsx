@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Handler mode switches and the modal editor bind to the current handler draft. */
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type {
@@ -172,7 +173,8 @@ export function HttpServiceHandlerFields({
               emptyText="没有可用的节点类型"
             />
           </View>
-          <Pressable
+          <PressHighlight
+            highlightStyle={styles.pressHighlight}
             accessibilityRole="button"
             accessibilityLabel={`编辑处理节点 ${handler.step.name || handler.step.id}`}
             onPress={() => setEditorVisible(true)}
@@ -182,7 +184,7 @@ export function HttpServiceHandlerFields({
             <Text style={styles.summaryText}>
               节点 ID：{handler.step.id} · 类型：{STEP_LABELS[handler.step.type]}
             </Text>
-          </Pressable>
+          </PressHighlight>
           <AdaptiveModalSheet
             visible={editorVisible}
             header={editorHeader}
@@ -215,6 +217,7 @@ export function HttpServiceHandlerFields({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   container: {
     gap: theme.spacing[3],
   },

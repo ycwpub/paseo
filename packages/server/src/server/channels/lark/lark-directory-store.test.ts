@@ -11,7 +11,7 @@ describe("LarkDirectoryStore", () => {
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-lark-directory-"));
-    store = new LarkDirectoryStore({
+    store = await LarkDirectoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
@@ -21,13 +21,13 @@ describe("LarkDirectoryStore", () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
-  test("persists user relations and isolates them by App ID", () => {
-    store.upsertResolvedUsers(
+  test("persists user relations and isolates them by App ID", async () => {
+    await store.upsertResolvedUsers(
       "cli_one",
       [{ email: "Alice@Example.com", openId: "ou_alice", displayName: "Alice" }],
       "2026-08-19T01:00:00.000Z",
     );
-    store.upsertResolvedUsers(
+    await store.upsertResolvedUsers(
       "cli_two",
       [{ email: "alice@example.com", openId: "ou_other", displayName: "Other Alice" }],
       "2026-08-19T01:01:00.000Z",
@@ -55,19 +55,19 @@ describe("LarkDirectoryStore", () => {
     ]);
   });
 
-  test("reloads persisted users and chats after restart", () => {
-    store.upsertResolvedUsers(
+  test("reloads persisted users and chats after restart", async () => {
+    await store.upsertResolvedUsers(
       "cli_test",
       [{ email: "alice@example.com", openId: "ou_alice" }],
       "2026-08-19T02:00:00.000Z",
     );
-    store.upsertChats(
+    await store.upsertChats(
       "cli_test",
       [{ groupId: "group-settlement", chatId: "oc_settlement", name: "结算群" }],
       "2026-08-19T02:01:00.000Z",
     );
 
-    const reloaded = new LarkDirectoryStore({
+    const reloaded = await LarkDirectoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
@@ -83,14 +83,14 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("observed users preserve a previously resolved email", () => {
-    store.upsertResolvedUsers(
+  test("observed users preserve a previously resolved email", async () => {
+    await store.upsertResolvedUsers(
       "cli_test",
       [{ email: "alice@example.com", openId: "ou_alice", displayName: "Alice" }],
       "2026-08-19T03:00:00.000Z",
     );
 
-    store.observeUser(
+    await store.observeUser(
       "cli_test",
       { openId: "ou_alice", displayName: "Alice Zhang" },
       "2026-08-19T03:01:00.000Z",
@@ -102,8 +102,8 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("persists a visible user even when the email field is unavailable", () => {
-    const [user] = store.upsertResolvedUsers(
+  test("persists a visible user even when the email field is unavailable", async () => {
+    const [user] = await store.upsertResolvedUsers(
       "cli_test",
       [{ email: null, openId: "ou_visible", displayName: "袁昌旺" }],
       "2026-09-07T08:00:00.000Z",
@@ -121,14 +121,14 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("preserves a previously stored email when a later lookup cannot read it", () => {
-    store.upsertResolvedUsers(
+  test("preserves a previously stored email when a later lookup cannot read it", async () => {
+    await store.upsertResolvedUsers(
       "cli_test",
       [{ email: "yuan@example.com", openId: "ou_yuan", displayName: "旧名称" }],
       "2026-09-07T08:00:00.000Z",
     );
 
-    store.upsertResolvedUsers(
+    await store.upsertResolvedUsers(
       "cli_test",
       [{ email: null, openId: "ou_yuan", displayName: "袁昌旺" }],
       "2026-09-07T08:01:00.000Z",
@@ -140,14 +140,14 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("observed generic names do not overwrite a real user name", () => {
-    store.upsertResolvedUsers(
+  test("observed generic names do not overwrite a real user name", async () => {
+    await store.upsertResolvedUsers(
       "cli_test",
       [{ email: "alice@example.com", openId: "ou_alice", displayName: "张三" }],
       "2026-08-19T03:00:00.000Z",
     );
 
-    store.observeUser(
+    await store.observeUser(
       "cli_test",
       { openId: "ou_alice", displayName: "Lark user" },
       "2026-08-19T03:01:00.000Z",
@@ -159,8 +159,8 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("keeps the first observed message when later messages arrive", () => {
-    store.observeUser(
+  test("keeps the first observed message when later messages arrive", async () => {
+    await store.observeUser(
       "cli_test",
       {
         openId: "ou_alice",
@@ -170,7 +170,7 @@ describe("LarkDirectoryStore", () => {
       },
       "2026-09-06T01:00:01.000Z",
     );
-    store.observeUser(
+    await store.observeUser(
       "cli_test",
       {
         openId: "ou_alice",
@@ -187,8 +187,8 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("manually updates identity fields without changing the first message", () => {
-    store.observeUser(
+  test("manually updates identity fields without changing the first message", async () => {
+    await store.observeUser(
       "cli_test",
       {
         openId: "ou_alice",
@@ -199,7 +199,7 @@ describe("LarkDirectoryStore", () => {
     );
 
     expect(
-      store.updateUser(
+      await store.updateUser(
         "cli_test",
         "ou_alice",
         { displayName: "张三", email: "Alice@Example.com" },
@@ -213,9 +213,9 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("creates a manual contact and rejects a duplicate for the same bot", () => {
+  test("creates a manual contact and rejects a duplicate for the same bot", async () => {
     expect(
-      store.createUser(
+      await store.createUser(
         "cli_test",
         " ou_alice ",
         { displayName: " 张三 ", email: "Alice@Example.com" },
@@ -231,44 +231,44 @@ describe("LarkDirectoryStore", () => {
       updatedAt: "2026-09-07T03:00:00.000Z",
     });
 
-    expect(() =>
+    await expect(
       store.createUser(
         "cli_test",
         "ou_alice",
         { displayName: null, email: null },
         "2026-09-07T03:01:00.000Z",
       ),
-    ).toThrow("联系人已存在：ou_alice");
+    ).rejects.toThrow("联系人已存在：ou_alice");
   });
 
-  test("deletes only selected contacts belonging to one bot", () => {
-    store.createUser(
+  test("deletes only selected contacts belonging to one bot", async () => {
+    await store.createUser(
       "cli_test",
       "ou_alice",
       { displayName: "张三", email: null },
       "2026-09-07T03:00:00.000Z",
     );
-    store.createUser(
+    await store.createUser(
       "cli_test",
       "ou_bob",
       { displayName: "李四", email: null },
       "2026-09-07T03:01:00.000Z",
     );
-    store.createUser(
+    await store.createUser(
       "cli_other",
       "ou_alice",
       { displayName: "其他机器人联系人", email: null },
       "2026-09-07T03:02:00.000Z",
     );
 
-    expect(store.deleteUsers("cli_test", ["ou_alice", "ou_missing"])).toEqual(["ou_alice"]);
+    expect(await store.deleteUsers("cli_test", ["ou_alice", "ou_missing"])).toEqual(["ou_alice"]);
     expect(store.findUser("cli_test", "ou_alice")).toBeNull();
     expect(store.findUser("cli_test", "ou_bob")).not.toBeNull();
     expect(store.findUser("cli_other", "ou_alice")).not.toBeNull();
   });
 
-  test("clears first message content only for contacts belonging to the selected bot", () => {
-    store.observeUser(
+  test("clears first message content only for contacts belonging to the selected bot", async () => {
+    await store.observeUser(
       "cli_test",
       {
         openId: "ou_alice",
@@ -277,7 +277,7 @@ describe("LarkDirectoryStore", () => {
       },
       "2026-09-06T01:00:01.000Z",
     );
-    store.observeUser(
+    await store.observeUser(
       "cli_other",
       {
         openId: "ou_bob",
@@ -287,7 +287,7 @@ describe("LarkDirectoryStore", () => {
       "2026-09-06T02:00:01.000Z",
     );
 
-    expect(store.clearFirstMessageContents("cli_test", "2026-09-07T00:00:00.000Z")).toBe(1);
+    expect(await store.clearFirstMessageContents("cli_test", "2026-09-07T00:00:00.000Z")).toBe(1);
     expect(store.findUser("cli_test", "ou_alice")).toMatchObject({
       firstMessageContent: null,
       firstMessageAt: "2026-09-06T01:00:00.000Z",
@@ -299,8 +299,8 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("extracts a numeric group ID from a group name when Lark only returns chat_id", () => {
-    store.upsertChats(
+  test("extracts a numeric group ID from a group name when Lark only returns chat_id", async () => {
+    await store.upsertChats(
       "cli_test",
       [
         {
@@ -319,8 +319,8 @@ describe("LarkDirectoryStore", () => {
     });
   });
 
-  test("does not overwrite a real group ID with chat_id during refresh", () => {
-    store.upsertChats(
+  test("does not overwrite a real group ID with chat_id during refresh", async () => {
+    await store.upsertChats(
       "cli_test",
       [
         {
@@ -331,7 +331,7 @@ describe("LarkDirectoryStore", () => {
       ],
       "2026-09-06T03:00:00.000Z",
     );
-    store.upsertChats(
+    await store.upsertChats(
       "cli_test",
       [
         {

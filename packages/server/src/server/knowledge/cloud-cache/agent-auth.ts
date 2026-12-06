@@ -109,7 +109,7 @@ export async function requestCloudKnowledgeAuthorization(input: {
           authCommand: issue.authCommand,
         },
       },
-      onResponse: (response) =>
+      onResponse: async (response) =>
         handlePermissionResponse({
           response,
           agentId: input.agentId,

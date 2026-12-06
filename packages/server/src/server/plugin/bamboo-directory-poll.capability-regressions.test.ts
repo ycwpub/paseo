@@ -27,7 +27,7 @@ function harness() {
   );
   const collection = {
     upsertMessage: vi.fn(),
-    listUnclaimed: vi.fn(),
+    listUnclaimed: vi.fn().mockResolvedValue([]),
     getRecord: vi.fn(),
     markRunning: vi.fn(),
     markSucceeded: vi.fn(),
@@ -37,7 +37,7 @@ function harness() {
     home,
     collection,
     () => now,
-    (projectId) => queue.list(projectId),
+    async (projectId) => await queue.list(projectId),
   );
   const input = { config, projectId: "prj_1", pluginId: "bamboo", limit: 20 };
   return {
@@ -56,12 +56,19 @@ describe("Bamboo directory polling recovery", () => {
     "reuses the original %s task without another claim or parent",
     async (status) => {
       const h = harness();
-      const [original] = await h.store.listUnclaimed(h.input);
-      const item = h.queue.enqueue("prj_1", { recordId: original!.recordId, trigger: "table" });
-      if (status === "paused") h.queue.pause("prj_1", [item.id]);
-      else if (status === "failed") h.queue.stopRetry("prj_1", item.id, "repair required");
+      const original = await h.store.createBatchRequest({
+        config,
+        projectId: "prj_1",
+        trigger: "table",
+      });
+      const item = await h.queue.enqueue("prj_1", {
+        recordId: original!.recordId,
+        trigger: "table",
+      });
+      if (status === "paused") await h.queue.pause("prj_1", [item.id]);
+      else if (status === "failed") await h.queue.stopRetry("prj_1", item.id, "repair required");
       else
-        h.queue.complete(
+        await h.queue.complete(
           "prj_1",
           item.id,
           "original-parent",
@@ -71,9 +78,9 @@ describe("Bamboo directory polling recovery", () => {
       h.advance();
       const [next] = await h.store.listUnclaimed(h.input);
       expect(next).toEqual(original);
-      h.queue.enqueue("prj_1", { recordId: next!.recordId, trigger: "table" });
-      expect(h.queue.list("prj_1")).toHaveLength(1);
-      expect(h.queue.list("prj_1")[0]?.status).toBe(status);
+      await h.queue.enqueue("prj_1", { recordId: next!.recordId, trigger: "table" });
+      expect(await h.queue.list("prj_1")).toHaveLength(1);
+      expect((await h.queue.list("prj_1"))[0]?.status).toBe(status);
     },
   );
 
@@ -85,44 +92,48 @@ describe("Bamboo directory polling recovery", () => {
       path.join(resultDirectory, "work-items.json"),
       JSON.stringify([{ result_id: "22666969" }]),
     );
-    const owner = h.store.createBatchRequest({
+    const owner = await h.store.createBatchRequest({
       config,
       projectId: "prj_1",
       trigger: "table",
       resultDirectory,
     });
-    const task = h.queue.enqueue("prj_1", { recordId: owner.recordId, trigger: "table" });
-    h.queue.complete("prj_1", task.id, "original-parent", "pending", "evidence required");
+    const task = await h.queue.enqueue("prj_1", { recordId: owner.recordId, trigger: "table" });
+    await h.queue.complete("prj_1", task.id, "original-parent", "pending", "evidence required");
     h.advance();
-    const duplicate = h.store.createBatchRequest({
+    const duplicate = await h.store.createBatchRequest({
       config,
       projectId: "prj_1",
       trigger: "schedule",
       window: { start: new Date("2026-12-03T03:00:00Z"), end: new Date("2026-12-03T05:00:00Z") },
     });
-    h.queue.enqueue("prj_1", { recordId: duplicate.recordId, trigger: "schedule" });
+    await h.queue.enqueue("prj_1", { recordId: duplicate.recordId, trigger: "schedule" });
     expect(await h.store.listUnclaimed(h.input)).toEqual([owner]);
   });
 
   it("allows a new poll after completion and never reuses another directory or project", async () => {
     const h = harness();
-    const [original] = await h.store.listUnclaimed(h.input);
-    const task = h.queue.enqueue("prj_1", { recordId: original!.recordId, trigger: "table" });
-    h.queue.complete("prj_1", task.id, "parent", "succeeded");
+    const original = await h.store.createBatchRequest({
+      config,
+      projectId: "prj_1",
+      trigger: "table",
+    });
+    const task = await h.queue.enqueue("prj_1", { recordId: original!.recordId, trigger: "table" });
+    await h.queue.complete("prj_1", task.id, "parent", "succeeded");
     h.advance();
-    const [next] = await h.store.listUnclaimed(h.input);
+    const next = await h.store.createBatchRequest({
+      config,
+      projectId: "prj_1",
+      trigger: "table",
+    });
     expect(next?.recordId).not.toBe(original!.recordId);
-    h.queue.enqueue("prj_1", { recordId: next!.recordId, trigger: "table" });
+    await h.queue.enqueue("prj_1", { recordId: next!.recordId, trigger: "table" });
+    expect(await h.store.listUnclaimed({ ...h.input, projectId: "prj_other" })).toEqual([]);
     expect(
-      (await h.store.listUnclaimed({ ...h.input, projectId: "prj_other" }))[0]?.recordId,
-    ).not.toBe(next!.recordId);
-    expect(
-      (
-        await h.store.listUnclaimed({
-          ...h.input,
-          config: { ...config, attributionRecordRoot: "https://example.com/wiki/other" },
-        })
-      )[0]?.recordId,
-    ).not.toBe(next!.recordId);
+      await h.store.listUnclaimed({
+        ...h.input,
+        config: { ...config, attributionRecordRoot: "https://example.com/wiki/other" },
+      }),
+    ).toEqual([]);
   });
 });

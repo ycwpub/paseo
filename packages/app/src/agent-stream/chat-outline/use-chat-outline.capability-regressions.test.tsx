@@ -58,7 +58,7 @@ describe("useChatOutline", () => {
             kind: "user_message",
             text: "已加载的历史输入",
             timestamp,
-            timelineCursor: { epoch: "epoch-1", seq: 7 , anchorSeq: 7},
+            timelineCursor: { epoch: "epoch-1", seq: 7, anchorSeq: 7 },
           },
         ],
         head: [],
@@ -84,7 +84,8 @@ describe("useChatOutline", () => {
     });
     const scrollToMessage = vi.fn();
     const revealLoadedMessage = vi.fn(() => true);
-    const viewport: ExtendedStreamViewportHandle = {holdRow: vi.fn(),
+    const viewport: ExtendedStreamViewportHandle = {
+      holdRow: vi.fn(),
       scrollToBottom: vi.fn(),
       scrollToOldest: vi.fn(),
       prepareForViewportChange: vi.fn(),
@@ -97,7 +98,7 @@ describe("useChatOutline", () => {
         kind: "user_message" as const,
         text: "prompt",
         timestamp: new Date(1),
-        timelineCursor: { epoch: "epoch-1", seq: 1 , anchorSeq: 1},
+        timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
       },
     ];
     const { result, rerender } = renderHook(
@@ -133,7 +134,8 @@ describe("useChatOutline", () => {
     const scrollToMessage = vi.fn();
     const revealLoadedMessage = vi.fn(() => true);
     const viewportRef = {
-      current: {holdRow: vi.fn(),
+      current: {
+        holdRow: vi.fn(),
         scrollToBottom: vi.fn(),
         scrollToOldest: vi.fn(),
         prepareForViewportChange: vi.fn(),
@@ -145,7 +147,7 @@ describe("useChatOutline", () => {
       kind: "user_message" as const,
       text: "prompt",
       timestamp: new Date(1),
-      timelineCursor: { epoch: "epoch-1", seq: 1 , anchorSeq: 1},
+      timelineCursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
     };
     const { result, rerender } = renderHook(
       ({ tail, mountedHistoryMessageIds }) =>
@@ -185,7 +187,8 @@ describe("useChatOutline", () => {
       prompts: [{ seq: 2, timestamp: new Date(2).toISOString(), preview: "prompt" }],
     });
     const scrollToMessage = vi.fn();
-    const viewport: ExtendedStreamViewportHandle = {holdRow: vi.fn(),
+    const viewport: ExtendedStreamViewportHandle = {
+      holdRow: vi.fn(),
       scrollToBottom: vi.fn(),
       scrollToOldest: vi.fn(),
       prepareForViewportChange: vi.fn(),
@@ -196,7 +199,7 @@ describe("useChatOutline", () => {
       kind: "user_message" as const,
       text: "prompt",
       timestamp: new Date(2),
-      timelineCursor: { epoch: "epoch-1", seq: 2 , anchorSeq: 2},
+      timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
     };
     const revealLoadedMessage = vi.fn();
     revealLoadedMessage.mockReturnValue(false);

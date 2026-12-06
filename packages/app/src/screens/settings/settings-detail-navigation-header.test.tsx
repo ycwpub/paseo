@@ -30,7 +30,10 @@ describe("SettingsDetailNavigationHeader", () => {
     const pageIcon = screen.getByTestId("settings-detail-page-icon");
     const title = screen.getByTestId("settings-detail-header-title");
     expect(Array.from(header.children)).toEqual([back, pageIcon, title]);
-    expect(back.getAttribute("style") ?? "").not.toMatch(/background|border/);
+    expect(back.style.backgroundColor).toBe("");
+    expect(back.style.borderWidth).toBe("");
+    expect(back.getAttribute("role")).toBe("button");
+    expect(back.getAttribute("aria-label")).toBe("返回");
 
     fireEvent.click(back);
     expect(goBack).toHaveBeenCalledTimes(1);

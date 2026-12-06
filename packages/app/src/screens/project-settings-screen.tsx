@@ -1,8 +1,9 @@
-import { FormTextInput } from "@/components/ui/form-field";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Platform, Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useFocusEffect } from "@react-navigation/native";
 import { StyleSheet } from "react-native-unistyles";
 // oxlint-disable-next-line no-restricted-imports -- Preserves the upstream grandfathered implementation in the branch overlay.
@@ -28,7 +29,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Switch } from "@/components/ui/switch";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { ProjectEditSheet } from "@/components/project-edit-sheet";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 
 import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
@@ -313,16 +314,14 @@ function ProjectSettingsBody({
             <Text style={styles.projectTitle} numberOfLines={1}>
               {selectedHost.projectName}
             </Text>
-            <Pressable
+            <ToolbarButton
               testID="project-edit-button"
-              accessibilityRole="button"
-              accessibilityLabel={t("settings.project.edit.title")}
+              label={t("settings.project.edit.title")}
               onPress={openEditSheet}
               hitSlop={8}
-              style={styles.editButton}
             >
               <Pencil size={ICON_SIZE} color={styles.iconColor.color} />
-            </Pressable>
+            </ToolbarButton>
           </View>
           <Text style={styles.projectId} selectable>
             {t("settings.project.projectId")}: {selectedHost.projectId}
@@ -884,16 +883,14 @@ function ProjectConfigForm({
 
   const scriptsTrailing = useMemo(
     () => (
-      <Pressable
+      <ToolbarButton
         onPress={handleAddScript}
         hitSlop={8}
-        style={settingsStyles.sectionHeaderLink}
-        accessibilityRole="button"
-        accessibilityLabel={t("settings.project.scripts.actions.add")}
+        label={t("settings.project.scripts.actions.add")}
         testID="scripts-add-button"
       >
         <Plus size={ICON_SIZE} color={styles.iconColor.color} />
-      </Pressable>
+      </ToolbarButton>
     ),
     [handleAddScript, t],
   );
@@ -1344,13 +1341,14 @@ function ProjectResourcesEditor({
                 })}
               </Text>
             </View>
-            <TextInput
+            <FormTextInput
               value={draft.projectIndexUpdateIntervalText}
               onChangeText={onProjectIndexIntervalChange}
               keyboardType="number-pad"
               placeholder={String(globalIndexInterval)}
               placeholderTextColor={styles.placeholderColor.color}
-              style={styles.compactInput}
+              frameStyle={styles.compactInput}
+              inputStyle={styles.compactInputText}
               testID="project-index-project-interval"
             />
           </View>
@@ -1366,13 +1364,14 @@ function ProjectResourcesEditor({
                 {t("settings.project.indexSkill.globalIntervalHint")}
               </Text>
             </View>
-            <TextInput
+            <FormTextInput
               value={globalIndexIntervalText}
               onChangeText={onGlobalIndexIntervalChange}
               keyboardType="number-pad"
               placeholder="1440"
               placeholderTextColor={styles.placeholderColor.color}
-              style={styles.compactInput}
+              frameStyle={styles.compactInput}
+              inputStyle={styles.compactInputText}
               testID="project-index-global-interval"
             />
             <Button variant="outline" size="sm" onPress={onSaveGlobalIndexInterval}>
@@ -1411,9 +1410,9 @@ function ProjectVariablesEditor({
       title={t("settings.project.variables.title")}
       info={t("settings.project.variables.info")}
       trailing={
-        <Pressable onPress={add} hitSlop={8} style={settingsStyles.sectionHeaderLink}>
+        <ToolbarButton label={t("settings.project.variables.title")} onPress={add} hitSlop={8}>
           <Plus size={ICON_SIZE} color={styles.iconColor.color} />
-        </Pressable>
+        </ToolbarButton>
       }
       testID="project-variables-group"
     >
@@ -1425,7 +1424,7 @@ function ProjectVariablesEditor({
         ) : (
           values.map((entry) => (
             <View key={entry.id} style={styles.variableRow}>
-              <TextInput
+              <FormTextInput
                 value={entry.name}
                 onChangeText={(name) =>
                   onChange(
@@ -1434,24 +1433,25 @@ function ProjectVariablesEditor({
                 }
                 placeholder={t("settings.project.variables.namePlaceholder")}
                 placeholderTextColor={styles.placeholderColor.color}
-                style={styles.flexInput}
+                frameStyle={styles.flexInput}
+                inputStyle={styles.flexInputText}
               />
-              <TextInput
+              <FormTextInput
                 value={entry.value}
                 onChangeText={(value) =>
                   onChange(values.map((item) => (item.id === entry.id ? { ...item, value } : item)))
                 }
                 placeholder={t("settings.project.variables.valuePlaceholder")}
                 placeholderTextColor={styles.placeholderColor.color}
-                style={styles.flexInput}
+                frameStyle={styles.flexInput}
+                inputStyle={styles.flexInputText}
               />
-              <Pressable
-                accessibilityLabel={t("settings.project.variables.remove")}
+              <ToolbarButton
+                label={t("settings.project.variables.remove")}
                 onPress={() => onChange(values.filter((value) => value.id !== entry.id))}
-                style={styles.removeIconButton}
               >
                 <X size={ICON_SIZE} color={styles.iconColor.color} />
-              </Pressable>
+              </ToolbarButton>
             </View>
           ))
         )}
@@ -1536,14 +1536,18 @@ function ScriptRow({ script, isFirst, onEdit, onRemove }: ScriptRowProps) {
 
   return (
     <View style={rowStyle} testID={`script-row-${script.id}`}>
-      <Pressable style={styles.scriptRowMain} onPress={handleEdit}>
+      <PressHighlight
+        style={styles.scriptRowMain}
+        highlightStyle={styles.rowHighlight}
+        onPress={handleEdit}
+      >
         <Text style={settingsStyles.rowTitle} numberOfLines={1}>
           {script.name || t("settings.project.scripts.untitled")}
         </Text>
         <Text style={settingsStyles.rowHint} numberOfLines={1}>
           {scriptHint(script, t)}
         </Text>
-      </Pressable>
+      </PressHighlight>
       <DropdownMenu>
         <DropdownMenuTrigger
           accessibilityLabel={t("settings.project.scripts.menuAccessibility")}
@@ -1670,7 +1674,7 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
     >
       <View style={styles.modalSection}>
         <Text style={styles.modalLabel}>{t("settings.project.scripts.name")}</Text>
-        <TextInput
+        <FormTextInput
           testID="script-edit-name"
           accessibilityLabel={t("settings.project.scripts.nameAccessibility")}
           initialValue={script.name}
@@ -1678,7 +1682,8 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
           onBlur={handleNameBlur}
           placeholder="dev"
           placeholderTextColor={styles.placeholderColor.color}
-          style={styles.modalInput}
+          frameStyle={styles.modalInput}
+          inputStyle={styles.modalInputText}
         />
         {showNameError ? (
           <Text testID="script-edit-name-error" style={styles.fieldError}>
@@ -1688,7 +1693,7 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
       </View>
       <View style={styles.modalSection}>
         <Text style={styles.modalLabel}>{t("settings.project.scripts.command")}</Text>
-        <TextInput
+        <FormTextInput
           testID="script-edit-command"
           accessibilityLabel={t("settings.project.scripts.commandAccessibility")}
           multiline
@@ -1697,7 +1702,8 @@ function ScriptEditModal({ script, onChange, onCancel, onSave }: ScriptEditModal
           onBlur={handleCommandBlur}
           placeholder="npm run dev"
           placeholderTextColor={styles.placeholderColor.color}
-          style={styles.modalMultilineInput}
+          frameStyle={styles.modalMultilineInput}
+          inputStyle={styles.modalMultilineInputText}
         />
         {showCommandError ? (
           <Text testID="script-edit-command-error" style={styles.fieldError}>
@@ -1833,19 +1839,19 @@ const styles = StyleSheet.create((theme) => ({
   flexInput: {
     flex: 1,
     minWidth: 0,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
+  },
+  flexInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
   },
   compactInput: {
     width: 120,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
@@ -1853,9 +1859,12 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
   },
-  removeIconButton: {
-    padding: theme.spacing[2],
-    alignSelf: "center",
+  compactInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+  },
+  rowHighlight: {
+    backgroundColor: theme.colors.interactionHighlight,
   },
   inlineFormRow: {
     flexDirection: {
@@ -1917,8 +1926,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
   modalInput: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
@@ -1926,9 +1933,11 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
   },
-  modalMultilineInput: {
+  modalInputText: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+  },
+  modalMultilineInput: {
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
@@ -1936,6 +1945,10 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
     minHeight: 100,
+  },
+  modalMultilineInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
     textAlignVertical: "top",
   },
   modalFooter: {

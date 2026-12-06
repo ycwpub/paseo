@@ -7,11 +7,7 @@ import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useFileHandle, useFileHandleSnapshot } from "@/file-panels/file";
 import { FilePanelLoading } from "@/file-panels/loading";
-import {
-  FilePanelPicker,
-  FilePanelView,
-  useFilePanelChoice,
-} from "@/file-panels";
+import { FilePanelPicker, FilePanelView, useFilePanelChoice } from "@/file-panels";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
@@ -22,6 +18,15 @@ import { formatFileSize } from "@/utils/format-file-size";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import { FilePreviewExtensions } from "./preview-extensions";
 import { isDocumentPreviewPath } from "./document-preview-model";
+
+function filePanelMountKey(
+  panel: NonNullable<ReturnType<typeof useFilePanelChoice>["panel"]>,
+  targetKey: string | null,
+): string {
+  return panel.builtin
+    ? `${panel.id}:${targetKey}`
+    : `${panel.id}:${targetKey}:${getComponentMountKey(panel.contribution.Component)}`;
+}
 
 export function FilePane({
   serverId,
@@ -38,14 +43,12 @@ export function FilePane({
 }) {
   const { t } = useTranslation();
   const connectionStatus = useHostRuntimeConnectionStatus(serverId);
-  const isHostUnavailable =
-    connectionStatus === "offline" || connectionStatus === "error";
+  const isHostUnavailable = connectionStatus === "offline" || connectionStatus === "error";
   const root = workspaceRoot.trim();
   const path = location.path.trim();
   const target = useMemo(
-    () =>
-      path ? resolveFilePreviewReadTarget({ path, workspaceRoot: root }) : null,
-    [path, root]
+    () => (path ? resolveFilePreviewReadTarget({ path, workspaceRoot: root }) : null),
+    [path, root],
   );
   const downloadFile = useFileDownload({
     serverId,
@@ -62,7 +65,7 @@ export function FilePane({
   }, [downloadFile, path, target]);
   const absolutePath = useMemo(
     () => buildAbsoluteExplorerPath({ workspaceRoot: root, entryPath: path }),
-    [path, root]
+    [path, root],
   );
   const isActive = useRetainedPanelActive();
   const isAppVisible = useAppActivelyVisible();
@@ -84,16 +87,12 @@ export function FilePane({
   });
   const panelLocation = useMemo(
     () => ({ lineStart: location.lineStart, lineEnd: location.lineEnd, path }),
-    [location.lineEnd, location.lineStart, path]
+    [location.lineEnd, location.lineStart, path],
   );
 
   let body;
   if (isHostUnavailable && snapshot.status !== "ready" && target) {
-    body = (
-      <Text style={styles.errorText}>
-        {t("workspace.terminal.hostDisconnected")}
-      </Text>
-    );
+    body = <Text style={styles.errorText}>{t("workspace.terminal.hostDisconnected")}</Text>;
   } else if (!handle || snapshot.status === "loading") {
     return (
       <View style={styles.container} testID="workspace-file-pane">
@@ -104,9 +103,7 @@ export function FilePane({
     body = (
       <>
         <Text style={styles.errorText}>
-          {snapshot.status === "error"
-            ? snapshot.error
-            : t("panels.file.notFound")}
+          {snapshot.status === "error" ? snapshot.error : t("panels.file.notFound")}
         </Text>
         <Button variant="outline" onPress={handle.retry}>
           {t("common.actions.retry")}
@@ -125,9 +122,7 @@ export function FilePane({
   } else if (!panel) {
     body = (
       <>
-        <Text style={styles.mutedText}>
-          {t("panels.file.binaryPreviewUnavailable")}
-        </Text>
+        <Text style={styles.mutedText}>{t("panels.file.binaryPreviewUnavailable")}</Text>
         <Text style={styles.mutedText}>{formatFileSize(snapshot.size)}</Text>
         <Button variant="outline" leftIcon={Download} onPress={handleDownload}>
           {t("workspace.fileActions.download")}
@@ -135,11 +130,7 @@ export function FilePane({
       </>
     );
   } else {
-    const panelMountKey = panel.builtin
-      ? `${panel.id}:${targetKey}`
-      : `${panel.id}:${targetKey}:${getComponentMountKey(
-          panel.contribution.Component
-        )}`;
+    const panelMountKey = filePanelMountKey(panel, targetKey);
     return (
       <View style={styles.container} testID="workspace-file-pane">
         <FilePanelPicker choice={choice} />

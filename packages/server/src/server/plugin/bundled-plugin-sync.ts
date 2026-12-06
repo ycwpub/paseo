@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
+import { pathExists } from "./async-io.js";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 export interface BundledPluginCatalogVersion {
@@ -14,24 +15,27 @@ export interface InstalledPluginVersion {
   version: string;
 }
 
-function canonicalPath(filePath: string): string {
+async function canonicalPath(filePath: string): Promise<string> {
   const resolved = path.resolve(filePath);
-  return existsSync(resolved) ? realpathSync(resolved) : resolved;
+  return (await pathExists(resolved)) ? await realpath(resolved) : resolved;
 }
 
 function canonicalName(value: string): string {
   return value.trim().toLowerCase();
 }
 
-export function selectBundledPluginSyncs(options: {
+export async function selectBundledPluginSyncs(options: {
   bundledMarketplacePaths: string[];
   catalog: BundledPluginCatalogVersion[];
   installed: InstalledPluginVersion[];
-}): BundledPluginCatalogVersion[] {
-  const bundledMarketplacePaths = new Set(options.bundledMarketplacePaths.map(canonicalPath));
-  return options.catalog.filter((catalogPlugin) => {
-    if (!bundledMarketplacePaths.has(canonicalPath(catalogPlugin.marketplaceFilePath)))
-      return false;
+}): Promise<BundledPluginCatalogVersion[]> {
+  const bundledMarketplacePaths = new Set(
+    await Promise.all(options.bundledMarketplacePaths.map(canonicalPath)),
+  );
+  const selected: BundledPluginCatalogVersion[] = [];
+  for (const catalogPlugin of options.catalog) {
+    if (!bundledMarketplacePaths.has(await canonicalPath(catalogPlugin.marketplaceFilePath)))
+      continue;
     const installedPlugin = options.installed.find(
       (entry) =>
         entry.marketplaceId === catalogPlugin.marketplaceId &&
@@ -40,6 +44,7 @@ export function selectBundledPluginSyncs(options: {
     // Bundled packages are small and may gain a newly declared component without an
     // immediate version bump. Re-copy every installed bundled package at daemon startup
     // so the cache cannot expose an older package shape than the marketplace catalog.
-    return installedPlugin !== undefined;
-  });
+    if (installedPlugin !== undefined) selected.push(catalogPlugin);
+  }
+  return selected;
 }

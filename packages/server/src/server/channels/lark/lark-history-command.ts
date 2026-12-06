@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import pino from "pino";
 import { z } from "zod";
-import { writePrivateFileAtomicSync } from "../../private-files.js";
+import { writePrivateBinaryAtomic } from "../async-storage.js";
 import { LarkChannelStore, type StoredLarkChannelConfig } from "./lark-channel-store.js";
 import {
   readLarkInvocationContext,
@@ -50,8 +50,8 @@ export async function runLocalLarkHistory(
   ) => LarkHistoryTransport = createLarkHistoryTransport,
 ): Promise<LarkHistoryCommandResult> {
   const query = QuerySchema.parse(input);
-  const context = readLarkInvocationContext(query);
-  const store = new LarkChannelStore({
+  const context = await readLarkInvocationContext(query);
+  const store = await LarkChannelStore.open({
     paseoHome: query.paseoHome,
     logger: pino({ level: "silent" }),
   });
@@ -91,7 +91,7 @@ export async function runLocalLarkHistory(
         context.invocationId,
         `${randomUUID()}${safeExtension(resource.attachment.name)}`,
       );
-      writePrivateFileAtomicSync(filePath, resource.bytes);
+      await writePrivateBinaryAtomic(filePath, resource.bytes);
       return {
         context,
         attachment: {

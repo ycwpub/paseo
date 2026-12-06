@@ -120,21 +120,6 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       scope: "both",
       permission: "automation.manage",
     });
-    expect(catalog.getTool("create_bash_schedule")).toMatchObject({
-      group: "schedules",
-      scope: "both",
-      permission: "automation.manage",
-    });
-    expect(catalog.getTool("run_workflow")).toMatchObject({
-      group: "orchestration",
-      scope: "both",
-      permission: "automation.manage",
-    });
-    expect(catalog.getTool("get_plugin_project")).toMatchObject({
-      group: "orchestration",
-      scope: "agent",
-      permission: "workspace.read",
-    });
     expect(catalog.getTool("create_heartbeat")).toMatchObject({
       group: "schedules",
       scope: "agent",

@@ -214,16 +214,18 @@ async function readFinalJson<T>(filePath: string, schema: z.ZodType<T>, label: s
   return parsed.data;
 }
 
-export function readArgosInvestigationResult(filePath: string): Promise<ArgosInvestigationResult> {
-  return readFinalJson(filePath, InvestigationResultSchema, "Argos 排查结果");
+export async function readArgosInvestigationResult(
+  filePath: string,
+): Promise<ArgosInvestigationResult> {
+  return await readFinalJson(filePath, InvestigationResultSchema, "Argos 排查结果");
 }
 
-export function readArgosSopSummaryResult(filePath: string): Promise<ArgosSopSummaryResult> {
-  return readFinalJson(filePath, SopSummaryResultSchema, "Argos SOP 汇总结果");
+export async function readArgosSopSummaryResult(filePath: string): Promise<ArgosSopSummaryResult> {
+  return await readFinalJson(filePath, SopSummaryResultSchema, "Argos SOP 汇总结果");
 }
 
-export function readArgosReviewResult(filePath: string): Promise<ArgosReviewResult> {
-  return readFinalJson(filePath, ReviewResultSchema, "Argos 审核结果");
+export async function readArgosReviewResult(filePath: string): Promise<ArgosReviewResult> {
+  return await readFinalJson(filePath, ReviewResultSchema, "Argos 审核结果");
 }
 
 export async function readArgosMarkdown(filePath: string, label: string): Promise<string> {

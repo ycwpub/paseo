@@ -74,7 +74,7 @@ export function formatLarkGroupMessageProcessorPrompt(input: {
   processor: LarkGroupMessageProcessor;
   event: NormalizedLarkMessageEvent;
   supplementalEvents: readonly NormalizedLarkMessageEvent[];
-  audience: ReturnType<typeof getLarkGroupMessageProcessorAudience>;
+  audience: Awaited<ReturnType<typeof getLarkGroupMessageProcessorAudience>>;
   chatName: string | null;
   projectVariables: Record<string, string>;
 }): string {

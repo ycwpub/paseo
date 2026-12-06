@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { Readable } from "node:stream";
-import { writePrivateFileAtomicSync } from "../../private-files.js";
+import { drainTasks, writePrivateBinaryAtomic } from "../async-storage.js";
 import { safeLarkTransportError } from "./lark-sdk-logger.js";
 import { LARK_RELAY_DISPATCH_TIMEOUT_MS } from "@getpaseo/client";
 import { PromptAdmission } from "../../agent/prompt-admission.js";
@@ -603,6 +603,59 @@ function resolveLarkParticipantUserId(
 }
 
 export class LarkChannelService {
+  static async open(options: {
+    paseoHome?: string;
+    store: LarkChannelStore;
+    adapter: LarkChannelClientAdapter;
+    agentManager: AgentManager;
+    agentStorage: AgentStorage;
+    agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
+    createAgent: BoundCreateAgentCommand;
+    assistantStore: AssistantStore;
+    teamStore: TeamStore;
+    logger: pino.Logger;
+    host: LarkChannelServiceHost;
+    reminderService?: LarkReminderService | null;
+    directoryService?: LarkDirectoryService | null;
+    userOAuthService?: LarkUserOAuthService | null;
+    incomingMessageObserver?: (
+      botId: string,
+      event: NormalizedLarkMessageEvent,
+    ) => Promise<void> | void;
+  }): Promise<LarkChannelService> {
+    const service = new LarkChannelService(options);
+    await service.initialize();
+    return service;
+  }
+  async initialize(): Promise<void> {
+    return (this.initialization ??= this.initializeInternal());
+  }
+
+  private async initializeInternal(): Promise<void> {
+    if (this.initialized) return;
+    await Promise.all([
+      this.store.initialize(),
+      this.assistantStore.initialize(),
+      this.teamStore.initialize(),
+      this.reminderService?.initialize(),
+      this.substituteModeStore.initialize(),
+      this.substituteTaskStore.initialize(),
+      this.groupMessageProcessorStore.initialize(),
+      this.groupMessageProcessorTaskStore.initialize(),
+      this.invocationContexts.initialize(),
+      this.transport.initialize(),
+      this.substitutePrivatePoller?.initialize(),
+      this.substituteUserMentionPoller?.initialize(),
+    ]);
+    this.syncRuntimeBots();
+    this.unsubscribeAgentEvents = this.agentManager.subscribe((event) => {
+      void this.handleAgentManagerEvent(event).catch((error) => {
+        this.logger.error({ err: error }, "Lark agent event handling failed");
+      });
+    });
+    this.initialized = true;
+  }
+
   private readonly paseoHome: string;
   private readonly store: LarkChannelStore;
   private readonly adapter: LarkChannelClientAdapter;
@@ -651,11 +704,14 @@ export class LarkChannelService {
     { timer: ReturnType<typeof setInterval>; fingerprint: string }
   >();
   private readonly groupMessageProcessorScans = new Map<string, Promise<void>>();
+  private readonly groupMessageProcessorExecutions = new Map<string, Promise<void>>();
   private readonly scheduledGroupMessageProcessorTasks = new Map<
     string,
     ReturnType<typeof setTimeout>
   >();
-  private readonly unsubscribeAgentEvents: () => void;
+  private unsubscribeAgentEvents: () => void = () => {};
+  private initialized = false;
+  private initialization: Promise<void> | null = null;
   private readonly transport: LarkChannelTransport;
   private reconnectEventCutoff: number | null = null;
 
@@ -706,12 +762,13 @@ export class LarkChannelService {
     this.invocationContexts = new LarkInvocationContextStore(this.paseoHome);
     this.relayQueueActions = new LarkRelayQueueActions({
       queues: this.queuedRelays,
-      serialize: (agentId, body) => this.prepareRelay(agentId, body),
-      dispatch: (relay, steer, admission) =>
+      serialize: async (agentId, body) => this.prepareRelay(agentId, body),
+      dispatch: async (relay, steer, admission) =>
         this.dispatchRelayToExistingAgent(relay, steer, admission),
       isBusy: (agentId) => this.isAgentBusyForRelay(agentId),
-      changed: () => this.emitStatusChanged(),
-      onRemoved: (relay) => this.completeSubstituteTask(relay.substituteTaskId, "skipped"),
+      changed: async () => await this.emitStatusChanged(),
+      onRemoved: async (relay) =>
+        await this.completeSubstituteTask(relay.substituteTaskId, "skipped"),
     });
     this.transport = new LarkChannelTransport({
       paseoHome: this.paseoHome,
@@ -738,19 +795,27 @@ export class LarkChannelService {
           : null;
         return user?.openId ?? null;
       },
-      onCancelled: (agentId) => {
+      onCancelled: async (agentId) => {
         this.privateSubstituteAnswerWaiter.cancel(agentId, new Error("飞书源消息已撤回"));
         const relay = this.pendingRelays.get(agentId);
-        this.completeSubstituteTask(relay?.substituteTaskId ?? null, "skipped");
-        this.pendingRelays.delete(agentId);
         const processor = this.pendingGroupMessageProcessorRelays.get(agentId);
-        if (processor)
-          this.groupMessageProcessorTaskStore.markCompleted(
-            processor.taskId,
-            "skipped",
-            new Date().toISOString(),
-          );
-        this.pendingGroupMessageProcessorRelays.delete(agentId);
+        try {
+          const results = await Promise.allSettled([
+            this.completeSubstituteTask(relay?.substituteTaskId ?? null, "skipped"),
+            processor
+              ? this.groupMessageProcessorTaskStore.markCompleted(
+                  processor.taskId,
+                  "skipped",
+                  new Date().toISOString(),
+                )
+              : Promise.resolve(),
+          ]);
+          const failed = results.find((result) => result.status === "rejected");
+          if (failed?.status === "rejected") throw failed.reason;
+        } finally {
+          this.pendingRelays.delete(agentId);
+          this.pendingGroupMessageProcessorRelays.delete(agentId);
+        }
       },
     });
     this.substituteReplySender = new LarkSubstituteReplySender(this.adapter);
@@ -796,12 +861,12 @@ export class LarkChannelService {
                 return event ? [{ ...event, chatType: "group" }] : [];
               });
             },
-            onMessage: (botId, event) =>
+            onMessage: async (botId, event) =>
               this.handleIncomingEvent(botId, event, { bypassReconnectCutoff: true }),
-            onFailure: (botIds, error) => {
-              for (const mode of this.listSubstituteModes()) {
+            onFailure: async (botIds, error) => {
+              for (const mode of await this.listSubstituteModes()) {
                 if (!mode.enabled || !botIds.includes(mode.botId)) continue;
-                this.substituteTaskStore.recordOperationalFailure(
+                await this.substituteTaskStore.recordOperationalFailure(
                   {
                     modeId: mode.id,
                     modeName: mode.name,
@@ -819,8 +884,9 @@ export class LarkChannelService {
         : null;
     this.substituteGroupPoller = new LarkSubstituteGroupPoller({
       logger: this.logger,
-      listChatMessages: (botId, chatId, window) => this.listChatMessages(botId, chatId, window),
-      listChatIds: (mode) => this.listSubstituteGroupScanChatIds(mode),
+      listChatMessages: async (botId, chatId, window) =>
+        this.listChatMessages(botId, chatId, window),
+      listChatIds: async (mode) => this.listSubstituteGroupScanChatIds(mode),
       getAuthorizedUserOpenId: (botId) => {
         const appId = this.store.getBot(botId)?.config.appId;
         if (!appId) return null;
@@ -828,15 +894,15 @@ export class LarkChannelService {
         return status?.authorized ? status.openId : null;
       },
       hasTask: (modeId, messageId) => this.substituteTaskStore.hasMessage(modeId, messageId),
-      onMessage: (botId, event, modeId) =>
+      onMessage: async (botId, event, modeId) =>
         this.handleIncomingEvent(botId, event, createLarkSubstituteScanDispatchOptions(modeId)),
-      onScanFailure: ({ mode, chatId, event, error }) => {
+      onScanFailure: async ({ mode, chatId, event, error }) => {
         const groups = getLarkSubstituteRuleLists(mode).audienceAllowRuleGroups;
         const groupRule = getLarkSubstituteConversationRules(groups).find(
           (rule) => rule.type === "group" && rule.chatId === chatId,
         );
         const directoryChat = this.findSubstituteDirectoryChat(mode, chatId);
-        this.substituteTaskStore.recordOperationalFailure(
+        await this.substituteTaskStore.recordOperationalFailure(
           {
             modeId: mode.id,
             modeName: mode.name,
@@ -868,13 +934,13 @@ export class LarkChannelService {
             userOAuthService: this.userOAuthService,
             getDirectory: () => this.directoryService?.getState() ?? null,
             logger: this.logger,
-            onPrivateMessageObserved: (config, event) =>
-              this.observeDirectoryParticipants(config, event),
-            prepareReply: (input) => this.preparePrivateSubstituteReply(input),
-            deliverReply: (input) => this.deliverPrivateSubstituteReply(input),
-            onScanFailure: ({ mode, event, stage, error }) => {
+            onPrivateMessageObserved: async (config, event) =>
+              await this.observeDirectoryParticipants(config, event),
+            prepareReply: async (input) => this.preparePrivateSubstituteReply(input),
+            deliverReply: async (input) => this.deliverPrivateSubstituteReply(input),
+            onScanFailure: async ({ mode, event, stage, error }) => {
               const now = new Date().toISOString();
-              this.substituteTaskStore.recordOperationalFailure(
+              await this.substituteTaskStore.recordOperationalFailure(
                 {
                   modeId: mode.id,
                   modeName: mode.name,
@@ -899,18 +965,15 @@ export class LarkChannelService {
     this.substituteAgentRedelivery = new LarkSubstituteAgentRedelivery({
       listTasks: () => this.substituteTaskStore.list(),
       getLastAssistantMessage: (agentId) => this.agentManager.getLastAssistantMessage(agentId),
-      send: (agentId, text) => this.replyToSubstituteConversation(agentId, text),
+      send: async (agentId, text) => this.replyToSubstituteConversation(agentId, text),
       warn: (input, message) => this.logger.warn(input, message),
       error: (input, message) => this.logger.error(input, message),
     });
-    this.unsubscribeAgentEvents = this.agentManager.subscribe((event) => {
-      void this.handleAgentManagerEvent(event);
-    });
-    this.syncRuntimeBots();
   }
 
-  getStatus(): LarkChannelStatus {
-    this.store.cleanupExpiredPairings(new Date().toISOString());
+  async getStatus(): Promise<LarkChannelStatus> {
+    await this.initialize();
+    await this.store.cleanupExpiredPairings(new Date().toISOString());
     this.syncRuntimeBots();
     const status = {
       ...this.store.getStatus({ byBotId: this.runtimes }),
@@ -926,21 +989,21 @@ export class LarkChannelService {
   async resolveDirectoryUsers(appId: string, emails: readonly string[]) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
     const users = await this.directoryService.resolveUsers(appId, emails);
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
     return users;
   }
 
   async resolveDirectoryUser(appId: string, openId: string) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
     const user = await this.directoryService.resolveUserByOpenId(appId, openId);
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
     return user;
   }
 
   async resolveDirectoryChats(appId: string, query: string) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
     const chats = await this.directoryService.resolveChats(appId, query);
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
     return chats;
   }
 
@@ -969,43 +1032,43 @@ export class LarkChannelService {
   ) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
     const user = await this.directoryService.addRecentPrivateUser(appId, input);
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
     return user;
   }
 
-  updateDirectoryUser(
+  async updateDirectoryUser(
     appId: string,
     openId: string,
     input: { displayName: string | null; email: string | null },
   ) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
-    const user = this.directoryService.updateUser(appId, openId, input);
-    this.emitStatusChanged();
+    const user = await this.directoryService.updateUser(appId, openId, input);
+    await this.emitStatusChanged();
     return user;
   }
 
-  createDirectoryUser(
+  async createDirectoryUser(
     appId: string,
     openId: string,
     input: { displayName: string | null; email: string | null },
   ) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
-    const user = this.directoryService.createUser(appId, openId, input);
-    this.emitStatusChanged();
+    const user = await this.directoryService.createUser(appId, openId, input);
+    await this.emitStatusChanged();
     return user;
   }
 
-  deleteDirectoryUsers(appId: string, openIds: readonly string[]): string[] {
+  async deleteDirectoryUsers(appId: string, openIds: readonly string[]): Promise<string[]> {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
-    const deletedOpenIds = this.directoryService.deleteUsers(appId, openIds);
-    this.emitStatusChanged();
+    const deletedOpenIds = await this.directoryService.deleteUsers(appId, openIds);
+    await this.emitStatusChanged();
     return deletedOpenIds;
   }
 
-  clearDirectoryFirstMessageContents(appId: string): number {
+  async clearDirectoryFirstMessageContents(appId: string): Promise<number> {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
-    const clearedCount = this.directoryService.clearFirstMessageContents(appId);
-    this.emitStatusChanged();
+    const clearedCount = await this.directoryService.clearFirstMessageContents(appId);
+    await this.emitStatusChanged();
     return clearedCount;
   }
 
@@ -1099,9 +1162,9 @@ export class LarkChannelService {
     return this.hydrateUserOAuthStatus(appId);
   }
 
-  startUserOAuth(appId: string, redirectUri: string) {
+  async startUserOAuth(appId: string, redirectUri: string) {
     if (!this.userOAuthService) throw new Error("飞书用户 OAuth 不可用");
-    return this.userOAuthService.startAuthorization(appId, redirectUri);
+    return await this.userOAuthService.startAuthorization(appId, redirectUri);
   }
 
   async completeUserOAuth(appId: string, codeOrCallbackUrl: string, state: string) {
@@ -1128,24 +1191,25 @@ export class LarkChannelService {
     return status;
   }
 
-  disconnectUserOAuth(appId: string) {
+  async disconnectUserOAuth(appId: string) {
     if (!this.userOAuthService) throw new Error("飞书用户 OAuth 不可用");
-    return this.userOAuthService.disconnect(appId);
+    return await this.userOAuthService.disconnect(appId);
   }
 
   async start(): Promise<void> {
+    await this.initialize();
     this.reminderService?.start();
     this.reconnectEventCutoff ??= Date.now() - RECONNECT_EVENT_GRACE_MS;
     const bots = this.store.getBots();
-    this.substituteModeStore.migrateLegacyBots(bots, new Date().toISOString());
-    this.syncSubstituteProjectSkills();
+    await this.substituteModeStore.migrateLegacyBots(bots, new Date().toISOString());
+    await this.syncSubstituteProjectSkills();
     this.substitutePrivatePoller?.sync(this.substituteModeStore.list());
     this.substituteGroupPoller.sync(this.substituteModeStore.list());
     this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
     await this.restoreScheduledGroupSubstituteTasks();
     this.syncGroupMessageProcessorPolling();
     if (bots.length === 0) {
-      this.emitStatusChanged();
+      await this.emitStatusChanged();
       return;
     }
     for (const bot of bots) {
@@ -1154,17 +1218,19 @@ export class LarkChannelService {
     await this.refreshDirectoryUsers(bots);
     await this.refreshDirectoryChats(bots);
     await Promise.all(
-      this.substituteModeStore.list().map((mode) => this.refreshSubstituteModeDirectory(mode)),
+      this.substituteModeStore
+        .list()
+        .map(async (mode) => this.refreshSubstituteModeDirectory(mode)),
     );
   }
 
   async stop(): Promise<void> {
     this.relayQueueActions.stop();
-    this.reminderService?.stop();
-    this.substituteDebouncer.clear();
-    this.substitutePrivatePoller?.stop();
+    const reminderStopped = this.reminderService?.stop();
+    const substitutesStopped = this.substituteDebouncer.clear();
+    const privateStopped = this.substitutePrivatePoller?.stop();
     this.substituteGroupPoller.stop();
-    this.substituteUserMentionPoller?.stop();
+    const mentionStopped = this.substituteUserMentionPoller?.stop();
     this.stopGroupMessageProcessorPolling();
     for (const subscription of this.subscriptions.values()) {
       subscription.close();
@@ -1180,47 +1246,59 @@ export class LarkChannelService {
     this.botIdentities.clear();
     this.botIdentityProbes.clear();
     this.unsubscribeAgentEvents();
+    await drainTasks(
+      [
+        reminderStopped,
+        privateStopped,
+        mentionStopped,
+        substitutesStopped,
+        ...this.groupMessageProcessorScans.values(),
+      ].filter((task): task is Promise<void> => task !== undefined),
+    );
+    this.stopGroupMessageProcessorPolling();
+    await drainTasks([
+      ...this.groupMessageProcessorExecutions.values(),
+      ...this.relayPreparations.values(),
+    ]);
     await this.transport.close();
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
   }
 
-  async configure(
-    input: ConfigureLarkChannelStoreInput,
-  ): Promise<ReturnType<LarkChannelService["getStatus"]>> {
-    const storedBot = this.store.configure(input);
+  async configure(input: ConfigureLarkChannelStoreInput): Promise<LarkChannelStatus> {
+    const storedBot = await this.store.configure(input);
     this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
     await this.startBot(storedBot);
     await this.refreshDirectoryUsers([storedBot]);
     await this.refreshDirectoryChats([storedBot]);
-    this.emitStatusChanged();
-    return this.getStatus();
+    await this.emitStatusChanged();
+    return await this.getStatus();
   }
 
-  async deleteBot(botId: string): Promise<ReturnType<LarkChannelService["getStatus"]>> {
+  async deleteBot(botId: string): Promise<LarkChannelStatus> {
     this.closeSubscription(botId);
     this.runtimes.delete(botId);
     this.botIdentities.delete(botId);
     this.botIdentityProbes.delete(botId);
-    if (!this.store.deleteBot(botId)) {
+    if (!(await this.store.deleteBot(botId))) {
       throw new Error("Lark bot not found");
     }
-    this.reminderService?.handleBotDeleted(botId);
-    this.substituteModeStore.deleteByBotId(botId);
+    await this.reminderService?.handleBotDeleted(botId);
+    await this.substituteModeStore.deleteByBotId(botId);
     for (const processor of this.listGroupMessageProcessors()) {
       if (processor.botId !== botId) continue;
-      this.groupMessageProcessorStore.delete(processor.id);
-      this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+      await this.groupMessageProcessorStore.delete(processor.id);
+      await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
         processor.id,
         new Date().toISOString(),
       );
     }
     this.emitSubstituteModesChanged();
     this.emitGroupMessageProcessorsChanged();
-    this.emitStatusChanged();
-    return this.getStatus();
+    await this.emitStatusChanged();
+    return await this.getStatus();
   }
 
-  async testConnection(botId?: string): Promise<ReturnType<LarkChannelService["getStatus"]>> {
+  async testConnection(botId?: string): Promise<LarkChannelStatus> {
     const storedBot = this.requireStoredBot(botId);
     const runtime = this.ensureRuntime(storedBot.id, storedBot.config);
     const botInfo = await this.adapter.testConnection(storedBot.config);
@@ -1230,15 +1308,12 @@ export class LarkChannelService {
     if (runtime.connectionStatus === "error") {
       runtime.connectionStatus = storedBot.config.enabled ? "connected" : "idle";
     }
-    this.emitStatusChanged();
-    return this.getStatus();
+    await this.emitStatusChanged();
+    return await this.getStatus();
   }
 
-  async setEnabled(
-    enabled: boolean,
-    botId?: string,
-  ): Promise<ReturnType<LarkChannelService["getStatus"]>> {
-    const storedBot = this.store.setEnabled(botId, enabled);
+  async setEnabled(enabled: boolean, botId?: string): Promise<LarkChannelStatus> {
+    const storedBot = await this.store.setEnabled(botId, enabled);
     this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
     if (!enabled) {
       this.closeSubscription(storedBot.id);
@@ -1247,11 +1322,11 @@ export class LarkChannelService {
         error: null,
         bot: this.ensureRuntime(storedBot.id, storedBot.config).bot,
       });
-      this.emitStatusChanged();
-      return this.getStatus();
+      await this.emitStatusChanged();
+      return await this.getStatus();
     }
     if (!this.hasCredentials(storedBot.config)) {
-      const disabledBot = this.store.setEnabled(storedBot.id, false);
+      const disabledBot = await this.store.setEnabled(storedBot.id, false);
       this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
       this.closeSubscription(storedBot.id);
       this.setRuntime(storedBot.id, {
@@ -1259,68 +1334,71 @@ export class LarkChannelService {
         error: "Lark App ID and App Secret are required",
         bot: this.ensureRuntime(disabledBot.id, disabledBot.config).bot,
       });
-      this.emitStatusChanged();
-      return this.getStatus();
+      await this.emitStatusChanged();
+      return await this.getStatus();
     }
     await this.restartSubscription(storedBot.id, storedBot.config);
-    return this.getStatus();
+    return await this.getStatus();
   }
 
-  approvePairing(code: string, botId?: string): ReturnType<LarkChannelService["getStatus"]> {
-    const user = this.store.approvePairing(botId, code, new Date().toISOString());
+  async approvePairing(code: string, botId?: string): Promise<LarkChannelStatus> {
+    const user = await this.store.approvePairing(botId, code, new Date().toISOString());
     if (!user) {
       throw new Error("Pairing request not found");
     }
-    this.emitStatusChanged();
-    return this.getStatus();
+    await this.emitStatusChanged();
+    return await this.getStatus();
   }
 
-  rejectPairing(code: string, botId?: string): ReturnType<LarkChannelService["getStatus"]> {
-    if (!this.store.rejectPairing(botId, code)) {
+  async rejectPairing(code: string, botId?: string): Promise<LarkChannelStatus> {
+    if (!(await this.store.rejectPairing(botId, code))) {
       throw new Error("Pairing request not found");
     }
-    this.emitStatusChanged();
-    return this.getStatus();
+    await this.emitStatusChanged();
+    return await this.getStatus();
   }
 
-  revokeUser(userId: string, botId?: string): ReturnType<LarkChannelService["getStatus"]> {
-    if (!this.store.revokeUser(botId, userId)) {
+  async revokeUser(userId: string, botId?: string): Promise<LarkChannelStatus> {
+    if (!(await this.store.revokeUser(botId, userId))) {
       throw new Error("Authorized user not found");
     }
-    this.emitStatusChanged();
-    return this.getStatus();
+    await this.emitStatusChanged();
+    return await this.getStatus();
   }
 
   listReminders(): LarkReminder[] {
     return this.reminderService?.list() ?? [];
   }
 
-  createReminder(input: LarkReminderCreateInput): LarkReminder {
+  async createReminder(input: LarkReminderCreateInput): Promise<LarkReminder> {
     if (!this.reminderService) throw new Error("Lark reminders are unavailable");
-    const reminder = this.reminderService.create(input);
+    const reminder = await this.reminderService.create(input);
     void this.refreshReminderDirectory(reminder);
     return reminder;
   }
 
-  updateReminder(reminderId: string, input: LarkReminderUpdateInput): LarkReminder {
+  async updateReminder(reminderId: string, input: LarkReminderUpdateInput): Promise<LarkReminder> {
     if (!this.reminderService) throw new Error("Lark reminders are unavailable");
-    const reminder = this.reminderService.update(reminderId, input);
+    const reminder = await this.reminderService.update(reminderId, input);
     void this.refreshReminderDirectory(reminder);
     return reminder;
   }
 
-  setReminderEnabled(reminderId: string, enabled: boolean): LarkReminder {
+  async setReminderEnabled(reminderId: string, enabled: boolean): Promise<LarkReminder> {
     if (!this.reminderService) throw new Error("Lark reminders are unavailable");
-    return this.reminderService.setEnabled(reminderId, enabled);
+    return await this.reminderService.setEnabled(reminderId, enabled);
   }
 
-  deleteReminder(reminderId: string): boolean {
+  async deleteReminder(reminderId: string): Promise<boolean> {
     if (!this.reminderService) throw new Error("Lark reminders are unavailable");
-    return this.reminderService.delete(reminderId);
+    return await this.reminderService.delete(reminderId);
   }
 
-  listSubstituteModes(): LarkSubstituteMode[] {
-    this.substituteModeStore.migrateLegacyBots(this.store.getBots(), new Date().toISOString());
+  async listSubstituteModes(): Promise<LarkSubstituteMode[]> {
+    await this.substituteModeStore.migrateLegacyBots(
+      this.store.getBots(),
+      new Date().toISOString(),
+    );
     return this.substituteModeStore.list();
   }
 
@@ -1332,28 +1410,28 @@ export class LarkChannelService {
     return this.groupMessageProcessorTaskStore.list(processorId);
   }
 
-  createGroupMessageProcessor(
+  async createGroupMessageProcessor(
     input: LarkGroupMessageProcessorCreateInput,
-  ): LarkGroupMessageProcessor {
+  ): Promise<LarkGroupMessageProcessor> {
     if (!this.store.getBot(input.botId)) throw new Error("飞书机器人不存在");
-    const processor = this.groupMessageProcessorStore.create(input, new Date().toISOString());
+    const processor = await this.groupMessageProcessorStore.create(input, new Date().toISOString());
     this.emitGroupMessageProcessorsChanged();
     return processor;
   }
 
-  updateGroupMessageProcessor(
+  async updateGroupMessageProcessor(
     processorId: string,
     input: LarkGroupMessageProcessorUpdateInput,
-  ): LarkGroupMessageProcessor {
+  ): Promise<LarkGroupMessageProcessor> {
     if (!this.store.getBot(input.botId)) throw new Error("飞书机器人不存在");
     const previous = this.groupMessageProcessorStore.get(processorId);
     if (!previous) throw new Error("群消息处理器不存在");
-    this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+    await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
       processorId,
       new Date().toISOString(),
     );
     this.clearScheduledGroupMessageProcessorTasks(processorId);
-    const processor = this.groupMessageProcessorStore.update(
+    const processor = await this.groupMessageProcessorStore.update(
       processorId,
       input,
       new Date().toISOString(),
@@ -1363,18 +1441,18 @@ export class LarkChannelService {
     return processor;
   }
 
-  setGroupMessageProcessorEnabled(
+  async setGroupMessageProcessorEnabled(
     processorId: string,
     enabled: boolean,
-  ): LarkGroupMessageProcessor {
+  ): Promise<LarkGroupMessageProcessor> {
     if (!enabled) {
-      this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+      await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
         processorId,
         new Date().toISOString(),
       );
       this.clearScheduledGroupMessageProcessorTasks(processorId);
     }
-    const processor = this.groupMessageProcessorStore.setEnabled(
+    const processor = await this.groupMessageProcessorStore.setEnabled(
       processorId,
       enabled,
       new Date().toISOString(),
@@ -1384,13 +1462,13 @@ export class LarkChannelService {
     return processor;
   }
 
-  deleteGroupMessageProcessor(processorId: string): boolean {
+  async deleteGroupMessageProcessor(processorId: string): Promise<boolean> {
     this.clearScheduledGroupMessageProcessorTasks(processorId);
-    this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+    await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
       processorId,
       new Date().toISOString(),
     );
-    const deleted = this.groupMessageProcessorStore.delete(processorId);
+    const deleted = await this.groupMessageProcessorStore.delete(processorId);
     if (deleted) this.emitGroupMessageProcessorsChanged();
     return deleted;
   }
@@ -1407,16 +1485,22 @@ export class LarkChannelService {
     return { scannedProcessorCount: 1 };
   }
 
-  pauseGroupMessageProcessorTasks(processorId: string, taskIds: readonly string[]): string[] {
+  async pauseGroupMessageProcessorTasks(
+    processorId: string,
+    taskIds: readonly string[],
+  ): Promise<string[]> {
     const allowed = new Set(
       this.listGroupMessageProcessorTasks(processorId).map((task) => task.id),
     );
     const scoped = taskIds.filter((taskId) => allowed.has(taskId));
     for (const taskId of scoped) this.cancelScheduledGroupMessageProcessorTask(taskId);
-    return this.groupMessageProcessorTaskStore.pause(scoped, new Date().toISOString());
+    return await this.groupMessageProcessorTaskStore.pause(scoped, new Date().toISOString());
   }
 
-  retryGroupMessageProcessorTasks(processorId: string, taskIds: readonly string[]): string[] {
+  async retryGroupMessageProcessorTasks(
+    processorId: string,
+    taskIds: readonly string[],
+  ): Promise<string[]> {
     const allowed = new Set(
       this.listGroupMessageProcessorTasks(processorId).map((task) => task.id),
     );
@@ -1427,40 +1511,35 @@ export class LarkChannelService {
         .filter((task): task is LarkGroupMessageProcessorTask => Boolean(task))
         .map((task) => [task.id, task]),
     );
-    const retried = this.groupMessageProcessorTaskStore.resetFailedForRetry(
+    const retried = await this.groupMessageProcessorTaskStore.resetFailedForRetry(
       scoped,
       new Date().toISOString(),
     );
     for (const taskId of retried) {
       const task = original.get(taskId);
       if (!task) continue;
-      void this.retryGroupMessageProcessorTask(task).catch((error) => {
-        this.groupMessageProcessorTaskStore.markCompleted(
-          taskId,
-          "failed",
-          new Date().toISOString(),
-          formatLarkProcessingError(error),
-          "processing",
-        );
-      });
+      this.trackGroupMessageProcessorTask(taskId, this.retryGroupMessageProcessorTask(task));
     }
     return retried;
   }
 
-  deleteGroupMessageProcessorTasks(processorId: string, taskIds: readonly string[]): string[] {
+  async deleteGroupMessageProcessorTasks(
+    processorId: string,
+    taskIds: readonly string[],
+  ): Promise<string[]> {
     const allowed = new Set(
       this.listGroupMessageProcessorTasks(processorId).map((task) => task.id),
     );
     const scoped = taskIds.filter((taskId) => allowed.has(taskId));
     for (const taskId of scoped) this.cancelScheduledGroupMessageProcessorTask(taskId);
-    return this.groupMessageProcessorTaskStore.deleteMany(scoped);
+    return await this.groupMessageProcessorTaskStore.deleteMany(scoped);
   }
 
-  buildSubstituteProjectAgentContext(projectId: string): string | null {
+  async buildSubstituteProjectAgentContext(projectId: string): Promise<string | null> {
     return buildLarkSubstituteProjectAgentContext({
       projectId,
       paseoHome: this.paseoHome,
-      modes: this.listSubstituteModes(),
+      modes: await this.listSubstituteModes(),
       tasks: this.substituteTaskStore.list(),
     });
   }
@@ -1529,8 +1608,14 @@ export class LarkChannelService {
             replyMessageId,
           );
         },
-        markOutbound: ({ botId, agentId: currentAgentId, chatId, threadId, outboundAt }) =>
-          this.store.markConversationOutbound(botId, currentAgentId, chatId, threadId, outboundAt),
+        markOutbound: async ({ botId, agentId: currentAgentId, chatId, threadId, outboundAt }) =>
+          await this.store.markConversationOutbound(
+            botId,
+            currentAgentId,
+            chatId,
+            threadId,
+            outboundAt,
+          ),
       },
       { agentId, text },
     );
@@ -1558,7 +1643,7 @@ export class LarkChannelService {
     groupScanCount: number;
     privateScanCount: number;
   }> {
-    const modes = this.listSubstituteModes().filter(
+    const modes = (await this.listSubstituteModes()).filter(
       (mode) => mode.enabled && (!modeId || mode.id === modeId),
     );
     const groupModes = modes.filter(
@@ -1571,8 +1656,8 @@ export class LarkChannelService {
         )
       : [];
     await Promise.all([
-      ...groupModes.map((mode) => this.substituteGroupPoller.runMode(mode, scanRange)),
-      ...privateModes.map((mode) => this.substitutePrivatePoller!.runMode(mode, scanRange)),
+      ...groupModes.map(async (mode) => this.substituteGroupPoller.runMode(mode, scanRange)),
+      ...privateModes.map(async (mode) => this.substitutePrivatePoller!.runMode(mode, scanRange)),
     ]);
     return {
       enabledModeCount: modes.length,
@@ -1581,16 +1666,19 @@ export class LarkChannelService {
     };
   }
 
-  pauseSubstituteTasks(taskIds: readonly string[], modeId?: string): string[] {
+  async pauseSubstituteTasks(taskIds: readonly string[], modeId?: string): Promise<string[]> {
     const scopedTaskIds = this.getScopedSubstituteTaskIds(taskIds, modeId);
-    const pausedTaskIds = this.substituteTaskStore.pause(scopedTaskIds, new Date().toISOString());
+    const pausedTaskIds = await this.substituteTaskStore.pause(
+      scopedTaskIds,
+      new Date().toISOString(),
+    );
     for (const taskId of pausedTaskIds) {
       this.substituteDebouncer.cancelTask(taskId);
     }
     return pausedTaskIds;
   }
 
-  retrySubstituteTasks(taskIds: readonly string[], modeId?: string): string[] {
+  async retrySubstituteTasks(taskIds: readonly string[], modeId?: string): Promise<string[]> {
     const scopedTaskIds = this.getScopedSubstituteTaskIds(taskIds, modeId);
     const originalTasks = new Map(
       scopedTaskIds
@@ -1598,28 +1686,33 @@ export class LarkChannelService {
         .filter((task): task is LarkSubstituteTask => task?.status === "failed")
         .map((task) => [task.id, task]),
     );
-    const retriedTaskIds = this.substituteTaskStore.resetFailedForRetry(
+    const retriedTaskIds = await this.substituteTaskStore.resetFailedForRetry(
       scopedTaskIds,
       new Date().toISOString(),
     );
     for (const taskId of retriedTaskIds) {
       const originalTask = originalTasks.get(taskId);
       if (!originalTask) continue;
-      void this.executeSubstituteTaskRetry(originalTask).catch((error) => {
+      void this.executeSubstituteTaskRetry(originalTask).catch(async (error) => {
         const failure = formatLarkProcessingError(error);
-        this.completeSubstituteTask(taskId, "failed", failure, retryFailureStage(originalTask));
+        await this.completeSubstituteTask(
+          taskId,
+          "failed",
+          failure,
+          retryFailureStage(originalTask),
+        );
         this.logger.error({ err: error, taskId }, "Failed to retry Lark substitute task");
       });
     }
     return retriedTaskIds;
   }
 
-  deleteSubstituteTasks(taskIds: readonly string[], modeId?: string): string[] {
+  async deleteSubstituteTasks(taskIds: readonly string[], modeId?: string): Promise<string[]> {
     const scopedTaskIds = this.getScopedSubstituteTaskIds(taskIds, modeId);
     for (const taskId of scopedTaskIds) {
       this.substituteDebouncer.cancelTask(taskId);
     }
-    return this.substituteTaskStore.deleteMany(scopedTaskIds);
+    return await this.substituteTaskStore.deleteMany(scopedTaskIds);
   }
 
   private getScopedSubstituteTaskIds(taskIds: readonly string[], modeId?: string): string[] {
@@ -1634,7 +1727,7 @@ export class LarkChannelService {
     const mode = this.substituteModeStore.get(task.modeId);
     if (!mode) throw new Error("替身模式不存在");
     if (!mode.enabled) throw new Error("替身模式已停用，无法重试任务");
-    this.substituteTaskStore.markRunning(task.id, new Date().toISOString());
+    await this.substituteTaskStore.markRunning(task.id, new Date().toISOString());
 
     if (isLarkSubstituteOperationalFailure(task)) {
       await this.retrySubstituteOperationalFailure(mode, task);
@@ -1710,7 +1803,7 @@ export class LarkChannelService {
           },
         );
       } catch (error) {
-        this.completeSubstituteTask(
+        await this.completeSubstituteTask(
           task.id,
           "failed",
           formatLarkProcessingError(error),
@@ -1743,72 +1836,79 @@ export class LarkChannelService {
         Date.parse(candidate.updatedAt) >= startedAt,
     );
     if (replacementFailure) {
-      this.completeSubstituteTask(
+      await this.completeSubstituteTask(
         task.id,
         "failed",
         replacementFailure.error,
         replacementFailure.failureStage,
       );
-      this.substituteTaskStore.deleteMany([replacementFailure.id]);
+      await this.substituteTaskStore.deleteMany([replacementFailure.id]);
       return;
     }
     if (this.substituteTaskStore.get(task.id)?.status === "running") {
-      this.completeSubstituteTask(task.id, "completed");
+      await this.completeSubstituteTask(task.id, "completed");
     }
   }
 
-  createSubstituteMode(input: LarkSubstituteModeCreateInput): LarkSubstituteMode {
+  async createSubstituteMode(input: LarkSubstituteModeCreateInput): Promise<LarkSubstituteMode> {
     if (input.enabled) {
       this.requireSubstituteAuthorizedUser(input.botId);
     } else {
       this.requireStoredBot(input.botId);
     }
-    const mode = this.substituteModeStore.create(input, new Date().toISOString());
-    this.syncSubstituteProjectSkills();
+    const mode = await this.substituteModeStore.create(input, new Date().toISOString());
+    await this.syncSubstituteProjectSkills();
     void this.refreshSubstituteModeDirectory(mode);
     this.emitSubstituteModesChanged();
     return mode;
   }
 
-  updateSubstituteMode(modeId: string, input: LarkSubstituteModeUpdateInput): LarkSubstituteMode {
+  async updateSubstituteMode(
+    modeId: string,
+    input: LarkSubstituteModeUpdateInput,
+  ): Promise<LarkSubstituteMode> {
     const previousCwd = this.substituteModeStore.get(modeId)?.target.cwd?.trim() ?? null;
     if (input.enabled) {
       this.requireSubstituteAuthorizedUser(input.botId);
     } else {
       this.requireStoredBot(input.botId);
     }
-    const mode = this.substituteModeStore.update(modeId, input, new Date().toISOString());
+    const mode = await this.substituteModeStore.update(modeId, input, new Date().toISOString());
     if (!mode) throw new Error("替身模式不存在");
-    this.syncSubstituteProjectSkills(previousCwd ? [previousCwd] : []);
+    await this.syncSubstituteProjectSkills(previousCwd ? [previousCwd] : []);
     void this.refreshSubstituteModeDirectory(mode);
     this.substituteDebouncer.cancelMode(modeId);
-    this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
+    await this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
     this.emitSubstituteModesChanged();
     return mode;
   }
 
-  setSubstituteModeEnabled(modeId: string, enabled: boolean): LarkSubstituteMode {
+  async setSubstituteModeEnabled(modeId: string, enabled: boolean): Promise<LarkSubstituteMode> {
     const current = this.substituteModeStore.get(modeId);
     if (enabled && current) this.requireSubstituteAuthorizedUser(current.botId);
-    const mode = this.substituteModeStore.setEnabled(modeId, enabled, new Date().toISOString());
+    const mode = await this.substituteModeStore.setEnabled(
+      modeId,
+      enabled,
+      new Date().toISOString(),
+    );
     if (!mode) throw new Error("替身模式不存在");
     if (!enabled) {
       this.substituteDebouncer.cancelMode(modeId);
-      this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
+      await this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
     }
     this.emitSubstituteModesChanged();
     return mode;
   }
 
-  deleteSubstituteMode(modeId: string): boolean {
+  async deleteSubstituteMode(modeId: string): Promise<boolean> {
     const previousCwd = this.substituteModeStore.get(modeId)?.target.cwd?.trim() ?? null;
     this.substituteDebouncer.cancelMode(modeId);
-    this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
+    await this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
     this.substitutePrivatePoller?.deleteMode(modeId);
     this.substituteGroupPoller.deleteMode(modeId);
-    const deleted = this.substituteModeStore.delete(modeId);
+    const deleted = await this.substituteModeStore.delete(modeId);
     if (deleted) {
-      this.syncSubstituteProjectSkills(previousCwd ? [previousCwd] : []);
+      await this.syncSubstituteProjectSkills(previousCwd ? [previousCwd] : []);
       this.emitSubstituteModesChanged();
     }
     return deleted;
@@ -1835,11 +1935,11 @@ export class LarkChannelService {
       !enrichedEvent.eventId.startsWith("user-mention:") &&
       (await this.enqueueGroupMessageProcessorEvents(botId, enrichedEvent, "listener"))
     ) {
-      this.completeSubstituteTask(substituteTaskId, "skipped");
+      await this.completeSubstituteTask(substituteTaskId, "skipped");
       return;
     }
-    if (this.shouldSkipPreparedEvent(botId, prepared, internal)) {
-      this.completeSubstituteTask(substituteTaskId, "skipped");
+    if (await this.shouldSkipPreparedEvent(botId, prepared, internal)) {
+      await this.completeSubstituteTask(substituteTaskId, "skipped");
       return;
     }
     const user = this.store.findAuthorizedUser(botId, {
@@ -1858,12 +1958,17 @@ export class LarkChannelService {
     });
     if (!participants) {
       if (substituteTrigger) {
-        this.completeSubstituteTask(substituteTaskId, "failed", "替身授权身份不可用", "processing");
+        await this.completeSubstituteTask(
+          substituteTaskId,
+          "failed",
+          "替身授权身份不可用",
+          "processing",
+        );
         return;
       }
       const createdAt = new Date(now).toISOString();
       const expiresAt = new Date(now + PAIRING_TTL_MS).toISOString();
-      const pairing = this.store.upsertPendingPairing(botId, {
+      const pairing = await this.store.upsertPendingPairing(botId, {
         openId: enrichedEvent.openId,
         unionId: enrichedEvent.unionId,
         chatId: enrichedEvent.chatId,
@@ -1871,14 +1976,14 @@ export class LarkChannelService {
         createdAt,
         expiresAt,
       });
-      this.emitStatusChanged();
+      await this.emitStatusChanged();
       await this.sendTextSafe(
         botId,
         effectiveConfig,
         enrichedEvent.chatId,
         `Pairing requested. Open Paseo Settings > Channels and approve code ${pairing.code}.`,
       );
-      this.completeSubstituteTask(substituteTaskId, "skipped");
+      await this.completeSubstituteTask(substituteTaskId, "skipped");
       return;
     }
 
@@ -1889,7 +1994,7 @@ export class LarkChannelService {
       substituteTrigger,
     );
     if (!thread) {
-      this.completeSubstituteTask(
+      await this.completeSubstituteTask(
         substituteTaskId,
         "failed",
         "无法创建或获取飞书话题",
@@ -1907,7 +2012,7 @@ export class LarkChannelService {
           "Lark is connected, but provider and workspace are not configured. Open Paseo Settings > Channels to choose a provider, model, and workspace.",
           { mention: { openId: participants.mentionUserOpenId } },
         );
-      this.completeSubstituteTask(
+      await this.completeSubstituteTask(
         substituteTaskId,
         "failed",
         "未配置可用的 Agent 目标",
@@ -1964,14 +2069,14 @@ export class LarkChannelService {
       });
     } catch (error) {
       const message = formatLarkProcessingError(error);
-      this.completeSubstituteTask(substituteTaskId, "failed", message, "processing");
+      await this.completeSubstituteTask(substituteTaskId, "failed", message, "processing");
       this.logger.error({ err: error, botId, threadId }, "Failed to process Lark message");
       this.setRuntime(botId, {
         connectionStatus: "error",
         error: message,
         bot: this.ensureRuntime(botId, config).bot,
       });
-      this.emitStatusChanged();
+      await this.emitStatusChanged();
       if (!substituteTrigger)
         await this.sendThreadTextSafe(
           botId,
@@ -1983,11 +2088,11 @@ export class LarkChannelService {
     }
   }
 
-  private shouldSkipPreparedEvent(
+  private async shouldSkipPreparedEvent(
     botId: string,
     prepared: PreparedLarkIncomingEvent,
     internal: LarkIncomingEventInternalOptions,
-  ): boolean {
+  ): Promise<boolean> {
     const { event, botIdentity, botMentioned, substituteTrigger, effectiveConfig, receivedAt } =
       prepared;
     if (
@@ -2003,11 +2108,11 @@ export class LarkChannelService {
       return true;
     if (
       !internal.bypassEventDedupe &&
-      !this.store.claimIncomingEvent(
+      !(await this.store.claimIncomingEvent(
         botId,
         getLarkEventDedupeKey(event),
         new Date(receivedAt).toISOString(),
-      )
+      ))
     ) {
       this.logger.debug(
         { botId, eventId: event.eventId, messageId: event.messageId },
@@ -2062,13 +2167,13 @@ export class LarkChannelService {
     if (!storedBot) throw new Error("飞书机器人不存在");
     const taskId =
       input.taskId ??
-      this.enqueueSubstituteTask(
+      (await this.enqueueSubstituteTask(
         input.botId,
         input.event,
         input.matchedMode,
         createLarkSubstituteScanDispatchOptions(input.modeId),
-      );
-    this.substituteTaskStore.markRunning(taskId, new Date().toISOString());
+      ));
+    await this.substituteTaskStore.markRunning(taskId, new Date().toISOString());
     let pendingAgentId: string | null = null;
     let answerPromise: Promise<PreparedLarkPrivateSubstituteAnswer> | null = null;
     try {
@@ -2137,13 +2242,17 @@ export class LarkChannelService {
         agentId = snapshot.id;
       }
       pendingAgentId = agentId;
-      this.substituteTaskStore.attachAgent(taskId, agentId, new Date().toISOString());
+      await this.substituteTaskStore.attachAgent(taskId, agentId, new Date().toISOString());
       answerPromise = this.privateSubstituteAnswerWaiter.wait(agentId, previousMessage);
-      const boundContext = this.invocationContexts.bind(invocationContext, agentId, target.cwd);
+      const boundContext = await this.invocationContexts.bind(
+        invocationContext,
+        agentId,
+        target.cwd,
+      );
       if (!this.transport.register(boundContext, input.event.messageId, "oauth")) {
         this.privateSubstituteAnswerWaiter.cancel(agentId, new Error("飞书源消息已撤回"));
         void answerPromise.catch(() => {});
-        this.completeSubstituteTask(taskId, "skipped");
+        await this.completeSubstituteTask(taskId, "skipped");
         return { kind: "skip" };
       }
       await sendPromptToAgent({
@@ -2159,7 +2268,7 @@ export class LarkChannelService {
       const answer = await answerPromise;
       if (answer.kind === "skip") {
         await this.transport.discard(agentId);
-        this.completeSubstituteTask(taskId, "skipped");
+        await this.completeSubstituteTask(taskId, "skipped");
         await this.autoArchiveSubstituteAgent(taskId, agentId);
         return answer;
       }
@@ -2178,7 +2287,7 @@ export class LarkChannelService {
         this.privateSubstituteAnswerWaiter.cancel(pendingAgentId, new Error(failure));
       }
       void answerPromise?.catch(() => undefined);
-      this.completeSubstituteTask(taskId, "failed", failure, "processing");
+      await this.completeSubstituteTask(taskId, "failed", failure, "processing");
       throw error;
     }
   }
@@ -2188,7 +2297,12 @@ export class LarkChannelService {
   ): Promise<void> {
     const storedBot = this.store.getBot(input.botId);
     if (!storedBot) {
-      this.completeSubstituteTask(input.prepared.taskId, "failed", "飞书机器人不存在", "reply");
+      await this.completeSubstituteTask(
+        input.prepared.taskId,
+        "failed",
+        "飞书机器人不存在",
+        "reply",
+      );
       throw new Error("飞书机器人不存在");
     }
     const delivered = await this.transport.complete(
@@ -2214,12 +2328,12 @@ export class LarkChannelService {
     await this.transport.release(input.prepared.agentId, input.source.messageId);
     if (!sent) {
       const error = "发送替身回答失败";
-      this.completeSubstituteTask(input.prepared.taskId, "failed", error, "reply");
+      await this.completeSubstituteTask(input.prepared.taskId, "failed", error, "reply");
       throw new Error(error);
     }
     const threadId = sent.threadId ?? "";
     if (threadId) {
-      this.store.recordThreadConversation(input.botId, {
+      await this.store.recordThreadConversation(input.botId, {
         agentId: input.prepared.agentId,
         chatId: input.relayChatId,
         threadId,
@@ -2229,14 +2343,14 @@ export class LarkChannelService {
         now: new Date().toISOString(),
       });
     }
-    this.store.markConversationOutbound(
+    await this.store.markConversationOutbound(
       input.botId,
       input.prepared.agentId,
       input.relayChatId,
       threadId,
       new Date().toISOString(),
     );
-    this.completeSubstituteTask(input.prepared.taskId, "completed");
+    await this.completeSubstituteTask(input.prepared.taskId, "completed");
     await this.autoArchiveSubstituteAgent(input.prepared.taskId, input.prepared.agentId);
   }
 
@@ -2261,25 +2375,31 @@ export class LarkChannelService {
     this.botLoopGuard.resetForHumanMessage(event);
     const chatName =
       this.findGroupMessageProcessorChatName(bot.config.appId, event.chatId) ?? fallbackChatName;
-    const processors = this.listGroupMessageProcessors().filter(
+    const candidates = this.listGroupMessageProcessors().filter(
       (processor) =>
         processor.botId === botId &&
         (!processorId || processor.id === processorId) &&
         processor.enabled &&
-        (source === "listener" ? processor.realtime.enabled : processor.scan.enabled) &&
-        matchLarkGroupMessageProcessor({
+        (source === "listener" ? processor.realtime.enabled : processor.scan.enabled),
+    );
+    const processors: LarkGroupMessageProcessor[] = [];
+    for (const processor of candidates) {
+      if (
+        await matchLarkGroupMessageProcessor({
           processor,
           event,
           chatName,
           appId: bot.config.appId,
           directory: this.directoryService?.getState() ?? null,
-        }),
-    );
+        })
+      )
+        processors.push(processor);
+    }
     for (const processor of processors) {
       if (this.groupMessageProcessorTaskStore.hasMessage(processor.id, event.messageId)) continue;
       const delayMs = source === "listener" ? processor.realtime.delaySeconds * 1_000 : 0;
       const now = new Date();
-      const task = this.groupMessageProcessorTaskStore.enqueue(
+      const task = await this.groupMessageProcessorTaskStore.enqueue(
         {
           processorId: processor.id,
           processorName: processor.name,
@@ -2299,15 +2419,10 @@ export class LarkChannelService {
       if (delayMs > 0) {
         this.scheduleGroupMessageProcessorTask(task, processor, event, delayMs);
       } else {
-        void this.executeGroupMessageProcessorTask(task, processor, event).catch((error) => {
-          this.groupMessageProcessorTaskStore.markCompleted(
-            task.id,
-            "failed",
-            new Date().toISOString(),
-            formatLarkProcessingError(error),
-            "processing",
-          );
-        });
+        this.trackGroupMessageProcessorTask(
+          task.id,
+          this.executeGroupMessageProcessorTask(task, processor, event),
+        );
       }
     }
     return processors.length > 0;
@@ -2321,20 +2436,36 @@ export class LarkChannelService {
   ): void {
     const timer = setTimeout(() => {
       this.scheduledGroupMessageProcessorTasks.delete(task.id);
-      void this.executeGroupMessageProcessorTask(task, processor, event).catch((error) => {
-        this.groupMessageProcessorTaskStore.markCompleted(
-          task.id,
-          "failed",
-          new Date().toISOString(),
-          formatLarkProcessingError(error),
-          "processing",
-        );
-      });
+      this.trackGroupMessageProcessorTask(
+        task.id,
+        this.executeGroupMessageProcessorTask(task, processor, event),
+      );
     }, delayMs);
     this.scheduledGroupMessageProcessorTasks.set(task.id, timer);
   }
 
-  private prepareGroupMessageProcessorTask(
+  private trackGroupMessageProcessorTask(taskId: string, operation: Promise<void>): void {
+    const execution = operation.catch(async (error) => {
+      await this.groupMessageProcessorTaskStore.markCompleted(
+        taskId,
+        "failed",
+        new Date().toISOString(),
+        formatLarkProcessingError(error),
+        "processing",
+      );
+    });
+    this.groupMessageProcessorExecutions.set(taskId, execution);
+    void execution
+      .finally(() => {
+        if (this.groupMessageProcessorExecutions.get(taskId) === execution)
+          this.groupMessageProcessorExecutions.delete(taskId);
+      })
+      .catch((error) => {
+        this.logger.error({ err: error, taskId }, "Failed to persist processor result");
+      });
+  }
+
+  private async prepareGroupMessageProcessorTask(
     task: LarkGroupMessageProcessorTask,
     event: NormalizedLarkMessageEvent,
   ) {
@@ -2359,9 +2490,9 @@ export class LarkChannelService {
         this.botIdentities.get(processor.botId) ?? null,
         bot.config.appId,
       ) ||
-      !matchLarkGroupMessageProcessor(ruleInput)
+      !(await matchLarkGroupMessageProcessor(ruleInput))
     ) {
-      this.groupMessageProcessorTaskStore.markCompleted(
+      await this.groupMessageProcessorTaskStore.markCompleted(
         task.id,
         "skipped",
         new Date().toISOString(),
@@ -2376,7 +2507,7 @@ export class LarkChannelService {
         claimId: task.id,
       }).allowed
     ) {
-      this.groupMessageProcessorTaskStore.markCompleted(
+      await this.groupMessageProcessorTaskStore.markCompleted(
         task.id,
         "skipped",
         new Date().toISOString(),
@@ -2392,11 +2523,11 @@ export class LarkChannelService {
     processor: LarkGroupMessageProcessor,
     event: NormalizedLarkMessageEvent,
   ): Promise<void> {
-    const prepared = this.prepareGroupMessageProcessorTask(task, event);
+    const prepared = await this.prepareGroupMessageProcessorTask(task, event);
     if (!prepared) return;
     processor = prepared.processor;
     const { bot, chatName, ruleInput } = prepared;
-    this.groupMessageProcessorTaskStore.markRunning(task.id, new Date().toISOString());
+    await this.groupMessageProcessorTaskStore.markRunning(task.id, new Date().toISOString());
     let supplementalEvents: NormalizedLarkMessageEvent[] = [];
     try {
       supplementalEvents =
@@ -2411,7 +2542,7 @@ export class LarkChannelService {
                 groupPreviousMessageCount: processor.context.previousMessageCount,
                 groupFollowingMessageCount: processor.context.followingMessageCount,
               },
-              listChatMessages: (window) =>
+              listChatMessages: async (window) =>
                 this.listChatMessages(processor.botId, event.chatId, window),
             });
     } catch (error) {
@@ -2419,7 +2550,7 @@ export class LarkChannelService {
         { err: error, processorId: processor.id, messageId: event.messageId },
         "Failed to collect group message processor context",
       );
-      this.groupMessageProcessorTaskStore.markCompleted(
+      await this.groupMessageProcessorTaskStore.markCompleted(
         task.id,
         "failed",
         new Date().toISOString(),
@@ -2433,14 +2564,14 @@ export class LarkChannelService {
       event,
       supplementalEvents,
       chatName,
-      audience: getLarkGroupMessageProcessorAudience(ruleInput),
+      audience: await getLarkGroupMessageProcessorAudience(ruleInput),
       projectVariables: await readLarkGroupMessageProcessorProjectVariables({
         processor,
         paseoHome: this.paseoHome,
         logger: this.logger,
       }),
     });
-    const invocationContext = this.invocationContexts.create({
+    const invocationContext = await this.invocationContexts.create({
       receivingBotId: processor.botId,
       receivingAppId: bot.config.appId ?? "",
       historyBotId: processor.botId,
@@ -2465,7 +2596,7 @@ export class LarkChannelService {
       "lark.groupProcessorTaskId": task.id,
     });
     if (!target) {
-      this.groupMessageProcessorTaskStore.markCompleted(
+      await this.groupMessageProcessorTaskStore.markCompleted(
         task.id,
         "failed",
         new Date().toISOString(),
@@ -2495,7 +2626,11 @@ export class LarkChannelService {
       promptFailure: "throw",
     });
     const lastAssistantMessage = await this.agentManager.getLastAssistantMessage(snapshot.id);
-    this.groupMessageProcessorTaskStore.attachAgent(task.id, snapshot.id, new Date().toISOString());
+    await this.groupMessageProcessorTaskStore.attachAgent(
+      task.id,
+      snapshot.id,
+      new Date().toISOString(),
+    );
     this.pendingGroupMessageProcessorRelays.set(snapshot.id, {
       taskId: task.id,
       processorId: processor.id,
@@ -2507,7 +2642,11 @@ export class LarkChannelService {
       lastAssistantMessage,
       hasSeenRunning: false,
     });
-    const boundContext = this.invocationContexts.bind(invocationContext, snapshot.id, target.cwd);
+    const boundContext = await this.invocationContexts.bind(
+      invocationContext,
+      snapshot.id,
+      target.cwd,
+    );
     if (!this.transport.register(boundContext, event.rootMessageId ?? event.messageId, "oauth")) {
       this.pendingGroupMessageProcessorRelays.delete(snapshot.id);
       return;
@@ -2566,7 +2705,7 @@ export class LarkChannelService {
     try {
       await this.performGroupMessageProcessorScan(current, scanRange);
     } catch (error) {
-      this.groupMessageProcessorTaskStore.recordOperationalFailure(
+      await this.groupMessageProcessorTaskStore.recordOperationalFailure(
         {
           processorId: current.id,
           processorName: current.name,
@@ -2628,7 +2767,7 @@ export class LarkChannelService {
           { err: error, processorId: processor.id, chatId: chat.chatId },
           "Failed to scan Lark group messages for processor",
         );
-        this.groupMessageProcessorTaskStore.recordOperationalFailure(
+        await this.groupMessageProcessorTaskStore.recordOperationalFailure(
           {
             processorId: processor.id,
             processorName: processor.name,
@@ -2716,7 +2855,7 @@ export class LarkChannelService {
     const config = storedBot.config;
     if (!config.enabled) return null;
     const enrichedEvent = await this.enrichIncomingEvent(config, event);
-    this.observeDirectoryParticipants(config, enrichedEvent);
+    await this.observeDirectoryParticipants(config, enrichedEvent);
     await this.refreshSubstituteGroupIdentity(botId, config.appId, enrichedEvent);
     this.observeIncomingMessageContext(botId, enrichedEvent, internal.bypassSubstituteDelay);
     const botIdentity = await this.resolveBotIdentityForEvent(botId, config, enrichedEvent);
@@ -2734,7 +2873,7 @@ export class LarkChannelService {
       return null;
     }
     this.botLoopGuard.resetForHumanMessage(enrichedEvent);
-    let matchedMode = this.resolveMatchedSubstituteMode({
+    let matchedMode = await this.resolveMatchedSubstituteMode({
       modeId: internal.modeId,
       matchedMode: internal.matchedSubstituteMode,
       botId,
@@ -2743,7 +2882,7 @@ export class LarkChannelService {
     });
     if (enrichedEvent.eventId.startsWith("user-mention:") && !matchedMode) return null;
     if (matchedMode && !internal.substituteTaskId) {
-      const admission = this.claimSubstituteSource(
+      const admission = await this.claimSubstituteSource(
         botId,
         enrichedEvent,
         matchedMode,
@@ -2756,7 +2895,7 @@ export class LarkChannelService {
     const substituteTaskId =
       internal.substituteTaskId ??
       (matchedMode
-        ? this.enqueueSubstituteTask(botId, enrichedEvent, matchedMode, internal)
+        ? await this.enqueueSubstituteTask(botId, enrichedEvent, matchedMode, internal)
         : null);
     if (
       this.scheduleSubstituteModeReply(
@@ -2772,14 +2911,14 @@ export class LarkChannelService {
     if (substituteTaskId) {
       const task = this.substituteTaskStore.get(substituteTaskId);
       if (!task || task.status === "paused") return null;
-      this.substituteTaskStore.markRunning(substituteTaskId, new Date().toISOString());
+      await this.substituteTaskStore.markRunning(substituteTaskId, new Date().toISOString());
     }
     const effectiveConfig = matchedMode ? withSubstituteModeTarget(config, matchedMode) : config;
     const botMentioned = isLarkBotMentionEvent(enrichedEvent, botIdentity);
     const substituteTrigger = matchedMode
       ? createModeSubstituteTrigger(matchedMode, enrichedEvent)
       : null;
-    this.logLarkRouting({
+    await this.logLarkRouting({
       botId,
       storedBot,
       event: enrichedEvent,
@@ -2800,22 +2939,25 @@ export class LarkChannelService {
     };
   }
 
-  private claimSubstituteSource(
+  private async claimSubstituteSource(
     botId: string,
     event: NormalizedLarkMessageEvent,
     matchedMode: MatchedLarkSubstituteMode,
     internal: LarkIncomingEventInternalOptions,
     receivedAt: number,
-  ): { matchedMode: MatchedLarkSubstituteMode; internal: LarkIncomingEventInternalOptions } | null {
+  ): Promise<{
+    matchedMode: MatchedLarkSubstituteMode;
+    internal: LarkIncomingEventInternalOptions;
+  } | null> {
     const existing = this.listSubstituteTasks(matchedMode.mode.id).find(
       (task) => task.messageId === event.messageId,
     );
     if (!existing) {
-      return this.store.claimIncomingEvent(
+      return (await this.store.claimIncomingEvent(
         botId,
         `substitute:${event.messageId}`,
         new Date(receivedAt).toISOString(),
-      )
+      ))
         ? { matchedMode, internal }
         : null;
     }
@@ -2857,7 +2999,7 @@ export class LarkChannelService {
       !this.directoryService ||
       !appId ||
       event.chatType?.toLowerCase() === "p2p" ||
-      !this.listSubstituteModes().some((mode) => {
+      !(await this.listSubstituteModes()).some((mode) => {
         if (!mode.enabled || mode.botId !== botId) return false;
         const rules = getLarkSubstituteRuleLists(mode);
         const groups = [...rules.audienceAllowRuleGroups, ...rules.audienceDenyRuleGroups];
@@ -2887,13 +3029,13 @@ export class LarkChannelService {
     return this.ensureBotIdentity(botId, config);
   }
 
-  private resolveMatchedSubstituteMode(input: {
+  private async resolveMatchedSubstituteMode(input: {
     modeId?: string;
     matchedMode?: MatchedLarkSubstituteMode;
     botId: string;
     appId: string | null;
     event: NormalizedLarkMessageEvent;
-  }): MatchedLarkSubstituteMode | null {
+  }): Promise<MatchedLarkSubstituteMode | null> {
     const oauthStatus = input.appId ? this.userOAuthService?.getStatus(input.appId) : null;
     const authorizedUser =
       oauthStatus?.authorized && oauthStatus.openId
@@ -2907,8 +3049,8 @@ export class LarkChannelService {
       return input.matchedMode;
     }
     if (!input.modeId) {
-      return matchLarkSubstituteMode({
-        modes: this.listSubstituteModes(),
+      return await matchLarkSubstituteMode({
+        modes: await this.listSubstituteModes(),
         botId: input.botId,
         appId: input.appId,
         event: input.event,
@@ -2918,7 +3060,7 @@ export class LarkChannelService {
     }
     const mode = this.substituteModeStore.get(input.modeId);
     if (!mode) return null;
-    return matchLarkSubstituteMode({
+    return await matchLarkSubstituteMode({
       modes: [mode],
       botId: input.botId,
       appId: input.appId,
@@ -2958,7 +3100,7 @@ export class LarkChannelService {
               bufferedEvents: message.bufferedEvents,
               limits: getLarkSubstituteMessageContext(matchedMode.mode),
               listChatMessages: this.adapter.listChatMessages
-                ? (window) => this.listChatMessages(botId, message.latestEvent.chatId, window)
+                ? async (window) => this.listChatMessages(botId, message.latestEvent.chatId, window)
                 : undefined,
             });
           } catch (error) {
@@ -2989,7 +3131,7 @@ export class LarkChannelService {
           });
         } catch (error) {
           const failure = formatLarkProcessingError(error);
-          this.completeSubstituteTask(substituteTaskId, "failed", failure, "processing");
+          await this.completeSubstituteTask(substituteTaskId, "failed", failure, "processing");
           this.logger.error(
             {
               err: error,
@@ -3004,15 +3146,15 @@ export class LarkChannelService {
     );
   }
 
-  private enqueueSubstituteTask(
+  private async enqueueSubstituteTask(
     botId: string,
     event: NormalizedLarkMessageEvent,
     matchedMode: MatchedLarkSubstituteMode,
     internal: LarkIncomingEventInternalOptions,
-  ): string {
+  ): Promise<string> {
     const now = new Date();
     const delayMs = internal.bypassSubstituteDelay ? 0 : matchedMode.mode.delaySeconds * 1_000;
-    const task = this.substituteTaskStore.enqueue(
+    const task = await this.substituteTaskStore.enqueue(
       {
         modeId: matchedMode.mode.id,
         modeName: matchedMode.mode.name,
@@ -3031,7 +3173,7 @@ export class LarkChannelService {
     );
     const appId = this.store.getBot(botId)?.config.appId;
     if (appId)
-      this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
+      await this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
         appId,
         openId: matchedMode.substituteUser.openId,
         chatType: event.chatType?.toLowerCase() === "p2p" ? "p2p" : "group",
@@ -3039,14 +3181,14 @@ export class LarkChannelService {
     return task.id;
   }
 
-  private completeSubstituteTask(
+  private async completeSubstituteTask(
     taskId: string | null,
     status: "completed" | "skipped" | "failed",
     error: string | null = null,
     failureStage: LarkSubstituteTaskFailureStage | null = null,
-  ): void {
+  ): Promise<void> {
     if (!taskId) return;
-    this.substituteTaskStore.markCompleted(
+    await this.substituteTaskStore.markCompleted(
       taskId,
       status,
       new Date().toISOString(),
@@ -3067,9 +3209,9 @@ export class LarkChannelService {
     });
   }
 
-  private logLarkRouting(input: LarkRoutingDiagnosticInput): void {
+  private async logLarkRouting(input: LarkRoutingDiagnosticInput): Promise<void> {
     const config = input.storedBot.config;
-    const enabledModes = this.listSubstituteModes().filter((mode) => mode.enabled);
+    const enabledModes = (await this.listSubstituteModes()).filter((mode) => mode.enabled);
     const enabledModeIds = enabledModes
       .filter((mode) => mode.botId === input.botId)
       .map((mode) => mode.id);
@@ -3305,7 +3447,7 @@ export class LarkChannelService {
       error: null,
       bot: previousBotInfo,
     });
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
     try {
       const botInfo = await this.adapter.testConnection(config);
       this.botIdentities.set(botId, botInfo);
@@ -3314,12 +3456,12 @@ export class LarkChannelService {
         error: null,
         bot: this.getPublicBotInfo(botInfo),
       });
-      this.emitStatusChanged();
+      await this.emitStatusChanged();
       const subscription = await this.transport.conversation.startBotEvents(
         botId,
         config,
-        (event) => this.handleObservedIncomingEvent(botId, event),
-        (event) => this.transport.handleMessageDeleted(botId, event),
+        async (event) => this.handleObservedIncomingEvent(botId, event),
+        async (event) => this.transport.handleMessageDeleted(botId, event),
       );
       this.subscriptions.set(botId, subscription);
       this.setRuntime(botId, {
@@ -3335,7 +3477,7 @@ export class LarkChannelService {
       });
       this.logger.error({ err: error, botId }, "Failed to start Lark channel");
     }
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
   }
 
   private async handleObservedIncomingEvent(
@@ -3358,9 +3500,9 @@ export class LarkChannelService {
       }
     } catch (error) {
       const failure = formatLarkProcessingError(error);
-      const mode = this.findObservedSubstituteMode(botId, event);
+      const mode = await this.findObservedSubstituteMode(botId, event);
       if (mode) {
-        this.substituteTaskStore.recordOperationalFailure(
+        await this.substituteTaskStore.recordOperationalFailure(
           {
             modeId: mode.mode.id,
             modeName: mode.mode.name,
@@ -3392,13 +3534,13 @@ export class LarkChannelService {
     }
   }
 
-  private findObservedSubstituteMode(
+  private async findObservedSubstituteMode(
     botId: string,
     event: NormalizedLarkMessageEvent,
-  ): MatchedLarkSubstituteMode | null {
+  ): Promise<MatchedLarkSubstituteMode | null> {
     const appId = this.store.getBot(botId)?.config.appId ?? null;
     try {
-      return this.resolveMatchedSubstituteMode({ botId, appId, event });
+      return await this.resolveMatchedSubstituteMode({ botId, appId, event });
     } catch (error) {
       this.logger.warn(
         { err: error, botId, chatId: event.chatId, messageId: event.messageId },
@@ -3457,7 +3599,7 @@ export class LarkChannelService {
       // instead of interrupting the in-flight turn. Dispatch is serialized here
       // so the busy check and the pendingRelays bookkeeping cannot race.
       if (this.isAgentBusyForRelay(input.agentId) || this.queuedRelays.get(input.agentId)?.length) {
-        this.enqueueRelay(input);
+        await this.enqueueRelay(input);
         return;
       }
       await this.dispatchRelayToExistingAgent(input);
@@ -3537,7 +3679,7 @@ export class LarkChannelService {
     let registration: LarkTransportRegistration | null | undefined;
     try {
       this.pendingRelays.set(input.agentId, relay);
-      const boundContext = this.invocationContexts.bind(
+      const boundContext = await this.invocationContexts.bind(
         invocationContext,
         input.agentId,
         this.agentManager.getAgent(input.agentId)?.cwd ?? input.config.target.cwd ?? this.paseoHome,
@@ -3551,7 +3693,7 @@ export class LarkChannelService {
           const reply = this.formatRelayReply(text, relay);
           return prefixLarkReplyMention(reply.substituteReply, { openId: reply.mentionUserOpenId });
         },
-        (event) => this.handleAgentManagerEvent(event, true),
+        async (event) => this.handleAgentManagerEvent(event, true),
         true,
         !!relay.substituteTrigger,
       );
@@ -3572,13 +3714,13 @@ export class LarkChannelService {
       const acceptSameTurn = result.disposition === "steered";
       admission.assertActive();
       if (input.substituteTaskId)
-        this.substituteTaskStore.attachAgent(
+        await this.substituteTaskStore.attachAgent(
           input.substituteTaskId,
           input.agentId,
           new Date().toISOString(),
         );
       if (!input.createThreadOnReply)
-        this.store.recordThreadConversation(input.botId, {
+        await this.store.recordThreadConversation(input.botId, {
           agentId: input.agentId,
           chatId: input.event.chatId,
           threadId: input.threadId,
@@ -3666,7 +3808,7 @@ export class LarkChannelService {
           "Lark is connected, but the selected assistant or workspace target is not available. Open Paseo Settings > Channels to update the bot binding.",
           { mention: { openId: input.participants.mentionUserOpenId } },
         );
-      this.completeSubstituteTask(
+      await this.completeSubstituteTask(
         input.substituteTaskId,
         "failed",
         "Agent 目标不可用",
@@ -3697,7 +3839,7 @@ export class LarkChannelService {
     });
     await this.prepareRelay(snapshot.id, async () => {
       if (!input.createThreadOnReply) {
-        this.store.recordThreadConversation(input.botId, {
+        await this.store.recordThreadConversation(input.botId, {
           agentId: snapshot.id,
           chatId: input.event.chatId,
           threadId: input.threadId,
@@ -3730,13 +3872,17 @@ export class LarkChannelService {
       };
       this.pendingRelays.set(snapshot.id, relay);
       if (input.substituteTaskId) {
-        this.substituteTaskStore.attachAgent(
+        await this.substituteTaskStore.attachAgent(
           input.substituteTaskId,
           snapshot.id,
           new Date().toISOString(),
         );
       }
-      const boundContext = this.invocationContexts.bind(invocationContext, snapshot.id, target.cwd);
+      const boundContext = await this.invocationContexts.bind(
+        invocationContext,
+        snapshot.id,
+        target.cwd,
+      );
       if (!this.registerRelayTransport(boundContext, relay)) {
         this.pendingRelays.delete(snapshot.id);
         return;
@@ -3980,7 +4126,7 @@ export class LarkChannelService {
           directory,
           safeLarkAttachmentFileName(resource.name, resource.key),
         );
-        writePrivateFileAtomicSync(filePath, bytes);
+        await writePrivateBinaryAtomic(filePath, bytes);
         attachments.push({
           type: resource.type,
           path: filePath,
@@ -4013,7 +4159,7 @@ export class LarkChannelService {
           ?.config ?? null)
       : input.config;
     const historyEvent = resolveLarkHistoryEvent(input.event, input.threadId);
-    const invocationContext = this.invocationContexts.create({
+    const invocationContext = await this.invocationContexts.create({
       receivingBotId: input.botId,
       receivingAppId: input.config.appId ?? "",
       historyBotId,
@@ -4071,7 +4217,7 @@ export class LarkChannelService {
           latestEvent: input.event,
           bufferedEvents: [],
           limits: getLarkSubstituteMessageContext(mode),
-          listChatMessages: (window) =>
+          listChatMessages: async (window) =>
             this.listChatMessages(input.botId, input.event.chatId, window),
         });
       } catch {
@@ -4152,14 +4298,14 @@ export class LarkChannelService {
     return waitReason === "question" || waitReason === "permission";
   }
 
-  private enqueueRelay(input: RelayToExistingAgentInput): void {
+  private async enqueueRelay(input: RelayToExistingAgentInput): Promise<void> {
     const queue = this.queuedRelays.get(input.agentId);
     if (queue) {
       queue.push(input);
     } else {
       this.queuedRelays.set(input.agentId, [input]);
     }
-    this.emitStatusChanged();
+    await this.emitStatusChanged();
   }
 
   private async dispatchNextQueuedRelay(agentId: string, completedTurn = false): Promise<void> {
@@ -4178,7 +4324,7 @@ export class LarkChannelService {
       const reservation = await this.relayQueueActions.mutate(request.agentId, request.action);
       return {
         requestId: request.requestId,
-        status: this.getStatus(),
+        status: await this.getStatus(),
         error: null,
         ...reservation,
       };
@@ -4188,7 +4334,7 @@ export class LarkChannelService {
           ? error.message
           : "Unable to dispatch queued Lark message";
       this.logger.warn({ err: error, agentId: request.agentId }, "Lark relay queue action failed");
-      return { requestId: request.requestId, status: this.getStatus(), error: message };
+      return { requestId: request.requestId, status: await this.getStatus(), error: message };
     }
   }
 
@@ -4295,7 +4441,7 @@ export class LarkChannelService {
         error: error instanceof Error ? error.message : String(error),
         bot: this.ensureRuntime(botId, config).bot,
       });
-      this.emitStatusChanged();
+      await this.emitStatusChanged();
       return null;
     }
   }
@@ -4372,7 +4518,7 @@ export class LarkChannelService {
     }
     if (agent.lifecycle === "error") {
       this.pendingGroupMessageProcessorRelays.delete(agent.id);
-      this.groupMessageProcessorTaskStore.markCompleted(
+      await this.groupMessageProcessorTaskStore.markCompleted(
         relay.taskId,
         "failed",
         new Date().toISOString(),
@@ -4398,7 +4544,7 @@ export class LarkChannelService {
     );
     if (text.trim() === LARK_SUBSTITUTE_SKIP_ANSWER) {
       await this.transport.discard(agent.id, false, relay.sourceMessageId);
-      this.groupMessageProcessorTaskStore.markCompleted(
+      await this.groupMessageProcessorTaskStore.markCompleted(
         relay.taskId,
         "skipped",
         new Date().toISOString(),
@@ -4408,7 +4554,7 @@ export class LarkChannelService {
     }
     const bot = this.store.getBot(relay.botId);
     if (!bot) {
-      this.groupMessageProcessorTaskStore.markCompleted(
+      await this.groupMessageProcessorTaskStore.markCompleted(
         relay.taskId,
         "failed",
         new Date().toISOString(),
@@ -4425,7 +4571,7 @@ export class LarkChannelService {
           })
         : delivered;
     await this.transport.release(agent.id, relay.sourceMessageId);
-    this.groupMessageProcessorTaskStore.markCompleted(
+    await this.groupMessageProcessorTaskStore.markCompleted(
       relay.taskId,
       sent ? "completed" : "failed",
       new Date().toISOString(),
@@ -4460,7 +4606,7 @@ export class LarkChannelService {
   private async handleFailedAgentRelay(agent: ManagedAgent, relay: PendingRelay): Promise<void> {
     this.pendingRelays.delete(agent.id);
     const error = agent.lastError ?? "Paseo agent failed.";
-    this.completeSubstituteTask(relay.substituteTaskId, "failed", error, "processing");
+    await this.completeSubstituteTask(relay.substituteTaskId, "failed", error, "processing");
     if (relay.substituteTrigger) {
       await this.transport.discard(agent.id, false, relay.sourceMessageId);
       return;
@@ -4486,8 +4632,8 @@ export class LarkChannelService {
     const text = getCompletedAgentText(message, relay.lastAssistantMessage);
     if (text.trim() === LARK_SUBSTITUTE_SKIP_ANSWER) {
       await this.transport.discard(agent.id, false, relay.sourceMessageId);
-      this.completeSubstituteTask(relay.substituteTaskId, "skipped");
-      this.store.markConversationOutbound(
+      await this.completeSubstituteTask(relay.substituteTaskId, "skipped");
+      await this.store.markConversationOutbound(
         relay.botId,
         agent.id,
         relay.chatId,
@@ -4500,7 +4646,12 @@ export class LarkChannelService {
     const { substituteReply, mentionUserOpenId } = this.formatRelayReply(text, relay);
     const storedBot = this.store.getBot(relay.botId);
     if (!storedBot) {
-      this.completeSubstituteTask(relay.substituteTaskId, "failed", "飞书机器人不存在", "reply");
+      await this.completeSubstituteTask(
+        relay.substituteTaskId,
+        "failed",
+        "飞书机器人不存在",
+        "reply",
+      );
       return;
     }
     if (!(await this.prepareSubstituteDelivery(agent.id, relay, storedBot.config, text))) return;
@@ -4526,7 +4677,7 @@ export class LarkChannelService {
     await this.transport.release(agent.id, relay.sourceMessageId);
     const resolvedThreadId = sent?.threadId ?? relay.threadId;
     if (sent && relay.createThreadOnReply && resolvedThreadId) {
-      this.store.recordThreadConversation(relay.botId, {
+      await this.store.recordThreadConversation(relay.botId, {
         agentId: relay.agentId,
         chatId: relay.chatId,
         threadId: resolvedThreadId,
@@ -4556,14 +4707,14 @@ export class LarkChannelService {
         });
       }
     }
-    this.store.markConversationOutbound(
+    await this.store.markConversationOutbound(
       relay.botId,
       agent.id,
       relay.chatId,
       resolvedThreadId,
       new Date().toISOString(),
     );
-    this.completeSubstituteTask(
+    await this.completeSubstituteTask(
       relay.substituteTaskId,
       sent ? "completed" : "failed",
       sent ? null : "发送飞书回复失败",
@@ -4599,7 +4750,7 @@ export class LarkChannelService {
       });
     if (!canDeliver() || !text.trim()) {
       await this.transport.discard(agentId, false, relay.sourceMessageId);
-      this.completeSubstituteTask(relay.substituteTaskId, "skipped");
+      await this.completeSubstituteTask(relay.substituteTaskId, "skipped");
       return false;
     }
     try {
@@ -4608,7 +4759,7 @@ export class LarkChannelService {
     } catch (error) {
       await this.transport.release(agentId, relay.sourceMessageId);
       const authorized = canDeliver();
-      this.completeSubstituteTask(
+      await this.completeSubstituteTask(
         relay.substituteTaskId,
         authorized ? "failed" : "skipped",
         authorized ? formatLarkProcessingError(error) : null,
@@ -4618,7 +4769,7 @@ export class LarkChannelService {
     }
     if (canDeliver()) return true;
     await this.transport.discard(agentId, false, relay.sourceMessageId);
-    this.completeSubstituteTask(relay.substituteTaskId, "skipped");
+    await this.completeSubstituteTask(relay.substituteTaskId, "skipped");
     return false;
   }
 
@@ -4638,19 +4789,19 @@ export class LarkChannelService {
           error: error instanceof Error ? error.message : String(error),
           bot: this.ensureRuntime(botId, config).bot,
         });
-        this.emitStatusChanged();
+        await this.emitStatusChanged();
         return;
       }
     }
   }
 
-  private observeDirectoryParticipants(
+  private async observeDirectoryParticipants(
     config: StoredLarkChannelConfig,
     event: NormalizedLarkMessageEvent,
-  ): void {
+  ): Promise<void> {
     if (!this.directoryService || !config.appId) return;
     if (event.openId) {
-      this.directoryService.observeUser(config.appId, event.openId, event.displayName, null, {
+      await this.directoryService.observeUser(config.appId, event.openId, event.displayName, null, {
         content: event.text,
         createTime: event.createTime,
       });
@@ -4663,7 +4814,7 @@ export class LarkChannelService {
 
   private async refreshDirectoryUsers(bots: readonly StoredLarkChannelBot[]): Promise<void> {
     if (!this.directoryService) return;
-    this.seedKnownDirectoryUsers(bots);
+    await this.seedKnownDirectoryUsers(bots);
     const directory = this.directoryService.getState();
     const candidates = new Map<string, { appId: string; openId: string }>();
     for (const bot of bots) {
@@ -4688,7 +4839,9 @@ export class LarkChannelService {
       }
     }
     await Promise.all(
-      [...candidates.values()].map(({ appId, openId }) => this.refreshDirectoryUser(appId, openId)),
+      [...candidates.values()].map(async ({ appId, openId }) =>
+        this.refreshDirectoryUser(appId, openId),
+      ),
     );
   }
 
@@ -4715,7 +4868,7 @@ export class LarkChannelService {
       }
     }
     await Promise.all(
-      [...candidates.values()].map(({ appId, chatId }) =>
+      [...candidates.values()].map(async ({ appId, chatId }) =>
         this.refreshDirectoryChat(appId, chatId, true),
       ),
     );
@@ -4726,7 +4879,7 @@ export class LarkChannelService {
     try {
       const user = await this.directoryService.refreshUserByOpenId(appId, openId);
       if (user?.email) {
-        this.emitStatusChanged();
+        await this.emitStatusChanged();
       }
     } catch (error) {
       this.logger.debug(
@@ -4743,7 +4896,7 @@ export class LarkChannelService {
         force,
       });
       if (chat) {
-        this.emitStatusChanged();
+        await this.emitStatusChanged();
       }
     } catch (error) {
       this.logger.debug(
@@ -4753,7 +4906,7 @@ export class LarkChannelService {
     }
   }
 
-  private seedKnownDirectoryUsers(bots: readonly StoredLarkChannelBot[]): void {
+  private async seedKnownDirectoryUsers(bots: readonly StoredLarkChannelBot[]): Promise<void> {
     if (!this.directoryService) return;
     const directory = this.directoryService.getState();
     const seeds = buildLarkDirectoryUserSeeds(
@@ -4762,7 +4915,7 @@ export class LarkChannelService {
       (appId) => this.userOAuthService?.getStatus(appId) ?? null,
     );
     for (const source of seeds) {
-      this.directoryService.observeUser(
+      await this.directoryService.observeUser(
         source.appId,
         source.openId,
         source.displayName,
@@ -4775,7 +4928,7 @@ export class LarkChannelService {
     if (!this.userOAuthService) throw new Error("飞书用户 OAuth 不可用");
     const status = this.userOAuthService.getStatus(appId);
     if (!this.directoryService || !status.openId) return status;
-    this.directoryService.observeUser(
+    await this.directoryService.observeUser(
       status.appId,
       status.openId,
       status.displayName,
@@ -4795,7 +4948,7 @@ export class LarkChannelService {
     if (!appId) return;
     await Promise.all([
       this.refreshDirectoryChat(appId, reminder.chatId, true),
-      ...reminder.targetOpenIds.map((openId) => this.refreshDirectoryUser(appId, openId)),
+      ...reminder.targetOpenIds.map(async (openId) => this.refreshDirectoryUser(appId, openId)),
     ]);
   }
 
@@ -4823,16 +4976,18 @@ export class LarkChannelService {
       rule.type === "group" ? [rule.chatId] : [],
     );
     await Promise.all([
-      ...Array.from(new Set(userOpenIds)).map((openId) => this.refreshDirectoryUser(appId, openId)),
-      ...Array.from(new Set(chatIds)).map((chatId) =>
+      ...Array.from(new Set(userOpenIds)).map(async (openId) =>
+        this.refreshDirectoryUser(appId, openId),
+      ),
+      ...Array.from(new Set(chatIds)).map(async (chatId) =>
         this.refreshDirectoryChat(appId, chatId, true),
       ),
     ]);
   }
 
-  private syncSubstituteProjectSkills(additionalCwds: readonly string[] = []): void {
+  private async syncSubstituteProjectSkills(additionalCwds: readonly string[] = []): Promise<void> {
     try {
-      this.substituteProjectSkillSync.sync(this.substituteModeStore.list(), additionalCwds);
+      await this.substituteProjectSkillSync.sync(this.substituteModeStore.list(), additionalCwds);
     } catch (error) {
       this.logger.warn({ err: error }, "同步替身 Project 回复 Skill 失败");
     }
@@ -4872,9 +5027,7 @@ export class LarkChannelService {
     }
 
     const enabledModeBotIds = new Set(
-      this.listSubstituteModes()
-        .filter((mode) => mode.enabled)
-        .map((mode) => mode.botId),
+      (await this.listSubstituteModes()).filter((mode) => mode.enabled).map((mode) => mode.botId),
     );
     const targetBots = this.store.getBots().flatMap((bot) => {
       const appId = bot.config.appId?.trim();
@@ -5004,7 +5157,7 @@ export class LarkChannelService {
           error: error instanceof Error ? error.message : String(error),
           bot: this.ensureRuntime(botId, config).bot,
         });
-        this.emitStatusChanged();
+        await this.emitStatusChanged();
         return null;
       }
     }
@@ -5041,7 +5194,7 @@ export class LarkChannelService {
         error: null,
         bot: this.ensureRuntime(bot.id, bot.config).bot,
       });
-      this.emitStatusChanged();
+      await this.emitStatusChanged();
       return;
     }
     if (!this.hasCredentials(bot.config)) {
@@ -5051,7 +5204,7 @@ export class LarkChannelService {
         error: "Lark App ID and App Secret are required",
         bot: this.ensureRuntime(bot.id, bot.config).bot,
       });
-      this.emitStatusChanged();
+      await this.emitStatusChanged();
       return;
     }
     await this.restartSubscription(bot.id, bot.config);
@@ -5220,8 +5373,8 @@ export class LarkChannelService {
     );
   }
 
-  private emitStatusChanged(): void {
-    this.host.emitStatusChanged(this.getStatus());
+  private async emitStatusChanged(): Promise<void> {
+    this.host.emitStatusChanged(await this.getStatus());
   }
 
   private emitSubstituteModesChanged(): void {

@@ -27,7 +27,8 @@ import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
-import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
+import type { StreamRenderInput, StreamStrategy } from "./strategy";
+import type { ReactNode } from "react";
 import type { ExtendedStreamViewportHandle } from "./viewport-handle-extensions";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
@@ -422,6 +423,18 @@ const StreamRowContent = React.memo(function StreamRowContent({
   return render(item, index, items);
 });
 
+function isStreamBoundaryEmpty(
+  boundary: StreamRenderInput["boundary"],
+  liveAuxiliary: ReactNode,
+): boolean {
+  return (
+    !boundary.hasMountedHistory &&
+    !boundary.hasVirtualizedHistory &&
+    !boundary.hasLiveHead &&
+    !liveAuxiliary
+  );
+}
+
 function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: boolean }) {
   const {
     segments: inputSegments,
@@ -501,7 +514,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const routeBottomAnchorSettledRef = useRef(false);
   const routeBottomAnchorLifecycleKeyRef = useRef<string | null>(null);
   const appliedRouteBottomAnchorRequestKeyRef = useRef<string | null>(null);
-  const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
   const deferredLayoutFrameRef = useRef<number | null>(null);
   const lastProjectedRangeOffsetRef = useRef<number | null>(null);
   const syncLayoutPassesRef = useRef(0);
@@ -1784,11 +1796,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       </div>
     );
   }, [historyStartPaginationState, hasOlderHistory, rearmHistoryStartFromUserIntent, t]);
-  const shouldRenderEmpty =
-    !boundary.hasMountedHistory &&
-    !boundary.hasVirtualizedHistory &&
-    !boundary.hasLiveHead &&
-    !liveAuxiliary;
+  const shouldRenderEmpty = isStreamBoundaryEmpty(boundary, liveAuxiliary);
 
   return (
     <div style={viewportStyle}>

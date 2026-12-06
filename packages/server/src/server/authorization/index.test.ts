@@ -37,7 +37,9 @@ function outboundMessage(type: SessionOutboundMessage["type"]): SessionOutboundM
 describe("SessionAuthorization", () => {
   test("wildcard scopes never elevate permissions", () => {
     const authorization = new SessionAuthorization(["hub.execute"], ["*"]);
-    expect(authorization.allowsInbound(inboundMessage("hub.execution.agent.create.request"))).toBe(true);
+    expect(authorization.allowsInbound(inboundMessage("hub.execution.agent.create.request"))).toBe(
+      true,
+    );
     expect(authorization.allowsInbound(inboundMessage("get_daemon_config_request"))).toBe(false);
     expect(authorization.allowsOutbound(outboundMessage("get_daemon_config_response"))).toBe(false);
     authorization.replaceScopes(["get_daemon_config_request", "get_daemon_config_response"]);
@@ -67,7 +69,9 @@ describe("SessionAuthorization", () => {
     initialScopes.push("*");
     authorization.replacePermissions(OWNER_PERMISSIONS);
     expect(authorization.allowsInbound(inboundMessage("ping"))).toBe(false);
-    expect(authorization.allowsInbound(inboundMessage("hub.execution.agent.create.request"))).toBe(true);
+    expect(authorization.allowsInbound(inboundMessage("hub.execution.agent.create.request"))).toBe(
+      true,
+    );
     const replacementScopes = ["ping", "pong"];
     authorization.replaceScopes(replacementScopes);
     replacementScopes.push("*");
@@ -81,12 +85,10 @@ describe("SessionAuthorization", () => {
   test("explicit scopes restrict owner authority in both directions", () => {
     const authorization = new SessionAuthorization(OWNER_PERMISSIONS, ["hub.execution.*"]);
 
-    expect(
-      authorization.allowsInbound(inboundMessage("hub.execution.agent.create.request")),
-    ).toBe(true);
-    expect(authorization.allowsOutbound(outboundMessage("hub.execution.agent.update"))).toBe(
+    expect(authorization.allowsInbound(inboundMessage("hub.execution.agent.create.request"))).toBe(
       true,
     );
+    expect(authorization.allowsOutbound(outboundMessage("hub.execution.agent.update"))).toBe(true);
     expect(authorization.allowsInbound(inboundMessage("ping"))).toBe(false);
     expect(authorization.allowsOutbound(outboundMessage("pong"))).toBe(false);
     expect(authorization.listPermissions()).toEqual(OWNER_PERMISSIONS);

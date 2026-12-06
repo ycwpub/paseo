@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Workflow graph positions, drag handlers, and node selection styles are derived from the stable layout model. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { PanResponder, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { PanResponder, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { useTranslation } from "react-i18next";
 import {
   Bot,
@@ -605,20 +606,17 @@ function WorkflowGraphStepNode({
       {...(draggable ? dragResponder.panHandlers : {})}
     >
       {onSelectStep ? (
-        <Pressable
+        <PressHighlight
           onPress={() => onSelectStep(node.stepId)}
-          style={({ hovered, pressed }) => [
-            nodeStyle,
-            hovered && styles.nodeHovered,
-            pressed && styles.nodePressed,
-          ]}
+          style={({ hovered }) => [nodeStyle, hovered && styles.nodeHovered]}
+          highlightStyle={styles.nodeHovered}
           accessibilityRole="button"
           accessibilityState={{ selected }}
           accessibilityLabel={`${node.stepName || node.stepId}, ${node.stepType}`}
         >
           <WorkflowNodePorts />
           {content}
-        </Pressable>
+        </PressHighlight>
       ) : (
         <View style={nodeStyle}>
           <WorkflowNodePorts />

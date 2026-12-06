@@ -12,15 +12,15 @@ describe("PaseoMemoryStore", () => {
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-memory-"));
-    store = new PaseoMemoryStore({ paseoHome, logger: pino({ level: "silent" }) });
+    store = await PaseoMemoryStore.open({ paseoHome, logger: pino({ level: "silent" }) });
   });
 
   afterEach(async () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
-  test("stores a summary index and separate topic detail files", () => {
-    const detail = store.upsertExtractedMemory({
+  test("stores a summary index and separate topic detail files", async () => {
+    const detail = await store.upsertExtractedMemory({
       title: "Build workflow",
       category: "procedure",
       content: "Build the test app, install it, restart app and daemon, test, then commit.",
@@ -29,7 +29,7 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-1",
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.details).toHaveLength(1);
     expect(state.details[0]).toMatchObject({
       id: detail.id,
@@ -46,14 +46,14 @@ describe("PaseoMemoryStore", () => {
     expect(readFileSync(detail.path, "utf8")).toContain("Build the test app");
   });
 
-  test("stores one logical memory in every selected scope with one overview per level", () => {
-    const scopedStore = new PaseoMemoryStore({
+  test("stores one logical memory in every selected scope with one overview per level", async () => {
+    const scopedStore = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
       resolveWorkspaceProjectId: (workspaceId) =>
         workspaceId === "workspace-1" ? "project-1" : null,
     });
-    const detail = scopedStore.upsertExtractedMemory({
+    const detail = await scopedStore.upsertExtractedMemory({
       title: "Paseo CLI workflow",
       category: "procedure",
       content: "Use the paseo workflow CLI to discover reusable workflows.",
@@ -85,7 +85,7 @@ describe("PaseoMemoryStore", () => {
       detail.scopeDocuments?.find((document) => document.scope.type === "assistant")?.path,
     ).toContain("/assistants/assistant-1/memory/learned/details/");
 
-    const state = scopedStore.getState();
+    const state = await scopedStore.getState();
     const overviewPaths = state.overviewDocuments?.map((document) => document.path) ?? [];
     expect(overviewPaths).toContain(
       path.join(paseoHome, "projects", "project-1", "memory", "summary.md"),
@@ -95,7 +95,7 @@ describe("PaseoMemoryStore", () => {
   });
 
   test("migrates legacy Workspace memory into its owning Project without losing content", async () => {
-    const original = store.upsertExtractedMemory({
+    const original = await store.upsertExtractedMemory({
       title: "Legacy Workspace convention",
       category: "procedure",
       content: "Keep this Workspace knowledge after the scope is removed.",
@@ -134,12 +134,14 @@ describe("PaseoMemoryStore", () => {
     };
     await writeFile(catalogPath, JSON.stringify(catalog, null, 2));
 
-    const migrated = new PaseoMemoryStore({
-      paseoHome,
-      logger: pino({ level: "silent" }),
-      resolveWorkspaceProjectId: (workspaceId) =>
-        workspaceId === "workspace-1" ? "project-1" : null,
-    }).getState();
+    const migrated = await (
+      await PaseoMemoryStore.open({
+        paseoHome,
+        logger: pino({ level: "silent" }),
+        resolveWorkspaceProjectId: (workspaceId) =>
+          workspaceId === "workspace-1" ? "project-1" : null,
+      })
+    ).getState();
 
     expect(migrated.details).toHaveLength(1);
     expect(migrated.details[0]).toMatchObject({
@@ -152,15 +154,15 @@ describe("PaseoMemoryStore", () => {
     expect(existsSync(workspaceMemoryRoot)).toBe(false);
   });
 
-  test("stores sibling Workspace updates as revisions in their shared Project", () => {
-    const scopedStore = new PaseoMemoryStore({
+  test("stores sibling Workspace updates as revisions in their shared Project", async () => {
+    const scopedStore = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
       resolveWorkspaceProjectId: (workspaceId) =>
         workspaceId === "workspace-1" || workspaceId === "workspace-2" ? "project-1" : null,
     });
     for (const workspaceId of ["workspace-1", "workspace-2"]) {
-      scopedStore.upsertExtractedMemory({
+      await scopedStore.upsertExtractedMemory({
         title: "Current branch",
         category: "project",
         content: `${workspaceId} uses its own branch.`,
@@ -174,9 +176,9 @@ describe("PaseoMemoryStore", () => {
       });
     }
 
-    const details = scopedStore
-      .getState()
-      .details.filter((detail) => detail.title === "Current branch");
+    const details = (await scopedStore.getState()).details.filter(
+      (detail) => detail.title === "Current branch",
+    );
     expect(details).toHaveLength(2);
     expect(details.every((detail) => detail.scope?.type === "project")).toBe(true);
     expect(details.map((detail) => detail.scope?.id)).toEqual(["project-1", "project-1"]);
@@ -184,8 +186,8 @@ describe("PaseoMemoryStore", () => {
     expect(details.filter((detail) => detail.status === "superseded")).toHaveLength(1);
   });
 
-  test("does not link unrelated Project overviews from Global memory", () => {
-    store.upsertExtractedMemory({
+  test("does not link unrelated Project overviews from Global memory", async () => {
+    await store.upsertExtractedMemory({
       title: "Project-only rollout",
       category: "project",
       content: "This rollout belongs only to project-1.",
@@ -195,7 +197,7 @@ describe("PaseoMemoryStore", () => {
       scope: { type: "project", id: "project-1" },
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.summary).not.toContain("Project-only rollout");
     expect(state.summary).not.toContain("projects/project-1/memory/summary.md");
     const projectOverview = state.overviewDocuments?.find(
@@ -206,8 +208,8 @@ describe("PaseoMemoryStore", () => {
     expect(projectOverview?.content).toContain("Project-only rollout");
   });
 
-  test("updates a scoped overview while preserving the generated detail index", () => {
-    store.upsertExtractedMemory({
+  test("updates a scoped overview while preserving the generated detail index", async () => {
+    await store.upsertExtractedMemory({
       title: "Project convention",
       category: "project",
       content: "Use the Project-specific release process.",
@@ -217,7 +219,7 @@ describe("PaseoMemoryStore", () => {
       scope: { type: "project", id: "project-1" },
     });
 
-    const updated = store.update({
+    const updated = await store.update({
       scopeSummaryUpdates: [
         {
           scope: { type: "project", id: "project-1" },
@@ -234,8 +236,8 @@ describe("PaseoMemoryStore", () => {
     expect(readFileSync(projectOverview!.path, "utf8")).toBe(projectOverview?.content);
   });
 
-  test("upserts the same topic instead of appending duplicate files", () => {
-    store.upsertExtractedMemory({
+  test("upserts the same topic instead of appending duplicate files", async () => {
+    await store.upsertExtractedMemory({
       title: "Build workflow",
       category: "procedure",
       content: "Build and test before committing.",
@@ -243,7 +245,7 @@ describe("PaseoMemoryStore", () => {
       confidence: 0.8,
       sourceAgentId: "agent-1",
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Build workflow",
       category: "procedure",
       content: "Build, install, restart, test, and commit.",
@@ -252,14 +254,14 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-2",
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.details).toHaveLength(1);
     expect(state.details[0]?.content).toBe("Build, install, restart, test, and commit.");
     expect(state.details[0]?.sourceAgentIds).toEqual(["agent-1", "agent-2"]);
   });
 
-  test("disabling memory preserves files while clear removes them", () => {
-    const detail = store.upsertExtractedMemory({
+  test("disabling memory preserves files while clear removes them", async () => {
+    const detail = await store.upsertExtractedMemory({
       title: "Preference",
       category: "preference",
       content: "Prefer concise answers.",
@@ -267,18 +269,18 @@ describe("PaseoMemoryStore", () => {
       confidence: 1,
       sourceAgentId: "agent-1",
     });
-    store.update({ settings: { ...store.getState().settings, enabled: false } });
+    await store.update({ settings: { ...(await store.getState()).settings, enabled: false } });
 
-    expect(store.getState().settings.enabled).toBe(false);
+    expect((await store.getState()).settings.enabled).toBe(false);
     expect(existsSync(detail.path)).toBe(true);
 
-    const cleared = store.clear();
+    const cleared = await store.clear();
     expect(cleared.details).toEqual([]);
     expect(existsSync(detail.path)).toBe(false);
   });
 
-  test("persists conversation and scope policies while clearing memory content", () => {
-    const updated = store.update({
+  test("persists conversation and scope policies while clearing memory content", async () => {
+    const updated = await store.update({
       policyUpdates: [
         {
           target: { type: "project", id: "project-1" },
@@ -329,19 +331,19 @@ describe("PaseoMemoryStore", () => {
         extractionInstructions: "Remember reusable project procedures.",
       },
     ]);
-    expect(store.clear().policies).toEqual(updated.policies);
-    expect(store.getState().scopePolicies).toEqual(updated.scopePolicies);
+    expect((await store.clear()).policies).toEqual(updated.policies);
+    expect((await store.getState()).scopePolicies).toEqual(updated.scopePolicies);
 
-    const reloaded = new PaseoMemoryStore({
+    const reloaded = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
-    expect(reloaded.getState().policies).toEqual(updated.policies);
-    expect(reloaded.getState().scopePolicies).toEqual(updated.scopePolicies);
+    expect((await reloaded.getState()).policies).toEqual(updated.policies);
+    expect((await reloaded.getState()).scopePolicies).toEqual(updated.scopePolicies);
   });
 
-  test("keeps explicit memory authoritative over later automatic extraction", () => {
-    const explicit = store.upsertExtractedMemory({
+  test("keeps explicit memory authoritative over later automatic extraction", async () => {
+    const explicit = await store.upsertExtractedMemory({
       title: "Answer style",
       category: "preference",
       content: "Always answer in concise Chinese.",
@@ -351,7 +353,7 @@ describe("PaseoMemoryStore", () => {
       origin: "explicit",
     });
 
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Answer style",
       category: "preference",
       content: "Answer with long English explanations.",
@@ -361,7 +363,7 @@ describe("PaseoMemoryStore", () => {
       origin: "automatic",
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.details).toHaveLength(1);
     expect(state.details[0]).toMatchObject({
       id: explicit.id,
@@ -371,8 +373,8 @@ describe("PaseoMemoryStore", () => {
     });
   });
 
-  test("isolates global memory by the selected user while sharing narrower scopes", () => {
-    const defaultMemory = store.upsertExtractedMemory({
+  test("isolates global memory by the selected user while sharing narrower scopes", async () => {
+    const defaultMemory = await store.upsertExtractedMemory({
       title: "Answer language",
       category: "preference",
       content: "Use Chinese.",
@@ -380,7 +382,7 @@ describe("PaseoMemoryStore", () => {
       confidence: 1,
       sourceAgentId: "agent-1",
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Shared project rule",
       category: "project",
       content: "Run tests before commit.",
@@ -390,7 +392,7 @@ describe("PaseoMemoryStore", () => {
       scope: { type: "project", id: "project-1" },
     });
 
-    const created = store.update({
+    const created = await store.update({
       userOperation: { type: "create", name: "第二位用户" },
     });
     expect(created.users).toHaveLength(2);
@@ -400,7 +402,7 @@ describe("PaseoMemoryStore", () => {
     expect(created.details.map((detail) => detail.title)).toEqual(["Shared project rule"]);
     expect(created.summary).not.toContain("Answer language");
 
-    const secondMemory = store.upsertExtractedMemory({
+    const secondMemory = await store.upsertExtractedMemory({
       title: "Answer language",
       category: "preference",
       content: "Use English.",
@@ -410,7 +412,7 @@ describe("PaseoMemoryStore", () => {
     });
     expect(secondMemory.scope).toEqual({ type: "global", id: created.activeUserId });
 
-    const selectedDefault = store.update({
+    const selectedDefault = await store.update({
       userOperation: { type: "select", id: "default" },
     });
     expect(selectedDefault.details.map((detail) => detail.id)).toContain(defaultMemory.id);
@@ -419,7 +421,7 @@ describe("PaseoMemoryStore", () => {
     expect(selectedDefault.summary).toContain("Answer language");
     expect(selectedDefault.summaryPath).toContain("/memory/users/default/summary.md");
 
-    const lateSecondUserMemory = store.upsertExtractedMemory({
+    const lateSecondUserMemory = await store.upsertExtractedMemory({
       title: "Captured turn preference",
       category: "preference",
       content: "This turn still belongs to the second user.",
@@ -428,18 +430,18 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-2",
       scope: { type: "global", id: created.activeUserId },
     });
-    expect(store.getState().details.map((detail) => detail.id)).not.toContain(
+    expect((await store.getState()).details.map((detail) => detail.id)).not.toContain(
       lateSecondUserMemory.id,
     );
     expect(
-      store
-        .getDetailsForScopes([{ type: "global", id: created.activeUserId }])
-        .map((detail) => detail.id),
+      (await store.getDetailsForScopes([{ type: "global", id: created.activeUserId }])).map(
+        (detail) => detail.id,
+      ),
     ).toContain(lateSecondUserMemory.id);
   });
 
-  test("renames and deletes a global memory user with its files and policy", () => {
-    const created = store.update({
+  test("renames and deletes a global memory user with its files and policy", async () => {
+    const created = await store.update({
       userOperation: { type: "create", name: "临时用户" },
       scopePolicyUpdates: [
         {
@@ -450,7 +452,7 @@ describe("PaseoMemoryStore", () => {
       ],
     });
     const userId = created.activeUserId!;
-    const detail = store.upsertExtractedMemory({
+    const detail = await store.upsertExtractedMemory({
       title: "Temporary preference",
       category: "preference",
       content: "Temporary content.",
@@ -458,12 +460,12 @@ describe("PaseoMemoryStore", () => {
       confidence: 1,
       sourceAgentId: "agent-1",
     });
-    const renamed = store.update({
+    const renamed = await store.update({
       userOperation: { type: "rename", id: userId, name: "已重命名用户" },
     });
     expect(renamed.users?.find((user) => user.id === userId)?.name).toBe("已重命名用户");
 
-    const deleted = store.update({
+    const deleted = await store.update({
       userOperation: { type: "delete", id: userId },
     });
     expect(deleted.activeUserId).toBe("default");
@@ -474,14 +476,14 @@ describe("PaseoMemoryStore", () => {
     expect(existsSync(detail.path)).toBe(false);
   });
 
-  test("does not delete the last global memory user", () => {
-    expect(() => store.update({ userOperation: { type: "delete", id: "default" } })).toThrow(
-      "At least one global memory user must remain",
-    );
+  test("does not delete the last global memory user", async () => {
+    await expect(
+      store.update({ userOperation: { type: "delete", id: "default" } }),
+    ).rejects.toThrow("At least one global memory user must remain");
   });
 
-  test("preserves superseded revisions for changed durable facts", () => {
-    const original = store.upsertExtractedMemory({
+  test("preserves superseded revisions for changed durable facts", async () => {
+    const original = await store.upsertExtractedMemory({
       title: "Primary editor",
       category: "fact",
       content: "The user uses Vim.",
@@ -489,7 +491,7 @@ describe("PaseoMemoryStore", () => {
       confidence: 0.9,
       sourceAgentId: "agent-1",
     });
-    const replacement = store.upsertExtractedMemory({
+    const replacement = await store.upsertExtractedMemory({
       title: "Primary editor",
       category: "fact",
       content: "The user now uses Zed.",
@@ -498,7 +500,7 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-2",
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.details).toHaveLength(2);
     expect(state.details.find((detail) => detail.id === original.id)?.status).toBe("superseded");
     expect(state.details.find((detail) => detail.id === replacement.id)).toMatchObject({
@@ -508,8 +510,8 @@ describe("PaseoMemoryStore", () => {
     });
   });
 
-  test("records answer usage and applies user feedback", () => {
-    const detail = store.upsertExtractedMemory({
+  test("records answer usage and applies user feedback", async () => {
+    const detail = await store.upsertExtractedMemory({
       title: "Deployment",
       category: "procedure",
       content: "Build before restarting.",
@@ -518,14 +520,14 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-1",
     });
 
-    store.recordUsage({
+    await store.recordUsage({
       agentId: "agent-2",
       turnId: "turn-1",
       assistantMessageId: "message-1",
       memoryIds: [detail.id],
     });
-    store.update({ feedback: [{ id: detail.id, value: "helpful" }] });
-    const updated = store.update({
+    await store.update({ feedback: [{ id: detail.id, value: "helpful" }] });
+    const updated = await store.update({
       feedback: [{ id: detail.id, value: "outdated" }],
     });
 
@@ -544,8 +546,8 @@ describe("PaseoMemoryStore", () => {
     });
   });
 
-  test("exports and merges memories without overwriting colliding ids", () => {
-    const original = store.upsertExtractedMemory({
+  test("exports and merges memories without overwriting colliding ids", async () => {
+    const original = await store.upsertExtractedMemory({
       id: "shared-id",
       title: "Original",
       category: "fact",
@@ -555,15 +557,15 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-1",
       origin: "explicit",
     });
-    const exported = store.getState().exportJson;
+    const exported = (await store.getState()).exportJson;
     if (!exported) throw new Error("Expected memory export");
 
-    store.update({
+    await store.update({
       importJson: exported,
       replaceOnImport: false,
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.details).toHaveLength(2);
     expect(state.details.filter((detail) => detail.content === "Original content.")).toHaveLength(
       2,
@@ -572,8 +574,8 @@ describe("PaseoMemoryStore", () => {
     expect(state.details.some((detail) => detail.id === original.id)).toBe(true);
   });
 
-  test("exports only the selected Global, Project, or Assistant memory", () => {
-    store.upsertExtractedMemory({
+  test("exports only the selected Global, Project, or Assistant memory", async () => {
+    await store.upsertExtractedMemory({
       title: "Shared project procedure",
       category: "procedure",
       content: "Run the focused tests.",
@@ -586,7 +588,7 @@ describe("PaseoMemoryStore", () => {
         { type: "global" },
       ],
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Other project fact",
       category: "project",
       content: "This belongs to project-2.",
@@ -596,7 +598,7 @@ describe("PaseoMemoryStore", () => {
       scope: { type: "project", id: "project-2" },
     });
 
-    const projectSnapshot = store.getSyncSnapshot({ type: "project", id: "project-1" });
+    const projectSnapshot = await store.getSyncSnapshot({ type: "project", id: "project-1" });
     expect(projectSnapshot.selection).toEqual({ type: "project", id: "project-1" });
     expect(projectSnapshot.users).toEqual([]);
     expect(projectSnapshot.summaries).toEqual([]);
@@ -607,7 +609,7 @@ describe("PaseoMemoryStore", () => {
       scopes: [{ type: "project", id: "project-1" }],
     });
 
-    const assistantSnapshot = store.getSyncSnapshot({
+    const assistantSnapshot = await store.getSyncSnapshot({
       type: "assistant",
       id: "assistant-1",
     });
@@ -616,17 +618,17 @@ describe("PaseoMemoryStore", () => {
       { type: "assistant", id: "assistant-1" },
     ]);
 
-    const globalSnapshot = store.getSyncSnapshot({ type: "global" });
+    const globalSnapshot = await store.getSyncSnapshot({ type: "global" });
     expect(globalSnapshot.users).toEqual([
-      expect.objectContaining({ id: store.getState().activeUserId }),
+      expect.objectContaining({ id: (await store.getState()).activeUserId }),
     ]);
     expect(globalSnapshot.summaries).toHaveLength(1);
     expect(globalSnapshot.details).toHaveLength(1);
     expect(globalSnapshot.details[0]?.scopes).toEqual([{ type: "global", id: "default" }]);
   });
 
-  test("replaces only the selected Assistant memory during scoped import", () => {
-    store.upsertExtractedMemory({
+  test("replaces only the selected Assistant memory during scoped import", async () => {
+    await store.upsertExtractedMemory({
       title: "Global only",
       category: "preference",
       content: "Keep the global memory.",
@@ -635,7 +637,7 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-1",
       scope: { type: "global" },
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Assistant one only",
       category: "procedure",
       content: "Restore assistant one.",
@@ -644,7 +646,7 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-1",
       scope: { type: "assistant", id: "assistant-1" },
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Assistant two only",
       category: "fact",
       content: "Keep assistant two.",
@@ -653,7 +655,7 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-2",
       scope: { type: "assistant", id: "assistant-2" },
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Shared global and assistant",
       category: "decision",
       content: "Keep both selected scopes.",
@@ -663,16 +665,16 @@ describe("PaseoMemoryStore", () => {
       scopes: [{ type: "global" }, { type: "assistant", id: "assistant-1" }],
     });
     const assistantExport = JSON.stringify(
-      store.getSyncSnapshot({ type: "assistant", id: "assistant-1" }),
+      await store.getSyncSnapshot({ type: "assistant", id: "assistant-1" }),
     );
 
-    store.update({
+    await store.update({
       importJson: assistantExport,
       importSelection: { type: "assistant", id: "assistant-1" },
       replaceOnImport: true,
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.details.map((detail) => detail.title).toSorted()).toEqual([
       "Assistant one only",
       "Assistant two only",
@@ -690,8 +692,8 @@ describe("PaseoMemoryStore", () => {
     ]);
   });
 
-  test("imports a selected Global memory export without deleting Assistant memory", () => {
-    store.upsertExtractedMemory({
+  test("imports a selected Global memory export without deleting Assistant memory", async () => {
+    await store.upsertExtractedMemory({
       title: "Existing assistant memory",
       category: "procedure",
       content: "Keep this assistant memory.",
@@ -700,12 +702,12 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-1",
       scope: { type: "assistant", id: "assistant-1" },
     });
-    const source = new PaseoMemoryStore({
+    const source = await PaseoMemoryStore.open({
       paseoHome: path.join(paseoHome, "source"),
       logger: pino({ level: "silent" }),
       serverId: "source-host",
     });
-    source.upsertExtractedMemory({
+    await source.upsertExtractedMemory({
       title: "Imported global memory",
       category: "preference",
       content: "Use concise Chinese.",
@@ -715,13 +717,13 @@ describe("PaseoMemoryStore", () => {
       scope: { type: "global" },
     });
 
-    store.update({
-      importJson: JSON.stringify(source.getSyncSnapshot({ type: "global" })),
+    await store.update({
+      importJson: JSON.stringify(await source.getSyncSnapshot({ type: "global" })),
       importSelection: { type: "global" },
       replaceOnImport: true,
     });
 
-    const state = store.getState();
+    const state = await store.getState();
     expect(state.details.map((detail) => detail.title).toSorted()).toEqual([
       "Existing assistant memory",
       "Imported global memory",
@@ -731,13 +733,13 @@ describe("PaseoMemoryStore", () => {
     ).toEqual([{ type: "global", id: "default" }]);
   });
 
-  test("merges host snapshots idempotently across users and scopes", () => {
-    const source = new PaseoMemoryStore({
+  test("merges host snapshots idempotently across users and scopes", async () => {
+    const source = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
       serverId: "host-source",
     });
-    source.upsertExtractedMemory({
+    await source.upsertExtractedMemory({
       id: "shared-id",
       title: "Project convention",
       category: "project",
@@ -747,9 +749,9 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-source",
       scope: { type: "project", id: "project-1" },
     });
-    source.update({ userOperation: { type: "create", name: "同步用户" } });
-    const sourceUserId = source.getState().activeUserId!;
-    source.upsertExtractedMemory({
+    await source.update({ userOperation: { type: "create", name: "同步用户" } });
+    const sourceUserId = (await source.getState()).activeUserId!;
+    await source.upsertExtractedMemory({
       title: "Answer language",
       category: "preference",
       content: "Prefer concise Chinese.",
@@ -758,7 +760,7 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-source",
       scope: { type: "global", id: sourceUserId },
     });
-    source.update({
+    await source.update({
       scopePolicyUpdates: [
         {
           scope: { type: "global", id: sourceUserId },
@@ -768,12 +770,12 @@ describe("PaseoMemoryStore", () => {
       ],
     });
 
-    const target = new PaseoMemoryStore({
+    const target = await PaseoMemoryStore.open({
       paseoHome: path.join(paseoHome, "target"),
       logger: pino({ level: "silent" }),
       serverId: "host-target",
     });
-    target.upsertExtractedMemory({
+    await target.upsertExtractedMemory({
       id: "shared-id",
       title: "Target fact",
       category: "fact",
@@ -783,11 +785,11 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "agent-target",
     });
 
-    const sourceSnapshot = source.getSyncSnapshot();
-    target.mergeSyncSnapshot(sourceSnapshot);
-    const firstMerge = target.getSyncSnapshot();
-    target.mergeSyncSnapshot(sourceSnapshot);
-    const secondMerge = target.getSyncSnapshot();
+    const sourceSnapshot = await source.getSyncSnapshot();
+    await target.mergeSyncSnapshot(sourceSnapshot);
+    const firstMerge = await target.getSyncSnapshot();
+    await target.mergeSyncSnapshot(sourceSnapshot);
+    const secondMerge = await target.getSyncSnapshot();
 
     expect(firstMerge.details).toHaveLength(3);
     expect(secondMerge.details).toHaveLength(3);
@@ -807,14 +809,14 @@ describe("PaseoMemoryStore", () => {
       ),
     ).toBe(true);
 
-    source.mergeSyncSnapshot(target.getSyncSnapshot());
-    expect(source.getSyncSnapshot().details).toHaveLength(3);
-    source.mergeSyncSnapshot(target.getSyncSnapshot());
-    expect(source.getSyncSnapshot().details).toHaveLength(3);
+    await source.mergeSyncSnapshot(await target.getSyncSnapshot());
+    expect((await source.getSyncSnapshot()).details).toHaveLength(3);
+    await source.mergeSyncSnapshot(await target.getSyncSnapshot());
+    expect((await source.getSyncSnapshot()).details).toHaveLength(3);
   });
 
-  test("encrypts summary and details at rest while returning plaintext state", () => {
-    const detail = store.upsertExtractedMemory({
+  test("encrypts summary and details at rest while returning plaintext state", async () => {
+    const detail = await store.upsertExtractedMemory({
       title: "Private preference",
       category: "preference",
       content: "Prefer private local storage.",
@@ -823,15 +825,15 @@ describe("PaseoMemoryStore", () => {
       sourceAgentId: "user",
       origin: "explicit",
     });
-    const encrypted = store.update({
-      settings: { ...store.getState().settings, encryptAtRest: true },
+    const encrypted = await store.update({
+      settings: { ...(await store.getState()).settings, encryptAtRest: true },
     });
 
     expect(encrypted.details[0]?.content).toBe("Prefer private local storage.");
     expect(readFileSync(encrypted.summaryPath, "utf8")).toMatch(/^PASEO_MEMORY_ENCRYPTED_V1/);
     expect(readFileSync(detail.path, "utf8")).toMatch(/^PASEO_MEMORY_ENCRYPTED_V1/);
 
-    const decrypted = store.update({
+    const decrypted = await store.update({
       settings: { ...encrypted.settings, encryptAtRest: false },
     });
     expect(readFileSync(decrypted.summaryPath, "utf8")).toBe(decrypted.summary);
@@ -839,7 +841,7 @@ describe("PaseoMemoryStore", () => {
   });
 
   test("migrates the previous single-user catalog and summary to the default user", async () => {
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Legacy global memory",
       category: "preference",
       content: "Keep this legacy preference.",
@@ -855,7 +857,7 @@ describe("PaseoMemoryStore", () => {
     const legacyDetailsPath = path.join(memoryPath, "details");
     await mkdir(legacyDetailsPath, { recursive: true });
     await writeFile(
-      path.join(legacyDetailsPath, path.basename(store.getState().details[0]!.path)),
+      path.join(legacyDetailsPath, path.basename((await store.getState()).details[0]!.path)),
       "Keep this legacy preference.",
     );
     await rm(path.join(memoryPath, "users"), { recursive: true, force: true });
@@ -878,10 +880,12 @@ describe("PaseoMemoryStore", () => {
       }),
     );
 
-    const migrated = new PaseoMemoryStore({
-      paseoHome,
-      logger: pino({ level: "silent" }),
-    }).getState();
+    const migrated = await (
+      await PaseoMemoryStore.open({
+        paseoHome,
+        logger: pino({ level: "silent" }),
+      })
+    ).getState();
     expect(migrated.activeUserId).toBe("default");
     expect(migrated.users).toEqual([expect.objectContaining({ id: "default", name: "默认用户" })]);
     expect(migrated.details[0]?.scope).toEqual({ type: "global", id: "default" });
@@ -891,7 +895,7 @@ describe("PaseoMemoryStore", () => {
   });
 
   test("migrates a version 1 catalog without losing memory", async () => {
-    const detail = store.upsertExtractedMemory({
+    const detail = await store.upsertExtractedMemory({
       title: "Migrated memory",
       category: "fact",
       content: "This survives migration.",
@@ -912,11 +916,11 @@ describe("PaseoMemoryStore", () => {
       }),
     );
 
-    const migratedStore = new PaseoMemoryStore({
+    const migratedStore = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
-    const migrated = migratedStore.getState();
+    const migrated = await migratedStore.getState();
 
     expect(migrated.details).toHaveLength(1);
     expect(migrated.details[0]).toMatchObject({

@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe("managed Project repository classification", () => {
-  it("lists only visible first-level repository directories", () => {
+  it("lists only visible first-level repository directories", async () => {
     const projectRoot = makeDirectory("paseo-project-repositories-");
     const repositoriesRoot = path.join(projectRoot, "repos");
     mkdirSync(path.join(repositoriesRoot, "service-b", "nested"), { recursive: true });
@@ -39,7 +39,7 @@ describe("managed Project repository classification", () => {
     mkdirSync(path.join(repositoriesRoot, ".partial"), { recursive: true });
     writeFileSync(path.join(repositoriesRoot, "README.md"), "not a repository");
 
-    expect(listManagedProjectRepositories(projectRoot)).toEqual([
+    expect(await listManagedProjectRepositories(projectRoot)).toEqual([
       path.join(repositoriesRoot, "service-a"),
       path.join(repositoriesRoot, "service-b"),
     ]);

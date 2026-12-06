@@ -331,13 +331,13 @@ describe("ProjectAlertTroubleshooterManager", () => {
       try {
         await harness.manager.enqueueResultId("prj_1", "3000");
         await verificationStarted.promise;
-        const original = harness.manager.listTasks("prj_1")[0]!;
+        const original = (await harness.manager.listTasks("prj_1"))[0]!;
         expect(original).toMatchObject({ status: "running", attempts: 1, agentId: "agent-1" });
 
         await harness.manager.pauseTasks("prj_1", [original.id]);
         await harness.manager.enqueueRecord("prj_1", original.uniqueId);
-        const queued = harness.manager.listTasks("prj_1")[0]!;
-        expect(harness.manager.listTasks("prj_1")).toHaveLength(1);
+        const queued = (await harness.manager.listTasks("prj_1"))[0]!;
+        expect(await harness.manager.listTasks("prj_1")).toHaveLength(1);
         expect(queued).toMatchObject({
           id: original.id,
           status: "queued",
@@ -351,7 +351,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
         if (outcome === "success") oldVerification.resolve();
         else oldVerification.reject(new Error("Stale verification failed"));
         await vi.waitFor(() => expect(continueAgent).toHaveBeenCalledOnce());
-        expect(harness.manager.listTasks("prj_1")).toEqual([
+        expect(await harness.manager.listTasks("prj_1")).toEqual([
           expect.objectContaining({
             id: original.id,
             status: "running",
@@ -377,7 +377,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
 
         retryCompletion.resolve();
         await harness.manager.stop();
-        expect(harness.manager.listTasks("prj_1")).toEqual([
+        expect(await harness.manager.listTasks("prj_1")).toEqual([
           expect.objectContaining({
             id: original.id,
             status: "succeeded",
@@ -460,11 +460,11 @@ describe("ProjectAlertTroubleshooterManager", () => {
       try {
         await harness.manager.enqueueResultId("prj_1", "3000");
         await stageStarted.promise;
-        const original = harness.manager.listTasks("prj_1")[0]!;
+        const original = (await harness.manager.listTasks("prj_1"))[0]!;
         const obsoleteExecution = executeRecord.mock.calls[0]![0];
         await harness.manager.pauseTasks("prj_1", [original.id]);
         await harness.manager.enqueueRecord("prj_1", original.uniqueId);
-        const queued = harness.manager.listTasks("prj_1")[0]!;
+        const queued = (await harness.manager.listTasks("prj_1"))[0]!;
 
         await expect(
           obsoleteExecution.launchAgent({ stage: "review", title: "Stale", prompt: "Stale" }),
@@ -472,14 +472,14 @@ describe("ProjectAlertTroubleshooterManager", () => {
         await expect(
           obsoleteExecution.continueAgent("stale-agent", { stage: "review", prompt: "Stale" }),
         ).rejects.toThrow("自动排查任务已停止");
-        expect(harness.manager.listTasks("prj_1")).toEqual([queued]);
+        expect(await harness.manager.listTasks("prj_1")).toEqual([queued]);
 
         oldStage.resolve({ lastMessage: "Stale stage completed" });
         await vi.waitFor(() =>
           expect(continueAgent).toHaveBeenCalledWith(original.agentId, "Retry stage", undefined),
         );
         expect(deliveredOldStage).not.toHaveBeenCalled();
-        const runningRetry = harness.manager.listTasks("prj_1")[0]!;
+        const runningRetry = (await harness.manager.listTasks("prj_1"))[0]!;
         expect(runningRetry).toMatchObject({
           id: original.id,
           status: "running",
@@ -492,7 +492,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
         await expect(
           obsoleteExecution.continueAgent("stale-agent", { stage: "review", prompt: "Stale" }),
         ).rejects.toThrow("自动排查任务已停止");
-        expect(harness.manager.listTasks("prj_1")).toEqual([runningRetry]);
+        expect(await harness.manager.listTasks("prj_1")).toEqual([runningRetry]);
         expect(harness.createAgent).toHaveBeenCalledTimes(stageKind === "launch" ? 1 : 0);
         expect(continueAgent).toHaveBeenCalledTimes(stageKind === "launch" ? 1 : 2);
 
@@ -543,14 +543,14 @@ describe("ProjectAlertTroubleshooterManager", () => {
     try {
       await harness.manager.observeIncomingMessage("bot-1", message());
       await verificationStarted.promise;
-      const original = harness.manager.listTasks("prj_1")[0]!;
+      const original = (await harness.manager.listTasks("prj_1"))[0]!;
       harness.getState().data.alertConfig = config({ troubleshootingEnabled: false });
       await harness.manager.pauseTasks("prj_1", [original.id]);
       await harness.manager.enqueueRecord("prj_1", original.uniqueId);
       oldVerification.resolve();
       await harness.manager.stop();
 
-      expect(harness.manager.listTasks("prj_1")).toEqual([
+      expect(await harness.manager.listTasks("prj_1")).toEqual([
         expect.objectContaining({
           id: original.id,
           status: "succeeded",
@@ -612,14 +612,14 @@ describe("ProjectAlertTroubleshooterManager", () => {
     try {
       await harness.manager.enqueueResultId("prj_1", "3000");
       await persistenceStarted.promise;
-      const original = harness.manager.listTasks("prj_1")[0]!;
+      const original = (await harness.manager.listTasks("prj_1"))[0]!;
       await harness.manager.pauseTasks("prj_1", [original.id]);
       await harness.manager.enqueueRecord("prj_1", original.uniqueId);
       oldPersistence.resolve();
       await harness.manager.stop();
 
       expect(executeRecord).toHaveBeenCalledTimes(2);
-      expect(harness.manager.listTasks("prj_1")).toEqual([
+      expect(await harness.manager.listTasks("prj_1")).toEqual([
         expect.objectContaining({
           id: original.id,
           status: "succeeded",
@@ -695,11 +695,11 @@ describe("ProjectAlertTroubleshooterManager", () => {
         env,
       );
       expect(harness.createAgent).not.toHaveBeenCalled();
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         status: "succeeded",
         agentId: "original-parent",
       });
-      expect(JSON.stringify(harness.manager.listTasks("prj_1"))).not.toContain(
+      expect(JSON.stringify(await harness.manager.listTasks("prj_1"))).not.toContain(
         env.FEISHU_BOT_APP_SECRET,
       );
     } finally {
@@ -777,7 +777,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
     );
 
     expect(harness.recordStore.upsertMessage).not.toHaveBeenCalled();
-    expect(harness.manager.listTasks("prj_1")).toEqual([]);
+    expect(await harness.manager.listTasks("prj_1")).toEqual([]);
     expect(harness.getState().data.alertRuntime).toMatchObject({
       lastListenerEventAt: "2026-09-06T08:00:00.000Z",
       lastListenerBotId: "bot-1",
@@ -815,7 +815,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
     );
 
     expect(harness.recordStore.upsertMessage).not.toHaveBeenCalled();
-    expect(harness.manager.listTasks("prj_1")).toEqual([]);
+    expect(await harness.manager.listTasks("prj_1")).toEqual([]);
     await harness.manager.stop();
   });
 
@@ -863,8 +863,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     expect(harness.recordStore.upsertMessage).toHaveBeenCalledWith(
       expect.objectContaining({ trigger: "manual_scan" }),
     );
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")).toEqual(
+    await vi.waitFor(async () =>
+      expect(await harness.manager.listTasks("prj_1")).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             uniqueId: "message_id:om-1",
@@ -988,9 +988,9 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() => expect(harness.manager.listTasks("prj_1")).toHaveLength(1));
+    await vi.waitFor(async () => expect(await harness.manager.listTasks("prj_1")).toHaveLength(1));
 
-    expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
       trigger: "table",
       status: "failed",
       error: `读取或创建日报多维表格失败：${permissionError}`,
@@ -1013,7 +1013,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
       `写入日报多维表格失败：${permissionError}`,
     );
 
-    expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
       uniqueId: "message_id:om-1",
       messageId: "om-1",
       trigger: "message",
@@ -1030,8 +1030,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     await expect(harness.manager.enqueueRecord("prj_1", "message_id:om-missing")).resolves.toBe(
       true,
     );
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         uniqueId: "message_id:om-missing",
         status: "failed",
         error:
@@ -1050,8 +1050,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     await expect(harness.manager.enqueueRecord("prj_1", "message_id:om-1")).resolves.toBe(true);
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")).toEqual([
+    await vi.waitFor(async () =>
+      expect(await harness.manager.listTasks("prj_1")).toEqual([
         expect.objectContaining({
           recordId: "rec_om-1",
           uniqueId: "message_id:om-1",
@@ -1095,8 +1095,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     await expect(harness.manager.enqueueRecord("prj_1", "message_id:om-1")).resolves.toBe(true);
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")).toEqual([
+    await vi.waitFor(async () =>
+      expect(await harness.manager.listTasks("prj_1")).toEqual([
         expect.objectContaining({
           recordId: "rec_result_19630485",
           uniqueId: "19630485",
@@ -1120,8 +1120,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     await expect(harness.manager.enqueueRecord("prj_1", "message_id:om-missing")).resolves.toBe(
       true,
     );
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         uniqueId: "message_id:om-missing",
         status: "failed",
         error: "未能从扫描审计恢复目标消息 om-missing，无法重试写入归因记录表，任务未完成",
@@ -1144,18 +1144,18 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         status: "failed",
         error: "读取或创建日报多维表格失败：日报服务暂时不可用",
       }),
     );
-    const failedTask = harness.manager.listTasks("prj_1")[0]!;
+    const failedTask = (await harness.manager.listTasks("prj_1"))[0]!;
 
     await expect(harness.manager.enqueueRecord("prj_1", failedTask.uniqueId)).resolves.toBe(true);
-    await vi.waitFor(() =>
+    await vi.waitFor(async () =>
       expect(
-        findTask(harness.manager.listTasks("prj_1"), failedTask.uniqueId, {
+        findTask(await harness.manager.listTasks("prj_1"), failedTask.uniqueId, {
           status: "succeeded",
         }),
       ).toBeDefined(),
@@ -1215,8 +1215,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     );
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         id: "legacy-table-poll",
         status: "succeeded",
         attempts: 1,
@@ -1239,13 +1239,13 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() => expect(harness.manager.listTasks("prj_1")).toHaveLength(1));
-    const failedTask = harness.manager.listTasks("prj_1")[0]!;
+    await vi.waitFor(async () => expect(await harness.manager.listTasks("prj_1")).toHaveLength(1));
+    const failedTask = (await harness.manager.listTasks("prj_1"))[0]!;
     await harness.manager.enqueueRecord("prj_1", failedTask.uniqueId);
 
-    await vi.waitFor(() =>
+    await vi.waitFor(async () =>
       expect(
-        findTask(harness.manager.listTasks("prj_1"), failedTask.uniqueId, {
+        findTask(await harness.manager.listTasks("prj_1"), failedTask.uniqueId, {
           excludedId: failedTask.id,
         }),
       ).toMatchObject({
@@ -1305,7 +1305,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
       ),
     );
 
-    expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
       recordId: "rec_current",
       uniqueId: "19626626",
       tableDate: "20260907",
@@ -1346,8 +1346,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         status: "pending",
         nextRetryAt: null,
         error: "日报记录已迁移或删除，无法按 unique_id 19626626 重新定位；请刷新日报后重新创建任务",
@@ -1379,7 +1379,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
         await harness.manager.enqueueResultId("prj_1", "3000");
         await vi.waitFor(() => expect(readConfig).toHaveBeenCalledTimes(1));
         expect(executeRecord).not.toHaveBeenCalled();
-        const task = harness.manager.listTasks("prj_1")[0]!;
+        const task = (await harness.manager.listTasks("prj_1"))[0]!;
         expect(task.status).toBe("running");
         await harness.manager[operation]("prj_1", [task.id]);
         configRead.resolve({
@@ -1608,8 +1608,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         status: "failed",
         error: "缺少结构化终态",
         attempts: 1,
@@ -1651,8 +1651,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         status: "not_support",
         nextRetryAt: null,
       }),
@@ -1696,8 +1696,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         status: "pending",
         error: "缺少 base:record:read 权限",
         attempts: 1,
@@ -1737,8 +1737,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
         status: "failed",
         error: "缺少 result_id，已跳过 Agent 执行",
       }),
@@ -1785,18 +1785,23 @@ describe("ProjectAlertTroubleshooterManager", () => {
       "test-alert-plugin",
       () => new Date("2026-09-06T08:00:00.000Z"),
     );
-    const task = store.enqueue("prj_1", { ...record, trigger: "manual" });
+    const task = await store.enqueue("prj_1", { ...record, trigger: "manual" });
     const retry = { intervalMinutes: 30, maxAutomaticRetries: 3 };
     for (let attempts = 1; attempts <= 3; attempts += 1) {
-      expect(store.claimNext("prj_1", retry)?.attempts).toBe(attempts);
-      store.attachAgent("prj_1", task.id, "original-parent");
-      store.fail("prj_1", task.id, `attempt ${attempts} failed`, retry);
-      store.enqueue("prj_1", { ...record, trigger: "manual", force: true, resumeExisting: true });
+      expect((await store.claimNext("prj_1", retry))?.attempts).toBe(attempts);
+      await store.attachAgent("prj_1", task.id, "original-parent");
+      await store.fail("prj_1", task.id, `attempt ${attempts} failed`, retry);
+      await store.enqueue("prj_1", {
+        ...record,
+        trigger: "manual",
+        force: true,
+        resumeExisting: true,
+      });
     }
 
     await harness.manager.enqueueRecord("prj_1", record.uniqueId);
     await harness.manager.stop();
-    expect(harness.manager.listTasks("prj_1")).toEqual([
+    expect(await harness.manager.listTasks("prj_1")).toEqual([
       expect.objectContaining({
         id: task.id,
         status: "failed",
@@ -1810,7 +1815,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
     failExecution = false;
     await harness.manager.enqueueRecord("prj_1", record.uniqueId);
     await harness.manager.stop();
-    expect(harness.manager.listTasks("prj_1")).toEqual([
+    expect(await harness.manager.listTasks("prj_1")).toEqual([
       expect.objectContaining({
         id: task.id,
         status: "succeeded",
@@ -1844,7 +1849,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
     harness.manager.start();
     await vi.waitFor(() => expect(harness.archiveAgent).toHaveBeenCalledWith("agent-1"));
 
-    expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
       status: "succeeded",
       agentId: "agent-1",
     });
@@ -1874,8 +1879,8 @@ describe("ProjectAlertTroubleshooterManager", () => {
     });
 
     harness.manager.start();
-    await vi.waitFor(() =>
-      expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({ status: "succeeded" }),
+    await vi.waitFor(async () =>
+      expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({ status: "succeeded" }),
     );
 
     expect(harness.archiveAgent).not.toHaveBeenCalled();
@@ -1956,7 +1961,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
     harness.manager.start();
     await vi.waitFor(() => expect(harness.archiveAgent).toHaveBeenCalledWith("agent-1"));
 
-    expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
       status: "failed",
       error: "模型启动失败",
     });
@@ -1989,7 +1994,7 @@ describe("ProjectAlertTroubleshooterManager", () => {
     await vi.waitFor(() => expect(harness.archiveAgent).toHaveBeenCalledTimes(1));
     await harness.manager.stop();
 
-    expect(harness.manager.listTasks("prj_1")[0]).toMatchObject({
+    expect((await harness.manager.listTasks("prj_1"))[0]).toMatchObject({
       status: "succeeded",
       error: null,
     });

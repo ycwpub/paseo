@@ -19,7 +19,7 @@ interface DedicatedSubscription {
 }
 
 interface BambooDedicatedBotListenerOptions {
-  listProjects: () => PluginAppState[];
+  listProjects: () => Promise<PluginAppState[]>;
   credentialResolver: Pick<BambooBotCredentialResolver, "resolve">;
   startEvents: LarkChannelClientAdapter["startEvents"];
   onMessage: (botAppId: string, event: NormalizedLarkMessageEvent) => Promise<void>;
@@ -58,10 +58,10 @@ export class BambooDedicatedBotListener {
     this.logger = options.logger.child({ module: "bamboo-dedicated-bot-listener" });
   }
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.timer) return;
-    this.requestReconcile();
-    this.timer = setInterval(() => this.requestReconcile(), RECONCILE_INTERVAL_MS);
+    await this.requestReconcile();
+    this.timer = setInterval(async () => await this.requestReconcile(), RECONCILE_INTERVAL_MS);
     this.timer.unref?.();
   }
 
@@ -73,7 +73,7 @@ export class BambooDedicatedBotListener {
     this.subscriptions.clear();
   }
 
-  private requestReconcile(): void {
+  private async requestReconcile(): Promise<void> {
     if (this.reconcileInFlight) return;
     const reconcile = this.reconcile()
       .catch((error) => {
@@ -88,10 +88,13 @@ export class BambooDedicatedBotListener {
   private async reconcile(): Promise<void> {
     const desired = new Map<
       string,
-      { fingerprint: string; config: ReturnType<BambooBotCredentialResolver["resolve"]>["config"] }
+      {
+        fingerprint: string;
+        config: Awaited<ReturnType<BambooBotCredentialResolver["resolve"]>>["config"];
+      }
     >();
-    for (const config of customConfigs(this.options.listProjects())) {
-      const resolved = this.options.credentialResolver.resolve(config);
+    for (const config of customConfigs(await this.options.listProjects())) {
+      const resolved = await this.options.credentialResolver.resolve(config);
       const appId = resolved.config.appId;
       const appSecret = resolved.config.appSecret;
       if (!appId || !appSecret) continue;

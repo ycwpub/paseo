@@ -16,14 +16,14 @@ describe("Project knowledge context", () => {
     }
   });
 
-  it("injects standards and project-specific local documents but only lists general documents", () => {
+  it("injects standards and project-specific local documents but only lists general documents", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "paseo-project-knowledge-"));
     roots.push(root);
     writeFileSync(path.join(root, "general.md"), "general content");
     writeFileSync(path.join(root, "standards.md"), "must follow this rule");
     writeFileSync(path.join(root, "domain.md"), "domain architecture");
 
-    const knowledge = resolveProjectKnowledge({
+    const knowledge = await resolveProjectKnowledge({
       projectConfig: {
         knowledge: {
           general: [
@@ -53,8 +53,8 @@ describe("Project knowledge context", () => {
     expect(prompt).toContain("At least one standard document is unavailable");
   });
 
-  it("injects cached cloud standards and only points general knowledge to its cache", () => {
-    const knowledge = resolveProjectKnowledge({
+  it("injects cached cloud standards and only points general knowledge to its cache", async () => {
+    const knowledge = await resolveProjectKnowledge({
       projectConfig: {
         knowledge: {
           general: [{ type: "cloud-document", source: "https://example.com/general" }],
@@ -82,10 +82,10 @@ describe("Project knowledge context", () => {
     expect(prompt).not.toContain("At least one standard document is unavailable");
   });
 
-  it("requires the agent to stop when a local standard cannot be read", () => {
+  it("requires the agent to stop when a local standard cannot be read", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "paseo-project-knowledge-missing-"));
     roots.push(root);
-    const knowledge = resolveProjectKnowledge({
+    const knowledge = await resolveProjectKnowledge({
       projectConfig: {
         knowledge: {
           standards: [{ type: "local-document", source: "missing.md" }],

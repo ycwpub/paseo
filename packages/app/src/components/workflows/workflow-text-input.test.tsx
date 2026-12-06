@@ -7,6 +7,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-native", () => ({
+  Platform: {
+    OS: "web",
+    select: (values: { web?: unknown; default?: unknown }) =>
+      "web" in values ? values.web : values.default,
+  },
   View: ({ children, style }: { children?: React.ReactNode; style?: unknown }) => (
     <div data-style={JSON.stringify(style)}>{children}</div>
   ),

@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { router } from "expo-router";
 import { ChevronRight } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -28,7 +29,8 @@ export function ProjectParentLink({ serverId, parentProjectId }: ProjectParentLi
   const accessibilityLabel = `${t("settings.project.parentProjectId")}: ${normalizedParentProjectId}`;
 
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       testID="project-parent-link"
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
@@ -42,11 +44,12 @@ export function ProjectParentLink({ serverId, parentProjectId }: ProjectParentLi
         </Text>
       </View>
       <ChevronRight size={14} color={styles.icon.color} />
-    </Pressable>
+    </PressHighlight>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   container: {
     alignSelf: "flex-start",
     maxWidth: "100%",

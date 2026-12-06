@@ -329,7 +329,7 @@ export class ProjectLarkContextService {
     const next = previous
       .catch(() => undefined)
       .then(async () => {
-        const existing = readProjectLarkContextSnapshots(this.paseoHome, projectId).find(
+        const existing = (await readProjectLarkContextSnapshots(this.paseoHome, projectId)).find(
           (snapshot) => snapshot.bindingId === binding.id,
         ) ?? {
           version: 1 as const,
@@ -364,7 +364,7 @@ export class ProjectLarkContextService {
     activeBindingIds: Set<string>,
   ): Promise<void> {
     const directory = resolveProjectLarkContextDirectory(this.paseoHome, projectId);
-    const snapshots = readProjectLarkContextSnapshots(this.paseoHome, projectId);
+    const snapshots = await readProjectLarkContextSnapshots(this.paseoHome, projectId);
     await Promise.all(
       snapshots
         .filter((snapshot) => !activeBindingIds.has(snapshot.bindingId))

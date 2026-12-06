@@ -279,7 +279,10 @@ function hasRelayConfigChange(options: RelaySetOptions): boolean {
 }
 
 export async function setRelayConfig(options: RelaySetOptions): Promise<RelayConfigResult> {
-  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
+  const paseoHome = resolvePaseoHome({
+    ...process.env,
+    PASEO_HOME: options.home ?? process.env.PASEO_HOME,
+  });
   if (!hasRelayConfigChange(options)) {
     throw new Error("Specify Relay, LAN Relay, or LAN pairing web app options");
   }
@@ -324,7 +327,10 @@ export async function runRelayStatusCommand(
   options: CommandOptions,
   _command: Command,
 ): Promise<ListResult<RelayStatusRow>> {
-  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
+  const paseoHome = resolvePaseoHome({
+    ...process.env,
+    PASEO_HOME: options.home ?? process.env.PASEO_HOME,
+  });
   const { relay, client } = await loadLiveRelayConfig(paseoHome);
   await client?.close().catch(() => undefined);
   const rows: RelayStatusRow[] = relay.endpoints.flatMap((endpoint) => {

@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, mkdirSync, readlinkSync, statSync, symlinkSync } from "node:fs";
+import { pathExists } from "../async-storage.js";
+import { lstat, mkdir, readlink, stat, symlink } from "node:fs/promises";
 import path from "node:path";
-import { writePrivateFileAtomicSync } from "../../private-files.js";
+import { writePrivateFileAtomic } from "../../private-files.js";
 
 export const LARK_HISTORY_SKILL_NAME = "lark-conversation-history";
 
@@ -53,33 +54,34 @@ export class LarkHistorySkillSync {
     );
   }
 
-  sync(cwd: string): void {
-    writePrivateFileAtomicSync(
+  async sync(cwd: string): Promise<void> {
+    await writePrivateFileAtomic(
       path.join(this.sourceDirectory, "SKILL.md"),
       buildLarkHistorySkill(),
     );
     try {
-      if (!statSync(cwd).isDirectory()) return;
-    } catch {
-      return;
+      if (!(await stat(cwd)).isDirectory()) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
     }
     for (const root of [".agents", ".codex", ".claude", ".trae"]) {
       const skillRoot = path.join(cwd, root, "skills");
       const link = path.join(skillRoot, LARK_HISTORY_SKILL_NAME);
-      mkdirSync(skillRoot, { recursive: true });
+      await mkdir(skillRoot, { recursive: true });
       try {
-        const info = lstatSync(link);
+        const info = await lstat(link);
         if (
           info.isSymbolicLink() &&
-          path.resolve(path.dirname(link), readlinkSync(link)) === this.sourceDirectory
+          path.resolve(path.dirname(link), await readlink(link)) === this.sourceDirectory
         )
           continue;
         // User-managed skills always retain ownership of their paths.
-        if (existsSync(link) || info.isSymbolicLink()) continue;
+        if ((await pathExists(link)) || info.isSymbolicLink()) continue;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-      symlinkSync(this.sourceDirectory, link, process.platform === "win32" ? "junction" : "dir");
+      await symlink(this.sourceDirectory, link, process.platform === "win32" ? "junction" : "dir");
     }
   }
 }

@@ -1,10 +1,13 @@
-import "fake-indexeddb/auto";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pluginExecutionApprovals } from "@/plugins/execution-approval";
-import { pluginRegistry } from "@/plugins/registry";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
-import { buildPluginWorkspaceTabLaunchItems } from "./index";
+
+Object.assign(globalThis, { indexedDB, IDBKeyRange });
+
+const { DaemonClient } = await import("@getpaseo/client/internal/daemon-client");
+const { pluginExecutionApprovals } = await import("@/plugins/execution-approval");
+const { pluginRegistry } = await import("@/plugins/registry");
+const { buildPluginWorkspaceTabLaunchItems } = await import("./index");
 
 const SERVER_ID = "server-launcher";
 const fakeDaemon = new DaemonClient({

@@ -9,13 +9,13 @@ const source = ts.createSourceFile(
   readFileSync(new URL("./agent-panel.tsx", import.meta.url), "utf8"),
   ts.ScriptTarget.Latest,
   true,
-  ts.ScriptKind.TSX
+  ts.ScriptKind.TSX,
 );
 
 function evaluate<T>(name: string, context: Record<string, unknown> = {}): T {
   const declaration = source.statements.find(
     (node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === name
+      ts.isFunctionDeclaration(node) && node.name?.text === name,
   );
   if (!declaration) throw new Error(`Missing function ${name}`);
   return runInNewContext(
@@ -23,22 +23,16 @@ function evaluate<T>(name: string, context: Record<string, unknown> = {}): T {
       target: ts.ScriptTarget.ESNext,
       jsx: ts.JsxEmit.React,
     }),
-    { React, ...context }
+    { React, ...context },
   ) as T;
 }
 
 describe("agent panel integration", () => {
   it("keeps pane, sheet, active embeds, and preview embeds semantically distinct", () => {
-    const clearsAttention = evaluate<
-      (surface: object, focused: boolean) => boolean
-    >("surfaceClearsAttention");
-    const showsComposer = evaluate<(surface: object) => boolean>(
-      "surfaceShowsComposer"
-    );
-    const showsTrack =
-      evaluate<(surface: object, active: boolean) => boolean>(
-        "surfaceShowsTrack"
-      );
+    const clearsAttention =
+      evaluate<(surface: object, focused: boolean) => boolean>("surfaceClearsAttention");
+    const showsComposer = evaluate<(surface: object) => boolean>("surfaceShowsComposer");
+    const showsTrack = evaluate<(surface: object, active: boolean) => boolean>("surfaceShowsTrack");
     const pane = { kind: "pane", host: "pane" };
     const sheet = { kind: "pane", host: "sheet" };
     const preview = { kind: "embed", isActive: true, composer: null };
@@ -61,11 +55,12 @@ describe("agent panel integration", () => {
   });
 
   it("passes one editing session through the canonical command provider", () => {
-    const wrap = evaluate<
-      (props: object) => React.ReactElement<Record<string, unknown>>
-    >("wrapAgentCommandProvider", {
-      AgentCommandsProvider: "agent-commands",
-    });
+    const wrap = evaluate<(props: object) => React.ReactElement<Record<string, unknown>>>(
+      "wrapAgentCommandProvider",
+      {
+        AgentCommandsProvider: "agent-commands",
+      },
+    );
     const session = { id: "editing-1" };
     const child = React.createElement("child");
     const result = wrap({
@@ -116,9 +111,7 @@ describe("agent panel integration", () => {
 
   it("forwards assistant and team identity with canonical composer text and editing contracts", () => {
     const renderComposer = evaluate<
-      (
-        props: object
-      ) => React.ReactElement<{
+      (props: object) => React.ReactElement<{
         children: React.ReactElement<Record<string, unknown>>;
       }>
     >("AgentComposer", {
@@ -126,6 +119,7 @@ describe("agent panel integration", () => {
       useContainerWidthBelow: () => ({ onLayout: () => {}, isBelow: false }),
       COMPACT_CONTENT_WIDTH: 700,
       isNative: false,
+      hasSoftwareKeyboard: false,
       View: "view",
       Composer: "composer",
       animatedStaticStyles: { inputAreaWrapper: {} },
@@ -146,6 +140,7 @@ describe("agent panel integration", () => {
       teamId: "team",
       textSource,
       editingSession,
+      blurOnSubmit: false,
     });
     expect(result.props.children.props).not.toHaveProperty("value");
   });

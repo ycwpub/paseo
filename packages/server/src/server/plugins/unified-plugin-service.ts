@@ -160,12 +160,12 @@ export class UnifiedPluginService extends PluginResourceService {
     return this.runtime;
   }
 
-  override refresh(): PluginState {
-    return mergePluginState(super.refresh(), this.runtime.listPluginsSnapshot());
+  override async refresh(): Promise<PluginState> {
+    return mergePluginState(await super.refresh(), this.runtime.listPluginsSnapshot());
   }
 
-  override getState(): PluginState {
-    return mergePluginState(super.getState(), this.runtime.listPluginsSnapshot());
+  override async getState(): Promise<PluginState> {
+    return mergePluginState(await super.getState(), this.runtime.listPluginsSnapshot());
   }
 
   override async install(
@@ -176,7 +176,7 @@ export class UnifiedPluginService extends PluginResourceService {
         throw new Error("插件目录缺少 paseo-plugin.json 或 .codex-plugin/plugin.json");
       }
       const runtime = await this.runtime.installDirectory({ path: source.path });
-      const state = this.getState();
+      const state = await this.getState();
       return {
         plugin:
           state.plugins.find((plugin) => plugin.pluginId === runtime.id && plugin.installed) ??
@@ -187,11 +187,11 @@ export class UnifiedPluginService extends PluginResourceService {
 
     const installed = await super.install(source);
     const pluginId = installed.plugin.pluginId;
-    const packagePath = pluginId ? this.getInstalledPackagePath(pluginId) : null;
+    const packagePath = pluginId ? await this.getInstalledPackagePath(pluginId) : null;
     if (pluginId && packagePath && (await hasRuntimeManifest(packagePath))) {
       await this.installOrReloadRuntime(packagePath, pluginId);
     }
-    const state = this.getState();
+    const state = await this.getState();
     return {
       plugin:
         state.plugins.find((plugin) => plugin.pluginId === pluginId && plugin.installed) ??
@@ -204,10 +204,12 @@ export class UnifiedPluginService extends PluginResourceService {
     pluginId: string,
     enabled: boolean,
   ): Promise<{ plugin: PluginSummary; state: PluginState }> {
-    const resourceInstalled = super
-      .getState()
-      .plugins.some((plugin) => plugin.installed && plugin.pluginId === pluginId);
-    const runtimeInstalled = (await this.runtime.listPlugins()).some((plugin) => plugin.id === pluginId);
+    const resourceInstalled = (await super.getState()).plugins.some(
+      (plugin) => plugin.installed && plugin.pluginId === pluginId,
+    );
+    const runtimeInstalled = (await this.runtime.listPlugins()).some(
+      (plugin) => plugin.id === pluginId,
+    );
     if (!resourceInstalled && !runtimeInstalled) throw new Error("Plugin not found");
 
     if (resourceInstalled) await super.setEnabled(pluginId, enabled);
@@ -215,22 +217,24 @@ export class UnifiedPluginService extends PluginResourceService {
       if (enabled) await this.runtime.enablePlugin(pluginId);
       else await this.runtime.disablePlugin(pluginId);
     }
-    const state = this.getState();
+    const state = await this.getState();
     const plugin = state.plugins.find((entry) => entry.installed && entry.pluginId === pluginId);
     if (!plugin) throw new Error("Plugin not found");
     return { plugin, state };
   }
 
   override async uninstall(pluginId: string): Promise<{ ok: boolean; state: PluginState }> {
-    const runtimeInstalled = (await this.runtime.listPlugins()).some((plugin) => plugin.id === pluginId);
-    const resourceInstalled = super
-      .getState()
-      .plugins.some((plugin) => plugin.installed && plugin.pluginId === pluginId);
+    const runtimeInstalled = (await this.runtime.listPlugins()).some(
+      (plugin) => plugin.id === pluginId,
+    );
+    const resourceInstalled = (await super.getState()).plugins.some(
+      (plugin) => plugin.installed && plugin.pluginId === pluginId,
+    );
     if (runtimeInstalled) await this.runtime.removePlugin(pluginId);
     const resourceResult = resourceInstalled
       ? await super.uninstall(pluginId)
-      : { ok: runtimeInstalled, state: super.getState() };
-    return { ok: resourceResult.ok || runtimeInstalled, state: this.getState() };
+      : { ok: runtimeInstalled, state: await super.getState() };
+    return { ok: resourceResult.ok || runtimeInstalled, state: await this.getState() };
   }
 
   bindPaseoSessionHost(
@@ -303,7 +307,7 @@ export class UnifiedPluginService extends PluginResourceService {
 
   async reloadPlugin(pluginId: string): Promise<PluginListItem> {
     const plugin = await this.runtime.reloadPlugin(pluginId);
-    const packagePath = this.getInstalledPackagePath(pluginId);
+    const packagePath = await this.getInstalledPackagePath(pluginId);
     if (packagePath) await super.install({ type: "local", path: packagePath });
     return plugin;
   }

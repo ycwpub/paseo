@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { PaseoMemoryDetail, PaseoMemoryScope } from "@getpaseo/protocol/messages";
@@ -112,7 +113,8 @@ export function MemoryDetailCard({
 
   return (
     <View style={settingsStyles.card}>
-      <Pressable
+      <PressHighlight
+        highlightStyle={styles.pressHighlight}
         accessibilityRole="button"
         accessibilityState={accessibilityState}
         onPress={toggle}
@@ -136,7 +138,7 @@ export function MemoryDetailCard({
           </Text>
           <Text style={styles.expandHint}>{expanded ? "点击收起" : "点击查看完整内容并编辑"}</Text>
         </View>
-      </Pressable>
+      </PressHighlight>
       {expanded ? (
         <View style={styles.editor}>
           <Field label="标题">
@@ -273,6 +275,7 @@ export function MemoryDetailCard({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   header: {
     flexDirection: "row",
     alignItems: "flex-start",

@@ -23,7 +23,10 @@ import type { LocalRelayStatus } from "@getpaseo/relay";
 import type { RelayDeviceType } from "@getpaseo/protocol/relay-endpoint-config";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
 import type { BytedcliLarkAuthService } from "../../bytedcli-lark-auth-service.js";
-import { DaemonPasswordError, type DaemonPasswordStatus } from "../../auth/daemon-password-store.js";
+import {
+  DaemonPasswordError,
+  type DaemonPasswordStatus,
+} from "../../auth/daemon-password-store.js";
 
 export interface DaemonRuntimeConfig {
   listen: string | null;
@@ -40,14 +43,18 @@ export interface DaemonRuntimeConfig {
   relayDeviceType?: RelayDeviceType;
   getLocalRelayStatus?: () => LocalRelayStatus | null;
   deleteLocalRelayHistory?: (historyId: string) => boolean;
-  getRelayConfig?: () => NonNullable<DaemonRuntimeConfig["relay"]> | {
-    enabled: boolean;
-    endpoint: string;
-    publicEndpoint: string;
-    useTls: boolean;
-    publicUseTls: boolean;
-    requireProtectedSecurity?: boolean;
-  } | null | undefined;
+  getRelayConfig?: () =>
+    | NonNullable<DaemonRuntimeConfig["relay"]>
+    | {
+        enabled: boolean;
+        endpoint: string;
+        publicEndpoint: string;
+        useTls: boolean;
+        publicUseTls: boolean;
+        requireProtectedSecurity?: boolean;
+      }
+    | null
+    | undefined;
   relay?: {
     enabled: boolean;
     requireProtectedSecurity?: boolean;
@@ -73,10 +80,9 @@ export interface DaemonRuntimeConfig {
   } | null;
 }
 
-type RelayStatusPayload = NonNullable<Extract<
-  SessionOutboundMessage,
-  { type: "daemon.get_status.response" }
->["payload"]["relay"]>;
+type RelayStatusPayload = NonNullable<
+  Extract<SessionOutboundMessage, { type: "daemon.get_status.response" }>["payload"]["relay"]
+>;
 
 function readRelayConfig(runtime: DaemonRuntimeConfig | undefined): RelayStatusPayload | null {
   const relay = runtime?.getRelayConfig?.() ?? runtime?.relay;
@@ -84,12 +90,14 @@ function readRelayConfig(runtime: DaemonRuntimeConfig | undefined): RelayStatusP
   if ("endpoints" in relay) return { ...relay, pairingBaseUrls: relay.pairingBaseUrls ?? [] };
   return {
     ...relay,
-    endpoints: [{
-      endpoint: relay.endpoint,
-      publicEndpoint: relay.publicEndpoint,
-      useTls: relay.useTls,
-      publicUseTls: relay.publicUseTls,
-    }],
+    endpoints: [
+      {
+        endpoint: relay.endpoint,
+        publicEndpoint: relay.publicEndpoint,
+        useTls: relay.useTls,
+        publicUseTls: relay.publicUseTls,
+      },
+    ],
     pairingBaseUrls: [],
     local: { enabled: false, listen: "" },
   };
@@ -356,9 +364,9 @@ export class DaemonSession {
       this.logger.warn({ err: error }, "Failed to read daemon pid information for status");
       return null;
     });
-    const providers = await (msg.includeProviders === false
-      ? Promise.resolve([])
-      : this.listProviderAvailability())
+    const providers = await (
+      msg.includeProviders === false ? Promise.resolve([]) : this.listProviderAvailability()
+    )
       .then((availability) =>
         availability.map((provider) => ({
           provider: provider.provider,
@@ -396,19 +404,25 @@ export class DaemonSession {
         relay: relay
           ? {
               ...relay,
-              ...(relay.local ? { local: {
-                ...relay.local,
-                runtime: localRelayStatus,
-              } } : {}),
+              ...(relay.local
+                ? {
+                    local: {
+                      ...relay.local,
+                      runtime: localRelayStatus,
+                    },
+                  }
+                : {}),
             }
           : null,
         providers,
         terminalCleanupUnconfirmed,
         ...listenStatus,
-        ...(passwordStatus ? {
-          passwordConfigured: passwordStatus.configured,
-          passwordManagedByEnv: passwordStatus.managedByEnv,
-        } : {}),
+        ...(passwordStatus
+          ? {
+              passwordConfigured: passwordStatus.configured,
+              passwordManagedByEnv: passwordStatus.managedByEnv,
+            }
+          : {}),
         ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
       },
     });
@@ -423,7 +437,8 @@ export class DaemonSession {
         paseoHome: this.paseoHome,
         relayEnabled: relay?.enabled ?? false,
         relayEndpoints: relay && "endpoints" in relay ? relay.endpoints : undefined,
-        relayPairingBaseUrls: relay && "pairingBaseUrls" in relay ? relay.pairingBaseUrls : undefined,
+        relayPairingBaseUrls:
+          relay && "pairingBaseUrls" in relay ? relay.pairingBaseUrls : undefined,
         relayEndpoint: relay?.endpoint,
         relayPublicEndpoint: relay?.publicEndpoint,
         relayUseTls: relay?.useTls,
@@ -533,7 +548,9 @@ export class DaemonSession {
     delivery: SessionDelivery,
   ): Promise<void> {
     const readSnapshot = (): DaemonClientsSnapshot =>
-      this.listConnectedClients?.({ includeInternal: msg.includeInternal === true }) ?? { sessions: [] };
+      this.listConnectedClients?.({ includeInternal: msg.includeInternal === true }) ?? {
+        sessions: [],
+      };
     if (!msg.observe || !this.observeConnectedClients) {
       this.host.emit({
         type: "daemon.clients.list.response",
@@ -544,10 +561,12 @@ export class DaemonSession {
     let stop = () => {};
     const owner = delivery.begin("daemon-clients", undefined, () => stop());
     try {
-      stop = this.observeConnectedClients(() => owner.emit({
-        type: "daemon.clients.changed",
-        payload: { subscriptionId: owner.id, sessions: readSnapshot().sessions },
-      }));
+      stop = this.observeConnectedClients(() =>
+        owner.emit({
+          type: "daemon.clients.changed",
+          payload: { subscriptionId: owner.id, sessions: readSnapshot().sessions },
+        }),
+      );
       this.host.emit({
         type: "daemon.clients.list.response",
         payload: {

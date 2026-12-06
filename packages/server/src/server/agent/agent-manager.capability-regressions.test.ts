@@ -674,7 +674,7 @@ test("injects enabled daemon MCP servers into launch config without persisting t
     clients: { codex: client },
     mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
     mcpAuthToken: "cap-token",
-    mcpStore: { list: () => sharedServers },
+    mcpStore: { list: async () => sharedServers },
     logger,
   });
   const snapshot = await manager.createAgent(
@@ -721,6 +721,111 @@ test("skips automatic MCP injection for an incapable provider while preserving e
   ).rejects.toThrow(/does not support MCP/);
   expect(client.createdConfigs[1]?.mcpServers).toEqual(explicit);
 });
+test("serializes concurrent MCP selections while asynchronous defaults are loading", async () => {
+  const client = new McpCapableTestAgentClient("codex");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-selection-"));
+  const timestamp = Date.now();
+  const sharedServers: McpServer[] = ["db", "files"].map((name) => ({
+    id: name,
+    name,
+    enabled: true,
+    transport: { type: "http", url: `http://127.0.0.1/${name}` },
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    originalJson: "{}",
+  }));
+  const defaultsStarted = deferred<void>();
+  const defaultsReady = deferred<McpServer[]>();
+  const list = vi.fn(async () => sharedServers);
+  const manager = new AgentManager({ clients: { codex: client }, mcpStore: { list }, logger });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    list.mockImplementationOnce(async () => {
+      defaultsStarted.resolve();
+      return defaultsReady.promise;
+    });
+    const first = manager.applySessionResourceSelection(snapshot.id, {
+      selectedMcpServerIds: ["db"],
+    });
+    await defaultsStarted.promise;
+    const second = manager.applySessionResourceSelection(snapshot.id, {
+      selectedMcpServerIds: ["files"],
+    });
+    expect(client.resumeOverrides).toHaveLength(0);
+    defaultsReady.resolve(sharedServers);
+    await Promise.all([first, second]);
+    expect(client.resumeOverrides.map((config) => Object.keys(config?.mcpServers ?? {}))).toEqual([
+      ["db"],
+      ["files"],
+    ]);
+  } finally {
+    for (const agent of manager.listAgents()) {
+      if (agent.session) await manager.closeAgent(agent.id);
+    }
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+test("protects asynchronous MCP selection from idle collection and concurrent close", async () => {
+  const client = new McpCapableTestAgentClient("codex");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-selection-lifecycle-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const timestamp = Date.now();
+  const sharedServers: McpServer[] = ["db", "files"].map((name) => ({
+    id: name,
+    name,
+    enabled: true,
+    transport: { type: "http", url: `http://127.0.0.1/${name}` },
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    originalJson: "{}",
+  }));
+  const defaultsStarted = deferred<void>();
+  const defaultsReady = deferred<McpServer[]>();
+  const list = vi.fn(async () => sharedServers);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    mcpStore: { list },
+    logger,
+  });
+  let selection: Promise<void> | undefined;
+  let close: Promise<void> | undefined;
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    list.mockImplementationOnce(async () => {
+      defaultsStarted.resolve();
+      return defaultsReady.promise;
+    });
+    selection = manager.applySessionResourceSelection(snapshot.id, {
+      selectedMcpServerIds: ["db"],
+    });
+    await defaultsStarted.promise;
+    const candidate = manager
+      .getRuntimeCleanupCandidates()
+      .find((item) => item.agentId === snapshot.id);
+    expect(candidate?.isEligible()).toBe(false);
+    close = manager.closeAgent(snapshot.id);
+    defaultsReady.resolve(sharedServers);
+    await expect(selection).resolves.toBeUndefined();
+    await close;
+    expect(client.resumeOverrides.map((config) => Object.keys(config?.mcpServers ?? {}))).toEqual([
+      ["db"],
+    ]);
+    expect(manager.getAgent(snapshot.id)).toBeNull();
+  } finally {
+    defaultsReady.resolve(sharedServers);
+    await Promise.allSettled([selection, close]);
+    for (const agent of manager.listAgents()) {
+      if (agent.session) await manager.closeAgent(agent.id);
+    }
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
 test("lists and expands daemon-managed skills for providers without native collisions", async () => {
   const client = new CommandAwareTestAgentClient("codex");
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-shared-skills-"));
@@ -740,7 +845,7 @@ test("lists and expands daemon-managed skills for providers without native colli
   ];
   const manager = new AgentManager({
     clients: { codex: client },
-    skillStore: { list: () => sharedSkills },
+    skillStore: { list: async () => sharedSkills },
     logger,
   });
   const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
@@ -775,7 +880,7 @@ test("does not expand daemon-managed skill when provider owns the same slash com
   const manager = new AgentManager({
     clients: { codex: client },
     skillStore: {
-      list: () => [
+      list: async () => [
         {
           id: "skill-review",
           name: "review",

@@ -69,7 +69,7 @@ export async function bootstrapWorkspaceRegistries(options: {
     options.workspaceRegistry.listAll(),
     options.agentStorage.listAll(),
   ]);
-  const activeRecords = collectRecoverableWorkspaceAgents(records);
+  const activeRecords = await collectRecoverableWorkspaceAgents(records);
 
   // COMPAT(worktree-branch-identity): added in v0.4.0 on 2026-08-15; remove after
   // 2027-02-15. Older worktrees did not pin branch-off/check-out branch identity.

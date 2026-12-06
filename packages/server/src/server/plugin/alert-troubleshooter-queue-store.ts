@@ -1,5 +1,7 @@
+import { AsyncQueue } from "./async-io.js";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { writePrivateFileAtomic } from "../private-files.js";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -49,6 +51,8 @@ function cloneTask(task: AlertTroubleshooterQueueItem): AlertTroubleshooterQueue
 }
 
 export class AlertTroubleshooterQueueStore {
+  private readonly operations = new AsyncQueue();
+
   private readonly recoveredProjects = new Set<string>();
 
   constructor(
@@ -57,7 +61,7 @@ export class AlertTroubleshooterQueueStore {
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  enqueue(
+  async enqueue(
     projectId: string,
     input: {
       recordId: string;
@@ -70,57 +74,59 @@ export class AlertTroubleshooterQueueStore {
       force?: boolean;
       resumeExisting?: boolean;
     },
-  ): AlertTroubleshooterQueueItem {
-    const state = this.read(projectId);
-    if (input.force && input.resumeExisting) {
-      const existing = state.items
-        .toReversed()
-        .find(
-          (item) =>
-            item.recordId === input.recordId &&
-            ["paused", "pending", "failed", "queued", "running"].includes(item.status),
-        );
-      if (existing) {
-        if (existing.status !== "running") {
-          existing.status = "queued";
-          existing.error = null;
-          existing.nextRetryAt = null;
-          existing.trigger = input.trigger;
-          existing.retryStopped = false;
-          existing.updatedAt = this.now().toISOString();
-          this.write(projectId, state);
+  ): Promise<AlertTroubleshooterQueueItem> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      if (input.force && input.resumeExisting) {
+        const existing = state.items
+          .toReversed()
+          .find(
+            (item) =>
+              item.recordId === input.recordId &&
+              ["paused", "pending", "failed", "queued", "running"].includes(item.status),
+          );
+        if (existing) {
+          if (existing.status !== "running") {
+            existing.status = "queued";
+            existing.error = null;
+            existing.nextRetryAt = null;
+            existing.trigger = input.trigger;
+            existing.retryStopped = false;
+            existing.updatedAt = this.now().toISOString();
+            await this.write(projectId, state);
+          }
+          return cloneTask(existing);
         }
-        return cloneTask(existing);
       }
-    }
-    if (!input.force) {
-      const existing = state.items.find((item) => item.recordId === input.recordId);
-      if (existing) return existing;
-    }
-    const timestamp = this.now().toISOString();
-    const item = AlertTroubleshooterTaskSchema.parse({
-      id: randomUUID(),
-      recordId: input.recordId,
-      uniqueId: input.uniqueId ?? `record_id:${input.recordId}`,
-      resultId: input.resultId ?? null,
-      tableDate: input.tableDate ?? this.now().toISOString().slice(0, 10).replaceAll("-", ""),
-      messageId: input.messageId ?? null,
-      trigger: input.trigger,
-      status: "queued",
-      matchedCount: input.matchedCount ?? 1,
-      attempts: 0,
-      queuedAt: timestamp,
-      updatedAt: timestamp,
-      nextRetryAt: null,
-      agentId: null,
-      error: null,
+      if (!input.force) {
+        const existing = state.items.find((item) => item.recordId === input.recordId);
+        if (existing) return existing;
+      }
+      const timestamp = this.now().toISOString();
+      const item = AlertTroubleshooterTaskSchema.parse({
+        id: randomUUID(),
+        recordId: input.recordId,
+        uniqueId: input.uniqueId ?? `record_id:${input.recordId}`,
+        resultId: input.resultId ?? null,
+        tableDate: input.tableDate ?? this.now().toISOString().slice(0, 10).replaceAll("-", ""),
+        messageId: input.messageId ?? null,
+        trigger: input.trigger,
+        status: "queued",
+        matchedCount: input.matchedCount ?? 1,
+        attempts: 0,
+        queuedAt: timestamp,
+        updatedAt: timestamp,
+        nextRetryAt: null,
+        agentId: null,
+        error: null,
+      });
+      state.items.push(item);
+      await this.write(projectId, state);
+      return item;
     });
-    state.items.push(item);
-    this.write(projectId, state);
-    return item;
   }
 
-  recordFailure(
+  async recordFailure(
     projectId: string,
     input: {
       uniqueId: string;
@@ -130,68 +136,72 @@ export class AlertTroubleshooterQueueStore {
       matchedCount?: number;
       error: string;
     },
-  ): AlertTroubleshooterQueueItem {
-    const timestamp = this.now().toISOString();
-    const item = AlertTroubleshooterTaskSchema.parse({
-      id: randomUUID(),
-      recordId: localAlertTroubleshooterRecordId(input.uniqueId),
-      uniqueId: input.uniqueId,
-      resultId: input.resultId ?? null,
-      tableDate: timestamp.slice(0, 10).replaceAll("-", ""),
-      messageId: input.messageId ?? null,
-      trigger: input.trigger,
-      status: "failed",
-      matchedCount: input.matchedCount ?? 1,
-      attempts: 0,
-      queuedAt: timestamp,
-      updatedAt: timestamp,
-      nextRetryAt: null,
-      agentId: null,
-      error: input.error,
+  ): Promise<AlertTroubleshooterQueueItem> {
+    return this.operations.run(async () => {
+      const timestamp = this.now().toISOString();
+      const item = AlertTroubleshooterTaskSchema.parse({
+        id: randomUUID(),
+        recordId: localAlertTroubleshooterRecordId(input.uniqueId),
+        uniqueId: input.uniqueId,
+        resultId: input.resultId ?? null,
+        tableDate: timestamp.slice(0, 10).replaceAll("-", ""),
+        messageId: input.messageId ?? null,
+        trigger: input.trigger,
+        status: "failed",
+        matchedCount: input.matchedCount ?? 1,
+        attempts: 0,
+        queuedAt: timestamp,
+        updatedAt: timestamp,
+        nextRetryAt: null,
+        agentId: null,
+        error: input.error,
+      });
+      const state = await this.read(projectId);
+      state.items.push(item);
+      await this.write(projectId, state);
+      return item;
     });
-    const state = this.read(projectId);
-    state.items.push(item);
-    this.write(projectId, state);
-    return item;
   }
 
-  claimNext(
+  async claimNext(
     projectId: string,
     options?: {
       trigger?: AlertTroubleshooterQueueTrigger;
       triggers?: readonly AlertTroubleshooterQueueTrigger[];
       maxAutomaticRetries?: number;
     },
-  ): AlertTroubleshooterQueueItem | null {
-    const state = this.read(projectId);
-    const item = state.items.find(
-      (candidate) =>
-        candidate.status === "queued" &&
-        (candidate.trigger === "manual" ||
-          candidate.attempts <= (options?.maxAutomaticRetries ?? 0)) &&
-        (options?.trigger === undefined || candidate.trigger === options.trigger) &&
-        (options?.triggers === undefined || options.triggers.includes(candidate.trigger)),
-    );
-    if (!item) return null;
-    item.status = "running";
-    item.attempts += 1;
-    item.updatedAt = this.now().toISOString();
-    item.nextRetryAt = null;
-    item.retryStopped = false;
-    item.error = null;
-    this.write(projectId, state);
-    return { ...item };
+  ): Promise<AlertTroubleshooterQueueItem | null> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const item = state.items.find(
+        (candidate) =>
+          candidate.status === "queued" &&
+          (candidate.trigger === "manual" ||
+            candidate.attempts <= (options?.maxAutomaticRetries ?? 0)) &&
+          (options?.trigger === undefined || candidate.trigger === options.trigger) &&
+          (options?.triggers === undefined || options.triggers.includes(candidate.trigger)),
+      );
+      if (!item) return null;
+      item.status = "running";
+      item.attempts += 1;
+      item.updatedAt = this.now().toISOString();
+      item.nextRetryAt = null;
+      item.retryStopped = false;
+      item.error = null;
+      await this.write(projectId, state);
+      return { ...item };
+    });
   }
 
-  complete(
+  async complete(
     projectId: string,
     itemId: string,
     agentId: string | null,
     status: "succeeded" | "pending" | "not_support" = "succeeded",
     warning?: string,
     report?: AlertTroubleshooterRunReport,
-  ): void {
-    this.patch(projectId, itemId, {
+  ): Promise<void> {
+    await this.patch(projectId, itemId, {
       status,
       agentId,
       nextRetryAt: null,
@@ -200,32 +210,34 @@ export class AlertTroubleshooterQueueStore {
     });
   }
 
-  fail(
+  async fail(
     projectId: string,
     itemId: string,
     error: string,
     retry: { intervalMinutes: number; maxAutomaticRetries: number },
-  ): AlertTroubleshooterQueueItem | null {
-    const state = this.read(projectId);
-    const item = state.items.find((candidate) => candidate.id === itemId);
-    if (!item || item.status === "paused") return null;
-    const failedAt = this.now();
-    item.status = "failed";
-    item.updatedAt = failedAt.toISOString();
-    item.retryStopped = false;
-    item.nextRetryAt = nextAlertTroubleshooterRetryAt({
-      failedAt,
-      attempts: item.attempts,
-      intervalMinutes: retry.intervalMinutes,
-      maxAutomaticRetries: retry.maxAutomaticRetries,
+  ): Promise<AlertTroubleshooterQueueItem | null> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const item = state.items.find((candidate) => candidate.id === itemId);
+      if (!item || item.status === "paused") return null;
+      const failedAt = this.now();
+      item.status = "failed";
+      item.updatedAt = failedAt.toISOString();
+      item.retryStopped = false;
+      item.nextRetryAt = nextAlertTroubleshooterRetryAt({
+        failedAt,
+        attempts: item.attempts,
+        intervalMinutes: retry.intervalMinutes,
+        maxAutomaticRetries: retry.maxAutomaticRetries,
+      });
+      item.error = error;
+      await this.write(projectId, state);
+      return cloneTask(item);
     });
-    item.error = error;
-    this.write(projectId, state);
-    return cloneTask(item);
   }
 
-  stopRetry(projectId: string, itemId: string, error: string): void {
-    this.patch(projectId, itemId, {
+  async stopRetry(projectId: string, itemId: string, error: string): Promise<void> {
+    await this.patch(projectId, itemId, {
       status: "failed",
       nextRetryAt: null,
       retryStopped: true,
@@ -233,79 +245,87 @@ export class AlertTroubleshooterQueueStore {
     });
   }
 
-  promoteDueRetries(
+  async promoteDueRetries(
     projectId: string,
     retry: { intervalMinutes: number; maxAutomaticRetries: number },
-  ): number {
-    const state = this.read(projectId);
-    const now = this.now();
-    let promoted = 0;
-    let changed = false;
-    for (const item of state.items) {
-      if (
-        item.status === "queued" &&
-        item.trigger !== "manual" &&
-        item.attempts > retry.maxAutomaticRetries
-      ) {
-        item.status = "failed";
-        item.updatedAt = now.toISOString();
-        item.nextRetryAt = null;
-        item.error ??= `已达到自动重试上限（${retry.maxAutomaticRetries} 次）`;
-        changed = true;
-        continue;
-      }
-      if (item.status !== "failed") continue;
-      if (item.retryStopped) {
-        if (item.nextRetryAt !== null) {
+  ): Promise<number> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const now = this.now();
+      let promoted = 0;
+      let changed = false;
+      for (const item of state.items) {
+        if (
+          item.status === "queued" &&
+          item.trigger !== "manual" &&
+          item.attempts > retry.maxAutomaticRetries
+        ) {
+          item.status = "failed";
+          item.updatedAt = now.toISOString();
           item.nextRetryAt = null;
+          item.error ??= `已达到自动重试上限（${retry.maxAutomaticRetries} 次）`;
+          changed = true;
+          continue;
+        }
+        if (item.status !== "failed") continue;
+        if (item.retryStopped) {
+          if (item.nextRetryAt !== null) {
+            item.nextRetryAt = null;
+            changed = true;
+          }
+          continue;
+        }
+        const failedAt = new Date(item.updatedAt);
+        const nextRetryAt = Number.isFinite(failedAt.getTime())
+          ? nextAlertTroubleshooterRetryAt({
+              failedAt,
+              attempts: item.attempts,
+              intervalMinutes: retry.intervalMinutes,
+              maxAutomaticRetries: retry.maxAutomaticRetries,
+            })
+          : null;
+        if (item.nextRetryAt !== nextRetryAt) {
+          item.nextRetryAt = nextRetryAt;
           changed = true;
         }
-        continue;
-      }
-      const failedAt = new Date(item.updatedAt);
-      const nextRetryAt = Number.isFinite(failedAt.getTime())
-        ? nextAlertTroubleshooterRetryAt({
-            failedAt,
-            attempts: item.attempts,
-            intervalMinutes: retry.intervalMinutes,
-            maxAutomaticRetries: retry.maxAutomaticRetries,
-          })
-        : null;
-      if (item.nextRetryAt !== nextRetryAt) {
-        item.nextRetryAt = nextRetryAt;
+        if (!isAlertTroubleshooterRetryDue(nextRetryAt, now)) continue;
+        item.status = "queued";
+        item.updatedAt = now.toISOString();
+        item.nextRetryAt = null;
+        promoted += 1;
         changed = true;
       }
-      if (!isAlertTroubleshooterRetryDue(nextRetryAt, now)) continue;
-      item.status = "queued";
-      item.updatedAt = now.toISOString();
-      item.nextRetryAt = null;
-      promoted += 1;
-      changed = true;
-    }
-    if (changed) this.write(projectId, state);
-    return promoted;
+      if (changed) await this.write(projectId, state);
+      return promoted;
+    });
   }
 
-  countQueued(projectId: string): number {
-    return this.read(projectId).items.filter((item) => item.status === "queued").length;
+  async countQueued(projectId: string): Promise<number> {
+    return this.operations.run(async () => {
+      return (await this.read(projectId)).items.filter((item) => item.status === "queued").length;
+    });
   }
 
-  list(projectId: string): AlertTroubleshooterQueueItem[] {
-    return this.read(projectId)
-      .items.map(cloneTask)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  async list(projectId: string): Promise<AlertTroubleshooterQueueItem[]> {
+    return this.operations.run(async () => {
+      return (await this.read(projectId)).items
+        .map(cloneTask)
+        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    });
   }
 
-  get(projectId: string, itemId: string): AlertTroubleshooterQueueItem | null {
-    const item = this.read(projectId).items.find((candidate) => candidate.id === itemId);
-    return item ? { ...item } : null;
+  async get(projectId: string, itemId: string): Promise<AlertTroubleshooterQueueItem | null> {
+    return this.operations.run(async () => {
+      const item = (await this.read(projectId)).items.find((candidate) => candidate.id === itemId);
+      return item ? { ...item } : null;
+    });
   }
 
-  attachAgent(projectId: string, itemId: string, agentId: string): void {
-    this.patch(projectId, itemId, { status: "running", agentId, error: null });
+  async attachAgent(projectId: string, itemId: string, agentId: string): Promise<void> {
+    await this.patch(projectId, itemId, { status: "running", agentId, error: null });
   }
 
-  replaceRecordReference(
+  async replaceRecordReference(
     projectId: string,
     itemId: string,
     input: {
@@ -315,55 +335,67 @@ export class AlertTroubleshooterQueueStore {
       tableDate: string;
       messageId: string | null;
     },
-  ): AlertTroubleshooterQueueItem | null {
-    const state = this.read(projectId);
-    const item = state.items.find((candidate) => candidate.id === itemId);
-    if (!item) return null;
-    state.items = state.items.filter(
-      (candidate) =>
-        candidate.id === itemId ||
-        candidate.recordId !== input.recordId ||
-        candidate.status !== "queued",
-    );
-    Object.assign(item, input, { updatedAt: this.now().toISOString() });
-    this.write(projectId, state);
-    return cloneTask(item);
+  ): Promise<AlertTroubleshooterQueueItem | null> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const item = state.items.find((candidate) => candidate.id === itemId);
+      if (!item) return null;
+      state.items = state.items.filter(
+        (candidate) =>
+          candidate.id === itemId ||
+          candidate.recordId !== input.recordId ||
+          candidate.status !== "queued",
+      );
+      Object.assign(item, input, { updatedAt: this.now().toISOString() });
+      await this.write(projectId, state);
+      return cloneTask(item);
+    });
   }
 
-  pause(projectId: string, taskIds: readonly string[]): AlertTroubleshooterQueueItem[] {
-    const state = this.read(projectId);
-    const requested = new Set(taskIds);
-    const updatedAt = this.now().toISOString();
-    let changed = false;
-    for (const item of state.items) {
-      if (
-        !requested.has(item.id) ||
-        (item.status !== "queued" && item.status !== "running" && !item.nextRetryAt)
-      ) {
-        continue;
+  async pause(
+    projectId: string,
+    taskIds: readonly string[],
+  ): Promise<AlertTroubleshooterQueueItem[]> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const requested = new Set(taskIds);
+      const updatedAt = this.now().toISOString();
+      let changed = false;
+      for (const item of state.items) {
+        if (
+          !requested.has(item.id) ||
+          (item.status !== "queued" && item.status !== "running" && !item.nextRetryAt)
+        ) {
+          continue;
+        }
+        item.status = "paused";
+        item.updatedAt = updatedAt;
+        item.nextRetryAt = null;
+        changed = true;
       }
-      item.status = "paused";
-      item.updatedAt = updatedAt;
-      item.nextRetryAt = null;
-      changed = true;
-    }
-    if (changed) this.write(projectId, state);
-    return state.items
-      .filter((item) => requested.has(item.id) && item.status === "paused")
-      .map(cloneTask);
+      if (changed) await this.write(projectId, state);
+      return state.items
+        .filter((item) => requested.has(item.id) && item.status === "paused")
+        .map(cloneTask);
+    });
   }
 
-  deleteMany(projectId: string, taskIds: readonly string[]): AlertTroubleshooterQueueItem[] {
-    const state = this.read(projectId);
-    const requested = new Set(taskIds);
-    const deleted = state.items.filter((item) => requested.has(item.id)).map(cloneTask);
-    if (deleted.length === 0) return [];
-    state.items = state.items.filter((item) => !requested.has(item.id));
-    this.write(projectId, state);
-    return deleted;
+  async deleteMany(
+    projectId: string,
+    taskIds: readonly string[],
+  ): Promise<AlertTroubleshooterQueueItem[]> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const requested = new Set(taskIds);
+      const deleted = state.items.filter((item) => requested.has(item.id)).map(cloneTask);
+      if (deleted.length === 0) return [];
+      state.items = state.items.filter((item) => !requested.has(item.id));
+      await this.write(projectId, state);
+      return deleted;
+    });
   }
 
-  private patch(
+  private async patch(
     projectId: string,
     itemId: string,
     patch: Partial<
@@ -372,12 +404,14 @@ export class AlertTroubleshooterQueueStore {
         "status" | "error" | "agentId" | "nextRetryAt" | "retryStopped" | "report"
       >
     >,
-  ): void {
-    const state = this.read(projectId);
-    const item = state.items.find((candidate) => candidate.id === itemId);
-    if (!item || item.status === "paused") return;
-    Object.assign(item, patch, { updatedAt: this.now().toISOString() });
-    this.write(projectId, state);
+  ): Promise<void> {
+    return this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const item = state.items.find((candidate) => candidate.id === itemId);
+      if (!item || item.status === "paused") return;
+      Object.assign(item, patch, { updatedAt: this.now().toISOString() });
+      await this.write(projectId, state);
+    });
   }
 
   private filePath(projectId: string): string {
@@ -391,10 +425,10 @@ export class AlertTroubleshooterQueueStore {
     );
   }
 
-  private read(projectId: string): z.infer<typeof QueueFileSchema> {
+  private async read(projectId: string): Promise<z.infer<typeof QueueFileSchema>> {
     const filePath = this.filePath(projectId);
     try {
-      const raw = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+      const raw = JSON.parse(await readFile(filePath, "utf8")) as unknown;
       const current = QueueFileSchema.safeParse(raw);
       const parsed = current.success ? current.data : this.migrateLegacy(raw);
       if (!this.recoveredProjects.has(projectId)) {
@@ -406,7 +440,7 @@ export class AlertTroubleshooterQueueStore {
           item.updatedAt = this.now().toISOString();
           changed = true;
         }
-        if (changed) this.write(projectId, parsed);
+        if (changed) await this.write(projectId, parsed);
       }
       return parsed;
     } catch {
@@ -429,15 +463,11 @@ export class AlertTroubleshooterQueueStore {
     return { version: 2, items };
   }
 
-  private write(projectId: string, state: z.infer<typeof QueueFileSchema>): void {
+  private async write(projectId: string, state: z.infer<typeof QueueFileSchema>): Promise<void> {
     const filePath = this.filePath(projectId);
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    const temporaryPath = `${filePath}.${process.pid}.tmp`;
-    writeFileSync(
-      temporaryPath,
+    await writePrivateFileAtomic(
+      filePath,
       `${JSON.stringify(QueueFileSchema.parse(state), null, 2)}\n`,
-      "utf8",
     );
-    renameSync(temporaryPath, filePath);
   }
 }

@@ -21,16 +21,14 @@ export function isDocumentPreviewPath(path: string): boolean {
 }
 
 export function documentPreviewEndpoint(
-  host: HostProfile | undefined
+  host: HostProfile | undefined,
 ): { url: string; headers: Record<string, string> } | null {
-  const connection = host?.connections.find(
-    (entry) => entry.type === "directTcp"
-  );
+  const connection = host?.connections.find((entry) => entry.type === "directTcp");
   if (!connection) return null;
   const url = new URL(
     buildDaemonWebSocketUrl(connection.endpoint, {
       useTls: connection.useTls ?? false,
-    })
+    }),
   );
   url.protocol = url.protocol === "wss:" ? "https:" : "http:";
   url.pathname = "/api/files/preview";
@@ -61,10 +59,7 @@ export async function fetchDocumentPreview(input: {
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
     const error =
-      body &&
-      typeof body === "object" &&
-      "error" in body &&
-      typeof body.error === "string"
+      body && typeof body === "object" && "error" in body && typeof body.error === "string"
         ? body.error
         : "文档预览失败，请更新 Host 或重试";
     throw new Error(error);
@@ -80,8 +75,7 @@ export async function fetchDocumentPreview(input: {
       const next = await reader.read();
       if (next.done) break;
       length += next.value.byteLength;
-      if (length > DOCUMENT_PREVIEW_MAX_BYTES)
-        throw new Error("预览文件超过 20 MB");
+      if (length > DOCUMENT_PREVIEW_MAX_BYTES) throw new Error("预览文件超过 20 MB");
       chunks.push(new Uint8Array(next.value));
     }
   } catch (error) {
@@ -91,7 +85,6 @@ export async function fetchDocumentPreview(input: {
     reader.releaseLock();
   }
   const blob = new Blob(chunks, { type: "application/pdf" });
-  if ((await blob.slice(0, 5).text()) !== "%PDF-")
-    throw new Error("Host 返回了无效的 PDF");
+  if ((await blob.slice(0, 5).text()) !== "%PDF-") throw new Error("Host 返回了无效的 PDF");
   return blob;
 }

@@ -642,7 +642,7 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
       const batch = await mapLarkRequestsWithConcurrency(
         messageIds,
         LARK_PRIVATE_MESSAGE_DETAIL_CONCURRENCY,
-        (messageId) =>
+        async (messageId) =>
           withLarkRateLimitRetry(async () => {
             const result = await client.im.v1.message.get(
               {

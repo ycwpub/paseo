@@ -880,9 +880,9 @@ async function createDaemonStartupServices({
   const externalProxyCapability = await detectProjectExternalProxyCapability();
   const mitm =
     process.platform === "darwin" || process.platform === "linux"
-      ? loadOrCreateMitmCa(config.paseoHome)
+      ? await loadOrCreateMitmCa(config.paseoHome)
       : undefined;
-  if (mitm && !installMitmCaToMacSystemKeychain(mitm.certPath)) {
+  if (mitm && !(await installMitmCaToMacSystemKeychain(mitm.certPath))) {
     logger.warn(
       "HTTPS inspection CA could not be installed to the macOS system keychain; " +
         "Go-based agents will not trust the inspection CA. Run Paseo with admin " +
@@ -1583,7 +1583,7 @@ async function assemblePaseoDaemon({
     onChanged: (skills) => skillMaterializer.sync(skills),
   });
   try {
-    importProviderResourcesOnStartup({
+    await importProviderResourcesOnStartup({
       paseoHome: config.paseoHome,
       mcpStore,
       skillStore,
@@ -1619,12 +1619,12 @@ async function assemblePaseoDaemon({
   });
   const pluginRuntime: ReturnType<UnifiedPluginService["getRuntime"]> = pluginService.getRuntime();
   try {
-    pluginService.initialize();
+    await pluginService.initialize();
   } catch (error) {
     logger.warn({ err: error }, "Failed to initialize plugins during daemon startup");
   }
   try {
-    skillMaterializer.sync(skillStore.list());
+    await skillMaterializer.sync(await skillStore.list());
   } catch (error) {
     logger.warn({ err: error }, "Failed to sync skill symlinks during daemon startup");
   }
@@ -1741,7 +1741,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     logger,
   });
-  projectIndexService.start();
+  await projectIndexService.start();
   const workspaceReconciliation = new WorkspaceReconciliationService({
     serverId,
     projectRegistry,
@@ -2272,6 +2272,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     logger,
   });
+  await larkChannelStore.initialize();
   const bambooBotCredentialStore = new BambooBotCredentialStore(config.paseoHome);
   const bambooBotCredentialResolver = new BambooBotCredentialResolver(
     larkChannelStore,
@@ -2282,9 +2283,11 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     logger,
   });
+  await larkDirectoryStore.initialize();
   const larkUserOAuthStore = new LarkUserOAuthStore({
     paseoHome: config.paseoHome,
   });
+  await larkUserOAuthStore.initialize();
   larkUserOAuthService = new LarkUserOAuthService(larkChannelStore, larkUserOAuthStore);
   const larkDirectoryService = new LarkDirectoryService(
     larkChannelStore,
@@ -2306,9 +2309,10 @@ async function assemblePaseoDaemon({
       );
     },
   });
-  assistantStore = new AssistantStore({ paseoHome: config.paseoHome, logger });
+  await larkReminderService.initialize();
+  assistantStore = await AssistantStore.open({ paseoHome: config.paseoHome, logger });
   const memoryWorkspaceProjectIndex = await createMemoryWorkspaceProjectIndex(workspaceRegistry);
-  const memoryStore = new PaseoMemoryStore({
+  const memoryStore = await PaseoMemoryStore.open({
     paseoHome: config.paseoHome,
     logger,
     serverId,
@@ -2324,8 +2328,8 @@ async function assemblePaseoDaemon({
       (await workspaceRegistry.get(workspaceId))?.projectId ?? null,
     logger,
   });
-  memoryService.start();
-  const teamStore = new TeamStore({
+  await memoryService.start();
+  const teamStore = await TeamStore.open({
     paseoHome: config.paseoHome,
     logger,
     assistantStore,
@@ -2391,6 +2395,7 @@ async function assemblePaseoDaemon({
       },
     },
   });
+  await larkChannelService.initialize();
 
   const loopService = new LoopService({
     paseoHome: config.paseoHome,
@@ -2504,7 +2509,7 @@ async function assemblePaseoDaemon({
     resolveApp: (pluginId, appId) => pluginService.resolveAppContext(pluginId, appId),
     listHttpTargets: () => pluginService.listEnabledHttpTargets(),
   });
-  pluginService.attachAppRuntime(pluginAppService);
+  await pluginService.attachAppRuntime(pluginAppService);
   pluginService.attachAppCredentialRuntime(
     new BambooBotCredentialService(bambooBotCredentialStore),
   );
@@ -2553,11 +2558,11 @@ async function assemblePaseoDaemon({
       await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
       return workspace;
     },
-    listChatMessages: (bot, chatId, window) =>
+    listChatMessages: async (bot, chatId, window) =>
       typeof bot === "string"
         ? larkChannelService.listChatMessages(bot, chatId, window)
         : larkChannelService.listChatMessagesWithConfig(
-            bambooBotCredentialResolver.resolve(bot).config,
+            (await bambooBotCredentialResolver.resolve(bot)).config,
             chatId,
             window,
           ),
@@ -2602,11 +2607,11 @@ async function assemblePaseoDaemon({
       await emitWorkspaceUpdatesExternal([workspace.workspaceId]);
       return workspace;
     },
-    listChatMessages: (bot, chatId, window) =>
+    listChatMessages: async (bot, chatId, window) =>
       typeof bot === "string"
         ? larkChannelService.listChatMessages(bot, chatId, window)
         : larkChannelService.listChatMessagesWithConfig(
-            bambooBotCredentialResolver.resolve(bot).config,
+            (await bambooBotCredentialResolver.resolve(bot)).config,
             chatId,
             window,
           ),

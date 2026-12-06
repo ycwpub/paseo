@@ -17,14 +17,14 @@ describe("PaseoMemoryService prompt integration", () => {
   test("keeps user input unchanged and exposes only the total memory path through system prompt", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-memory-service-"));
     const logger = pino({ level: "silent" });
-    const store = new PaseoMemoryStore({ paseoHome, logger });
-    store.update({
+    const store = await PaseoMemoryStore.open({ paseoHome, logger });
+    await store.update({
       settings: {
-        ...store.getState().settings,
+        ...(await store.getState()).settings,
         enabled: true,
       },
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Build workflow",
       category: "procedure",
       content: "Build, install, restart, test, then commit.",
@@ -57,7 +57,7 @@ describe("PaseoMemoryService prompt integration", () => {
       readDaemonConfig: () => ({}),
       logger,
     });
-    service.start();
+    await service.start();
 
     const agent = {
       id: "agent-1",
@@ -85,7 +85,7 @@ describe("PaseoMemoryService prompt integration", () => {
     expect(totalMemory).toContain("../users/default/summary.md");
     expect(totalMemory).not.toContain("Build workflow");
     expect(totalMemory).not.toContain("Build, install, restart, test, then commit.");
-    const globalOverview = readFileSync(store.getState().summaryPath, "utf8");
+    const globalOverview = readFileSync((await store.getState()).summaryPath, "utf8");
     expect(globalOverview).toContain("Build workflow");
     expect(globalOverview).toContain("details/");
   });

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 
 export interface DebianExternalProxyCapability {
   available: boolean;
@@ -7,7 +7,7 @@ export interface DebianExternalProxyCapability {
 
 export interface DetectDebianExternalProxyCapabilityOptions {
   platform?: NodeJS.Platform;
-  readOsRelease?: () => string;
+  readOsRelease?: () => string | Promise<string>;
 }
 
 function parseOsReleaseId(contents: string): string | null {
@@ -27,9 +27,9 @@ function parseOsReleaseId(contents: string): string | null {
   return null;
 }
 
-export function detectDebianExternalProxyCapability(
+export async function detectDebianExternalProxyCapability(
   options: DetectDebianExternalProxyCapabilityOptions = {},
-): DebianExternalProxyCapability {
+): Promise<DebianExternalProxyCapability> {
   const platform = options.platform ?? process.platform;
   if (platform !== "linux") {
     return {
@@ -40,7 +40,7 @@ export function detectDebianExternalProxyCapability(
 
   let osRelease: string;
   try {
-    osRelease = (options.readOsRelease ?? (() => readFileSync("/etc/os-release", "utf8")))();
+    osRelease = await (options.readOsRelease ?? (() => readFile("/etc/os-release", "utf8")))();
   } catch {
     return {
       available: false,

@@ -753,7 +753,9 @@ function StatusWorkspaceRowWithMenu({
     onSetHiding: setIsHidingWorkspace,
   });
   const { isArchiving, showArchiveIndicator } = workspaceArchiveRowState(
-    workspace.archivingAt, isHidingWorkspace, archiveController,
+    workspace.archivingAt,
+    isHidingWorkspace,
+    archiveController,
   );
 
   const handleArchive = useCallback(() => {

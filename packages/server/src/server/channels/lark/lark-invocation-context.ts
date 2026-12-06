@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFile, readdir, rm, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../../private-files.js";
+import { PRIVATE_DIRECTORY_MODE, writePrivateFileAtomic } from "../../private-files.js";
+import { StoreOperations } from "../async-storage.js";
 import { validateAgentLocalIdentityCredential } from "../../agent/agent-local-identity.js";
 import { LarkHistorySkillSync } from "./lark-history-skill.js";
 
@@ -89,15 +90,15 @@ function invocationPath(home: string, invocationId: string): string {
   return path.join(invocationDirectory(home), `${InvocationIdSchema.parse(invocationId)}.json`);
 }
 
-export function readLarkInvocationContext(input: {
+export async function readLarkInvocationContext(input: {
   paseoHome: string;
   invocationId: string;
   agentId: string;
   agentIdentityCredential?: string;
   now?: number;
-}): LarkInvocationContext {
+}): Promise<LarkInvocationContext> {
   const context = LarkInvocationContextSchema.parse(
-    JSON.parse(readFileSync(invocationPath(input.paseoHome, input.invocationId), "utf8")),
+    JSON.parse(await readFile(invocationPath(input.paseoHome, input.invocationId), "utf8")),
   );
   if (!input.agentId || context.agentId !== input.agentId) {
     throw new Error("Lark invocation does not belong to the current agent");
@@ -108,7 +109,7 @@ export function readLarkInvocationContext(input: {
   ) {
     throw new Error("Lark invocation is expired or invalid");
   }
-  validateAgentLocalIdentityCredential({
+  await validateAgentLocalIdentityCredential({
     paseoHome: input.paseoHome,
     agentId: context.agentId,
     agentIdentityCredential: input.agentIdentityCredential,
@@ -117,6 +118,8 @@ export function readLarkInvocationContext(input: {
 }
 
 export class LarkInvocationContextStore {
+  private readonly operations = new StoreOperations();
+  private loaded = false;
   private readonly currentByAgent = new Map<string, LarkInvocationContext>();
   private readonly skill: LarkHistorySkillSync;
 
@@ -124,56 +127,90 @@ export class LarkInvocationContextStore {
     this.skill = new LarkHistorySkillSync(paseoHome);
   }
 
-  create(input: LarkInvocationInput): LarkInvocationContext {
+  static async open(paseoHome: string): Promise<LarkInvocationContextStore> {
+    const store = new LarkInvocationContextStore(paseoHome);
+    await store.initialize();
+    return store;
+  }
+
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (this.loaded) return;
+      const records = await this.recover();
+      for (const context of records) {
+        if (context.agentId) this.currentByAgent.set(context.agentId, context);
+      }
+      this.loaded = true;
+    });
+  }
+
+  private async recover(): Promise<LarkInvocationContext[]> {
     const now = Date.now();
     const directory = invocationDirectory(this.paseoHome);
-    ensurePrivateDirectory(directory);
+    await mkdir(directory, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
     const records: LarkInvocationContext[] = [];
-    for (const name of readdirSync(directory)) {
+    for (const name of await readdir(directory)) {
       if (!/^[a-f0-9-]{36}\.json$/u.test(name)) continue;
+      const raw = await readFile(path.join(directory, name), "utf8");
       try {
-        const record = LarkInvocationContextSchema.parse(
-          JSON.parse(readFileSync(path.join(directory, name), "utf8")),
-        );
+        const record = LarkInvocationContextSchema.parse(JSON.parse(raw));
         if (record.expiresAt > now) records.push(record);
-        else rmSync(path.join(directory, name), { force: true });
-      } catch {
-        rmSync(path.join(directory, name), { force: true });
+        else await rm(path.join(directory, name), { force: true });
+      } catch (error) {
+        if (!(error instanceof SyntaxError) && !(error instanceof z.ZodError)) throw error;
+        await rm(path.join(directory, name), { force: true });
       }
     }
     records.sort((a, b) => a.expiresAt - b.expiresAt);
     for (const record of records.slice(0, Math.max(0, records.length - MAX_INVOCATIONS + 1))) {
-      rmSync(invocationPath(this.paseoHome, record.invocationId), { force: true });
+      await rm(invocationPath(this.paseoHome, record.invocationId), { force: true });
     }
-    for (const [agentId, record] of this.currentByAgent) {
-      if (record.expiresAt <= now) this.currentByAgent.delete(agentId);
-    }
-    while (this.currentByAgent.size >= MAX_INVOCATIONS) {
-      this.currentByAgent.delete(this.currentByAgent.keys().next().value!);
-    }
-    const context = Object.freeze(
-      LarkInvocationContextSchema.parse({
-        ...input,
-        historyScope: deriveLarkHistoryScope(input),
-        invocationId: randomUUID(),
-        agentId: null,
-        expiresAt: now + INVOCATION_TTL_MS,
-      }),
-    );
-    this.write(context);
-    return context;
+    return records.slice(-MAX_INVOCATIONS + 1);
   }
 
-  bind(context: LarkInvocationContext, agentId: string, cwd: string): LarkInvocationContext {
-    const bound = Object.freeze({ ...context, agentId });
-    this.write(bound);
-    this.currentByAgent.delete(agentId);
-    this.currentByAgent.set(agentId, bound);
-    this.skill.sync(cwd);
-    return bound;
+  async create(input: LarkInvocationInput): Promise<LarkInvocationContext> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const now = Date.now();
+      await this.recover();
+      for (const [agentId, record] of this.currentByAgent) {
+        if (record.expiresAt <= now) this.currentByAgent.delete(agentId);
+      }
+      while (this.currentByAgent.size >= MAX_INVOCATIONS) {
+        this.currentByAgent.delete(this.currentByAgent.keys().next().value!);
+      }
+      const context = Object.freeze(
+        LarkInvocationContextSchema.parse({
+          ...input,
+          historyScope: deriveLarkHistoryScope(input),
+          invocationId: randomUUID(),
+          agentId: null,
+          expiresAt: now + INVOCATION_TTL_MS,
+        }),
+      );
+      await this.write(context);
+      return context;
+    });
+  }
+
+  async bind(
+    context: LarkInvocationContext,
+    agentId: string,
+    cwd: string,
+  ): Promise<LarkInvocationContext> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const bound = Object.freeze({ ...context, agentId });
+      await this.skill.sync(cwd);
+      await this.write(bound);
+      this.currentByAgent.delete(agentId);
+      this.currentByAgent.set(agentId, bound);
+      return bound;
+    });
   }
 
   getCurrentLarkInvocationContext(agentId: string): LarkInvocationContext | null {
+    this.ensureLoaded();
     const context = this.currentByAgent.get(agentId);
     return context && context.expiresAt > Date.now() ? context : null;
   }
@@ -217,8 +254,14 @@ export class LarkInvocationContextStore {
     ].join("\n");
   }
 
-  private write(context: LarkInvocationContext): void {
-    writePrivateFileAtomicSync(
+  private ensureLoaded(): void {
+    this.operations.assertAvailable();
+    if (!this.loaded)
+      throw new Error("Invocation store is not loaded; await LarkInvocationContextStore.open()");
+  }
+
+  private async write(context: LarkInvocationContext): Promise<void> {
+    await writePrivateFileAtomic(
       invocationPath(this.paseoHome, context.invocationId),
       JSON.stringify(context),
     );

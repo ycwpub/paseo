@@ -2,11 +2,111 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import type { ProjectRegistry } from "../workspace-registry.js";
 import { buildProjectIndexSkillDocument, ProjectIndexService } from "./project-index-service.js";
 import { resolveGlobalProjectConfigPath } from "./project-config-storage.js";
+
+it("does not install a timer after being stopped during initial indexing", async () => {
+  let finishListing!: () => void;
+  const listing = new Promise<void>((resolve) => {
+    finishListing = resolve;
+  });
+  const service = new ProjectIndexService({
+    projectRegistry: {
+      list: async () => {
+        await listing;
+        return [];
+      },
+    },
+    daemonConfigStore: {} as DaemonConfigStore,
+    paseoHome: os.tmpdir(),
+    logger: {
+      child() {
+        return this;
+      },
+    } as never,
+  });
+  const schedule = vi.spyOn(globalThis, "setInterval");
+  try {
+    const started = service.start();
+    service.stop();
+    finishListing();
+    await started;
+    expect(schedule).not.toHaveBeenCalled();
+    await service.start();
+    expect(schedule).toHaveBeenCalledOnce();
+  } finally {
+    service.stop();
+    schedule.mockRestore();
+  }
+});
+
+it("awaits initial indexing and recovers an empty plain index when the document is missing", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "paseo-empty-index-"));
+  const configPath = resolveGlobalProjectConfigPath(root, "prj_empty");
+  const indexDirectory = path.join(root, "index");
+  mkdirSync(path.dirname(configPath), { recursive: true });
+  mkdirSync(indexDirectory);
+  writeFileSync(path.join(indexDirectory, ".paseo-index-branches.json"), "[]\n");
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      project: {
+        directories: {
+          project: [path.join(root, "missing")],
+          knowledge: [],
+          indexSkill: [indexDirectory],
+        },
+        indexSkill: { autoGenerate: true },
+      },
+    }),
+  );
+  const service = new ProjectIndexService({
+    projectRegistry: {
+      list: async () => [
+        {
+          projectId: "prj_empty",
+          rootPath: root,
+          kind: "non_git",
+          displayName: "Empty",
+          customName: null,
+          archivedAt: null,
+          createdAt: new Date(0).toISOString(),
+          updatedAt: new Date(0).toISOString(),
+        },
+      ],
+    } as Pick<ProjectRegistry, "list">,
+    daemonConfigStore: {
+      get: () => ({ projectIndexing: { updateIntervalMinutes: 1440 } }),
+    } as DaemonConfigStore,
+    paseoHome: root,
+    logger: {
+      child() {
+        return this;
+      },
+      info() {},
+      warn() {},
+    } as never,
+  });
+  try {
+    const started = service.start();
+    expect(started).toBeInstanceOf(Promise);
+    await started;
+    expect(readFileSync(path.join(indexDirectory, "SKILL.md"), "utf8")).toContain(
+      "No readable entries found.",
+    );
+    rmSync(path.join(indexDirectory, "SKILL.md"));
+    await Promise.all([service.runOnce(), service.runOnce()]);
+    expect(readFileSync(path.join(indexDirectory, "SKILL.md"), "utf8")).toContain(
+      "No readable entries found.",
+    );
+  } finally {
+    service.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 describe("buildProjectIndexSkillDocument", () => {
   it("generates a standard Skill with project and general knowledge entries", () => {
@@ -175,6 +275,14 @@ describe("buildProjectIndexSkillDocument", () => {
           document.includes("[project] feature.txt"),
       ),
     ).toBe(true);
+
+    rmSync(path.join(branchRoot, files[0]!));
+    await Promise.all([service.runOnce(), service.runOnce()]);
+    expect(
+      readdirSync(branchRoot, { recursive: true, encoding: "utf8" }).filter((entry) =>
+        entry.endsWith("SKILL.md"),
+      ),
+    ).toEqual(files);
 
     execFileSync("git", ["-C", root, "branch", "-D", "feature/index"]);
     await service.runOnce();

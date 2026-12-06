@@ -164,7 +164,7 @@ export async function createLarkAlertTroubleshooterApi(input: {
   if (!appId) throw new Error("飞书机器人缺少 App ID");
   return {
     client: createClient(input.config),
-    request: (operation, context) => requestWithRetry(operation, { context }),
+    request: async (operation, context) => await requestWithRetry(operation, { context }),
   };
 }
 

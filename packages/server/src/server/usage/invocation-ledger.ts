@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
 import {
   mkdir,
   open,
@@ -15,7 +14,8 @@ import {
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../private-files.js";
+import { writePrivateFileAtomic } from "../private-files.js";
+import { ensurePrivateDirectoryAsync } from "../private-directory.js";
 
 const identity = z.string().min(1).max(512);
 export const InvocationScopeSchema = z.enum(["agent", "session", "bot", "user", "workspace"]);
@@ -117,18 +117,25 @@ function isDeadOwner(pid: number): boolean {
 export class InvocationLedger {
   private readonly file: string;
   private readonly lock: string;
+  private readonly directory: string;
+  private directoryReady: Promise<void> | null = null;
   constructor(
     paseoHome: string,
     private readonly now: () => number = Date.now,
   ) {
     const directory = join(paseoHome, "usage");
-    ensurePrivateDirectory(directory);
+    this.directory = directory;
     this.file = join(directory, "invocations.json");
     this.lock = `${this.file}.lock`;
   }
-  private read(): InvocationLedgerSnapshot {
+  private initializeDirectory(): Promise<void> {
+    this.directoryReady ??= ensurePrivateDirectoryAsync(this.directory);
+    return this.directoryReady;
+  }
+  private async read(): Promise<InvocationLedgerSnapshot> {
     try {
-      return stateSchema.parse(JSON.parse(readFileSync(this.file, "utf8")));
+      await this.initializeDirectory();
+      return stateSchema.parse(JSON.parse(await readFile(this.file, "utf8")));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return { version: 1, limits: [], counters: [], rows: [] };
@@ -200,7 +207,7 @@ export class InvocationLedger {
       const pid = Number(await readFile(this.lock, "utf8"));
       if (Number.isSafeInteger(pid) && pid > 0) {
         if (isDeadOwner(pid)) await rm(this.lock, { force: true });
-      } else if (Date.now() - statSync(this.lock).mtimeMs > 5000) {
+      } else if (Date.now() - (await stat(this.lock)).mtimeMs > 5000) {
         await rm(this.lock, { force: true });
       }
     } catch (error) {
@@ -210,6 +217,7 @@ export class InvocationLedger {
     }
   }
   private async transaction<T>(mutate: (state: InvocationLedgerSnapshot) => T): Promise<T> {
+    await this.initializeDirectory();
     const deadline = Date.now() + 5000;
     let handle;
     for (;;) {
@@ -225,11 +233,11 @@ export class InvocationLedger {
       }
     }
     try {
-      const state = this.read();
+      const state = await this.read();
       // Legacy reservations have no proven generation and must not refund a migrated counter.
       for (const counter of state.counters) counter.generation ??= randomUUID();
       const result = mutate(state);
-      writePrivateFileAtomicSync(this.file, JSON.stringify(stateSchema.parse(state)));
+      await writePrivateFileAtomic(this.file, JSON.stringify(stateSchema.parse(state)));
       return result;
     } finally {
       await handle.close();
@@ -237,7 +245,7 @@ export class InvocationLedger {
     }
   }
   snapshot(): Promise<InvocationLedgerSnapshot> {
-    return Promise.resolve(this.read());
+    return this.read();
   }
   setLimit(value: InvocationLimit): Promise<void> {
     const limit = limitSchema.parse(value);

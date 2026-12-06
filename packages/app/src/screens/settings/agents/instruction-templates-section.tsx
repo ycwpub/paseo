@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, FileText, Plus } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { PaseoInstructionTemplate } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
@@ -89,7 +90,8 @@ export function InstructionTemplatesEntrySection({
   return (
     <SettingsSection title="全局指令模板" testID="host-instruction-templates-entry">
       <View style={settingsStyles.card}>
-        <Pressable
+        <PressHighlight
+          highlightStyle={styles.pressHighlight}
           accessibilityRole="button"
           accessibilityLabel="管理全局指令模板"
           onPress={onOpen}
@@ -108,7 +110,7 @@ export function InstructionTemplatesEntrySection({
             </Text>
           </View>
           <ChevronRight size={18} color={styles.iconColor.color} />
-        </Pressable>
+        </PressHighlight>
       </View>
     </SettingsSection>
   );
@@ -136,7 +138,8 @@ export function InstructionTemplatesListPage({
     );
   } else {
     listContent = templates.map((template, index) => (
-      <Pressable
+      <PressHighlight
+        highlightStyle={styles.pressHighlight}
         key={template.id}
         accessibilityRole="button"
         accessibilityLabel={`编辑指令模板 ${template.name}`}
@@ -155,7 +158,7 @@ export function InstructionTemplatesListPage({
         </View>
         <ChevronRight size={18} color={styles.iconColor.color} />
         {index > 0 ? <View pointerEvents="none" style={styles.rowDivider} /> : null}
-      </Pressable>
+      </PressHighlight>
     ));
   }
 
@@ -322,46 +325,50 @@ export function InstructionTemplateEditorPage({
       <View style={styles.editorCard}>
         <View style={styles.field}>
           <Text style={styles.fieldLabel}>模板 ID</Text>
-          <TextInput
+          <FormTextInput
             value={draft.id}
             onChangeText={(id) => updateDraft({ id })}
             placeholder={t("settings.project.instructionTemplates.idPlaceholder")}
             placeholderTextColor={styles.placeholderColor.color}
-            style={styles.input}
+            frameStyle={styles.input}
+            inputStyle={styles.inputText}
             testID="instruction-template-id"
           />
           <Text style={styles.fieldHint}>用于唯一标识模板，保存后也可以修改。</Text>
         </View>
         <View style={styles.field}>
           <Text style={styles.fieldLabel}>模板名称</Text>
-          <TextInput
+          <FormTextInput
             value={draft.name}
             onChangeText={(name) => updateDraft({ name })}
             placeholder={t("settings.project.instructionTemplates.namePlaceholder")}
             placeholderTextColor={styles.placeholderColor.color}
-            style={styles.input}
+            frameStyle={styles.input}
+            inputStyle={styles.inputText}
             testID="instruction-template-name"
           />
         </View>
         <View style={styles.field}>
           <Text style={styles.fieldLabel}>模板说明</Text>
-          <TextInput
+          <FormTextInput
             value={draft.description}
             onChangeText={(description) => updateDraft({ description })}
             placeholder={t("settings.project.instructionTemplates.descriptionPlaceholder")}
             placeholderTextColor={styles.placeholderColor.color}
-            style={styles.input}
+            frameStyle={styles.input}
+            inputStyle={styles.inputText}
             testID="instruction-template-description"
           />
         </View>
         <View style={styles.field}>
           <Text style={styles.fieldLabel}>指令内容</Text>
-          <TextInput
+          <FormTextInput
             value={draft.content}
             onChangeText={(content) => updateDraft({ content })}
             placeholder={t("settings.project.instructionTemplates.contentPlaceholder")}
             placeholderTextColor={styles.placeholderColor.color}
-            style={styles.contentInput}
+            frameStyle={styles.contentInput}
+            inputStyle={styles.contentInputText}
             multiline
             textAlignVertical="top"
             testID="instruction-template-content"
@@ -401,6 +408,7 @@ export function InstructionTemplateEditorPage({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   entryRow: {
     minHeight: 76,
     gap: theme.spacing[3],
@@ -478,8 +486,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
   input: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
     paddingVertical: theme.spacing[3],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
@@ -487,15 +493,21 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
   },
-  contentInput: {
-    minHeight: 260,
+  inputText: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+  },
+  contentInput: {
+    minHeight: 260,
     padding: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
+  },
+  contentInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
   },
   placeholderColor: {
     color: theme.colors.foregroundMuted,

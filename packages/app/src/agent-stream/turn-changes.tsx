@@ -1,6 +1,6 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { ChevronDown, ChevronUp, FileDiff, Undo2 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
@@ -225,6 +225,15 @@ const TurnRepositoryChanges = memo(function TurnRepositoryChanges({
   const reviewTurn = useCallback(() => onReview(cwd), [cwd, onReview]);
   const toggleExpanded = useCallback(() => setExpanded((current) => !current), []);
   const expandedAccessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const expandIcon = useMemo(
+    () =>
+      expanded ? (
+        <ThemedChevronUp size={16} uniProps={mutedIconMapping} />
+      ) : (
+        <ThemedChevronDown size={16} uniProps={mutedIconMapping} />
+      ),
+    [expanded],
+  );
 
   if (turnFiles.length === 0) {
     return null;
@@ -270,24 +279,20 @@ const TurnRepositoryChanges = memo(function TurnRepositoryChanges({
         ))}
       </View>
       {hiddenFileCount > 0 || expanded ? (
-        <Pressable
+        <Button
+          variant="ghost"
+          size="sm"
           accessibilityRole="button"
           accessibilityState={expandedAccessibilityState}
           onPress={toggleExpanded}
           style={styles.expandButton}
+          trailing={expandIcon}
           testID="turn-changes-expand"
         >
-          <Text style={styles.expandText}>
-            {expanded
-              ? t("agentStream.changes.showLess")
-              : t("agentStream.changes.showMore", { count: hiddenFileCount })}
-          </Text>
-          {expanded ? (
-            <ThemedChevronUp size={16} uniProps={mutedIconMapping} />
-          ) : (
-            <ThemedChevronDown size={16} uniProps={mutedIconMapping} />
-          )}
-        </Pressable>
+          {expanded
+            ? t("agentStream.changes.showLess")
+            : t("agentStream.changes.showMore", { count: hiddenFileCount })}
+        </Button>
       ) : null}
     </View>
   );

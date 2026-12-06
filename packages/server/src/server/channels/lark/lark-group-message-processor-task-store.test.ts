@@ -26,10 +26,10 @@ const rawMessage = {
   mentions: [{ id: { open_id: "ou_sender" } }],
 };
 
-function setup() {
+async function setup() {
   const home = mkdtempSync(path.join(os.tmpdir(), "paseo-group-raw-"));
   homes.push(home);
-  return { home, store: new LarkGroupMessageProcessorTaskStore(home) };
+  return { home, store: await LarkGroupMessageProcessorTaskStore.open(home) };
 }
 
 afterEach(() => {
@@ -37,25 +37,25 @@ afterEach(() => {
 });
 
 describe("LarkGroupMessageProcessorTaskStore raw message", () => {
-  it("preserves original card JSON on disk and across reload without replacing the text", () => {
-    const { home, store } = setup();
-    const task = store.enqueue({ ...input, rawMessage }, now);
+  it("preserves original card JSON on disk and across reload without replacing the text", async () => {
+    const { home, store } = await setup();
+    const task = await store.enqueue({ ...input, rawMessage }, now);
     expect(task).toMatchObject({ content: input.content, rawMessage });
     expect(
       JSON.parse(readFileSync(path.join(home, "channels/lark-group-processor-tasks.json"), "utf8"))
         .tasks[0].rawMessage,
     ).toEqual(rawMessage);
-    expect(new LarkGroupMessageProcessorTaskStore(home).get(task.id)?.rawMessage).toEqual(
+    expect((await LarkGroupMessageProcessorTaskStore.open(home)).get(task.id)?.rawMessage).toEqual(
       rawMessage,
     );
     task.rawMessage!.content = "changed by reader";
     expect(store.get(task.id)?.rawMessage).toEqual(rawMessage);
   });
 
-  it("preserves JSON when recording a later failure for the same message", () => {
-    const { store } = setup();
-    const task = store.enqueue({ ...input, rawMessage }, now);
-    const failure = store.recordOperationalFailure(
+  it("preserves JSON when recording a later failure for the same message", async () => {
+    const { store } = await setup();
+    const task = await store.enqueue({ ...input, rawMessage }, now);
+    const failure = await store.recordOperationalFailure(
       { ...input, stage: "processing", error: "failed" },
       now,
     );
@@ -63,14 +63,14 @@ describe("LarkGroupMessageProcessorTaskStore raw message", () => {
     expect(failure.rawMessage).toEqual(rawMessage);
   });
 
-  it("stores the original message on a newly recorded failure and keeps legacy tasks readable", () => {
-    const { home, store } = setup();
-    const failure = store.recordOperationalFailure(
+  it("stores the original message on a newly recorded failure and keeps legacy tasks readable", async () => {
+    const { home, store } = await setup();
+    const failure = await store.recordOperationalFailure(
       { ...input, rawMessage, stage: "context", error: "failed" },
       now,
     );
-    const legacy = store.enqueue({ ...input, messageId: "om_legacy" }, now);
-    const reloaded = new LarkGroupMessageProcessorTaskStore(home);
+    const legacy = await store.enqueue({ ...input, messageId: "om_legacy" }, now);
+    const reloaded = await LarkGroupMessageProcessorTaskStore.open(home);
     expect(reloaded.get(failure.id)?.rawMessage).toEqual(rawMessage);
     expect(reloaded.get(legacy.id)?.rawMessage).toBeUndefined();
   });

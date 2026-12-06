@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   PERMISSION_LAYER_IDS,
@@ -16,6 +16,7 @@ import {
   parseHttpsInspectionFailureReason,
   SecurityHttpRequestContentSchema,
 } from "@getpaseo/protocol/security/request-history-rpc-schemas";
+import { runAuditFileOperation } from "./audit-file-operations.js";
 
 const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_MAX_ENTRIES = 20_000;
@@ -315,11 +316,10 @@ export class SecurityRequestHistoryStore {
     this.maxContentBytes = options.maxContentBytes ?? DEFAULT_MAX_CONTENT_BYTES;
     this.now = options.now ?? (() => new Date());
     this.idFactory = options.idFactory ?? randomUUID;
-    mkdirSync(this.directory, { recursive: true });
   }
 
   public async appendExternalProxy(input: AppendExternalProxyHistoryInput): Promise<void> {
-    this.append("external_proxy", {
+    await this.append("external_proxy", {
       id: this.idFactory(),
       timestamp: this.now().toISOString(),
       projectId: input.projectId,
@@ -340,7 +340,7 @@ export class SecurityRequestHistoryStore {
   }
 
   public async appendToolAudit(input: AppendToolAuditHistoryInput): Promise<void> {
-    this.append("tool_audit", {
+    await this.append("tool_audit", {
       id: this.idFactory(),
       timestamp: this.now().toISOString(),
       projectId: input.projectId,
@@ -363,76 +363,87 @@ export class SecurityRequestHistoryStore {
     });
   }
 
-  public list(input: SecurityRequestHistoryQuery): SecurityRequestHistoryPage {
-    const entries = this.loadAndMaintain(input.kind);
-    const fromTime = input.fromTimestamp ? Date.parse(input.fromTimestamp) : null;
-    const toTime = input.toTimestamp ? Date.parse(input.toTimestamp) : null;
-    const normalizedQuery = input.query?.trim().toLowerCase() ?? "";
-    const filtered = entries
-      .flatMap((entry) => (entry.record ? [entry.record] : []))
-      .filter((record) => input.scope === "global" || record.projectId === input.projectId)
-      .filter((record) => !input.projectId || record.projectId === input.projectId)
-      .filter((record) => !input.workspaceId || record.workspaceId === input.workspaceId)
-      .filter((record) => fromTime === null || Date.parse(record.timestamp) >= fromTime)
-      .filter((record) => toTime === null || Date.parse(record.timestamp) <= toTime)
-      .filter(
-        (record) =>
-          normalizedQuery.length === 0 ||
-          requestTypeSearchText(record.requestType).toLowerCase().includes(normalizedQuery) ||
-          (input.view !== "types" &&
-            parseHttpsInspectionFailureReason(record.reason) !== null &&
-            `https 解密失败 ${record.reason}`.toLowerCase().includes(normalizedQuery)),
-      )
-      .toReversed();
-    const limit = Math.min(200, Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE));
-    if (input.view === "types") {
-      const summaries = this.summarize(filtered);
+  public list(input: SecurityRequestHistoryQuery): Promise<SecurityRequestHistoryPage> {
+    return runAuditFileOperation(this.filePath(input.kind), async () => {
+      const entries = await this.loadAndMaintain(input.kind);
+      const fromTime = input.fromTimestamp ? Date.parse(input.fromTimestamp) : null;
+      const toTime = input.toTimestamp ? Date.parse(input.toTimestamp) : null;
+      const normalizedQuery = input.query?.trim().toLowerCase() ?? "";
+      const filtered = entries
+        .flatMap((entry) => (entry.record ? [entry.record] : []))
+        .filter((record) => input.scope === "global" || record.projectId === input.projectId)
+        .filter((record) => !input.projectId || record.projectId === input.projectId)
+        .filter((record) => !input.workspaceId || record.workspaceId === input.workspaceId)
+        .filter((record) => fromTime === null || Date.parse(record.timestamp) >= fromTime)
+        .filter((record) => toTime === null || Date.parse(record.timestamp) <= toTime)
+        .filter(
+          (record) =>
+            normalizedQuery.length === 0 ||
+            requestTypeSearchText(record.requestType).toLowerCase().includes(normalizedQuery) ||
+            (input.view !== "types" &&
+              parseHttpsInspectionFailureReason(record.reason) !== null &&
+              `https 解密失败 ${record.reason}`.toLowerCase().includes(normalizedQuery)),
+        )
+        .toReversed();
+      const limit = Math.min(200, Math.max(1, input.limit ?? DEFAULT_PAGE_SIZE));
+      if (input.view === "types") {
+        const summaries = this.summarize(filtered);
+        const cursorIndex = input.cursor
+          ? summaries.findIndex(
+              (summary) => requestTypeCursor(summary.requestType) === input.cursor,
+            )
+          : -1;
+        const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
+        const pageSummaries = summaries.slice(start, start + limit);
+        const hasMore = start + limit < summaries.length;
+        const lastSummary = pageSummaries.at(-1);
+        return {
+          records: [],
+          summaries: pageSummaries,
+          nextCursor: hasMore && lastSummary ? requestTypeCursor(lastSummary.requestType) : null,
+          retentionDays: this.retentionDays,
+        };
+      }
       const cursorIndex = input.cursor
-        ? summaries.findIndex((summary) => requestTypeCursor(summary.requestType) === input.cursor)
+        ? filtered.findIndex((record) => record.id === input.cursor)
         : -1;
       const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
-      const pageSummaries = summaries.slice(start, start + limit);
-      const hasMore = start + limit < summaries.length;
-      const lastSummary = pageSummaries.at(-1);
+      const records = filtered.slice(start, start + limit);
+      const hasMore = start + limit < filtered.length;
       return {
-        records: [],
-        summaries: pageSummaries,
-        nextCursor: hasMore && lastSummary ? requestTypeCursor(lastSummary.requestType) : null,
+        records,
+        summaries: input.view === "history" ? [] : this.summarize(filtered),
+        nextCursor: hasMore ? (records.at(-1)?.id ?? null) : null,
         retentionDays: this.retentionDays,
       };
-    }
-    const cursorIndex = input.cursor
-      ? filtered.findIndex((record) => record.id === input.cursor)
-      : -1;
-    const start = cursorIndex >= 0 ? cursorIndex + 1 : 0;
-    const records = filtered.slice(start, start + limit);
-    const hasMore = start + limit < filtered.length;
-    return {
-      records,
-      summaries: input.view === "history" ? [] : this.summarize(filtered),
-      nextCursor: hasMore ? (records.at(-1)?.id ?? null) : null,
-      retentionDays: this.retentionDays,
-    };
-  }
-
-  public delete(input: SecurityRequestHistoryDeleteInput): { deletedCount: number } {
-    const entries = this.loadAndMaintain(input.kind);
-    const ids = new Set(input.recordIds);
-    let deletedCount = 0;
-    const retained = entries.filter((entry) => {
-      if (!entry.record || !ids.has(entry.record.id)) return true;
-      if (input.scope === "project" && entry.record.projectId !== input.projectId) return true;
-      deletedCount += 1;
-      return false;
     });
-    if (deletedCount > 0) this.write(input.kind, retained);
-    return { deletedCount };
   }
 
-  private append(kind: SecurityRequestHistoryKind, record: SecurityRequestHistoryRecord): void {
-    const entries = this.load(kind);
-    entries.push({ raw: record, record, requiresRewrite: false, discard: false });
-    this.write(kind, this.retain(entries));
+  public delete(input: SecurityRequestHistoryDeleteInput): Promise<{ deletedCount: number }> {
+    return runAuditFileOperation(this.filePath(input.kind), async () => {
+      const entries = await this.loadAndMaintain(input.kind);
+      const ids = new Set(input.recordIds);
+      let deletedCount = 0;
+      const retained = entries.filter((entry) => {
+        if (!entry.record || !ids.has(entry.record.id)) return true;
+        if (input.scope === "project" && entry.record.projectId !== input.projectId) return true;
+        deletedCount += 1;
+        return false;
+      });
+      if (deletedCount > 0) await this.write(input.kind, retained);
+      return { deletedCount };
+    });
+  }
+
+  private append(
+    kind: SecurityRequestHistoryKind,
+    record: SecurityRequestHistoryRecord,
+  ): Promise<void> {
+    return runAuditFileOperation(this.filePath(kind), async () => {
+      const entries = await this.load(kind);
+      entries.push({ raw: record, record, requiresRewrite: false, discard: false });
+      await this.write(kind, this.retain(entries));
+    });
   }
 
   private summarize(
@@ -467,10 +478,16 @@ export class SecurityRequestHistoryStore {
     );
   }
 
-  private load(kind: SecurityRequestHistoryKind): StoredEntry[] {
+  private async load(kind: SecurityRequestHistoryKind): Promise<StoredEntry[]> {
     const filePath = this.filePath(kind);
-    if (!existsSync(filePath)) return [];
-    return readFileSync(filePath, "utf8")
+    let contents: string;
+    try {
+      contents = await readFile(filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    return contents
       .split("\n")
       .filter(Boolean)
       .flatMap((line, index): StoredEntry[] => {
@@ -511,12 +528,12 @@ export class SecurityRequestHistoryStore {
       });
   }
 
-  private loadAndMaintain(kind: SecurityRequestHistoryKind): StoredEntry[] {
-    const entries = this.load(kind);
+  private async loadAndMaintain(kind: SecurityRequestHistoryKind): Promise<StoredEntry[]> {
+    const entries = await this.load(kind);
     const retained = this.retain(entries);
     const needsRewrite =
       retained.length !== entries.length || retained.some((entry) => entry.requiresRewrite);
-    if (needsRewrite && existsSync(this.filePath(kind))) this.write(kind, retained);
+    if (needsRewrite) await this.write(kind, retained);
     return retained;
   }
 
@@ -545,14 +562,18 @@ export class SecurityRequestHistoryStore {
     });
   }
 
-  private write(kind: SecurityRequestHistoryKind, entries: readonly StoredEntry[]): void {
+  private async write(
+    kind: SecurityRequestHistoryKind,
+    entries: readonly StoredEntry[],
+  ): Promise<void> {
     const filePath = this.filePath(kind);
     const temporaryPath = `${filePath}.tmp`;
     const lines = entries.map((entry) => JSON.stringify(entry.record ?? entry.raw));
-    writeFileSync(temporaryPath, lines.join("\n") + (lines.length > 0 ? "\n" : ""), {
+    await mkdir(this.directory, { recursive: true });
+    await writeFile(temporaryPath, lines.join("\n") + (lines.length > 0 ? "\n" : ""), {
       encoding: "utf8",
       mode: 0o600,
     });
-    renameSync(temporaryPath, filePath);
+    await rename(temporaryPath, filePath);
   }
 }

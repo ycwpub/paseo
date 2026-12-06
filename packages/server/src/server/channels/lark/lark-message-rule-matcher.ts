@@ -28,19 +28,19 @@ function testMessageRegex(pattern: string, text: string): boolean {
   }
 }
 
-function testStaticMessageRule(
+async function testStaticMessageRule(
   rule: Exclude<LarkSubstituteMessageRule, { type: "ai" }>,
   messageText: string,
   python: LarkPythonPredicate,
   rawMessage?: Record<string, unknown>,
-): boolean {
+): Promise<boolean> {
   const text = resolveLarkMessageRuleInput({ input: rule.input, text: messageText, rawMessage });
   if (text === null) return false;
   switch (rule.type) {
     case "regex":
       return testMessageRegex(rule.pattern, text);
     case "python":
-      return python(rule.script, text, {
+      return await python(rule.script, text, {
         message: rawMessage,
         messageText,
       });
@@ -55,13 +55,13 @@ function testStaticMessageRule(
   }
 }
 
-export function evaluateLarkMessageRules(
+export async function evaluateLarkMessageRules(
   allow: readonly LarkSubstituteMessageRule[],
   deny: readonly LarkSubstituteMessageRule[],
   text: string,
   python: LarkPythonPredicate = evaluateLarkPythonPredicate,
   rawMessage?: Record<string, unknown>,
-): LarkMessageRuleEvaluation {
+): Promise<LarkMessageRuleEvaluation> {
   const aiAllowRules: string[] = [];
   const aiDenyRules: string[] = [];
   let staticAllow = false;
@@ -70,14 +70,14 @@ export function evaluateLarkMessageRules(
     if (rule.type === "ai") {
       aiDenyRules.push(rule.description);
     } else {
-      staticDeny ||= testStaticMessageRule(rule, text, python, rawMessage);
+      staticDeny ||= await testStaticMessageRule(rule, text, python, rawMessage);
     }
   }
   for (const rule of allow) {
     if (rule.type === "ai") {
       aiAllowRules.push(rule.description);
     } else {
-      staticAllow ||= testStaticMessageRule(rule, text, python, rawMessage);
+      staticAllow ||= await testStaticMessageRule(rule, text, python, rawMessage);
     }
   }
   return { aiAllowRules, aiDenyRules, staticAllow, staticDeny, allowExists: allow.length > 0 };
@@ -166,13 +166,13 @@ function isBotSender(event: NormalizedLarkMessageEvent): boolean {
   return senderType === "app" || senderType === "bot";
 }
 
-function matchesUserRule(
+async function matchesUserRule(
   rule: LarkSubstituteAudienceUserRule,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
-): boolean {
+): Promise<boolean> {
   const botSender = isBotSender(event);
   if (rule.type === "all") return true;
   if (rule.type === "all_bots") return botSender;
@@ -186,7 +186,7 @@ function matchesUserRule(
   if (rule.type === "all_users") return true;
   if (rule.type === "user_open_id") return rule.openId === event.openId;
   if (rule.type === "python") {
-    return python(rule.script, event.openId ?? "", {
+    return await python(rule.script, event.openId ?? "", {
       message: event.rawMessage,
       messageText: event.text,
     });
@@ -201,13 +201,13 @@ function matchesUserRule(
   );
 }
 
-function matchesConversationRule(
+async function matchesConversationRule(
   rule: Exclude<LarkSubstituteAudienceConversationRule, { type: "group_ai_category" }>,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
-): boolean {
+): Promise<boolean> {
   const group = isGroup(event);
   if (rule.type === "all") return true;
   if (rule.type === "bot") return isBotSender(event);
@@ -215,7 +215,7 @@ function matchesConversationRule(
   if (!group) return false;
   if (rule.type === "all_groups") return true;
   if (rule.type === "python") {
-    return python(rule.script, event.chatId, {
+    return await python(rule.script, event.chatId, {
       message: event.rawMessage,
       messageText: event.text,
     });
@@ -236,14 +236,17 @@ function matchesConversationRule(
   }
 }
 
-function matchesRuleGroupUser(
+async function matchesRuleGroupUser(
   group: LarkSubstituteAudienceRuleGroup,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
-): boolean {
-  return group.userRules.some((rule) => matchesUserRule(rule, event, directory, appId, python));
+): Promise<boolean> {
+  for (const rule of group.userRules) {
+    if (await matchesUserRule(rule, event, directory, appId, python)) return true;
+  }
+  return false;
 }
 
 function isGroup(event: NormalizedLarkMessageEvent): boolean {
@@ -255,21 +258,23 @@ interface AudienceGroupEvaluation {
   aiRules: string[];
 }
 
-function evaluateRuleGroupConversation(
+async function evaluateRuleGroupConversation(
   group: LarkSubstituteAudienceRuleGroup,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
-): AudienceGroupEvaluation {
-  const staticMatch = group.conversationRules
-    .filter(
-      (
-        rule,
-      ): rule is Exclude<LarkSubstituteAudienceConversationRule, { type: "group_ai_category" }> =>
-        rule.type !== "group_ai_category",
-    )
-    .some((rule) => matchesConversationRule(rule, event, directory, appId, python));
+): Promise<AudienceGroupEvaluation> {
+  let staticMatch = false;
+  for (const rule of group.conversationRules) {
+    if (
+      rule.type !== "group_ai_category" &&
+      (await matchesConversationRule(rule, event, directory, appId, python))
+    ) {
+      staticMatch = true;
+      break;
+    }
+  }
   const aiRules = isGroup(event)
     ? group.conversationRules.flatMap((rule) =>
         rule.type === "group_ai_category" ? [rule.description] : [],
@@ -278,25 +283,31 @@ function evaluateRuleGroupConversation(
   return { staticMatch, aiRules };
 }
 
-function evaluateRuleGroups(
+async function evaluateRuleGroups(
   groups: readonly LarkSubstituteAudienceRuleGroup[],
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
-): { hasStaticMatch: boolean; aiRules: string[] } {
+): Promise<{ hasStaticMatch: boolean; aiRules: string[] }> {
   let hasStaticMatch = false;
   const aiRules: string[] = [];
   for (const group of groups) {
-    if (!matchesRuleGroupUser(group, event, directory, appId, python)) continue;
-    const conversation = evaluateRuleGroupConversation(group, event, directory, appId, python);
+    if (!(await matchesRuleGroupUser(group, event, directory, appId, python))) continue;
+    const conversation = await evaluateRuleGroupConversation(
+      group,
+      event,
+      directory,
+      appId,
+      python,
+    );
     hasStaticMatch ||= conversation.staticMatch;
     aiRules.push(...conversation.aiRules);
   }
   return { hasStaticMatch, aiRules };
 }
 
-export function evaluateLarkMessageAudienceRules(
+export async function evaluateLarkMessageAudienceRules(
   rules: {
     audienceAllowRuleGroups: readonly LarkSubstituteAudienceRuleGroup[];
     audienceDenyRuleGroups: readonly LarkSubstituteAudienceRuleGroup[];
@@ -305,12 +316,24 @@ export function evaluateLarkMessageAudienceRules(
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate = evaluateLarkPythonPredicate,
-): { passes: boolean; groupAllowRules: string[]; groupDenyRules: string[] } {
-  const deny = evaluateRuleGroups(rules.audienceDenyRuleGroups, event, directory, appId, python);
+): Promise<{ passes: boolean; groupAllowRules: string[]; groupDenyRules: string[] }> {
+  const deny = await evaluateRuleGroups(
+    rules.audienceDenyRuleGroups,
+    event,
+    directory,
+    appId,
+    python,
+  );
   if (deny.hasStaticMatch) {
     return { passes: false, groupAllowRules: [], groupDenyRules: [] };
   }
-  const allow = evaluateRuleGroups(rules.audienceAllowRuleGroups, event, directory, appId, python);
+  const allow = await evaluateRuleGroups(
+    rules.audienceAllowRuleGroups,
+    event,
+    directory,
+    appId,
+    python,
+  );
   if (!allow.hasStaticMatch && allow.aiRules.length === 0) {
     return { passes: false, groupAllowRules: [], groupDenyRules: [] };
   }

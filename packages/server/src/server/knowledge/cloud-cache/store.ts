@@ -1,4 +1,4 @@
-import { promises as fs, readFileSync } from "node:fs";
+import * as fs from "node:fs/promises";
 import { writeFileAtomic, writeJsonFileAtomic } from "../../atomic-file.js";
 import { isCloudDocumentContentValid } from "./content-integrity.js";
 import { resolveCloudDocumentCachePaths } from "./paths.js";
@@ -46,30 +46,10 @@ export class CloudDocumentCacheStore {
         metadata: { ...metadata, contentPath: paths.contentPath },
         content,
       };
-    } catch {
-      return null;
-    }
-  }
-
-  readSync(
-    target: CloudDocumentCacheTarget,
-  ): { metadata: CloudDocumentCacheMetadata; content: string } | null {
-    const paths = resolveCloudDocumentCachePaths(this.paseoHome, target);
-    try {
-      const metadata: unknown = JSON.parse(readFileSync(paths.metadataPath, "utf8"));
-      if (!isMetadata(metadata) || metadata.source !== target.source.trim()) {
+    } catch (error) {
+      if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT")
         return null;
-      }
-      const content = readFileSync(paths.contentPath, "utf8");
-      if (!isCloudDocumentContentValid(content, metadata.contentHash)) {
-        return null;
-      }
-      return {
-        metadata: { ...metadata, contentPath: paths.contentPath },
-        content,
-      };
-    } catch {
-      return null;
+      throw error;
     }
   }
 

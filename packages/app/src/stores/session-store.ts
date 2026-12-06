@@ -158,14 +158,15 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
 }
 
+function workspaceStatusEnteredAt(
+  value: WorkspaceDescriptorPayload["statusEnteredAt"],
+): Date | null {
+  return typeof value === "string" && value.length > 0 ? new Date(value) : null;
+}
+
 export function normalizeWorkspaceDescriptor(
   payload: WorkspaceDescriptorPayload,
 ): WorkspaceDescriptor {
-  const statusEnteredAtRaw = payload.statusEnteredAt;
-  const statusEnteredAt: Date | null =
-    typeof statusEnteredAtRaw === "string" && statusEnteredAtRaw.length > 0
-      ? new Date(statusEnteredAtRaw)
-      : null;
   return {
     // COMPAT(workspaceSortTimes): added in v0.13.0, remove after 2027-04-22.
     createdAt: payload.createdAt ? new Date(payload.createdAt) : null,
@@ -201,7 +202,7 @@ export function normalizeWorkspaceDescriptor(
     labels: payload.labels ?? [],
     metadata: payload.metadata ?? {},
     status: payload.status,
-    statusEnteredAt,
+    statusEnteredAt: workspaceStatusEnteredAt(payload.statusEnteredAt),
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),
@@ -457,7 +458,9 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
     hostname: serverInfo.hostname ?? null,
     version: serverInfo.version ?? null,
     ...(serverInfo.machineKind !== undefined ? { machineKind: serverInfo.machineKind } : {}),
-    ...(serverInfo.relayDeviceType !== undefined ? { relayDeviceType: serverInfo.relayDeviceType } : {}),
+    ...(serverInfo.relayDeviceType !== undefined
+      ? { relayDeviceType: serverInfo.relayDeviceType }
+      : {}),
     ...(serverInfo.desktopManaged !== undefined
       ? { desktopManaged: serverInfo.desktopManaged }
       : {}),
@@ -926,7 +929,9 @@ interface SessionStoreActions {
   // Hydration
   setQueuedMessages: (
     serverId: string,
-    value: SessionState["queuedMessages"] | ((previous: SessionState["queuedMessages"]) => SessionState["queuedMessages"]),
+    value:
+      | SessionState["queuedMessages"]
+      | ((previous: SessionState["queuedMessages"]) => SessionState["queuedMessages"]),
   ) => void;
   setHasHydratedAgents: (serverId: string, hydrated: boolean) => void;
   setHasHydratedWorkspaces: (serverId: string, hydrated: boolean) => void;
@@ -1977,8 +1982,12 @@ export const useSessionStore = create<SessionStore>()(
             }
           }
 
-          if (session.agents === nextAgents && !streamChanged &&
-              session.agentOverlays === projected.overlays && session.agentOverlayBases === projected.bases) {
+          if (
+            session.agents === nextAgents &&
+            !streamChanged &&
+            session.agentOverlays === projected.overlays &&
+            session.agentOverlayBases === projected.bases
+          ) {
             return prev;
           }
           return {
@@ -2367,7 +2376,8 @@ export const useSessionStore = create<SessionStore>()(
         set((previous) => {
           const session = previous.sessions[serverId];
           if (!session) return previous;
-          const queuedMessages = typeof value === "function" ? value(session.queuedMessages) : value;
+          const queuedMessages =
+            typeof value === "function" ? value(session.queuedMessages) : value;
           if (queuedMessages === session.queuedMessages) return previous;
           return {
             ...previous,

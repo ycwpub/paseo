@@ -112,7 +112,9 @@ describe("AgentShareSession", () => {
         },
       },
     ]);
-    expect(store.get("shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890")?.messages).toHaveLength(2);
+    expect(
+      (await store.get("shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890"))?.messages,
+    ).toHaveLength(2);
   });
 
   it("creates a share from persisted timeline rows when the live Agent is gone", async () => {

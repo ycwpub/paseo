@@ -100,7 +100,9 @@ export async function runDaemonHttpsTrustCommand(
 ): Promise<SingleResult<LocalHttpsTrust>> {
   return {
     type: "single",
-    data: await inspectLocalHttpsTrust(resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME })),
+    data: await inspectLocalHttpsTrust(
+      resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME }),
+    ),
     schema,
   };
 }

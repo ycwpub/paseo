@@ -550,6 +550,21 @@ function serializeProviderSwitchItem(
   };
 }
 
+function serializeAssistantMessageItem(
+  base: ReturnType<typeof timelineBase>,
+  item: Extract<StreamItem, { kind: "assistant_message" }>,
+): StoredTimelineItem | null {
+  // Display fragments lack the complete source text; restore them from the daemon instead.
+  if (item.blockGroupId !== undefined || item.blockIndex !== undefined) return null;
+  return {
+    ...base,
+    kind: item.kind,
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+    text: item.text,
+  };
+}
+
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
@@ -562,15 +577,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         text: item.text,
       };
     case "assistant_message":
-      // Display fragments lack the complete source text; restore them from the daemon instead.
-      if (item.blockGroupId !== undefined || item.blockIndex !== undefined) return null;
-      return {
-        ...base,
-        kind: item.kind,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
-        text: item.text,
-      };
+      return serializeAssistantMessageItem(base, item);
     case "thought":
       return {
         ...base,
@@ -689,6 +696,34 @@ function deserializeProviderSwitchItem(
   };
 }
 
+function deserializeToolCallItem(
+  base: ReturnType<typeof deserializeTimelineBase>,
+  item: Extract<StoredTimelineItem, { kind: "tool_call" }>,
+): StreamItem {
+  const tool = item.item;
+  if (tool.type !== "tool_call") {
+    throw new Error("Stored tool call contains a non-tool timeline item");
+  }
+  return {
+    ...base,
+    kind: item.kind,
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
+    payload: {
+      source: "agent",
+      data: {
+        provider: item.provider,
+        callId: tool.callId,
+        name: tool.name,
+        status: tool.status,
+        error: tool.error,
+        detail: tool.detail,
+        ...(tool.metadata ? { metadata: tool.metadata } : {}),
+        ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
+      },
+    },
+  };
+}
+
 function deserializeBuiltinTimelineItem(
   item: Exclude<StoredTimelineItem, { kind: "plugin" }>,
 ): StreamItem {
@@ -752,30 +787,8 @@ function deserializeBuiltinTimelineItem(
       };
     case "provider_switch":
       return deserializeProviderSwitchItem(base, item);
-    case "tool_call": {
-      const tool = item.item;
-      if (tool.type !== "tool_call") {
-        throw new Error("Stored tool call contains a non-tool timeline item");
-      }
-      return {
-        ...base,
-        kind: item.kind,
-        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
-        payload: {
-          source: "agent",
-          data: {
-            provider: item.provider,
-            callId: tool.callId,
-            name: tool.name,
-            status: tool.status,
-            error: tool.error,
-            detail: tool.detail,
-            ...(tool.metadata ? { metadata: tool.metadata } : {}),
-            ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
-          },
-        },
-      };
-    }
+    case "tool_call":
+      return deserializeToolCallItem(base, item);
   }
 }
 
@@ -958,6 +971,35 @@ function isTimelineItemStoredLosslessly(item: StreamItem): boolean {
   }
 }
 
+function timelineItemsCoverRange(
+  items: readonly StreamItem[],
+  range: NonNullable<CachedTimeline["range"]>,
+  startSeq: number,
+): boolean {
+  return (
+    items.every(
+      (item) =>
+        isTimelineItemStoredLosslessly(item) &&
+        item.timelineCursor?.epoch === range.epoch &&
+        item.timelineCursor.seq >= startSeq &&
+        item.timelineCursor.seq <= range.endSeq,
+    ) && items.some((item) => item.timelineCursor?.seq === range.endSeq)
+  );
+}
+
+function serializeUnsettledTurn(
+  turn: CachedTimeline["unsettledTurn"],
+): Pick<StoredTimeline, "unsettledTurn"> {
+  return turn
+    ? {
+        unsettledTurn: {
+          turnId: turn.turnId,
+          startedAt: turn.startedAt?.toISOString() ?? null,
+        },
+      }
+    : {};
+}
+
 function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
   const canonicalItems = timeline.items.filter(
     (item) => item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item),
@@ -981,14 +1023,7 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
     range.retainedRanges === undefined &&
     persistedStartSeq !== undefined &&
     items.length === selected.items.length &&
-    selected.items.every(
-      (item) =>
-        isTimelineItemStoredLosslessly(item) &&
-        item.timelineCursor?.epoch === range.epoch &&
-        item.timelineCursor.seq >= persistedStartSeq &&
-        item.timelineCursor.seq <= range.endSeq,
-    ) &&
-    selected.items.some((item) => item.timelineCursor?.seq === range.endSeq);
+    timelineItemsCoverRange(selected.items, range, persistedStartSeq);
   const persistedRange =
     canPersistCoverage && persistedStartSeq !== undefined
       ? {
@@ -1005,14 +1040,7 @@ function serializeTimeline(timeline: CachedTimeline): StoredTimeline | null {
     items,
     range: persistedRange,
     hasOlder: canPersistCoverage ? timeline.hasOlder || selected.startIndex > 0 : false,
-    ...(timeline.unsettledTurn
-      ? {
-          unsettledTurn: {
-            turnId: timeline.unsettledTurn.turnId,
-            startedAt: timeline.unsettledTurn.startedAt?.toISOString() ?? null,
-          },
-        }
-      : {}),
+    ...serializeUnsettledTurn(timeline.unsettledTurn),
   };
 }
 

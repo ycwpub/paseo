@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import React, { type ReactNode } from "react";
+import React from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { CloudKnowledgeCacheControl } from "./cloud-cache-control";
@@ -21,24 +21,6 @@ const cacheStatus = vi.hoisted(() => ({
     error: null,
     authIssue: null,
   },
-}));
-
-vi.mock("react-native", () => ({
-  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={testID}>{children}</div>
-  ),
-  Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
-  Pressable: ({
-    children,
-    accessibilityLabel,
-  }: {
-    children?: ReactNode;
-    accessibilityLabel?: string;
-  }) => (
-    <button type="button" aria-label={accessibilityLabel}>
-      {children}
-    </button>
-  ),
 }));
 
 vi.mock("@tanstack/react-query", () => ({

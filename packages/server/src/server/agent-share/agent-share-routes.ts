@@ -37,7 +37,7 @@ export async function createAgentShareHttpResponse(
   shareId: string,
   format: "html" | "image",
 ): Promise<AgentShareHttpResponse> {
-  const snapshot = store.get(shareId);
+  const snapshot = await store.get(shareId);
   if (!snapshot) {
     if (format === "html") {
       return {

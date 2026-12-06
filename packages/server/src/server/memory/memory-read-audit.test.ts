@@ -12,11 +12,11 @@ afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
 });
 
-function fixture(enabled = true) {
+async function fixture(enabled = true) {
   const home = mkdtempSync(path.join(tmpdir(), "memory-read-audit-"));
   homes.push(home);
-  const store = new PaseoMemoryStore({ paseoHome: home, logger: pino({ level: "silent" }) });
-  const detail = store.upsertExtractedMemory({
+  const store = await PaseoMemoryStore.open({ paseoHome: home, logger: pino({ level: "silent" }) });
+  const detail = await store.upsertExtractedMemory({
     title: "RPC evidence",
     category: "procedure",
     content: "SECRET_MEMORY_BODY",
@@ -30,7 +30,7 @@ function fixture(enabled = true) {
       { type: "assistant", id: "settlement" },
     ],
   });
-  const state = store.getState();
+  const state = await store.getState();
   const totalDocumentPath = path.join(home, "memory", "agent-indexes", "agent.md");
   const overview = state.overviewDocuments!.find((d) => d.scope.type === "assistant")!.path;
   const visibleDetail = detail.scopeDocuments!.find((d) => d.scope.type === "assistant")!.path;
@@ -68,8 +68,8 @@ function shell(command: string, output = "SECRET_MEMORY_BODY", exitCode = 0): Ag
 }
 
 describe("memory read audit", () => {
-  test("records actual completed reads of visible projections without bodies", () => {
-    const f = fixture();
+  test("records actual completed reads of visible projections without bodies", async () => {
+    const f = await fixture();
     f.audit.observe(read(f.totalDocumentPath));
     f.audit.observe(read(f.overview));
     f.audit.observe(read(path.relative(f.home, f.visibleDetail), "detail"));
@@ -84,8 +84,8 @@ describe("memory read audit", () => {
     expect(JSON.stringify(result)).not.toContain(f.detail.path);
   });
 
-  test("available paths, running calls, missing results and assistant claims are unobserved", () => {
-    const f = fixture();
+  test("available paths, running calls, missing results and assistant claims are unobserved", async () => {
+    const f = await fixture();
     f.audit.observe(read(f.visibleDetail, "pending", "running"));
     f.audit.observe({
       ...read(f.visibleDetail, "empty"),
@@ -95,8 +95,8 @@ describe("memory read audit", () => {
     expect(f.audit.finish({ outcome: "completed" }).status).toBe("not_observed");
   });
 
-  test("recognizes only literal single-file cat commands with successful nonempty output", () => {
-    const f = fixture();
+  test("recognizes only literal single-file cat commands with successful nonempty output", async () => {
+    const f = await fixture();
     for (const command of [
       `cat '${f.visibleDetail}' | head`,
       `cat '${f.visibleDetail}'; false`,
@@ -112,8 +112,8 @@ describe("memory read audit", () => {
     expect(f.audit.finish({ outcome: "completed" }).memoryIds).toEqual([f.detail.id]);
   });
 
-  test("distinguishes off, empty visibility, overview checks and read failures", () => {
-    const f = fixture(false);
+  test("distinguishes off, empty visibility, overview checks and read failures", async () => {
+    const f = await fixture(false);
     f.audit.observe(read(f.visibleDetail));
     expect(f.audit.finish({ outcome: "completed" }).status).toBe("disabled");
     const empty = new MemoryReadAudit({
@@ -125,12 +125,12 @@ describe("memory read audit", () => {
       totalDocumentPath: f.totalDocumentPath,
     });
     expect(empty.finish({ outcome: "completed" }).status).toBe("no_visible_memory");
-    const checked = fixture();
+    const checked = await fixture();
     checked.audit.observe(read(checked.totalDocumentPath));
     expect(checked.audit.finish({ outcome: "completed" }).status).toBe("not_observed");
     checked.audit.observe(read(checked.overview));
     expect(checked.audit.finish({ outcome: "completed" }).status).toBe("overview_checked");
-    const failed = fixture();
+    const failed = await fixture();
     failed.audit.observe(read(failed.visibleDetail, "failed", "failed"));
     expect(failed.audit.finish({ outcome: "failed" })).toMatchObject({
       status: "read_failed",
@@ -139,14 +139,14 @@ describe("memory read audit", () => {
     });
   });
 
-  test("excludes expired details even when their files are still on disk", () => {
-    const f = fixture();
-    f.store.update({ detailEdits: [{ id: f.detail.id, status: "expired" }] });
+  test("excludes expired details even when their files are still on disk", async () => {
+    const f = await fixture();
+    await f.store.update({ detailEdits: [{ id: f.detail.id, status: "expired" }] });
     const audit = new MemoryReadAudit({
       agentId: "agent",
       cwd: f.home,
       enabled: true,
-      state: f.store.getState(),
+      state: await f.store.getState(),
       scopes: [{ type: "assistant", id: "settlement" }],
       totalDocumentPath: f.totalDocumentPath,
     });
@@ -154,18 +154,18 @@ describe("memory read audit", () => {
     expect(audit.finish({ outcome: "completed" }).memoryIds).toEqual([]);
   });
 
-  test("persists private bounded audits across restarts with age-based retention", () => {
-    const f = fixture();
+  test("persists private bounded audits across restarts with age-based retention", async () => {
+    const f = await fixture();
     f.audit.observe(read(f.visibleDetail));
     const record = f.audit.finish({ outcome: "completed", turnId: "one" });
     const disk = new MemoryReadAuditStore(f.home);
-    for (let i = 0; i < 505; i++) disk.append({ ...record, id: `record-${i}` });
+    for (let i = 0; i < 505; i++) await disk.append({ ...record, id: `record-${i}` });
     const auditsPath = path.join(f.home, "memory", "read-audits", "recent.json");
     const records = JSON.parse(readFileSync(auditsPath, "utf8"));
     expect(records).toHaveLength(500);
     expect(records[0].id).toBe("record-5");
     expect(statSync(auditsPath).mode & 0o777).toBe(0o600);
-    new MemoryReadAuditStore(f.home).append({
+    await new MemoryReadAuditStore(f.home).append({
       ...record,
       id: "stale",
       createdAt: "2000-01-01T00:00:00.000Z",
@@ -175,8 +175,8 @@ describe("memory read audit", () => {
     expect(persisted).not.toContain("SECRET");
   });
 
-  test("bounds per-turn call tracking without retaining arbitrary tool events", () => {
-    const f = fixture();
+  test("bounds per-turn call tracking without retaining arbitrary tool events", async () => {
+    const f = await fixture();
     for (let index = 0; index < 520; index++) {
       f.audit.observe(read(f.visibleDetail, `call-${index}`));
     }
@@ -186,12 +186,12 @@ describe("memory read audit", () => {
     });
   });
 
-  test("bounds persisted audit bytes as well as record count", () => {
-    const f = fixture();
+  test("bounds persisted audit bytes as well as record count", async () => {
+    const f = await fixture();
     const disk = new MemoryReadAuditStore(f.home);
     const record = f.audit.finish({ outcome: "completed" });
     for (let index = 0; index < 30; index++) {
-      disk.append({
+      await disk.append({
         ...record,
         id: `large-${index}`,
         overviewPaths: Array.from({ length: 128 }, (_, i) => `${i}/${"x".repeat(1000)}`),

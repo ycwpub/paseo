@@ -137,7 +137,8 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
 import { buildProviderCommand } from "@/utils/provider-command-templates";
-import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
+import { generateDraftId } from "@/stores/draft-keys";
+import { resolveFocusedDraftIdentity } from "./focused-draft-identity";
 import { useDraftStore } from "@/stores/draft-store";
 import { resolveReplaceableWorkspaceDraftTabId } from "@/screens/workspace/workspace-replaceable-draft";
 import { resolveWorkspaceRouteId } from "@/utils/workspace-identity";
@@ -1489,15 +1490,10 @@ function WorkspaceScreenContent({
     () => uiTabs.find((tab) => tab.tabId === focusedPaneTabState.activeTabId) ?? null,
     [uiTabs, focusedPaneTabState.activeTabId],
   );
-  const focusedDraftId =
-    focusedDraftTab?.target.kind === "draft" ? focusedDraftTab.target.draftId : null;
-  const focusedDraftKey = focusedDraftId
-    ? buildDraftStoreKey({
-        serverId: normalizedServerId,
-        agentId: "",
-        draftId: focusedDraftId,
-      })
-    : null;
+  const { id: focusedDraftId, key: focusedDraftKey } = resolveFocusedDraftIdentity(
+    focusedDraftTab,
+    normalizedServerId,
+  );
   const focusedDraftRecord = useDraftStore((state) =>
     focusedDraftKey ? state.drafts[focusedDraftKey] : undefined,
   );

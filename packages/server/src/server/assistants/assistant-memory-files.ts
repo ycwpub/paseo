@@ -1,7 +1,7 @@
-import { rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import type { AssistantMemoryFiles } from "@getpaseo/protocol/messages";
-import { writePrivateFileAtomicSync } from "../private-files.js";
+import { writePrivateFileAtomic } from "../private-files.js";
 
 const MEMORY_DETAIL_CHUNK_TARGET_CHARS = 4_000;
 const MEMORY_SUMMARY_MAX_HEADINGS = 12;
@@ -56,14 +56,20 @@ function assistantMemoryDirectory(paseoHome: string, assistantId: string): strin
   return path.join(paseoHome, "assistants", sanitizePathSegment(assistantId), "memory");
 }
 
-export function removeAssistantMemoryFiles(paseoHome: string, assistantId: string): void {
-  rmSync(assistantMemoryDirectory(paseoHome, assistantId), { recursive: true, force: true });
+export async function removeAssistantMemoryFiles(
+  paseoHome: string,
+  assistantId: string,
+): Promise<void> {
+  await rm(assistantMemoryDirectory(paseoHome, assistantId), { recursive: true, force: true });
 }
 
-export function removeAssistantMemorySourceFiles(paseoHome: string, assistantId: string): void {
+export async function removeAssistantMemorySourceFiles(
+  paseoHome: string,
+  assistantId: string,
+): Promise<void> {
   const memoryDirectory = assistantMemoryDirectory(paseoHome, assistantId);
-  rmSync(path.join(memoryDirectory, "summary.md"), { force: true });
-  rmSync(path.join(memoryDirectory, "details"), { recursive: true, force: true });
+  await rm(path.join(memoryDirectory, "summary.md"), { force: true });
+  await rm(path.join(memoryDirectory, "details"), { recursive: true, force: true });
 }
 
 function truncateSingleLine(value: string, maxChars: number): string {
@@ -485,50 +491,52 @@ function buildMemorySummary(input: {
     .join("\n\n");
 }
 
-export function materializeAssistantMemoryFiles(input: {
+export async function materializeAssistantMemoryFiles(input: {
   paseoHome: string;
   assistantId: string;
   memoryEnabled: boolean;
   memory: string;
-}): MaterializedAssistantMemoryFiles {
+}): Promise<MaterializedAssistantMemoryFiles> {
   const memoryDirectory = assistantMemoryDirectory(input.paseoHome, input.assistantId);
   const normalizedMemory = normalizeMemory(input.memory);
   if (!input.memoryEnabled || normalizedMemory.length === 0) {
-    removeAssistantMemoryFiles(input.paseoHome, input.assistantId);
+    await removeAssistantMemoryFiles(input.paseoHome, input.assistantId);
     return emptyMemoryFiles();
   }
 
-  removeAssistantMemorySourceFiles(input.paseoHome, input.assistantId);
+  await removeAssistantMemorySourceFiles(input.paseoHome, input.assistantId);
   const detailsDirectory = path.join(memoryDirectory, "details");
   const summaryPath = path.join(memoryDirectory, "summary.md");
   const chunks = splitMemoryIntoChunks(normalizedMemory);
-  const detailFiles = chunks.map((chunk, index) => {
-    const filePath = path.join(detailsDirectory, `${chunk.id}.md`);
-    const detailBody = stripRedundantLeadingChunkHeading(chunk.content, chunk.title);
-    const fileContent = [
-      `# ${chunk.title}`,
-      `Assistant ID: ${input.assistantId}`,
-      `Detail ID: ${chunk.id}`,
-      `Chunk: ${index + 1}/${chunks.length}`,
-      "---",
-      detailBody,
-    ].join("\n\n");
-    writePrivateFileAtomicSync(filePath, fileContent);
-    return {
-      id: chunk.id,
-      title: chunk.title,
-      path: filePath,
-      charCount: detailBody.length,
-      content: fileContent,
-    };
-  });
+  const detailFiles = await Promise.all(
+    chunks.map(async (chunk, index) => {
+      const filePath = path.join(detailsDirectory, `${chunk.id}.md`);
+      const detailBody = stripRedundantLeadingChunkHeading(chunk.content, chunk.title);
+      const fileContent = [
+        `# ${chunk.title}`,
+        `Assistant ID: ${input.assistantId}`,
+        `Detail ID: ${chunk.id}`,
+        `Chunk: ${index + 1}/${chunks.length}`,
+        "---",
+        detailBody,
+      ].join("\n\n");
+      await writePrivateFileAtomic(filePath, fileContent);
+      return {
+        id: chunk.id,
+        title: chunk.title,
+        path: filePath,
+        charCount: detailBody.length,
+        content: fileContent,
+      };
+    }),
+  );
   const memorySummary = buildMemorySummary({
     assistantId: input.assistantId,
     memory: normalizedMemory,
     summaryPath,
     detailFiles,
   });
-  writePrivateFileAtomicSync(summaryPath, memorySummary);
+  await writePrivateFileAtomic(summaryPath, memorySummary);
 
   return {
     memorySummary,
@@ -539,18 +547,18 @@ export function materializeAssistantMemoryFiles(input: {
   };
 }
 
-export function applyAssistantMemoryFileEdits(input: {
+export async function applyAssistantMemoryFileEdits(input: {
   memorySummary: string;
   memoryFiles: AssistantMemoryFiles;
   summaryContent?: string;
   detailFileEdits?: AssistantMemoryDetailFileEdit[];
-}): MaterializedAssistantMemoryFiles {
+}): Promise<MaterializedAssistantMemoryFiles> {
   const summaryContent =
     input.summaryContent === undefined
       ? input.memorySummary
       : normalizeEditedMemoryFileContent(input.summaryContent);
   if (input.memoryFiles.summaryPath) {
-    writePrivateFileAtomicSync(input.memoryFiles.summaryPath, summaryContent);
+    await writePrivateFileAtomic(input.memoryFiles.summaryPath, summaryContent);
   }
 
   const detailEdits = new Map(
@@ -560,23 +568,25 @@ export function applyAssistantMemoryFileEdits(input: {
     ]),
   );
   const unknownDetailIds = new Set(detailEdits.keys());
-  const detailFiles = input.memoryFiles.detailFiles.map((file, index) => {
-    if (!detailEdits.has(file.id)) {
-      if (file.path && file.content !== undefined) {
-        writePrivateFileAtomicSync(file.path, file.content);
+  const detailFiles = await Promise.all(
+    input.memoryFiles.detailFiles.map(async (file, index) => {
+      if (!detailEdits.has(file.id)) {
+        if (file.path && file.content !== undefined) {
+          await writePrivateFileAtomic(file.path, file.content);
+        }
+        return file;
       }
-      return file;
-    }
-    unknownDetailIds.delete(file.id);
-    const content = detailEdits.get(file.id)!;
-    writePrivateFileAtomicSync(file.path, content);
-    return {
-      ...file,
-      title: inferChunkTitle(content, index),
-      charCount: content.length,
-      content,
-    };
-  });
+      unknownDetailIds.delete(file.id);
+      const content = detailEdits.get(file.id)!;
+      await writePrivateFileAtomic(file.path, content);
+      return {
+        ...file,
+        title: inferChunkTitle(content, index),
+        charCount: content.length,
+        content,
+      };
+    }),
+  );
 
   if (unknownDetailIds.size > 0) {
     throw new Error(`Memory detail file not found: ${Array.from(unknownDetailIds).join(", ")}`);

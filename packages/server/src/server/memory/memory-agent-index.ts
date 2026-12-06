@@ -1,6 +1,6 @@
 import path from "node:path";
 import type { PaseoMemoryScope, PaseoMemoryState } from "@getpaseo/protocol/messages";
-import { writePrivateFileAtomicSync } from "../private-files.js";
+import { writePrivateFileAtomic } from "../private-files.js";
 import { isMemoryScopeVisible } from "./memory-model.js";
 import { buildMemoryTotalDocument, buildMemoryTotalSystemPrompt } from "./memory-total-document.js";
 
@@ -24,12 +24,12 @@ export class MemoryAgentIndex {
     return buildMemoryAgentSystemPrompt(this.pathForAgent(agentId));
   }
 
-  write(input: {
+  async write(input: {
     agentId: string;
     state: PaseoMemoryState;
     enabled: boolean;
     scopes: readonly PaseoMemoryScope[];
-  }): string {
+  }): Promise<string> {
     const indexPath = this.pathForAgent(input.agentId);
     const overviewDocuments = input.enabled
       ? (input.state.overviewDocuments ?? []).filter((document) =>
@@ -43,7 +43,7 @@ export class MemoryAgentIndex {
       scopes: input.scopes,
       overviewDocuments,
     });
-    writePrivateFileAtomicSync(indexPath, content);
+    await writePrivateFileAtomic(indexPath, content);
     return indexPath;
   }
 }

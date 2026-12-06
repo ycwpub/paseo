@@ -30,6 +30,37 @@ afterEach(() => {
 });
 
 describe("project storage paths", () => {
+  it("serializes concurrent legacy recovery and workspace creation without overwriting conflicts", async () => {
+    const paseoHome = makeRoot();
+    const projectId = "prj_concurrent";
+    const workspaceId = "wks_concurrent";
+    const managedRoot = resolveManagedProjectStorageRoot(paseoHome, projectId);
+    const legacyRoot = path.join(paseoHome, projectId);
+    const legacyWorkspace = path.join(paseoHome, "workspaces", workspaceId);
+    mkdirSync(path.join(managedRoot, "checkout"), { recursive: true });
+    mkdirSync(path.join(legacyRoot, "checkout"), { recursive: true });
+    mkdirSync(legacyWorkspace, { recursive: true });
+    writeFileSync(path.join(managedRoot, "checkout", "shared.txt"), "current");
+    writeFileSync(path.join(legacyRoot, "checkout", "shared.txt"), "legacy");
+    writeFileSync(path.join(legacyRoot, "checkout", "recovered.txt"), "recovered");
+    writeFileSync(path.join(legacyWorkspace, "notes.md"), "workspace");
+
+    const [root, workspace, secondRoot, secondWorkspace] = await Promise.all([
+      ensureManagedProjectStorageRoot(paseoHome, projectId),
+      ensureManagedWorkspacePath(paseoHome, projectId, workspaceId),
+      ensureManagedProjectStorageRoot(paseoHome, projectId),
+      ensureManagedWorkspacePath(paseoHome, projectId, workspaceId),
+    ]);
+    expect(root).toBe(managedRoot);
+    expect(secondRoot).toBe(root);
+    expect(secondWorkspace).toBe(workspace);
+    expect(readFileSync(path.join(root, "checkout", "shared.txt"), "utf8")).toBe("current");
+    expect(readFileSync(path.join(legacyRoot, "checkout", "shared.txt"), "utf8")).toBe("legacy");
+    expect(readFileSync(path.join(root, "checkout", "recovered.txt"), "utf8")).toBe("recovered");
+    expect(readFileSync(path.join(workspace, "notes.md"), "utf8")).toBe("workspace");
+    expect(await ensureManagedWorkspacePath(paseoHome, projectId, workspaceId)).toBe(workspace);
+  });
+
   it("uses the isolated Project path for a single-directory Project", () => {
     expect(
       resolveProjectPath({
@@ -76,7 +107,7 @@ describe("project storage paths", () => {
     expect(path.basename(projectPath)).toMatch(/^legacy-[a-f0-9]{64}$/u);
   });
 
-  it("migrates files from the legacy managed Project directory", () => {
+  it("migrates files from the legacy managed Project directory", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_migrate";
     const legacyKey = createHash("sha256").update(projectId).digest("hex");
@@ -84,23 +115,23 @@ describe("project storage paths", () => {
     mkdirSync(legacyPath, { recursive: true });
     writeFileSync(path.join(legacyPath, "notes.md"), "project notes");
 
-    const projectPath = ensureManagedProjectPath(paseoHome, projectId);
+    const projectPath = await ensureManagedProjectPath(paseoHome, projectId);
 
     expect(projectPath).toBe(path.join(paseoHome, "projects", projectId));
     expect(existsSync(path.join(projectPath, "notes.md"))).toBe(true);
     expect(existsSync(legacyPath)).toBe(false);
   });
 
-  it("migrates the previous private Project root into the projects directory", () => {
+  it("migrates the previous private Project root into the projects directory", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_storage_root_migrate";
-    const projectPath = ensureManagedProjectPath(paseoHome, projectId);
+    const projectPath = await ensureManagedProjectPath(paseoHome, projectId);
     const legacyProjectStorageRoot = path.join(paseoHome, projectId);
     mkdirSync(path.join(legacyProjectStorageRoot, "checkout", "src"), { recursive: true });
     writeFileSync(path.join(projectPath, "paseo.json"), '{"project":{}}');
     writeFileSync(path.join(legacyProjectStorageRoot, "checkout", "src", "index.ts"), "export {};");
 
-    const projectStorageRoot = ensureManagedProjectStorageRoot(paseoHome, projectId);
+    const projectStorageRoot = await ensureManagedProjectStorageRoot(paseoHome, projectId);
 
     expect(projectStorageRoot).toBe(path.join(paseoHome, "projects", projectId));
     expect(readFileSync(path.join(projectPath, "paseo.json"), "utf8")).toBe('{"project":{}}');
@@ -110,7 +141,7 @@ describe("project storage paths", () => {
     expect(existsSync(legacyProjectStorageRoot)).toBe(false);
   });
 
-  it("merges the previous Project root without overwriting files in the new root", () => {
+  it("merges the previous Project root without overwriting files in the new root", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_storage_root_merge";
     const projectStorageRoot = resolveManagedProjectStorageRoot(paseoHome, projectId);
@@ -124,7 +155,7 @@ describe("project storage paths", () => {
       "legacy only",
     );
 
-    ensureManagedProjectStorageRoot(paseoHome, projectId);
+    await ensureManagedProjectStorageRoot(paseoHome, projectId);
 
     expect(readFileSync(path.join(projectStorageRoot, "checkout", "shared.txt"), "utf8")).toBe(
       "new root",
@@ -137,7 +168,7 @@ describe("project storage paths", () => {
     ).toBe("legacy root");
   });
 
-  it("migrates the previous code_repos layout without overwriting Project-root files", () => {
+  it("migrates the previous code_repos layout without overwriting Project-root files", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_code_repos_migrate";
     const projectStorageRoot = resolveManagedProjectStorageRoot(paseoHome, projectId);
@@ -148,7 +179,7 @@ describe("project storage paths", () => {
     writeFileSync(path.join(codeReposPath, "checkout", "shared.txt"), "legacy");
     writeFileSync(path.join(codeReposPath, "checkout", "legacy-only.txt"), "legacy only");
 
-    ensureManagedProjectStorageRoot(paseoHome, projectId);
+    await ensureManagedProjectStorageRoot(paseoHome, projectId);
 
     expect(readFileSync(path.join(projectStorageRoot, "checkout", "shared.txt"), "utf8")).toBe(
       "project root",
@@ -159,7 +190,7 @@ describe("project storage paths", () => {
     expect(readFileSync(path.join(codeReposPath, "checkout", "shared.txt"), "utf8")).toBe("legacy");
   });
 
-  it("removes the old code_repos directory after a conflict-free migration", () => {
+  it("removes the old code_repos directory after a conflict-free migration", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_code_repos_clean";
     const projectStorageRoot = resolveManagedProjectStorageRoot(paseoHome, projectId);
@@ -167,7 +198,7 @@ describe("project storage paths", () => {
     mkdirSync(path.join(codeReposPath, "checkout"), { recursive: true });
     writeFileSync(path.join(codeReposPath, "checkout", "index.ts"), "export {};");
 
-    ensureManagedProjectStorageRoot(paseoHome, projectId);
+    await ensureManagedProjectStorageRoot(paseoHome, projectId);
 
     expect(readFileSync(path.join(projectStorageRoot, "checkout", "index.ts"), "utf8")).toBe(
       "export {};",
@@ -175,7 +206,7 @@ describe("project storage paths", () => {
     expect(existsSync(codeReposPath)).toBe(false);
   });
 
-  it("migrates Workspace data from the legacy global directory", () => {
+  it("migrates Workspace data from the legacy global directory", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_workspace_migrate";
     const workspaceId = "wks_migrate";
@@ -183,7 +214,7 @@ describe("project storage paths", () => {
     mkdirSync(legacyPath, { recursive: true });
     writeFileSync(path.join(legacyPath, "notes.md"), "workspace notes");
 
-    const workspacePath = ensureManagedWorkspacePath(paseoHome, projectId, workspaceId);
+    const workspacePath = await ensureManagedWorkspacePath(paseoHome, projectId, workspaceId);
 
     expect(workspacePath).toBe(
       path.join(paseoHome, "projects", projectId, "workspaces", workspaceId),
@@ -192,7 +223,7 @@ describe("project storage paths", () => {
     expect(existsSync(legacyPath)).toBe(false);
   });
 
-  it("migrates Workspace data from the previous Project root", () => {
+  it("migrates Workspace data from the previous Project root", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_scoped_workspace_migrate";
     const workspaceId = "wks_scoped_migrate";
@@ -200,7 +231,7 @@ describe("project storage paths", () => {
     mkdirSync(legacyPath, { recursive: true });
     writeFileSync(path.join(legacyPath, "notes.md"), "workspace notes");
 
-    const workspacePath = ensureManagedWorkspacePath(paseoHome, projectId, workspaceId);
+    const workspacePath = await ensureManagedWorkspacePath(paseoHome, projectId, workspaceId);
 
     expect(workspacePath).toBe(
       path.join(paseoHome, "projects", projectId, "workspaces", workspaceId),
@@ -209,7 +240,7 @@ describe("project storage paths", () => {
     expect(existsSync(path.join(paseoHome, projectId))).toBe(false);
   });
 
-  it("merges legacy Workspace data without overwriting newer Project-scoped files", () => {
+  it("merges legacy Workspace data without overwriting newer Project-scoped files", async () => {
     const paseoHome = makeRoot();
     const projectId = "prj_workspace_merge";
     const workspaceId = "wks_merge";
@@ -221,7 +252,7 @@ describe("project storage paths", () => {
     writeFileSync(path.join(legacyPath, "legacy-only.md"), "legacy only");
     writeFileSync(path.join(workspacePath, "shared.md"), "project scoped");
 
-    ensureManagedWorkspacePath(paseoHome, projectId, workspaceId);
+    await ensureManagedWorkspacePath(paseoHome, projectId, workspaceId);
 
     expect(readFileSync(path.join(workspacePath, "shared.md"), "utf8")).toBe("project scoped");
     expect(readFileSync(path.join(workspacePath, "legacy-only.md"), "utf8")).toBe("legacy only");

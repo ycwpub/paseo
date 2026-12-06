@@ -70,7 +70,7 @@ export async function resolveProjectKnowledgeWithCloudCache(
         })
     : undefined;
   return {
-    knowledge: resolveProjectKnowledge({
+    knowledge: await resolveProjectKnowledge({
       projectConfig: input.projectConfig,
       projectId: input.projectId,
       logger: input.logger,

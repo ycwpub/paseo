@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
+import { StoreOperations, pathExists } from "../channels/async-storage.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type pino from "pino";
@@ -28,7 +29,7 @@ import {
   type PaseoMemoryUser,
   type PaseoMemoryUserOperation,
 } from "@getpaseo/protocol/messages";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
 import { upsertMemoryPolicies } from "./memory-context-policy.js";
 import { upsertMemoryScopePolicies } from "./memory-scope-policy.js";
 import { MemoryContentCipher } from "./memory-crypto.js";
@@ -447,13 +448,26 @@ function feedbackStatus(
 }
 
 export class PaseoMemoryStore {
+  private readonly operations = new StoreOperations();
+  static async open(options: {
+    paseoHome: string;
+    logger: pino.Logger;
+    serverId?: string;
+    resolveWorkspaceProjectId?: (workspaceId: string) => string | null;
+  }): Promise<PaseoMemoryStore> {
+    const store = new PaseoMemoryStore(options);
+    store.cipher = await MemoryContentCipher.open(store.rootPath);
+    await store.load();
+    return store;
+  }
+
   private readonly paseoHome: string;
   private readonly rootPath: string;
   private readonly legacyDetailsPath: string;
   private readonly catalogPath: string;
   private readonly legacySummaryPath: string;
   private readonly logger: pino.Logger;
-  private readonly cipher: MemoryContentCipher;
+  private cipher: MemoryContentCipher;
   private readonly serverId: string;
   private readonly resolveWorkspaceProjectId: (workspaceId: string) => string | null;
   private loaded = false;
@@ -477,159 +491,183 @@ export class PaseoMemoryStore {
     this.resolveWorkspaceProjectId = options.resolveWorkspaceProjectId ?? (() => null);
   }
 
-  getState(): PaseoMemoryState {
-    this.ensureLoaded();
-    const activeUserId = this.catalog.activeUserId;
-    const details = this.catalog.details.flatMap((rawEntry) => {
-      const entry = normalizedCatalogDetail(rawEntry);
-      const visibleScopes = entry.scopes.filter(
-        (scope) => scope.type !== "global" || scope.id === activeUserId,
-      );
-      if (visibleScopes.length === 0) return [];
-      const detail = this.materializeDetail(entry);
-      return detail
-        ? [
-            {
-              ...detail,
-              scope: visibleScopes[0],
-              scopes: visibleScopes,
-              scopeDocuments: detail.scopeDocuments?.filter((document) =>
-                visibleScopes.some(
-                  (scope) => memoryScopeKey(scope) === memoryScopeKey(document.scope),
-                ),
-              ),
-            },
-          ]
-        : [];
-    });
-    const summaryPath = this.summaryPath(activeUserId);
-    const summary = this.readSummary(activeUserId);
-    const counts = countStatuses(details);
-    const visibleDetailIds = new Set(details.map((detail) => detail.id));
-    const recentUsages = this.catalog.recentUsages
-      .map((usage) => ({
-        ...usage,
-        memoryIds: usage.memoryIds.filter((id) => visibleDetailIds.has(id)),
-      }))
-      .filter((usage) => usage.memoryIds.length > 0);
-    return PaseoMemoryStateSchema.parse({
-      settings: normalizeMemorySettings(this.catalog.settings),
-      users: this.catalog.users,
-      activeUserId,
-      summary,
-      summaryPath,
-      details,
-      recentUsages,
-      exportJson: this.exportJson(summary, details),
-      policies: this.catalog.policies,
-      scopePolicies: this.catalog.scopePolicies,
-      overviewDocuments: this.overviewDocuments().filter(
-        (document) => document.scope.type !== "global" || document.scope.id === activeUserId,
-      ),
-      stats: {
-        detailCount: details.length,
-        pendingExtractions: this.pendingExtractions,
-        lastExtractedAt: this.catalog.lastExtractedAt,
-        lastExtractionError: this.catalog.lastExtractionError,
-        activeCount: counts.active,
-        supersededCount: counts.superseded,
-        expiredCount: counts.expired,
-        disputedCount: counts.disputed,
-        lastConsolidatedAt: this.catalog.lastConsolidatedAt,
-      },
-    });
-  }
-
-  getSyncSnapshot(selection?: PaseoMemorySyncSelection): PaseoMemorySyncSnapshot {
-    this.ensureLoaded();
-    const selectedScope = selection ? this.resolveSyncSelection(selection) : null;
-    const details = this.catalog.details.flatMap((rawEntry) => {
-      const entry = normalizedCatalogDetail(rawEntry);
-      const selectedProjection = selectedScope
-        ? entry.scopes.find((scope) => memoryScopeKey(scope) === memoryScopeKey(selectedScope))
-        : null;
-      if (selectedScope && !selectedProjection) return [];
-      const detail = this.materializeDetail(entry);
-      if (!detail) return [];
-      const {
-        path: _path,
-        charCount: _charCount,
-        scopeDocuments: _scopeDocuments,
-        ...portableDetail
-      } = detail;
-      return [
-        {
-          ...portableDetail,
-          ...(selectedProjection
-            ? { scope: selectedProjection, scopes: [selectedProjection] }
-            : {}),
-          syncOrigin: localMemorySyncOrigin(this.serverId, entry),
+  async getState(): Promise<PaseoMemoryState> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const activeUserId = this.catalog.activeUserId;
+      const details = (
+        await Promise.all(
+          this.catalog.details.map(async (rawEntry) => {
+            const entry = normalizedCatalogDetail(rawEntry);
+            const visibleScopes = entry.scopes.filter(
+              (scope) => scope.type !== "global" || scope.id === activeUserId,
+            );
+            if (visibleScopes.length === 0) return [];
+            const visibleScopeKeys = new Set(visibleScopes.map(memoryScopeKey));
+            const detail = await this.materializeDetail(entry);
+            return detail
+              ? [
+                  {
+                    ...detail,
+                    scope: visibleScopes[0],
+                    scopes: visibleScopes,
+                    scopeDocuments: detail.scopeDocuments?.filter((document) =>
+                      visibleScopeKeys.has(memoryScopeKey(document.scope)),
+                    ),
+                  },
+                ]
+              : [];
+          }),
+        )
+      ).flat();
+      const summaryPath = this.summaryPath(activeUserId);
+      const summary = await this.readSummary(activeUserId);
+      const counts = countStatuses(details);
+      const visibleDetailIds = new Set(details.map((detail) => detail.id));
+      const recentUsages = this.catalog.recentUsages
+        .map((usage) => ({
+          ...usage,
+          memoryIds: usage.memoryIds.filter((id) => visibleDetailIds.has(id)),
+        }))
+        .filter((usage) => usage.memoryIds.length > 0);
+      return PaseoMemoryStateSchema.parse({
+        settings: normalizeMemorySettings(this.catalog.settings),
+        users: this.catalog.users,
+        activeUserId,
+        summary,
+        summaryPath,
+        details,
+        recentUsages,
+        exportJson: this.exportJson(summary, details),
+        policies: this.catalog.policies,
+        scopePolicies: this.catalog.scopePolicies,
+        overviewDocuments: (await this.overviewDocuments()).filter(
+          (document) => document.scope.type !== "global" || document.scope.id === activeUserId,
+        ),
+        stats: {
+          detailCount: details.length,
+          pendingExtractions: this.pendingExtractions,
+          lastExtractedAt: this.catalog.lastExtractedAt,
+          lastExtractionError: this.catalog.lastExtractionError,
+          activeCount: counts.active,
+          supersededCount: counts.superseded,
+          expiredCount: counts.expired,
+          disputedCount: counts.disputed,
+          lastConsolidatedAt: this.catalog.lastConsolidatedAt,
         },
-      ];
+      });
     });
-    const selectedGlobalUser =
-      selectedScope?.type === "global"
-        ? this.catalog.users.find((user) => user.id === selectedScope.id)
-        : null;
-    let users = this.catalog.users;
-    let summaries = this.catalog.users.map((user) => ({
-      userId: user.id,
-      content: this.readSummary(user.id),
-    }));
-    let policies = this.catalog.policies;
-    if (selectedScope) {
-      users = selectedGlobalUser ? [selectedGlobalUser] : [];
-      summaries = selectedGlobalUser
-        ? [{ userId: selectedGlobalUser.id, content: this.readSummary(selectedGlobalUser.id) }]
-        : [];
-      policies =
-        selectedScope.type === "project"
-          ? this.catalog.policies.filter(
-              (policy) => policy.target.type === "project" && policy.target.id === selectedScope.id,
-            )
+  }
+
+  async getSyncSnapshot(selection?: PaseoMemorySyncSelection): Promise<PaseoMemorySyncSnapshot> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const selectedScope = selection ? this.resolveSyncSelection(selection) : null;
+      const details = (
+        await Promise.all(
+          this.catalog.details.map(async (rawEntry) => {
+            const entry = normalizedCatalogDetail(rawEntry);
+            const selectedProjection = selectedScope
+              ? entry.scopes.find(
+                  (scope) => memoryScopeKey(scope) === memoryScopeKey(selectedScope),
+                )
+              : null;
+            if (selectedScope && !selectedProjection) return [];
+            const detail = await this.materializeDetail(entry);
+            if (!detail) return [];
+            const {
+              path: _path,
+              charCount: _charCount,
+              scopeDocuments: _scopeDocuments,
+              ...portableDetail
+            } = detail;
+            return [
+              {
+                ...portableDetail,
+                ...(selectedProjection
+                  ? { scope: selectedProjection, scopes: [selectedProjection] }
+                  : {}),
+                syncOrigin: localMemorySyncOrigin(this.serverId, entry),
+              },
+            ];
+          }),
+        )
+      ).flat();
+      const selectedGlobalUser =
+        selectedScope?.type === "global"
+          ? this.catalog.users.find((user) => user.id === selectedScope.id)
+          : null;
+      let users = this.catalog.users;
+      let summaries = await Promise.all(
+        this.catalog.users.map(async (user) => ({
+          userId: user.id,
+          content: await this.readSummary(user.id),
+        })),
+      );
+      let policies = this.catalog.policies;
+      if (selectedScope) {
+        users = selectedGlobalUser ? [selectedGlobalUser] : [];
+        summaries = selectedGlobalUser
+          ? [
+              {
+                userId: selectedGlobalUser.id,
+                content: await this.readSummary(selectedGlobalUser.id),
+              },
+            ]
           : [];
-    }
-    return PaseoMemorySyncSnapshotSchema.parse({
-      version: 1,
-      sourceHostId: this.serverId,
-      exportedAt: nowIso(),
-      ...(selectedScope ? { selection: selectedScope } : {}),
-      users,
-      summaries,
-      details,
-      policies,
-      scopePolicies: selectedScope
-        ? this.catalog.scopePolicies.filter(
-            (policy) => memoryScopeKey(policy.scope) === memoryScopeKey(selectedScope),
-          )
-        : this.catalog.scopePolicies,
+        policies =
+          selectedScope.type === "project"
+            ? this.catalog.policies.filter(
+                (policy) =>
+                  policy.target.type === "project" && policy.target.id === selectedScope.id,
+              )
+            : [];
+      }
+      return PaseoMemorySyncSnapshotSchema.parse({
+        version: 1,
+        sourceHostId: this.serverId,
+        exportedAt: nowIso(),
+        ...(selectedScope ? { selection: selectedScope } : {}),
+        users,
+        summaries,
+        details,
+        policies,
+        scopePolicies: selectedScope
+          ? this.catalog.scopePolicies.filter(
+              (policy) => memoryScopeKey(policy.scope) === memoryScopeKey(selectedScope),
+            )
+          : this.catalog.scopePolicies,
+      });
     });
   }
 
-  mergeSyncSnapshot(snapshot: PaseoMemorySyncSnapshot): PaseoMemoryState {
-    this.ensureLoaded();
-    const imported = PaseoMemorySyncSnapshotSchema.parse(snapshot);
-    this.applySyncSnapshot(imported);
-    this.persistCatalog();
-    this.refreshSummaryIndexes();
-    return this.getState();
+  async mergeSyncSnapshot(snapshot: PaseoMemorySyncSnapshot): Promise<PaseoMemoryState> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const imported = PaseoMemorySyncSnapshotSchema.parse(snapshot);
+      await this.applySyncSnapshot(imported);
+      await this.persistCatalog();
+      await this.refreshSummaryIndexes();
+      return await this.getState();
+    });
   }
 
-  private applySyncSnapshot(imported: PaseoMemorySyncSnapshot): void {
+  private async applySyncSnapshot(imported: PaseoMemorySyncSnapshot): Promise<void> {
     const { users, incomingUserIdMap } = mergeMemorySyncUsers(this.catalog.users, imported.users);
     this.catalog.users = users;
     for (const user of users) {
-      if (!existsSync(this.summaryPath(user.id))) this.writeSummary(defaultSummary(), user.id);
+      if (!(await pathExists(this.summaryPath(user.id))))
+        await this.writeSummary(defaultSummary(), user.id);
     }
     for (const summary of imported.summaries) {
       const userId = incomingUserIdMap.get(summary.userId) ?? summary.userId;
       if (!users.some((user) => user.id === userId)) continue;
-      this.writeSummary(
-        mergeMemorySyncSummaries(this.readSummary(userId), summary.content),
+      await this.writeSummary(
+        mergeMemorySyncSummaries(await this.readSummary(userId), summary.content),
         userId,
       );
     }
-    this.mergeSyncDetails(imported.details, incomingUserIdMap);
+    await this.mergeSyncDetails(imported.details, incomingUserIdMap);
     this.catalog.policies = mergeMemorySyncPolicies(this.catalog.policies, imported.policies);
     this.catalog.scopePolicies = mergeMemorySyncScopePolicies(
       this.catalog.scopePolicies,
@@ -638,282 +676,326 @@ export class PaseoMemoryStore {
     );
   }
 
-  getDetailsForScopes(scopes: readonly PaseoMemoryScope[]): PaseoMemoryDetail[] {
-    this.ensureLoaded();
-    return this.catalog.details.flatMap((rawEntry) => {
-      const entry = normalizedCatalogDetail(rawEntry);
-      if (!areMemoryScopesVisible(entry, scopes)) return [];
-      const detail = this.materializeDetail(entry);
-      return detail ? [detail] : [];
+  async getDetailsForScopes(scopes: readonly PaseoMemoryScope[]): Promise<PaseoMemoryDetail[]> {
+    return this.operations.run(async () => {
+      this.ensureLoaded();
+      return (
+        await Promise.all(
+          this.catalog.details.map(async (rawEntry) => {
+            const entry = normalizedCatalogDetail(rawEntry);
+            if (!areMemoryScopesVisible(entry, scopes)) return [];
+            const detail = await this.materializeDetail(entry);
+            return detail ? [detail] : [];
+          }),
+        )
+      ).flat();
     });
   }
 
-  update(input: PaseoMemoryUpdateInput): PaseoMemoryState {
-    this.ensureLoaded();
-    const parsed = PaseoMemoryUpdateInputSchema.parse(input);
-    if (parsed.userOperation) this.applyUserOperation(parsed.userOperation);
-    if (parsed.importJson !== undefined) {
-      this.importJson(
-        parsed.importJson,
-        parsed.replaceOnImport ?? false,
-        parsed.importSelection ?? { type: "all" },
-      );
-    }
-    if (parsed.settings) this.applySettings(parsed.settings);
-    if (parsed.policyUpdates) {
-      this.catalog.policies = upsertMemoryPolicies(this.catalog.policies, parsed.policyUpdates);
-    }
-    if (parsed.scopePolicyUpdates) {
-      this.catalog.scopePolicies = upsertMemoryScopePolicies(
-        this.catalog.scopePolicies,
-        parsed.scopePolicyUpdates.map((policy) => ({
-          ...policy,
-          scope: this.resolveScopes({ scope: policy.scope })[0]!,
-        })),
-      );
-    }
-    if (parsed.summary !== undefined) {
-      this.writeSummary(parsed.summary.replace(/\r\n?/g, "\n"), this.catalog.activeUserId);
-    }
-    for (const update of parsed.scopeSummaryUpdates ?? []) {
-      const scope = this.resolveScopes({ scope: update.scope })[0]!;
-      const summaryPath = this.scopePaths(scope, this.allCatalogScopes()).summaryPath;
-      this.writeScopeSummary(summaryPath, update.content.replace(/\r\n?/g, "\n"));
-    }
-    for (const create of parsed.createDetails ?? []) this.createExplicitDetail(create);
-    for (const edit of parsed.detailEdits ?? []) this.applyDetailEdit(edit);
-    this.applyFeedback(parsed.feedback ?? []);
-    this.deleteDetails(parsed.deleteDetailIds ?? []);
-    if (parsed.consolidate) this.consolidate();
-    this.persistCatalog();
-    this.refreshSummaryIndexes();
-    return this.getState();
+  async update(input: PaseoMemoryUpdateInput): Promise<PaseoMemoryState> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const parsed = PaseoMemoryUpdateInputSchema.parse(input);
+      if (parsed.userOperation) await this.applyUserOperation(parsed.userOperation);
+      if (parsed.importJson !== undefined) {
+        await this.importJson(
+          parsed.importJson,
+          parsed.replaceOnImport ?? false,
+          parsed.importSelection ?? { type: "all" },
+        );
+      }
+      if (parsed.settings) await this.applySettings(parsed.settings);
+      if (parsed.policyUpdates) {
+        this.catalog.policies = upsertMemoryPolicies(this.catalog.policies, parsed.policyUpdates);
+      }
+      if (parsed.scopePolicyUpdates) {
+        this.catalog.scopePolicies = upsertMemoryScopePolicies(
+          this.catalog.scopePolicies,
+          parsed.scopePolicyUpdates.map((policy) => ({
+            ...policy,
+            scope: this.resolveScopes({ scope: policy.scope })[0]!,
+          })),
+        );
+      }
+      if (parsed.summary !== undefined) {
+        await this.writeSummary(parsed.summary.replace(/\r\n?/g, "\n"), this.catalog.activeUserId);
+      }
+      for (const update of parsed.scopeSummaryUpdates ?? []) {
+        const scope = this.resolveScopes({ scope: update.scope })[0]!;
+        const summaryPath = this.scopePaths(scope, this.allCatalogScopes()).summaryPath;
+        await this.writeScopeSummary(summaryPath, update.content.replace(/\r\n?/g, "\n"));
+      }
+      for (const create of parsed.createDetails ?? []) await this.createExplicitDetail(create);
+      for (const edit of parsed.detailEdits ?? []) await this.applyDetailEdit(edit);
+      this.applyFeedback(parsed.feedback ?? []);
+      await this.deleteDetails(parsed.deleteDetailIds ?? []);
+      if (parsed.consolidate) await this.consolidate();
+      await this.persistCatalog();
+      await this.refreshSummaryIndexes();
+      return await this.getState();
+    });
   }
 
-  clear(): PaseoMemoryState {
-    this.ensureLoaded();
-    for (const entry of this.catalog.details.map(normalizedCatalogDetail)) {
-      this.removeDetailDocuments(entry);
-    }
-    rmSync(this.legacyDetailsPath, { recursive: true, force: true });
-    this.catalog = {
-      ...createDefaultCatalog(),
-      settings: this.catalog.settings,
-      policies: this.catalog.policies,
-      scopePolicies: this.catalog.scopePolicies,
-      users: this.catalog.users,
-      activeUserId: this.catalog.activeUserId,
-    };
-    this.persistCatalog();
-    for (const user of this.catalog.users) this.writeSummary(defaultSummary(), user.id);
-    return this.getState();
+  async clear(): Promise<PaseoMemoryState> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      for (const entry of this.catalog.details.map(normalizedCatalogDetail)) {
+        await this.removeDetailDocuments(entry);
+      }
+      await rm(this.legacyDetailsPath, { recursive: true, force: true });
+      this.catalog = {
+        ...createDefaultCatalog(),
+        settings: this.catalog.settings,
+        policies: this.catalog.policies,
+        scopePolicies: this.catalog.scopePolicies,
+        users: this.catalog.users,
+        activeUserId: this.catalog.activeUserId,
+      };
+      await this.persistCatalog();
+      for (const user of this.catalog.users) await this.writeSummary(defaultSummary(), user.id);
+      return await this.getState();
+    });
   }
 
-  upsertExtractedMemory(input: ExtractedMemoryInput): PaseoMemoryDetail {
-    this.ensureLoaded();
-    const resolvedScopes = this.resolveScopes(input);
-    const scopedInput: ExtractedMemoryInput = {
-      ...input,
-      scope: resolvedScopes[0],
-      scopes: resolvedScopes,
-    };
-    const title = input.title.trim();
-    const content = input.content.replace(/\r\n?/g, "\n").trim();
-    if (!title || !content) throw new Error("Extracted memory title and content are required");
-    const existingIndex = findExistingMemoryIndex(this.catalog.details, scopedInput, title);
-    const timestamp = nowIso();
-    let current: NormalizedCatalogDetail | null = null;
-    if (existingIndex >= 0) current = normalizedCatalogDetail(this.catalog.details[existingIndex]!);
-    const currentContent = current ? this.readDetailContentForEntry(current) : "";
-    if (current && current.origin === "explicit" && scopedInput.origin !== "explicit") {
-      this.mergeEvidence(current, existingIndex, scopedInput, timestamp);
-      return this.materializeDetail(normalizedCatalogDetail(this.catalog.details[existingIndex]!))!;
-    }
-    const createRevision =
-      current !== null && shouldCreateSupersedingRevision(current, scopedInput, currentContent);
-    const encrypted = normalizeMemorySettings(this.catalog.settings).encryptAtRest;
-    let entry: NormalizedCatalogDetail;
-    if (!current) {
-      entry = buildNewCatalogDetail({
-        memory: scopedInput,
-        id: scopedInput.id ?? generatedMemoryId(title),
-        title,
-        timestamp,
-        encrypted,
-      });
-    } else if (createRevision) {
-      entry = buildRevisionCatalogDetail({
-        memory: scopedInput,
+  async upsertExtractedMemory(input: ExtractedMemoryInput): Promise<PaseoMemoryDetail> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const resolvedScopes = this.resolveScopes(input);
+      const scopedInput: ExtractedMemoryInput = {
+        ...input,
+        scope: resolvedScopes[0],
+        scopes: resolvedScopes,
+      };
+      const title = input.title.trim();
+      const content = input.content.replace(/\r\n?/g, "\n").trim();
+      if (!title || !content) throw new Error("Extracted memory title and content are required");
+      const existingIndex = findExistingMemoryIndex(this.catalog.details, scopedInput, title);
+      const timestamp = nowIso();
+      let current: NormalizedCatalogDetail | null = null;
+      if (existingIndex >= 0)
+        current = normalizedCatalogDetail(this.catalog.details[existingIndex]!);
+      const currentContent = current ? await this.readDetailContentForEntry(current) : "";
+      if (current && current.origin === "explicit" && scopedInput.origin !== "explicit") {
+        await this.mergeEvidence(current, existingIndex, scopedInput, timestamp);
+        return (await this.materializeDetail(
+          normalizedCatalogDetail(this.catalog.details[existingIndex]!),
+        ))!;
+      }
+      const createRevision =
+        current !== null && shouldCreateSupersedingRevision(current, scopedInput, currentContent);
+      const encrypted = normalizeMemorySettings(this.catalog.settings).encryptAtRest;
+      let entry: NormalizedCatalogDetail;
+      if (!current) {
+        entry = buildNewCatalogDetail({
+          memory: scopedInput,
+          id: scopedInput.id ?? generatedMemoryId(title),
+          title,
+          timestamp,
+          encrypted,
+        });
+      } else if (createRevision) {
+        entry = buildRevisionCatalogDetail({
+          memory: scopedInput,
+          current,
+          id: generatedMemoryId(title),
+          title,
+          timestamp,
+          encrypted,
+        });
+      } else {
+        entry = buildUpdatedCatalogDetail({
+          memory: scopedInput,
+          current,
+          title,
+          timestamp,
+          encrypted,
+        });
+      }
+      await this.applyUpsertedEntry({
+        entry,
         current,
-        id: generatedMemoryId(title),
-        title,
+        existingIndex,
+        createRevision,
+        content,
         timestamp,
-        encrypted,
       });
-    } else {
-      entry = buildUpdatedCatalogDetail({
-        memory: scopedInput,
-        current,
-        title,
-        timestamp,
-        encrypted,
-      });
-    }
-    this.applyUpsertedEntry({ entry, current, existingIndex, createRevision, content, timestamp });
-    this.catalog.lastExtractedAt = timestamp;
-    this.catalog.lastExtractionError = null;
-    this.persistCatalog();
-    this.refreshSummaryIndexes();
-    return this.materializeDetail(entry)!;
+      this.catalog.lastExtractedAt = timestamp;
+      this.catalog.lastExtractionError = null;
+      await this.persistCatalog();
+      await this.refreshSummaryIndexes();
+      return (await this.materializeDetail(entry))!;
+    });
   }
 
   setPendingExtractions(count: number): void {
     this.pendingExtractions = Math.max(0, count);
   }
 
-  recordExtractionError(error: string): void {
-    this.ensureLoaded();
-    this.catalog.lastExtractionError = error;
-    this.persistCatalog();
+  async recordExtractionError(error: string): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      this.catalog.lastExtractionError = error;
+      await this.persistCatalog();
+    });
   }
 
-  recordUsage(input: {
+  async recordUsage(input: {
     agentId: string;
     turnId?: string;
     assistantMessageId?: string;
     memoryIds: readonly string[];
-  }): void {
-    if (input.memoryIds.length === 0) return;
-    this.ensureLoaded();
-    const timestamp = nowIso();
-    const ids = new Set(input.memoryIds);
-    this.catalog.details = this.catalog.details.map((entry) =>
-      ids.has(entry.id)
-        ? normalizedCatalogDetail({
-            ...entry,
-            lastAccessedAt: timestamp,
-            lastUsedAt: timestamp,
-            useCount: (entry.useCount ?? 0) + 1,
-          })
-        : entry,
-    );
-    this.catalog.recentUsages = [
-      ...this.catalog.recentUsages,
-      PaseoMemoryUsageSchema.parse({
-        id: randomUUID(),
-        agentId: input.agentId,
-        ...(input.turnId ? { turnId: input.turnId } : {}),
-        ...(input.assistantMessageId ? { assistantMessageId: input.assistantMessageId } : {}),
-        memoryIds: [...ids],
-        createdAt: timestamp,
-      }),
-    ].slice(-MAX_RECENT_USAGES);
-    this.persistCatalog();
-  }
-
-  markAccessed(ids: readonly string[]): void {
-    if (ids.length === 0) return;
-    this.ensureLoaded();
-    const accessed = new Set(ids);
-    const timestamp = nowIso();
-    this.catalog.details = this.catalog.details.map((entry) =>
-      accessed.has(entry.id) ? { ...entry, lastAccessedAt: timestamp } : entry,
-    );
-    this.persistCatalog();
-  }
-
-  consolidate(): void {
-    this.ensureLoaded();
-    const now = Date.now();
-    const timestamp = nowIso();
-    this.applyRetention(now, timestamp);
-    this.catalog.lastConsolidatedAt = timestamp;
-    this.persistCatalog();
-    this.refreshSummaryIndexes();
-  }
-
-  organizeOlderMemories(olderThan: number): MemoryOrganizationPlan {
-    this.ensureLoaded();
-    const timestamp = nowIso();
-    this.applyRetention(Date.now(), timestamp);
-    const details = this.catalog.details.flatMap((rawEntry) => {
-      const detail = this.materializeDetail(normalizedCatalogDetail(rawEntry));
-      return detail ? [detail] : [];
-    });
-    const plan = planMemoryOrganization(details, olderThan);
-    const duplicateToSurvivor = new Map<string, string>();
-
-    for (const merge of plan.merges) {
-      const survivorIndex = this.catalog.details.findIndex(
-        (entry) => entry.id === merge.survivorId,
+  }): Promise<void> {
+    return await this.operations.run(async () => {
+      if (input.memoryIds.length === 0) return;
+      this.ensureLoaded();
+      const timestamp = nowIso();
+      const ids = new Set(input.memoryIds);
+      this.catalog.details = this.catalog.details.map((entry) =>
+        ids.has(entry.id)
+          ? normalizedCatalogDetail({
+              ...entry,
+              lastAccessedAt: timestamp,
+              lastUsedAt: timestamp,
+              useCount: (entry.useCount ?? 0) + 1,
+            })
+          : entry,
       );
-      if (survivorIndex < 0) continue;
-      const survivor = normalizedCatalogDetail(this.catalog.details[survivorIndex]!);
-      const duplicates = merge.duplicateIds.flatMap((id) => {
-        const entry = this.catalog.details.find((candidate) => candidate.id === id);
-        return entry ? [normalizedCatalogDetail(entry)] : [];
-      });
-      if (duplicates.length === 0) continue;
-      this.catalog.details[survivorIndex] = normalizedCatalogDetail({
-        ...survivor,
-        origin:
-          survivor.origin === "explicit" ||
-          duplicates.some((detail) => detail.origin === "explicit")
-            ? "explicit"
-            : "automatic",
-        keywords: uniqueStrings([
-          ...survivor.keywords,
-          ...duplicates.flatMap((detail) => detail.keywords),
-        ]),
-        sourceAgentIds: uniqueStrings([
-          ...survivor.sourceAgentIds,
-          ...duplicates.flatMap((detail) => detail.sourceAgentIds),
-        ]),
-        sourceRefs: uniqueSourceRefs([
-          ...survivor.sourceRefs,
-          ...duplicates.flatMap((detail) => detail.sourceRefs),
-        ]),
-        confidence: Math.max(survivor.confidence, ...duplicates.map((detail) => detail.confidence)),
-        importance: Math.max(survivor.importance, ...duplicates.map((detail) => detail.importance)),
-        createdAt: [survivor, ...duplicates].map((detail) => detail.createdAt).toSorted()[0]!,
-        updatedAt: timestamp,
-        useCount: survivor.useCount + duplicates.reduce((sum, detail) => sum + detail.useCount, 0),
-        helpfulCount:
-          survivor.helpfulCount + duplicates.reduce((sum, detail) => sum + detail.helpfulCount, 0),
-        unhelpfulCount:
-          survivor.unhelpfulCount +
-          duplicates.reduce((sum, detail) => sum + detail.unhelpfulCount, 0),
-      });
-      for (const duplicate of duplicates) {
-        duplicateToSurvivor.set(duplicate.id, survivor.id);
-        this.removeDetailDocuments(duplicate);
-      }
-    }
+      this.catalog.recentUsages = [
+        ...this.catalog.recentUsages,
+        PaseoMemoryUsageSchema.parse({
+          id: randomUUID(),
+          agentId: input.agentId,
+          ...(input.turnId ? { turnId: input.turnId } : {}),
+          ...(input.assistantMessageId ? { assistantMessageId: input.assistantMessageId } : {}),
+          memoryIds: [...ids],
+          createdAt: timestamp,
+        }),
+      ].slice(-MAX_RECENT_USAGES);
+      await this.persistCatalog();
+    });
+  }
 
-    const deleteIds = new Set([
-      ...plan.removeIds,
-      ...plan.merges.flatMap((merge) => merge.duplicateIds),
-    ]);
-    for (const detail of this.catalog.details) {
-      if (plan.removeIds.includes(detail.id)) {
-        this.removeDetailDocuments(normalizedCatalogDetail(detail));
+  async markAccessed(ids: readonly string[]): Promise<void> {
+    return await this.operations.run(async () => {
+      if (ids.length === 0) return;
+      this.ensureLoaded();
+      const accessed = new Set(ids);
+      const timestamp = nowIso();
+      this.catalog.details = this.catalog.details.map((entry) =>
+        accessed.has(entry.id) ? { ...entry, lastAccessedAt: timestamp } : entry,
+      );
+      await this.persistCatalog();
+    });
+  }
+
+  async consolidate(): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const now = Date.now();
+      const timestamp = nowIso();
+      this.applyRetention(now, timestamp);
+      this.catalog.lastConsolidatedAt = timestamp;
+      await this.persistCatalog();
+      await this.refreshSummaryIndexes();
+    });
+  }
+
+  async organizeOlderMemories(olderThan: number): Promise<MemoryOrganizationPlan> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const timestamp = nowIso();
+      this.applyRetention(Date.now(), timestamp);
+      const details = (
+        await Promise.all(
+          this.catalog.details.map(async (rawEntry) => {
+            const detail = await this.materializeDetail(normalizedCatalogDetail(rawEntry));
+            return detail ? [detail] : [];
+          }),
+        )
+      ).flat();
+      const plan = planMemoryOrganization(details, olderThan);
+      const duplicateToSurvivor = new Map<string, string>();
+
+      for (const merge of plan.merges) {
+        const survivorIndex = this.catalog.details.findIndex(
+          (entry) => entry.id === merge.survivorId,
+        );
+        if (survivorIndex < 0) continue;
+        const survivor = normalizedCatalogDetail(this.catalog.details[survivorIndex]!);
+        const duplicates = merge.duplicateIds.flatMap((id) => {
+          const entry = this.catalog.details.find((candidate) => candidate.id === id);
+          return entry ? [normalizedCatalogDetail(entry)] : [];
+        });
+        if (duplicates.length === 0) continue;
+        this.catalog.details[survivorIndex] = normalizedCatalogDetail({
+          ...survivor,
+          origin:
+            survivor.origin === "explicit" ||
+            duplicates.some((detail) => detail.origin === "explicit")
+              ? "explicit"
+              : "automatic",
+          keywords: uniqueStrings([
+            ...survivor.keywords,
+            ...duplicates.flatMap((detail) => detail.keywords),
+          ]),
+          sourceAgentIds: uniqueStrings([
+            ...survivor.sourceAgentIds,
+            ...duplicates.flatMap((detail) => detail.sourceAgentIds),
+          ]),
+          sourceRefs: uniqueSourceRefs([
+            ...survivor.sourceRefs,
+            ...duplicates.flatMap((detail) => detail.sourceRefs),
+          ]),
+          confidence: Math.max(
+            survivor.confidence,
+            ...duplicates.map((detail) => detail.confidence),
+          ),
+          importance: Math.max(
+            survivor.importance,
+            ...duplicates.map((detail) => detail.importance),
+          ),
+          createdAt: [survivor, ...duplicates].map((detail) => detail.createdAt).toSorted()[0]!,
+          updatedAt: timestamp,
+          useCount:
+            survivor.useCount + duplicates.reduce((sum, detail) => sum + detail.useCount, 0),
+          helpfulCount:
+            survivor.helpfulCount +
+            duplicates.reduce((sum, detail) => sum + detail.helpfulCount, 0),
+          unhelpfulCount:
+            survivor.unhelpfulCount +
+            duplicates.reduce((sum, detail) => sum + detail.unhelpfulCount, 0),
+        });
+        for (const duplicate of duplicates) {
+          duplicateToSurvivor.set(duplicate.id, survivor.id);
+          await this.removeDetailDocuments(duplicate);
+        }
       }
-    }
-    this.catalog.details = this.catalog.details.filter((entry) => !deleteIds.has(entry.id));
-    this.catalog.recentUsages = this.catalog.recentUsages
-      .map((usage) => ({
-        ...usage,
-        memoryIds: uniqueStrings(
-          usage.memoryIds
-            .filter((id) => !plan.removeIds.includes(id))
-            .map((id) => duplicateToSurvivor.get(id) ?? id),
-        ),
-      }))
-      .filter((usage) => usage.memoryIds.length > 0);
-    this.catalog.lastConsolidatedAt = timestamp;
-    this.persistCatalog();
-    this.refreshSummaryIndexes();
-    return plan;
+
+      const deleteIds = new Set([
+        ...plan.removeIds,
+        ...plan.merges.flatMap((merge) => merge.duplicateIds),
+      ]);
+      for (const detail of this.catalog.details) {
+        if (plan.removeIds.includes(detail.id)) {
+          await this.removeDetailDocuments(normalizedCatalogDetail(detail));
+        }
+      }
+      this.catalog.details = this.catalog.details.filter((entry) => !deleteIds.has(entry.id));
+      this.catalog.recentUsages = this.catalog.recentUsages
+        .map((usage) => ({
+          ...usage,
+          memoryIds: uniqueStrings(
+            usage.memoryIds
+              .filter((id) => !plan.removeIds.includes(id))
+              .map((id) => duplicateToSurvivor.get(id) ?? id),
+          ),
+        }))
+        .filter((usage) => usage.memoryIds.length > 0);
+      this.catalog.lastConsolidatedAt = timestamp;
+      await this.persistCatalog();
+      await this.refreshSummaryIndexes();
+      return plan;
+    });
   }
 
   private applyRetention(now: number, timestamp: string): void {
@@ -936,17 +1018,20 @@ export class PaseoMemoryStore {
   }
 
   private ensureLoaded(): void {
-    if (this.loaded) return;
+    this.operations.assertAvailable();
+    if (!this.loaded) throw new Error("Memory store is not loaded; await PaseoMemoryStore.open()");
+  }
+  private async load(): Promise<void> {
     let migrateLegacySummary = false;
-    if (existsSync(this.catalogPath)) {
-      ensurePrivateFile(this.catalogPath);
+    if (await pathExists(this.catalogPath)) {
+      await ensurePrivateFileAsync(this.catalogPath);
       try {
-        const raw = JSON.parse(readFileSync(this.catalogPath, "utf8"));
+        const raw = JSON.parse(await readFile(this.catalogPath, "utf8"));
         const loaded = this.parseCatalog(raw);
         this.catalog = loaded.catalog;
         migrateLegacySummary = loaded.migrated;
         if (loaded.migrated) {
-          this.persistCatalog();
+          await this.persistCatalog();
         }
       } catch (error) {
         this.logger.error(
@@ -957,15 +1042,16 @@ export class PaseoMemoryStore {
       }
     } else {
       this.catalog = createDefaultCatalog();
-      this.persistCatalog();
+      await this.persistCatalog();
     }
-    if (migrateLegacySummary) this.migrateLegacySummary();
+    if (migrateLegacySummary) await this.migrateLegacySummary();
     for (const user of this.catalog.users) {
-      if (!existsSync(this.summaryPath(user.id))) this.writeSummary(defaultSummary(), user.id);
+      if (!(await pathExists(this.summaryPath(user.id))))
+        await this.writeSummary(defaultSummary(), user.id);
     }
-    this.migrateWorkspaceScopesToProjects();
-    this.migrateDetailDocuments();
-    if (migrateLegacySummary) this.refreshSummaryIndexes();
+    await this.migrateWorkspaceScopesToProjects();
+    await this.migrateDetailDocuments();
+    if (migrateLegacySummary) await this.refreshSummaryIndexes();
     this.loaded = true;
   }
 
@@ -1071,14 +1157,14 @@ export class PaseoMemoryStore {
     };
   }
 
-  private migrateLegacySummary(): void {
+  private async migrateLegacySummary(): Promise<void> {
     const nextPath = this.summaryPath(DEFAULT_MEMORY_USER_ID);
-    if (!existsSync(this.legacySummaryPath) || existsSync(nextPath)) return;
-    const content = this.cipher.decode(readFileSync(this.legacySummaryPath, "utf8"));
-    this.writeSummary(content, DEFAULT_MEMORY_USER_ID);
+    if (!(await pathExists(this.legacySummaryPath)) || (await pathExists(nextPath))) return;
+    const content = this.cipher.decode(await readFile(this.legacySummaryPath, "utf8"));
+    await this.writeSummary(content, DEFAULT_MEMORY_USER_ID);
   }
 
-  private applyUserOperation(operation: PaseoMemoryUserOperation): void {
+  private async applyUserOperation(operation: PaseoMemoryUserOperation): Promise<void> {
     const previous = {
       users: this.catalog.users,
       activeUserId: this.catalog.activeUserId,
@@ -1086,25 +1172,29 @@ export class PaseoMemoryStore {
     const next = applyMemoryUserOperation(previous, operation);
     if (operation.type === "delete") {
       const deletedIds = new Set<string>();
-      this.catalog.details = this.catalog.details.flatMap((rawDetail) => {
-        const detail = normalizedCatalogDetail(rawDetail);
-        const nextScopes = detail.scopes.filter(
-          (scope) => !(scope.type === "global" && scope.id === operation.id),
-        );
-        if (nextScopes.length === detail.scopes.length) return [detail];
-        this.removeScopeDetailDocument(detail, { type: "global", id: operation.id });
-        if (nextScopes.length === 0) {
-          deletedIds.add(detail.id);
-          return [];
-        }
-        return [
-          normalizedCatalogDetail({
-            ...detail,
-            scope: nextScopes[0],
-            scopes: nextScopes,
+      this.catalog.details = (
+        await Promise.all(
+          this.catalog.details.map(async (rawDetail) => {
+            const detail = normalizedCatalogDetail(rawDetail);
+            const nextScopes = detail.scopes.filter(
+              (scope) => !(scope.type === "global" && scope.id === operation.id),
+            );
+            if (nextScopes.length === detail.scopes.length) return [detail];
+            await this.removeScopeDetailDocument(detail, { type: "global", id: operation.id });
+            if (nextScopes.length === 0) {
+              deletedIds.add(detail.id);
+              return [];
+            }
+            return [
+              normalizedCatalogDetail({
+                ...detail,
+                scope: nextScopes[0],
+                scopes: nextScopes,
+              }),
+            ];
           }),
-        ];
-      });
+        )
+      ).flat();
       this.catalog.recentUsages = this.catalog.recentUsages
         .map((usage) => ({
           ...usage,
@@ -1114,12 +1204,12 @@ export class PaseoMemoryStore {
       this.catalog.scopePolicies = this.catalog.scopePolicies.filter(
         (policy) => !(policy.scope.type === "global" && policy.scope.id === operation.id),
       );
-      rmSync(path.dirname(this.summaryPath(operation.id)), { recursive: true, force: true });
+      await rm(path.dirname(this.summaryPath(operation.id)), { recursive: true, force: true });
     }
     this.catalog.users = next.users;
     this.catalog.activeUserId = next.activeUserId;
     if (operation.type === "create") {
-      this.writeSummary(defaultSummary(), next.activeUserId);
+      await this.writeSummary(defaultSummary(), next.activeUserId);
     }
   }
 
@@ -1248,31 +1338,34 @@ export class PaseoMemoryStore {
     return path.join(this.legacyDetailsPath, `${sanitizeFileSegment(title)}-${id.slice(-8)}.md`);
   }
 
-  private removeScopeDetailDocument(entry: NormalizedCatalogDetail, scope: PaseoMemoryScope): void {
+  private async removeScopeDetailDocument(
+    entry: NormalizedCatalogDetail,
+    scope: PaseoMemoryScope,
+  ): Promise<void> {
     const document = this.detailDocumentPaths(entry).find(
       (candidate) => memoryScopeKey(candidate.scope) === memoryScopeKey(scope),
     );
-    if (document) rmSync(document.path, { force: true });
+    if (document) await rm(document.path, { force: true });
   }
 
-  private removeDetailDocuments(entry: NormalizedCatalogDetail): void {
+  private async removeDetailDocuments(entry: NormalizedCatalogDetail): Promise<void> {
     for (const document of this.detailDocumentPaths(entry)) {
-      rmSync(document.path, { force: true });
+      await rm(document.path, { force: true });
     }
-    rmSync(this.legacyDetailPath(entry.id, entry.title), { force: true });
+    await rm(this.legacyDetailPath(entry.id, entry.title), { force: true });
   }
 
-  private applySettings(settings: PaseoMemoryUpdateInput["settings"]): void {
+  private async applySettings(settings: PaseoMemoryUpdateInput["settings"]): Promise<void> {
     if (!settings) return;
     const previousEncryption = normalizeMemorySettings(this.catalog.settings).encryptAtRest;
     this.catalog.settings = normalizeMemorySettings(settings);
-    if (previousEncryption !== this.catalog.settings.encryptAtRest) this.rewriteEncryption();
+    if (previousEncryption !== this.catalog.settings.encryptAtRest) await this.rewriteEncryption();
   }
 
-  private createExplicitDetail(
+  private async createExplicitDetail(
     create: NonNullable<PaseoMemoryUpdateInput["createDetails"]>[number],
-  ): void {
-    this.upsertExtractedMemory({
+  ): Promise<void> {
+    await this.upsertExtractedMemory({
       ...create,
       keywords: create.keywords ?? [],
       confidence: 1,
@@ -1281,7 +1374,7 @@ export class PaseoMemoryStore {
     });
   }
 
-  private applyDetailEdit(edit: MemoryDetailEdit): void {
+  private async applyDetailEdit(edit: MemoryDetailEdit): Promise<void> {
     const index = this.catalog.details.findIndex((entry) => entry.id === edit.id);
     if (index < 0) throw new Error(`Memory detail ${edit.id} not found`);
     const current = normalizedCatalogDetail(this.catalog.details[index]!);
@@ -1302,25 +1395,25 @@ export class PaseoMemoryStore {
         updatedAt: nowIso(),
       }),
     );
-    let content = this.readDetailContentForEntry(current);
+    let content = await this.readDetailContentForEntry(current);
     if (edit.content !== undefined) content = edit.content.replace(/\r\n?/g, "\n").trim();
-    this.writeDetailContentForEntry(next, content);
+    await this.writeDetailContentForEntry(next, content);
     const nextPaths = new Set(this.detailDocumentPaths(next).map((document) => document.path));
     for (const previousDocument of previousDocuments) {
-      if (!nextPaths.has(previousDocument.path)) rmSync(previousDocument.path, { force: true });
+      if (!nextPaths.has(previousDocument.path)) await rm(previousDocument.path, { force: true });
     }
     this.catalog.details[index] = next;
   }
 
-  private applyUpsertedEntry(input: {
+  private async applyUpsertedEntry(input: {
     entry: NormalizedCatalogDetail;
     current: NormalizedCatalogDetail | null;
     existingIndex: number;
     createRevision: boolean;
     content: string;
     timestamp: string;
-  }): void {
-    this.writeDetailContentForEntry(input.entry, input.content);
+  }): Promise<void> {
+    await this.writeDetailContentForEntry(input.entry, input.content);
     if (input.createRevision && input.current) {
       this.catalog.details[input.existingIndex] = {
         ...input.current,
@@ -1335,7 +1428,7 @@ export class PaseoMemoryStore {
         this.detailDocumentPaths(input.entry).map((document) => document.path),
       );
       for (const previousDocument of this.detailDocumentPaths(input.current)) {
-        if (!nextPaths.has(previousDocument.path)) rmSync(previousDocument.path, { force: true });
+        if (!nextPaths.has(previousDocument.path)) await rm(previousDocument.path, { force: true });
       }
       this.catalog.details[input.existingIndex] = input.entry;
       return;
@@ -1343,12 +1436,12 @@ export class PaseoMemoryStore {
     this.catalog.details.push(input.entry);
   }
 
-  private mergeEvidence(
+  private async mergeEvidence(
     current: NormalizedCatalogDetail,
     index: number,
     input: ExtractedMemoryInput,
     timestamp: string,
-  ): void {
+  ): Promise<void> {
     this.catalog.details[index] = normalizedCatalogDetail({
       ...current,
       keywords: uniqueStrings([...current.keywords, ...input.keywords]),
@@ -1361,7 +1454,7 @@ export class PaseoMemoryStore {
       updatedAt: timestamp,
     });
     this.catalog.lastExtractedAt = timestamp;
-    this.persistCatalog();
+    await this.persistCatalog();
   }
 
   private applyFeedback(feedback: NonNullable<PaseoMemoryUpdateInput["feedback"]>): void {
@@ -1381,11 +1474,12 @@ export class PaseoMemoryStore {
     });
   }
 
-  private deleteDetails(ids: readonly string[]): void {
+  private async deleteDetails(ids: readonly string[]): Promise<void> {
     const deleteIds = new Set(ids);
     if (deleteIds.size === 0) return;
     for (const detail of this.catalog.details) {
-      if (deleteIds.has(detail.id)) this.removeDetailDocuments(normalizedCatalogDetail(detail));
+      if (deleteIds.has(detail.id))
+        await this.removeDetailDocuments(normalizedCatalogDetail(detail));
     }
     this.catalog.details = this.catalog.details.filter((entry) => !deleteIds.has(entry.id));
     this.catalog.recentUsages = this.catalog.recentUsages
@@ -1396,29 +1490,29 @@ export class PaseoMemoryStore {
       .filter((usage) => usage.memoryIds.length > 0);
   }
 
-  private importJson(
+  private async importJson(
     value: string,
     replace: boolean,
     selection: PaseoMemoryTransferSelection,
-  ): void {
+  ): Promise<void> {
     const imported = parseMemoryTransferJson(value);
     if (selection.type === "all") {
       if (imported.type === "snapshot") {
-        if (replace) this.resetAllMemory();
-        this.applySyncSnapshot(imported.value);
+        if (replace) await this.resetAllMemory();
+        await this.applySyncSnapshot(imported.value);
         return;
       }
-      this.importMemoryExport(imported.value, replace);
+      await this.importMemoryExport(imported.value, replace);
       return;
     }
 
     const targetScope = this.resolveSyncSelection(selection);
-    if (replace) this.removeMemoryScope(targetScope);
+    if (replace) await this.removeMemoryScope(targetScope);
     if (imported.type === "snapshot") {
       const targetUser =
         this.catalog.users.find((user) => user.id === this.catalog.activeUserId) ??
         createDefaultMemoryUser();
-      this.applySyncSnapshot(
+      await this.applySyncSnapshot(
         projectMemorySyncSnapshotForTransfer({
           snapshot: imported.value,
           selection,
@@ -1428,20 +1522,20 @@ export class PaseoMemoryStore {
       );
       return;
     }
-    this.importMemoryExport(imported.value, false, targetScope);
+    await this.importMemoryExport(imported.value, false, targetScope);
     if (replace && targetScope.type === "global") {
-      this.writeSummary(imported.value.summary, targetScope.id ?? this.catalog.activeUserId);
+      await this.writeSummary(imported.value.summary, targetScope.id ?? this.catalog.activeUserId);
     }
   }
 
-  private importMemoryExport(
+  private async importMemoryExport(
     imported: ParsedMemoryExport,
     replace: boolean,
     selectedScope?: PaseoMemoryScope,
-  ): void {
+  ): Promise<void> {
     if (replace) {
-      this.resetAllMemory(imported.settings);
-      this.writeSummary(imported.summary, this.catalog.activeUserId);
+      await this.resetAllMemory(imported.settings);
+      await this.writeSummary(imported.summary, this.catalog.activeUserId);
     }
     const reservedIds = new Set(this.catalog.details.map((entry) => entry.id));
     const importedIdMap = new Map<string, string>();
@@ -1478,16 +1572,19 @@ export class PaseoMemoryStore {
           encrypted: normalizeMemorySettings(this.catalog.settings).encryptAtRest,
         }),
       );
-      this.writeDetailContentForEntry(importedEntry, detail.content.replace(/\r\n?/g, "\n").trim());
+      await this.writeDetailContentForEntry(
+        importedEntry,
+        detail.content.replace(/\r\n?/g, "\n").trim(),
+      );
       this.catalog.details.push(importedEntry);
     }
   }
 
-  private resetAllMemory(settings = this.catalog.settings): void {
+  private async resetAllMemory(settings = this.catalog.settings): Promise<void> {
     for (const detail of this.catalog.details.map(normalizedCatalogDetail)) {
-      this.removeDetailDocuments(detail);
+      await this.removeDetailDocuments(detail);
     }
-    rmSync(this.legacyDetailsPath, { recursive: true, force: true });
+    await rm(this.legacyDetailsPath, { recursive: true, force: true });
     this.catalog = {
       ...createDefaultCatalog(),
       settings: normalizeMemorySettings(settings),
@@ -1496,32 +1593,36 @@ export class PaseoMemoryStore {
       users: this.catalog.users,
       activeUserId: this.catalog.activeUserId,
     };
-    for (const user of this.catalog.users) this.writeSummary(defaultSummary(), user.id);
+    for (const user of this.catalog.users) await this.writeSummary(defaultSummary(), user.id);
   }
 
-  private removeMemoryScope(scope: PaseoMemoryScope): void {
+  private async removeMemoryScope(scope: PaseoMemoryScope): Promise<void> {
     const scopeKey = memoryScopeKey(scope);
     const removedIds = new Set<string>();
-    this.catalog.details = this.catalog.details.flatMap((rawEntry) => {
-      const entry = normalizedCatalogDetail(rawEntry);
-      if (!entry.scopes.some((candidate) => memoryScopeKey(candidate) === scopeKey)) {
-        return [rawEntry];
-      }
-      this.removeScopeDetailDocument(entry, scope);
-      const scopes = entry.scopes.filter((candidate) => memoryScopeKey(candidate) !== scopeKey);
-      if (scopes.length === 0) {
-        rmSync(this.legacyDetailPath(entry.id, entry.title), { force: true });
-        removedIds.add(entry.id);
-        return [];
-      }
-      return [
-        CatalogDetailSchema.parse({
-          ...entry,
-          scope: scopes[0],
-          scopes,
+    this.catalog.details = (
+      await Promise.all(
+        this.catalog.details.map(async (rawEntry) => {
+          const entry = normalizedCatalogDetail(rawEntry);
+          if (!entry.scopes.some((candidate) => memoryScopeKey(candidate) === scopeKey)) {
+            return [rawEntry];
+          }
+          await this.removeScopeDetailDocument(entry, scope);
+          const scopes = entry.scopes.filter((candidate) => memoryScopeKey(candidate) !== scopeKey);
+          if (scopes.length === 0) {
+            await rm(this.legacyDetailPath(entry.id, entry.title), { force: true });
+            removedIds.add(entry.id);
+            return [];
+          }
+          return [
+            CatalogDetailSchema.parse({
+              ...entry,
+              scope: scopes[0],
+              scopes,
+            }),
+          ];
         }),
-      ];
-    });
+      )
+    ).flat();
     if (removedIds.size > 0) {
       this.catalog.recentUsages = this.catalog.recentUsages
         .map((usage) => ({
@@ -1534,17 +1635,17 @@ export class PaseoMemoryStore {
       (policy) => memoryScopeKey(policy.scope) !== scopeKey,
     );
     if (scope.type === "global" && scope.id) {
-      this.writeSummary(defaultSummary(), scope.id);
+      await this.writeSummary(defaultSummary(), scope.id);
     } else {
       const summaryPath = this.scopePaths(scope, this.allCatalogScopes()).summaryPath;
-      this.writeScopeSummary(summaryPath, defaultScopeSummary(scope));
+      await this.writeScopeSummary(summaryPath, defaultScopeSummary(scope));
     }
   }
 
-  private mergeSyncDetails(
+  private async mergeSyncDetails(
     incomingDetails: readonly PaseoMemorySyncDetail[],
     incomingUserIdMap: ReadonlyMap<string, string>,
-  ): void {
+  ): Promise<void> {
     const reservedIds = new Set(this.catalog.details.map((entry) => entry.id));
     const localIndexByOrigin = new Map(
       this.catalog.details.map((entry, index) => [
@@ -1569,7 +1670,7 @@ export class PaseoMemoryStore {
     }
 
     for (const detail of incomingDetails) {
-      this.mergeSyncDetail({
+      await this.mergeSyncDetail({
         detail,
         incomingUserIdMap,
         incomingIdMap,
@@ -1578,7 +1679,7 @@ export class PaseoMemoryStore {
     }
   }
 
-  private mergeSyncDetail(input: MergeSyncDetailInput): void {
+  private async mergeSyncDetail(input: MergeSyncDetailInput): Promise<void> {
     const { detail, incomingUserIdMap, incomingIdMap, localIndexByOrigin } = input;
     const originKey = memorySyncOriginKey(detail.syncOrigin);
     const existingIndex = localIndexByOrigin.get(originKey);
@@ -1605,7 +1706,7 @@ export class PaseoMemoryStore {
           encrypted: normalizeMemorySettings(this.catalog.settings).encryptAtRest,
         }),
       );
-      this.writeDetailContentForEntry(entry, detail.content.replace(/\r\n?/g, "\n").trim());
+      await this.writeDetailContentForEntry(entry, detail.content.replace(/\r\n?/g, "\n").trim());
       localIndexByOrigin.set(originKey, this.catalog.details.length);
       this.catalog.details.push(entry);
       return;
@@ -1613,7 +1714,7 @@ export class PaseoMemoryStore {
 
     const current = normalizedCatalogDetail(this.catalog.details[existingIndex]!);
     const currentDocuments = this.detailDocumentPaths(current);
-    const currentContent = this.readDetailContentForEntry(current);
+    const currentContent = await this.readDetailContentForEntry(current);
     const incomingWins = incomingMemoryVersionWins(
       {
         updatedAt: current.updatedAt,
@@ -1649,13 +1750,13 @@ export class PaseoMemoryStore {
         encrypted: normalizeMemorySettings(this.catalog.settings).encryptAtRest,
       }),
     );
-    this.writeDetailContentForEntry(
+    await this.writeDetailContentForEntry(
       merged,
       (incomingWins ? detail.content : currentContent).replace(/\r\n?/g, "\n").trim(),
     );
     const mergedPaths = new Set(this.detailDocumentPaths(merged).map((document) => document.path));
     for (const currentDocument of currentDocuments) {
-      if (!mergedPaths.has(currentDocument.path)) rmSync(currentDocument.path, { force: true });
+      if (!mergedPaths.has(currentDocument.path)) await rm(currentDocument.path, { force: true });
     }
     this.catalog.details[existingIndex] = merged;
   }
@@ -1677,70 +1778,83 @@ export class PaseoMemoryStore {
     );
   }
 
-  private rewriteEncryption(): void {
-    const summaries = this.catalog.users.map((user) => ({
-      id: user.id,
-      content: this.readSummary(user.id),
-    }));
-    const contents = this.catalog.details.map((entry) => ({
-      entry,
-      content: this.readDetailContentForEntry(normalizedCatalogDetail(entry)),
-    }));
-    for (const summary of summaries) this.writeSummary(summary.content, summary.id);
+  private async rewriteEncryption(): Promise<void> {
+    const summaries = await Promise.all(
+      this.catalog.users.map(async (user) => ({
+        id: user.id,
+        content: await this.readSummary(user.id),
+      })),
+    );
+    const contents = await Promise.all(
+      this.catalog.details.map(async (entry) => ({
+        entry,
+        content: await this.readDetailContentForEntry(normalizedCatalogDetail(entry)),
+      })),
+    );
+    for (const summary of summaries) await this.writeSummary(summary.content, summary.id);
     for (const { entry, content } of contents) {
-      this.writeDetailContentForEntry(normalizedCatalogDetail(entry), content);
+      await this.writeDetailContentForEntry(normalizedCatalogDetail(entry), content);
     }
     const encrypted = normalizeMemorySettings(this.catalog.settings).encryptAtRest;
     this.catalog.details = this.catalog.details.map((entry) => ({ ...entry, encrypted }));
   }
 
-  private readSummary(userId: string): string {
+  private async readSummary(userId: string): Promise<string> {
     const summaryPath = this.summaryPath(userId);
-    if (!existsSync(summaryPath)) return defaultSummary();
-    return this.cipher.decode(readFileSync(summaryPath, "utf8"));
+    if (!(await pathExists(summaryPath))) return defaultSummary();
+    return this.cipher.decode(await readFile(summaryPath, "utf8"));
   }
 
-  private writeSummary(value: string, userId: string): void {
-    writePrivateFileAtomicSync(
+  private async writeSummary(value: string, userId: string): Promise<void> {
+    await writePrivateFileAtomic(
       this.summaryPath(userId),
       this.cipher.encode(value, normalizeMemorySettings(this.catalog.settings).encryptAtRest),
     );
   }
 
-  private readDetailContent(filePath: string): string {
-    return existsSync(filePath) ? this.cipher.decode(readFileSync(filePath, "utf8")) : "";
+  private async readDetailContent(filePath: string): Promise<string> {
+    return (await pathExists(filePath)) ? this.cipher.decode(await readFile(filePath, "utf8")) : "";
   }
 
-  private writeDetailContent(filePath: string, content: string): void {
-    writePrivateFileAtomicSync(
+  private async writeDetailContent(filePath: string, content: string): Promise<void> {
+    await writePrivateFileAtomic(
       filePath,
       this.cipher.encode(content, normalizeMemorySettings(this.catalog.settings).encryptAtRest),
     );
   }
 
-  private readDetailContentForEntry(entry: NormalizedCatalogDetail): string {
+  private async readDetailContentForEntry(entry: NormalizedCatalogDetail): Promise<string> {
     for (const document of this.detailDocumentPaths(entry)) {
-      if (existsSync(document.path)) return this.readDetailContent(document.path);
+      if (await pathExists(document.path)) return await this.readDetailContent(document.path);
     }
-    return this.readDetailContent(this.legacyDetailPath(entry.id, entry.title));
+    return await this.readDetailContent(this.legacyDetailPath(entry.id, entry.title));
   }
 
-  private writeDetailContentForEntry(entry: NormalizedCatalogDetail, content: string): void {
+  private async writeDetailContentForEntry(
+    entry: NormalizedCatalogDetail,
+    content: string,
+  ): Promise<void> {
     const documents = this.detailDocumentPaths(entry);
     if (documents.length === 0) {
       throw new Error(`Memory ${entry.id} has no resolvable scope document path`);
     }
-    for (const document of documents) this.writeDetailContent(document.path, content);
-    rmSync(this.legacyDetailPath(entry.id, entry.title), { force: true });
+    for (const document of documents) await this.writeDetailContent(document.path, content);
+    await rm(this.legacyDetailPath(entry.id, entry.title), { force: true });
   }
 
-  private materializeDetail(entry: NormalizedCatalogDetail): PaseoMemoryDetail | null {
+  private async materializeDetail(
+    entry: NormalizedCatalogDetail,
+  ): Promise<PaseoMemoryDetail | null> {
     const scopeDocuments = this.detailDocumentPaths(entry);
-    const detailPath =
-      scopeDocuments.find((document) => existsSync(document.path))?.path ??
-      this.legacyDetailPath(entry.id, entry.title);
-    if (!existsSync(detailPath)) return null;
-    const rawContent = readFileSync(detailPath, "utf8");
+    let detailPath = this.legacyDetailPath(entry.id, entry.title);
+    for (const document of scopeDocuments) {
+      if (await pathExists(document.path)) {
+        detailPath = document.path;
+        break;
+      }
+    }
+    if (!(await pathExists(detailPath))) return null;
+    const rawContent = await readFile(detailPath, "utf8");
     const content = this.cipher.decode(rawContent);
     return PaseoMemoryDetailSchema.parse({
       ...entry,
@@ -1758,52 +1872,56 @@ export class PaseoMemoryStore {
     });
   }
 
-  private persistCatalog(): void {
-    writePrivateFileAtomicSync(this.catalogPath, JSON.stringify(this.catalog, null, 2));
-    this.loaded = true;
+  private async persistCatalog(): Promise<void> {
+    await writePrivateFileAtomic(this.catalogPath, JSON.stringify(this.catalog, null, 2));
   }
 
-  private refreshSummaryIndexes(): void {
+  private async refreshSummaryIndexes(): Promise<void> {
     const scopes = this.allCatalogScopes();
-    for (const scope of scopes) this.refreshScopeSummary(scope, scopes);
+    for (const scope of scopes) await this.refreshScopeSummary(scope, scopes);
   }
 
-  private refreshScopeSummary(
+  private async refreshScopeSummary(
     scope: PaseoMemoryScope,
     allScopes: readonly PaseoMemoryScope[],
-  ): void {
+  ): Promise<void> {
     const scopePaths = this.scopePaths(scope, allScopes);
-    const existing = existsSync(scopePaths.summaryPath)
-      ? this.readDetailContent(scopePaths.summaryPath)
+    const existing = (await pathExists(scopePaths.summaryPath))
+      ? await this.readDetailContent(scopePaths.summaryPath)
       : defaultScopeSummary(scope);
     const prefix = splitSummaryPrefix(existing) || splitSummaryPrefix(defaultScopeSummary(scope));
-    const lines = this.catalog.details
-      .map(normalizedCatalogDetail)
-      .filter(
-        (entry) =>
-          entry.scopes.some((candidate) => memoryScopeKey(candidate) === memoryScopeKey(scope)) &&
-          effectiveMemoryStatus(entry as PaseoMemoryDetail) === "active",
+    const lines = (
+      await Promise.all(
+        this.catalog.details
+          .map(normalizedCatalogDetail)
+          .filter(
+            (entry) =>
+              entry.scopes.some(
+                (candidate) => memoryScopeKey(candidate) === memoryScopeKey(scope),
+              ) && effectiveMemoryStatus(entry as PaseoMemoryDetail) === "active",
+          )
+          .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+          .map(async (entry) => {
+            const detailPath = this.detailDocumentPaths(entry).find(
+              (document) => memoryScopeKey(document.scope) === memoryScopeKey(scope),
+            )?.path;
+            if (!detailPath) return [];
+            const relativePath = relativeMemoryDocumentPath({
+              totalDocumentPath: scopePaths.summaryPath,
+              memoryRoot: this.paseoHome,
+              childPath: detailPath,
+            });
+            if (!relativePath) return [];
+            const overview =
+              summarizeMemoryContent(await this.readDetailContentForEntry(entry)) || entry.title;
+            return [
+              `- **${entry.title}** (${entry.category})`,
+              `  - Summary: ${JSON.stringify(overview)}`,
+              `  - Path: ${JSON.stringify(relativePath)}`,
+            ];
+          }),
       )
-      .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-      .flatMap((entry) => {
-        const detailPath = this.detailDocumentPaths(entry).find(
-          (document) => memoryScopeKey(document.scope) === memoryScopeKey(scope),
-        )?.path;
-        if (!detailPath) return [];
-        const relativePath = relativeMemoryDocumentPath({
-          totalDocumentPath: scopePaths.summaryPath,
-          memoryRoot: this.paseoHome,
-          childPath: detailPath,
-        });
-        if (!relativePath) return [];
-        const overview =
-          summarizeMemoryContent(this.readDetailContentForEntry(entry)) || entry.title;
-        return [
-          `- **${entry.title}** (${entry.category})`,
-          `  - Summary: ${JSON.stringify(overview)}`,
-          `  - Path: ${JSON.stringify(relativePath)}`,
-        ];
-      });
+    ).flat();
     const content = [
       prefix,
       "",
@@ -1813,11 +1931,11 @@ export class PaseoMemoryStore {
       "",
       ...(lines.length > 0 ? lines : ["No active memories at this level."]),
     ].join("\n");
-    this.writeScopeSummary(scopePaths.summaryPath, content);
+    await this.writeScopeSummary(scopePaths.summaryPath, content);
   }
 
-  private writeScopeSummary(summaryPath: string, content: string): void {
-    writePrivateFileAtomicSync(
+  private async writeScopeSummary(summaryPath: string, content: string): Promise<void> {
+    await writePrivateFileAtomic(
       summaryPath,
       this.cipher.encode(content, normalizeMemorySettings(this.catalog.settings).encryptAtRest),
     );
@@ -1835,66 +1953,73 @@ export class PaseoMemoryStore {
     return [...scopes.values()];
   }
 
-  private overviewDocuments() {
+  private async overviewDocuments() {
     const allScopes = this.allCatalogScopes();
-    return allScopes.flatMap((scope) => {
-      try {
-        const summaryPath = this.scopePaths(scope, allScopes).summaryPath;
-        return [
-          {
-            scope,
-            path: summaryPath,
-            content: existsSync(summaryPath)
-              ? this.readDetailContent(summaryPath)
-              : defaultScopeSummary(scope),
-          },
-        ];
-      } catch {
-        return [];
-      }
-    });
+    return (
+      await Promise.all(
+        allScopes.map(async (scope) => {
+          try {
+            const summaryPath = this.scopePaths(scope, allScopes).summaryPath;
+            return [
+              {
+                scope,
+                path: summaryPath,
+                content: (await pathExists(summaryPath))
+                  ? await this.readDetailContent(summaryPath)
+                  : defaultScopeSummary(scope),
+              },
+            ];
+          } catch (error) {
+            this.logger.error({ err: error, scope }, "Failed to load memory overview");
+            throw error;
+          }
+        }),
+      )
+    ).flat();
   }
 
-  private migrateWorkspaceScopesToProjects(): void {
+  private async migrateWorkspaceScopesToProjects(): Promise<void> {
     const originalScopes = this.allCatalogScopes();
     const migratedWorkspaceRoots = new Set<string>();
     let changed = false;
-    this.catalog.details = this.catalog.details.map((rawEntry) => {
-      const entry = normalizedCatalogDetail(rawEntry);
-      if (!entry.scopes.some((scope) => scope.type === "workspace")) return entry;
-      const existingProjectId = entry.scopes.find((scope) => scope.type === "project")?.id;
-      const migratedScopes = entry.scopes.map((scope): PaseoMemoryScope => {
-        if (scope.type !== "workspace" || !scope.id) return scope;
-        const projectId = this.resolveWorkspaceProjectId(scope.id) ?? existingProjectId;
-        return projectId ? { type: "project", id: projectId } : scope;
-      });
-      const nextScopes = [
-        ...new Map(migratedScopes.map((scope) => [memoryScopeKey(scope), scope])).values(),
-      ];
-      if (nextScopes.some((scope) => scope.type === "workspace")) return entry;
+    this.catalog.details = await Promise.all(
+      this.catalog.details.map(async (rawEntry) => {
+        const entry = normalizedCatalogDetail(rawEntry);
+        if (!entry.scopes.some((scope) => scope.type === "workspace")) return entry;
+        const existingProjectId = entry.scopes.find((scope) => scope.type === "project")?.id;
+        const migratedScopes = entry.scopes.map((scope): PaseoMemoryScope => {
+          if (scope.type !== "workspace" || !scope.id) return scope;
+          const projectId = this.resolveWorkspaceProjectId(scope.id) ?? existingProjectId;
+          return projectId ? { type: "project", id: projectId } : scope;
+        });
+        const nextScopes = [
+          ...new Map(migratedScopes.map((scope) => [memoryScopeKey(scope), scope])).values(),
+        ];
+        if (nextScopes.some((scope) => scope.type === "workspace")) return entry;
 
-      const content = this.readDetailContentForEntry(entry);
-      const next = normalizedCatalogDetail({
-        ...entry,
-        scope: nextScopes[0],
-        scopes: nextScopes,
-      });
-      this.writeDetailContentForEntry(next, content);
-      const nextPaths = new Set(this.detailDocumentPaths(next).map((document) => document.path));
-      for (const document of this.detailDocumentPaths(entry)) {
-        if (!nextPaths.has(document.path)) rmSync(document.path, { force: true });
-      }
-      for (const scope of entry.scopes) {
-        if (scope.type !== "workspace") continue;
-        try {
-          migratedWorkspaceRoots.add(this.scopePaths(scope, originalScopes).rootPath);
-        } catch {
-          // Preserve an unresolved legacy Workspace projection for manual recovery.
+        const content = await this.readDetailContentForEntry(entry);
+        const next = normalizedCatalogDetail({
+          ...entry,
+          scope: nextScopes[0],
+          scopes: nextScopes,
+        });
+        await this.writeDetailContentForEntry(next, content);
+        const nextPaths = new Set(this.detailDocumentPaths(next).map((document) => document.path));
+        for (const document of this.detailDocumentPaths(entry)) {
+          if (!nextPaths.has(document.path)) await rm(document.path, { force: true });
         }
-      }
-      changed = true;
-      return next;
-    });
+        for (const scope of entry.scopes) {
+          if (scope.type !== "workspace") continue;
+          try {
+            migratedWorkspaceRoots.add(this.scopePaths(scope, originalScopes).rootPath);
+          } catch {
+            // Preserve an unresolved legacy Workspace projection for manual recovery.
+          }
+        }
+        changed = true;
+        return next;
+      }),
+    );
 
     const projectPolicies = new Set(
       this.catalog.scopePolicies
@@ -1915,31 +2040,31 @@ export class PaseoMemoryStore {
     });
 
     for (const workspaceRoot of migratedWorkspaceRoots) {
-      rmSync(workspaceRoot, { recursive: true, force: true });
+      await rm(workspaceRoot, { recursive: true, force: true });
     }
-    if (changed) this.persistCatalog();
+    if (changed) await this.persistCatalog();
   }
 
-  private migrateDetailDocuments(): void {
+  private async migrateDetailDocuments(): Promise<void> {
     let changed = false;
     for (const entry of this.catalog.details.map(normalizedCatalogDetail)) {
-      const content = this.readDetailContentForEntry(entry);
+      const content = await this.readDetailContentForEntry(entry);
       if (!content) continue;
       const documents = this.detailDocumentPaths(entry);
       if (documents.length === 0) continue;
       for (const document of documents) {
-        if (!existsSync(document.path)) {
-          this.writeDetailContent(document.path, content);
+        if (!(await pathExists(document.path))) {
+          await this.writeDetailContent(document.path, content);
           changed = true;
         }
       }
       const legacyPath = this.legacyDetailPath(entry.id, entry.title);
-      if (existsSync(legacyPath)) {
-        rmSync(legacyPath, { force: true });
+      if (await pathExists(legacyPath)) {
+        await rm(legacyPath, { force: true });
         changed = true;
       }
     }
-    if (changed) this.persistCatalog();
+    if (changed) await this.persistCatalog();
   }
 }
 

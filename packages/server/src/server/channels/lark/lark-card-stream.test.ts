@@ -23,8 +23,8 @@ describe("Lark bounded native CardKit streaming", () => {
         }),
     );
     const stream = await LarkCardStream.start(api);
-    stream.setText("first");
-    stream.setText("queued");
+    await stream.setText("first");
+    await stream.setText("queued");
     const halting = stream.halt();
     release();
     await halting;
@@ -35,8 +35,8 @@ describe("Lark bounded native CardKit streaming", () => {
   it("restarts the pump when a snapshot arrives between drain and finally cleanup", async () => {
     const api = ports();
     const stream = await LarkCardStream.start(api);
-    stream.setText("a");
-    const setNextSnapshot = () => stream.setText("b");
+    await stream.setText("a");
+    const setNextSnapshot = async () => await stream.setText("b");
     queueMicrotask(() => queueMicrotask(setNextSnapshot));
     await vi.waitFor(() => expect(api.content).toHaveBeenCalledTimes(2));
     expect(api.content.mock.calls[1]![1]).toBe("b");
@@ -52,9 +52,9 @@ describe("Lark bounded native CardKit streaming", () => {
         }),
     );
     const stream = await LarkCardStream.start(api);
-    stream.setText("a");
+    await stream.setText("a");
     await vi.waitFor(() => expect(api.content).toHaveBeenCalledTimes(1));
-    for (let i = 0; i < 1000; i++) stream.setText(`a-${i}`);
+    for (let i = 0; i < 1000; i++) await stream.setText(`a-${i}`);
     const finishing = stream.finish("final");
     release();
     await finishing;
@@ -64,14 +64,14 @@ describe("Lark bounded native CardKit streaming", () => {
       ["final", 2],
     ]);
     expect(api.finalize).toHaveBeenCalledExactlyOnceWith("card-1", 3, "final");
-    expect(() => stream.setText("late")).toThrow("closed");
+    await expect(stream.setText("late")).rejects.toThrow("closed");
   });
 
   it("falls back before delivery when CardKit is unavailable", async () => {
     const api = ports();
     api.create.mockRejectedValue(new Error("CardKit unsupported"));
     const stream = await LarkCardStream.start(api);
-    stream.setText("answer");
+    await stream.setText("answer");
     await stream.finish("answer");
     expect(api.send).toHaveBeenCalledExactlyOnceWith(null);
     expect(api.patch).toHaveBeenLastCalledWith("om-1", "answer");
@@ -91,7 +91,7 @@ describe("Lark bounded native CardKit streaming", () => {
   it("bounds content and refuses fallback after ambiguous message send failure", async () => {
     const api = ports();
     const stream = await LarkCardStream.start(api, { maxBytes: 16 });
-    expect(() => stream.setText("a".repeat(17))).toThrow("limit");
+    await expect(stream.setText("a".repeat(17))).rejects.toThrow("limit");
     await stream.finish("ok");
     api.send.mockRejectedValue(new Error("unknown outcome"));
     await expect(LarkCardStream.start(api)).rejects.toThrow("unknown outcome");
@@ -108,7 +108,7 @@ describe("Lark bounded native CardKit streaming", () => {
         }),
     );
     const stream = await LarkCardStream.start(api);
-    stream.setText("a");
+    await stream.setText("a");
     await vi.waitFor(() => expect(api.content).toHaveBeenCalledTimes(1));
     const revoking = stream.revoke();
     expect(api.revoke).not.toHaveBeenCalled();
@@ -116,7 +116,7 @@ describe("Lark bounded native CardKit streaming", () => {
     await revoking;
     expect(api.revoke).toHaveBeenCalledTimes(1);
     expect(api.finalize).not.toHaveBeenCalled();
-    expect(() => stream.setText("late")).toThrow("closed");
+    await expect(stream.setText("late")).rejects.toThrow("closed");
   });
 
   it("falls back to a final static card when terminal settings fail", async () => {

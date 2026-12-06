@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { Logger } from "pino";
 import type {
   PaseoProjectDocumentKnowledgeResource,
@@ -57,31 +57,33 @@ function uniqueSources(sources: readonly string[]): string[] {
   return [...new Set(sources.map((source) => source.trim()).filter(Boolean))];
 }
 
-function readKnowledgeDocuments(input: {
+async function readKnowledgeDocuments(input: {
   resources: readonly PaseoProjectDocumentKnowledgeResource[] | undefined;
   resolveLocalPath: (source: string) => string;
   logger?: Pick<Logger, "warn">;
   projectId?: string;
-}): ResolvedProjectKnowledgeDocument[] {
-  return enabledResources(input.resources)
-    .filter((resource) => resource.type === "local-document")
-    .map((resource) => {
-      const source = resource.source.trim();
-      const resolvedSource = input.resolveLocalPath(source);
-      try {
-        return {
-          source,
-          resolvedSource,
-          content: readFileSync(resolvedSource, "utf8"),
-        };
-      } catch (error) {
-        input.logger?.warn(
-          { err: error, projectId: input.projectId, source, resolvedSource },
-          "Failed to read Project knowledge document",
-        );
-        return { source, resolvedSource, content: null };
-      }
-    });
+}): Promise<ResolvedProjectKnowledgeDocument[]> {
+  return Promise.all(
+    enabledResources(input.resources)
+      .filter((resource) => resource.type === "local-document")
+      .map(async (resource) => {
+        const source = resource.source.trim();
+        const resolvedSource = input.resolveLocalPath(source);
+        try {
+          return {
+            source,
+            resolvedSource,
+            content: await readFile(resolvedSource, "utf8"),
+          };
+        } catch (error) {
+          input.logger?.warn(
+            { err: error, projectId: input.projectId, source, resolvedSource },
+            "Failed to read Project knowledge document",
+          );
+          return { source, resolvedSource, content: null };
+        }
+      }),
+  );
 }
 
 function resolveCloudDocuments(
@@ -89,31 +91,33 @@ function resolveCloudDocuments(
     | readonly PaseoProjectGeneralKnowledgeResource[]
     | readonly PaseoProjectDocumentKnowledgeResource[]
     | undefined,
-  resolveCloudDocument?: (source: string) => ResolvedCloudDocument,
-): ResolvedProjectKnowledgeDocument[] {
-  return uniqueSources(
-    enabledResources(resources)
-      .filter((resource) => resource.type === "cloud-document")
-      .map((resource) => resource.source),
-  ).map((source) => {
-    const resolved = resolveCloudDocument?.(source);
-    return {
-      source,
-      resolvedSource: resolved?.localPath ?? source,
-      content: resolved?.content ?? null,
-      cached: resolved?.cached ?? false,
-      error: resolved?.error ?? null,
-    };
-  });
+  resolveCloudDocument?: (source: string) => ResolvedCloudDocument | Promise<ResolvedCloudDocument>,
+): Promise<ResolvedProjectKnowledgeDocument[]> {
+  return Promise.all(
+    uniqueSources(
+      enabledResources(resources)
+        .filter((resource) => resource.type === "cloud-document")
+        .map((resource) => resource.source),
+    ).map(async (source) => {
+      const resolved = await resolveCloudDocument?.(source);
+      return {
+        source,
+        resolvedSource: resolved?.localPath ?? source,
+        content: resolved?.content ?? null,
+        cached: resolved?.cached ?? false,
+        error: resolved?.error ?? null,
+      };
+    }),
+  );
 }
 
-export function resolveProjectKnowledge(input: {
+export async function resolveProjectKnowledge(input: {
   projectConfig: PaseoProjectConfig | undefined;
   resolveLocalPath: (source: string) => string;
-  resolveCloudDocument?: (source: string) => ResolvedCloudDocument;
+  resolveCloudDocument?: (source: string) => ResolvedCloudDocument | Promise<ResolvedCloudDocument>;
   logger?: Pick<Logger, "warn">;
   projectId?: string;
-}): ResolvedProjectKnowledge {
+}): Promise<ResolvedProjectKnowledge> {
   const knowledge = input.projectConfig?.knowledge;
   return {
     general: {
@@ -122,25 +126,28 @@ export function resolveProjectKnowledge(input: {
           .filter((resource) => resource.type === "local-document")
           .map((resource) => input.resolveLocalPath(resource.source)),
       ),
-      cloudDocuments: resolveCloudDocuments(knowledge?.general, input.resolveCloudDocument),
+      cloudDocuments: await resolveCloudDocuments(knowledge?.general, input.resolveCloudDocument),
     },
     standards: {
-      localDocuments: readKnowledgeDocuments({
+      localDocuments: await readKnowledgeDocuments({
         resources: knowledge?.standards,
         resolveLocalPath: input.resolveLocalPath,
         logger: input.logger,
         projectId: input.projectId,
       }),
-      cloudDocuments: resolveCloudDocuments(knowledge?.standards, input.resolveCloudDocument),
+      cloudDocuments: await resolveCloudDocuments(knowledge?.standards, input.resolveCloudDocument),
     },
     projectSpecific: {
-      localDocuments: readKnowledgeDocuments({
+      localDocuments: await readKnowledgeDocuments({
         resources: knowledge?.projectSpecific,
         resolveLocalPath: input.resolveLocalPath,
         logger: input.logger,
         projectId: input.projectId,
       }),
-      cloudDocuments: resolveCloudDocuments(knowledge?.projectSpecific, input.resolveCloudDocument),
+      cloudDocuments: await resolveCloudDocuments(
+        knowledge?.projectSpecific,
+        input.resolveCloudDocument,
+      ),
     },
   };
 }

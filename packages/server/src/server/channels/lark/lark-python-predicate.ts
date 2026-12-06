@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 
 const DEFAULT_PYTHON_PATH = process.platform === "win32" ? "python" : "python3";
 const DEFAULT_TIMEOUT_MS = 2_000;
@@ -23,32 +23,26 @@ function buildPredicateScript(script: string): string {
 }
 
 /**
- * Runs a user-provided Python predicate synchronously. The script receives the
+ * Runs a user-provided Python predicate asynchronously. The script receives the
  * target string via stdin (JSON) in the `value` variable and must assign a
  * boolean to `result`. Any error, timeout, or non-boolean result is treated as
  * a non-match so a broken rule never blocks message processing.
  */
-export function evaluateLarkPythonPredicate(
+export async function evaluateLarkPythonPredicate(
   script: string,
   input: string,
   options: LarkPythonPredicateOptions = {},
-): boolean {
+): Promise<boolean> {
   const pythonPath = options.pythonPath ?? DEFAULT_PYTHON_PATH;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  let result: ReturnType<typeof spawnSync>;
-  try {
-    result = spawnSync(pythonPath, ["-c", buildPredicateScript(script)], {
-      input: JSON.stringify(input),
-      timeout: timeoutMs,
-      encoding: "utf8",
-      windowsHide: true,
-      maxBuffer: 64 * 1024,
-    });
-  } catch {
-    return false;
-  }
-  if (result.error || result.status !== 0) {
-    return false;
-  }
-  return String(result.stdout ?? "").trim() === "true";
+  return new Promise((resolve) => {
+    const child = execFile(
+      pythonPath,
+      ["-c", buildPredicateScript(script)],
+      { timeout: timeoutMs, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 },
+      (error, stdout) => resolve(!error && stdout.trim() === "true"),
+    );
+    child.stdin?.on("error", () => resolve(false));
+    child.stdin?.end(JSON.stringify(input));
+  });
 }

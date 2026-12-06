@@ -73,7 +73,7 @@ export class LarkDirectoryService {
       resolved.push(
         ...(
           await Promise.all(
-            openIdQueries.map((openId) => this.adapter.resolveUserByOpenId!(config, openId)),
+            openIdQueries.map(async (openId) => this.adapter.resolveUserByOpenId!(config, openId)),
           )
         ).filter((user): user is LarkResolvedUser => Boolean(user)),
       );
@@ -124,7 +124,7 @@ export class LarkDirectoryService {
     if (enriched.length === 0) {
       throw new Error(`No visible Lark user found for: ${queries.join(", ")}`);
     }
-    return this.store.upsertResolvedUsers(appId, enriched, new Date().toISOString());
+    return await this.store.upsertResolvedUsers(appId, enriched, new Date().toISOString());
   }
 
   async resolveUserByOpenId(appId: string, openId: string): Promise<LarkDirectoryUser> {
@@ -148,7 +148,9 @@ export class LarkDirectoryService {
         `飞书未返回用户 ${normalizedOpenId} 的可见资料，请检查应用通讯录权限范围以及 contact:user.base:readonly、contact:user.id:readonly 权限`,
       );
     }
-    const user = this.store.upsertResolvedUsers(appId, [resolved], new Date().toISOString())[0];
+    const user = (
+      await this.store.upsertResolvedUsers(appId, [resolved], new Date().toISOString())
+    )[0];
     if (!user) {
       throw new Error(`无法保存飞书联系人：${normalizedOpenId}`);
     }
@@ -191,7 +193,7 @@ export class LarkDirectoryService {
     if (resolved.length === 0) {
       throw new Error(`No visible Lark group found for: ${normalizedQuery}`);
     }
-    return this.store.upsertChats(appId, resolved, new Date().toISOString());
+    return await this.store.upsertChats(appId, resolved, new Date().toISOString());
   }
 
   async scanRecentPrivateUsers(
@@ -315,7 +317,7 @@ export class LarkDirectoryService {
     },
   ): Promise<LarkDirectoryUser> {
     this.requireConfig(appId);
-    const observed = this.store.observeUser(
+    const observed = await this.store.observeUser(
       appId,
       {
         openId: input.openId.trim(),
@@ -361,25 +363,25 @@ export class LarkDirectoryService {
     if (!chat) {
       return existing;
     }
-    return this.store.upsertChats(appId, [chat], new Date().toISOString())[0] ?? existing;
+    return (await this.store.upsertChats(appId, [chat], new Date().toISOString()))[0] ?? existing;
   }
 
-  observeChats(
+  async observeChats(
     appId: string,
     chats: readonly { groupId: string; chatId: string; name: string }[],
-  ): LarkDirectoryChat[] {
-    return this.store.upsertChats(appId, chats, new Date().toISOString());
+  ): Promise<LarkDirectoryChat[]> {
+    return await this.store.upsertChats(appId, chats, new Date().toISOString());
   }
 
-  observeUser(
+  async observeUser(
     appId: string,
     openId: string,
     displayName?: string | null,
     email?: string | null,
     firstMessage?: { content: string; createTime: number | null },
-  ): LarkDirectoryUser {
+  ): Promise<LarkDirectoryUser> {
     const now = new Date().toISOString();
-    return this.store.observeUser(
+    return await this.store.observeUser(
       appId,
       {
         openId,
@@ -394,38 +396,38 @@ export class LarkDirectoryService {
     );
   }
 
-  updateUser(
+  async updateUser(
     appId: string,
     openId: string,
     input: { displayName: string | null; email: string | null },
-  ): LarkDirectoryUser {
+  ): Promise<LarkDirectoryUser> {
     if (!this.channelStore.getBots().some((entry) => entry.config.appId === appId)) {
       throw new Error(`Lark bot App ID is not configured: ${appId}`);
     }
-    const user = this.store.updateUser(appId, openId, input, new Date().toISOString());
+    const user = await this.store.updateUser(appId, openId, input, new Date().toISOString());
     if (!user) {
       throw new Error(`Lark contact not found: ${openId}`);
     }
     return user;
   }
 
-  createUser(
+  async createUser(
     appId: string,
     openId: string,
     input: { displayName: string | null; email: string | null },
-  ): LarkDirectoryUser {
+  ): Promise<LarkDirectoryUser> {
     this.requireConfiguredBot(appId);
-    return this.store.createUser(appId, openId, input, new Date().toISOString());
+    return await this.store.createUser(appId, openId, input, new Date().toISOString());
   }
 
-  deleteUsers(appId: string, openIds: readonly string[]): string[] {
+  async deleteUsers(appId: string, openIds: readonly string[]): Promise<string[]> {
     this.requireConfiguredBot(appId);
-    return this.store.deleteUsers(appId, openIds);
+    return await this.store.deleteUsers(appId, openIds);
   }
 
-  clearFirstMessageContents(appId: string): number {
+  async clearFirstMessageContents(appId: string): Promise<number> {
     this.requireConfiguredBot(appId);
-    return this.store.clearFirstMessageContents(appId, new Date().toISOString());
+    return await this.store.clearFirstMessageContents(appId, new Date().toISOString());
   }
 
   private requireConfiguredBot(appId: string): void {

@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { drainTasks } from "../channels/async-storage.js";
 import { z } from "zod";
 import type {
   PaseoMemoryScope,
@@ -102,7 +103,7 @@ export interface PaseoMemoryServiceOptions {
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   resolveProjectId?: (workspaceId: string) => Promise<string | null>;
   logger: pino.Logger;
-  onChanged?: (state: PaseoMemoryState) => void;
+  onChanged?: (state: PaseoMemoryState) => void | Promise<void>;
 }
 
 export class PaseoMemoryService implements AgentPromptContextComposer {
@@ -113,7 +114,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
   private readonly readDaemonConfig: () => StructuredGenerationDaemonConfig;
   private readonly resolveProjectId: (workspaceId: string) => Promise<string | null>;
   private readonly logger: pino.Logger;
-  private readonly onChanged: (state: PaseoMemoryState) => void;
+  private readonly onChanged: (state: PaseoMemoryState) => void | Promise<void>;
   private readonly dailyConsolidator: MemoryDailyConsolidator;
   private readonly readAuditStore: MemoryReadAuditStore;
   private readonly queuedTurns = new Set<string>();
@@ -123,6 +124,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
   private pendingExtractions = 0;
   private completedExtractionsSinceConsolidation = 0;
   private unsubscribe: (() => void) | null = null;
+  private readonly eventTasks = new Set<Promise<void>>();
 
   constructor(options: PaseoMemoryServiceOptions) {
     this.store = options.store;
@@ -138,59 +140,72 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
       paseoHome: options.paseoHome,
       store: this.store,
       logger: options.logger,
-      onChanged: () => this.onChanged(this.store.getState()),
+      onChanged: async () => await this.onChanged(await this.store.getState()),
     });
   }
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.unsubscribe) return;
+    await this.store.getState();
+    await this.dailyConsolidator.start();
     this.agentManager.setPromptContextComposer(this);
     this.agentManager.setAgentAppendSystemPromptComposer((agentId, config) =>
       config.internal ? undefined : this.agentIndex.systemPromptForAgent(agentId),
     );
-    this.unsubscribe = this.agentManager.subscribe((event) => this.handleAgentEvent(event), {
-      replayState: false,
-    });
-    this.dailyConsolidator.start();
+    this.unsubscribe = this.agentManager.subscribe(
+      (event) => {
+        const task = this.handleAgentEvent(event).catch((error) => {
+          this.logger.error({ err: error }, "Memory agent event handling failed");
+        });
+        this.eventTasks.add(task);
+        void task.then(() => this.eventTasks.delete(task));
+        return task;
+      },
+      {
+        replayState: false,
+      },
+    );
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.unsubscribe?.();
     this.unsubscribe = null;
-    this.dailyConsolidator.stop();
+    const dailyStopped = this.dailyConsolidator.stop();
     this.agentManager.setPromptContextComposer(null);
     this.agentManager.setAgentAppendSystemPromptComposer(null);
+    await drainTasks([...this.eventTasks, dailyStopped]);
+    await this.extractionQueue;
     this.pendingTurnsByAgent.clear();
   }
 
-  getState(): PaseoMemoryState {
-    return this.store.getState();
+  async getState(): Promise<PaseoMemoryState> {
+    return await this.store.getState();
   }
 
-  getSyncSnapshot(selection?: PaseoMemorySyncSelection): PaseoMemorySyncSnapshot {
-    return this.store.getSyncSnapshot(selection);
+  async getSyncSnapshot(selection?: PaseoMemorySyncSelection): Promise<PaseoMemorySyncSnapshot> {
+    return await this.store.getSyncSnapshot(selection);
   }
 
-  mergeSyncSnapshot(snapshot: PaseoMemorySyncSnapshot): PaseoMemoryState {
-    const state = this.store.mergeSyncSnapshot(snapshot);
-    this.onChanged(state);
+  async mergeSyncSnapshot(snapshot: PaseoMemorySyncSnapshot): Promise<PaseoMemoryState> {
+    const state = await this.store.mergeSyncSnapshot(snapshot);
+    await this.onChanged(state);
     return state;
   }
 
-  update(input: PaseoMemoryUpdateInput): PaseoMemoryState {
-    const state = this.store.update(input);
+  async update(input: PaseoMemoryUpdateInput): Promise<PaseoMemoryState> {
+    const state = await this.store.update(input);
     for (const policy of input.policyUpdates ?? []) {
       if (policy.target.type === "conversation") {
         this.sessionModes.delete(policy.target.id);
       }
     }
-    this.onChanged(state);
+    await this.onChanged(state);
     return state;
   }
 
-  clear(): PaseoMemoryState {
-    const state = this.store.clear();
-    this.onChanged(state);
+  async clear(): Promise<PaseoMemoryState> {
+    const state = await this.store.clear();
+    await this.onChanged(state);
     return state;
   }
 
@@ -210,8 +225,8 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
       return `Paseo memory is now ${memoryModeDescription(command.mode)} for this Agent. Confirm this change briefly.`;
     }
     if (command?.type === "forget") {
-      const context = await this.resolveAgentMemoryContext(agent, this.store.getState());
-      const state = this.store.getState();
+      const context = await this.resolveAgentMemoryContext(agent, await this.store.getState());
+      const state = await this.store.getState();
       const memoryIds = command.all
         ? state.details
             .filter((detail) => areMemoryScopesVisible(detail, context.scopes))
@@ -224,18 +239,18 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
       if (memoryIds.length === 0) {
         return "No matching Paseo memory was found. Tell the user briefly.";
       }
-      const nextState = this.store.update({ deleteDetailIds: memoryIds });
-      this.onChanged(nextState);
+      const nextState = await this.store.update({ deleteDetailIds: memoryIds });
+      await this.onChanged(nextState);
       const nextContext = await this.resolveAgentMemoryContext(agent, nextState);
-      this.writeAgentIndex(agent.id, nextState, nextContext);
+      await this.writeAgentIndex(agent.id, nextState, nextContext);
       return `Deleted ${memoryIds.length} matching Paseo ${
         memoryIds.length === 1 ? "memory" : "memories"
       }. Confirm this change briefly.`;
     }
-    const state = this.store.getState();
+    const state = await this.store.getState();
     const settings = normalizeMemorySettings(state.settings);
     const context = await this.resolveAgentMemoryContext(agent, state);
-    this.writeAgentIndex(agent.id, state, context);
+    await this.writeAgentIndex(agent.id, state, context);
     if (!run) return prompt;
     this.prunePendingTurns();
     const pendingTurns = this.pendingTurnsByAgent.get(agent.id) ?? [];
@@ -268,12 +283,16 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     if (pending && !pending.turnId && turnId) pending.turnId = turnId;
   }
 
-  discardTurn(agentId: string, runToken: string, outcome: "failed" | "canceled"): void {
+  async discardTurn(
+    agentId: string,
+    runToken: string,
+    outcome: "failed" | "canceled",
+  ): Promise<void> {
     this.prunePendingTurns();
     const pending = this.removePendingTurn(agentId, (turn) => turn.runToken === runToken);
     if (!pending) return;
     try {
-      this.readAuditStore.append(
+      await this.readAuditStore.append(
         pending.audit.finish({
           outcome,
           ...(pending.turnId ? { turnId: pending.turnId } : {}),
@@ -284,7 +303,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     }
   }
 
-  private handleAgentEvent(event: AgentManagerEvent): void {
+  private async handleAgentEvent(event: AgentManagerEvent): Promise<void> {
     if (event.type !== "agent_stream") return;
     this.prunePendingTurns();
     const stream = event.event;
@@ -299,7 +318,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
       stream.type !== "turn_canceled"
     )
       return;
-    void this.finalizeMemoryTurn(event.agentId, stream, event.timestamp);
+    await this.finalizeMemoryTurn(event.agentId, stream, event.timestamp);
   }
 
   private async finalizeMemoryTurn(
@@ -324,27 +343,27 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
       ...(turn?.assistantMessageId ? { assistantMessageId: turn.assistantMessageId } : {}),
     });
     try {
-      this.readAuditStore.append(audit);
+      await this.readAuditStore.append(audit);
     } catch (error) {
       this.logger.warn({ err: error, agentId }, "Failed to persist memory read audit");
     }
     if (stream.type !== "turn_completed") return;
     if (audit.memoryIds.length > 0) {
       try {
-        this.store.recordUsage({
+        await this.store.recordUsage({
           agentId,
           turnId: stream.turnId,
           assistantMessageId: turn?.assistantMessageId,
           memoryIds: audit.memoryIds,
         });
-        this.onChanged(this.store.getState());
+        await this.onChanged(await this.store.getState());
       } catch (error) {
         this.logger.warn({ err: error, agentId }, "Failed to record memory reads");
       }
     }
-    const state = this.store.getState();
+    const state = await this.store.getState();
     if (!turn || !this.shouldExtractCompletedTurn(agent, state, turn, pendingTurn.context)) return;
-    this.enqueueExtraction(agent, turn, stream.turnId, timestamp, pendingTurn.context);
+    await this.enqueueExtraction(agent, turn, stream.turnId, timestamp, pendingTurn.context);
   }
 
   private shouldExtractCompletedTurn(
@@ -371,31 +390,31 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     return false;
   }
 
-  private enqueueExtraction(
+  private async enqueueExtraction(
     agent: ManagedAgent,
     turn: TurnContent,
     turnId: string | undefined,
     eventTimestamp: string | undefined,
     capturedContext?: AgentMemoryContext,
-  ): void {
+  ): Promise<void> {
     const turnKey = `${agent.id}:${turnId ?? eventTimestamp ?? agent.updatedAt.toISOString()}`;
     if (this.queuedTurns.has(turnKey)) return;
     this.queuedTurns.add(turnKey);
     this.pendingExtractions += 1;
     this.store.setPendingExtractions(this.pendingExtractions);
-    this.onChanged(this.store.getState());
+    await this.onChanged(await this.store.getState());
     this.extractionQueue = this.extractionQueue
-      .then(() => this.extractTurn(agent, turn, turnId, eventTimestamp, capturedContext))
-      .catch((error) => {
+      .then(async () => this.extractTurn(agent, turn, turnId, eventTimestamp, capturedContext))
+      .catch(async (error) => {
         const message = describeMemoryExtractionError(error);
-        this.store.recordExtractionError(message);
+        await this.store.recordExtractionError(message);
         this.logger.warn({ err: error, agentId: agent.id }, "Memory extraction failed");
       })
-      .finally(() => {
+      .finally(async () => {
         this.queuedTurns.delete(turnKey);
         this.pendingExtractions -= 1;
         this.store.setPendingExtractions(this.pendingExtractions);
-        this.onChanged(this.store.getState());
+        await this.onChanged(await this.store.getState());
       });
   }
 
@@ -440,14 +459,14 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
     timestamp: string | undefined,
     capturedContext?: AgentMemoryContext,
   ): Promise<void> {
-    const state = this.store.getState();
+    const state = await this.store.getState();
     const settings = normalizeMemorySettings(state.settings);
     if (!settings.enabled || !settings.autoExtract) return;
     const context = capturedContext ?? (await this.resolveAgentMemoryContext(agent, state));
     if (context.mode !== "on" || context.scopes.length === 0) return;
     const related = retrieveRelevantMemoryMatches(
       `${turn.prompt}\n${turn.answer}`,
-      this.store.getDetailsForScopes(context.scopes),
+      await this.store.getDetailsForScopes(context.scopes),
       {
         limit: 6,
         maxCandidates: settings.maxCandidates,
@@ -504,7 +523,7 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
         settings,
       });
       if (!decision.accepted) continue;
-      this.store.upsertExtractedMemory({
+      await this.store.upsertExtractedMemory({
         ...memory,
         content: decision.content,
         scopes: projectMemoryScopes({
@@ -528,10 +547,10 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
         settings.autoConsolidate &&
         this.completedExtractionsSinceConsolidation >= CONSOLIDATE_EVERY_EXTRACTIONS
       ) {
-        this.store.consolidate();
+        await this.store.consolidate();
         this.completedExtractionsSinceConsolidation = 0;
       }
-      this.onChanged(this.store.getState());
+      await this.onChanged(await this.store.getState());
     }
   }
 
@@ -575,18 +594,18 @@ export class PaseoMemoryService implements AgentPromptContextComposer {
   }
 
   private async refreshAgentIndex(agent: ManagedAgent): Promise<void> {
-    const state = this.store.getState();
+    const state = await this.store.getState();
     const context = await this.resolveAgentMemoryContext(agent, state);
-    this.writeAgentIndex(agent.id, state, context);
+    await this.writeAgentIndex(agent.id, state, context);
   }
 
-  private writeAgentIndex(
+  private async writeAgentIndex(
     agentId: string,
     state: PaseoMemoryState,
     context: AgentMemoryContext,
-  ): void {
+  ): Promise<void> {
     try {
-      this.agentIndex.write({
+      await this.agentIndex.write({
         agentId,
         state,
         enabled:

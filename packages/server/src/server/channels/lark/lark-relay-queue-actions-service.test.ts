@@ -49,8 +49,8 @@ async function harness(
 ) {
   const home = await mkdtemp(path.join(tmpdir(), "lark-queue-actions-"));
   const logger = pino({ level: "silent" });
-  const store = new LarkChannelStore({ paseoHome: home, logger });
-  const bot = store.configure({
+  const store = await LarkChannelStore.open({ paseoHome: home, logger });
+  const bot = await store.configure({
     appId: "cli_test",
     appSecret: "never-expose",
     target: {
@@ -63,8 +63,8 @@ async function harness(
       workspaceId: null,
     },
   });
-  store.setEnabled(bot.id, true);
-  const pairing = store.upsertPendingPairing(bot.id, {
+  await store.setEnabled(bot.id, true);
+  const pairing = await store.upsertPendingPairing(bot.id, {
     openId: "ou_user",
     unionId: null,
     chatId: "oc_chat",
@@ -72,8 +72,8 @@ async function harness(
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
-  const user = store.approvePairing(bot.id, pairing.code, new Date().toISOString())!;
-  store.recordThreadConversation(bot.id, {
+  const user = (await store.approvePairing(bot.id, pairing.code, new Date().toISOString()))!;
+  await store.recordThreadConversation(bot.id, {
     agentId: AGENT_ID,
     chatId: "oc_chat",
     threadId: "omt_thread",
@@ -82,7 +82,7 @@ async function harness(
     title: "Original",
     now: new Date().toISOString(),
   });
-  store.recordThreadConversation(bot.id, {
+  await store.recordThreadConversation(bot.id, {
     agentId: AGENT_ID,
     chatId: "oc_other",
     threadId: "omt_other",
@@ -125,7 +125,7 @@ async function harness(
         provider: "claude",
         turnId: agent.activeForegroundTurnId,
       },
-    }).then(() => emit({ type: "agent_state", agent: running }));
+    }).then(async () => emit({ type: "agent_state", agent: running }));
     return (async function* () {
       await started;
       yield {
@@ -259,9 +259,9 @@ async function harness(
     deleteMessage: async () => {},
   } as unknown as LarkChannelClientAdapter;
   const statuses = vi.fn();
-  const taskStore = new LarkSubstituteTaskStore(home);
+  const taskStore = await LarkSubstituteTaskStore.open(home);
   const task = harnessOptions.withSubstituteTask
-    ? taskStore.enqueue(
+    ? await taskStore.enqueue(
         {
           modeId: "mode",
           modeName: "Mode",
@@ -278,7 +278,7 @@ async function harness(
         new Date().toISOString(),
       )
     : null;
-  const service = new LarkChannelService({
+  const service = await LarkChannelService.open({
     agentMessages: createAgentMessageDeliveryStub(),
     store,
     adapter,
@@ -289,8 +289,8 @@ async function harness(
     createAgent: (() => {
       throw new Error("unexpected create");
     }) as unknown as BoundCreateAgentCommand,
-    assistantStore: { get: () => null } as unknown as AssistantStore,
-    teamStore: { get: () => null } as unknown as TeamStore,
+    assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
+    teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
   });
   const responses: SessionOutboundMessage[] = [];
   const session = new LarkChannelSession({
@@ -391,13 +391,13 @@ async function harness(
     persistedTasks: () =>
       JSON.parse(readFileSync(path.join(home, "channels", "lark-substitute-tasks.json"), "utf8"))
         .tasks as ReturnType<LarkSubstituteTaskStore["list"]>,
-    receive: (id: string) =>
+    receive: async (id: string) =>
       service.handleIncomingEvent(
         bot.id,
         event(id),
         id === "b" && task ? { substituteTaskId: task.id } : {},
       ),
-    receiveOther: (id: string) =>
+    receiveOther: async (id: string) =>
       service.handleIncomingEvent(bot.id, {
         ...event(id),
         chatId: "oc_other",
@@ -405,7 +405,7 @@ async function harness(
         rootMessageId: "om_other_root",
       }),
     target: (id: string) => ({ botId: bot.id, messageId: `om_${id}` }),
-    timeline: (text: string, turnId = agent.activeForegroundTurnId!) =>
+    timeline: async (text: string, turnId = agent.activeForegroundTurnId!) =>
       emit({
         type: "agent_stream",
         agentId: AGENT_ID,
@@ -448,7 +448,7 @@ test.each([
       `${previous.invocationId}.json`,
     );
     const previousBytes = readFileSync(previousFile);
-    const queued = h.service.getStatus().queuedMessages;
+    const queued = (await h.service.getStatus()).queuedMessages;
     const internals = h.service as unknown as {
       pendingRelays: Map<string, unknown>;
       transport: {
@@ -531,7 +531,7 @@ test.each([
       expect(h.providerSession.startTurn).toHaveBeenCalledTimes(1);
       expect(h.providerSession.interrupt).not.toHaveBeenCalled();
       expect(h.providerSession.close).not.toHaveBeenCalled();
-      expect(h.service.getStatus().queuedMessages).toEqual(queued);
+      expect((await h.service.getStatus()).queuedMessages).toEqual(queued);
       expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toBe(previous);
       expect(readFileSync(previousFile)).toEqual(previousBytes);
       expect(internals.pendingRelays.get(AGENT_ID)).toBe(previousRelay);
@@ -546,8 +546,10 @@ test.each([
     h.providerEmit({ type: "turn_completed", provider: "claude", turnId: "turn-1" });
     await vi.waitFor(() => expect(h.finalized).toEqual(["Final answer A"]));
     await vi.waitFor(() => expect(h.providerSession.startTurn).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() =>
-      expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_c"]),
+    await vi.waitFor(async () =>
+      expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+        "om_c",
+      ]),
     );
     expect(
       vi.mocked(h.providerSession.startTurn).mock.calls[1][1]?.invocationAttribution,
@@ -558,7 +560,7 @@ test.each([
     expect(h.providerSession.startTurn).toHaveBeenCalledTimes(2);
     h.providerEmit({ type: "turn_completed", provider: "claude", turnId: "turn-2" });
     await vi.waitFor(() => expect(h.providerSession.startTurn).toHaveBeenCalledTimes(3));
-    await vi.waitFor(() => expect(h.service.getStatus().queuedMessages).toEqual([]));
+    await vi.waitFor(async () => expect((await h.service.getStatus()).queuedMessages).toEqual([]));
     expect(
       vi.mocked(h.providerSession.startTurn).mock.calls[2][1]?.invocationAttribution,
     ).toMatchObject({ messageId: "om_c" });
@@ -578,7 +580,9 @@ test("real manager failure state cannot finalize staged B or automatically retry
   const response = await h.mutate({ type: "steer", ...h.target("b") });
   expect(response.error).toBe("Unable to dispatch queued Lark message");
   await new Promise((resolve) => setTimeout(resolve, 30));
-  expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_b"]);
+  expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+    "om_b",
+  ]);
   expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toEqual(previous);
   expect(h.providerSession.startTurn).toHaveBeenCalledTimes(2);
   expect(h.sent).toEqual([]);
@@ -597,7 +601,7 @@ test("real manager slow preiterator steer fits the dispatch budget and fences an
       }),
   );
   vi.useFakeTimers();
-  const mutation = h.mutate({ type: "steer", ...h.target("b") });
+  const mutation = await h.mutate({ type: "steer", ...h.target("b") });
   let settled = false;
   void mutation.then(() => {
     settled = true;
@@ -611,7 +615,9 @@ test("real manager slow preiterator steer fits the dispatch budget and fences an
   expect((await mutation).error).toBe("Unable to dispatch queued Lark message");
   acknowledge();
   await vi.advanceTimersByTimeAsync(5_000);
-  expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_b"]);
+  expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+    "om_b",
+  ]);
   expect(h.providerSession.interrupt).toHaveBeenCalled();
   expect(h.providerSession.close).toHaveBeenCalled();
 });
@@ -629,7 +635,7 @@ test("real manager serialized mutations share receipt-based deadlines instead of
       }),
   );
   vi.useFakeTimers();
-  const first = h.mutate({ type: "steer", ...h.target("b") });
+  const first = await h.mutate({ type: "steer", ...h.target("b") });
   await vi.waitFor(() => expect(acknowledgements).toHaveLength(1));
   const second = h.mutate({ type: "steer", ...h.target("c") });
   let secondSettled = false;
@@ -647,7 +653,9 @@ test("real manager serialized mutations share receipt-based deadlines instead of
   expect((await second).error).toBe("Unable to dispatch queued Lark message");
   acknowledgements[1]();
   await vi.advanceTimersByTimeAsync(5_000);
-  expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_c"]);
+  expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+    "om_c",
+  ]);
 });
 
 test("real manager expires a queued mutation before its serialized body can remove a row", async () => {
@@ -657,12 +665,12 @@ test("real manager expires a queued mutation before its serialized body can remo
   await h.receive("c");
   vi.mocked(h.providerSession.steerActiveTurn!).mockImplementation(() => new Promise(() => {}));
   vi.useFakeTimers();
-  const first = h.mutate({ type: "steer", ...h.target("b") });
+  const first = await h.mutate({ type: "steer", ...h.target("b") });
   const queued = h.mutate({ type: "remove", ...h.target("c") });
   await vi.advanceTimersByTimeAsync(160_000);
   expect((await first).error).toBe("Unable to dispatch queued Lark message");
   expect((await queued).error).toBe("Unable to dispatch queued Lark message");
-  expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual([
+  expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
     "om_b",
     "om_c",
   ]);
@@ -681,13 +689,13 @@ test("real manager accepts a 70 second same-turn steer within the total budget",
       }),
   );
   vi.useFakeTimers();
-  const mutation = h.mutate({ type: "steer", ...h.target("b") });
+  const mutation = await h.mutate({ type: "steer", ...h.target("b") });
   await vi.waitFor(() => expect(accept).toBeTypeOf("function"));
   await vi.advanceTimersByTimeAsync(70_000);
   accept();
   await vi.advanceTimersByTimeAsync(0);
   expect((await mutation).error).toBeNull();
-  expect(h.service.getStatus().queuedMessages).toEqual([]);
+  expect((await h.service.getStatus()).queuedMessages).toEqual([]);
   expect(h.manager.getAgent(AGENT_ID)?.activeForegroundTurnId).toBe("turn-1");
   await vi.advanceTimersByTimeAsync(160_000);
   expect(h.providerSession.interrupt).not.toHaveBeenCalled();
@@ -704,7 +712,7 @@ test("real manager genuine A completion resumes B after rejected same-turn steer
   expect(h.providerSession.startTurn).toHaveBeenCalledTimes(1);
   h.providerEmit({ type: "turn_completed", provider: "claude", turnId: "turn-1" });
   await vi.waitFor(() => expect(h.providerSession.startTurn).toHaveBeenCalledTimes(2));
-  await vi.waitFor(() => expect(h.service.getStatus().queuedMessages).toEqual([]));
+  await vi.waitFor(async () => expect((await h.service.getStatus()).queuedMessages).toEqual([]));
 });
 
 test.each(["b", "c"])(
@@ -728,7 +736,7 @@ test.each(["b", "c"])(
           unavailable = () => resolve({ status: "unavailable" });
         }),
     );
-    const mutation = h.mutate({ type: "steer", ...h.target(selected) });
+    const mutation = await h.mutate({ type: "steer", ...h.target(selected) });
     await vi.waitFor(() => expect(unavailable).toBeTypeOf("function"));
     h.providerEmit({ type: "turn_completed", provider: "claude", turnId: "turn-1" });
     expect(h.finalized).toEqual([]);
@@ -737,8 +745,10 @@ test.each(["b", "c"])(
     expect((await mutation).error).toBe("Unable to dispatch queued Lark message");
     await vi.waitFor(() => expect(h.finalized).toEqual(["Final answer A"]));
     await vi.waitFor(() => expect(h.providerSession.startTurn).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() =>
-      expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_c"]),
+    await vi.waitFor(async () =>
+      expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+        "om_c",
+      ]),
     );
     expect(
       vi.mocked(h.providerSession.startTurn).mock.calls[1][1]?.invocationAttribution,
@@ -771,7 +781,7 @@ test.each([
     await h.receive("b");
     await h.receive("c");
     const previous = h.service.getCurrentLarkInvocationContext(AGENT_ID);
-    const queued = h.service.getStatus().queuedMessages;
+    const queued = (await h.service.getStatus()).queuedMessages;
     let unavailable!: () => void;
     vi.mocked(h.providerSession.steerActiveTurn!).mockImplementationOnce(
       () =>
@@ -782,7 +792,7 @@ test.each([
               : () => resolve({ status: "unavailable" });
         }),
     );
-    const mutation = h.mutate({ type: "steer", ...h.target(selected) });
+    const mutation = await h.mutate({ type: "steer", ...h.target(selected) });
     await vi.waitFor(() => expect(unavailable).toBeTypeOf("function"));
     h.providerEmit({
       type: "timeline",
@@ -806,7 +816,7 @@ test.each([
         expect(h.finalized).toEqual([]);
         expect(h.providerSession.startTurn).toHaveBeenCalledTimes(1);
         expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toEqual(previous);
-        expect(h.service.getStatus().queuedMessages).toEqual(queued);
+        expect((await h.service.getStatus()).queuedMessages).toEqual(queued);
         h.providerEmit({ type: "turn_completed", provider: "claude", turnId: "turn-1" });
       }
       await vi.waitFor(() => expect(h.finalized).toEqual(["Answer A during admission"]));
@@ -830,7 +840,7 @@ test.each([
       expect(h.providerSession.startTurn).toHaveBeenCalledTimes(1);
       expect(h.providerSession.steerActiveTurn).toHaveBeenCalledTimes(1);
       expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toEqual(previous);
-      expect(h.service.getStatus().queuedMessages).toEqual(queued);
+      expect((await h.service.getStatus()).queuedMessages).toEqual(queued);
     }
   },
 );
@@ -857,7 +867,7 @@ test.each(["completed-start-rejected", "canceled"] as const)(
         }),
     );
     vi.mocked(h.providerSession.startTurn).mockRejectedValue(new Error("B startup rejected"));
-    const mutation = h.mutate({ type: "steer", ...h.target("b") });
+    const mutation = await h.mutate({ type: "steer", ...h.target("b") });
     await vi.waitFor(() => expect(unavailable).toBeTypeOf("function"));
     h.providerEmit({
       type: outcome === "canceled" ? "turn_canceled" : "turn_completed",
@@ -876,7 +886,9 @@ test.each(["completed-start-rejected", "canceled"] as const)(
     expect(h.providerSession.startTurn).toHaveBeenCalledTimes(outcome === "canceled" ? 1 : 2);
     expect(h.finalized).toEqual(outcome === "canceled" ? [] : ["Final answer A"]);
     expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toEqual(previous);
-    expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_b"]);
+    expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+      "om_b",
+    ]);
   },
 );
 
@@ -901,7 +913,7 @@ test("accepted real manager admission returns without waiting for staged permiss
   });
   try {
     expect((await h.mutate({ type: "steer", ...h.target("b") })).error).toBeNull();
-    expect(h.service.getStatus().queuedMessages).toEqual([]);
+    expect((await h.service.getStatus()).queuedMessages).toEqual([]);
     await vi.waitFor(() => expect(deliver).toBeTypeOf("function"));
   } finally {
     deliver?.();
@@ -926,12 +938,14 @@ test("asynchronous replacement startup rejection retains the selected row and pr
       yield { type: "turn_started", provider: "claude", turnId: "turn-2" } as const;
     })(),
   });
-  const mutation = h.mutate({ type: "steer", ...h.target("b") });
+  const mutation = await h.mutate({ type: "steer", ...h.target("b") });
   await vi.waitFor(() => expect(h.steer).toHaveBeenCalledTimes(1));
   rejectStart(new Error("async startTurn rejected"));
   const response = await mutation;
   expect(response.error).toBe("Unable to dispatch queued Lark message");
-  expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_b"]);
+  expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+    "om_b",
+  ]);
   expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toEqual(previous);
   await h.timeline(" still live", "turn-1");
   await vi.waitFor(() => expect(h.streamed).toContain("Original draft still live"));
@@ -958,7 +972,7 @@ test("replacement startup timeout is bounded and retains the selected row and ol
     })(),
   });
   vi.useFakeTimers();
-  const mutation = h.mutate({ type: "steer", ...h.target("b") });
+  const mutation = await h.mutate({ type: "steer", ...h.target("b") });
   await vi.waitFor(() => expect(startupAt).toBeTypeOf("number"));
   // The startup timer is created after steer resolves; let that continuation run.
   await vi.advanceTimersByTimeAsync(0);
@@ -972,7 +986,9 @@ test("replacement startup timeout is bounded and retains the selected row and ol
   await vi.advanceTimersByTimeAsync(1);
   const response = await mutation;
   expect(response.error).toBe("Unable to dispatch queued Lark message");
-  expect(h.service.getStatus().queuedMessages?.map((row) => row.messageId)).toEqual(["om_b"]);
+  expect((await h.service.getStatus()).queuedMessages?.map((row) => row.messageId)).toEqual([
+    "om_b",
+  ]);
   expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toEqual(previous);
   release();
   vi.useRealTimers();
@@ -990,7 +1006,7 @@ test("actual source recall skips queued B and drains C after A finishes without 
   await h.finish("Answer a");
   await vi.waitFor(() => expect(h.prompts).toHaveLength(2));
   expect(h.prompts[1].prompt).toContain("Question c");
-  expect(h.service.getStatus().queuedMessages).toEqual([]);
+  expect((await h.service.getStatus()).queuedMessages).toEqual([]);
   expect(h.persistedTasks()).toMatchObject([{ messageId: "om_b", status: "skipped" }]);
   await h.receive("d");
   await h.finish("Answer c");
@@ -1009,7 +1025,7 @@ test("permission state during deferred rejected steer is replayed only on A's re
         rejectSteer = reject;
       }),
   );
-  const mutation = h.mutate({ type: "steer", ...h.target("b") });
+  const mutation = await h.mutate({ type: "steer", ...h.target("b") });
   await vi.waitFor(() => expect(rejectSteer).toBeTypeOf("function"));
   await h.requestPermission();
   expect(h.sent).toEqual([]);
@@ -1061,10 +1077,9 @@ test("session edit pauses idle drain and new arrivals stay behind a leased head"
   await h.finish("Answer a");
   await h.receive("c");
   expect(h.prompts).toHaveLength(1);
-  expect(h.service.getStatus().queuedMessages?.map((message) => message.messageId)).toEqual([
-    "om_b",
-    "om_c",
-  ]);
+  expect((await h.service.getStatus()).queuedMessages?.map((message) => message.messageId)).toEqual(
+    ["om_b", "om_c"],
+  );
   expect(JSON.stringify(edit.status)).not.toContain("never-expose");
   const saved = await h.mutate({
     type: "save",
@@ -1128,9 +1143,9 @@ test("rejected steer retains the queue, previous context and live in-flight stre
   h.steer.mockRejectedValueOnce(new Error("provider rejection"));
   const response = await h.mutate({ type: "steer", ...h.target("b") });
   expect(response.error).toBe("Unable to dispatch queued Lark message");
-  expect(h.service.getStatus().queuedMessages?.map((message) => message.messageId)).toEqual([
-    "om_b",
-  ]);
+  expect((await h.service.getStatus()).queuedMessages?.map((message) => message.messageId)).toEqual(
+    ["om_b"],
+  );
   expect(h.service.getCurrentLarkInvocationContext(AGENT_ID)).toEqual(previous);
   await h.timeline(" still running", "turn-1");
   await vi.waitFor(() => expect(h.streamed).toContain("Original draft still running"));

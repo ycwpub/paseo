@@ -33,8 +33,10 @@ function mode(overrides: Partial<LarkSubstituteMode> = {}): LarkSubstituteMode {
   };
 }
 
-function matchLarkSubstituteMode(input: Omit<Parameters<typeof matchMode>[0], "authorizedUser">) {
-  return matchMode({
+async function matchLarkSubstituteMode(
+  input: Omit<Parameters<typeof matchMode>[0], "authorizedUser">,
+) {
+  return await matchMode({
     ...input,
     authorizedUser: {
       openId: "ou_target",
@@ -69,7 +71,7 @@ const groupEvent = {
   ],
 };
 
-test("matches substitute rules against original fields and honors extracted deny values", () => {
+test("matches substitute rules against original fields and honors extracted deny values", async () => {
   const value = mode({
     audienceAllowRuleGroups: [
       {
@@ -94,8 +96,8 @@ test("matches substitute rules against original fields and honors extracted deny
     directory: null,
     event: { ...groupEvent, rawMessage: { message_id: "om_allowed" } },
   };
-  expect(matchLarkSubstituteMode(input)?.mode.id).toBe("mode-1");
-  expect(matchLarkSubstituteMode({ ...input, event: groupEvent })).toBeNull();
+  expect((await matchLarkSubstituteMode(input))?.mode.id).toBe("mode-1");
+  expect(await matchLarkSubstituteMode({ ...input, event: groupEvent })).toBeNull();
   value.messageDenylist = [
     {
       id: "d",
@@ -104,7 +106,7 @@ test("matches substitute rules against original fields and honors extracted deny
       input: { type: "raw_message", path: "message_id" },
     },
   ];
-  expect(matchLarkSubstituteMode(input)).toBeNull();
+  expect(await matchLarkSubstituteMode(input)).toBeNull();
 });
 
 const directory = {
@@ -131,7 +133,7 @@ const directory = {
 describe("matchLarkSubstituteMode", () => {
   test.each(["group", "p2p"])(
     "provides message context to Python message rules for %s",
-    (chatType) => {
+    async (chatType) => {
       const configured = mode({
         audienceAllowlist: [{ id: "all", type: "all" }],
         messageAllowlist: [
@@ -154,19 +156,19 @@ describe("matchLarkSubstituteMode", () => {
         },
         directory,
       };
-      expect(matchLarkSubstituteMode(input)).not.toBeNull();
+      expect(await matchLarkSubstituteMode(input)).not.toBeNull();
       expect(
-        matchLarkSubstituteMode({
+        await matchLarkSubstituteMode({
           ...input,
           event: { ...input.event, rawMessage: { content: '{"text":"其他消息"}' } },
         }),
       ).toBeNull();
       configured.messageDenylist = configured.messageAllowlist;
-      expect(matchLarkSubstituteMode(input)).toBeNull();
+      expect(await matchLarkSubstituteMode(input)).toBeNull();
     },
   );
 
-  test("shares message context with Python audience scripts while retaining ID values", () => {
+  test("shares message context with Python audience scripts while retaining ID values", async () => {
     const configured = mode({
       audienceAllowRuleGroups: [
         {
@@ -200,18 +202,18 @@ describe("matchLarkSubstituteMode", () => {
       },
       directory,
     };
-    expect(matchLarkSubstituteMode(input)).not.toBeNull();
+    expect(await matchLarkSubstituteMode(input)).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         ...input,
         event: { ...input.event, openId: "ou_other" },
       }),
     ).toBeNull();
   });
 
-  test("requires a group message to mention the OAuth-authorized substitute user", () => {
+  test("requires a group message to mention the OAuth-authorized substitute user", async () => {
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [mode({ audienceAllowlist: [{ id: "all", type: "all" }] })],
         botId: "bot-1",
         appId: "cli_test",
@@ -221,7 +223,7 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("applies deny rules before allow rules and returns question-type policies", () => {
+  test("applies deny rules before allow rules and returns question-type policies", async () => {
     const configured = mode({
       allowlist: [
         {
@@ -244,7 +246,7 @@ describe("matchLarkSubstituteMode", () => {
       ],
     });
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -258,7 +260,7 @@ describe("matchLarkSubstituteMode", () => {
     });
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [
           mode({
             audienceAllowlist: [{ id: "all", type: "all" }],
@@ -281,7 +283,7 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("supports configured time ranges and private-message triggering", () => {
+  test("supports configured time ranges and private-message triggering", async () => {
     const configured = mode({
       audienceAllowlist: [
         {
@@ -310,7 +312,7 @@ describe("matchLarkSubstituteMode", () => {
       ],
     });
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -320,7 +322,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -331,7 +333,7 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("uses weekday 7 for Sunday", () => {
+  test("uses weekday 7 for Sunday", async () => {
     const configured = mode({
       audienceAllowlist: [
         {
@@ -353,7 +355,7 @@ describe("matchLarkSubstituteMode", () => {
       ],
     });
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -364,9 +366,9 @@ describe("matchLarkSubstituteMode", () => {
     ).not.toBeNull();
   });
 
-  test("prefers stable user identifiers over duplicate display names", () => {
+  test("prefers stable user identifiers over duplicate display names", async () => {
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [
           mode({
             allowlist: [
@@ -388,9 +390,9 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("rejects private and group messages when the relevant audience allowlist is empty", () => {
+  test("rejects private and group messages when the relevant audience allowlist is empty", async () => {
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [mode({ audienceAllowlist: [] })],
         botId: "bot-1",
         appId: "cli_test",
@@ -399,7 +401,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [mode({ audienceAllowlist: [] })],
         botId: "bot-1",
         appId: "cli_test",
@@ -409,9 +411,9 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("supports split lists, all rules, and AI group classification context", () => {
+  test("supports split lists, all rules, and AI group classification context", async () => {
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [
           mode({
             audienceAllowlist: [
@@ -438,7 +440,7 @@ describe("matchLarkSubstituteMode", () => {
     });
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [
           mode({
             audienceAllowlist: [{ id: "all", type: "all" }],
@@ -455,7 +457,7 @@ describe("matchLarkSubstituteMode", () => {
     ).not.toBeNull();
   });
 
-  test("matches two-layer audience lists with OR inside layers, AND between layers, and OR between lists", () => {
+  test("matches two-layer audience lists with OR inside layers, AND between layers, and OR between lists", async () => {
     const configured = mode({
       audienceAllowRuleGroups: [
         {
@@ -497,7 +499,7 @@ describe("matchLarkSubstituteMode", () => {
     });
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -506,7 +508,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -515,7 +517,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -524,7 +526,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -546,7 +548,7 @@ describe("matchLarkSubstituteMode", () => {
     ).not.toBeNull();
   });
 
-  test("applies a two-layer deny list only when both layers match", () => {
+  test("applies a two-layer deny list only when both layers match", async () => {
     const configured = mode({
       audienceAllowRuleGroups: [
         {
@@ -581,7 +583,7 @@ describe("matchLarkSubstituteMode", () => {
     });
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -590,7 +592,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -600,7 +602,7 @@ describe("matchLarkSubstituteMode", () => {
     ).not.toBeNull();
   });
 
-  test("only forwards AI group classifications from lists whose user layer matches", () => {
+  test("only forwards AI group classifications from lists whose user layer matches", async () => {
     const configured = mode({
       audienceAllowRuleGroups: [
         {
@@ -638,7 +640,7 @@ describe("matchLarkSubstituteMode", () => {
     });
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -648,7 +650,7 @@ describe("matchLarkSubstituteMode", () => {
     ).toMatchObject({ groupAllowRules: ["研发协作群"] });
   });
 
-  test("matches bot messages by sender App ID and keeps all-users limited to people", () => {
+  test("matches bot messages by sender App ID and keeps all-users limited to people", async () => {
     const botEvent = {
       ...groupEvent,
       openId: "ou_alert_bot",
@@ -668,7 +670,7 @@ describe("matchLarkSubstituteMode", () => {
     });
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [botMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -677,7 +679,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [botMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -686,7 +688,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [
           mode({
             audienceAllowRuleGroups: [
@@ -707,7 +709,7 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("matches users by open_id and bot senders by bot name", () => {
+  test("matches users by open_id and bot senders by bot name", async () => {
     const openIdMode = mode({
       audienceAllowRuleGroups: [
         {
@@ -727,7 +729,7 @@ describe("matchLarkSubstituteMode", () => {
       audienceDenyRuleGroups: [],
     });
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [openIdMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -747,7 +749,7 @@ describe("matchLarkSubstituteMode", () => {
       audienceDenyRuleGroups: [],
     });
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [botNameMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -761,7 +763,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [botNameMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -771,7 +773,7 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("requires a bot-authored private message to mention the substitute user", () => {
+  test("requires a bot-authored private message to mention the substitute user", async () => {
     const configured = mode({
       audienceAllowRuleGroups: [
         {
@@ -790,7 +792,7 @@ describe("matchLarkSubstituteMode", () => {
     };
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -799,7 +801,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [configured],
         botId: "bot-1",
         appId: "cli_test",
@@ -809,7 +811,7 @@ describe("matchLarkSubstituteMode", () => {
     ).not.toBeNull();
   });
 
-  test("supports all bots and all senders in the second layer", () => {
+  test("supports all bots and all senders in the second layer", async () => {
     const allBotsMode = mode({
       audienceAllowRuleGroups: [
         {
@@ -827,7 +829,7 @@ describe("matchLarkSubstituteMode", () => {
     };
 
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [allBotsMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -836,7 +838,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [allBotsMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -856,7 +858,7 @@ describe("matchLarkSubstituteMode", () => {
       audienceDenyRuleGroups: [],
     });
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [allSendersMode],
         botId: "bot-1",
         appId: "cli_test",
@@ -865,7 +867,7 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
     expect(
-      matchLarkSubstituteMode({
+      await matchLarkSubstituteMode({
         modes: [allSendersMode],
         botId: "bot-1",
         appId: "cli_test",

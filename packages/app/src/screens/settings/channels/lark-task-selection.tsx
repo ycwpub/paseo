@@ -1,5 +1,6 @@
 import { useMemo } from "react";
-import { Pressable, Text } from "react-native";
+import { Text } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 
 export function LarkTaskSelection({
@@ -15,7 +16,8 @@ export function LarkTaskSelection({
 }) {
   const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="checkbox"
       accessibilityLabel={label}
       accessibilityState={accessibilityState}
@@ -29,11 +31,12 @@ export function LarkTaskSelection({
       ]}
     >
       {selected ? <Text style={styles.checkmark}>✓</Text> : null}
-    </Pressable>
+    </PressHighlight>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   checkbox: {
     alignItems: "center",
     borderColor: theme.colors.foregroundExtraMuted,

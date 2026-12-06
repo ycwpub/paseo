@@ -197,6 +197,25 @@ function logStartAgentRun(
   );
 }
 
+function resolvePromptAdmission(
+  options: StartAgentRunOptions | undefined,
+): PromptAdmission | undefined {
+  if (options?.admission) return options.admission;
+  if (!options?.awaitStartup) return undefined;
+  return new PromptAdmission(
+    60_000,
+    "Provider run did not start within 60 seconds (phase: run start)",
+  );
+}
+
+function withPromptAdmission(
+  options: StartAgentRunOptions | undefined,
+  admission: PromptAdmission | undefined,
+): StartAgentRunOptions | undefined {
+  if (!admission) return options;
+  return { ...options, runOptions: { ...options?.runOptions, startupSignal: admission.signal } };
+}
+
 export async function startAgentRun(
   agentManager: AgentRunController,
   agentId: string,
@@ -226,17 +245,8 @@ export async function startAgentRun(
     return { disposition: "out_of_band" };
   }
   const promptStart = new ForegroundPromptStart(agentId, admit, options?.switchReservationToken);
-  const admission =
-    options?.admission ??
-    (options?.awaitStartup
-      ? new PromptAdmission(
-          60_000,
-          "Provider run did not start within 60 seconds (phase: run start)",
-        )
-      : undefined);
-  const admittedOptions = admission
-    ? { ...options, runOptions: { ...options?.runOptions, startupSignal: admission.signal } }
-    : options;
+  const admission = resolvePromptAdmission(options);
+  const admittedOptions = withPromptAdmission(options, admission);
   try {
     const result = await awaitAdmission(
       startAgentRunWithPluginRecovery(

@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { SessionOutboundMessageSchema } from "../messages.js";
 import { SessionAuthorization } from "./index.js";
-import { FEATURE_INBOUND_PERMISSION, FEATURE_OUTBOUND_PERMISSION } from "./feature-operation-permissions.js";
-import { requiredPermissionForInbound, requiredPermissionForOutbound } from "./operation-permissions.js";
+import {
+  FEATURE_INBOUND_PERMISSION,
+  FEATURE_OUTBOUND_PERMISSION,
+} from "./feature-operation-permissions.js";
+import {
+  requiredPermissionForInbound,
+  requiredPermissionForOutbound,
+} from "./operation-permissions.js";
 
 describe("feature operation permissions", () => {
   it("derives only registered responses from every feature request", () => {
@@ -34,6 +40,8 @@ describe("feature operation permissions", () => {
   it("keeps sharing under workspace authority and client approval under daemon authority", () => {
     expect(requiredPermissionForInbound("agent.share.create.request")).toBe("workspace.write");
     expect(requiredPermissionForInbound("daemon.client_access.list.request")).toBe("daemon.manage");
-    expect(requiredPermissionForOutbound({ type: "assistant.changed", payload: { assistants: [] } })).toBe("daemon.read");
+    expect(
+      requiredPermissionForOutbound({ type: "assistant.changed", payload: { assistants: [] } }),
+    ).toBe("daemon.read");
   });
 });

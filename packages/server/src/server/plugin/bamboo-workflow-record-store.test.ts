@@ -131,7 +131,7 @@ describe("BambooWorkflowRecordStore", () => {
     const f = legacyFixture(h);
     rmSync(f.paths.runDirectory, { recursive: true });
     const directory = path.join(f.workspace.cwd, ".tmp", "original-batch");
-    const batch = h.store.createBatchRequest({
+    const batch = await h.store.createBatchRequest({
       config,
       projectId: "prj_1",
       trigger: "manual_scan",
@@ -179,7 +179,7 @@ describe("BambooWorkflowRecordStore", () => {
     const f = legacyFixture(h);
     rmSync(f.paths.runDirectory, { recursive: true });
     const directory = path.join(f.workspace.cwd, ".tmp", "conflicting-batch");
-    h.store.createBatchRequest({
+    await h.store.createBatchRequest({
       config,
       projectId: "prj_1",
       trigger: "table",
@@ -310,14 +310,14 @@ describe("BambooWorkflowRecordStore", () => {
       h.store.resolveExecutionContext({ ...input, projectId: "prj_1" }),
     ).resolves.toMatchObject({ wikiTarget: { parentNodeToken: "wiki_daily" } });
   });
-  it("persists immutable nonsecret batch scope across same-window config changes and reloads", () => {
+  it("persists immutable nonsecret batch scope across same-window config changes and reloads", async () => {
     const h = harness();
     const window = {
       start: new Date("2026-12-02T10:00:00Z"),
       end: new Date("2026-12-02T11:30:00Z"),
     };
     const originalConfig = { ...config, botId: "original-bot", botAppSecret: "do-not-persist" };
-    const original = h.store.createBatchRequest({
+    const original = await h.store.createBatchRequest({
       config: originalConfig,
       projectId: "prj_1",
       trigger: "manual_scan",
@@ -336,7 +336,7 @@ describe("BambooWorkflowRecordStore", () => {
     });
     const restored = new BambooWorkflowRecordStore(h.home, h.collection);
     expect(
-      restored.createBatchRequest({
+      await restored.createBatchRequest({
         config: {
           ...config,
           chats: [{ chatId: "oc_changed" }],
@@ -384,7 +384,7 @@ describe("BambooWorkflowRecordStore", () => {
     expect(record.resultId).toBe("123");
     expect(record.recordId).toBe("rec_native");
     expect(collection.upsertMessage).toHaveBeenCalledOnce();
-    const bound = store.bindExecutionWorkspace(record, "/tmp/original-workspace", {
+    const bound = await store.bindExecutionWorkspace(record, "/tmp/original-workspace", {
       config,
       projectId: "prj_1",
       workspaceId: "ws_native",
@@ -405,11 +405,13 @@ describe("BambooWorkflowRecordStore", () => {
     );
     expect(persisted).not.toContain(event.text);
     expect(
-      restored.bindExecutionWorkspace(loaded!, "/tmp/new-workspace", {
-        config,
-        projectId: "prj_1",
-        workspaceId: "new",
-      }).extra?.paseoWorkflow,
+      (
+        await restored.bindExecutionWorkspace(loaded!, "/tmp/new-workspace", {
+          config,
+          projectId: "prj_1",
+          workspaceId: "new",
+        })
+      ).extra?.paseoWorkflow,
     ).toEqual(bound.extra?.paseoWorkflow);
     await store.markRunning();
     await store.markFailed();
@@ -437,7 +439,7 @@ describe("BambooWorkflowRecordStore", () => {
   });
   it("keeps public group plan references and never fabricates a work item", async () => {
     const { store, collection } = harness();
-    const record = store.createBatchRequest({
+    const record = await store.createBatchRequest({
       config,
       projectId: "prj_1",
       trigger: "manual_scan",
@@ -469,7 +471,7 @@ describe("BambooWorkflowRecordStore", () => {
   });
   it("does not look up a local batch through a changed directory target", async () => {
     const h = harness();
-    const record = h.store.createBatchRequest({
+    const record = await h.store.createBatchRequest({
       config,
       projectId: "prj_1",
       trigger: "table",
@@ -494,7 +496,11 @@ describe("BambooWorkflowRecordStore", () => {
       () => new Date("2026-12-02T12:00:00Z"),
       () => tasks as never,
     );
-    const original = store.createBatchRequest({ config, projectId: "prj_1", trigger: "table" });
+    const original = await store.createBatchRequest({
+      config,
+      projectId: "prj_1",
+      trigger: "table",
+    });
     tasks.push({
       recordId: original.recordId,
       status: "pending",
@@ -534,7 +540,7 @@ describe("BambooWorkflowRecordStore", () => {
       cwd: f.workspace.cwd,
     });
     expect(
-      h.store.bindExecutionWorkspace(recovered!, "/tmp/replacement", {
+      await h.store.bindExecutionWorkspace(recovered!, "/tmp/replacement", {
         config,
         projectId: "prj_1",
         workspaceId: "replacement",
@@ -600,13 +606,13 @@ describe("BambooWorkflowRecordStore", () => {
       await expect(h.store.getRecord(f.lookup)).rejects.toBeInstanceOf(
         AlertTroubleshooterPendingError,
       );
-      expect(() =>
+      await expect(
         h.store.bindExecutionWorkspace(f.record, "/tmp/replacement", {
           config,
           projectId: "prj_1",
           workspaceId: "replacement",
         }),
-      ).toThrow(AlertTroubleshooterPendingError);
+      ).rejects.toThrow(AlertTroubleshooterPendingError);
     },
   );
   it("does not choose a legacy attempt by newest timestamp or guessed claim", async () => {
@@ -631,17 +637,17 @@ describe("BambooWorkflowRecordStore", () => {
       AlertTroubleshooterPendingError,
     );
   });
-  it("keeps a legacy record with no local originals pending, even on its first local attempt", () => {
+  it("keeps a legacy record with no local originals pending, even on its first local attempt", async () => {
     const h = harness();
     const f = legacyFixture(h);
     rmSync(f.paths.runDirectory, { recursive: true });
-    expect(() =>
+    await expect(
       h.store.bindExecutionWorkspace(f.record, "/tmp/replacement", {
         config,
         projectId: "prj_1",
         workspaceId: "replacement",
       }),
-    ).toThrow(AlertTroubleshooterPendingError);
+    ).rejects.toThrow(AlertTroubleshooterPendingError);
   });
   it("still binds new manual single requests without legacy artifacts", async () => {
     const h = harness();
@@ -651,7 +657,7 @@ describe("BambooWorkflowRecordStore", () => {
       pluginId: "bamboo",
       resultId: "456",
     });
-    const bound = h.store.bindExecutionWorkspace(record, "/tmp/new", {
+    const bound = await h.store.bindExecutionWorkspace(record, "/tmp/new", {
       config,
       projectId: "prj_1",
       workspaceId: "ws_new",
@@ -664,7 +670,7 @@ describe("BambooWorkflowRecordStore", () => {
     });
     expect(h.collection.upsertMessage).not.toHaveBeenCalled();
   });
-  it("does not trust a legacy directory fabricated by the previous binder", () => {
+  it("does not trust a legacy directory fabricated by the previous binder", async () => {
     const h = harness();
     const f = legacyFixture(h);
     rmSync(f.paths.runDirectory, { recursive: true });
@@ -679,13 +685,13 @@ describe("BambooWorkflowRecordStore", () => {
         },
       },
     };
-    expect(() =>
+    await expect(
       h.store.bindExecutionWorkspace(fabricated, "/tmp/replacement", {
         config,
         projectId: "prj_1",
         workspaceId: "replacement",
       }),
-    ).toThrow(AlertTroubleshooterPendingError);
+    ).rejects.toThrow(AlertTroubleshooterPendingError);
   });
   it("replaces an old binder's Base snapshot with refs while reading the fresh Base record", async () => {
     const h = harness();

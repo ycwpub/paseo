@@ -1417,7 +1417,11 @@ describe("workspace-layout-store actions", () => {
         focusedTabId: saved.kind === "pane" ? saved.pane.focusedTabId : null,
       });
       expect(restoredExplorer?.tabIds).toEqual([
-        "files", "changes_tree", "working_diff", "task_summary", "draft_saved",
+        "files",
+        "changes_tree",
+        "working_diff",
+        "task_summary",
+        "draft_saved",
       ]);
       expect(
         collectAllTabs(layout.root).filter((tab) => ["files", "draft_saved"].includes(tab.tabId)),

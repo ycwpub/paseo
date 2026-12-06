@@ -38,7 +38,7 @@ describe("MemoryDailyConsolidator", () => {
 
     await consolidator.runIfDue();
     await consolidator.runIfDue();
-    expect(organizeOlderMemories).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(organizeOlderMemories).toHaveBeenCalledTimes(1));
     expect(organizeOlderMemories).toHaveBeenCalledWith(
       new Date("2026-08-26T08:00:00.000Z").getTime(),
     );
@@ -92,7 +92,7 @@ describe("MemoryDailyConsolidator", () => {
 
     const first = consolidator.runIfDue();
     const second = consolidator.runIfDue();
-    expect(organizeOlderMemories).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(organizeOlderMemories).toHaveBeenCalledTimes(1));
     resolveOrganization?.(EMPTY_RESULT);
     await Promise.all([first, second]);
   });

@@ -55,7 +55,7 @@ describe("ProjectCallAuditStore", () => {
       durationMs: 1,
     });
 
-    const records = store.list({ projectId: "project-a" });
+    const records = await store.list({ projectId: "project-a" });
     expect(records).toHaveLength(2);
     expect(records.map((record) => record.target)).toEqual([
       "mcp:paseo/read_agent",
@@ -87,7 +87,7 @@ describe("ProjectCallAuditStore", () => {
       durationMs: 2,
     });
 
-    const history = new SecurityRequestHistoryStore({ directory }).list({
+    const history = await new SecurityRequestHistoryStore({ directory }).list({
       scope: "project",
       projectId: "project-a",
       kind: "external_proxy",

@@ -5,12 +5,12 @@ import { describe, expect, it } from "vitest";
 import { createAgentShareHttpResponse } from "./agent-share-routes.js";
 import { AgentShareStore } from "./agent-share-store.js";
 
-function createStore() {
+async function createStore() {
   const store = new AgentShareStore({
     directory: mkdtempSync(path.join(tmpdir(), "paseo-agent-share-route-")),
     idFactory: () => "shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890",
   });
-  const snapshot = store.create({
+  const snapshot = await store.create({
     agentId: "agent-1",
     title: "排查会话",
     messages: [
@@ -26,7 +26,7 @@ function createStore() {
 
 describe("Agent share HTTP routes", () => {
   it("returns a read-only HTML document with restrictive headers", async () => {
-    const { snapshot, store } = createStore();
+    const { snapshot, store } = await createStore();
     const response = await createAgentShareHttpResponse(store, snapshot.id, "html");
     expect(response.status).toBe(200);
     expect(response.headers["Content-Type"]).toContain("text/html");
@@ -36,7 +36,7 @@ describe("Agent share HTTP routes", () => {
   });
 
   it("returns a real PNG long image", async () => {
-    const { snapshot, store } = createStore();
+    const { snapshot, store } = await createStore();
     const response = await createAgentShareHttpResponse(store, snapshot.id, "image");
     expect(response.status).toBe(200);
     expect(response.headers["Content-Type"]).toBe("image/png");
@@ -51,7 +51,7 @@ describe("Agent share HTTP routes", () => {
       directory: mkdtempSync(path.join(tmpdir(), "paseo-agent-share-large-route-")),
       idFactory: () => "shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890",
     });
-    const snapshot = store.create({
+    const snapshot = await store.create({
       agentId: "agent-large",
       title: "超长会话",
       messages: Array.from({ length: 2_000 }, (_, index) => ({
@@ -71,7 +71,7 @@ describe("Agent share HTTP routes", () => {
   });
 
   it("returns 404 for missing and invalid share IDs", async () => {
-    const { store } = createStore();
+    const { store } = await createStore();
     const html = await createAgentShareHttpResponse(store, "shr_missing", "html");
     expect(html.status).toBe(404);
     expect(html.headers["Content-Type"]).toContain("text/html");

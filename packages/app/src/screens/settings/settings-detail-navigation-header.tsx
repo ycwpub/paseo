@@ -1,5 +1,6 @@
 import React, { type ComponentType, type ReactNode } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View } from "react-native";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ArrowLeft } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 
@@ -9,13 +10,6 @@ interface SettingsDetailNavigationHeaderProps {
   iconColor: string;
   titleAccessory?: ReactNode;
   onBack: () => void;
-}
-
-function backPressableStyle({
-  hovered,
-  pressed,
-}: PressableStateCallbackType & { hovered?: boolean }) {
-  return [styles.backButton, (hovered || pressed) && styles.backButtonActive];
 }
 
 /**
@@ -31,15 +25,9 @@ export function SettingsDetailNavigationHeader({
 }: SettingsDetailNavigationHeaderProps) {
   return (
     <View style={styles.container} testID="settings-detail-navigation-header">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="返回"
-        onPress={onBack}
-        style={backPressableStyle}
-        testID="settings-detail-back"
-      >
+      <ToolbarButton label="返回" onPress={onBack} testID="settings-detail-back">
         <ArrowLeft size={18} color={iconColor} />
-      </Pressable>
+      </ToolbarButton>
       <View style={styles.pageIcon} testID="settings-detail-page-icon">
         <Icon size={18} color={iconColor} />
       </View>
@@ -58,15 +46,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-  },
-  backButton: {
-    flexShrink: 0,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: theme.spacing[2],
-  },
-  backButtonActive: {
-    opacity: 0.6,
   },
   pageIcon: {
     flexShrink: 0,

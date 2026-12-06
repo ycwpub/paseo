@@ -97,7 +97,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
-  function relayHarness(peerName = "咨询用户") {
+  async function relayHarness(peerName = "咨询用户") {
     const source = privateMessage("om_cache", "ou_peer", now - 30 * 60_000);
     source.sender.sender_name = peerName;
     const adapter = {
@@ -135,11 +135,13 @@ describe("LarkSubstitutePrivatePoller", () => {
       deliverReply: vi.fn(async () => undefined),
       now: () => new Date(now),
     };
-    return { adapter, options, poller: new LarkSubstitutePrivatePoller(options) };
+    return { adapter, options, poller: await LarkSubstitutePrivatePoller.open(options) };
   }
 
-  function cacheRelay(name?: string) {
-    new LarkSubstitutePrivateRelayStore(paseoHome).upsert({
+  async function cacheRelay(name?: string) {
+    await (
+      await LarkSubstitutePrivateRelayStore.open(paseoHome)
+    ).upsert({
       modeId: "mode-1",
       botId: "bot-1",
       authorizedUserOpenId: "ou_owner",
@@ -154,8 +156,8 @@ describe("LarkSubstitutePrivatePoller", () => {
   test.each([undefined, "授权用户, 咨询用户"])(
     "searches the canonical group instead of trusting a legacy cached name %s",
     async (cachedName) => {
-      cacheRelay(cachedName);
-      const { adapter, poller } = relayHarness();
+      await cacheRelay(cachedName);
+      const { adapter, poller } = await relayHarness();
       await poller.runMode(mode());
       expect(adapter.createSubstituteRelayChat).toHaveBeenCalledWith(
         expect.anything(),
@@ -167,22 +169,22 @@ describe("LarkSubstitutePrivatePoller", () => {
         "oc_canonical",
         expect.any(String),
       );
-      expect(new LarkSubstitutePrivateRelayStore(paseoHome).get("mode-1", "ou_peer")).toMatchObject(
-        {
-          name: "替身-咨询用户-授权用户",
-          chatId: "oc_canonical",
-        },
-      );
+      expect(
+        (await LarkSubstitutePrivateRelayStore.open(paseoHome)).get("mode-1", "ou_peer"),
+      ).toMatchObject({
+        name: "替身-咨询用户-授权用户",
+        chatId: "oc_canonical",
+      });
     },
   );
 
   test("reuses a canonical cached group after restart without another search", async () => {
-    cacheRelay("替身-咨询用户-授权用户");
-    const { adapter, options, poller } = relayHarness();
+    await cacheRelay("替身-咨询用户-授权用户");
+    const { adapter, options, poller } = await relayHarness();
     await poller.runMode(mode());
     const source = privateMessage("om_after_restart", "ou_peer", now - 25 * 60_000);
     adapter.searchPrivateMessagesAsUser.mockResolvedValueOnce([source]);
-    await new LarkSubstitutePrivatePoller(options).runMode(mode());
+    await (await LarkSubstitutePrivatePoller.open(options)).runMode(mode());
     expect(adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(adapter.sendTextWithResult).toHaveBeenCalledTimes(2);
     expect(adapter.sendTextWithResult.mock.calls.every((call) => call[1] === "oc_cached")).toBe(
@@ -191,8 +193,8 @@ describe("LarkSubstitutePrivatePoller", () => {
   });
 
   test("searches again when the private user's display name changes", async () => {
-    cacheRelay("替身-咨询用户-授权用户");
-    const { adapter, poller } = relayHarness("Alice");
+    await cacheRelay("替身-咨询用户-授权用户");
+    const { adapter, poller } = await relayHarness("Alice");
     await poller.runMode(mode());
     expect(adapter.createSubstituteRelayChat).toHaveBeenCalledWith(
       expect.anything(),
@@ -258,11 +260,11 @@ describe("LarkSubstitutePrivatePoller", () => {
       onPrivateMessageObserved,
       now: () => new Date(now),
     };
-    const poller = new LarkSubstitutePrivatePoller(options);
+    const poller = await LarkSubstitutePrivatePoller.open(options);
 
     await poller.runMode(mode());
-    poller.stop();
-    const restartedPoller = new LarkSubstitutePrivatePoller(options);
+    await poller.stop();
+    const restartedPoller = await LarkSubstitutePrivatePoller.open(options);
     await restartedPoller.runMode(mode());
 
     expect(adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
@@ -318,7 +320,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     expect(adapter.sendTextWithResult.mock.invocationCallOrder[0]).toBeLessThan(
       deliverReply.mock.invocationCallOrder[0]!,
     );
-    restartedPoller.stop();
+    await restartedPoller.stop();
   });
 
   test("does not create or forward a relay message when the agent rejects the question", async () => {
@@ -363,7 +365,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       deliverReply,
       now: () => new Date(now),
     };
-    const poller = new LarkSubstitutePrivatePoller(options);
+    const poller = await LarkSubstitutePrivatePoller.open(options);
 
     await poller.runMode(mode());
     await poller.runMode(mode());
@@ -378,7 +380,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     const searchPrivateMessagesAsUser = vi.fn();
     const createSubstituteRelayChat = vi.fn();
     const onPrivateMessageObserved = vi.fn();
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({
@@ -423,7 +425,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       "searchPrivateMessagesAsUser" | "createSubstituteRelayChat" | "sendTextWithResult"
     >;
     const prepareReply = vi.fn(async () => answerPreparation());
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({
@@ -471,7 +473,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       "searchPrivateMessagesAsUser" | "createSubstituteRelayChat" | "sendTextWithResult"
     >;
     const prepareReply = vi.fn(async () => answerPreparation());
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({
@@ -512,7 +514,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       privateMessage("om_override", "ou_peer", now - 5 * 60_000),
     ]);
     const prepareReply = vi.fn(async () => ({ kind: "skip" as const }));
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({
@@ -571,7 +573,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       "Lark API error: 缺少用户身份权限 im:message:readonly (code: 99991679)",
     );
     const onScanFailure = vi.fn();
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({
@@ -619,7 +621,7 @@ describe("LarkSubstitutePrivatePoller", () => {
 
   test("reports relay-chat creation permission failures without mislabeling them as message-read failures", async () => {
     const onScanFailure = vi.fn();
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({
@@ -678,7 +680,7 @@ describe("LarkSubstitutePrivatePoller", () => {
 
   test("reports rate limiting as a retryable Feishu API failure instead of a permission error", async () => {
     const onScanFailure = vi.fn();
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({
@@ -730,7 +732,7 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("reports expired or incomplete OAuth grants instead of silently skipping scans", async () => {
     const onScanFailure = vi.fn();
     const searchPrivateMessagesAsUser = vi.fn();
-    const poller = new LarkSubstitutePrivatePoller({
+    const poller = await LarkSubstitutePrivatePoller.open({
       paseoHome,
       channelStore: {
         getBot: vi.fn(() => ({

@@ -19,8 +19,8 @@ describe("McpSession", () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-mcp-session-"));
     const store = new McpStore({ paseoHome: tempRoot, logger: createTestLogger() });
     const emitted: SessionOutboundMessage[] = [];
-    const refreshSharedResources = vi.fn(() => {
-      store.create({
+    const refreshSharedResources = vi.fn(async () => {
+      await store.create({
         name: "new-server",
         transport: { type: "stdio", command: "new-server" },
       });

@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { Plus, Trash2 } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
@@ -140,15 +141,14 @@ function ProjectLarkBindingEditor({
   const trailing = useMemo(() => {
     if (!allowRemove) return undefined;
     return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`删除飞书群绑定 ${index + 1}`}
+      <ToolbarButton
+        label={`删除飞书群绑定 ${index + 1}`}
         onPress={handleRemove}
         hitSlop={8}
         testID={`project-lark-context-remove-${index}`}
       >
         <Trash2 size={14} color={styles.dangerIcon.color} />
-      </Pressable>
+      </ToolbarButton>
     );
   }, [allowRemove, handleRemove, index]);
 
@@ -204,7 +204,7 @@ function ProjectLarkBindingEditor({
             value={group.messageLimitText}
             onChangeText={handleMessageLimitChange}
             keyboardType="number-pad"
-            style={styles.limitInput}
+            frameStyle={styles.limitInput}
             testID={`project-lark-context-message-limit-${index}`}
           />
         </View>
@@ -238,16 +238,14 @@ export function ProjectLarkContextEditor({
 
   const trailing = useMemo(
     () => (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="添加飞书群"
+      <ToolbarButton
+        label="添加飞书群"
         onPress={handleAdd}
         hitSlop={8}
-        style={settingsStyles.sectionHeaderLink}
         testID="project-lark-context-add"
       >
         <Plus size={14} color={styles.iconColor.color} />
-      </Pressable>
+      </ToolbarButton>
     ),
     [handleAdd],
   );

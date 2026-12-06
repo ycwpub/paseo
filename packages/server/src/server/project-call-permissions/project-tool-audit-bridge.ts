@@ -137,7 +137,7 @@ async function auditWithContext(
       input: input.toolInput,
     },
   };
-  const globalPolicy = loadPersistedConfig(context.paseoHome).daemon?.toolAudit;
+  const globalPolicy = (await loadPersistedConfig(context.paseoHome)).daemon?.toolAudit;
   const projectPolicy = config?.ok ? config.config?.project?.permissions?.toolAudit : undefined;
   return await auditProjectToolCall({
     policies: {

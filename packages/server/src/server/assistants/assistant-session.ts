@@ -51,7 +51,7 @@ export class AssistantSession {
           });
           return;
         case "assistant.create.request": {
-          const assistant = this.store.create(message.assistant);
+          const assistant = await this.store.create(message.assistant);
           this.emitChanged();
           this.host.emit({
             type: "assistant.create.response",
@@ -60,7 +60,7 @@ export class AssistantSession {
           return;
         }
         case "assistant.update.request": {
-          const assistant = this.store.update(message.assistant);
+          const assistant = await this.store.update(message.assistant);
           if (!assistant) {
             this.host.emit({
               type: "assistant.update.response",
@@ -83,7 +83,7 @@ export class AssistantSession {
           if (this.isAssistantInUse(message.id)) {
             throw new Error("Remove this assistant from its teams before deleting it");
           }
-          const ok = this.store.delete(message.id);
+          const ok = await this.store.delete(message.id);
           if (ok) {
             this.emitChanged();
           }

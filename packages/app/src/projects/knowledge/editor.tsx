@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ChevronDown, Plus, X } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveGitRepositoryManagedPath } from "@getpaseo/protocol/project-git-resource";
@@ -10,10 +11,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { settingsStyles } from "@/styles/settings";
 import {
   createProjectKnowledgeResourceDraft,
   PROJECT_KNOWLEDGE_SECTIONS,
@@ -207,41 +207,40 @@ function ProjectKnowledgeRow({
         onChange={handleTypeChange}
         allowGitRepositories={allowGitRepositories}
       />
-      <TextInput
+      <FormTextInput
         autoCapitalize="none"
         autoCorrect={false}
         value={resource.source}
         onChangeText={handleSourceChange}
         placeholder={placeholder}
         placeholderTextColor={styles.placeholderColor.color}
-        style={styles.sourceInput}
+        frameStyle={styles.sourceInput}
+        inputStyle={styles.sourceInputText}
       />
-      <Pressable
-        accessibilityLabel={`删除${TYPE_LABELS[resource.type]}`}
-        onPress={onRemove}
-        style={styles.removeButton}
-      >
+      <ToolbarButton label={`删除${TYPE_LABELS[resource.type]}`} onPress={onRemove}>
         <X size={ICON_SIZE} color={styles.iconColor.color} />
-      </Pressable>
+      </ToolbarButton>
       {resource.type === "git-repository" ? (
         <View style={styles.gitFields}>
-          <TextInput
+          <FormTextInput
             autoCapitalize="none"
             autoCorrect={false}
             value={resource.branch}
             onChangeText={handleBranchChange}
             placeholder="分支（留空使用默认分支）"
             placeholderTextColor={styles.placeholderColor.color}
-            style={styles.gitInput}
+            frameStyle={styles.gitInput}
+            inputStyle={styles.gitInputText}
           />
-          <TextInput
+          <FormTextInput
             autoCapitalize="none"
             autoCorrect={false}
             value={resource.directory}
             onChangeText={handleDirectoryChange}
             placeholder="repos 下的目录名（可选）"
             placeholderTextColor={styles.placeholderColor.color}
-            style={styles.gitInput}
+            frameStyle={styles.gitInput}
+            inputStyle={styles.gitInputText}
           />
         </View>
       ) : null}
@@ -308,14 +307,9 @@ function ProjectKnowledgeSectionEditor({
   );
   const trailing = useMemo(
     () => (
-      <Pressable
-        accessibilityLabel={`添加${meta.title}`}
-        hitSlop={8}
-        onPress={add}
-        style={settingsStyles.sectionHeaderLink}
-      >
+      <ToolbarButton label={`添加${meta.title}`} hitSlop={8} onPress={add}>
         <Plus size={ICON_SIZE} color={styles.iconColor.color} />
-      </Pressable>
+      </ToolbarButton>
     ),
     [add, meta.title],
   );
@@ -460,13 +454,15 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 180,
     minHeight: 36,
-    color: theme.colors.foreground,
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
+  },
+  sourceInputText: {
+    color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
   },
   gitFields: {
@@ -482,21 +478,16 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 180,
     minHeight: 36,
-    color: theme.colors.foreground,
     backgroundColor: theme.colors.surface1,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
-    fontSize: theme.fontSize.sm,
   },
-  removeButton: {
-    width: 30,
-    height: 30,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.md,
+  gitInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
   },
   pathContainer: {
     width: "100%",

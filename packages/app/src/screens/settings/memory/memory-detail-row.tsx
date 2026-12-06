@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { PaseoMemoryDetail } from "@getpaseo/protocol/messages";
@@ -37,7 +38,8 @@ export function MemoryDetailRow({
 
   return (
     <View style={settingsStyles.card}>
-      <Pressable
+      <PressHighlight
+        highlightStyle={styles.pressHighlight}
         accessibilityRole="button"
         accessibilityLabel={detail.title}
         onPress={handlePress}
@@ -62,12 +64,13 @@ export function MemoryDetailRow({
           </View>
         </View>
         <ThemedChevronRight size={18} uniProps={mutedIconMapping} />
-      </Pressable>
+      </PressHighlight>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   row: {
     flexDirection: "row",
     alignItems: "center",

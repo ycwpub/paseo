@@ -419,7 +419,9 @@ export class AgentTimeline {
     turnChanges: import("../../agent-sdk-types.js").AgentTurnChangesSnapshot,
     options?: { turnId?: string },
   ): Promise<ProjectedTimelineRow | null> {
-    return this.run(scope, () => this.backendFor(scope).stampTurnChanges(scope, turnChanges, options));
+    return this.run(scope, () =>
+      this.backendFor(scope).stampTurnChanges(scope, turnChanges, options),
+    );
   }
 
   findSubmittedPrompt(

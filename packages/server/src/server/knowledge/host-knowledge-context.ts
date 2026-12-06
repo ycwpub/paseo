@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -73,32 +73,34 @@ function resolveCloudDocuments(
   });
 }
 
-export function resolveHostKnowledge(input: {
+export async function resolveHostKnowledge(input: {
   paseoHome: string;
   knowledge: PaseoHostKnowledge | undefined;
   resolveCloudDocument?: (source: string) => ResolvedCloudDocument;
   logger?: Pick<Logger, "warn">;
-}): ResolvedHostKnowledge {
+}): Promise<ResolvedHostKnowledge> {
   const resolveLocalPath = (source: string) => resolveHostKnowledgePath(input.paseoHome, source);
-  const standardDocuments = enabledResources(input.knowledge?.standards)
-    .filter((resource) => resource.type === "local-document")
-    .map((resource) => {
-      const source = resource.source.trim();
-      const resolvedSource = resolveLocalPath(source);
-      try {
-        return {
-          source,
-          resolvedSource,
-          content: readFileSync(resolvedSource, "utf8"),
-        };
-      } catch (error) {
-        input.logger?.warn(
-          { err: error, source, resolvedSource },
-          "Failed to read global knowledge document",
-        );
-        return { source, resolvedSource, content: null };
-      }
-    });
+  const standardDocuments = await Promise.all(
+    enabledResources(input.knowledge?.standards)
+      .filter((resource) => resource.type === "local-document")
+      .map(async (resource) => {
+        const source = resource.source.trim();
+        const resolvedSource = resolveLocalPath(source);
+        try {
+          return {
+            source,
+            resolvedSource,
+            content: await readFile(resolvedSource, "utf8"),
+          };
+        } catch (error) {
+          input.logger?.warn(
+            { err: error, source, resolvedSource },
+            "Failed to read global knowledge document",
+          );
+          return { source, resolvedSource, content: null };
+        }
+      }),
+  );
   return {
     general: {
       directories: unique(

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -102,10 +102,15 @@ function resolveGeneralKnowledgePath(
   );
 }
 
-export function listManagedProjectRepositories(projectRoot: string): string[] {
+export async function listManagedProjectRepositories(projectRoot: string): Promise<string[]> {
   const repositoriesRoot = path.join(projectRoot, REPOSITORIES_DIRECTORY_NAME);
-  if (!existsSync(repositoriesRoot)) return [];
-  return readdirSync(repositoriesRoot, { withFileTypes: true })
+  const entries = await readdir(repositoriesRoot, { withFileTypes: true }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    },
+  );
+  return entries
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
     .map((entry) => path.join(repositoriesRoot, entry.name))
     .sort((left, right) => left.localeCompare(right));
@@ -197,7 +202,7 @@ export async function reconcileManagedProjectRepositories(
   const projectRoot = resolveManagedProjectStorageRoot(input.paseoHome, input.project.projectId);
   let repositories: string[];
   try {
-    repositories = listManagedProjectRepositories(projectRoot);
+    repositories = await listManagedProjectRepositories(projectRoot);
   } catch (error) {
     input.logger?.warn(
       { err: error, projectId: input.project.projectId, projectRoot },

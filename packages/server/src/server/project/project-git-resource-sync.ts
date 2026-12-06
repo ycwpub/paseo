@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
 import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -7,6 +6,7 @@ import type { PaseoProjectConfig } from "@getpaseo/protocol/paseo-config-schema"
 import { inferGitRepositoryDirectoryName } from "@getpaseo/protocol/project-git-resource";
 import type { RunGitCommand } from "../../utils/run-git-command.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
+import { projectPathExists } from "./project-filesystem.js";
 
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_ENV = { GIT_TERMINAL_PROMPT: "0" } as const;
@@ -274,7 +274,7 @@ async function synchronizeResource(
   const current = previous
     .catch(() => undefined)
     .then(async () => {
-      if (existsSync(resource.destination)) {
+      if (await projectPathExists(resource.destination)) {
         await updateResource(runner, resource);
       } else {
         await cloneResource(runner, repositoriesRoot, resource);

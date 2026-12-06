@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { Button } from "@/components/ui/button";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkBotApplication } from "@getpaseo/protocol/messages";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -151,7 +152,9 @@ export function LarkBotPermissionErrorAction({
 
   return (
     <View style={styles.container}>
-      <Pressable
+      <Button
+        variant="ghost"
+        size="sm"
         accessibilityRole="link"
         accessibilityLabel="更新飞书机器人权限"
         disabled={
@@ -161,9 +164,10 @@ export function LarkBotPermissionErrorAction({
         }
         onPress={handlePress}
         style={styles.link}
+        textStyle={styles.linkText}
       >
-        <Text style={styles.linkText}>{linkLabel}</Text>
-      </Pressable>
+        {linkLabel}
+      </Button>
       {application?.message ? (
         <Text style={settingsStyles.rowHint}>{application.message}</Text>
       ) : null}

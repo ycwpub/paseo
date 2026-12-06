@@ -55,11 +55,20 @@ export interface LarkChannelTransportOptions {
   currentContext(agentId: string): LarkInvocationContext | null;
   config(botId: string): StoredLarkChannelConfig | null;
   authorizedOpenId(context: LarkInvocationContext, owner: "sender" | "oauth"): string | null;
-  onCancelled(agentId: string): void;
+  onCancelled(agentId: string): void | Promise<void>;
 }
 
 /** Channel lifecycle bridge. Invocation identity survives removal of a pending relay. */
 export class LarkChannelTransport {
+  static async open(options: LarkChannelTransportOptions): Promise<LarkChannelTransport> {
+    const service = new LarkChannelTransport(options);
+    await service.initialize();
+    return service;
+  }
+  async initialize(): Promise<void> {
+    await this.conversation.initialize();
+  }
+
   readonly conversation: LarkConversationTransport;
   private readonly invocations = new Map<string, InvocationReply>();
   private closed = false;
@@ -137,7 +146,7 @@ export class LarkChannelTransport {
     replyMessageId: string,
     owner: InvocationReply["owner"],
     formatDraft?: InvocationReply["formatDraft"],
-    replayEvent: (event: AgentManagerEvent) => Promise<void> = (event) =>
+    replayEvent: (event: AgentManagerEvent) => Promise<void> = async (event) =>
       this.handleAgentEvent(event),
     detachReplay = false,
     deliveryDeferred = false,
@@ -146,7 +155,7 @@ export class LarkChannelTransport {
     for (const [agentId, entry] of this.invocations) {
       if (entry.context.expiresAt <= Date.now()) {
         this.invocations.delete(agentId);
-        if (entry.stream) void entry.stream.then((stream) => stream.halt()).catch(() => {});
+        if (entry.stream) void entry.stream.then(async (stream) => stream.halt()).catch(() => {});
       }
     }
     const reply: InvocationReply = {
@@ -240,7 +249,8 @@ export class LarkChannelTransport {
           reply.turnId = reply.previousTurnId;
           reply.previousTurnId = undefined;
         }
-        if (previous?.stream) void previous.stream.then((stream) => stream.halt()).catch(() => {});
+        if (previous?.stream)
+          void previous.stream.then(async (stream) => stream.halt()).catch(() => {});
         await deliverReplay(true, acceptSameTurn);
       },
       rollback: async () => {
@@ -358,8 +368,11 @@ export class LarkChannelTransport {
       return;
     if (event.event.type === "turn_canceled") {
       reply.canceled = true;
-      this.options.onCancelled(event.agentId);
-      await this.discard(event.agentId, true);
+      try {
+        await this.notifyCancelled(event.agentId);
+      } finally {
+        await this.discard(event.agentId, true);
+      }
       return;
     }
     if (reply.finishing) return;
@@ -423,7 +436,7 @@ export class LarkChannelTransport {
         reply.replyMessageId,
       );
       const stream = await reply.stream;
-      if (this.isLive(reply) && !reply.finishing) stream.setText(text);
+      if (this.isLive(reply) && !reply.finishing) await stream.setText(text);
     } catch {
       // An ambiguous send outcome must keep its UUID and card reference for final retry.
       this.options.logger.warn(
@@ -577,16 +590,30 @@ export class LarkChannelTransport {
         continue;
       reply.finishing = true;
       reply.canceled = true;
-      this.options.onCancelled(agentId);
-      const active = this.options.agentManager.getAgent(agentId)?.activeForegroundTurnId;
-      if (
-        reply.turnId &&
-        active === reply.turnId &&
-        this.options.currentContext(agentId)?.invocationId === context.invocationId
-      ) {
-        await this.options.agentManager.cancelAgentRun(agentId, { expectedTurnId: reply.turnId });
+      try {
+        await this.notifyCancelled(agentId);
+        const active = this.options.agentManager.getAgent(agentId)?.activeForegroundTurnId;
+        if (
+          reply.turnId &&
+          active === reply.turnId &&
+          this.options.currentContext(agentId)?.invocationId === context.invocationId
+        ) {
+          await this.options.agentManager.cancelAgentRun(agentId, { expectedTurnId: reply.turnId });
+        }
+      } finally {
+        if (this.invocations.get(agentId) === reply) this.invocations.delete(agentId);
       }
-      if (this.invocations.get(agentId) === reply) this.invocations.delete(agentId);
+    }
+  }
+
+  private async notifyCancelled(agentId: string): Promise<void> {
+    try {
+      await this.options.onCancelled(agentId);
+    } catch (error) {
+      this.options.logger.warn(
+        { agentId, err: safeLarkTransportError(error) },
+        "Lark cancellation persistence failed",
+      );
     }
   }
 
@@ -594,7 +621,7 @@ export class LarkChannelTransport {
     const reply = this.invocations.get(agentId);
     if (!reply || (sourceMessageId && reply.context.messageId !== sourceMessageId)) return;
     this.invocations.delete(agentId);
-    if (reply.stream) await reply.stream.then((stream) => stream.halt()).catch(() => {});
+    if (reply.stream) await reply.stream.then(async (stream) => stream.halt()).catch(() => {});
   }
 
   async close(): Promise<void> {

@@ -197,7 +197,7 @@ describe("BambooTroubleshooterManager", () => {
     });
     expect(h.recordStore.upsertMessage).toHaveBeenCalledOnce();
     expect(h.publicCommand).not.toHaveBeenCalled();
-    expect(h.manager.listTasks("prj_1")).toEqual([
+    expect(await h.manager.listTasks("prj_1")).toEqual([
       expect.objectContaining({ recordId: "rec_123", resultId: "123", status: "succeeded" }),
     ]);
     expect(h.agentOrchestrator.mock.calls[0]?.[0].record.recordId).toBe("rec_123");
@@ -219,7 +219,7 @@ describe("BambooTroubleshooterManager", () => {
     await h.manager.stop();
     expect(h.records.size).toBe(2);
     expect(h.createAgent).toHaveBeenCalledTimes(2);
-    expect(h.manager.listTasks("prj_1")).toHaveLength(2);
+    expect(await h.manager.listTasks("prj_1")).toHaveLength(2);
     expect(h.publicCommand).not.toHaveBeenCalled();
   });
   it("never starts AI after a Base insertion or readback failure", async () => {
@@ -230,7 +230,7 @@ describe("BambooTroubleshooterManager", () => {
     expect(summary.failureCount).toBe(1);
     expect(h.createAgent).not.toHaveBeenCalled();
     expect(h.agentOrchestrator).not.toHaveBeenCalled();
-    expect(h.manager.listTasks("prj_1")).toEqual([
+    expect(await h.manager.listTasks("prj_1")).toEqual([
       expect.objectContaining({
         status: "failed",
         error: expect.stringContaining("Base readback failed"),
@@ -265,7 +265,7 @@ describe("BambooTroubleshooterManager", () => {
     await h.manager.scanNow("prj_1", range);
     await h.manager.stop();
     expect(h.createAgent).not.toHaveBeenCalled();
-    expect(h.manager.listTasks("prj_1")).toEqual([
+    expect(await h.manager.listTasks("prj_1")).toEqual([
       expect.objectContaining({
         error: expect.stringContaining("missing_variable"),
       }),
@@ -277,7 +277,7 @@ describe("BambooTroubleshooterManager", () => {
     await h.manager.stop();
     expect(h.recordStore.upsertMessage).toHaveBeenCalledOnce();
     expect(h.createAgent).not.toHaveBeenCalled();
-    expect(h.manager.listTasks("prj_1")).toEqual([
+    expect(await h.manager.listTasks("prj_1")).toEqual([
       expect.objectContaining({ status: "queued", attempts: 0 }),
     ]);
     expect(await h.manager.enqueueResultId("prj_1", "456")).toBe(true);

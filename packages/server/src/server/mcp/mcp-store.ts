@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
@@ -12,7 +12,8 @@ import {
   type McpServerCreateInput,
   type McpServerUpdateInput,
 } from "@getpaseo/protocol/messages";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
+import { AsyncQueue, pathExists } from "../plugin/async-io.js";
 
 const MCP_STORE_VERSION = 1;
 
@@ -55,6 +56,7 @@ export interface ImportedMcpServerInput extends McpServerCreateInput {
 }
 
 export class McpStore {
+  private readonly operations = new AsyncQueue();
   private readonly filePath: string;
   private readonly logger: pino.Logger;
   private loaded = false;
@@ -65,160 +67,174 @@ export class McpStore {
     this.logger = options.logger.child({ module: "mcp-store" });
   }
 
-  list(): McpServer[] {
-    this.ensureLoaded();
-    return clonePayload(this.payload).servers;
-  }
-
-  get(id: string): McpServer | null {
-    this.ensureLoaded();
-    return this.payload.servers.find((server) => server.id === id) ?? null;
-  }
-
-  create(input: McpServerCreateInput): McpServer {
-    this.ensureLoaded();
-    const parsed = McpServerCreateInputSchema.parse(input);
-    const timestamp = nowMs();
-    const server = McpServerSchema.parse({
-      id: randomUUID(),
-      name: parsed.name,
-      description: parsed.description,
-      enabled: parsed.enabled ?? true,
-      transport: parsed.transport,
-      tools: [],
-      createdAt: timestamp,
-      updatedAt: timestamp,
-      originalJson: parsed.originalJson ?? "{}",
+  list(): Promise<McpServer[]> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      return clonePayload(this.payload).servers;
     });
-    this.replaceAndPersist({ ...this.payload, servers: [...this.payload.servers, server] });
-    return server;
   }
 
-  upsertImported(input: ImportedMcpServerInput): McpServer {
-    this.ensureLoaded();
-    const parsed = McpServerCreateInputSchema.parse(input);
-    const timestamp = nowMs();
-    const index = this.payload.servers.findIndex(
-      (server) => canonicalName(server.name) === canonicalName(parsed.name),
-    );
-    if (index >= 0) {
-      const current = this.payload.servers[index]!;
-      if (
-        (input.pluginId && current.pluginId !== input.pluginId) ||
-        (!input.pluginId && current.pluginId)
-      ) {
-        this.logger.warn(
-          { name: parsed.name, pluginId: input.pluginId, existingPluginId: current.pluginId },
-          "Skipping imported MCP server because another plugin owns the name",
-        );
-        return McpServerSchema.parse(current);
-      }
-      if (!isImportedOriginalJson(current.originalJson)) {
-        this.logger.warn(
-          { name: parsed.name, existingServerId: current.id },
-          "Skipping imported MCP server because a user server with the same name already exists",
-        );
-        return McpServerSchema.parse(current);
-      }
-      const next = McpServerSchema.parse({
-        ...current,
+  get(id: string): Promise<McpServer | null> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      return this.payload.servers.find((server) => server.id === id) ?? null;
+    });
+  }
+
+  create(input: McpServerCreateInput): Promise<McpServer> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const parsed = McpServerCreateInputSchema.parse(input);
+      const timestamp = nowMs();
+      const server = McpServerSchema.parse({
+        id: randomUUID(),
         name: parsed.name,
-        description: parsed.description ?? current.description,
+        description: parsed.description,
+        enabled: parsed.enabled ?? true,
         transport: parsed.transport,
-        originalJson: parsed.originalJson ?? current.originalJson,
+        tools: [],
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        originalJson: parsed.originalJson ?? "{}",
+      });
+      await this.replaceAndPersist({ ...this.payload, servers: [...this.payload.servers, server] });
+      return server;
+    });
+  }
+
+  upsertImported(input: ImportedMcpServerInput): Promise<McpServer> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const parsed = McpServerCreateInputSchema.parse(input);
+      const timestamp = nowMs();
+      const index = this.payload.servers.findIndex(
+        (server) => canonicalName(server.name) === canonicalName(parsed.name),
+      );
+      if (index >= 0) {
+        const current = this.payload.servers[index]!;
+        if (
+          (input.pluginId && current.pluginId !== input.pluginId) ||
+          (!input.pluginId && current.pluginId)
+        ) {
+          this.logger.warn(
+            { name: parsed.name, pluginId: input.pluginId, existingPluginId: current.pluginId },
+            "Skipping imported MCP server because another plugin owns the name",
+          );
+          return McpServerSchema.parse(current);
+        }
+        if (!isImportedOriginalJson(current.originalJson)) {
+          this.logger.warn(
+            { name: parsed.name, existingServerId: current.id },
+            "Skipping imported MCP server because a user server with the same name already exists",
+          );
+          return McpServerSchema.parse(current);
+        }
+        const next = McpServerSchema.parse({
+          ...current,
+          name: parsed.name,
+          description: parsed.description ?? current.description,
+          transport: parsed.transport,
+          originalJson: parsed.originalJson ?? current.originalJson,
+          pluginId: input.pluginId,
+          pluginName: input.pluginName,
+          // Preserve the user's existing enabled/disabled choice on repeated
+          // startup imports. Imported MCP servers are enabled by default only
+          // when first seen.
+          enabled: current.enabled,
+        });
+        if (equal(current, next)) {
+          return McpServerSchema.parse(current);
+        }
+        const server = McpServerSchema.parse({ ...next, updatedAt: timestamp });
+        const servers = [...this.payload.servers];
+        servers[index] = server;
+        await this.replaceAndPersist({ ...this.payload, servers });
+        return server;
+      }
+
+      const server = McpServerSchema.parse({
+        id: randomUUID(),
+        name: parsed.name,
+        description: parsed.description,
+        enabled: parsed.enabled ?? true,
+        transport: parsed.transport,
+        tools: [],
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        originalJson: parsed.originalJson ?? "{}",
         pluginId: input.pluginId,
         pluginName: input.pluginName,
-        // Preserve the user's existing enabled/disabled choice on repeated
-        // startup imports. Imported MCP servers are enabled by default only
-        // when first seen.
-        enabled: current.enabled,
       });
-      if (equal(current, next)) {
-        return McpServerSchema.parse(current);
-      }
-      const server = McpServerSchema.parse({ ...next, updatedAt: timestamp });
-      const servers = [...this.payload.servers];
-      servers[index] = server;
-      this.replaceAndPersist({ ...this.payload, servers });
+      await this.replaceAndPersist({ ...this.payload, servers: [...this.payload.servers, server] });
       return server;
-    }
-
-    const server = McpServerSchema.parse({
-      id: randomUUID(),
-      name: parsed.name,
-      description: parsed.description,
-      enabled: parsed.enabled ?? true,
-      transport: parsed.transport,
-      tools: [],
-      createdAt: timestamp,
-      updatedAt: timestamp,
-      originalJson: parsed.originalJson ?? "{}",
-      pluginId: input.pluginId,
-      pluginName: input.pluginName,
     });
-    this.replaceAndPersist({ ...this.payload, servers: [...this.payload.servers, server] });
-    return server;
   }
 
-  update(input: McpServerUpdateInput): McpServer | null {
-    this.ensureLoaded();
-    const parsed = McpServerUpdateInputSchema.parse(input);
-    const index = this.payload.servers.findIndex((server) => server.id === parsed.id);
-    if (index < 0) return null;
-    const current = this.payload.servers[index]!;
-    const server = McpServerSchema.parse({
-      ...current,
-      ...(parsed.name !== undefined ? { name: parsed.name } : {}),
-      ...(parsed.description !== undefined ? { description: parsed.description } : {}),
-      ...(parsed.enabled !== undefined ? { enabled: parsed.enabled } : {}),
-      ...(parsed.transport !== undefined ? { transport: parsed.transport } : {}),
-      ...(parsed.originalJson !== undefined ? { originalJson: parsed.originalJson } : {}),
-      updatedAt: nowMs(),
+  update(input: McpServerUpdateInput): Promise<McpServer | null> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const parsed = McpServerUpdateInputSchema.parse(input);
+      const index = this.payload.servers.findIndex((server) => server.id === parsed.id);
+      if (index < 0) return null;
+      const current = this.payload.servers[index]!;
+      const server = McpServerSchema.parse({
+        ...current,
+        ...(parsed.name !== undefined ? { name: parsed.name } : {}),
+        ...(parsed.description !== undefined ? { description: parsed.description } : {}),
+        ...(parsed.enabled !== undefined ? { enabled: parsed.enabled } : {}),
+        ...(parsed.transport !== undefined ? { transport: parsed.transport } : {}),
+        ...(parsed.originalJson !== undefined ? { originalJson: parsed.originalJson } : {}),
+        updatedAt: nowMs(),
+      });
+      const servers = [...this.payload.servers];
+      servers[index] = server;
+      await this.replaceAndPersist({ ...this.payload, servers });
+      return server;
     });
-    const servers = [...this.payload.servers];
-    servers[index] = server;
-    this.replaceAndPersist({ ...this.payload, servers });
-    return server;
   }
 
   updateTestResult(
     id: string,
     result: Pick<McpServer, "lastTestStatus" | "tools"> & { lastConnected?: number },
-  ): McpServer | null {
-    this.ensureLoaded();
-    const index = this.payload.servers.findIndex((server) => server.id === id);
-    if (index < 0) return null;
-    const current = this.payload.servers[index]!;
-    const server = McpServerSchema.parse({
-      ...current,
-      lastTestStatus: result.lastTestStatus,
-      tools: result.tools ?? current.tools,
-      ...(result.lastConnected !== undefined ? { lastConnected: result.lastConnected } : {}),
-      updatedAt: nowMs(),
+  ): Promise<McpServer | null> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const index = this.payload.servers.findIndex((server) => server.id === id);
+      if (index < 0) return null;
+      const current = this.payload.servers[index]!;
+      const server = McpServerSchema.parse({
+        ...current,
+        lastTestStatus: result.lastTestStatus,
+        tools: result.tools ?? current.tools,
+        ...(result.lastConnected !== undefined ? { lastConnected: result.lastConnected } : {}),
+        updatedAt: nowMs(),
+      });
+      const servers = [...this.payload.servers];
+      servers[index] = server;
+      await this.replaceAndPersist({ ...this.payload, servers });
+      return server;
     });
-    const servers = [...this.payload.servers];
-    servers[index] = server;
-    this.replaceAndPersist({ ...this.payload, servers });
-    return server;
   }
 
-  delete(id: string): boolean {
-    this.ensureLoaded();
-    const servers = this.payload.servers.filter((server) => server.id !== id);
-    if (servers.length === this.payload.servers.length) return false;
-    this.replaceAndPersist({ ...this.payload, servers });
-    return true;
+  delete(id: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const servers = this.payload.servers.filter((server) => server.id !== id);
+      if (servers.length === this.payload.servers.length) return false;
+      await this.replaceAndPersist({ ...this.payload, servers });
+      return true;
+    });
   }
 
-  private ensureLoaded(): void {
+  private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
-    if (!existsSync(this.filePath)) {
+    if (!(await pathExists(this.filePath))) {
       this.payload = createDefaultPayload();
       this.loaded = true;
       return;
     }
-    ensurePrivateFile(this.filePath);
-    const raw = readFileSync(this.filePath, "utf8");
+    await ensurePrivateFileAsync(this.filePath);
+    const raw = await readFile(this.filePath, "utf8");
     try {
       this.payload = McpStorePayloadSchema.parse(JSON.parse(raw));
     } catch (error) {
@@ -228,9 +244,9 @@ export class McpStore {
     this.loaded = true;
   }
 
-  private replaceAndPersist(payload: McpStorePayload): void {
+  private async replaceAndPersist(payload: McpStorePayload): Promise<void> {
     const parsed = McpStorePayloadSchema.parse(payload);
-    writePrivateFileAtomicSync(this.filePath, JSON.stringify(parsed, null, 2));
+    await writePrivateFileAtomic(this.filePath, JSON.stringify(parsed, null, 2));
     this.payload = parsed;
     this.loaded = true;
   }

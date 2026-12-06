@@ -1,14 +1,14 @@
-import { cpSync, existsSync, rmSync, statSync } from "node:fs";
+import { cp, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Skill } from "@getpaseo/protocol/messages";
-import { ensurePrivateDirectory } from "../private-files.js";
+import { ensurePrivateDirectoryAsync, pathExists } from "../plugin/async-io.js";
 
-export function copyPluginSkillSource(skill: Skill, destination: string): boolean {
-  if (!skill.pluginId || !skill.path || !existsSync(skill.path)) return false;
-  if (!statSync(skill.path).isFile() || path.basename(skill.path) !== "SKILL.md") return false;
+export async function copyPluginSkillSource(skill: Skill, destination: string): Promise<boolean> {
+  if (!skill.pluginId || !skill.path || !(await pathExists(skill.path))) return false;
+  if (!(await stat(skill.path)).isFile() || path.basename(skill.path) !== "SKILL.md") return false;
   const sourceDirectory = path.dirname(skill.path);
-  rmSync(destination, { recursive: true, force: true });
-  ensurePrivateDirectory(path.dirname(destination));
-  cpSync(sourceDirectory, destination, { recursive: true });
+  await rm(destination, { recursive: true, force: true });
+  await ensurePrivateDirectoryAsync(path.dirname(destination));
+  await cp(sourceDirectory, destination, { recursive: true });
   return true;
 }

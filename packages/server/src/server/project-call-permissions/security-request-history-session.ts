@@ -32,7 +32,7 @@ export class SecurityRequestHistorySession {
         request.scope === "global"
           ? request.projectId
           : await this.resolveProjectId(request.scope, request.projectId);
-      const page = this.dependencies.historyStore.list({
+      const page = await this.dependencies.historyStore.list({
         scope: request.scope,
         ...(projectId ? { projectId } : {}),
         ...(request.workspaceId ? { workspaceId: request.workspaceId } : {}),
@@ -73,7 +73,7 @@ export class SecurityRequestHistorySession {
   public async handleDelete(request: DeleteRequest): Promise<void> {
     try {
       const projectId = await this.resolveProjectId(request.scope, request.projectId);
-      const result = this.dependencies.historyStore.delete({
+      const result = await this.dependencies.historyStore.delete({
         scope: request.scope,
         ...(projectId ? { projectId } : {}),
         kind: request.kind,

@@ -1,11 +1,11 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ExternalLink, PackagePlus, Search } from "lucide-react-native";
+import { ExternalLink, PackagePlus } from "lucide-react-native";
 import { Button } from "@/components/ui/button";
-import { isWeb } from "@/constants/platform";
+import { SearchField } from "@/components/ui/search-field";
 import {
   useAcpProviderCatalog,
   type AcpProviderCatalogItem,
@@ -13,7 +13,6 @@ import {
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
 
 interface ProviderCatalogListProps {
   serverId: string;
@@ -21,22 +20,13 @@ interface ProviderCatalogListProps {
   onInstall: (entry: AcpProviderCatalogItem) => Promise<void> | void;
 }
 
-const SEARCH_ICON_SIZE = 16;
 const PROVIDER_FALLBACK_ICON_SIZE = 20;
 const PROVIDER_REMOTE_ICON_SIZE = 24;
 
 const ThemedPackagePlus = withUnistyles(PackagePlus);
 const ThemedSvgXml = withUnistyles(SvgXml);
-const ThemedSearch = withUnistyles(Search);
-const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedTextInput = withUnistyles(TextInput, (theme) => ({
-  placeholderTextColor: theme.colors.foregroundMuted,
-}));
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
-const foregroundMutedColorMapping = (theme: Theme) => ({
-  color: theme.colors.foregroundMuted,
-});
 
 function matchesSearch(entry: AcpProviderCatalogItem, query: string): boolean {
   const normalized = query.trim().toLowerCase();
@@ -94,19 +84,20 @@ function CatalogRow({ entry, installing, onInstall }: CatalogRowProps) {
           {entry.description || entry.id}
         </Text>
         {entry.installLink ? (
-          <Pressable
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={ExternalLink}
             accessibilityRole="link"
             accessibilityLabel={t("providerCatalog.actions.installInstructionsFor", {
               provider: entry.title,
             })}
             onPress={handleOpenInstallLink}
+            numberOfLines={1}
             style={styles.installLink}
           >
-            <Text style={styles.installLinkText} numberOfLines={1}>
-              {t("providerCatalog.actions.installInstructions")}
-            </Text>
-            <ThemedExternalLink size={12} uniProps={foregroundMutedColorMapping} />
-          </Pressable>
+            {t("providerCatalog.actions.installInstructions")}
+          </Button>
         ) : null}
       </View>
       <Button
@@ -150,19 +141,14 @@ export function ProviderCatalogList({
   return (
     <View>
       <View style={styles.searchField}>
-        <View style={styles.searchIcon}>
-          <ThemedSearch size={SEARCH_ICON_SIZE} uniProps={foregroundMutedColorMapping} />
-        </View>
-        <ThemedTextInput
+        <SearchField
           testID="provider-catalog-search"
-          initialValue={search}
+          value={search}
           onChangeText={setSearch}
           accessibilityLabel={t("providerCatalog.search")}
           placeholder={t("providerCatalog.search")}
-          // @ts-expect-error - outlineStyle is web-only
-          style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
-          autoCapitalize="none"
-          autoCorrect={false}
+          clearAccessibilityLabel={t("settings.providers.clearSearch")}
+          fullWidth
         />
       </View>
 
@@ -189,25 +175,7 @@ export function ProviderCatalogList({
 const styles = StyleSheet.create((theme) => ({
   searchField: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    backgroundColor: theme.colors.surface2,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    paddingHorizontal: theme.spacing[3],
     marginBottom: theme.spacing[3],
-  },
-  searchIcon: {
-    width: 18,
-    alignItems: "center",
-  },
-  searchInput: {
-    flex: 1,
-    minWidth: 0,
-    paddingVertical: theme.spacing[3],
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
   },
   list: {
     borderRadius: theme.borderRadius.lg,
@@ -264,10 +232,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1],
     maxWidth: "100%",
-  },
-  installLinkText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
   },
   actionButton: {
     width: 92,

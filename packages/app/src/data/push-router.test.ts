@@ -1124,8 +1124,8 @@ describe("applyProvidersSnapshotUpdate by observation", () => {
 
     expect(calls).toHaveLength(1);
     expect(
-      queryClient.getQueryData<Awaited<ReturnType<RouterClient["getProvidersSnapshot"]>>>(queryKey)!.entries[0]!
-        .label,
+      queryClient.getQueryData<Awaited<ReturnType<RouterClient["getProvidersSnapshot"]>>>(queryKey)!
+        .entries[0]!.label,
     ).toBe("v2");
     unsubscribe();
     queryClient.clear();

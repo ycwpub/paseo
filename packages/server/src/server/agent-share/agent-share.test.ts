@@ -10,7 +10,7 @@ import {
 import { AgentShareStore } from "./agent-share-store.js";
 
 describe("Agent conversation shares", () => {
-  it("creates, reads, and revokes an atomic immutable snapshot", () => {
+  it("creates, reads, and revokes an atomic immutable snapshot", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "paseo-agent-share-"));
     const store = new AgentShareStore({
       directory,
@@ -18,7 +18,7 @@ describe("Agent conversation shares", () => {
       now: () => new Date("2026-10-17T00:00:00.000Z"),
     });
 
-    const created = store.create({
+    const created = await store.create({
       agentId: "agent-1",
       title: "排查会话",
       messages: [
@@ -35,11 +35,11 @@ describe("Agent conversation shares", () => {
       ],
     });
 
-    expect(store.get(created.id)).toEqual(created);
+    expect(await store.get(created.id)).toEqual(created);
     expect(existsSync(path.join(directory, `${created.id}.json`))).toBe(true);
-    expect(store.delete(created.id)).toBe(true);
-    expect(store.get(created.id)).toBeNull();
-    expect(store.delete("../config")).toBe(false);
+    expect(await store.delete(created.id)).toBe(true);
+    expect(await store.get(created.id)).toBeNull();
+    expect(await store.delete("../config")).toBe(false);
   });
 
   it("projects visible conversation content without tool input or hidden control data", () => {
@@ -215,13 +215,13 @@ describe("Agent conversation shares", () => {
     expect(height).toBeGreaterThan(2_000);
   });
 
-  it("never writes a temporary file after a successful create", () => {
+  it("never writes a temporary file after a successful create", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "paseo-agent-share-"));
     const store = new AgentShareStore({
       directory,
       idFactory: () => "shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890",
     });
-    store.create({ agentId: "agent-1", title: "会话", messages: [] });
+    await store.create({ agentId: "agent-1", title: "会话", messages: [] });
     expect(
       readFileSync(
         path.join(directory, "shr_abcdefghijklmnopqrstuvwxyzABCDEFG1234567890.json"),

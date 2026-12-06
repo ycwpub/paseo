@@ -88,9 +88,9 @@ async function createHarness(existingBackground?: boolean) {
     workspaceId: existingWorkspaceId,
     projectId: project.projectId,
   };
-  const store = new LarkChannelStore({ paseoHome: home, logger });
-  const bot = store.configure({ appId: "cli_visibility", appSecret: "test", target });
-  store.setEnabled(bot.id, true);
+  const store = await LarkChannelStore.open({ paseoHome: home, logger });
+  const bot = await store.configure({ appId: "cli_visibility", appSecret: "test", target });
+  await store.setEnabled(bot.id, true);
   const rawMessage = {
     message_id: "om_visibility",
     chat_id: "oc_visibility",
@@ -112,7 +112,7 @@ async function createHarness(existingBackground?: boolean) {
     replyToMessageInThread: async () => ({ threadId: "omt_reply", messageId: "om_reply" }),
     replyInThread: async () => ({ threadId: "omt_reply", messageId: "om_reply" }),
   } as LarkChannelClientAdapter;
-  const service = new LarkChannelService({
+  const service = await LarkChannelService.open({
     paseoHome: home,
     store,
     adapter,
@@ -121,8 +121,8 @@ async function createHarness(existingBackground?: boolean) {
     agentManager: manager,
     agentStorage: storage,
     agentMessages: createAgentMessageDeliveryStub(),
-    assistantStore: { get: () => null } as unknown as AssistantStore,
-    teamStore: { get: () => null } as unknown as TeamStore,
+    assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
+    teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
     userOAuthService: {
       getStatus: () => ({
         authorized: true,
@@ -142,7 +142,7 @@ async function createHarness(existingBackground?: boolean) {
           projectRegistry: projects,
           workspaceRegistry: workspaces,
           providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-          ensureWorkspaceForCreate: (cwd, context, intent) => {
+          ensureWorkspaceForCreate: async (cwd, context, intent) => {
             expect(cwd).toBe(home);
             expect(intent?.projectId).toBe(project.projectId);
             return createWorkspace(intent?.background ?? false, context?.prompt ?? "");
@@ -151,8 +151,8 @@ async function createHarness(existingBackground?: boolean) {
         input,
       ),
   });
-  cleanups.push(() => service.stop());
-  const processor = service.createGroupMessageProcessor({
+  cleanups.push(async () => service.stop());
+  const processor = await service.createGroupMessageProcessor({
     name: "Project 可见性",
     enabled: true,
     botId: bot.id,
@@ -250,7 +250,7 @@ test("scanned group tasks are discoverable without enabling background visibilit
 
 test("retry creates a visible Agent on the same failed group task", async () => {
   const h = await createHarness();
-  h.service.updateGroupMessageProcessor(h.processor.id, {
+  await h.service.updateGroupMessageProcessor(h.processor.id, {
     ...h.processor,
     replyPrompt: "{{unknown_visibility_variable}}",
   });
@@ -260,8 +260,8 @@ test("retry creates a visible Agent on the same failed group task", async () => 
   );
   const failed = h.service.listGroupMessageProcessorTasks(h.processor.id)[0]!;
   expect(failed).toMatchObject({ status: "failed", agentId: null });
-  h.service.updateGroupMessageProcessor(h.processor.id, h.processor);
-  expect(h.service.retryGroupMessageProcessorTasks(h.processor.id, [failed.id])).toEqual([
+  await h.service.updateGroupMessageProcessor(h.processor.id, h.processor);
+  expect(await h.service.retryGroupMessageProcessorTasks(h.processor.id, [failed.id])).toEqual([
     failed.id,
   ]);
   const { agent, workspace, directory, task } = await h.readCreatedAgent();

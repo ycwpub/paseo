@@ -13,8 +13,9 @@ import { PROJECT_NETWORK_ENV } from "../../../../utils/project-network-process.j
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 import {
   adaptAidenClaudeSpawnArgs,
-  createAidenRuntimeEnvOverlay,
   isAidenRuntimeProvider,
+  materializeAidenModelFallbackPreload,
+  mergeNodeRequireOption,
 } from "../aiden/runtime-compat.js";
 
 // Keep the raw SDK query import in this module only. Claude process launch behavior
@@ -84,14 +85,17 @@ type ClaudeLaunchEnvironment = Pick<
 function createClaudeSpawnEnvSpec(
   baseEnv: SpawnOptions["env"],
   { runtimeSettings, customProviderId, aidenConfigDir, launchEnv }: ClaudeLaunchEnvironment,
+  preloadPath?: string,
 ) {
   const baseProviderEnv = createProviderEnv({ baseEnv, runtimeSettings, overlays: [launchEnv] });
-  const aidenRuntimeEnv = createAidenRuntimeEnvOverlay({
-    providerId: customProviderId,
-    target: "claude",
-    baseEnv: baseProviderEnv,
-    configDir: aidenConfigDir,
-  });
+  const aidenRuntimeEnv =
+    preloadPath && isAidenRuntimeProvider(customProviderId, "claude")
+      ? {
+          NODE_OPTIONS: mergeNodeRequireOption(baseProviderEnv.NODE_OPTIONS, preloadPath),
+          PASEO_AIDEN_RUNTIME_TARGET: "claudecode",
+          ...(aidenConfigDir ? { PASEO_AIDEN_CONFIG_DIR: aidenConfigDir } : {}),
+        }
+      : {};
   const spec = createProviderEnvSpec({
     baseEnv,
     runtimeSettings,
@@ -108,15 +112,16 @@ export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
   env: SpawnOptions["env"];
 }
 
-export function probeClaudeLaunchVersion(
+export async function probeClaudeLaunchVersion(
   launch: ClaudeLaunchVersionProbe,
 ): Promise<{ stdout: string; stderr: string }> {
   const { command, args } = resolveClaudeSpawnCommand(
     { command: launch.executable, args: ["--version"] },
     launch.runtimeSettings,
   );
+  const preloadPath = await prepareClaudePreload(launch);
   return execCommand(command, args, {
-    ...createClaudeSpawnEnvSpec(launch.env, launch),
+    ...createClaudeSpawnEnvSpec(launch.env, launch, preloadPath),
     cwd: launch.cwd,
     shell: false,
     timeout: 5_000,
@@ -126,6 +131,7 @@ export function probeClaudeLaunchVersion(
 function applyRuntimeSettingsToClaudeOptions(
   options: ClaudeOptions,
   context: ClaudeQueryContext,
+  preloadPath?: string,
 ): ClaudeOptions {
   const { runtimeSettings, customProviderId, onChildProcess, wrap } = context;
   return {
@@ -159,7 +165,7 @@ function applyRuntimeSettingsToClaudeOptions(
       // When the SDK passes a native binary path (from pathToClaudeCodeExecutable)
       // or the user overrides the command via runtime settings, use that directly.
       const isDefaultRuntime = resolved.command === "node" || resolved.command === "bun";
-      const providerEnvSpec = createClaudeSpawnEnvSpec(spawnOptions.env, context);
+      const providerEnvSpec = createClaudeSpawnEnvSpec(spawnOptions.env, context, preloadPath);
       // Keep the SDK's own version marker. Without it and without an entrypoint, Claude Code
       // labels the process a bare `claude -p` run (`sdk-cli`) and never writes the automatic
       // chat title (`ai-title`) to the transcript. The SDK sets this to its own version on
@@ -199,10 +205,22 @@ function applyRuntimeSettingsToClaudeOptions(
   };
 }
 
-export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext = {}): Query {
+function prepareClaudePreload(
+  context: ClaudeLaunchEnvironment & { managed?: boolean },
+): Promise<string | undefined> {
+  return !context.managed && isAidenRuntimeProvider(context.customProviderId, "claude")
+    ? materializeAidenModelFallbackPreload()
+    : Promise.resolve(undefined);
+}
+
+export async function claudeQuery(
+  input: ClaudeQueryInput,
+  context: ClaudeQueryContext = {},
+): Promise<Query> {
+  const preloadPath = await prepareClaudePreload(context);
   const launchQuery = context.queryFactory ?? query;
   return launchQuery({
     ...input,
-    options: applyRuntimeSettingsToClaudeOptions(input.options, context),
+    options: applyRuntimeSettingsToClaudeOptions(input.options, context, preloadPath),
   });
 }

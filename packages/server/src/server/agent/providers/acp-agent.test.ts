@@ -109,7 +109,7 @@ interface ACPSessionInternals {
   activeForegroundTurnId: string | null;
   configOptions: SessionConfigOption[];
   translateSessionUpdate(update: SessionUpdate): AgentStreamEvent[];
-  acpMcpServers(): unknown[];
+  acpMcpServers(): Promise<unknown[]>;
 }
 
 function openPromptConnection(
@@ -3629,7 +3629,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 describe("ACPAgentSession", () => {
-  test("drops MCP servers from ACP requests when the provider does not support MCP", () => {
+  test("drops MCP servers from ACP requests when the provider does not support MCP", async () => {
     const session = new ACPAgentSession(
       {
         provider: "no-mcp-acp",
@@ -3657,7 +3657,7 @@ describe("ACPAgentSession", () => {
       },
     );
 
-    expect(asInternals<ACPSessionInternals>(session).acpMcpServers()).toEqual([]);
+    expect(await asInternals<ACPSessionInternals>(session).acpMcpServers()).toEqual([]);
   });
 
   test("gates HTTP MCP servers and supportsHttpMcpServers on agentCapabilities.mcpCapabilities.http without breaking stdio MCP", async () => {

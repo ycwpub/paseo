@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkDirectoryUser } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
@@ -137,7 +138,8 @@ function ContactSelection({
 }) {
   const accessibilityState = useMemo(() => ({ checked: selected }), [selected]);
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="checkbox"
       accessibilityLabel={label}
       accessibilityState={accessibilityState}
@@ -145,7 +147,7 @@ function ContactSelection({
       style={[styles.checkbox, selected && styles.checkboxSelected]}
     >
       {selected ? <Text style={styles.checkmark}>✓</Text> : null}
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -354,7 +356,8 @@ export function LarkContactDirectoryList({
         {contacts.length > 0 ? (
           <>
             <View style={styles.selectionToolbar}>
-              <Pressable
+              <PressHighlight
+                highlightStyle={styles.pressHighlight}
                 accessibilityRole="checkbox"
                 accessibilityLabel="全选当前联系人"
                 accessibilityState={selectAllAccessibilityState}
@@ -368,7 +371,7 @@ export function LarkContactDirectoryList({
                 <Text style={settingsStyles.rowHint}>
                   {allVisibleSelected ? "取消全选" : "全选当前结果"}
                 </Text>
-              </Pressable>
+              </PressHighlight>
               <Button
                 size="sm"
                 variant="destructive"
@@ -435,6 +438,7 @@ export function LarkContactDirectoryList({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   createFields: {
     gap: theme.spacing[2],
   },

@@ -164,7 +164,13 @@ describe("refetchProvidersSnapshotOnSelectorOpen", () => {
           snapshotHash: "new-hash",
         },
       };
-      await applyProvidersSnapshotUpdate({ serverId, queryClient, client: createClient(), message, cache });
+      await applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        client: createClient(),
+        message,
+        cache,
+      });
       finishRead({
         ...providersSnapshot(oldEntries),
         compactSnapshot: compactProviderSnapshot(oldEntries),

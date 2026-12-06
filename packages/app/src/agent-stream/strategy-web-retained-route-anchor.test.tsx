@@ -125,7 +125,8 @@ describe("web retained route bottom anchoring", () => {
     const viewportRef = React.createRef<StreamViewportHandle>();
     const onNearHistoryStart = vi.fn().mockReturnValue(true);
     const historyVirtualized = Array.from({ length: 120 }, (_, index) => userMessage(index));
-    const baseInput: StreamRenderInput = {contentMaxWidth: 800,
+    const baseInput: StreamRenderInput = {
+      contentMaxWidth: 800,
       agentId: "agent",
       segments: {
         historyVirtualized,

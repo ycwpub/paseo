@@ -54,12 +54,12 @@ export class LarkCardStream {
     );
   }
 
-  setText(text: string): void {
+  async setText(text: string): Promise<void> {
     if (this.state !== "open") throw new Error("Lark stream closed");
     this.validateText(text);
     this.lastText = text;
     this.pending = text;
-    this.pump();
+    await this.pump();
   }
 
   private validateText(text: string): void {
@@ -67,7 +67,7 @@ export class LarkCardStream {
       throw new Error("Lark stream content limit exceeded");
   }
 
-  private pump(): void {
+  private async pump(): Promise<void> {
     if (this.pumping || this.failure || this.state === "closed") return;
     const task = (async () => {
       while (this.pending !== null && this.state !== "closed") {
@@ -88,24 +88,24 @@ export class LarkCardStream {
       .catch((error) => {
         this.failure = error;
       })
-      .finally(() => {
+      .finally(async () => {
         this.pumping = null;
-        if (this.pending !== null) this.pump();
+        if (this.pending !== null) await this.pump();
       });
   }
 
-  finish(text = this.lastText): Promise<void> {
+  async finish(text = this.lastText): Promise<void> {
     if (this.terminal) return this.terminal;
     if (this.state === "closed") return Promise.reject(new Error("Lark stream closed"));
     this.validateText(text);
     this.state = "finishing";
     this.lastText = text;
     this.pending = text;
-    this.pump();
+    await this.pump();
     this.terminal = (async () => {
       try {
         while (this.pumping || this.pending !== null) {
-          this.pump();
+          await this.pump();
           await this.pumping;
           if (this.failure) throw this.failure;
         }
@@ -127,7 +127,7 @@ export class LarkCardStream {
     return this.terminal;
   }
 
-  revoke(): Promise<void> {
+  async revoke(): Promise<void> {
     if (this.revocation) return this.revocation;
     const inFlight = this.terminal ?? this.pumping;
     this.state = "closed";

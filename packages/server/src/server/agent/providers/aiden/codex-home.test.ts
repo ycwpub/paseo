@@ -26,12 +26,12 @@ afterEach(() => {
 });
 
 describe("Aiden Codex home selection", () => {
-  test("preserves an explicitly configured writable home", () => {
+  test("preserves an explicitly configured writable home", async () => {
     const root = temporaryDirectory("paseo-aiden-home-explicit-");
     const configuredHome = path.join(root, "configured");
 
     expect(
-      prepareAidenCodexHome({
+      await prepareAidenCodexHome({
         baseEnv: { CODEX_HOME: configuredHome },
         homeDir: path.join(root, "home"),
       }),
@@ -41,7 +41,7 @@ describe("Aiden Codex home selection", () => {
     );
   });
 
-  test("falls back to the standard user home when configured CODEX_HOME is unusable", () => {
+  test("falls back to the standard user home when configured CODEX_HOME is unusable", async () => {
     const root = temporaryDirectory("paseo-aiden-home-fallback-");
     const homeDir = path.join(root, "home");
     const blockingFile = path.join(root, "not-a-directory");
@@ -49,7 +49,7 @@ describe("Aiden Codex home selection", () => {
     const configuredHome = path.join(blockingFile, "aiden-app-home");
     const onFallback = vi.fn<(fallback: AidenCodexHomeFallback) => void>();
 
-    const resolvedHome = prepareAidenCodexHome({
+    const resolvedHome = await prepareAidenCodexHome({
       baseEnv: { CODEX_HOME: configuredHome },
       homeDir,
       onFallback,
@@ -63,7 +63,7 @@ describe("Aiden Codex home selection", () => {
     });
   });
 
-  test("falls back instead of failing when configured CODEX_HOME raises EACCES", () => {
+  test("falls back instead of failing when configured CODEX_HOME raises EACCES", async () => {
     const root = temporaryDirectory("paseo-aiden-home-eacces-");
     const homeDir = path.join(root, "home");
     const configuredHome = path.join(root, "configured");
@@ -72,7 +72,7 @@ describe("Aiden Codex home selection", () => {
     fs.writeFileSync(configPath, 'model = "existing"\n', { mode: 0o400 });
     const onFallback = vi.fn<(fallback: AidenCodexHomeFallback) => void>();
 
-    const resolvedHome = prepareAidenCodexHome({
+    const resolvedHome = await prepareAidenCodexHome({
       baseEnv: { CODEX_HOME: configuredHome },
       homeDir,
       onFallback,
@@ -86,7 +86,7 @@ describe("Aiden Codex home selection", () => {
     });
   });
 
-  test("falls back to PASEO_HOME when the standard user home is unusable", () => {
+  test("falls back to PASEO_HOME when the standard user home is unusable", async () => {
     const root = temporaryDirectory("paseo-aiden-home-paseo-");
     const homeDir = path.join(root, "home");
     const paseoHome = path.join(root, "paseo-home");
@@ -94,7 +94,7 @@ describe("Aiden Codex home selection", () => {
     fs.writeFileSync(path.join(homeDir, ".codex"), "blocked");
 
     expect(
-      prepareAidenCodexHome({
+      await prepareAidenCodexHome({
         baseEnv: { PASEO_HOME: paseoHome },
         homeDir,
       }),
@@ -110,7 +110,7 @@ describe("Aiden Codex home selection", () => {
     );
   });
 
-  test("runtime overlay replaces a stale persisted home instead of throwing EACCES-like errors", () => {
+  test("runtime overlay replaces a stale persisted home instead of throwing EACCES-like errors", async () => {
     const root = temporaryDirectory("paseo-aiden-home-overlay-");
     const homeDir = path.join(root, "home");
     const blockingFile = path.join(root, "not-a-directory");
@@ -119,7 +119,7 @@ describe("Aiden Codex home selection", () => {
     const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(homeDir);
     const onCodexHomeFallback = vi.fn<(fallback: AidenCodexHomeFallback) => void>();
 
-    const overlay = createAidenRuntimeEnvOverlay({
+    const overlay = await createAidenRuntimeEnvOverlay({
       providerId: "aiden-codex",
       target: "codex",
       baseEnv: {

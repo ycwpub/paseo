@@ -60,10 +60,17 @@ const sessionMock = vi.hoisted(() => {
     };
     allowsInbound = vi.fn(() => true);
     getPermissions = vi.fn(() => this.args.permissions ?? []);
-    setPermissions = vi.fn((permissions: unknown) => { this.args.permissions = permissions; });
+    setPermissions = vi.fn((permissions: unknown) => {
+      this.args.permissions = permissions;
+    });
     setRouted = vi.fn();
-    setHostSourceId = vi.fn();
+    setHostSource = vi.fn((sourceId: string) => {
+      this.args.sourceId = sourceId;
+    });
     getHostSourceId = vi.fn(() => this.args.sourceId);
+    setScopes = vi.fn((scopes: string[]) => {
+      this.args.scopes = scopes;
+    });
     publish = vi.fn((message: unknown) => {
       const callback = this.args.onMessage;
       if (typeof callback === "function") callback(message);
@@ -143,13 +150,17 @@ vi.mock("./client-access-store.js", () => ({
       return Array.from(this.approved.values());
     }
 
-    approve(record: Record<string, unknown>, approvedAt = new Date().toISOString()) {
+    approve(
+      record: Record<string, unknown>,
+      approvedAt = new Date().toISOString(),
+      paused = false,
+    ) {
       const existing = this.approved.get(String(record.clientId));
       const approved = {
         ...record,
         approvedAt,
         lastConnectedAt: record.lastConnectedAt ?? existing?.lastConnectedAt ?? null,
-        paused: false,
+        paused,
       };
       this.approved.set(String(record.clientId), approved);
       return approved;
@@ -198,6 +209,8 @@ vi.mock("./client-access-store.js", () => ({
       this.history.splice(index, 1);
       return true;
     }
+
+    async close() {}
   },
 }));
 
@@ -208,16 +221,18 @@ import type { SpeechReadinessSnapshot } from "./speech/speech-runtime.js";
 
 interface WebSocketServerInternals {
   attachSocket(ws: unknown, req: unknown): Promise<void>;
-  approveClientAccess(clientId: string): unknown;
-  setClientAccessPaused(clientId: string, paused: boolean): { status: string } | null;
-  deleteClientAccess(clientId: string): boolean;
-  listClientAccessEntries(): Array<{
-    clientId: string;
-    clientName: string | null;
-    clientHostname: string | null;
-    lastConnectedAt: string | null;
-    status: string;
-  }>;
+  approveClientAccess(clientId: string): Promise<unknown>;
+  setClientAccessPaused(clientId: string, paused: boolean): Promise<{ status: string } | null>;
+  deleteClientAccess(clientId: string): Promise<boolean>;
+  listClientAccessEntries(): Promise<
+    Array<{
+      clientId: string;
+      clientName: string | null;
+      clientHostname: string | null;
+      lastConnectedAt: string | null;
+      status: string;
+    }>
+  >;
   directCandidateBaseUrls: string[];
   consumeDirectUpgradeToken(token: string): { clientId: string; expiresAtMs: number } | null;
 }
@@ -441,6 +456,7 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
+    undefined,
     createProviderSnapshotManagerStub().manager,
     undefined,
     options?.browserToolsBroker,
@@ -572,7 +588,7 @@ async function attachRelayAndHello(params: {
     type?: string;
   };
   if (firstEnvelope.type === "connection.approval_required") {
-    asInternals<WebSocketServerInternals>(params.server).approveClientAccess(params.clientId);
+    await asInternals<WebSocketServerInternals>(params.server).approveClientAccess(params.clientId);
     params.socket.sent.shift();
   }
   const envelope = parseSentEnvelope(params.socket.sent.at(-1));
@@ -621,13 +637,11 @@ function holdNextSessionMessage(session: (typeof sessionMock.instances)[number])
 function holdSessionCleanup(session: (typeof sessionMock.instances)[number]): {
   finish: () => void;
 } {
-  let finish = () => {};
-  session.cleanup.mockImplementationOnce(
-    () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-  );
+  let finish!: () => void;
+  const cleanup = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  session.cleanup.mockImplementationOnce(() => cleanup);
   return {
     finish: () => finish(),
   };
@@ -709,6 +723,7 @@ describe("relay external socket reconnect behavior", () => {
     });
     socket.emit("message", JSON.stringify(createHelloMessage(clientId)));
 
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
     expect(sessionMock.instances).toHaveLength(0);
     expect(JSON.parse(String(socket.sent.at(-1)))).toEqual({
       type: "connection.approval_required",
@@ -730,7 +745,7 @@ describe("relay external socket reconnect behavior", () => {
       message: "无权限，联系服务端通过连接申请",
     });
 
-    asInternals<WebSocketServerInternals>(server).approveClientAccess(clientId);
+    await asInternals<WebSocketServerInternals>(server).approveClientAccess(clientId);
     expect(sessionMock.instances).toHaveLength(1);
     expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
 
@@ -757,9 +772,10 @@ describe("relay external socket reconnect behavior", () => {
         clientHostname: "alice-pixel",
       }),
     );
-    internals.approveClientAccess(clientId);
+    await vi.advanceTimersByTimeAsync(0);
+    await internals.approveClientAccess(clientId);
 
-    expect(internals.listClientAccessEntries()).toEqual([
+    expect(await internals.listClientAccessEntries()).toEqual([
       expect.objectContaining({
         clientId,
         clientName: "Paseo · Alice's Pixel",
@@ -771,13 +787,14 @@ describe("relay external socket reconnect behavior", () => {
       }),
     ]);
 
-    expect(internals.setClientAccessPaused(clientId, true)?.status).toBe("paused");
+    expect((await internals.setClientAccessPaused(clientId, true))?.status).toBe("paused");
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.closeCalls.at(-1)).toMatchObject({ code: 4404 });
 
     const reconnectingSocket = new MockSocket();
     await server.attachExternalSocket(reconnectingSocket, { transport: "relay" });
     reconnectingSocket.emit("message", JSON.stringify(createHelloMessage(clientId)));
+    await vi.advanceTimersByTimeAsync(0);
     expect(JSON.parse(String(reconnectingSocket.sent.at(-1)))).toMatchObject({
       type: "connection.approval_required",
     });
@@ -785,14 +802,14 @@ describe("relay external socket reconnect behavior", () => {
     expect(sentServerInfoEnvelopes(reconnectingSocket)).toHaveLength(0);
 
     vi.setSystemTime(new Date("2026-07-30T09:30:00.000Z"));
-    expect(internals.setClientAccessPaused(clientId, false)?.status).toBe("approved");
+    expect((await internals.setClientAccessPaused(clientId, false))?.status).toBe("approved");
     expect(sentServerInfoEnvelopes(reconnectingSocket)).toHaveLength(1);
-    expect(internals.listClientAccessEntries()[0]?.lastConnectedAt).toBe(
+    expect((await internals.listClientAccessEntries())[0]?.lastConnectedAt).toBe(
       "2026-07-30T09:30:00.000Z",
     );
-    expect(internals.deleteClientAccess(clientId)).toBe(true);
+    expect(await internals.deleteClientAccess(clientId)).toBe(true);
     await vi.advanceTimersByTimeAsync(0);
-    expect(internals.listClientAccessEntries()).toHaveLength(0);
+    expect(await internals.listClientAccessEntries()).toHaveLength(0);
 
     await server.close();
   });
@@ -857,7 +874,7 @@ describe("relay external socket reconnect behavior", () => {
       );
     });
     expect(socket.closeCalls).toHaveLength(0);
-    expect(internals.listClientAccessEntries()).toEqual([
+    expect(await internals.listClientAccessEntries()).toEqual([
       expect.objectContaining({ clientId, status: "approved" }),
     ]);
 
@@ -884,6 +901,7 @@ describe("relay external socket reconnect behavior", () => {
       }),
     );
 
+    await vi.advanceTimersByTimeAsync(0);
     expect(sessionMock.instances).toHaveLength(1);
     expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
     expect(
@@ -893,7 +911,7 @@ describe("relay external socket reconnect behavior", () => {
           (JSON.parse(frame) as { type?: string }).type === "connection.approval_required",
       ),
     ).toBe(false);
-    expect(internals.listClientAccessEntries()).toEqual([
+    expect(await internals.listClientAccessEntries()).toEqual([
       expect.objectContaining({
         clientId: "cid-no-approval-required",
         clientName: "Paseo Desktop · development-mac",
@@ -907,7 +925,7 @@ describe("relay external socket reconnect behavior", () => {
       }),
     ]);
 
-    expect(internals.setClientAccessPaused("cid-no-approval-required", true)).toEqual(
+    expect(await internals.setClientAccessPaused("cid-no-approval-required", true)).toEqual(
       expect.objectContaining({
         clientId: "cid-no-approval-required",
         status: "paused",
@@ -927,11 +945,12 @@ describe("relay external socket reconnect behavior", () => {
       "message",
       JSON.stringify(createHelloMessage("cid-no-approval-required")),
     );
+    await vi.advanceTimersByTimeAsync(0);
     expect(JSON.parse(String(reconnectingSocket.sent.at(-1)))).toMatchObject({
       type: "connection.approval_required",
     });
 
-    expect(internals.setClientAccessPaused("cid-no-approval-required", false)?.status).toBe(
+    expect((await internals.setClientAccessPaused("cid-no-approval-required", false))?.status).toBe(
       "approved",
     );
     expect(sentServerInfoEnvelopes(reconnectingSocket)).toHaveLength(1);
@@ -955,7 +974,8 @@ describe("relay external socket reconnect behavior", () => {
       }),
     );
 
-    expect(internals.listClientAccessEntries()).toEqual([
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await internals.listClientAccessEntries()).toEqual([
       expect.objectContaining({
         clientId: "cid-local-desktop",
         status: "allowed",
@@ -975,10 +995,12 @@ describe("relay external socket reconnect behavior", () => {
 
     await server.attachExternalSocket(socket, { transport: "relay" });
     socket.emit("message", JSON.stringify(createHelloMessage("cid-disable-approval-runtime")));
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
     expect(sessionMock.instances).toHaveLength(0);
 
     server.setRequireClientApprovalForTest(false);
 
+    await vi.waitFor(() => expect(sentServerInfoEnvelopes(socket)).toHaveLength(1));
     expect(sessionMock.instances).toHaveLength(1);
     expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
 
@@ -994,7 +1016,8 @@ describe("relay external socket reconnect behavior", () => {
 
     await server.attachExternalSocket(socket, { transport: "relay" });
     socket.emit("message", JSON.stringify(createHelloMessage(clientId)));
-    internals.approveClientAccess(clientId);
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
+    await internals.approveClientAccess(clientId);
 
     const directOffer = socket.sent
       .filter((frame): frame is string => typeof frame === "string")
@@ -1023,6 +1046,7 @@ describe("relay external socket reconnect behavior", () => {
       directUpgradeClientId: "cid-expected",
     });
     socket.emit("message", JSON.stringify(createHelloMessage("cid-attacker")));
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(socket.closeCalls).toContainEqual({
       code: 4403,
@@ -1077,6 +1101,7 @@ describe("relay external socket reconnect behavior", () => {
         }),
       ),
     );
+    await vi.advanceTimersByTimeAsync(0);
     expect(sessionMock.instances).toHaveLength(1);
     const session = sessionMock.instances[0];
     expect(session.args.clientCapabilities).toEqual({
@@ -1125,6 +1150,7 @@ describe("relay external socket reconnect behavior", () => {
     const pluginSocket = new MockSocket();
     const attachment = await server.attachPluginSocket("startup", pluginSocket);
     pluginSocket.emit("message", JSON.stringify(createHelloMessage("plugin:startup")));
+    await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
     expect(sessionMock.instances).toHaveLength(1);
 
     server.beginAcceptingConnections();
@@ -1240,7 +1266,8 @@ describe("relay external socket reconnect behavior", () => {
       relayConnectionId: "relay-conn-1",
     });
     socket.emit("message", JSON.stringify(createHelloMessage("cid-control-log")));
-    asInternals<WebSocketServerInternals>(server).approveClientAccess("cid-control-log");
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(1));
+    await asInternals<WebSocketServerInternals>(server).approveClientAccess("cid-control-log");
     socket.emit(
       "message",
       JSON.stringify({

@@ -1,18 +1,25 @@
-import { statSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import pLimit from "p-limit";
 
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 
-export function collectRecoverableWorkspaceAgents(
+export async function collectRecoverableWorkspaceAgents(
   records: readonly StoredAgentRecord[],
-): StoredAgentRecord[] {
-  return records.filter((record) => {
-    if (record.archivedAt) return false;
-    try {
-      return statSync(record.cwd).isDirectory();
-    } catch {
-      return false;
-    }
-  });
+): Promise<StoredAgentRecord[]> {
+  const limit = pLimit(8);
+  const recoverable = await Promise.all(
+    records.map((record) =>
+      limit(async () => {
+        if (record.archivedAt) return false;
+        try {
+          return (await stat(record.cwd)).isDirectory();
+        } catch {
+          return false;
+        }
+      }),
+    ),
+  );
+  return records.filter((_, index) => recoverable[index]);
 }
 
 export function shouldRecoverEmptyWorkspaceRegistries(input: {

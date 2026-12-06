@@ -4,7 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { SettingsGroup } from "@/components/settings/headings/settings-group";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import {
@@ -73,12 +73,12 @@ function RuleHeader({
 }) {
   return (
     <View style={styles.ruleHeader}>
-      <TextInput
+      <FormTextInput
         value={id}
         onChangeText={onIdChange}
         placeholder="规则 ID"
         accessibilityLabel="规则 ID"
-        style={styles.flexInput}
+        frameStyle={styles.flexInput}
         editable={!disabled}
       />
       <ChoiceButtons
@@ -121,28 +121,28 @@ export function HttpRuleRow({
         disabled={disabled}
       />
       <View style={styles.httpFields}>
-        <TextInput
+        <FormTextInput
           value={host.value}
           onChangeText={(value) => onChange({ ...rule, hosts: [{ ...host, value }] })}
           placeholder="主机，例如 api.example.com"
           accessibilityLabel="HTTP 主机"
-          style={styles.flexInput}
+          frameStyle={styles.flexInput}
           editable={!disabled}
         />
-        <TextInput
+        <FormTextInput
           value={rule.methods?.[0] ?? ""}
           onChangeText={(method) => onChange({ ...rule, methods: method ? [method] : [] })}
           placeholder="GET"
           accessibilityLabel="HTTP 方法"
-          style={styles.methodInput}
+          frameStyle={styles.methodInput}
           editable={!disabled}
         />
-        <TextInput
+        <FormTextInput
           value={path.value}
           onChangeText={(value) => onChange({ ...rule, path: { ...path, value } })}
           placeholder="/api/"
           accessibilityLabel="HTTP 路径"
-          style={styles.flexInput}
+          frameStyle={styles.flexInput}
           editable={!disabled}
         />
       </View>

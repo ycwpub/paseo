@@ -76,7 +76,7 @@ export class BambooTroubleshooterManager {
         chatId: string,
         window: AlertScanWindow,
       ) => Promise<NormalizedLarkMessageEvent[]>;
-      resolveCommandEnvironment?: (config: AlertTroubleshooterConfig) => NodeJS.ProcessEnv;
+      resolveCommandEnvironment?: (config: AlertTroubleshooterConfig) => Promise<NodeJS.ProcessEnv>;
       projectNetworkEnforcer?: Pick<ProjectNetworkEnforcer, "prepareExecutionEnvironment">;
       credentialResolver?: Pick<BambooBotCredentialResolver, "resolve">;
       startBotEvents?: LarkChannelClientAdapter["startEvents"];
@@ -86,7 +86,7 @@ export class BambooTroubleshooterManager {
       options.paseoHome,
       options.recordStore,
       options.now,
-      (projectId) => this.manager.listTasks(projectId),
+      async (projectId) => await this.manager.listTasks(projectId),
     );
     this.manager = new ProjectAlertTroubleshooterManager({
       ...options,
@@ -122,23 +122,23 @@ export class BambooTroubleshooterManager {
         },
         resolveWorkspace: (record) => workflows.resolveWorkspace(record),
         matchesAlert: (event) => isBambooAlertMessage(event.text, event.messageType),
-        scanMessages: ({ config, window, cwd }) =>
-          collectScheduledBambooAlerts(options.listChatMessages, config, window, cwd),
-        recoverScannedMessage: ({ cwd, messageId }) =>
-          recoverBambooMessageFromScanAudit({ cwd, messageId }),
+        scanMessages: async ({ config, window, cwd }) =>
+          await collectScheduledBambooAlerts(options.listChatMessages, config, window, cwd),
+        recoverScannedMessage: async ({ cwd, messageId }) =>
+          await recoverBambooMessageFromScanAudit({ cwd, messageId }),
         buildDefaultPrompt: ({ config, trigger, record, wikiTarget }) =>
           buildBambooPrompt(config, trigger, record, wikiTarget),
         buildPromptAppendix: ({ wikiTarget }) => buildBambooPromptAppendix(wikiTarget),
         executeRecord: async (input) => {
           const execution = {
             ...input,
-            record: workflows.bindExecutionWorkspace(input.record, input.workspace.cwd, {
+            record: await workflows.bindExecutionWorkspace(input.record, input.workspace.cwd, {
               config: input.config,
               projectId: input.project.projectId,
               workspaceId: input.workspace.workspaceId,
             }),
             commandEnvironment: {
-              ...options.resolveCommandEnvironment?.(input.config),
+              ...(await options.resolveCommandEnvironment?.(input.config)),
               ...(await options.projectNetworkEnforcer?.prepareExecutionEnvironment(
                 input.workspace.workspaceId,
                 "plugin_process",
@@ -150,28 +150,29 @@ export class BambooTroubleshooterManager {
                 execution,
                 options.agentOrchestratorDependencies as BambooAgentOrchestratorDependencies,
               )
-            : executeBambooPublicClosedLoop(execution);
+            : await executeBambooPublicClosedLoop(execution);
         },
       },
     });
     this.dedicatedBotListener =
       options.credentialResolver && options.startBotEvents
         ? new BambooDedicatedBotListener({
-            listProjects: () =>
-              options.pluginService.listAppProjects(
+            listProjects: async () =>
+              await options.pluginService.listAppProjects(
                 BAMBOO_TROUBLESHOOTER_PLUGIN_ID,
                 BAMBOO_TROUBLESHOOTER_APP_ID,
               ),
             credentialResolver: options.credentialResolver,
             startEvents: options.startBotEvents,
-            onMessage: (botAppId, event) => this.manager.observeIncomingMessage(botAppId, event),
+            onMessage: async (botAppId, event) =>
+              await this.manager.observeIncomingMessage(botAppId, event),
             logger: options.logger,
           })
         : null;
   }
 
-  start(): void {
-    this.manager.start();
+  async start(): Promise<void> {
+    await this.manager.start();
     this.dedicatedBotListener?.start();
   }
 
@@ -179,35 +180,35 @@ export class BambooTroubleshooterManager {
     await Promise.all([this.manager.stop(), this.dedicatedBotListener?.stop()]);
   }
 
-  observeIncomingMessage(botId: string, event: NormalizedLarkMessageEvent): Promise<void> {
-    return this.manager.observeIncomingMessage(botId, event);
+  async observeIncomingMessage(botId: string, event: NormalizedLarkMessageEvent): Promise<void> {
+    return await this.manager.observeIncomingMessage(botId, event);
   }
 
-  enqueueRecord(projectId: string, uniqueId: string): Promise<boolean> {
-    return this.manager.enqueueRecord(projectId, uniqueId);
+  async enqueueRecord(projectId: string, uniqueId: string): Promise<boolean> {
+    return await this.manager.enqueueRecord(projectId, uniqueId);
   }
 
-  enqueueResultId(projectId: string, resultId: string): Promise<boolean> {
-    return this.manager.enqueueResultId(projectId, resultId);
+  async enqueueResultId(projectId: string, resultId: string): Promise<boolean> {
+    return await this.manager.enqueueResultId(projectId, resultId);
   }
 
-  scanNow(
+  async scanNow(
     projectId: string,
     range: { lookbackMinutes: number; excludeRecentMinutes: number },
   ): Promise<AlertManualScanSummary> {
-    return this.manager.scanNow(projectId, range);
+    return await this.manager.scanNow(projectId, range);
   }
 
-  listTasks(projectId: string) {
-    return this.manager.listTasks(projectId);
+  async listTasks(projectId: string) {
+    return await this.manager.listTasks(projectId);
   }
 
-  pauseTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
-    return this.manager.pauseTasks(projectId, taskIds);
+  async pauseTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
+    return await this.manager.pauseTasks(projectId, taskIds);
   }
 
-  deleteTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
-    return this.manager.deleteTasks(projectId, taskIds);
+  async deleteTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
+    return await this.manager.deleteTasks(projectId, taskIds);
   }
 }
 

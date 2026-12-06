@@ -20,11 +20,11 @@ export type MemorySessionRequest = Extract<
 >;
 
 export interface MemoryController {
-  getState(): PaseoMemoryState;
-  getSyncSnapshot(selection?: PaseoMemorySyncSelection): PaseoMemorySyncSnapshot;
-  mergeSyncSnapshot(snapshot: PaseoMemorySyncSnapshot): PaseoMemoryState;
-  update(input: PaseoMemoryUpdateInput): PaseoMemoryState;
-  clear(): PaseoMemoryState;
+  getState(): Promise<PaseoMemoryState>;
+  getSyncSnapshot(selection?: PaseoMemorySyncSelection): Promise<PaseoMemorySyncSnapshot>;
+  mergeSyncSnapshot(snapshot: PaseoMemorySyncSnapshot): Promise<PaseoMemoryState>;
+  update(input: PaseoMemoryUpdateInput): Promise<PaseoMemoryState>;
+  clear(): Promise<PaseoMemoryState>;
 }
 
 export class MemorySession {
@@ -49,7 +49,7 @@ export class MemorySession {
           type: "memory.get_sync_snapshot.response",
           payload: {
             requestId: message.requestId,
-            snapshot: this.service.getSyncSnapshot(message.selection),
+            snapshot: await this.service.getSyncSnapshot(message.selection),
             error: null,
           },
         });
@@ -58,16 +58,16 @@ export class MemorySession {
       let memory;
       switch (message.type) {
         case "memory.get_state.request":
-          memory = this.service.getState();
+          memory = await this.service.getState();
           break;
         case "memory.update_state.request":
-          memory = this.service.update(message.update);
+          memory = await this.service.update(message.update);
           break;
         case "memory.clear.request":
-          memory = this.service.clear();
+          memory = await this.service.clear();
           break;
         case "memory.merge_sync_snapshot.request":
-          memory = this.service.mergeSyncSnapshot(message.snapshot);
+          memory = await this.service.mergeSyncSnapshot(message.snapshot);
           break;
       }
       this.emit({

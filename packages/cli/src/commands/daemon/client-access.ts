@@ -74,7 +74,10 @@ async function connectToRunningDaemon(paseoHome: string) {
 export async function getClientAccessConfig(options: {
   home?: string;
 }): Promise<ClientAccessResult> {
-  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
+  const paseoHome = resolvePaseoHome({
+    ...process.env,
+    PASEO_HOME: options.home ?? process.env.PASEO_HOME,
+  });
   const client = await connectToRunningDaemon(paseoHome);
   let requireApproval: boolean;
   if (client) {
@@ -99,7 +102,10 @@ export async function setClientAccessConfig(
   requireApproval: boolean,
   options: { home?: string },
 ): Promise<ClientAccessResult> {
-  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
+  const paseoHome = resolvePaseoHome({
+    ...process.env,
+    PASEO_HOME: options.home ?? process.env.PASEO_HOME,
+  });
   const client = await connectToRunningDaemon(paseoHome);
   let applied: ClientAccessResult["applied"] = "next_start";
   if (client) {

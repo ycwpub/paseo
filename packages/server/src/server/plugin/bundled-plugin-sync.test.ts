@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { selectBundledPluginSyncs } from "./bundled-plugin-sync.js";
 
 describe("selectBundledPluginSyncs", () => {
-  it("refreshes an installed bundled plugin even when its version is unchanged", () => {
+  it("refreshes an installed bundled plugin even when its version is unchanged", async () => {
     const marketplacePath =
       "/Applications/Paseo.app/Contents/Resources/.agents/plugins/marketplace.json";
     expect(
-      selectBundledPluginSyncs({
+      await selectBundledPluginSyncs({
         bundledMarketplacePaths: [marketplacePath],
         catalog: [
           {
@@ -32,9 +32,9 @@ describe("selectBundledPluginSyncs", () => {
     ]);
   });
 
-  it("does not refresh plugins installed from a different marketplace", () => {
+  it("does not refresh plugins installed from a different marketplace", async () => {
     expect(
-      selectBundledPluginSyncs({
+      await selectBundledPluginSyncs({
         bundledMarketplacePaths: ["/bundled/marketplace.json"],
         catalog: [
           {

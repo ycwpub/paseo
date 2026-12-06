@@ -28,70 +28,70 @@ export function isLarkSubstituteSessionRequest(
   return message.type.startsWith("channel.lark.substitute.");
 }
 
-export function handleLarkSubstituteSessionRequest(
+export async function handleLarkSubstituteSessionRequest(
   message: LarkSubstituteSessionRequest,
   service: LarkSubstituteSessionService,
   emitResponse: EmitResponse,
-): void {
+): Promise<void> {
   switch (message.type) {
     case "channel.lark.substitute.list.request":
       emitResponse({
         type: "channel.lark.substitute.list.response",
         payload: {
           requestId: message.requestId,
-          modes: service.listSubstituteModes(),
+          modes: await service.listSubstituteModes(),
           error: null,
         },
       });
       return;
     case "channel.lark.substitute.create.request": {
-      const mode = service.createSubstituteMode(message.mode);
+      const mode = await service.createSubstituteMode(message.mode);
       emitResponse({
         type: "channel.lark.substitute.create.response",
         payload: {
           requestId: message.requestId,
           mode,
-          modes: service.listSubstituteModes(),
+          modes: await service.listSubstituteModes(),
           error: null,
         },
       });
       return;
     }
     case "channel.lark.substitute.update.request": {
-      const mode = service.updateSubstituteMode(message.modeId, message.mode);
+      const mode = await service.updateSubstituteMode(message.modeId, message.mode);
       emitResponse({
         type: "channel.lark.substitute.update.response",
         payload: {
           requestId: message.requestId,
           mode,
-          modes: service.listSubstituteModes(),
+          modes: await service.listSubstituteModes(),
           error: null,
         },
       });
       return;
     }
     case "channel.lark.substitute.set_enabled.request": {
-      const mode = service.setSubstituteModeEnabled(message.modeId, message.enabled);
+      const mode = await service.setSubstituteModeEnabled(message.modeId, message.enabled);
       emitResponse({
         type: "channel.lark.substitute.set_enabled.response",
         payload: {
           requestId: message.requestId,
           mode,
-          modes: service.listSubstituteModes(),
+          modes: await service.listSubstituteModes(),
           error: null,
         },
       });
       return;
     }
     case "channel.lark.substitute.delete.request": {
-      const ok = service.deleteSubstituteMode(message.modeId);
+      const ok = await service.deleteSubstituteMode(message.modeId);
       emitResponse({
         type: "channel.lark.substitute.delete.response",
         payload: {
           requestId: message.requestId,
           modeId: message.modeId,
           ok,
-          modes: service.listSubstituteModes(),
+          modes: await service.listSubstituteModes(),
           error: ok ? null : "替身模式不存在",
         },
       });
@@ -100,13 +100,13 @@ export function handleLarkSubstituteSessionRequest(
   }
 }
 
-export function emitLarkSubstituteSessionError(
+export async function emitLarkSubstituteSessionError(
   message: LarkSubstituteSessionRequest,
   service: LarkSubstituteSessionService,
   emitResponse: EmitResponse,
   error: string,
-): void {
-  const modes = service.listSubstituteModes();
+): Promise<void> {
+  const modes = await service.listSubstituteModes();
   switch (message.type) {
     case "channel.lark.substitute.list.request":
       emitResponse({

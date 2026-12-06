@@ -1,6 +1,7 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { prepareAidenCodexHome, type AidenCodexHomeFallback } from "./codex-home.js";
 
 export {
@@ -258,21 +259,27 @@ export function isAidenRuntimeProvider(
   return providerId === `aiden-${target}`;
 }
 
-export function materializeAidenModelFallbackPreload(tempDir = os.tmpdir()): string {
+export async function materializeAidenModelFallbackPreload(tempDir = os.tmpdir()): Promise<string> {
   const preloadPath = path.join(tempDir, AIDEN_MODEL_FALLBACK_PRELOAD_FILE);
   let current: string | null = null;
   try {
-    current = fs.readFileSync(preloadPath, "utf8");
+    current = await fs.readFile(preloadPath, "utf8");
   } catch {
     // The versioned preload has not been materialized yet.
   }
   if (current !== AIDEN_MODEL_FALLBACK_PRELOAD_SOURCE) {
-    fs.writeFileSync(preloadPath, AIDEN_MODEL_FALLBACK_PRELOAD_SOURCE, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    const temporaryPath = `${preloadPath}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(temporaryPath, AIDEN_MODEL_FALLBACK_PRELOAD_SOURCE, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      await fs.rename(temporaryPath, preloadPath);
+    } finally {
+      await fs.rm(temporaryPath, { force: true });
+    }
   } else {
-    fs.chmodSync(preloadPath, 0o600);
+    await fs.chmod(preloadPath, 0o600);
   }
   return preloadPath;
 }
@@ -296,16 +303,16 @@ export function mergeNodeRequireOption(
   return `${existing} ${requireOption}`;
 }
 
-export function createAidenRuntimeEnvOverlay(
+export async function createAidenRuntimeEnvOverlay(
   options: AidenRuntimeEnvOptions,
-): Record<string, string> {
+): Promise<Record<string, string>> {
   if (!isAidenRuntimeProvider(options.providerId, options.target)) {
     return {};
   }
-  const preloadPath = materializeAidenModelFallbackPreload();
+  const preloadPath = await materializeAidenModelFallbackPreload();
   const codexHome =
     options.target === "codex"
-      ? prepareAidenCodexHome({
+      ? await prepareAidenCodexHome({
           baseEnv: options.baseEnv,
           onFallback: options.onCodexHomeFallback,
         })

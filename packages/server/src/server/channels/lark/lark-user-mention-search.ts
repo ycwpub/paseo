@@ -35,7 +35,7 @@ export async function searchLarkUserMentions(
   openId: string,
 ): Promise<unknown[]> {
   if (!openId.trim()) throw new Error("Authorized Lark user ID is missing");
-  const call = (input: LarkUserMentionRequest) =>
+  const call = async (input: LarkUserMentionRequest) =>
     withLarkRateLimitRetry(async () => {
       const result = await request(input);
       const error = larkApiResultError(result);

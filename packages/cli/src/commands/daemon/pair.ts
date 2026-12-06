@@ -65,12 +65,19 @@ function createProcessOutput(): PairCommandOutput {
 }
 
 export function pairCommand(): Command {
-  return addJsonOption(addLocalDaemonOptions(new Command("pair").description("Print the daemon pairing QR code and link")))
+  return addJsonOption(
+    addLocalDaemonOptions(
+      new Command("pair").description("Print the daemon pairing QR code and link"),
+    ),
+  )
     .option("--relay", "Enable relay without prompting")
-    .action(withGlobalOptions(async (options, _command: Command) => {
-      if (options.daemonTarget.kind !== "instance") throw new Error("Pairing requires a local home");
-      await runPairCommand({ ...options, home: options.daemonTarget.home });
-    }));
+    .action(
+      withGlobalOptions(async (options, _command: Command) => {
+        if (options.daemonTarget.kind !== "instance")
+          throw new Error("Pairing requires a local home");
+        await runPairCommand({ ...options, home: options.daemonTarget.home });
+      }),
+    );
 }
 
 export async function resolveLocalPairingOffer(options: {
@@ -200,7 +207,10 @@ export async function runPairCommand(
     ...dependencyOverrides,
   };
 
-  const paseoHome = resolvePaseoHome({ ...process.env, PASEO_HOME: options.home ?? process.env.PASEO_HOME });
+  const paseoHome = resolvePaseoHome({
+    ...process.env,
+    PASEO_HOME: options.home ?? process.env.PASEO_HOME,
+  });
   let pairing = await dependencies.resolveOffer({
     paseoHome,
     enableRelay: options.relay === true,

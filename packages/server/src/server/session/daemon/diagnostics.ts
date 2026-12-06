@@ -144,7 +144,8 @@ function collectProcessEntries(options: DaemonDiagnosticsOptions): DiagnosticEnt
 }
 
 function collectRuntimeConfigEntries(options: DaemonDiagnosticsOptions): DiagnosticEntry[] {
-  const relay = options.daemonRuntimeConfig?.getRelayConfig?.() ?? options.daemonRuntimeConfig?.relay ?? null;
+  const relay =
+    options.daemonRuntimeConfig?.getRelayConfig?.() ?? options.daemonRuntimeConfig?.relay ?? null;
   return [
     { label: "Listen", value: formatListenKind(options.daemonRuntimeConfig?.listen ?? null) },
     { label: "Relay enabled", value: relay ? String(relay.enabled) : "false" },
@@ -545,7 +546,8 @@ export function redactDiagnostic(
   options?: Partial<DaemonDiagnosticsOptions>,
 ): string {
   let redacted = value;
-  const relay = options?.daemonRuntimeConfig?.getRelayConfig?.() ?? options?.daemonRuntimeConfig?.relay;
+  const relay =
+    options?.daemonRuntimeConfig?.getRelayConfig?.() ?? options?.daemonRuntimeConfig?.relay;
   const sensitiveValues = [
     options?.daemonRuntimeConfig?.listen,
     relay?.endpoint,

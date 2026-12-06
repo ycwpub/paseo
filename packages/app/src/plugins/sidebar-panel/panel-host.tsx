@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo } from "react";
-import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
+import { ScrollView, Text, View } from "react-native";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
@@ -55,13 +56,6 @@ export function PluginAppPanelHost({ compact }: { compact: boolean }) {
   }, [close, plugin, plugins.isLoading, selection]);
 
   const handleClose = useCallback(() => close(), [close]);
-  const closeButtonStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.closeButton,
-      (hovered || pressed) && styles.closeButtonActive,
-    ],
-    [],
-  );
   const panelStyle = useMemo(
     () =>
       compact
@@ -159,16 +153,14 @@ export function PluginAppPanelHost({ compact }: { compact: boolean }) {
             </Text>
           ) : null}
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("common.actions.close")}
+        <ToolbarButton
+          label={t("common.actions.close")}
           hitSlop={8}
           onPress={handleClose}
-          style={closeButtonStyle}
           testID="plugin-app-side-panel-close"
         >
           <ThemedX size={14} uniProps={mutedIconColor} />
-        </Pressable>
+        </ToolbarButton>
       </View>
 
       <ScrollView
@@ -225,16 +217,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     marginTop: 2,
-  },
-  closeButton: {
-    width: 30,
-    height: 30,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.md,
-  },
-  closeButtonActive: {
-    backgroundColor: theme.colors.surface2,
   },
   scrollView: {
     flex: 1,

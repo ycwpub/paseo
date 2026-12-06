@@ -202,7 +202,7 @@ export async function prepareBambooAgentData(
   const resultId = input.record.resultId?.trim();
   if (!resultId) throw new Error("Bamboo 排查记录缺少 result_id，无法准备 Agent 输入");
   const expectedRuleId = input.record.ruleId?.trim();
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "prepare-single-troubleshoot-data",
     args: [
       "--result-id",
@@ -235,7 +235,7 @@ export async function publishBambooSopSummary(
   dependencies: BambooAgentRunnerDependencies = defaultDependencies,
 ): Promise<BambooSopPublication> {
   const taskName = input.record.taskName?.trim() || `Bamboo result_id ${input.record.resultId}`;
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "publish-sop-doc",
     args: [
       "--troubleshooting-sop-doc",
@@ -268,7 +268,7 @@ export async function validateBambooModelResult(
   },
   dependencies: BambooAgentRunnerDependencies = defaultDependencies,
 ): Promise<BambooModelValidation> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "validate-model-result-json",
     args: [
       "--result-file",
@@ -297,7 +297,7 @@ export async function validateBambooResultDirectory(
   },
   dependencies: BambooAgentRunnerDependencies = defaultDependencies,
 ): Promise<BambooResultDirectoryValidation> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "validate-result-dir",
     args: ["--work-items-file", input.workItemsFile, "--result-dir", input.resultDirectory],
     outputFile: input.auditFile,
@@ -318,7 +318,7 @@ export async function closeBambooReadyWorkItem(
   },
   dependencies: BambooAgentRunnerDependencies = defaultDependencies,
 ): Promise<BambooCloseReadyResult> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "close-ready-work-items",
     args: ["--work-items-file", input.workItemsFile, "--result-dir", input.resultDirectory],
     outputFile: input.auditFile,
@@ -341,7 +341,7 @@ export async function buildBambooRunSummary(
   },
   dependencies: BambooAgentRunnerDependencies = defaultDependencies,
 ): Promise<BambooRunSummary> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "auto-troubleshoot-drain",
     args: [
       "--scan-dir-url",
@@ -372,7 +372,7 @@ export async function validateBambooFinalDrain(
   },
   dependencies: BambooAgentRunnerDependencies = defaultDependencies,
 ): Promise<BambooRunSummary> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "final-drain-check",
     args: [
       "--scan-dir-url",
@@ -401,7 +401,7 @@ export async function renderBambooRunReport(
   },
   dependencies: BambooAgentRunnerDependencies = defaultDependencies,
 ): Promise<BambooRunReport> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "render-run-report",
     args: ["--run-summary-file", input.runSummaryFile, "--result-dir", input.resultDirectory],
     outputFile: input.auditFile,

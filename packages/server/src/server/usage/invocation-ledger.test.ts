@@ -20,6 +20,14 @@ afterEach(async () => {
 });
 
 describe("durable invocation accounting", () => {
+  it("reports unreadable ledger data through the asynchronous snapshot boundary", async () => {
+    const directory = await home();
+    const store = new InvocationLedger(directory);
+    await mkdir(join(directory, "usage"), { recursive: true });
+    await writeFile(join(directory, "usage", "invocations.json"), "{");
+    await expect(store.snapshot()).rejects.toThrow("无法读取调用账本");
+  });
+
   it("does not refund a recreated counter for an old reservation in the same window", async () => {
     const directory = await home();
     const store = new InvocationLedger(directory, () => 100_000);
@@ -45,6 +53,7 @@ describe("durable invocation accounting", () => {
     const store = new InvocationLedger(directory, () => 100_000);
     const limit = { scope: "agent" as const, subject: "agent-a", maxCalls: 2, windowMs: 60_000 };
     const input = { agentId: "agent-a", provider: "codex" };
+    await store.snapshot();
     const reservation = {
       scope: limit.scope,
       subject: limit.subject,

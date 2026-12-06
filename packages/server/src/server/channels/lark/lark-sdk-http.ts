@@ -13,42 +13,45 @@ export function createLarkSdkHttp(http: {
   }
   return {
     request,
-    get<T = unknown, R = T, D = unknown>(url: string, options?: HttpRequestOptions<D>): Promise<R> {
+    async get<T = unknown, R = T, D = unknown>(
+      url: string,
+      options?: HttpRequestOptions<D>,
+    ): Promise<R> {
       return request<T, R, D>({ ...options, method: "GET", url });
     },
-    delete<T = unknown, R = T, D = unknown>(
+    async delete<T = unknown, R = T, D = unknown>(
       url: string,
       options?: HttpRequestOptions<D>,
     ): Promise<R> {
       return request<T, R, D>({ ...options, method: "DELETE", url });
     },
-    head<T = unknown, R = T, D = unknown>(
+    async head<T = unknown, R = T, D = unknown>(
       url: string,
       options?: HttpRequestOptions<D>,
     ): Promise<R> {
       return request<T, R, D>({ ...options, method: "HEAD", url });
     },
-    options<T = unknown, R = T, D = unknown>(
+    async options<T = unknown, R = T, D = unknown>(
       url: string,
       options?: HttpRequestOptions<D>,
     ): Promise<R> {
       return request<T, R, D>({ ...options, method: "OPTIONS", url });
     },
-    post<T = unknown, R = T, D = unknown>(
+    async post<T = unknown, R = T, D = unknown>(
       url: string,
       data?: D,
       options?: HttpRequestOptions<D>,
     ): Promise<R> {
       return request<T, R, D>({ ...options, method: "POST", url, data });
     },
-    put<T = unknown, R = T, D = unknown>(
+    async put<T = unknown, R = T, D = unknown>(
       url: string,
       data?: D,
       options?: HttpRequestOptions<D>,
     ): Promise<R> {
       return request<T, R, D>({ ...options, method: "PUT", url, data });
     },
-    patch<T = unknown, R = T, D = unknown>(
+    async patch<T = unknown, R = T, D = unknown>(
       url: string,
       data?: D,
       options?: HttpRequestOptions<D>,

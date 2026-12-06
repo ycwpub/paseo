@@ -181,11 +181,16 @@ function mapNodePlatform(platform: NodeJS.Platform): HelloClientPlatform {
 }
 
 function resolveCliClientInfo(): HelloClientInfo {
-  const name = hostname().replace(/\.local$/i, "").trim().slice(0, 128);
-  const osName =
-    process.platform === "darwin" ? "macOS" :
-    process.platform === "linux" ? "Linux" :
-    process.platform === "win32" ? "Windows" : undefined;
+  const name = hostname()
+    .replace(/\.local$/i, "")
+    .trim()
+    .slice(0, 128);
+  const osNames: Partial<Record<NodeJS.Platform, string>> = {
+    darwin: "macOS",
+    linux: "Linux",
+    win32: "Windows",
+  };
+  const osName = osNames[process.platform];
   return {
     appKind: "cli",
     platform: mapNodePlatform(process.platform),
@@ -199,10 +204,12 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
   const host =
     options.target.kind === "endpoint"
       ? options.target.host
-      : (await waitForDaemonReady(options.target.home, {
-          timeoutMs: timeout,
-          instance: options.instance,
-        })).listen;
+      : (
+          await waitForDaemonReady(options.target.home, {
+            timeoutMs: timeout,
+            instance: options.instance,
+          })
+        ).listen;
   const home = resolveClientPaseoHome(options.target);
   const credential = resolveDaemonCredential(host, home, {
     preferLocalCredential: options.preferLocalCredential,

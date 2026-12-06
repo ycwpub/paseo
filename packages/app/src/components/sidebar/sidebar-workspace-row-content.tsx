@@ -102,7 +102,10 @@ export function SidebarWorkspaceRowFrame({
       prHint={workspace.prHint}
       isDragging={isDragging}
       disabled={
-        contextMenuOpen || bulkSelection.active || isEditingTitle || isSelectionMode ||
+        contextMenuOpen ||
+        bulkSelection.active ||
+        isEditingTitle ||
+        isSelectionMode ||
         showArchiveIndicator
       }
     >

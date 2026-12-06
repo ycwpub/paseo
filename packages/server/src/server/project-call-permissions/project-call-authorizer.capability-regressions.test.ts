@@ -180,11 +180,13 @@ describe("ProjectCallAuthorizer", () => {
     });
 
     expect(
-      new SecurityRequestHistoryStore({ directory: path.join(paseoHome, "audit") }).list({
-        scope: "project",
-        projectId: project.projectId,
-        kind: "external_proxy",
-      }).records,
+      (
+        await new SecurityRequestHistoryStore({ directory: path.join(paseoHome, "audit") }).list({
+          scope: "project",
+          projectId: project.projectId,
+          kind: "external_proxy",
+        })
+      ).records,
     ).toHaveLength(1);
   });
 
@@ -331,11 +333,13 @@ describe("ProjectCallAuthorizer", () => {
     ).rejects.toMatchObject({ deniedLayer: "project_external_proxy" });
 
     expect(
-      new SecurityRequestHistoryStore({ directory: path.join(paseoHome, "audit") }).list({
-        scope: "project",
-        projectId: project.projectId,
-        kind: "external_proxy",
-      }).records[0],
+      (
+        await new SecurityRequestHistoryStore({ directory: path.join(paseoHome, "audit") }).list({
+          scope: "project",
+          projectId: project.projectId,
+          kind: "external_proxy",
+        })
+      ).records[0],
     ).toMatchObject({
       projectName: "支付排查",
       deniedLayer: "project_external_proxy",

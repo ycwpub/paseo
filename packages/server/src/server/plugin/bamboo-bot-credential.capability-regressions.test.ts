@@ -44,11 +44,11 @@ afterEach(() => {
 });
 
 describe("Bamboo dedicated bot credentials", () => {
-  it("stores the custom secret privately and never returns it in Plugin App data", () => {
+  it("stores the custom secret privately and never returns it in Plugin App data", async () => {
     const home = tempHome();
     const store = new BambooBotCredentialStore(home);
     const service = new BambooBotCredentialService(store);
-    const data = service.configure({
+    const data = await service.configure({
       pluginId: BAMBOO_TROUBLESHOOTER_PLUGIN_ID,
       appId: BAMBOO_TROUBLESHOOTER_APP_ID,
       projectId: "project-1",
@@ -64,10 +64,10 @@ describe("Bamboo dedicated bot credentials", () => {
     expect(readFileSync(credentialFile, "utf8")).toContain("custom-secret");
   });
 
-  it("resolves existing and custom robots without adding the custom robot to channels", () => {
+  it("resolves existing and custom robots without adding the custom robot to channels", async () => {
     const home = tempHome();
     const store = new BambooBotCredentialStore(home);
-    store.configure({
+    await store.configure({
       credentialId: "project-1",
       appId: "cli_custom",
       appSecret: "custom-secret",
@@ -96,7 +96,7 @@ describe("Bamboo dedicated bot credentials", () => {
     );
     const resolver = new BambooBotCredentialResolver({ getBot }, store);
 
-    expect(resolver.resolve(customConfig("project-1")).config).toMatchObject({
+    expect((await resolver.resolve(customConfig("project-1"))).config).toMatchObject({
       appId: "cli_custom",
       appSecret: "custom-secret",
     });
@@ -108,14 +108,14 @@ describe("Bamboo dedicated bot credentials", () => {
       troubleshootingSopDoc: "https://example.com/wiki/sop",
       attributionRecordRoot: "https://example.com/wiki/root",
     });
-    expect(resolver.resolve(existing).config.appId).toBe("cli_existing");
+    expect((await resolver.resolve(existing)).config.appId).toBe("cli_existing");
     expect(getBot).toHaveBeenCalledWith("bot-1");
   });
 
-  it("overrides inherited Feishu credentials only for the Bamboo child process", () => {
+  it("overrides inherited Feishu credentials only for the Bamboo child process", async () => {
     const home = tempHome();
     const store = new BambooBotCredentialStore(home);
-    store.configure({
+    await store.configure({
       credentialId: "project-1",
       appId: "cli_selected",
       appSecret: "selected-secret",
@@ -133,7 +133,10 @@ describe("Bamboo dedicated bot credentials", () => {
       LARKSUITE_CLI_TENANT_ACCESS_TOKEN: "legacy-tenant-token",
     };
 
-    const env = resolver.commandEnvironment(customConfig("project-1", "cli_selected"), inherited);
+    const env = await resolver.commandEnvironment(
+      customConfig("project-1", "cli_selected"),
+      inherited,
+    );
 
     expect(env).toMatchObject({
       FEISHU_BOT_APP_ID: "cli_selected",
@@ -157,24 +160,27 @@ describe("Bamboo dedicated bot credentials", () => {
     expect(inherited.BYTEDCLI_PROFILE).toBe("global-profile");
   });
 
-  it("uses a stable isolated bytedcli profile for each configured robot", () => {
+  it("uses a stable isolated bytedcli profile for each configured robot", async () => {
     const home = tempHome();
     const store = new BambooBotCredentialStore(home);
-    store.configure({
+    await store.configure({
       credentialId: "project-1",
       appId: "cli_first",
       appSecret: "first-secret",
     });
-    store.configure({
+    await store.configure({
       credentialId: "project-2",
       appId: "cli_second",
       appSecret: "second-secret",
     });
     const resolver = new BambooBotCredentialResolver({ getBot: () => null }, store);
 
-    const first = resolver.commandEnvironment(customConfig("project-1", "cli_first"), {});
-    const firstAgain = resolver.commandEnvironment(customConfig("project-1", "cli_first"), {});
-    const second = resolver.commandEnvironment(customConfig("project-2", "cli_second"), {});
+    const first = await resolver.commandEnvironment(customConfig("project-1", "cli_first"), {});
+    const firstAgain = await resolver.commandEnvironment(
+      customConfig("project-1", "cli_first"),
+      {},
+    );
+    const second = await resolver.commandEnvironment(customConfig("project-2", "cli_second"), {});
 
     expect(first.BYTEDCLI_PROFILE).toBe(firstAgain.BYTEDCLI_PROFILE);
     expect(first.BYTEDCLI_PROFILE).not.toBe(second.BYTEDCLI_PROFILE);

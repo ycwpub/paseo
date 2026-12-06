@@ -1,17 +1,6 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-  type Dirent,
-} from "node:fs";
+import type { Dirent } from "node:fs";
+import { mkdir, readFile, readdir, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import type { Logger } from "pino";
@@ -25,6 +14,7 @@ import type { PersistedProjectRecord, ProjectRegistry } from "../workspace-regis
 import { resolveProjectDirectories } from "./project-context.js";
 import { readProjectConfigForProject } from "./project-config-storage.js";
 import { resolveManagedProjectStorageRoot } from "./project-storage-paths.js";
+import { createRunGitCommand } from "../../utils/run-git-command.js";
 
 const INDEX_FILE_NAME = "SKILL.md";
 const BRANCH_INDEX_DIRECTORY = "branches";
@@ -113,25 +103,26 @@ interface GitRootGroup {
   branches: string[];
 }
 
-function gitOutput(cwd: string, args: string[]): string | null {
+const runIndexGit = createRunGitCommand("project-index", { priority: "background" });
+
+async function gitOutput(cwd: string, args: string[]): Promise<string | null> {
   try {
-    return execFileSync("git", ["-C", cwd, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
+    return (await runIndexGit(args, { cwd })).stdout.trim();
   } catch {
     return null;
   }
 }
 
-function collectGitRootGroups(roots: readonly { kind: "project" | "knowledge"; path: string }[]): {
+async function collectGitRootGroups(
+  roots: readonly { kind: "project" | "knowledge"; path: string }[],
+): Promise<{
   gitGroups: GitRootGroup[];
   plainRoots: Array<{ kind: "project" | "knowledge"; path: string }>;
-} {
+}> {
   const groups = new Map<string, GitRootGroup>();
   const plainRoots: Array<{ kind: "project" | "knowledge"; path: string }> = [];
   for (const root of roots) {
-    const gitRoot = gitOutput(root.path, ["rev-parse", "--show-toplevel"]);
+    const gitRoot = await gitOutput(root.path, ["rev-parse", "--show-toplevel"]);
     if (!gitRoot) {
       plainRoots.push(root);
       continue;
@@ -142,7 +133,7 @@ function collectGitRootGroups(roots: readonly { kind: "project" | "knowledge"; p
   }
   for (const group of groups.values()) {
     group.branches =
-      gitOutput(group.gitRoot, ["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+      (await gitOutput(group.gitRoot, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]))
         ?.split("\n")
         .map((branch) => branch.trim())
         .filter(Boolean)
@@ -151,30 +142,34 @@ function collectGitRootGroups(roots: readonly { kind: "project" | "knowledge"; p
   return { gitGroups: [...groups.values()], plainRoots };
 }
 
-function collectGitBranchEntries(
+async function collectGitBranchEntries(
   group: GitRootGroup,
   branch: string,
-): ProjectIndexDocumentInput["entries"] {
-  return group.roots.flatMap((root) => {
+): Promise<ProjectIndexDocumentInput["entries"]> {
+  const entries: Array<ProjectIndexDocumentInput["entries"][number]> = [];
+  for (const root of group.roots) {
     let canonicalRoot = root.path;
     try {
-      canonicalRoot = realpathSync(root.path);
+      canonicalRoot = await realpath(root.path);
     } catch {}
     const relativeRoot = path.relative(group.gitRoot, canonicalRoot);
     const args = ["ls-tree", "-r", "--name-only", branch];
     if (relativeRoot) args.push("--", relativeRoot);
-    const output = gitOutput(group.gitRoot, args);
-    if (!output) return [];
-    return output
-      .split("\n")
-      .filter(Boolean)
-      .slice(0, MAX_INDEX_ENTRIES)
-      .map((entry) => ({
-        kind: root.kind,
-        root: root.path,
-        path: relativeRoot ? path.relative(relativeRoot, entry) : entry,
-      }));
-  });
+    const output = await gitOutput(group.gitRoot, args);
+    if (!output) continue;
+    entries.push(
+      ...output
+        .split("\n")
+        .filter(Boolean)
+        .slice(0, MAX_INDEX_ENTRIES)
+        .map((entry) => ({
+          kind: root.kind,
+          root: root.path,
+          path: relativeRoot ? path.relative(relativeRoot, entry) : entry,
+        })),
+    );
+  }
+  return entries;
 }
 
 function branchIndexRelativePath(gitRoot: string, branch: string): string {
@@ -187,14 +182,14 @@ function isWithin(root: string, candidate: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function collectDirectoryEntries(input: {
+async function collectDirectoryEntries(input: {
   roots: readonly { kind: "project" | "knowledge"; path: string }[];
   excludedRoots: readonly string[];
-}): { entries: ProjectIndexDocumentInput["entries"]; truncated: boolean } {
+}): Promise<{ entries: ProjectIndexDocumentInput["entries"]; truncated: boolean }> {
   const entries: Array<{ kind: "project" | "knowledge"; root: string; path: string }> = [];
   let truncated = false;
 
-  const visit = (kind: "project" | "knowledge", root: string, current: string) => {
+  const visit = async (kind: "project" | "knowledge", root: string, current: string) => {
     if (entries.length >= MAX_INDEX_ENTRIES) {
       truncated = true;
       return;
@@ -204,7 +199,7 @@ function collectDirectoryEntries(input: {
     }
     let children: Dirent<string>[];
     try {
-      children = readdirSync(current, { withFileTypes: true });
+      children = await readdir(current, { withFileTypes: true });
     } catch {
       return;
     }
@@ -222,13 +217,12 @@ function collectDirectoryEntries(input: {
         root,
         path: path.relative(root, absolute) || ".",
       });
-      if (child.isDirectory()) visit(kind, root, absolute);
+      if (child.isDirectory()) await visit(kind, root, absolute);
     }
   };
 
   for (const root of input.roots) {
-    if (!existsSync(root.path)) continue;
-    visit(root.kind, root.path, root.path);
+    await visit(root.kind, root.path, root.path);
   }
   return { entries, truncated };
 }
@@ -274,6 +268,7 @@ export class ProjectIndexService {
   private readonly logger: Logger;
   private timer: NodeJS.Timeout | null = null;
   private running: Promise<void> | null = null;
+  private lifecycleGeneration = 0;
 
   constructor(input: {
     projectRegistry: Pick<ProjectRegistry, "list">;
@@ -287,14 +282,17 @@ export class ProjectIndexService {
     this.logger = input.logger.child({ module: "project-index-service" });
   }
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.timer) return;
-    void this.runOnce();
+    const generation = this.lifecycleGeneration;
+    await this.runOnce();
+    if (this.timer || generation !== this.lifecycleGeneration) return;
     this.timer = setInterval(() => void this.runOnce(), SERVICE_TICK_MS);
     this.timer.unref();
   }
 
   stop(): void {
+    this.lifecycleGeneration += 1;
     if (!this.timer) return;
     clearInterval(this.timer);
     this.timer = null;
@@ -335,7 +333,7 @@ export class ProjectIndexService {
       projectName: project.customName ?? project.displayName,
       projectRoot,
     };
-    const directories = resolveProjectDirectories({
+    const directories = await resolveProjectDirectories({
       projectId: project.projectId,
       projectRoot,
       workspaceId: "__project_index__",
@@ -358,50 +356,62 @@ export class ProjectIndexService {
       ...directories.project.map((entry) => ({ kind: "project" as const, path: entry })),
       ...directories.knowledge.map((entry) => ({ kind: "knowledge" as const, path: entry })),
     ];
-    const { gitGroups, plainRoots } = collectGitRootGroups(sourceRoots);
+    const { gitGroups, plainRoots } = await collectGitRootGroups(sourceRoots);
     const branchManifest = gitGroups.map((group) => ({
       repository: createHash("sha256").update(group.gitRoot).digest("hex").slice(0, 12),
       branches: group.branches,
     }));
     const serializedManifest = `${JSON.stringify(branchManifest, null, 2)}\n`;
     const now = Date.now();
-    const due = directories.indexSkill.some((directory) => {
-      const file = path.join(directory, INDEX_FILE_NAME);
-      const manifestFile = path.join(directory, BRANCH_MANIFEST_FILE);
-      let manifestChanged = branchManifest.length > 0;
-      try {
-        manifestChanged = existsSync(manifestFile)
-          ? readFileSync(manifestFile, "utf8") !== serializedManifest
-          : branchManifest.length > 0;
-      } catch {
-        manifestChanged = true;
-      }
-      if (manifestChanged) return true;
-      const expectedFiles = gitGroups.flatMap((group) =>
-        group.branches.map((branch) =>
-          path.join(directory, branchIndexRelativePath(group.gitRoot, branch)),
-        ),
-      );
-      if (expectedFiles.some((expected) => !existsSync(expected))) return true;
-      if (plainRoots.length > 0 && !existsSync(file)) return true;
-      try {
-        const files = [...expectedFiles, ...(plainRoots.length > 0 ? [file] : [])];
-        return files.some(
-          (candidate) => now - statSync(candidate).mtimeMs >= intervalMinutes * 60_000,
-        );
-      } catch {
-        return true;
-      }
-    });
+    const due = (
+      await Promise.all(
+        directories.indexSkill.map(async (directory) => {
+          const file = path.join(directory, INDEX_FILE_NAME);
+          const manifestFile = path.join(directory, BRANCH_MANIFEST_FILE);
+          let manifestChanged = branchManifest.length > 0;
+          try {
+            manifestChanged = (await readFile(manifestFile, "utf8")) !== serializedManifest;
+          } catch (error) {
+            manifestChanged =
+              (error as NodeJS.ErrnoException).code === "ENOENT" ? branchManifest.length > 0 : true;
+          }
+          if (manifestChanged) return true;
+          const expectedFiles = gitGroups.flatMap((group) =>
+            group.branches.map((branch) =>
+              path.join(directory, branchIndexRelativePath(group.gitRoot, branch)),
+            ),
+          );
+          try {
+            const files = [
+              ...expectedFiles,
+              ...(plainRoots.length > 0 || gitGroups.length === 0 ? [file] : []),
+            ];
+            const stats = await Promise.all(files.map((candidate) => stat(candidate)));
+            return stats.some((entry) => now - entry.mtimeMs >= intervalMinutes * 60_000);
+          } catch {
+            return true;
+          }
+        }),
+      )
+    ).some(Boolean);
     if (!due) return;
 
-    const plainCollected = collectDirectoryEntries({
+    const plainCollected = await collectDirectoryEntries({
       roots: plainRoots,
       excludedRoots: directories.indexSkill,
     });
+    const branchEntries = new Map<string, ProjectIndexDocumentInput["entries"]>();
+    for (const group of gitGroups) {
+      for (const branch of group.branches) {
+        branchEntries.set(
+          branchIndexRelativePath(group.gitRoot, branch),
+          await collectGitBranchEntries(group, branch),
+        );
+      }
+    }
     for (const directory of directories.indexSkill) {
-      mkdirSync(directory, { recursive: true });
-      rmSync(path.join(directory, BRANCH_INDEX_DIRECTORY), { recursive: true, force: true });
+      await mkdir(directory, { recursive: true });
+      await rm(path.join(directory, BRANCH_INDEX_DIRECTORY), { recursive: true, force: true });
       if (plainRoots.length > 0 || gitGroups.length === 0) {
         const content = buildProjectIndexSkillDocument({
           project,
@@ -410,18 +420,18 @@ export class ProjectIndexService {
           entries: plainCollected.entries,
           truncated: plainCollected.truncated,
         });
-        writeFileSync(path.join(directory, INDEX_FILE_NAME), content);
+        await writeFile(path.join(directory, INDEX_FILE_NAME), content);
       } else {
         try {
-          unlinkSync(path.join(directory, INDEX_FILE_NAME));
+          await unlink(path.join(directory, INDEX_FILE_NAME));
         } catch {}
       }
       for (const group of gitGroups) {
         for (const branch of group.branches) {
           const outputFile = path.join(directory, branchIndexRelativePath(group.gitRoot, branch));
-          mkdirSync(path.dirname(outputFile), { recursive: true });
-          const entries = collectGitBranchEntries(group, branch);
-          writeFileSync(
+          await mkdir(path.dirname(outputFile), { recursive: true });
+          const entries = branchEntries.get(branchIndexRelativePath(group.gitRoot, branch))!;
+          await writeFile(
             outputFile,
             buildProjectIndexSkillDocument({
               project,
@@ -438,7 +448,7 @@ export class ProjectIndexService {
           );
         }
       }
-      writeFileSync(path.join(directory, BRANCH_MANIFEST_FILE), serializedManifest);
+      await writeFile(path.join(directory, BRANCH_MANIFEST_FILE), serializedManifest);
     }
     this.logger.info(
       {
@@ -446,16 +456,7 @@ export class ProjectIndexService {
         indexDirectories: directories.indexSkill,
         entryCount:
           plainCollected.entries.length +
-          gitGroups.reduce(
-            (count, group) =>
-              count +
-              group.branches.reduce(
-                (branchCount, branch) =>
-                  branchCount + collectGitBranchEntries(group, branch).length,
-                0,
-              ),
-            0,
-          ),
+          [...branchEntries.values()].reduce((count, entries) => count + entries.length, 0),
         truncated: plainCollected.truncated,
         branchCount: branchManifest.reduce((count, group) => count + group.branches.length, 0),
       },

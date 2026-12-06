@@ -14,23 +14,26 @@ afterEach(() => {
 });
 
 describe("LarkReminderStore", () => {
-  test("keeps each reminder in place across toggles, execution updates and restart", () => {
+  test("keeps each reminder in place across toggles, execution updates and restart", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-lark-reminder-"));
     tempDirs.push(home);
-    const store = new LarkReminderStore(home);
-    const reminders = [0, 1, 2].map((index) =>
-      store.create(
-        {
-          name: `reminder-${index}`,
-          botId: "bot-1",
-          chatId: "oc_test",
-          targetOpenIds: ["ou_test"],
-          message: "请回复进度",
-          frequencySeconds: 60,
-          sender: { type: "bot" },
-          enabled: true,
-        },
-        `2026-12-04T00:00:0${index}.000Z`,
+    const store = await LarkReminderStore.open(home);
+    const reminders = await Promise.all(
+      [0, 1, 2].map(
+        async (index) =>
+          await store.create(
+            {
+              name: `reminder-${index}`,
+              botId: "bot-1",
+              chatId: "oc_test",
+              targetOpenIds: ["ou_test"],
+              message: "请回复进度",
+              frequencySeconds: 60,
+              sender: { type: "bot" },
+              enabled: true,
+            },
+            `2026-12-04T00:00:0${index}.000Z`,
+          ),
       ),
     );
     const initial = store.list();
@@ -40,7 +43,7 @@ describe("LarkReminderStore", () => {
     );
 
     for (const [index, status] of (["paused", "active", "paused"] as const).entries()) {
-      store.update(store.list()[1]!.id, (reminder) => ({
+      await store.update(store.list()[1]!.id, (reminder) => ({
         ...reminder,
         status,
         updatedAt: `2026-12-04T01:00:0${index}.000Z`,
@@ -53,7 +56,7 @@ describe("LarkReminderStore", () => {
         ),
       );
     }
-    const updated = store.update(target.id, (reminder) => ({
+    const updated = await store.update(target.id, (reminder) => ({
       ...reminder,
       name: "edited",
       sendCount: 1,
@@ -62,6 +65,6 @@ describe("LarkReminderStore", () => {
     }));
     const expected = initial.map((reminder) => (reminder.id === target.id ? updated : reminder));
     expect(store.list()).toEqual(expected);
-    expect(new LarkReminderStore(home).list()).toEqual(expected);
+    expect((await LarkReminderStore.open(home)).list()).toEqual(expected);
   });
 });

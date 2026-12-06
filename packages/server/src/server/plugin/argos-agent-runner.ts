@@ -175,7 +175,7 @@ async function runWithAudit<T>(input: {
   return parsed.data;
 }
 
-export function prepareArgosAgentData(
+export async function prepareArgosAgentData(
   input: {
     config: AlertTroubleshooterConfig;
     workspaceCwd: string;
@@ -186,7 +186,7 @@ export function prepareArgosAgentData(
   },
   dependencies: ArgosAgentRunnerDependencies = defaultDependencies,
 ): Promise<ArgosPreparedAgentData> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "prepare-single-troubleshoot-data",
     args: [
       "--input-file",
@@ -206,7 +206,7 @@ export function prepareArgosAgentData(
   });
 }
 
-export function publishArgosDocument(
+export async function publishArgosDocument(
   input: {
     workspaceCwd: string;
     workItemFile: string;
@@ -216,7 +216,7 @@ export function publishArgosDocument(
   },
   dependencies: ArgosAgentRunnerDependencies = defaultDependencies,
 ): Promise<ArgosDocumentPublication> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "publish-troubleshooting-doc",
     args: ["--input-file", input.workItemFile, "--model-result-file", input.resultFile],
     outputFile: input.auditFile,
@@ -227,7 +227,7 @@ export function publishArgosDocument(
   });
 }
 
-export function publishArgosSop(
+export async function publishArgosSop(
   input: {
     workspaceCwd: string;
     inputFile: string;
@@ -236,7 +236,7 @@ export function publishArgosSop(
   },
   dependencies: ArgosAgentRunnerDependencies = defaultDependencies,
 ): Promise<ArgosSopPublication> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "publish-sop-doc",
     args: ["--input-file", input.inputFile],
     outputFile: input.auditFile,
@@ -247,7 +247,7 @@ export function publishArgosSop(
   });
 }
 
-export function validateArgosResultDirectory(
+export async function validateArgosResultDirectory(
   input: {
     workspaceCwd: string;
     resultDirectory: string;
@@ -257,7 +257,7 @@ export function validateArgosResultDirectory(
   },
   dependencies: ArgosAgentRunnerDependencies = defaultDependencies,
 ): Promise<ArgosResultDirectoryValidation> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "validate-result-dir",
     args: ["--work-items-file", input.workItemsFile, "--result-dir", input.resultDirectory],
     outputFile: input.auditFile,
@@ -268,7 +268,7 @@ export function validateArgosResultDirectory(
   });
 }
 
-export function closeArgosReadyWorkItem(
+export async function closeArgosReadyWorkItem(
   input: {
     workspaceCwd: string;
     resultDirectory: string;
@@ -278,7 +278,7 @@ export function closeArgosReadyWorkItem(
   },
   dependencies: ArgosAgentRunnerDependencies = defaultDependencies,
 ): Promise<ArgosCloseReadyResult> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "close-ready-work-items",
     args: ["--work-items-file", input.workItemsFile, "--result-dir", input.resultDirectory],
     outputFile: input.auditFile,
@@ -289,7 +289,7 @@ export function closeArgosReadyWorkItem(
   });
 }
 
-export function buildArgosRunSummary(
+export async function buildArgosRunSummary(
   input: {
     workspaceCwd: string;
     scanDirectoryUrl: string;
@@ -301,7 +301,7 @@ export function buildArgosRunSummary(
   },
   dependencies: ArgosAgentRunnerDependencies = defaultDependencies,
 ): Promise<ArgosRunSummary> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "auto-troubleshoot-drain",
     args: [
       "--scan-dir-url",
@@ -320,7 +320,7 @@ export function buildArgosRunSummary(
   });
 }
 
-export function renderArgosRunReport(
+export async function renderArgosRunReport(
   input: {
     workspaceCwd: string;
     resultDirectory: string;
@@ -330,7 +330,7 @@ export function renderArgosRunReport(
   },
   dependencies: ArgosAgentRunnerDependencies = defaultDependencies,
 ): Promise<ArgosRunReport> {
-  return runWithAudit({
+  return await runWithAudit({
     subcommand: "render-run-report",
     args: ["--run-summary-file", input.runSummaryFile, "--result-dir", input.resultDirectory],
     outputFile: input.auditFile,

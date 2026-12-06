@@ -17,13 +17,13 @@ describe("LarkDirectoryService", () => {
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-lark-directory-service-"));
     const logger = pino({ level: "silent" });
-    channelStore = new LarkChannelStore({ paseoHome, logger });
-    channelStore.configure({
+    channelStore = await LarkChannelStore.open({ paseoHome, logger });
+    await channelStore.configure({
       createNew: true,
       appId: "cli_test",
       appSecret: "secret",
     });
-    directoryStore = new LarkDirectoryStore({ paseoHome, logger });
+    directoryStore = await LarkDirectoryStore.open({ paseoHome, logger });
   });
 
   afterEach(async () => {
@@ -111,7 +111,7 @@ describe("LarkDirectoryService", () => {
   });
 
   test("refreshes and persists a real email for an observed Open ID", async () => {
-    directoryStore.observeUser(
+    await directoryStore.observeUser(
       "cli_test",
       { openId: "ou_alice", displayName: "Lark user" },
       "2026-08-19T00:00:00.000Z",
@@ -219,7 +219,7 @@ describe("LarkDirectoryService", () => {
   test("scans group speakers with the bot identity without writing contacts", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-10-15T12:00:00.000Z"));
-    directoryStore.observeUser(
+    await directoryStore.observeUser(
       "cli_test",
       {
         openId: "ou_alice",
@@ -393,7 +393,7 @@ describe("LarkDirectoryService", () => {
   });
 
   test("returns an existing complete contact without querying Lark again", async () => {
-    directoryStore.upsertResolvedUsers(
+    await directoryStore.upsertResolvedUsers(
       "cli_test",
       [{ email: "yuan@example.com", openId: "ou_yuan", displayName: "袁昌旺" }],
       "2026-09-07T08:00:00.000Z",
@@ -419,11 +419,11 @@ describe("LarkDirectoryService", () => {
     );
   });
 
-  test("records the first message timestamp when observing a contact", () => {
+  test("records the first message timestamp when observing a contact", async () => {
     const service = createService({});
     const createTime = 1788656400000;
 
-    service.observeUser("cli_test", "ou_alice", "Alice", null, {
+    await service.observeUser("cli_test", "ou_alice", "Alice", null, {
       content: "请帮忙确认这笔订单",
       createTime,
     });
@@ -434,28 +434,28 @@ describe("LarkDirectoryService", () => {
     });
   });
 
-  test("clears every stored first message for one configured bot", () => {
+  test("clears every stored first message for one configured bot", async () => {
     const service = createService({});
-    service.observeUser("cli_test", "ou_alice", "Alice", null, {
+    await service.observeUser("cli_test", "ou_alice", "Alice", null, {
       content: "第一条消息",
       createTime: 1788656400000,
     });
-    service.observeUser("cli_test", "ou_bob", "Bob", null, {
+    await service.observeUser("cli_test", "ou_bob", "Bob", null, {
       content: "另一条消息",
       createTime: 1788656500000,
     });
 
-    expect(service.clearFirstMessageContents("cli_test")).toBe(2);
+    expect(await service.clearFirstMessageContents("cli_test")).toBe(2);
     expect(service.getState().users).toEqual([
       expect.objectContaining({ openId: "ou_alice", firstMessageContent: null }),
       expect.objectContaining({ openId: "ou_bob", firstMessageContent: null }),
     ]);
   });
 
-  test("creates and deletes local contacts for a configured bot", () => {
+  test("creates and deletes local contacts for a configured bot", async () => {
     const service = createService({});
     expect(
-      service.createUser("cli_test", "ou_alice", {
+      await service.createUser("cli_test", "ou_alice", {
         displayName: "张三",
         email: "alice@example.com",
       }),
@@ -466,12 +466,12 @@ describe("LarkDirectoryService", () => {
       email: "alice@example.com",
     });
 
-    expect(service.deleteUsers("cli_test", ["ou_alice", "ou_missing"])).toEqual(["ou_alice"]);
+    expect(await service.deleteUsers("cli_test", ["ou_alice", "ou_missing"])).toEqual(["ou_alice"]);
     expect(service.getState().users).toEqual([]);
   });
 
   test("does not query Lark again when the email is already known", async () => {
-    directoryStore.upsertResolvedUsers(
+    await directoryStore.upsertResolvedUsers(
       "cli_test",
       [{ email: "alice@example.com", openId: "ou_alice", displayName: "张三" }],
       "2026-08-19T00:00:00.000Z",
@@ -488,7 +488,7 @@ describe("LarkDirectoryService", () => {
   });
 
   test("refreshes a generic display name even when the email is already known", async () => {
-    directoryStore.upsertResolvedUsers(
+    await directoryStore.upsertResolvedUsers(
       "cli_test",
       [{ email: "alice@example.com", openId: "ou_alice", displayName: "Lark user" }],
       "2026-08-19T00:00:00.000Z",
@@ -566,7 +566,7 @@ describe("LarkDirectoryService", () => {
   });
 
   test("refreshes a group by chat ID and replaces an observed placeholder name", async () => {
-    directoryStore.upsertChats(
+    await directoryStore.upsertChats(
       "cli_test",
       [{ groupId: "oc_direct", chatId: "oc_direct", name: "@机器人 帮我处理问题" }],
       "2026-08-19T00:00:00.000Z",

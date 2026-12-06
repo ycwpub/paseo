@@ -11,13 +11,13 @@ export const BAMBOO_BOT_APP_SECRET_CREDENTIAL_KEY = "bambooBotAppSecret";
 export class BambooBotCredentialService {
   constructor(private readonly store: BambooBotCredentialStore) {}
 
-  configure(input: {
+  async configure(input: {
     pluginId: string;
     appId: string;
     projectId: string;
     data?: Record<string, unknown>;
     credentials?: Record<string, string>;
-  }): Record<string, unknown> | undefined {
+  }): Promise<Record<string, unknown> | undefined> {
     const isBamboo =
       input.pluginId === BAMBOO_TROUBLESHOOTER_PLUGIN_ID &&
       input.appId === BAMBOO_TROUBLESHOOTER_APP_ID;
@@ -31,13 +31,13 @@ export class BambooBotCredentialService {
     if (rawConfig === undefined) return input.data;
     const config = BambooTroubleshooterConfigSchema.parse(rawConfig);
     if (config.bot.kind === "existing") {
-      this.store.delete(input.projectId);
+      await this.store.delete(input.projectId);
       return input.data;
     }
     if (config.bot.credentialId !== input.projectId) {
       throw new Error("Bamboo 专用机器人凭证必须绑定当前 Project");
     }
-    const credential = this.store.configure({
+    const credential = await this.store.configure({
       credentialId: config.bot.credentialId,
       appId: config.bot.appId,
       appSecret: input.credentials?.[BAMBOO_BOT_APP_SECRET_CREDENTIAL_KEY],
@@ -55,12 +55,12 @@ export class BambooBotCredentialService {
     };
   }
 
-  delete(input: { pluginId: string; appId: string; projectId: string }): void {
+  async delete(input: { pluginId: string; appId: string; projectId: string }): Promise<void> {
     if (
       input.pluginId === BAMBOO_TROUBLESHOOTER_PLUGIN_ID &&
       input.appId === BAMBOO_TROUBLESHOOTER_APP_ID
     ) {
-      this.store.delete(input.projectId);
+      await this.store.delete(input.projectId);
     }
   }
 }

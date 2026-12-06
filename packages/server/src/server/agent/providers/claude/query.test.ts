@@ -37,7 +37,7 @@ describe("Aiden Claude query launch", () => {
     vi.restoreAllMocks();
   });
 
-  test("adapts Claude SDK arguments and injects the Aiden model fallback preload", () => {
+  test("adapts Claude SDK arguments and injects the Aiden model fallback preload", async () => {
     let capturedOptions: Options | undefined;
     const queryFactory = vi.fn((input: ClaudeQueryInput) => {
       capturedOptions = input.options;
@@ -46,7 +46,7 @@ describe("Aiden Claude query launch", () => {
     const spawnedChild = childProcessStub();
     const spawnSpy = vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(spawnedChild);
 
-    claudeQuery(
+    await claudeQuery(
       {
         prompt: [] as unknown as AsyncIterable<never>,
         options: {},
@@ -101,7 +101,7 @@ describe("Aiden Claude query launch", () => {
     expect(options.envOverlay?.PASEO_AIDEN_RUNTIME_TARGET).toBe("claudecode");
   });
 
-  test("does not alter normal Claude launch arguments", () => {
+  test("does not alter normal Claude launch arguments", async () => {
     let capturedOptions: Options | undefined;
     const queryFactory = vi.fn((input: ClaudeQueryInput) => {
       capturedOptions = input.options;
@@ -111,7 +111,7 @@ describe("Aiden Claude query launch", () => {
       .spyOn(spawnUtils, "spawnProcess")
       .mockReturnValue(childProcessStub() as ChildProcess);
 
-    claudeQuery(
+    await claudeQuery(
       {
         prompt: [] as unknown as AsyncIterable<never>,
         options: {},

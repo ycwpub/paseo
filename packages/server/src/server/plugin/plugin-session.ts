@@ -1,4 +1,8 @@
-import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type {
+  PluginState,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
 import type pino from "pino";
 import type { McpStore } from "../mcp/mcp-store.js";
 import type { SkillStore } from "../skill/skill-store.js";
@@ -237,14 +241,16 @@ export class PluginSession {
     } catch (error) {
       const messageText = error instanceof Error ? error.message : String(error);
       this.logger.warn({ err: error, requestType: message.type }, "Plugin RPC failed");
-      this.emitError(message, messageText);
+      await this.emitError(message, messageText);
     }
   }
 
   private async handleCatalogRequest(message: PluginCatalogRequest): Promise<void> {
     switch (message.type) {
       case "plugin.list.request": {
-        const state = message.refresh ? this.service.refresh() : this.service.getState();
+        const state = message.refresh
+          ? await this.service.refresh()
+          : await this.service.getState();
         this.host.emit({
           type: "plugin.list.response",
           payload: { requestId: message.requestId, ...state, error: null },
@@ -252,8 +258,8 @@ export class PluginSession {
         return;
       }
       case "plugin.marketplace.add.request": {
-        const result = this.service.addMarketplace(message.path);
-        this.emitChanged(result.state);
+        const result = await this.service.addMarketplace(message.path);
+        await this.emitChanged(result.state);
         this.host.emit({
           type: "plugin.marketplace.add.response",
           payload: {
@@ -266,8 +272,8 @@ export class PluginSession {
         return;
       }
       case "plugin.marketplace.remove.request": {
-        const result = this.service.removeMarketplace(message.marketplaceId);
-        this.emitChanged(result.state);
+        const result = await this.service.removeMarketplace(message.marketplaceId);
+        await this.emitChanged(result.state);
         this.host.emit({
           type: "plugin.marketplace.remove.response",
           payload: {
@@ -282,8 +288,8 @@ export class PluginSession {
       }
       case "plugin.install.request": {
         const result = await this.service.install(message.source);
-        this.emitResourceChanges();
-        this.emitChanged(result.state);
+        await this.emitResourceChanges();
+        await this.emitChanged(result.state);
         this.host.emit({
           type: "plugin.install.response",
           payload: {
@@ -297,8 +303,8 @@ export class PluginSession {
       }
       case "plugin.set_enabled.request": {
         const result = await this.service.setEnabled(message.pluginId, message.enabled);
-        this.emitResourceChanges();
-        this.emitChanged(result.state);
+        await this.emitResourceChanges();
+        await this.emitChanged(result.state);
         this.host.emit({
           type: "plugin.set_enabled.response",
           payload: {
@@ -312,8 +318,8 @@ export class PluginSession {
       }
       case "plugin.uninstall.request": {
         const result = await this.service.uninstall(message.pluginId);
-        this.emitResourceChanges();
-        this.emitChanged(result.state);
+        await this.emitResourceChanges();
+        await this.emitChanged(result.state);
         this.host.emit({
           type: "plugin.uninstall.response",
           payload: {
@@ -338,14 +344,14 @@ export class PluginSession {
           type: "plugin.app.get.response",
           payload: {
             requestId: message.requestId,
-            app: this.service.getApp(message.pluginId, message.appId, projectId),
+            app: await this.service.getApp(message.pluginId, message.appId, projectId),
             error: null,
           },
         });
         return;
       }
       case "plugin.app.html-preview.get.request": {
-        const preview = this.service.getAppHtmlPreview(
+        const preview = await this.service.getAppHtmlPreview(
           message.pluginId,
           message.appId,
           message.projectId,
@@ -366,7 +372,7 @@ export class PluginSession {
           type: "plugin.app.configure.response",
           payload: {
             requestId: message.requestId,
-            app: this.service.configureApp(
+            app: await this.service.configureApp(
               message.pluginId,
               message.appId,
               message.projectId,
@@ -407,7 +413,7 @@ export class PluginSession {
           payload: {
             requestId: message.requestId,
             ...summary,
-            tasks: this.service.listAlertTroubleshooterTasks(message),
+            tasks: await this.service.listAlertTroubleshooterTasks(message),
             error: null,
           },
         });
@@ -418,7 +424,7 @@ export class PluginSession {
           type: "plugin.alert_troubleshooter.task.list.response",
           payload: {
             requestId: message.requestId,
-            tasks: this.service.listAlertTroubleshooterTasks(message),
+            tasks: await this.service.listAlertTroubleshooterTasks(message),
             error: null,
           },
         });
@@ -430,7 +436,7 @@ export class PluginSession {
           payload: {
             requestId: message.requestId,
             pausedTaskIds,
-            tasks: this.service.listAlertTroubleshooterTasks(message),
+            tasks: await this.service.listAlertTroubleshooterTasks(message),
             error: null,
           },
         });
@@ -443,7 +449,7 @@ export class PluginSession {
           payload: {
             requestId: message.requestId,
             deletedTaskIds,
-            tasks: this.service.listAlertTroubleshooterTasks(message),
+            tasks: await this.service.listAlertTroubleshooterTasks(message),
             error: null,
           },
         });
@@ -454,7 +460,7 @@ export class PluginSession {
           type: "plugin.app.project.list.response",
           payload: {
             requestId: message.requestId,
-            projects: this.service.listAppProjects(message.pluginId, message.appId),
+            projects: await this.service.listAppProjects(message.pluginId, message.appId),
             error: null,
           },
         });
@@ -477,7 +483,7 @@ export class PluginSession {
         return;
       }
       case "plugin.app.project.delete.request": {
-        const deleted = this.service.deleteAppProject(
+        const deleted = await this.service.deleteAppProject(
           message.pluginId,
           message.appId,
           message.projectId,
@@ -544,7 +550,7 @@ export class PluginSession {
         return;
       }
       case "plugin.app.job.get.request": {
-        const job = this.service.getAppJob(message.processId);
+        const job = await this.service.getAppJob(message.processId);
         this.host.emit({
           type: "plugin.app.job.get.response",
           payload: {
@@ -560,7 +566,7 @@ export class PluginSession {
           type: "plugin.app.job.list.response",
           payload: {
             requestId: message.requestId,
-            jobs: this.service.listAppJobs({
+            jobs: await this.service.listAppJobs({
               pluginId: message.pluginId,
               serviceName: message.serviceName,
               projectId: message.projectId,
@@ -582,7 +588,7 @@ export class PluginSession {
   private async handleHttpManagementRequest(message: PluginHttpManagementRequest): Promise<void> {
     switch (message.type) {
       case "plugin.http.config.get.request": {
-        const result = this.service.getHttpProjectConfig(message.pluginId, message.projectId);
+        const result = await this.service.getHttpProjectConfig(message.pluginId, message.projectId);
         this.host.emit({
           type: "plugin.http.config.get.response",
           payload: { requestId: message.requestId, ...result, error: null },
@@ -694,18 +700,18 @@ export class PluginSession {
     });
   }
 
-  private emitChanged(state = this.service.getState()): void {
-    this.host.emit({ type: "plugin.changed", payload: state });
+  private async emitChanged(state?: PluginState): Promise<void> {
+    this.host.emit({ type: "plugin.changed", payload: state ?? (await this.service.getState()) });
   }
 
-  private emitResourceChanges(): void {
+  private async emitResourceChanges(): Promise<void> {
     this.host.emit({
       type: "skill.changed",
-      payload: { skills: this.skillStore.list() },
+      payload: { skills: await this.skillStore.list() },
     });
     this.host.emit({
       type: "mcp.changed",
-      payload: { servers: this.mcpStore.list() },
+      payload: { servers: await this.mcpStore.list() },
     });
   }
 
@@ -867,7 +873,7 @@ export class PluginSession {
     }
   }
 
-  private emitError(message: PluginSessionRequest, error: string): void {
+  private async emitError(message: PluginSessionRequest, error: string): Promise<void> {
     if (isPluginJobMutationRequest(message)) {
       this.emitJobMutationError(message, error);
       return;
@@ -876,7 +882,7 @@ export class PluginSession {
       this.emitPluginAppError(message, error);
       return;
     }
-    const state = this.service.getState();
+    const state = await this.service.getState();
     switch (message.type) {
       case "plugin.list.request":
         this.host.emit({

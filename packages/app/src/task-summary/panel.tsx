@@ -10,7 +10,9 @@ import {
   Sparkles,
 } from "lucide-react-native";
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
+import { ScrollView, Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { Button } from "@/components/ui/button";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useSessionStore } from "@/stores/session-store";
@@ -28,10 +30,8 @@ const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedCircle = withUnistyles(Circle);
 const ThemedFileCode = withUnistyles(FileCode2);
 const ThemedLink = withUnistyles(Link2);
-const ThemedListChecks = withUnistyles(ListChecks);
 const ThemedSparkles = withUnistyles(Sparkles);
 
-const foregroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const extraMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 const accentMapping = (theme: Theme) => ({ color: theme.colors.accent });
@@ -55,14 +55,6 @@ interface SummarySectionProps {
   children: ReactNode;
 }
 
-const sectionPressStyle = ({ pressed }: PressableStateCallbackType) => [
-  styles.sectionHeader,
-  pressed ? styles.pressed : null,
-];
-const itemPressStyle = ({ pressed }: PressableStateCallbackType) => [
-  styles.itemRow,
-  pressed ? styles.pressed : null,
-];
 function SummarySection({ title, count, emptyText, children }: SummarySectionProps) {
   const [expanded, setExpanded] = useState(true);
   const toggle = useCallback(() => setExpanded((current) => !current), []);
@@ -80,11 +72,12 @@ function SummarySection({ title, count, emptyText, children }: SummarySectionPro
 
   return (
     <View style={styles.section}>
-      <Pressable
+      <PressHighlight
         accessibilityRole="button"
         accessibilityState={accessibilityState}
         onPress={toggle}
-        style={sectionPressStyle}
+        style={styles.sectionHeader}
+        highlightStyle={styles.pressed}
       >
         <Text style={styles.sectionTitle}>{title}</Text>
         <Text style={styles.sectionCount}>{count}</Text>
@@ -93,7 +86,7 @@ function SummarySection({ title, count, emptyText, children }: SummarySectionPro
         ) : (
           <ThemedChevronRight size={15} uniProps={mutedMapping} />
         )}
-      </Pressable>
+      </PressHighlight>
       {content}
     </View>
   );
@@ -120,16 +113,17 @@ const TaskSummaryOutputRow = memo(function TaskSummaryOutputRow({
   const openFile = useCallback(() => onOpenFile?.(output.path), [onOpenFile, output.path]);
 
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole={onOpenFile ? "button" : undefined}
       accessibilityLabel={t("agentPanel.taskSummary.openFile", { fileName: output.label })}
       disabled={!onOpenFile}
       onPress={openFile}
-      style={itemPressStyle}
+      style={styles.itemRow}
+      highlightStyle={styles.pressed}
     >
       <ThemedFileCode size={15} uniProps={mutedMapping} />
       <Text style={styles.itemText}>{output.label}</Text>
-    </Pressable>
+    </PressHighlight>
   );
 });
 
@@ -153,15 +147,16 @@ const TaskSummaryReferenceRow = memo(function TaskSummaryReferenceRow({
   }, [onOpenFile, reference.kind, reference.target]);
 
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole={interactive ? "button" : undefined}
       disabled={!interactive}
       onPress={openReference}
-      style={itemPressStyle}
+      style={styles.itemRow}
+      highlightStyle={styles.pressed}
     >
       <ReferenceIcon kind={reference.kind} />
       <Text style={styles.itemText}>{reference.label}</Text>
-    </Pressable>
+    </PressHighlight>
   );
 });
 
@@ -257,25 +252,19 @@ export const TaskSummaryToggleButton = memo(function TaskSummaryToggleButton({
   onPress,
 }: TaskSummaryToggleButtonProps) {
   const { t } = useTranslation();
-  const buttonStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.toggleButton,
-      pressed ? styles.pressed : null,
-    ],
-    [],
-  );
-
   return (
-    <Pressable
+    <Button
+      variant="outline"
+      size="sm"
+      leftIcon={ListChecks}
       accessibilityRole="button"
       accessibilityLabel={t("agentPanel.taskSummary.open")}
       onPress={onPress}
-      style={buttonStyle}
+      style={styles.toggleButton}
       testID="task-summary-toggle"
     >
-      <ThemedListChecks size={16} uniProps={foregroundMapping} />
-      <Text style={styles.toggleButtonText}>{t("agentPanel.taskSummary.title")}</Text>
-    </Pressable>
+      {t("agentPanel.taskSummary.title")}
+    </Button>
   );
 });
 
@@ -372,19 +361,5 @@ const styles = StyleSheet.create((theme) => ({
     top: theme.spacing[3],
     right: theme.spacing[3],
     zIndex: 20,
-    minHeight: 34,
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  toggleButtonText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
   },
 }));

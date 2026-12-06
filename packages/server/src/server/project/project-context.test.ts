@@ -19,7 +19,7 @@ describe("resolveProjectDirectories", () => {
     }
   });
 
-  it("uses existing cross-agent knowledge defaults and a workspace-scoped data default", () => {
+  it("uses existing cross-agent knowledge defaults and a workspace-scoped data default", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "paseo-project-context-"));
     roots.push(root);
     const workspaceDirectory = path.join(root, "worktree");
@@ -27,7 +27,7 @@ describe("resolveProjectDirectories", () => {
     mkdirSync(path.join(workspaceDirectory, ".codex"));
 
     expect(
-      resolveProjectDirectories({
+      await resolveProjectDirectories({
         projectId: "prj_default",
         projectRoot: root,
         workspaceId: "wks_default",
@@ -47,10 +47,10 @@ describe("resolveProjectDirectories", () => {
     });
   });
 
-  it("resolves relative paths and uses the project root when project directories are empty", () => {
+  it("resolves relative paths and uses the project root when project directories are empty", async () => {
     const root = path.resolve("/repo/app");
     expect(
-      resolveProjectDirectories({
+      await resolveProjectDirectories({
         projectId: "prj_1",
         projectRoot: root,
         workspaceId: "wks_1",
@@ -71,10 +71,10 @@ describe("resolveProjectDirectories", () => {
     });
   });
 
-  it("supports workspace and project variables in configured paths", () => {
+  it("supports workspace and project variables in configured paths", async () => {
     const root = path.resolve("/managed/prj_2");
     const projectDirectory = path.resolve("/repo/app");
-    const resolved = resolveProjectDirectories({
+    const resolved = await resolveProjectDirectories({
       projectId: "prj_2",
       projectRoot: root,
       projectDirectory,
@@ -95,26 +95,28 @@ describe("resolveProjectDirectories", () => {
     expect(resolved.workspaceData).toEqual([path.join(projectDirectory, ".paseo/wks_2")]);
   });
 
-  it("does not auto-add AI knowledge directories in multiple-directory mode", () => {
+  it("does not auto-add AI knowledge directories in multiple-directory mode", async () => {
     const root = mkdtempSync(path.join(os.tmpdir(), "paseo-project-context-multi-"));
     roots.push(root);
     const source = path.join(root, "source");
     mkdirSync(path.join(source, ".claude"), { recursive: true });
 
     expect(
-      resolveProjectDirectories({
-        projectId: "prj_multi",
-        projectRoot: root,
-        workspaceId: "wks_multi",
-        workspaceDirectory: source,
-        projectConfig: {
-          directoryMode: "multiple",
-          directories: {
-            project: ["source"],
-            knowledge: [],
+      (
+        await resolveProjectDirectories({
+          projectId: "prj_multi",
+          projectRoot: root,
+          workspaceId: "wks_multi",
+          workspaceDirectory: source,
+          projectConfig: {
+            directoryMode: "multiple",
+            directories: {
+              project: ["source"],
+              knowledge: [],
+            },
           },
-        },
-      }).knowledge,
+        })
+      ).knowledge,
     ).toEqual([]);
   });
 });
@@ -213,7 +215,7 @@ describe("loadProjectAgentContext", () => {
       paseoHome,
       projectRegistry: { get: async () => project } as never,
       workspaceRegistry: { get: async () => workspace } as never,
-      readPluginProjectContext: (projectId) =>
+      readPluginProjectContext: async (projectId) =>
         projectId === project.projectId
           ? [
               "<paseo_plugin_project>",
@@ -222,7 +224,7 @@ describe("loadProjectAgentContext", () => {
               "</paseo_plugin_project>",
             ].join("\n")
           : null,
-      readSubstituteProjectContext: (projectId) =>
+      readSubstituteProjectContext: async (projectId) =>
         projectId === project.projectId
           ? [
               "<paseo_lark_substitute_project>",

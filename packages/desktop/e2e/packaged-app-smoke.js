@@ -98,7 +98,12 @@ function getMacHelperBundlePath(appPath, suffix = "") {
 
 function getMacHelperExecutablePath(appPath, suffix = "") {
   const name = path.basename(getMacMainExecutablePath(appPath));
-  return path.join(getMacHelperBundlePath(appPath, suffix), "Contents", "MacOS", `${name} Helper${suffix}`);
+  return path.join(
+    getMacHelperBundlePath(appPath, suffix),
+    "Contents",
+    "MacOS",
+    `${name} Helper${suffix}`,
+  );
 }
 
 function ensureLinuxSandboxPermissions(appPath) {
@@ -337,7 +342,9 @@ function readDarwinBundleEntitlements(bundlePath, runSync) {
     timeout: 15_000,
   });
   if (result.status !== 0) {
-    throw new Error(`codesign -d --entitlements failed for ${bundlePath}: ${result.stderr || result.stdout}`);
+    throw new Error(
+      `codesign -d --entitlements failed for ${bundlePath}: ${result.stderr || result.stdout}`,
+    );
   }
   return parsePlistTrueKeys(result.stdout ?? "");
 }
@@ -367,23 +374,30 @@ function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
   const log = deps.log ?? console.log;
   const name = path.basename(getMacMainExecutablePath(appPath));
   const bundles = [
-    { label: `${name}.app`, bundlePath: appPath, keys: [
-      "com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input",
-    ] },
+    {
+      label: `${name}.app`,
+      bundlePath: appPath,
+      keys: ["com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input"],
+    },
     ...["", " (GPU)", " (Renderer)"].map((suffix) => ({
       label: `${name} Helper${suffix}.app`,
       bundlePath: getMacHelperBundlePath(appPath, suffix),
       keys: ["com.apple.security.cs.allow-jit"],
     })),
-    { label: `${name} Helper (Plugin).app`, bundlePath: getMacHelperBundlePath(appPath, " (Plugin)"), keys: [
-      "com.apple.security.cs.allow-jit",
-      "com.apple.security.cs.allow-unsigned-executable-memory",
-      "com.apple.security.cs.disable-library-validation",
-    ] },
+    {
+      label: `${name} Helper (Plugin).app`,
+      bundlePath: getMacHelperBundlePath(appPath, " (Plugin)"),
+      keys: [
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-library-validation",
+      ],
+    },
   ];
   for (const { label, bundlePath, keys } of bundles) {
     const signed = runSyncChecked(runSync, "codesign", ["-d", "-v", bundlePath], {
-      encoding: "utf8", timeout: 15_000,
+      encoding: "utf8",
+      timeout: 15_000,
     });
     const output = `${signed.stderr ?? ""}\n${signed.stdout ?? ""}`;
     if (signed.status !== 0 || !/flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i.test(output)) {
@@ -394,6 +408,10 @@ function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
     log(`Packaged desktop smoke: entitlements for ${label}: ${actual.join(", ")}`);
   }
 
+  assertDarwinAddonLibraryValidation(appPath, runSync, log, deps);
+}
+
+function assertDarwinAddonLibraryValidation(appPath, runSync, log, deps) {
   const pluginHelper = getMacHelperExecutablePath(appPath, " (Plugin)");
   const genericHelper = getMacHelperExecutablePath(appPath);
   assertExecutable(pluginHelper, "Packaged Plugin Helper executable");
@@ -405,29 +423,48 @@ function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
     const copiedAddon = path.join(temporary, "pty.node");
     fs.copyFileSync(addon, copiedAddon);
     const signed = runSyncChecked(runSync, "codesign", ["--force", "--sign", "-", copiedAddon], {
-      encoding: "utf8", timeout: 15_000,
+      encoding: "utf8",
+      timeout: 15_000,
     });
-    if (signed.status !== 0) throw new Error(`Ad-hoc codesign failed: ${signed.stderr || signed.stdout}`);
-    const script = 'const mod = { exports: {} }; process.dlopen(mod, process.argv[1]); console.log(Object.keys(mod.exports).sort().join(","));';
+    if (signed.status !== 0)
+      throw new Error(`Ad-hoc codesign failed: ${signed.stderr || signed.stdout}`);
+    const script =
+      'const mod = { exports: {} }; process.dlopen(mod, process.argv[1]); console.log(Object.keys(mod.exports).sort().join(","));';
     const options = {
-      encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" }, timeout: 15_000,
+      encoding: "utf8",
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      timeout: 15_000,
     };
     const loaded = runSyncChecked(runSync, pluginHelper, ["-e", script, copiedAddon], options);
     if (loaded.status !== 0 || !(loaded.stdout ?? "").includes("fork")) {
-      throw new Error(`Expected Helper (Plugin) to dlopen ad-hoc-signed addon: ${loaded.stderr || loaded.stdout}`);
+      throw new Error(
+        `Expected Helper (Plugin) to dlopen ad-hoc-signed addon: ${loaded.stderr || loaded.stdout}`,
+      );
     }
-    log(`Packaged desktop smoke: Helper (Plugin) loaded ad-hoc-signed pty.node (${loaded.stdout.trim()})`);
-    const sip = runSync("csrutil", ["status"], { encoding: "utf8", timeout: 10_000 });
-    const sipDisabled = !sip.error && /System Integrity Protection status:\s*disabled/i.test(
-      `${sip.stdout ?? ""}\n${sip.stderr ?? ""}`,
+    log(
+      `Packaged desktop smoke: Helper (Plugin) loaded ad-hoc-signed pty.node (${loaded.stdout.trim()})`,
     );
+    const sip = runSync("csrutil", ["status"], { encoding: "utf8", timeout: 10_000 });
+    const sipDisabled =
+      !sip.error &&
+      /System Integrity Protection status:\s*disabled/i.test(
+        `${sip.stdout ?? ""}\n${sip.stderr ?? ""}`,
+      );
     const rejected = runSyncChecked(runSync, genericHelper, ["-e", script, copiedAddon], options);
     const rejection = `${rejected.stderr ?? ""}\n${rejected.stdout ?? ""}`;
-    if (rejected.status !== 0 &&
-      /not valid for use in process|different Team IDs|mapping process and mapped file|library validation|code signature/i.test(rejection)) {
-      log(`Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node: ${rejection.trim()}`);
+    if (
+      rejected.status !== 0 &&
+      /not valid for use in process|different Team IDs|mapping process and mapped file|library validation|code signature/i.test(
+        rejection,
+      )
+    ) {
+      log(
+        `Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node: ${rejection.trim()}`,
+      );
     } else if (sipDisabled && rejected.status === 0) {
-      log("Packaged desktop smoke: generic Helper loaded the addon because host SIP is disabled; Hardened Runtime and entitlements were verified");
+      log(
+        "Packaged desktop smoke: generic Helper loaded the addon because host SIP is disabled; Hardened Runtime and entitlements were verified",
+      );
     } else {
       throw new Error(`Expected generic Helper to reject ad-hoc-signed addon: ${rejection}`);
     }
@@ -455,7 +492,9 @@ function assertDarwinProcessDoesNotUseMainAppExecutable({ appPath, pid, label })
     expectedPaths.add(fs.realpathSync(pluginHelper));
   } catch {}
   if (!textExecutables.some((entry) => expectedPaths.has(entry))) {
-    throw new Error(`${label} PID ${pid} did not launch through Plugin Helper ${pluginHelper}.\nText executables:\n${textExecutables.join("\n")}`);
+    throw new Error(
+      `${label} PID ${pid} did not launch through Plugin Helper ${pluginHelper}.\nText executables:\n${textExecutables.join("\n")}`,
+    );
   }
 }
 

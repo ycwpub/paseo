@@ -167,9 +167,9 @@ emit({type:'result',is_error:prompt.includes('approval'),error:{code:'interactio
       JSON.stringify({ project: { permissions: { toolAudit: { enabled: true, rules: [] } } } }),
     );
 
-    await expect(
-      client.createSession({ provider: "doubao", cwd: root }, context),
-    ).rejects.toThrow(/enabled Project/);
+    await expect(client.createSession({ provider: "doubao", cwd: root }, context)).rejects.toThrow(
+      /enabled Project/,
+    );
     await expect(
       client.resumeSession(
         { provider: "doubao", sessionId: "123", nativeHandle: "123", metadata: { cwd: root } },

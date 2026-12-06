@@ -504,7 +504,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
       "resolve" in resolverOrChannelStore
         ? resolverOrChannelStore
         : {
-            resolve: (config) => {
+            resolve: async (config) => {
               const bot = resolverOrChannelStore.getBot(config.botId);
               if (!bot) throw new Error(`飞书机器人 ${config.botId} 不存在`);
               return {
@@ -581,7 +581,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
         existing,
         bambooRecord: descriptor.bambooRecord,
       });
-      return this.verifyMessageRecord(api, location, {
+      return await this.verifyMessageRecord(api, location, {
         pluginId: input.pluginId,
         uniqueId: descriptor.uniqueId,
         messageId: input.event.messageId,
@@ -616,7 +616,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     );
     const recordId = result.data?.record?.record_id;
     if (!recordId) throw new Error("飞书多维表格新增记录后未返回 record_id");
-    return this.verifyMessageRecord(api, location, {
+    return await this.verifyMessageRecord(api, location, {
       pluginId: input.pluginId,
       uniqueId: descriptor.uniqueId,
       messageId: input.event.messageId,
@@ -878,12 +878,12 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     pluginId: string;
     uniqueId: string;
   }): Promise<AlertTroubleshooterRecord | null> {
-    const bot = this.credentialResolver.resolve(input.config);
+    const bot = await this.credentialResolver.resolve(input.config);
     const cachePrefix = `${bot.identity}:${input.config.attributionRecordRoot}:${input.pluginId}:`;
     for (const cacheKey of this.locations.keys()) {
       if (cacheKey.startsWith(cachePrefix)) this.locations.delete(cacheKey);
     }
-    return this.getRecordByUniqueId(input);
+    return await this.getRecordByUniqueId(input);
   }
 
   async upsertManualResult(input: {
@@ -934,7 +934,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     return verified;
   }
 
-  updateBambooPreparedMetadata(input: {
+  async updateBambooPreparedMetadata(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
@@ -943,7 +943,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     ruleId: string;
     extra?: Record<string, unknown>;
   }): Promise<void> {
-    return this.update(input.config, input.pluginId, input.tableDate, input.recordId, {
+    return await this.update(input.config, input.pluginId, input.tableDate, input.recordId, {
       [BAMBOO_RECORD_FIELDS.alarmRecordDetailId]: input.alarmRecordDetailId,
       [BAMBOO_RECORD_FIELDS.extra]: JSON.stringify({
         ...input.extra,
@@ -953,14 +953,14 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     });
   }
 
-  markRunning(input: {
+  async markRunning(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
     tableDate: string;
     claimId: string;
   }): Promise<void> {
-    return this.update(
+    return await this.update(
       input.config,
       input.pluginId,
       input.tableDate,
@@ -969,14 +969,14 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     );
   }
 
-  markSucceeded(input: {
+  async markSucceeded(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
     tableDate: string;
     agentId: string;
   }): Promise<void> {
-    return this.update(
+    return await this.update(
       input.config,
       input.pluginId,
       input.tableDate,
@@ -985,7 +985,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     );
   }
 
-  markOutcome(input: {
+  async markOutcome(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
@@ -995,7 +995,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     summary: string;
     documentUrl?: string;
   }): Promise<void> {
-    return this.update(
+    return await this.update(
       input.config,
       input.pluginId,
       input.tableDate,
@@ -1004,13 +1004,13 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     );
   }
 
-  markPaused(input: {
+  async markPaused(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
     tableDate: string;
   }): Promise<void> {
-    return this.update(
+    return await this.update(
       input.config,
       input.pluginId,
       input.tableDate,
@@ -1019,14 +1019,14 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     );
   }
 
-  markFailed(input: {
+  async markFailed(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
     tableDate: string;
     error: string;
   }): Promise<void> {
-    return this.update(
+    return await this.update(
       input.config,
       input.pluginId,
       input.tableDate,
@@ -1035,14 +1035,14 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     );
   }
 
-  markRetryScheduled(input: {
+  async markRetryScheduled(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
     tableDate: string;
     error: string;
   }): Promise<void> {
-    return this.update(
+    return await this.update(
       input.config,
       input.pluginId,
       input.tableDate,
@@ -1051,14 +1051,14 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     );
   }
 
-  markPending(input: {
+  async markPending(input: {
     config: AlertTroubleshooterConfig;
     pluginId: string;
     recordId: string;
     tableDate: string;
     error: string;
   }): Promise<void> {
-    return this.update(
+    return await this.update(
       input.config,
       input.pluginId,
       input.tableDate,
@@ -1183,7 +1183,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     location: AlertTroubleshooterTableLocation;
     primaryField: string;
   }> {
-    const bot = this.credentialResolver.resolve(config);
+    const bot = await this.credentialResolver.resolve(config);
     const api = await createLarkAlertTroubleshooterApi({
       config: bot.config,
     });
@@ -1231,7 +1231,7 @@ export class LarkAlertTroubleshooterRecordStore implements AlertTroubleshooterRe
     api: LarkAlertTroubleshooterApi;
     location: AlertTroubleshooterTableLocation;
   } | null> {
-    const bot = this.credentialResolver.resolve(config);
+    const bot = await this.credentialResolver.resolve(config);
     const api = await createLarkAlertTroubleshooterApi({
       config: bot.config,
     });

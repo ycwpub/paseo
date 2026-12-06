@@ -21,14 +21,14 @@ export interface McpSessionHost {
 export interface McpSessionOptions {
   host: McpSessionHost;
   store: McpStore;
-  refreshSharedResources?: () => void;
+  refreshSharedResources?: () => Promise<void>;
   logger: pino.Logger;
 }
 
 export class McpSession {
   private readonly host: McpSessionHost;
   private readonly store: McpStore;
-  private readonly refreshSharedResources: (() => void) | null;
+  private readonly refreshSharedResources: (() => Promise<void>) | null;
   private readonly logger: pino.Logger;
 
   constructor(options: McpSessionOptions) {
@@ -43,20 +43,20 @@ export class McpSession {
       switch (message.type) {
         case "mcp.list.request":
           if (message.refresh) {
-            this.refreshSharedResources?.();
+            await this.refreshSharedResources?.();
           }
           this.host.emit({
             type: "mcp.list.response",
             payload: {
               requestId: message.requestId,
-              servers: this.store.list(),
+              servers: await this.store.list(),
               error: null,
             },
           });
           return;
         case "mcp.create.request": {
-          const server = this.store.create(message.server);
-          this.emitChanged();
+          const server = await this.store.create(message.server);
+          await this.emitChanged();
           this.host.emit({
             type: "mcp.create.response",
             payload: { requestId: message.requestId, server, error: null },
@@ -64,7 +64,7 @@ export class McpSession {
           return;
         }
         case "mcp.update.request": {
-          const server = this.store.update(message.server);
+          const server = await this.store.update(message.server);
           if (!server) {
             this.host.emit({
               type: "mcp.update.response",
@@ -76,7 +76,7 @@ export class McpSession {
             });
             return;
           }
-          this.emitChanged();
+          await this.emitChanged();
           this.host.emit({
             type: "mcp.update.response",
             payload: { requestId: message.requestId, server, error: null },
@@ -84,8 +84,8 @@ export class McpSession {
           return;
         }
         case "mcp.delete.request": {
-          const ok = this.store.delete(message.id);
-          if (ok) this.emitChanged();
+          const ok = await this.store.delete(message.id);
+          if (ok) await this.emitChanged();
           this.host.emit({
             type: "mcp.delete.response",
             payload: {
@@ -98,7 +98,7 @@ export class McpSession {
           return;
         }
         case "mcp.test_connection.request":
-          if (!this.store.get(message.id)) {
+          if (!(await this.store.get(message.id))) {
             this.host.emit({
               type: "mcp.test_connection.response",
               payload: {
@@ -110,12 +110,12 @@ export class McpSession {
             return;
           }
           // TODO: replace this optimistic smoke result with a real MCP handshake.
-          this.store.updateTestResult(message.id, {
+          await this.store.updateTestResult(message.id, {
             lastTestStatus: "connected",
             tools: [],
             lastConnected: Date.now(),
           });
-          this.emitChanged();
+          await this.emitChanged();
           this.host.emit({
             type: "mcp.test_connection.response",
             payload: {
@@ -129,23 +129,23 @@ export class McpSession {
       }
     } catch (error) {
       this.logger.warn({ err: error, requestType: message.type }, "MCP RPC failed");
-      this.emitErrorResponse(message, error instanceof Error ? error.message : String(error));
+      await this.emitErrorResponse(message, error instanceof Error ? error.message : String(error));
     }
   }
 
-  private emitChanged(): void {
+  private async emitChanged(): Promise<void> {
     this.host.emit({
       type: "mcp.changed",
-      payload: { servers: this.store.list() },
+      payload: { servers: await this.store.list() },
     });
   }
 
-  private emitErrorResponse(message: McpSessionRequest, error: string): void {
+  private async emitErrorResponse(message: McpSessionRequest, error: string): Promise<void> {
     switch (message.type) {
       case "mcp.list.request":
         this.host.emit({
           type: "mcp.list.response",
-          payload: { requestId: message.requestId, servers: this.store.list(), error },
+          payload: { requestId: message.requestId, servers: [], error },
         });
         return;
       case "mcp.create.request":

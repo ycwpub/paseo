@@ -5,7 +5,12 @@ const screen = readFileSync(new URL("./settings-screen.tsx", import.meta.url), "
 
 describe("integrated settings pages", () => {
   it("connects the consolidated chat and sidebar pages to their settings controls", () => {
-    for (const component of ["ChatSection", "SendingSection", "TerminalSection", "SidebarNavSection"]) {
+    for (const component of [
+      "ChatSection",
+      "SendingSection",
+      "TerminalSection",
+      "SidebarNavSection",
+    ]) {
       expect(screen).toContain(`<${component}`);
     }
     expect(screen).toContain('case "chat":');
@@ -30,7 +35,15 @@ describe("integrated settings pages", () => {
     for (const section of ["hosts", "sidebar", "chat", "layout", "editor", "diagnostics"]) {
       expect(appEntries).toContain(`id: "${section}"`);
     }
-    for (const section of ["agent-profiles", "voice", "devices", "daemon", "agents", "connections", "host"]) {
+    for (const section of [
+      "agent-profiles",
+      "voice",
+      "devices",
+      "daemon",
+      "agents",
+      "connections",
+      "host",
+    ]) {
       expect(hostEntries).toContain(`id: "${section}"`);
     }
   });

@@ -51,18 +51,36 @@ export interface LarkConversationTransportOptions {
 
 /** Feature-owned channel integration. No second agent or permission lifecycle. */
 export class LarkConversationTransport {
+  static async open(options: LarkConversationTransportOptions): Promise<LarkConversationTransport> {
+    const service = new LarkConversationTransport(options);
+    await service.initialize();
+    return service;
+  }
+  async initialize(): Promise<void> {
+    return (this.initialization ??= this.initializeInternal());
+  }
+
+  private async initializeInternal(): Promise<void> {
+    if (this.initialized) return;
+    await this.deliveries.initialize();
+    this.subscribe();
+    this.initialized = true;
+  }
+
   private readonly deliveries: LarkDeliveryService;
   private readonly interactions: LarkInteractionService;
   private readonly subscriptions = new Map<string, LarkChannelEventSubscription>();
   private readonly streams = new Map<string, Promise<LarkCardStream>>();
-  private readonly unsubscribe: () => void;
+  private unsubscribe: () => void = () => {};
+  private initialized = false;
+  private initialization: Promise<void> | null = null;
   private closed = false;
 
   constructor(private readonly options: LarkConversationTransportOptions) {
     this.deliveries = new LarkDeliveryService({ filePath: options.receiptsPath });
     this.interactions = new LarkInteractionService({
       getPending: (agentId) => options.agentManager.getPendingPermissions(agentId),
-      respond: (agentId, requestId, response) => this.respond(agentId, requestId, response),
+      respond: async (agentId, requestId, response) => this.respond(agentId, requestId, response),
       send: async (binding, card, nonce) => {
         const current = this.findBinding(binding);
         if (!current) throw new Error("Lark interaction binding is no longer authorized");
@@ -84,6 +102,10 @@ export class LarkConversationTransport {
       },
       isAuthorized: (binding) => Boolean(this.findBinding(binding)),
     });
+  }
+
+  private subscribe(): void {
+    const options = this.options;
     this.unsubscribe =
       options.subscribeAgentEvents === false
         ? () => {}
@@ -164,7 +186,7 @@ export class LarkConversationTransport {
     this.interactions.closeBot(botId);
     let active = true;
     const subscription = await this.options.adapter.startEvents(config, handler, {
-      onCardAction: (action) =>
+      onCardAction: async (action) =>
         active && !this.closed
           ? this.interactions.handleAction(botId, action)
           : Promise.resolve({
@@ -214,7 +236,7 @@ export class LarkConversationTransport {
     await Promise.all(
       this.options
         .resolveBindings(event.agentId)
-        .map((binding) => this.interactions.publish(binding, request)),
+        .map(async (binding) => this.interactions.publish(binding, request)),
     );
   }
 
@@ -224,12 +246,14 @@ export class LarkConversationTransport {
     event: LarkMessageDeletedEvent,
   ): Promise<void> {
     if (this.closed || config.appId !== event.appId) return;
-    const targets = this.deliveries.recallSource(botId, event);
+    const targets = await this.deliveries.recallSource(botId, event);
     this.interactions.closeMessage(botId, event.appId, event.chatId, event.messageId);
     const outcomes = await Promise.allSettled(
-      targets.map((target) => {
+      targets.map(async (target) => {
         const stream = this.streams.get(this.streamKey(target));
-        return stream ? stream.then((active) => active.revoke()) : this.revoke(target, config);
+        return stream
+          ? stream.then(async (active) => active.revoke())
+          : this.revoke(target, config);
       }),
     );
     const failedCount = outcomes.filter((outcome) => outcome.status === "rejected").length;
@@ -245,7 +269,9 @@ export class LarkConversationTransport {
     const bindings = this.options.resolveBindings(agentId);
     if (!bindings.length) return;
     for (const request of this.options.agentManager.getPendingPermissions(agentId)) {
-      await Promise.all(bindings.map((binding) => this.interactions.publish(binding, request)));
+      await Promise.all(
+        bindings.map(async (binding) => this.interactions.publish(binding, request)),
+      );
     }
   }
 
@@ -267,7 +293,7 @@ export class LarkConversationTransport {
     );
   }
 
-  sendText(
+  async sendText(
     target: LarkDeliveryTarget,
     config: StoredLarkChannelConfig,
     text: string,
@@ -280,8 +306,8 @@ export class LarkConversationTransport {
     });
   }
 
-  getReceipt(target: LarkDeliveryTarget): LarkDeliveryReceipt | null {
-    return this.deliveries.get(target);
+  async getReceipt(target: LarkDeliveryTarget): Promise<LarkDeliveryReceipt | null> {
+    return await this.deliveries.get(target);
   }
 
   isSourceRevoked(target: LarkDeliveryTarget): boolean {
@@ -300,7 +326,7 @@ export class LarkConversationTransport {
     try {
       await this.revoke(target, config);
     } catch (error) {
-      const receipt = this.deliveries.get(target);
+      const receipt = await this.deliveries.get(target);
       if (!receipt || receipt.messageId || receipt.status !== "revoke_requested") throw error;
       await this.recoverRevocation(target, config, {
         msgType: "interactive",
@@ -339,7 +365,7 @@ export class LarkConversationTransport {
     );
   }
 
-  startStream(
+  async startStream(
     target: LarkDeliveryTarget,
     config: StoredLarkChannelConfig,
     replyMessageId?: string,
@@ -365,7 +391,7 @@ export class LarkConversationTransport {
           if (!id) throw new Error("Lark CardKit unavailable");
           return id;
         },
-        send: (cardId) =>
+        send: async (cardId) =>
           this.send(target, config, {
             msgType: "interactive",
             replyMessageId,
@@ -385,7 +411,7 @@ export class LarkConversationTransport {
           if (!api.patchCard) throw new Error("Lark card patch unavailable");
           await api.patchCard(config, id, larkTextCard(text));
         },
-        revoke: () => this.revoke(target, config),
+        revoke: async () => this.revoke(target, config),
       },
       {
         onClosed: () => {
@@ -411,7 +437,7 @@ export class LarkConversationTransport {
     for (const subscription of this.subscriptions.values()) subscription.close();
     this.subscriptions.clear();
     const draining = [...this.streams.values()].map((task) =>
-      task.then((stream) => stream.halt()).catch(() => {}),
+      task.then(async (stream) => stream.halt()).catch(() => {}),
     );
     this.streams.clear();
     return Promise.all(draining).then(() => undefined);

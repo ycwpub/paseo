@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 import { buildHostKnowledgePrompt, resolveHostKnowledge } from "./host-knowledge-context.js";
 
 describe("global knowledge context", () => {
-  it("resolves general resources and injects mandatory standards", () => {
+  it("resolves general resources and injects mandatory standards", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-host-knowledge-"));
     writeFileSync(path.join(paseoHome, "standard.md"), "Always run targeted tests.", "utf8");
 
-    const knowledge = resolveHostKnowledge({
+    const knowledge = await resolveHostKnowledge({
       paseoHome,
       knowledge: {
         general: [
@@ -32,10 +32,10 @@ describe("global knowledge context", () => {
     expect(prompt).toContain("<paseo_global_knowledge>");
   });
 
-  it("omits the global knowledge prompt when nothing is configured", () => {
+  it("omits the global knowledge prompt when nothing is configured", async () => {
     expect(
       buildHostKnowledgePrompt(
-        resolveHostKnowledge({
+        await resolveHostKnowledge({
           paseoHome: "/tmp/paseo",
           knowledge: undefined,
         }),

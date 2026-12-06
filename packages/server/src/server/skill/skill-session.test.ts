@@ -19,8 +19,8 @@ describe("SkillSession", () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-skill-session-"));
     const store = new SkillStore({ paseoHome: tempRoot, logger: createTestLogger() });
     const emitted: SessionOutboundMessage[] = [];
-    const refreshSharedResources = vi.fn(() => {
-      store.create({
+    const refreshSharedResources = vi.fn(async () => {
+      await store.create({
         name: "new-skill",
         content: "---\nname: new-skill\n---\n",
       });

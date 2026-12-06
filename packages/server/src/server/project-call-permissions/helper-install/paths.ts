@@ -36,14 +36,16 @@ const probeSchema = z
 
 // /proc includes saved and filesystem IDs, not just the effective credentials.
 const NAMESPACE_PROBE = String.raw`
-const fs = require("node:fs");
-const status = fs.readFileSync("/proc/self/status", "utf8");
+const fs = require("node:fs/promises");
+(async () => {
+const status = await fs.readFile("/proc/self/status", "utf8");
 const ids = name => status.split("\n").find(line => line.startsWith(name + ":")).split(":")[1].trim().split(/\s+/).filter(Boolean).map(Number);
 console.log(JSON.stringify({
-  namespace: fs.readlinkSync("/proc/self/ns/net"),
+  namespace: await fs.readlink("/proc/self/ns/net"),
   uid: ids("Uid"), gid: ids("Gid"), groups: ids("Groups"),
   noNewPrivileges: ids("NoNewPrivs")[0]
 }));
+})().catch(error => { console.error(error); process.exitCode = 1; });
 `;
 
 export interface LinuxHelperInspection {
@@ -134,7 +136,7 @@ async function verifyRuntime(candidate: string, options: InspectLinuxHelperOptio
 export async function inspectLinuxHelper(
   options: InspectLinuxHelperOptions = {},
 ): Promise<LinuxHelperInspection> {
-  const capability = detectDebianExternalProxyCapability(options);
+  const capability = await detectDebianExternalProxyCapability(options);
   if (!capability.available) return { path: null, ready: false, reason: capability.reason };
 
   const explicit = (

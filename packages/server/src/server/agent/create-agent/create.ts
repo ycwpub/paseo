@@ -57,8 +57,8 @@ export interface CreateAgentCommandDependencies {
   cloudDocumentCacheService?: CloudDocumentCacheService;
   readGlobalKnowledge?: () => PaseoHostKnowledge | undefined;
   readAssistant?: (assistantId: string) => Assistant | null;
-  readPluginProjectContext?: (projectId: string) => string | null;
-  readSubstituteProjectContext?: (projectId: string) => string | null;
+  readPluginProjectContext?: (projectId: string) => string | null | Promise<string | null>;
+  readSubstituteProjectContext?: (projectId: string) => string | null | Promise<string | null>;
   projectNetworkEnforcer?: Pick<ProjectNetworkEnforcer, "prepareExecutionEnvironment">;
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.

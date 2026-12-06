@@ -165,7 +165,7 @@ describe("ProjectLarkContextService", () => {
     });
     await service.stop();
 
-    const snapshots = readProjectLarkContextSnapshots(paseoHome, project.projectId);
+    const snapshots = await readProjectLarkContextSnapshots(paseoHome, project.projectId);
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0]?.messages.map((message) => message.messageId)).toEqual(["m2", "m3"]);
     expect(buildProjectLarkContextPrompt(snapshots)).toContain("王五: 第三条");
@@ -203,9 +203,9 @@ describe("ProjectLarkContextService", () => {
     await service.syncNow();
     await service.stop();
 
-    expect(readProjectLarkContextSnapshots(paseoHome, project.projectId)[0]?.error).toContain(
-      "缺少群成员管理权限",
-    );
+    expect(
+      (await readProjectLarkContextSnapshots(paseoHome, project.projectId))[0]?.error,
+    ).toContain("缺少群成员管理权限");
   });
 
   it("does not invite the bot with its own identity when user OAuth is unavailable", async () => {
@@ -240,8 +240,8 @@ describe("ProjectLarkContextService", () => {
     await service.stop();
 
     expect(addBotToChat).not.toHaveBeenCalled();
-    expect(readProjectLarkContextSnapshots(paseoHome, project.projectId)[0]?.error).toContain(
-      "请先完成 OAuth 授权",
-    );
+    expect(
+      (await readProjectLarkContextSnapshots(paseoHome, project.projectId))[0]?.error,
+    ).toContain("请先完成 OAuth 授权");
   });
 });

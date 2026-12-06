@@ -28,11 +28,14 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock("lucide-react-native", () => ({
+vi.mock("lucide-react-native", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("lucide-react-native")>()),
   Archive: () => <span />,
   ChevronsDown: () => <span />,
   ChevronsUp: () => <span />,
-  ListChecks: () => <span />,
+  ListChecks: ({ color }: { color?: string }) => (
+    <span data-testid="selection-icon" data-color={color} />
+  ),
   Search: () => <span />,
   Trash2: () => <span />,
   X: () => <span />,
@@ -55,7 +58,46 @@ vi.mock("@/components/sidebar/display-preferences/menu", () => ({
 
 vi.mock("@/components/ui/tooltip", () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
-  TooltipTrigger: ({ children }: { children: ReactNode }) => children,
+  TooltipTrigger: ({
+    children,
+    asChild,
+    testID,
+    accessibilityLabel,
+    disabled,
+    onPress,
+    onHoverIn,
+    onHoverOut,
+    onPressIn,
+    onPressOut,
+  }: {
+    children: ReactNode;
+    asChild?: boolean;
+    testID?: string;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+    onHoverIn?: () => void;
+    onHoverOut?: () => void;
+    onPressIn?: () => void;
+    onPressOut?: () => void;
+  }) =>
+    asChild ? (
+      children
+    ) : (
+      <button
+        type="button"
+        data-testid={testID}
+        aria-label={accessibilityLabel}
+        disabled={disabled}
+        onClick={onPress}
+        onMouseEnter={onHoverIn}
+        onMouseLeave={onHoverOut}
+        onMouseDown={onPressIn}
+        onMouseUp={onPressOut}
+      >
+        {children}
+      </button>
+    ),
   TooltipContent: ({ children }: { children: ReactNode }) => children,
 }));
 
@@ -124,5 +166,33 @@ describe("Workspaces section header", () => {
 
     expect(bulkActions.archiveSelected).toHaveBeenCalledTimes(1);
     expect(bulkActions.removeSelected).toHaveBeenCalledTimes(1);
+  });
+
+  it("highlights action icons while hovered or pressed", () => {
+    render(<WorkspacesSectionHeader />);
+    const button = screen.getByTestId("sidebar-select-workspaces");
+    const icon = screen.getByTestId("selection-icon");
+
+    expect(icon.getAttribute("data-color")).toBe("#666666");
+    fireEvent.mouseEnter(button);
+    expect(icon.getAttribute("data-color")).toBe("#111111");
+    fireEvent.mouseDown(button);
+    fireEvent.mouseUp(button);
+    expect(icon.getAttribute("data-color")).toBe("#111111");
+    fireEvent.mouseLeave(button);
+    expect(icon.getAttribute("data-color")).toBe("#666666");
+    fireEvent.mouseDown(button);
+    expect(icon.getAttribute("data-color")).toBe("#111111");
+    fireEvent.mouseUp(button);
+    expect(icon.getAttribute("data-color")).toBe("#666666");
+  });
+
+  it("disables archive and delete without a selection", () => {
+    bulkActions.active = true;
+    render(<WorkspacesSectionHeader />);
+    fireEvent.click(screen.getByTestId("sidebar-bulk-archive-workspaces"));
+    fireEvent.click(screen.getByTestId("sidebar-bulk-remove-workspaces"));
+    expect(bulkActions.archiveSelected).not.toHaveBeenCalled();
+    expect(bulkActions.removeSelected).not.toHaveBeenCalled();
   });
 });

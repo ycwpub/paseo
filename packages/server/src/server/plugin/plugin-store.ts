@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { AsyncQueue, pathExists } from "./async-io.js";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { PluginManifestSchema, type PluginManifest } from "@getpaseo/protocol/messages";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
 
 const PLUGIN_STORE_VERSION = 1;
 
@@ -46,6 +47,8 @@ function clonePayload(payload: PluginStorePayload): PluginStorePayload {
 }
 
 export class PluginStore {
+  private readonly operations = new AsyncQueue();
+
   private readonly filePath: string;
   private loaded = false;
   private payload: PluginStorePayload = createDefaultPayload();
@@ -54,71 +57,85 @@ export class PluginStore {
     this.filePath = path.join(paseoHome, "plugins", "catalog.json");
   }
 
-  listMarketplaces(): MarketplaceRecord[] {
-    this.ensureLoaded();
-    return clonePayload(this.payload).marketplaces;
+  async listMarketplaces(): Promise<MarketplaceRecord[]> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      return clonePayload(this.payload).marketplaces;
+    });
   }
 
-  upsertMarketplace(record: MarketplaceRecord): MarketplaceRecord {
-    this.ensureLoaded();
-    const parsed = MarketplaceRecordSchema.parse(record);
-    const marketplaces = this.payload.marketplaces.filter((entry) => entry.id !== parsed.id);
-    marketplaces.push(parsed);
-    this.persist({ ...this.payload, marketplaces });
-    return parsed;
+  async upsertMarketplace(record: MarketplaceRecord): Promise<MarketplaceRecord> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const parsed = MarketplaceRecordSchema.parse(record);
+      const marketplaces = this.payload.marketplaces.filter((entry) => entry.id !== parsed.id);
+      marketplaces.push(parsed);
+      await this.persist({ ...this.payload, marketplaces });
+      return parsed;
+    });
   }
 
-  removeMarketplace(id: string): boolean {
-    this.ensureLoaded();
-    const marketplaces = this.payload.marketplaces.filter((entry) => entry.id !== id);
-    if (marketplaces.length === this.payload.marketplaces.length) return false;
-    this.persist({ ...this.payload, marketplaces });
-    return true;
+  async removeMarketplace(id: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const marketplaces = this.payload.marketplaces.filter((entry) => entry.id !== id);
+      if (marketplaces.length === this.payload.marketplaces.length) return false;
+      await this.persist({ ...this.payload, marketplaces });
+      return true;
+    });
   }
 
-  listInstalled(): InstalledPluginRecord[] {
-    this.ensureLoaded();
-    return clonePayload(this.payload).installed;
+  async listInstalled(): Promise<InstalledPluginRecord[]> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      return clonePayload(this.payload).installed;
+    });
   }
 
-  getInstalled(id: string): InstalledPluginRecord | null {
-    this.ensureLoaded();
-    return this.payload.installed.find((entry) => entry.id === id) ?? null;
+  async getInstalled(id: string): Promise<InstalledPluginRecord | null> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      return this.payload.installed.find((entry) => entry.id === id) ?? null;
+    });
   }
 
-  upsertInstalled(record: InstalledPluginRecord): InstalledPluginRecord {
-    this.ensureLoaded();
-    const parsed = InstalledPluginRecordSchema.parse(record);
-    const installed = this.payload.installed.filter((entry) => entry.id !== parsed.id);
-    installed.push(parsed);
-    this.persist({ ...this.payload, installed });
-    return parsed;
+  async upsertInstalled(record: InstalledPluginRecord): Promise<InstalledPluginRecord> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const parsed = InstalledPluginRecordSchema.parse(record);
+      const installed = this.payload.installed.filter((entry) => entry.id !== parsed.id);
+      installed.push(parsed);
+      await this.persist({ ...this.payload, installed });
+      return parsed;
+    });
   }
 
-  removeInstalled(id: string): boolean {
-    this.ensureLoaded();
-    const installed = this.payload.installed.filter((entry) => entry.id !== id);
-    if (installed.length === this.payload.installed.length) return false;
-    this.persist({ ...this.payload, installed });
-    return true;
+  async removeInstalled(id: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const installed = this.payload.installed.filter((entry) => entry.id !== id);
+      if (installed.length === this.payload.installed.length) return false;
+      await this.persist({ ...this.payload, installed });
+      return true;
+    });
   }
 
-  private ensureLoaded(): void {
+  private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
-    if (!existsSync(this.filePath)) {
+    if (!(await pathExists(this.filePath))) {
       this.loaded = true;
       return;
     }
-    ensurePrivateFile(this.filePath);
+    await ensurePrivateFileAsync(this.filePath);
     this.payload = PluginStorePayloadSchema.parse(
-      JSON.parse(readFileSync(this.filePath, "utf8")) as unknown,
+      JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
     );
     this.loaded = true;
   }
 
-  private persist(payload: PluginStorePayload): void {
+  private async persist(payload: PluginStorePayload): Promise<void> {
     const parsed = PluginStorePayloadSchema.parse(payload);
-    writePrivateFileAtomicSync(this.filePath, JSON.stringify(parsed, null, 2));
+    await writePrivateFileAtomic(this.filePath, JSON.stringify(parsed, null, 2));
     this.payload = parsed;
     this.loaded = true;
   }

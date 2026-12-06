@@ -53,13 +53,13 @@ export class BambooBotCredentialResolver {
     private readonly customStore: BambooBotCredentialStore,
   ) {}
 
-  resolve(config: AlertTroubleshooterConfig): ResolvedBambooBotCredential {
+  async resolve(config: AlertTroubleshooterConfig): Promise<ResolvedBambooBotCredential> {
     if (config.bot.kind === "existing") {
       const bot = this.channelStore.getBot(config.bot.botId);
       if (!bot) throw new Error(`飞书机器人 ${config.bot.botId} 不存在`);
       return { identity: `existing:${config.bot.botId}`, config: bot.config };
     }
-    const credential = this.customStore.get(config.bot.credentialId);
+    const credential = await this.customStore.get(config.bot.credentialId);
     if (!credential || credential.appId !== config.bot.appId) {
       throw new Error("Bamboo 专用飞书机器人凭证不存在或 App ID 已变更，请重新填写 App Secret");
     }
@@ -69,11 +69,11 @@ export class BambooBotCredentialResolver {
     };
   }
 
-  commandEnvironment(
+  async commandEnvironment(
     config: AlertTroubleshooterConfig,
     base: NodeJS.ProcessEnv = process.env,
-  ): NodeJS.ProcessEnv {
-    const resolved = this.resolve(config);
+  ): Promise<NodeJS.ProcessEnv> {
+    const resolved = await this.resolve(config);
     const credential = resolved.config;
     const profile = bytedcliProfile(resolved.identity, credential.appId ?? "");
     const env = { ...base };

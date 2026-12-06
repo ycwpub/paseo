@@ -36,31 +36,31 @@ export interface PluginAppSubmitInput {
 }
 
 export interface PluginAppRuntime {
-  get(pluginId: string, appId: string, projectId: string): PluginAppState;
-  configure(input: PluginAppConfigureInput): PluginAppState;
+  get(pluginId: string, appId: string, projectId: string): Promise<PluginAppState>;
+  configure(input: PluginAppConfigureInput): Promise<PluginAppState>;
   updateProject(
     pluginId: string,
     appId: string,
     projectId: string,
     update: PluginProjectUpdate,
-  ): PluginAppState;
-  listProjects(pluginId: string, appId: string): PluginAppState[];
+  ): Promise<PluginAppState>;
+  listProjects(pluginId: string, appId: string): Promise<PluginAppState[]>;
   getHtmlPreview(
     pluginId: string,
     appId: string,
     projectId: string,
-  ): { html: string; htmlPath: string } | null;
-  copyProject(input: PluginAppProjectCopyInput): PluginAppState;
-  deleteProject(pluginId: string, appId: string, projectId: string): boolean;
+  ): Promise<{ html: string; htmlPath: string } | null>;
+  copyProject(input: PluginAppProjectCopyInput): Promise<PluginAppState>;
+  deleteProject(pluginId: string, appId: string, projectId: string): Promise<boolean>;
   generate(input: PluginAppGenerateInput): Promise<PluginAppState>;
   submit(input: PluginAppSubmitInput): Promise<PluginHttpJob>;
-  getJob(processId: string): PluginHttpJob | null;
+  getJob(processId: string): Promise<PluginHttpJob | null>;
   listJobs(options: {
     pluginId?: string;
     serviceName?: string;
     projectId?: string;
     limit?: number;
-  }): PluginHttpJob[];
+  }): Promise<PluginHttpJob[]>;
   updateJob(processId: string, input: unknown): Promise<PluginHttpJob | null>;
   deleteJob(processId: string): Promise<boolean>;
 }

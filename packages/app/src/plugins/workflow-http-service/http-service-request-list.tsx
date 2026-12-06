@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Request rows bind selection and expansion to the current persisted job. */
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { CheckSquare2, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { PluginHttpJob } from "@getpaseo/protocol/messages";
@@ -111,7 +112,8 @@ export function HttpServiceRequestList({
           return (
             <View key={job.id} style={styles.jobCard}>
               <View style={styles.jobRow}>
-                <Pressable
+                <PressHighlight
+                  highlightStyle={styles.pressHighlight}
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked }}
                   onPress={() => toggleSelected(job.id)}
@@ -122,8 +124,9 @@ export function HttpServiceRequestList({
                   ) : (
                     <ThemedSquare size={18} uniProps={mutedIcon} />
                   )}
-                </Pressable>
-                <Pressable
+                </PressHighlight>
+                <PressHighlight
+                  highlightStyle={styles.pressHighlight}
                   style={styles.jobSummary}
                   onPress={() => setExpandedId(expanded ? null : job.id)}
                 >
@@ -137,7 +140,7 @@ export function HttpServiceRequestList({
                     {job.listenerId ?? "legacy"} / {job.routeId ?? job.serviceName} ·{" "}
                     {new Date(job.createdAt).toLocaleString()}
                   </Text>
-                </Pressable>
+                </PressHighlight>
               </View>
               {expanded ? (
                 <View style={styles.details}>
@@ -192,6 +195,7 @@ export function HttpServiceRequestList({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   container: {
     gap: theme.spacing[3],
   },

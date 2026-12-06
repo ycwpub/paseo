@@ -71,10 +71,7 @@ import {
   type SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
-import {
-  useSidebarViewStore,
-  type SidebarGroupMode,
-} from "@/stores/sidebar-view-store";
+import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { useSidebarSortStore } from "@/stores/sidebar-sort-store";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
@@ -1374,7 +1371,9 @@ function WorkspaceRowWithMenu({
     onSetHiding: setIsHidingWorkspace,
   });
   const { isArchiving, showArchiveIndicator } = workspaceArchiveRowState(
-    workspace.archivingAt, isHidingWorkspace, archiveController,
+    workspace.archivingAt,
+    isHidingWorkspace,
+    archiveController,
   );
 
   const handleArchive = useCallback(() => {
@@ -1513,12 +1512,7 @@ function WorkspaceRowItem({
       return;
     }
     navigateToWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
-  }, [
-    bulkSelection,
-    workspace.serverId,
-    workspace.workspaceId,
-    workspaceEntry?.archivingAt,
-  ]);
+  }, [bulkSelection, workspace.serverId, workspace.workspaceId, workspaceEntry?.archivingAt]);
   const selected = bulkSelection.active
     ? bulkSelection.selected
     : isWorkspaceSelected({

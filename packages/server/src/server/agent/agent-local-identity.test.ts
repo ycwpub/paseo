@@ -15,18 +15,18 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-test("launch credentials are independently issued, bound to agent and daemon home, and use a private key", () => {
-  const token = issueAgentLocalIdentityCredential(home, "agent-one");
-  const next = issueAgentLocalIdentityCredential(home, "agent-one");
+test("launch credentials are independently issued, bound to agent and daemon home, and use a private key", async () => {
+  const token = await issueAgentLocalIdentityCredential(home, "agent-one");
+  const next = await issueAgentLocalIdentityCredential(home, "agent-one");
   expect(next).not.toBe(token);
   for (const agentIdentityCredential of [token, next]) {
-    expect(() =>
+    await expect(
       validateAgentLocalIdentityCredential({
         paseoHome: home,
         agentId: "agent-one",
         agentIdentityCredential,
       }),
-    ).not.toThrow();
+    ).resolves.toBeUndefined();
   }
   const keyFile = path.join(home, "agent-local-identity", "signing-key");
   const key = readFileSync(keyFile);
@@ -36,26 +36,26 @@ test("launch credentials are independently issued, bound to agent and daemon hom
     expect(statSync(keyFile).mode & 0o777).toBe(0o600);
     expect(statSync(path.dirname(keyFile)).mode & 0o777).toBe(0o700);
   }
-  expect(() =>
+  await expect(
     validateAgentLocalIdentityCredential({
       paseoHome: home,
       agentId: "agent-two",
       agentIdentityCredential: token,
     }),
-  ).toThrow("identity credential");
+  ).rejects.toThrow("identity credential");
   const otherHome = path.join(home, "other");
-  issueAgentLocalIdentityCredential(otherHome, "agent-one");
-  expect(() =>
+  await issueAgentLocalIdentityCredential(otherHome, "agent-one");
+  await expect(
     validateAgentLocalIdentityCredential({
       paseoHome: otherHome,
       agentId: "agent-one",
       agentIdentityCredential: token,
     }),
-  ).toThrow("identity credential");
+  ).rejects.toThrow("identity credential");
 });
 
-test("missing, malformed, payload-forged and signature-forged credentials fail without echoing them", () => {
-  const token = issueAgentLocalIdentityCredential(home, "agent-one");
+test("missing, malformed, payload-forged and signature-forged credentials fail without echoing them", async () => {
+  const token = await issueAgentLocalIdentityCredential(home, "agent-one");
   const [prefix, payload, signature] = token.split(".");
   const forgedPayload = Buffer.from(
     JSON.stringify({
@@ -72,7 +72,7 @@ test("missing, malformed, payload-forged and signature-forged credentials fail w
     `${prefix}.${forgedPayload}.${signature}`,
     `${prefix}.${payload}.${forgedSignature}`,
   ]) {
-    expect(() =>
+    await expect(
       validateAgentLocalIdentityCredential({
         paseoHome: home,
         agentId:
@@ -81,18 +81,37 @@ test("missing, malformed, payload-forged and signature-forged credentials fail w
             : "agent-one",
         agentIdentityCredential,
       }),
-    ).toThrow("Agent local identity credential is missing or invalid");
+    ).rejects.toThrow("Agent local identity credential is missing or invalid");
   }
 });
 
-test("validation never initializes credentials in a user-selected home", () => {
+test("validation never initializes credentials in a user-selected home", async () => {
   const unconfigured = path.join(home, "unconfigured");
-  expect(() =>
+  await expect(
     validateAgentLocalIdentityCredential({
       paseoHome: unconfigured,
       agentId: "agent-one",
       agentIdentityCredential: "agent_v1.e30." + "A".repeat(43),
     }),
-  ).toThrow("identity credential");
+  ).rejects.toThrow("identity credential");
   expect(existsSync(unconfigured)).toBe(false);
+});
+
+test("concurrent launches publish one complete signing key for every issued credential", async () => {
+  const tokens = await Promise.all(
+    Array.from({ length: 12 }, (_, index) =>
+      issueAgentLocalIdentityCredential(home, `agent-${index}`),
+    ),
+  );
+  await Promise.all(
+    tokens.map((agentIdentityCredential, index) =>
+      validateAgentLocalIdentityCredential({
+        paseoHome: home,
+        agentId: `agent-${index}`,
+        agentIdentityCredential,
+      }),
+    ),
+  );
+  expect(new Set(tokens).size).toBe(12);
+  expect(readFileSync(path.join(home, "agent-local-identity", "signing-key"))).toHaveLength(32);
 });

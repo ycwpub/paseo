@@ -113,7 +113,7 @@ export function createLarkUserOAuthCallbackRoute(input: {
       if (providerError) {
         const reason = providerErrorDescription || providerError;
         if (!service.hasPendingAuthorization(state)) {
-          service.storeAuthorizationCallback({ state, error: reason });
+          await service.storeAuthorizationCallback({ state, error: reason });
           response.send(
             renderResultPage({
               title: "飞书授权结果已返回 Paseo",
@@ -123,7 +123,7 @@ export function createLarkUserOAuthCallbackRoute(input: {
           );
           return;
         }
-        service.discardAuthorization(state);
+        await service.discardAuthorization(state);
         response.status(400).send(
           renderResultPage({
             title: "飞书授权未完成",
@@ -146,7 +146,7 @@ export function createLarkUserOAuthCallbackRoute(input: {
       }
 
       if (!service.hasPendingAuthorization(state)) {
-        service.storeAuthorizationCallback({ state, code });
+        await service.storeAuthorizationCallback({ state, code });
         response.send(
           renderResultPage({
             title: "飞书授权结果已返回 Paseo",
@@ -186,7 +186,7 @@ export function createLarkUserOAuthCallbackRoute(input: {
 export function createLarkUserOAuthCallbackResultRoute(input: {
   getService: () => CallbackService | null;
 }): RequestHandler {
-  return (request, response) => {
+  return async (request, response) => {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     if (!isLoopbackAddress(request.socket.remoteAddress)) {
@@ -204,7 +204,7 @@ export function createLarkUserOAuthCallbackResultRoute(input: {
       return;
     }
     response.json({
-      callback: service.consumeAuthorizationCallback(state),
+      callback: await service.consumeAuthorizationCallback(state),
       error: null,
     });
   };

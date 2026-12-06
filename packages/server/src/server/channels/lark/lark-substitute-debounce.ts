@@ -1,5 +1,6 @@
 import type { LarkSubstituteMode } from "@getpaseo/protocol/messages";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { drainTasks } from "../async-storage.js";
 
 interface PendingSubstituteMessage {
   taskId: string;
@@ -22,6 +23,7 @@ function getPendingKey(mode: LarkSubstituteMode, event: NormalizedLarkMessageEve
 
 export class LarkSubstituteDebouncer {
   private readonly pending = new Map<string, PendingSubstituteMessage>();
+  private readonly executing = new Set<Promise<void>>();
 
   schedule(
     mode: LarkSubstituteMode,
@@ -38,10 +40,17 @@ export class LarkSubstituteDebouncer {
       const latest = this.pending.get(key);
       if (!latest) return;
       this.pending.delete(key);
-      void handler({
-        latestEvent: latest.latestEvent,
-        bufferedEvents: latest.bufferedEvents,
-      });
+      const execution = Promise.resolve().then(() =>
+        handler({
+          latestEvent: latest.latestEvent,
+          bufferedEvents: latest.bufferedEvents,
+        }),
+      );
+      this.executing.add(execution);
+      void execution.then(
+        () => this.executing.delete(execution),
+        () => undefined,
+      );
     }, mode.delaySeconds * 1_000);
     this.pending.set(key, { taskId, timer, latestEvent: event, bufferedEvents });
     return true;
@@ -67,8 +76,18 @@ export class LarkSubstituteDebouncer {
     }
   }
 
-  clear(): void {
+  async settled(): Promise<void> {
+    const executions = [...this.executing];
+    try {
+      await drainTasks(executions);
+    } finally {
+      for (const execution of executions) this.executing.delete(execution);
+    }
+  }
+
+  async clear(): Promise<void> {
     for (const pending of this.pending.values()) clearTimeout(pending.timer);
     this.pending.clear();
+    await this.settled();
   }
 }

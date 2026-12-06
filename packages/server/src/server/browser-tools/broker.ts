@@ -272,7 +272,9 @@ export class BrowserToolsBroker {
       pending &&
       (clientId === undefined || matchesClient(clientId, pending.clientId)) &&
       (!pending.managed ||
-        (clientId !== undefined && matchesClient(clientId, pending.clientId) && fromProjectBrowser)),
+        (clientId !== undefined &&
+          matchesClient(clientId, pending.clientId) &&
+          fromProjectBrowser)),
     );
   }
 
@@ -369,7 +371,8 @@ export class BrowserToolsBroker {
               payload: browserToolsFailure({
                 requestId,
                 code: "browser_no_host",
-                message: "The selected browser host is not connected. Call browser_list_hosts to choose a connected host.",
+                message:
+                  "The selected browser host is not connected. Call browser_list_hosts to choose a connected host.",
               }),
             };
       }

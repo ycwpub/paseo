@@ -271,7 +271,9 @@ export function composeWorkspaceStructure(input: {
     // Keep the shared automatic projection immutable when applying a sidebar preference.
     // eslint-disable-next-line oxc/no-map-spread
     projects: orderedProjects.map((project) => {
-      const storedOrder = input.workspaceOrderByProject?.[project.viewKey] ?? input.workspaceOrderByScope?.[project.viewKey];
+      const storedOrder =
+        input.workspaceOrderByProject?.[project.viewKey] ??
+        input.workspaceOrderByScope?.[project.viewKey];
       if (!storedOrder) return project;
       const orderedProject = { ...project };
       orderedProject.workspaceKeys = applyStoredOrdering({
@@ -327,7 +329,9 @@ export function selectWorkspaceOrderByScope(state: SidebarOrderSnapshot): Record
   return state.workspaceOrderByProject ?? {};
 }
 
-export function selectWorkspaceStatusesForBadges(state: SessionsSnapshot): DesktopBadgeWorkspaceStatus[] {
+export function selectWorkspaceStatusesForBadges(
+  state: SessionsSnapshot,
+): DesktopBadgeWorkspaceStatus[] {
   return Object.values(state.sessions).flatMap((session) =>
     Array.from(session.workspaces.values(), (workspace) => workspace.status),
   );

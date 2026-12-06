@@ -12,10 +12,10 @@ describe("PluginAppStore HTML preview", () => {
     tempRoot = null;
   });
 
-  it("writes preview.html beside the Project-scoped app state", () => {
+  it("writes preview.html beside the Project-scoped app state", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-app-html-"));
     const store = new PluginAppStore(tempRoot);
-    const saved = store.save({
+    const saved = await store.save({
       pluginId: "agent-web-app",
       appId: "web-app-builder",
       projectId: "project-1",
@@ -33,7 +33,9 @@ describe("PluginAppStore HTML preview", () => {
     expect(saved.htmlPath).toBeDefined();
     expect(existsSync(saved.htmlPath!)).toBe(true);
     expect(readFileSync(saved.htmlPath!, "utf8")).toContain("<title>计算器</title>");
-    expect(store.getHtmlPreview("agent-web-app", { id: "web-app-builder" }, "project-1")).toEqual({
+    expect(
+      await store.getHtmlPreview("agent-web-app", { id: "web-app-builder" }, "project-1"),
+    ).toEqual({
       html: expect.stringContaining("计算结果"),
       htmlPath: saved.htmlPath,
     });

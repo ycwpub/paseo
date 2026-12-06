@@ -1,10 +1,10 @@
+import { StoreOperations, readOptionalFile } from "../channels/async-storage.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import type { PaseoMemoryScope, PaseoMemoryState } from "@getpaseo/protocol/messages";
 import type { AgentTimelineItem } from "../agent/agent-sdk-types.js";
-import { writePrivateFileAtomicSync } from "../private-files.js";
+import { writePrivateFileAtomic } from "../private-files.js";
 import { effectiveMemoryStatus, isMemoryScopeVisible } from "./memory-model.js";
 
 const MAX_TARGETS = 4096;
@@ -146,15 +146,19 @@ export class MemoryReadAudit {
 
 export class MemoryReadAuditStore {
   readonly path: string;
+  private readonly operations = new StoreOperations();
   constructor(paseoHome: string) {
     this.path = path.join(paseoHome, "memory", "read-audits", "recent.json");
   }
 
-  append(record: MemoryReadAuditRecord): void {
+  async append(record: MemoryReadAuditRecord): Promise<void> {
+    await this.operations.run(async () => await this.appendRecord(record));
+  }
+
+  private async appendRecord(record: MemoryReadAuditRecord): Promise<void> {
     const cutoff = Date.now() - RETENTION_MS;
-    const previous: unknown = existsSync(this.path)
-      ? JSON.parse(readFileSync(this.path, "utf8"))
-      : [];
+    const contents = await readOptionalFile(this.path);
+    const previous: unknown = contents === null ? [] : JSON.parse(contents);
     const records = (Array.isArray(previous) ? previous : [])
       .slice(-MAX_RECENT_AUDITS)
       .flatMap((value) => {
@@ -174,7 +178,7 @@ export class MemoryReadAuditStore {
       serialized.push(value);
       bytes += addedBytes;
     }
-    writePrivateFileAtomicSync(this.path, `[${serialized.toReversed().join(",")}]`);
+    await writePrivateFileAtomic(this.path, `[${serialized.toReversed().join(",")}]`);
   }
 }
 

@@ -37,7 +37,7 @@ test("actual channel relay retains turn A history when turn B rebinds during def
 
 async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
   const logger = pino({ level: "silent" });
-  const store = new LarkChannelStore({ paseoHome: home, logger });
+  const store = await LarkChannelStore.open({ paseoHome: home, logger });
   const target = {
     kind: "workspace" as const,
     provider: "claude" as const,
@@ -47,8 +47,8 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
     thinkingOptionId: null,
     workspaceId: null,
   };
-  const source = store.configure({ appId: "cli_source", appSecret: "source-secret", target });
-  const substitute = store.configure({
+  const source = await store.configure({ appId: "cli_source", appSecret: "source-secret", target });
+  const substitute = await store.configure({
     createNew: true,
     appId: "cli_substitute",
     appSecret: "substitute-secret",
@@ -60,8 +60,8 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
     [source, "ou_target_source", "on_target"],
     [substitute, "ou_target_substitute", "on_target"],
   ] as const) {
-    store.setEnabled(bot.id, true);
-    const pairing = store.upsertPendingPairing(bot.id, {
+    await store.setEnabled(bot.id, true);
+    const pairing = await store.upsertPendingPairing(bot.id, {
       openId,
       unionId,
       chatId: "oc_chat",
@@ -69,9 +69,9 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     });
-    store.approvePairing(bot.id, pairing.code, new Date().toISOString());
+    await store.approvePairing(bot.id, pairing.code, new Date().toISOString());
   }
-  store.recordThreadConversation(source.id, {
+  await store.recordThreadConversation(source.id, {
     chatId: "oc_chat",
     threadId: "omt_original",
     rootMessageId: "om_root",
@@ -139,7 +139,7 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
     })),
     ...(deferredDelivery ? { sendMessage } : {}),
   } as unknown as LarkChannelClientAdapter;
-  const service = new LarkChannelService({
+  const service = await LarkChannelService.open({
     agentMessages: createAgentMessageDeliveryStub(),
     store,
     adapter,
@@ -159,8 +159,8 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
     createAgent: vi.fn(async () => ({
       snapshot: agent("agent-substitute"),
     })) as unknown as BoundCreateAgentCommand,
-    assistantStore: { get: () => null } as unknown as AssistantStore,
-    teamStore: { get: () => null } as unknown as TeamStore,
+    assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
+    teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
     userOAuthService: {
       getStatus: (appId: string) => ({
         authorized: true,
@@ -231,7 +231,7 @@ async function exerciseLocalRelay(deferredDelivery: boolean): Promise<void> {
       }),
     );
     await vi.advanceTimersByTimeAsync(1000);
-    store.recordThreadConversation(source.id, {
+    await store.recordThreadConversation(source.id, {
       chatId: "oc_chat",
       threadId: "omt_turn_b",
       rootMessageId: "om_turn_b_root",

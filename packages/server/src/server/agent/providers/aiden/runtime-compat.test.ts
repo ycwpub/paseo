@@ -22,14 +22,14 @@ function temporaryDirectory(prefix: string): string {
   return directory;
 }
 
-function runPreloadFetchScenario(options: {
+async function runPreloadFetchScenario(options: {
   settings: Record<string, unknown>;
   target?: "codex" | "claudecode";
   url?: string;
-}): Record<string, unknown> {
+}): Promise<Record<string, unknown>> {
   const configDir = temporaryDirectory("paseo-aiden-settings-");
   fs.writeFileSync(path.join(configDir, "settings.json"), JSON.stringify(options.settings));
-  const preloadPath = materializeAidenModelFallbackPreload(
+  const preloadPath = await materializeAidenModelFallbackPreload(
     temporaryDirectory("paseo-aiden-preload-"),
   );
   const script = `
@@ -113,9 +113,9 @@ describe("Aiden runtime compatibility", () => {
     ).toEqual(["x", "codex", "--gateway-mode", "direct", "--model", "[custom]gpt-5.6"]);
   });
 
-  test("preserves existing NODE_OPTIONS and injects the versioned preload only for Aiden", () => {
+  test("preserves existing NODE_OPTIONS and injects the versioned preload only for Aiden", async () => {
     const codexHome = temporaryDirectory("paseo-aiden-codex-home-");
-    const env = createAidenRuntimeEnvOverlay({
+    const env = await createAidenRuntimeEnvOverlay({
       providerId: "aiden-codex",
       target: "codex",
       baseEnv: { NODE_OPTIONS: "--trace-warnings", CODEX_HOME: codexHome },
@@ -128,7 +128,7 @@ describe("Aiden runtime compatibility", () => {
       "requires_openai_auth = false",
     );
     expect(
-      createAidenRuntimeEnvOverlay({
+      await createAidenRuntimeEnvOverlay({
         providerId: "codex",
         target: "codex",
       }),
@@ -184,19 +184,19 @@ command = "aiden"
     expect(patched).toContain('[model_providers.aiden_aiproxy.auth]\r\ncommand = "aiden"\r\n');
   });
 
-  test("creates an isolated Aiden Codex config without exposing unrelated settings", () => {
+  test("creates an isolated Aiden Codex config without exposing unrelated settings", async () => {
     const codexHome = temporaryDirectory("paseo-aiden-codex-home-");
     const configPath = path.join(codexHome, "config.toml");
     fs.writeFileSync(configPath, 'model = "existing-model"\n');
-    ensureAidenCodexHomeConfig(codexHome);
+    await ensureAidenCodexHomeConfig(codexHome);
     const config = fs.readFileSync(configPath, "utf8");
     expect(config).toContain('model = "existing-model"');
     expect(config).toContain("[model_providers.aiden_aiproxy]");
     expect(config).toContain("requires_openai_auth = false");
   });
 
-  test("supplies an invisible placeholder when Aiden returns an empty model list", () => {
-    const payload = runPreloadFetchScenario({
+  test("supplies an invisible placeholder when Aiden returns an empty model list", async () => {
+    const payload = await runPreloadFetchScenario({
       settings: {
         xCustomModels: {
           "gpt-5.6": {
@@ -219,9 +219,9 @@ command = "aiden"
     expect(JSON.stringify(payload)).not.toContain("must-not-be-exposed");
   });
 
-  test("does not intercept non-Aiden requests or installations without compatible custom models", () => {
+  test("does not intercept non-Aiden requests or installations without compatible custom models", async () => {
     expect(
-      runPreloadFetchScenario({
+      await runPreloadFetchScenario({
         settings: {
           xCustomModels: {
             hidden: { visible: { codex: false } },
@@ -230,7 +230,7 @@ command = "aiden"
       }),
     ).toEqual({ object: "list", data: [] });
     expect(
-      runPreloadFetchScenario({
+      await runPreloadFetchScenario({
         settings: {
           xCustomModels: {
             "gpt-5.6": { visible: { codex: true } },
@@ -241,9 +241,9 @@ command = "aiden"
     ).toEqual({ object: "list", data: [] });
   });
 
-  test("adds the Codex provider-auth compatibility override without command auth", () => {
+  test("adds the Codex provider-auth compatibility override without command auth", async () => {
     const codexHome = temporaryDirectory("paseo-aiden-codex-home-");
-    const preloadPath = materializeAidenModelFallbackPreload(
+    const preloadPath = await materializeAidenModelFallbackPreload(
       temporaryDirectory("paseo-aiden-preload-"),
     );
     const script = `
@@ -277,7 +277,7 @@ childProcess.spawn("/usr/local/bin/codex", [
     ]);
   });
 
-  test("removes Aiden env_key overrides when command auth is configured", () => {
+  test("removes Aiden env_key overrides when command auth is configured", async () => {
     const codexHome = temporaryDirectory("paseo-aiden-codex-home-");
     fs.writeFileSync(
       path.join(codexHome, "config.toml"),
@@ -289,7 +289,7 @@ command = "aiden"
 args = ["auth", "get-bytecloud-jwt-token"]
 `,
     );
-    const preloadPath = materializeAidenModelFallbackPreload(
+    const preloadPath = await materializeAidenModelFallbackPreload(
       temporaryDirectory("paseo-aiden-preload-"),
     );
     const script = `

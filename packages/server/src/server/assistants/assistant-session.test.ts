@@ -13,7 +13,7 @@ describe("AssistantSession", () => {
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-assistant-session-"));
-    store = new AssistantStore({ paseoHome, logger: pino({ level: "silent" }) });
+    store = await AssistantStore.open({ paseoHome, logger: pino({ level: "silent" }) });
   });
 
   afterEach(async () => {
@@ -21,7 +21,7 @@ describe("AssistantSession", () => {
   });
 
   test("does not delete an assistant that belongs to a team", async () => {
-    const assistant = store.create({ name: "Lead", prompt: "Lead." });
+    const assistant = await store.create({ name: "Lead", prompt: "Lead." });
     const messages: SessionOutboundMessage[] = [];
     const session = new AssistantSession({
       host: { emit: (message) => messages.push(message) },

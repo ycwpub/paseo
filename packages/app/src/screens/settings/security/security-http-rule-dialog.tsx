@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { ProjectHttpPermissionRuleDraft } from "@/projects/permissions/project-call-permissions-model";
 import {
   buildHttpRuleDraft,
@@ -67,7 +67,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
         {error ? <Text style={styles.error}>{error}</Text> : null}
         <View style={styles.field}>
           <Text style={styles.label}>规则 ID</Text>
-          <TextInput
+          <FormTextInput
             value={fields.id}
             onChangeText={(id) => setFields({ ...fields, id })}
             accessibilityLabel="规则 ID"
@@ -128,7 +128,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
         </View>
         <View style={styles.field}>
           <Text style={styles.label}>主机</Text>
-          <TextInput
+          <FormTextInput
             value={fields.host}
             onChangeText={(host) => setFields({ ...fields, host })}
             accessibilityLabel="主机"
@@ -137,7 +137,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
         </View>
         <View style={styles.field}>
           <Text style={styles.label}>端口</Text>
-          <TextInput
+          <FormTextInput
             value={fields.port}
             onChangeText={(port) => setFields({ ...fields, port })}
             accessibilityLabel="端口"
@@ -148,7 +148,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
           <>
             <View style={styles.field}>
               <Text style={styles.label}>HTTP 方法（留空匹配全部）</Text>
-              <TextInput
+              <FormTextInput
                 value={fields.method}
                 onChangeText={(method) => setFields({ ...fields, method })}
                 accessibilityLabel="HTTP 方法"
@@ -159,7 +159,7 @@ export function SecurityHttpRuleDialog(props: SecurityHttpRuleDialogProps) {
               <Text style={styles.label}>
                 {fields.scope === "prefix" ? pathScopeLabel : "请求路径"}
               </Text>
-              <TextInput
+              <FormTextInput
                 value={fields.path}
                 onChangeText={(path) => setFields({ ...fields, path })}
                 accessibilityLabel="请求路径"

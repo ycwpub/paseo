@@ -10,10 +10,7 @@ import type {
 } from "@getpaseo/server/daemon-control";
 
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
-import {
-  createDaemonCommandHandlers,
-  isDesktopManagedDaemonRunningSync,
-} from "./daemon-manager";
+import { createDaemonCommandHandlers, isDesktopManagedDaemonRunningSync } from "./daemon-manager";
 
 const originalExecPath = process.execPath;
 const originalResourcesPath = process.resourcesPath;
@@ -492,9 +489,7 @@ describe("daemon-manager capability regressions", () => {
       mocks.instance = { ...acquired, startedAt: "2026-12-05T00:00:03.000Z" };
       return { instance: mocks.instance, spawned: false };
     });
-    mocks.runExternalCliJsonCommand.mockImplementation(async () =>
-      runningStatus({ pid: 8888 }),
-    );
+    mocks.runExternalCliJsonCommand.mockImplementation(async () => runningStatus({ pid: 8888 }));
 
     const handlers = createDaemonCommandHandlers();
     await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({

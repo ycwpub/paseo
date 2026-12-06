@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { pathExists } from "./async-io.js";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 
@@ -40,24 +41,23 @@ function marketplaceRoot(filePath: string): string {
   return path.dirname(filePath);
 }
 
-function resolveMarketplaceFile(inputPath: string): string {
+async function resolveMarketplaceFile(inputPath: string): Promise<string> {
   const resolved = path.resolve(inputPath);
-  if (!existsSync(resolved)) {
+  if (!(await pathExists(resolved))) {
     throw new Error(`Marketplace path does not exist: ${resolved}`);
   }
-  if (statSync(resolved).isFile()) return realpathSync(resolved);
+  if ((await stat(resolved)).isFile()) return await realpath(resolved);
   const candidates = [
     path.join(resolved, ".agents", "plugins", "marketplace.json"),
     path.join(resolved, ".claude-plugin", "marketplace.json"),
     path.join(resolved, "marketplace.json"),
   ];
-  const match = candidates.find(
-    (candidate) => existsSync(candidate) && statSync(candidate).isFile(),
-  );
-  if (!match) {
-    throw new Error(`No marketplace.json found under ${resolved}`);
+  for (const candidate of candidates) {
+    if ((await pathExists(candidate)) && (await stat(candidate)).isFile()) {
+      return realpath(candidate);
+    }
   }
-  return realpathSync(match);
+  throw new Error(`No marketplace.json found under ${resolved}`);
 }
 
 function stableMarketplaceId(filePath: string): string {
@@ -184,10 +184,10 @@ function parsePluginEntry(
   return parseObjectSource(source, name, category, root, index, blockedByPolicy);
 }
 
-export function loadPluginMarketplace(inputPath: string): LoadedPluginMarketplace {
-  const filePath = resolveMarketplaceFile(inputPath);
+export async function loadPluginMarketplace(inputPath: string): Promise<LoadedPluginMarketplace> {
+  const filePath = await resolveMarketplaceFile(inputPath);
   const root = marketplaceRoot(filePath);
-  const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+  const parsed = JSON.parse(await readFile(filePath, "utf8")) as unknown;
   if (!isRecord(parsed)) {
     throw new Error(`Marketplace must contain a JSON object: ${filePath}`);
   }

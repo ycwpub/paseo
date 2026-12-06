@@ -95,10 +95,12 @@ describe("Project proxy observation while enforcement is off", () => {
         reason: "policy_disabled",
       });
       expect(
-        new SecurityRequestHistoryStore({ directory: paseoHome }).list({
-          scope: "global",
-          kind: "external_proxy",
-        }).records,
+        (
+          await new SecurityRequestHistoryStore({ directory: paseoHome }).list({
+            scope: "global",
+            kind: "external_proxy",
+          })
+        ).records,
       ).toHaveLength(1);
       enabled = true;
       await expect(authorizer.authorize(input)).rejects.toThrow("无法读取 Project 权限配置");

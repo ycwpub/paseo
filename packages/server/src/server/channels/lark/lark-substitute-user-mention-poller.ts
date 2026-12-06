@@ -1,8 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type pino from "pino";
 import type { LarkSubstituteMode } from "@getpaseo/protocol/messages";
-import { writePrivateFileAtomicSync } from "../../private-files.js";
+import { writePrivateFileAtomic } from "../../private-files.js";
+import { StoreOperations, drainTasks, readOptionalFile } from "../async-storage.js";
 import { isLarkBotAuthoredMessage } from "./lark-substitute-bot-loop-guard.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 
@@ -21,7 +21,7 @@ interface Options {
     openId: string,
   ): Promise<NormalizedLarkMessageEvent[]>;
   onMessage(botId: string, event: NormalizedLarkMessageEvent): Promise<void>;
-  onFailure(botIds: string[], error: string): void;
+  onFailure(botIds: string[], error: string): void | Promise<void>;
 }
 interface Subscription {
   appId: string;
@@ -31,21 +31,30 @@ interface Subscription {
 
 /** Continuous user source; groupScan remains an independent historical backfill. */
 export class LarkSubstituteUserMentionPoller {
+  private readonly operations = new StoreOperations();
+  private loaded = false;
   private readonly subscriptions = new Map<string, Subscription>();
-  private readonly running = new Set<string>();
+  private readonly running = new Map<string, Promise<void>>();
   private readonly cursors = new Map<string, number>();
   private readonly filePath: string;
 
   constructor(private readonly options: Options) {
     this.filePath = path.join(options.paseoHome, "channels", "lark-user-mention-cursors.json");
-    if (existsSync(this.filePath)) {
-      try {
-        const data: unknown = JSON.parse(readFileSync(this.filePath, "utf8"));
-        this.loadCursors(data);
-      } catch {
-        options.logger.warn("Lark mention cursor unavailable; starting with a recent window");
-      }
-    }
+  }
+
+  static async open(options: Options): Promise<LarkSubstituteUserMentionPoller> {
+    const poller = new LarkSubstituteUserMentionPoller(options);
+    await poller.initialize();
+    return poller;
+  }
+
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (this.loaded) return;
+      const raw = await readOptionalFile(this.filePath);
+      if (raw !== null) this.loadCursors(JSON.parse(raw));
+      this.loaded = true;
+    });
   }
 
   private loadCursors(data: unknown): void {
@@ -56,6 +65,8 @@ export class LarkSubstituteUserMentionPoller {
   }
 
   sync(modes: readonly LarkSubstituteMode[]): void {
+    if (!this.loaded)
+      throw new Error("Mention poller is not loaded; await LarkSubstituteUserMentionPoller.open()");
     const active = new Map<string, string[]>();
     for (const mode of modes) {
       if (!mode.enabled) continue;
@@ -78,17 +89,17 @@ export class LarkSubstituteUserMentionPoller {
       const sub: Subscription = {
         appId,
         botIds,
-        timer: setInterval(() => void this.run(sub), INTERVAL_MS),
+        timer: setInterval(() => this.launch(sub), INTERVAL_MS),
       };
       this.subscriptions.set(appId, sub);
-      void this.run(sub);
+      this.launch(sub);
     }
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     for (const sub of this.subscriptions.values()) clearInterval(sub.timer);
     this.subscriptions.clear();
-    // In-flight work retains its lock until it settles; it cannot write after stop.
+    await drainTasks(this.running.values());
   }
 
   async runBot(botId: string): Promise<void> {
@@ -105,9 +116,23 @@ export class LarkSubstituteUserMentionPoller {
     );
   }
 
-  private async run(sub: Subscription): Promise<void> {
-    if (this.running.has(sub.appId)) return;
-    this.running.add(sub.appId);
+  private launch(sub: Subscription): void {
+    void this.run(sub).catch((error) => {
+      this.options.logger.error({ err: error }, "Mention discovery task failed");
+    });
+  }
+
+  private run(sub: Subscription): Promise<void> {
+    const running = this.running.get(sub.appId);
+    if (running) return running;
+    const task = this.runInternal(sub);
+    this.running.set(sub.appId, task);
+    const cleanup = () => this.running.delete(sub.appId);
+    void task.then(cleanup, cleanup);
+    return task;
+  }
+
+  private async runInternal(sub: Subscription): Promise<void> {
     try {
       const botId = sub.botIds[0]!;
       const openId = this.options.getAuthorizedUserOpenId(botId);
@@ -117,8 +142,7 @@ export class LarkSubstituteUserMentionPoller {
       let cursor = this.cursors.get(key);
       if (cursor === undefined) {
         cursor = now;
-        this.cursors.set(key, cursor);
-        writePrivateFileAtomicSync(this.filePath, JSON.stringify(Object.fromEntries(this.cursors)));
+        await this.saveCursor(key, cursor, sub, openId);
       }
       const start = Math.max(now - MAX_RECOVERY_MS, Math.min(cursor, now) - OVERLAP_MS);
       const end = Math.min(now, Math.max(start, cursor) + MAX_WINDOW_MS);
@@ -130,24 +154,34 @@ export class LarkSubstituteUserMentionPoller {
       if (!this.live(sub, openId)) return;
       await this.dispatchEvents(sub, openId, events);
       if (!this.live(sub, openId)) return;
+      await this.saveCursor(key, end, sub, openId);
+    } catch (error) {
+      if (this.subscriptions.get(sub.appId) !== sub) return;
+      await this.options.onFailure(
+        sub.botIds,
+        error instanceof Error ? error.message : "群 @ 消息发现失败",
+      );
+    }
+  }
+
+  private async saveCursor(
+    key: string,
+    value: number,
+    sub: Subscription,
+    openId: string,
+  ): Promise<void> {
+    return await this.operations.run(async () => {
+      if (!this.live(sub, openId)) return;
       const next = new Map(this.cursors);
-      next.set(key, end);
+      next.set(key, value);
       // Keep only active identities; the cursor is progress, not a message archive.
       for (const other of next.keys()) {
         if (other !== key && other.startsWith(`${sub.appId}:`)) next.delete(other);
       }
-      writePrivateFileAtomicSync(this.filePath, JSON.stringify(Object.fromEntries(next)));
+      await writePrivateFileAtomic(this.filePath, JSON.stringify(Object.fromEntries(next)));
       this.cursors.clear();
       for (const entry of next) this.cursors.set(...entry);
-    } catch (error) {
-      if (this.subscriptions.get(sub.appId) !== sub) return;
-      this.options.onFailure(
-        sub.botIds,
-        error instanceof Error ? error.message : "群 @ 消息发现失败",
-      );
-    } finally {
-      this.running.delete(sub.appId);
-    }
+    });
   }
 
   private async dispatchEvents(

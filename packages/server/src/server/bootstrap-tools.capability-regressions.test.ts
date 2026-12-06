@@ -23,31 +23,35 @@ test("bootstrap applies provider policy and live tool groups to native catalogs 
   });
   const launchContexts: Array<AgentLaunchContext | undefined> = [];
   const createSession = nativeClient.createSession.bind(nativeClient);
-  const launchSpy = vi.spyOn(nativeClient, "createSession").mockImplementation(
-    async (config, context) => {
+  const launchSpy = vi
+    .spyOn(nativeClient, "createSession")
+    .mockImplementation(async (config, context) => {
       launchContexts.push(context);
       return createSession(config, context);
+    });
+  const bridgeSpy = vi.spyOn(OpenCodeBridge.prototype, "setManifestCatalogFactory");
+  const daemon = await createPaseoDaemon(
+    {
+      listen: "127.0.0.1:0",
+      paseoHome,
+      staticDir,
+      agentStoragePath: path.join(paseoHome, "agents"),
+      corsAllowedOrigins: [],
+      hostnames: [],
+      relayEnabled: false,
+      mcpEnabled: true,
+      mcpDebug: false,
+      tools: { enabled: true, groups: normalizeDaemonToolGroups() },
+      providerOverrides: { codex: { paseoTools: { disabledTools: ["list_agents"] } } },
+      agentClients: clients,
+      appBaseUrl: "https://app.paseo.sh",
+    },
+    pino({ level: "silent" }),
+    {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
     },
   );
-  const bridgeSpy = vi.spyOn(OpenCodeBridge.prototype, "setManifestCatalogFactory");
-  const daemon = await createPaseoDaemon({
-    listen: "127.0.0.1:0",
-    paseoHome,
-    staticDir,
-    agentStoragePath: path.join(paseoHome, "agents"),
-    corsAllowedOrigins: [],
-    hostnames: [],
-    relayEnabled: false,
-    mcpEnabled: true,
-    mcpDebug: false,
-    tools: { enabled: true, groups: normalizeDaemonToolGroups() },
-    providerOverrides: { codex: { paseoTools: { disabledTools: ["list_agents"] } } },
-    agentClients: clients,
-    appBaseUrl: "https://app.paseo.sh",
-  }, pino({ level: "silent" }), {
-    builtinPlugins: new BuiltinPluginLoader(undefined, []),
-    lazyTerminalWorker: true,
-  });
   let client: DaemonClient | undefined;
   try {
     await daemon.start();
@@ -63,7 +67,7 @@ test("bootstrap applies provider policy and live tool groups to native catalogs 
         headers: { authorization: `Bearer ${connection.token}` },
       });
       expect(response.status).toBe(200);
-      const manifest = await response.json() as { tools: Array<{ name: string }> };
+      const manifest = (await response.json()) as { tools: Array<{ name: string }> };
       return manifest.tools.map((tool) => tool.name);
     }
     async function launch() {

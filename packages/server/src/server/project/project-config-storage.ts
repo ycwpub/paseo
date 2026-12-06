@@ -279,7 +279,9 @@ export async function writeProjectConfigForProject(input: {
   }
 
   const targetRevision =
-    targetPath === current.configPath ? input.expectedRevision : await statPaseoConfigFile(targetPath);
+    targetPath === current.configPath
+      ? input.expectedRevision
+      : await statPaseoConfigFile(targetPath);
   const writeResult = await writePaseoConfigFileForEdit({
     configPath: targetPath,
     config: parsed.data,
@@ -293,7 +295,7 @@ export async function writeProjectConfigForProject(input: {
     }
   }
 
-  if (targetPath !== current.configPath && await stat(current.configPath).catch(() => null)) {
+  if (targetPath !== current.configPath && (await stat(current.configPath).catch(() => null))) {
     const sourceRevision = await statPaseoConfigFile(current.configPath);
     if (!paseoConfigRevisionsEqual(sourceRevision, input.expectedRevision)) {
       return {

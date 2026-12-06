@@ -96,9 +96,7 @@ afterEach(() => {
 });
 
 it("requires an explicit Explorer choice and rejects a closed target without choosing another chat", async () => {
-  const result = render(
-    <FilePreviewExtensions file={file} version="v1" htmlPanel />
-  );
+  const result = render(<FilePreviewExtensions file={file} version="v1" htmlPanel />);
   await result.findByTestId("target");
   expect(result.getByTestId("target").textContent).toBe("unselected");
   fireEvent.change(result.getByLabelText("反馈对话"), {
@@ -108,9 +106,7 @@ it("requires an explicit Explorer choice and rejects a closed target without cho
   const tabs = mocked.tabs;
   mocked.tabs = tabs.filter((tab) => tab.tabId !== "chat-b");
   try {
-    result.rerender(
-      <FilePreviewExtensions file={file} version="v1" htmlPanel />
-    );
+    result.rerender(<FilePreviewExtensions file={file} version="v1" htmlPanel />);
     expect(result.getByTestId("target").textContent).toBe("unselected");
   } finally {
     mocked.tabs = tabs;
@@ -120,9 +116,7 @@ it("requires an explicit Explorer choice and rejects a closed target without cho
 it.each(["serverId", "workspaceId", "panelRevision"] as const)(
   "resets an explicit target when %s changes",
   async (field) => {
-    const result = render(
-      <FilePreviewExtensions file={file} version="v1" htmlPanel />
-    );
+    const result = render(<FilePreviewExtensions file={file} version="v1" htmlPanel />);
     await result.findByTestId("target");
     fireEvent.change(result.getByLabelText("反馈对话"), {
       target: { value: "chat-a" },
@@ -131,17 +125,11 @@ it.each(["serverId", "workspaceId", "panelRevision"] as const)(
     if (field === "serverId") mocked.pane.serverId = "host-b";
     if (field === "workspaceId") mocked.pane.workspaceId = "workspace-b";
     if (field === "panelRevision") mocked.pane.panelRevision = 2;
-    result.rerender(
-      <FilePreviewExtensions file={file} version="v1" htmlPanel />
-    );
+    result.rerender(<FilePreviewExtensions file={file} version="v1" htmlPanel />);
     expect(result.getByTestId("target").textContent).toBe("unselected");
     if (field === "serverId") {
-      expect(result.getByLabelText("反馈对话").textContent).toContain(
-        "foreign-agent"
-      );
-      expect(result.getByLabelText("反馈对话").textContent).not.toContain(
-        "agent-a"
-      );
+      expect(result.getByLabelText("反馈对话").textContent).toContain("foreign-agent");
+      expect(result.getByLabelText("反馈对话").textContent).not.toContain("agent-a");
     }
-  }
+  },
 );

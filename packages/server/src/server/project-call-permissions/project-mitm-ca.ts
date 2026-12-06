@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createPrivateKey, generateKeyPair, randomUUID, sign } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import tls from "node:tls";
@@ -106,23 +106,23 @@ const MITM_CA_COMMON_NAME = "Paseo Project MITM CA";
  * 写入系统钥匙串需要管理员权限；失败时返回 false（Node/curl/git 仍通过环境变量
  * 注入信任，仅 Go 等钥匙串客户端无法覆盖）。非 macOS 平台直接返回 true。
  */
-export function installMitmCaToMacSystemKeychain(certPath: string): boolean {
+export async function installMitmCaToMacSystemKeychain(certPath: string): Promise<boolean> {
   if (process.platform !== "darwin") return true;
   try {
-    execFileSync(
+    await promisify(execFile)(
       "/usr/bin/security",
       ["find-certificate", "-c", MITM_CA_COMMON_NAME, "-a", MAC_SYSTEM_KEYCHAIN],
-      { stdio: "ignore" },
+      {},
     );
     return true; // 已安装，跳过。
   } catch {
     // 未安装，继续添加。
   }
   try {
-    execFileSync(
+    await promisify(execFile)(
       "/usr/bin/security",
       ["add-trusted-cert", "-d", "-r", "trustRoot", "-k", MAC_SYSTEM_KEYCHAIN, certPath],
-      { stdio: "ignore" },
+      {},
     );
     return true;
   } catch {
@@ -137,10 +137,10 @@ export function httpsInspectionCaEnvironment(
   return Object.fromEntries(CA_BUNDLE_ENV_KEYS.map((key) => [key, trust.bundlePath]));
 }
 
-function readConfiguredRoots(configuredPath: string): string[] {
+async function readConfiguredRoots(configuredPath: string): Promise<string[]> {
   try {
     return (
-      readFileSync(configuredPath, "utf8").match(
+      (await readFile(configuredPath, "utf8")).match(
         /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/gu,
       ) ?? []
     );
@@ -150,7 +150,7 @@ function readConfiguredRoots(configuredPath: string): string[] {
   }
 }
 
-function writeInspectionTrustBundle(bundlePath: string, certPem: string): void {
+async function writeInspectionTrustBundle(bundlePath: string, certPem: string): Promise<void> {
   // The supported desktop runtime exposes this API; older Node versions only expose bundled roots.
   const { getCACertificates } = tls as typeof tls & {
     getCACertificates?: (type: "default" | "system") => readonly string[];
@@ -170,15 +170,15 @@ function writeInspectionTrustBundle(bundlePath: string, certPem: string): void {
       certPem,
       ...(getCACertificates?.("default") ?? tls.rootCertificates),
       ...(getCACertificates?.("system") ?? []),
-      ...[...configuredPaths].flatMap(readConfiguredRoots),
+      ...(await Promise.all([...configuredPaths].map(readConfiguredRoots))).flat(),
     ].map((pem) => pem.trim()),
   );
   const tempPath = `${bundlePath}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(tempPath, `${[...roots].join("\n")}\n`, { mode: 0o600, flag: "wx" });
-    renameSync(tempPath, bundlePath);
+    await writeFile(tempPath, `${[...roots].join("\n")}\n`, { mode: 0o600, flag: "wx" });
+    await rename(tempPath, bundlePath);
   } finally {
-    rmSync(tempPath, { force: true });
+    await rm(tempPath, { force: true });
   }
 }
 
@@ -186,10 +186,13 @@ function writeInspectionTrustBundle(bundlePath: string, certPem: string): void {
  * 生成一个自签名根 CA，用于给代理动态签发「伪造的」目标主机叶子证书。
  * CA 必须持久化复用：daemon 重启后若换 CA，agent 已信任的旧 CA 会失效。
  */
-export function generateMitmCertificateAuthority(): MitmCertificateAuthority {
-  const keys = forge.pki.rsa.generateKeyPair(2048);
+export async function generateMitmCertificateAuthority(): Promise<MitmCertificateAuthority> {
+  const keys = await promisify(generateKeyPair)("rsa", { modulusLength: 2048 });
+  const publicKey = forge.pki.publicKeyFromPem(
+    keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+  );
   const cert = forge.pki.createCertificate();
-  cert.publicKey = keys.publicKey;
+  cert.publicKey = publicKey;
   cert.serialNumber = "01";
   const now = new Date();
   cert.validity.notBefore = now;
@@ -204,9 +207,9 @@ export function generateMitmCertificateAuthority(): MitmCertificateAuthority {
     { name: "basicConstraints", cA: true },
     { name: "keyUsage", keyCertSign: true, cRLSign: true, digitalSignature: true },
   ]);
-  cert.sign(keys.privateKey, forge.md.sha256.create());
+  await signCertificate(cert, keys.privateKey);
   return {
-    keyPem: forge.pki.privateKeyToPem(keys.privateKey),
+    keyPem: keys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
     certPem: forge.pki.certificateToPem(cert),
   };
 }
@@ -233,7 +236,6 @@ export function signMitmLeafCertificate(
 
 export function createAsyncMitmLeafSigner(ca: MitmCertificateAuthority) {
   const generate = promisify(generateKeyPair);
-  const signDer = promisify(sign);
   let caKey: ReturnType<typeof createPrivateKey> | undefined;
   let caCert: ReturnType<typeof forge.pki.certificateFromPem> | undefined;
   return async (host: string, isIpAddress: boolean): Promise<MitmLeafCertificate> => {
@@ -244,19 +246,26 @@ export function createAsyncMitmLeafSigner(ca: MitmCertificateAuthority) {
       keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
     );
     const cert = createLeafCertificate(caCert, publicKey, host, isIpAddress);
-    cert.signatureOid = cert.siginfo.algorithmOid = forge.pki.oids.sha256WithRSAEncryption!;
-    // Forge assembles the certificate; Node signs its DER payload off the event loop.
-    const sequence = forge.pki.certificateToAsn1(cert).value;
-    if (!Array.isArray(sequence) || !sequence[0]) throw new Error("Missing certificate payload");
-    cert.tbsCertificate = sequence[0];
-    const der = Buffer.from(forge.asn1.toDer(cert.tbsCertificate).getBytes(), "latin1");
-    cert.signature = (await signDer("sha256", der, caKey)).toString("latin1");
+    await signCertificate(cert, caKey);
     return {
       keyPem: keys.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
       certPem: forge.pki.certificateToPem(cert),
       expiresAt: cert.validity.notAfter.getTime(),
     };
   };
+}
+
+async function signCertificate(
+  cert: ReturnType<typeof forge.pki.createCertificate>,
+  key: ReturnType<typeof createPrivateKey>,
+): Promise<void> {
+  cert.signatureOid = cert.siginfo.algorithmOid = forge.pki.oids.sha256WithRSAEncryption!;
+  // Forge assembles the certificate; Node signs its DER payload off the event loop.
+  const sequence = forge.pki.certificateToAsn1(cert).value;
+  if (!Array.isArray(sequence) || !sequence[0]) throw new Error("Missing certificate payload");
+  cert.tbsCertificate = sequence[0];
+  const der = Buffer.from(forge.asn1.toDer(cert.tbsCertificate).getBytes(), "latin1");
+  cert.signature = (await promisify(sign)("sha256", der, key)).toString("latin1");
 }
 
 function createLeafCertificate(
@@ -296,25 +305,48 @@ function createLeafCertificate(
  * 加载或创建持久化的 MITM 根 CA。私钥与证书分开存储（私钥 0600），
  * 证书单独落盘为 agent 可信任的 PEM 文件。
  */
-export function loadOrCreateMitmCa(paseoHome: string): LoadedMitmCertificateAuthority {
+const pendingAuthorities = new Map<string, Promise<LoadedMitmCertificateAuthority>>();
+
+export function loadOrCreateMitmCa(paseoHome: string): Promise<LoadedMitmCertificateAuthority> {
+  const home = path.resolve(paseoHome);
+  const previous = pendingAuthorities.get(home) ?? Promise.resolve();
+  const result = previous.catch(() => undefined).then(() => loadMitmCa(home));
+  pendingAuthorities.set(home, result);
+  void result
+    .finally(() => {
+      if (pendingAuthorities.get(home) === result) pendingAuthorities.delete(home);
+    })
+    .catch(() => undefined);
+  return result;
+}
+
+async function loadMitmCa(paseoHome: string): Promise<LoadedMitmCertificateAuthority> {
   const certPath = resolveHttpsInspectionCaCertificatePath(paseoHome);
   const dir = path.dirname(certPath);
   const keyPath = path.join(dir, MITM_CA_KEY);
   const bundlePath = path.join(dir, MITM_TRUST_BUNDLE);
   let ca: MitmCertificateAuthority | undefined;
   try {
-    const certPem = readFileSync(certPath, "utf8");
-    const keyPem = readFileSync(keyPath, "utf8");
+    const certPem = await readFile(certPath, "utf8");
+    const keyPem = await readFile(keyPath, "utf8");
     if (certPem && keyPem) ca = { keyPem, certPem };
   } catch {
     // 首次运行：走生成分支。
   }
   if (!ca) {
-    ca = generateMitmCertificateAuthority();
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(keyPath, ca.keyPem, { mode: 0o600 });
-    writeFileSync(certPath, ca.certPem, { mode: 0o644 });
+    ca = await generateMitmCertificateAuthority();
+    await mkdir(dir, { recursive: true });
+    const temporaryKey = `${keyPath}.${randomUUID()}.tmp`;
+    const temporaryCert = `${certPath}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporaryKey, ca.keyPem, { mode: 0o600, flag: "wx" });
+      await writeFile(temporaryCert, ca.certPem, { mode: 0o644, flag: "wx" });
+      await rename(temporaryKey, keyPath);
+      await rename(temporaryCert, certPath);
+    } finally {
+      await Promise.all([rm(temporaryKey, { force: true }), rm(temporaryCert, { force: true })]);
+    }
   }
-  writeInspectionTrustBundle(bundlePath, ca.certPem);
+  await writeInspectionTrustBundle(bundlePath, ca.certPem);
   return { ca, certPath, bundlePath };
 }

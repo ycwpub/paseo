@@ -725,6 +725,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
   private readonly socketIdentities: Map<WebSocketLike, WebSocketConnectionIdentity> = new Map();
   private readonly clientAccessHistoryIds = new Map<WebSocketLike, string>();
+  private clientAccessOperations: Promise<unknown> = Promise.resolve();
   private readonly externalSessionsByKey: Map<string, TrustedSessionConnection> = new Map();
   private readonly pluginSocketIds = new WeakMap<WebSocketLike, string>();
   private readonly pluginSocketCleanup = new WeakMap<WebSocketLike, () => void>();
@@ -1103,7 +1104,9 @@ export class VoiceAssistantWebSocketServer {
     });
     const unsubscribeChange = this.daemonConfigStore.onChange((config) => {
       if (!config.clientAccess.requireApproval) {
-        this.acceptPendingClientAdmissions();
+        void this.acceptPendingClientAdmissions().catch((error) => {
+          this.logger.warn({ err: error }, "Failed to accept pending client admissions");
+        });
       }
       const transition = this.daemonConfigStore.getExternalProxyTransition();
       if (transition) {
@@ -1792,6 +1795,14 @@ export class VoiceAssistantWebSocketServer {
     }
 
     await Promise.all(cleanupPromises);
+    await this.clientAccessOperations;
+    await Promise.all(
+      Array.from(this.clientAccessHistoryIds.values(), (historyId) =>
+        this.clientAccessStore.endConnection(historyId),
+      ),
+    );
+    this.clientAccessHistoryIds.clear();
+    await this.clientAccessStore.close();
     this.providerSnapshotManager.destroy();
     this.checkoutDiffManager.dispose();
     await this.workspaceGitService.dispose();
@@ -2425,20 +2436,34 @@ export class VoiceAssistantWebSocketServer {
       }
       pending.admission = resolved.admission;
     }
+    const baseAdmission = pending.admission;
+    await this.runClientAccessOperation(() =>
+      this.completeHelloAdmission(ws, pending, message, clientId, baseAdmission, pluginId),
+    );
+  }
+
+  private async completeHelloAdmission(
+    ws: WebSocketLike,
+    pending: PendingConnection,
+    message: WSHelloMessage,
+    clientId: string,
+    baseAdmission: SessionAdmission,
+    pluginId?: string,
+  ): Promise<void> {
+    if (!this.isHelloSocketActive(ws, pending.identity)) return;
     const admission = message.sessionPermissions
       ? {
-          ...pending.admission,
-          permissions: pending.admission.permissions.filter((permission) =>
+          ...baseAdmission,
+          permissions: baseAdmission.permissions.filter((permission) =>
             message.sessionPermissions!.includes(permission),
           ),
         }
-      : pending.admission;
+      : baseAdmission;
     const clientHello: ClientHelloMessage = {
       ...message,
       clientId,
       clientType: message.clientType,
     };
-    this.clearPendingConnection(ws);
     pending.identity.clientId = clientId;
     if (message.appVersion) {
       pending.identity.appVersion = message.appVersion;
@@ -2448,6 +2473,7 @@ export class VoiceAssistantWebSocketServer {
       pending.identity.directUpgradeClientId &&
       pending.identity.directUpgradeClientId !== clientId
     ) {
+      this.clearPendingConnection(ws);
       pending.connectionLogger.warn(
         {
           expectedClientId: pending.identity.directUpgradeClientId,
@@ -2463,15 +2489,19 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
+    const approvedClient = await this.clientAccessStore.get(clientId);
+    if (!this.isHelloSocketActive(ws, pending.identity)) return;
     if (
       message.clientType !== "hub" &&
-      ((!pluginId && admission.authMethod !== "hub" && this.clientAccessStore.isPaused(clientId)) ||
-        (!pluginId &&
-          admission.authMethod !== "hub" &&
-          pending.identity.peer === "external" &&
-          this.daemonConfigStore.get().clientAccess.requireApproval &&
-          !this.clientAccessStore.isApproved(clientId)))
+      this.requiresClientApproval(
+        clientHello,
+        pending.identity,
+        admission,
+        approvedClient,
+        pluginId,
+      )
     ) {
+      this.clearPendingConnection(ws);
       this.pendingClientAdmissions.set(ws, {
         connectionLogger: pending.connectionLogger.child({ clientId }),
         identity: pending.identity,
@@ -2487,33 +2517,8 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    const approvedClient = this.clientAccessStore.get(clientId);
-    if (
-      message.clientType !== "hub" &&
-      pending.identity.peer === "external" &&
-      approvedClient &&
-      !approvedClient.paused
-    ) {
-      this.clientAccessStore.approve(
-        {
-          clientId,
-          clientName: message.clientName ?? approvedClient.clientName,
-          clientHostname:
-            resolveClientHostname(message.clientHostname, pending.identity.remoteAddress) ??
-            approvedClient.clientHostname,
-          clientType: message.clientType,
-          appVersion: message.appVersion ?? null,
-          remoteAddress: pending.identity.remoteAddress ?? approvedClient.remoteAddress,
-          remotePort: pending.identity.remotePort ?? approvedClient.remotePort,
-          transport: pending.identity.transport,
-          peer: pending.identity.peer,
-          requestedAt: approvedClient.requestedAt,
-        },
-        approvedClient.approvedAt,
-      );
-    }
-
-    this.acceptApprovedHello({
+    await this.refreshApprovedClient(clientHello, pending.identity, approvedClient);
+    await this.acceptApprovedHello({
       ws,
       message: clientHello,
       identity: pending.identity,
@@ -2521,6 +2526,53 @@ export class VoiceAssistantWebSocketServer {
       pluginId,
       admission,
     });
+  }
+
+  private requiresClientApproval(
+    hello: ClientHelloMessage,
+    identity: WebSocketConnectionIdentity,
+    admission: SessionAdmission,
+    approved: ApprovedClientAccessRecord | null,
+    pluginId?: string,
+  ): boolean {
+    if (hello.clientType === "hub" || pluginId || admission.authMethod === "hub") return false;
+    if (approved?.paused) return true;
+    return (
+      identity.peer === "external" &&
+      this.daemonConfigStore.get().clientAccess.requireApproval &&
+      approved?.paused !== false
+    );
+  }
+
+  private async refreshApprovedClient(
+    message: ClientHelloMessage,
+    identity: WebSocketConnectionIdentity,
+    approvedClient: ApprovedClientAccessRecord | null,
+  ): Promise<void> {
+    if (
+      message.clientType !== "hub" &&
+      identity.peer === "external" &&
+      approvedClient &&
+      !approvedClient.paused
+    ) {
+      await this.clientAccessStore.approve(
+        {
+          clientId: message.clientId,
+          clientName: message.clientName ?? approvedClient.clientName,
+          clientHostname:
+            resolveClientHostname(message.clientHostname, identity.remoteAddress) ??
+            approvedClient.clientHostname,
+          clientType: message.clientType,
+          appVersion: message.appVersion ?? null,
+          remoteAddress: identity.remoteAddress ?? approvedClient.remoteAddress,
+          remotePort: identity.remotePort ?? approvedClient.remotePort,
+          transport: identity.transport,
+          peer: identity.peer,
+          requestedAt: approvedClient.requestedAt,
+        },
+        approvedClient.approvedAt,
+      );
+    }
   }
 
   private async rejectHello(
@@ -2548,39 +2600,73 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  private runClientAccessOperation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.clientAccessOperations.then(operation);
+    this.clientAccessOperations = result.catch(() => {});
+    return result;
+  }
+
+  private isHelloSocketActive(ws: WebSocketLike, identity: WebSocketConnectionIdentity): boolean {
+    return (
+      this.connectionLifecycle !== "stopping" &&
+      ws.readyState === 1 &&
+      this.socketIdentities.get(ws) === identity
+    );
+  }
+
+  private async recordClientAccessHello(params: {
+    ws: WebSocketLike;
+    message: ClientHelloMessage;
+    identity: WebSocketConnectionIdentity;
+    pluginId?: string;
+  }): Promise<boolean> {
+    const { ws, message, identity, pluginId } = params;
+    if (!this.isHelloSocketActive(ws, identity)) return false;
+    if (pluginId || message.clientType === "hub") return true;
+    const clientId = message.clientId.trim();
+    if (!this.clientAccessHistoryIds.has(ws)) {
+      const historyId = await this.clientAccessStore.startConnection({
+        clientId,
+        clientName: message.clientName ?? null,
+        clientHostname: resolveClientHostname(message.clientHostname, identity.remoteAddress),
+        clientType: message.clientType,
+        appVersion: message.appVersion ?? null,
+        remoteAddress: identity.remoteAddress ?? null,
+        remotePort: identity.remotePort ?? null,
+        transport: identity.transport,
+        peer: identity.peer,
+      });
+      if (!this.isHelloSocketActive(ws, identity)) {
+        await this.clientAccessStore.endConnection(historyId);
+        return false;
+      }
+      this.clientAccessHistoryIds.set(ws, historyId);
+    }
+    const approved = await this.clientAccessStore.get(clientId);
+    if (!this.isHelloSocketActive(ws, identity)) return false;
+    if (approved) {
+      this.implicitlyAllowedClientAccess.delete(clientId);
+      await this.clientAccessStore.markConnected(clientId);
+    } else {
+      this.recordImplicitlyAllowedClientAccess(message, identity);
+    }
+    return this.isHelloSocketActive(ws, identity);
+  }
+
   // oxlint-disable-next-line complexity -- Resume and isolated plugin sessions share the audited handshake path.
-  private acceptApprovedHello(params: {
+  private async acceptApprovedHello(params: {
     ws: WebSocketLike;
     message: ClientHelloMessage;
     identity: WebSocketConnectionIdentity;
     connectionLogger: pino.Logger;
     pluginId?: string;
     admission: SessionAdmission;
-  }): void {
+  }): Promise<void> {
     const { ws, message, identity, connectionLogger: baseLogger, pluginId } = params;
     const clientId = message.clientId.trim();
-    if (!pluginId && message.clientType !== "hub" && !this.clientAccessHistoryIds.has(ws)) {
-      this.clientAccessHistoryIds.set(
-        ws,
-        this.clientAccessStore.startConnection({
-          clientId,
-          clientName: message.clientName ?? null,
-          clientHostname: resolveClientHostname(message.clientHostname, identity.remoteAddress),
-          clientType: message.clientType,
-          appVersion: message.appVersion ?? null,
-          remoteAddress: identity.remoteAddress ?? null,
-          remotePort: identity.remotePort ?? null,
-          transport: identity.transport,
-          peer: identity.peer,
-        }),
-      );
-    }
-    if (!pluginId && message.clientType !== "hub" && this.clientAccessStore.get(clientId)) {
-      this.implicitlyAllowedClientAccess.delete(clientId);
-      this.clientAccessStore.markConnected(clientId);
-    } else if (!pluginId) {
-      this.recordImplicitlyAllowedClientAccess(message, identity);
-    }
+    if (!(await this.recordClientAccessHello(params))) return;
+    this.clearPendingConnection(ws);
+    this.pendingClientAdmissions.delete(ws);
     if (
       !pluginId &&
       identity.transport === "direct" &&
@@ -3099,9 +3185,9 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
-  private listClientAccessEntries(): DaemonClientAccessEntry[] {
+  private async listClientAccessEntries(): Promise<DaemonClientAccessEntry[]> {
     const entries = new Map<string, DaemonClientAccessEntry>();
-    for (const approved of this.clientAccessStore.listApproved()) {
+    for (const approved of await this.clientAccessStore.listApproved()) {
       const connected = this.hasConnectedClient(approved.clientId);
       entries.set(approved.clientId, {
         ...approved,
@@ -3147,109 +3233,116 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
-  private approveClientAccess(clientIdInput: string): DaemonClientAccessEntry | null {
-    const clientId = clientIdInput.trim();
-    if (!clientId) return null;
-    const admissions = Array.from(this.pendingClientAdmissions.entries()).filter(
-      ([, pending]) => pending.hello.clientId.trim() === clientId,
-    );
-    const pending = admissions[0]?.[1];
-    let approved: ApprovedClientAccessRecord | undefined =
-      this.clientAccessStore.get(clientId) ?? undefined;
-    if (pending) {
-      approved = this.clientAccessStore.approve({
-        clientId,
-        clientName: pending.hello.clientName ?? null,
-        clientHostname: resolveClientHostname(
-          pending.hello.clientHostname,
-          pending.identity.remoteAddress,
-        ),
-        clientType: pending.hello.clientType,
-        appVersion: pending.hello.appVersion ?? null,
-        remoteAddress: pending.identity.remoteAddress ?? null,
-        remotePort: pending.identity.remotePort ?? null,
-        transport: pending.identity.transport,
-        peer: pending.identity.peer,
-        requestedAt: pending.requestedAt,
-      });
-      this.implicitlyAllowedClientAccess.delete(clientId);
-    }
-    if (!approved) return null;
+  private approveClientAccess(clientIdInput: string): Promise<DaemonClientAccessEntry | null> {
+    return this.runClientAccessOperation(async () => {
+      const clientId = clientIdInput.trim();
+      if (!clientId) return null;
+      const admissions = Array.from(this.pendingClientAdmissions.entries()).filter(
+        ([, pending]) => pending.hello.clientId.trim() === clientId,
+      );
+      const pending = admissions[0]?.[1];
+      let approved: ApprovedClientAccessRecord | undefined =
+        (await this.clientAccessStore.get(clientId)) ?? undefined;
+      if (pending) {
+        approved = await this.clientAccessStore.approve({
+          clientId,
+          clientName: pending.hello.clientName ?? null,
+          clientHostname: resolveClientHostname(
+            pending.hello.clientHostname,
+            pending.identity.remoteAddress,
+          ),
+          clientType: pending.hello.clientType,
+          appVersion: pending.hello.appVersion ?? null,
+          remoteAddress: pending.identity.remoteAddress ?? null,
+          remotePort: pending.identity.remotePort ?? null,
+          transport: pending.identity.transport,
+          peer: pending.identity.peer,
+          requestedAt: pending.requestedAt,
+        });
+        this.implicitlyAllowedClientAccess.delete(clientId);
+      }
+      if (!approved) return null;
 
-    for (const [socket, admission] of admissions) {
-      this.pendingClientAdmissions.delete(socket);
-      this.acceptApprovedHello({
-        ws: socket,
-        message: admission.hello,
-        identity: admission.identity,
-        connectionLogger: admission.connectionLogger,
-        admission: admission.admission,
-      });
-    }
-    return {
-      ...approved,
-      status: approved.paused ? "paused" : "approved",
-      connected: this.hasConnectedClient(clientId),
-    };
+      for (const [socket, admission] of admissions) {
+        await this.acceptApprovedHello({
+          ws: socket,
+          message: admission.hello,
+          identity: admission.identity,
+          connectionLogger: admission.connectionLogger,
+          admission: admission.admission,
+        });
+      }
+      return {
+        ...approved,
+        status: approved.paused ? "paused" : "approved",
+        connected: this.hasConnectedClient(clientId),
+      };
+    });
   }
 
   private setClientAccessPaused(
     clientIdInput: string,
     paused: boolean,
-  ): DaemonClientAccessEntry | null {
-    const clientId = clientIdInput.trim();
-    let updated = this.clientAccessStore.setPaused(clientId, paused);
-    if (!updated && paused) {
-      const allowed = this.implicitlyAllowedClientAccess.get(clientId);
-      if (allowed) {
-        const approved = this.clientAccessStore.approve({
-          clientId: allowed.clientId,
-          clientName: allowed.clientName,
-          clientHostname: allowed.clientHostname,
-          clientType: allowed.clientType,
-          appVersion: allowed.appVersion,
-          remoteAddress: allowed.remoteAddress,
-          remotePort: allowed.remotePort,
-          transport: allowed.transport,
-          peer: allowed.peer,
-          requestedAt: allowed.requestedAt,
-          lastConnectedAt: allowed.lastConnectedAt,
-        });
-        this.implicitlyAllowedClientAccess.delete(clientId);
-        updated = this.clientAccessStore.setPaused(approved.clientId, true);
+  ): Promise<DaemonClientAccessEntry | null> {
+    return this.runClientAccessOperation(async () => {
+      const clientId = clientIdInput.trim();
+      let updated = await this.clientAccessStore.setPaused(clientId, paused);
+      if (!updated && paused) {
+        const allowed = this.implicitlyAllowedClientAccess.get(clientId);
+        if (allowed) {
+          updated = await this.clientAccessStore.approve(
+            {
+              clientId: allowed.clientId,
+              clientName: allowed.clientName,
+              clientHostname: allowed.clientHostname,
+              clientType: allowed.clientType,
+              appVersion: allowed.appVersion,
+              remoteAddress: allowed.remoteAddress,
+              remotePort: allowed.remotePort,
+              transport: allowed.transport,
+              peer: allowed.peer,
+              requestedAt: allowed.requestedAt,
+              lastConnectedAt: allowed.lastConnectedAt,
+            },
+            undefined,
+            true,
+          );
+          this.implicitlyAllowedClientAccess.delete(clientId);
+        }
       }
-    }
-    if (!updated) return null;
-    if (paused) {
-      setTimeout(() => void this.disconnectClientAccess(clientId), 0);
-    } else {
-      this.acceptPendingClientAdmissionsForClient(clientId);
-    }
-    return {
-      ...updated,
-      status: paused ? "paused" : "approved",
-      connected: !paused && this.hasConnectedClient(clientId),
-    };
+      if (!updated) return null;
+      if (paused) {
+        await this.disconnectClientAccess(clientId);
+      } else {
+        await this.acceptPendingClientAdmissionsForClient(clientId);
+      }
+      return {
+        ...updated,
+        status: paused ? "paused" : "approved",
+        connected: !paused && this.hasConnectedClient(clientId),
+      };
+    });
   }
 
-  private deleteClientAccess(clientIdInput: string): boolean {
-    const clientId = clientIdInput.trim();
-    if (!clientId) return false;
-    const hasPendingAdmission = Array.from(this.pendingClientAdmissions.values()).some(
-      (pending) => pending.hello.clientId.trim() === clientId,
-    );
-    const deletedImplicitlyAllowed = this.implicitlyAllowedClientAccess.delete(clientId);
-    const deleted = this.clientAccessStore.delete(clientId);
-    if (!deleted && !deletedImplicitlyAllowed && !hasPendingAdmission) return false;
-    setTimeout(() => void this.disconnectClientAccess(clientId), 0);
-    return true;
+  private deleteClientAccess(clientIdInput: string): Promise<boolean> {
+    return this.runClientAccessOperation(async () => {
+      const clientId = clientIdInput.trim();
+      if (!clientId) return false;
+      const hasPendingAdmission = Array.from(this.pendingClientAdmissions.values()).some(
+        (pending) => pending.hello.clientId.trim() === clientId,
+      );
+      const deleted = await this.clientAccessStore.delete(clientId);
+      const deletedImplicitlyAllowed = this.implicitlyAllowedClientAccess.delete(clientId);
+      if (!deleted && !deletedImplicitlyAllowed && !hasPendingAdmission) return false;
+      await this.disconnectClientAccess(clientId);
+      return true;
+    });
   }
 
-  private acceptPendingClientAdmissionsForClient(clientId: string): void {
+  private async acceptPendingClientAdmissionsForClient(clientId: string): Promise<void> {
     for (const [socket, admission] of Array.from(this.pendingClientAdmissions.entries())) {
       if (admission.hello.clientId.trim() !== clientId) continue;
-      this.pendingClientAdmissions.delete(socket);
-      this.acceptApprovedHello({
+      await this.acceptApprovedHello({
         ws: socket,
         message: admission.hello,
         identity: admission.identity,
@@ -3283,18 +3376,19 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  private acceptPendingClientAdmissions(): void {
-    for (const [socket, admission] of Array.from(this.pendingClientAdmissions.entries())) {
-      if (this.clientAccessStore.isPaused(admission.hello.clientId)) continue;
-      this.pendingClientAdmissions.delete(socket);
-      this.acceptApprovedHello({
-        ws: socket,
-        message: admission.hello,
-        identity: admission.identity,
-        connectionLogger: admission.connectionLogger,
-        admission: admission.admission,
-      });
-    }
+  private acceptPendingClientAdmissions(): Promise<void> {
+    return this.runClientAccessOperation(async () => {
+      for (const [socket, admission] of Array.from(this.pendingClientAdmissions.entries())) {
+        if (await this.clientAccessStore.isPaused(admission.hello.clientId)) continue;
+        await this.acceptApprovedHello({
+          ws: socket,
+          message: admission.hello,
+          identity: admission.identity,
+          connectionLogger: admission.connectionLogger,
+          admission: admission.admission,
+        });
+      }
+    });
   }
 
   private broadcastCapabilitiesUpdate(): void {
@@ -3436,8 +3530,8 @@ export class VoiceAssistantWebSocketServer {
     const identity = this.socketIdentities.get(ws);
     const clientAccessHistoryId = this.clientAccessHistoryIds.get(ws);
     if (clientAccessHistoryId) {
-      this.clientAccessStore.endConnection(clientAccessHistoryId);
       this.clientAccessHistoryIds.delete(ws);
+      await this.clientAccessStore.endConnection(clientAccessHistoryId);
     }
     const identityFields = identity ? toConnectionLogFields(identity) : {};
     const pending = this.clearPendingConnection(ws);
@@ -3910,11 +4004,11 @@ export class VoiceAssistantWebSocketServer {
     return this.connectionLifecycle !== "starting" || this.pluginSocketIds.has(ws);
   }
 
-  private dispatchClientAccessMessage(
+  private async dispatchClientAccessMessage(
     ws: WebSocketLike,
     activeConnection: TrustedSessionConnection,
     message: SessionInboundMessage,
-  ): boolean {
+  ): Promise<boolean> {
     if (message.type === "daemon.client_access.list.request") {
       this.sendToClient(
         ws,
@@ -3922,8 +4016,8 @@ export class VoiceAssistantWebSocketServer {
           type: "daemon.client_access.list.response",
           payload: {
             requestId: message.requestId,
-            clients: this.listClientAccessEntries(),
-            history: this.clientAccessStore.listHistory(),
+            clients: await this.listClientAccessEntries(),
+            history: await this.clientAccessStore.listHistory(),
             historyRetentionDays: CLIENT_ACCESS_HISTORY_RETENTION_DAYS,
           },
         }),
@@ -3932,7 +4026,7 @@ export class VoiceAssistantWebSocketServer {
     }
 
     if (message.type === "daemon.client_access.approve.request") {
-      const client = this.approveClientAccess(message.clientId);
+      const client = await this.approveClientAccess(message.clientId);
       this.sendToClient(
         ws,
         wrapSessionMessage({
@@ -3953,7 +4047,7 @@ export class VoiceAssistantWebSocketServer {
       const isPausingCurrentClient = message.paused && activeConnection.clientId === clientId;
       const client = isPausingCurrentClient
         ? null
-        : this.setClientAccessPaused(clientId, message.paused);
+        : await this.setClientAccessPaused(clientId, message.paused);
       let error: string | null = null;
       if (isPausingCurrentClient) {
         error = "不能暂停当前客户端";
@@ -3978,7 +4072,7 @@ export class VoiceAssistantWebSocketServer {
     if (message.type === "daemon.client_access.delete.request") {
       const clientId = message.clientId.trim();
       const isCurrentClient = activeConnection.clientId === clientId;
-      const success = isCurrentClient ? false : this.deleteClientAccess(clientId);
+      const success = isCurrentClient ? false : await this.deleteClientAccess(clientId);
       let error: string | null = null;
       if (isCurrentClient) {
         error = "不能删除当前客户端";
@@ -4002,7 +4096,7 @@ export class VoiceAssistantWebSocketServer {
 
     if (message.type === "daemon.client_access.history.delete.request") {
       const historyId = message.historyId.trim();
-      const success = this.clientAccessStore.deleteHistory(historyId);
+      const success = await this.clientAccessStore.deleteHistory(historyId);
       this.sendToClient(
         ws,
         wrapSessionMessage({
@@ -4067,7 +4161,7 @@ export class VoiceAssistantWebSocketServer {
     if (
       activeConnection.kind === "trusted" &&
       activeConnection.session.allowsInbound(message.message) &&
-      this.dispatchClientAccessMessage(ws, activeConnection, message.message)
+      (await this.dispatchClientAccessMessage(ws, activeConnection, message.message))
     ) {
       return;
     }

@@ -28,8 +28,8 @@ describe("MemorySession", () => {
     let current = state(false);
     let requestedSelection: PaseoMemorySyncSelection | undefined;
     const controller: MemoryController = {
-      getState: () => current,
-      getSyncSnapshot: (selection) => {
+      getState: async () => current,
+      getSyncSnapshot: async (selection) => {
         requestedSelection = selection;
         return {
           version: 1,
@@ -43,12 +43,12 @@ describe("MemorySession", () => {
           scopePolicies: [],
         };
       },
-      mergeSyncSnapshot: () => current,
-      update: (input) => {
+      mergeSyncSnapshot: async () => current,
+      update: async (input) => {
         current = { ...current, settings: input.settings ?? current.settings };
         return current;
       },
-      clear: () => current,
+      clear: async () => current,
     };
     const messages: unknown[] = [];
     const session = new MemorySession({

@@ -77,7 +77,10 @@ interface DoubaoClientOptions {
   runtimeSettings?: ProviderRuntimeSettings;
 }
 
-async function validateConfig(config: AgentSessionConfig, context?: AgentLaunchContext): Promise<void> {
+async function validateConfig(
+  config: AgentSessionConfig,
+  context?: AgentLaunchContext,
+): Promise<void> {
   if (context?.managedDelegatedEgress || context?.managedModel) {
     throw new Error("Doubao does not support managed Project execution or tool auditing");
   }

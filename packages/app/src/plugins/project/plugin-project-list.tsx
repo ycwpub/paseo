@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Plus, RefreshCw } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
@@ -27,7 +28,8 @@ function PluginProjectListItem({
     [selected],
   );
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       style={itemStyle}
@@ -44,7 +46,7 @@ function PluginProjectListItem({
         {project.state.defaultAgent?.provider} · {project.state.defaultAgent?.model}
       </Text>
       <Text style={styles.itemTime}>{formatTimeAgo(new Date(project.state.updatedAt))}</Text>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -110,6 +112,7 @@ export function PluginProjectList({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   sidebar: {
     width: 244,
     flexShrink: 0,

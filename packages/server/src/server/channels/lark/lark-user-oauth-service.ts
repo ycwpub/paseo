@@ -209,13 +209,13 @@ export class LarkUserOAuthService {
     };
   }
 
-  startAuthorization(
+  async startAuthorization(
     appId: string,
     redirectUri: string,
-  ): {
+  ): Promise<{
     authorizationUrl: string;
     state: string;
-  } {
+  }> {
     const config = this.requireConfig(appId);
     const parsedRedirectUri = new URL(redirectUri.trim());
     if (!["http:", "https:"].includes(parsedRedirectUri.protocol)) {
@@ -224,8 +224,8 @@ export class LarkUserOAuthService {
     const normalizedAppId = appId.trim();
     const normalizedRedirectUri = parsedRedirectUri.toString();
     const state = randomUUID();
-    this.deletePendingAuthorizationsForApp(normalizedAppId);
-    this.setPendingAuthorization(state, {
+    await this.deletePendingAuthorizationsForApp(normalizedAppId);
+    await this.setPendingAuthorization(state, {
       appId: normalizedAppId,
       redirectUri: normalizedRedirectUri,
       expiresAt: Date.now() + AUTHORIZATION_STATE_TTL_MS,
@@ -251,7 +251,7 @@ export class LarkUserOAuthService {
     const normalizedAppId = appId.trim();
     const pending = this.pending.get(state);
     if (!pending || pending.appId !== normalizedAppId || pending.expiresAt <= Date.now()) {
-      this.deletePendingAuthorization(state);
+      await this.deletePendingAuthorization(state);
       throw new Error("飞书 OAuth 授权状态无效或已过期，请重新发起授权");
     }
     const { code, callbackState } = parseCodeAndState(codeOrCallbackUrl);
@@ -259,7 +259,7 @@ export class LarkUserOAuthService {
     if (callbackState && callbackState !== state) {
       throw new Error("飞书 OAuth 回调 state 不匹配");
     }
-    this.deletePendingAuthorization(state);
+    await this.deletePendingAuthorization(state);
 
     const config = this.requireConfig(normalizedAppId);
     const token = await this.gateway.exchangeAuthorizationCode({
@@ -275,7 +275,7 @@ export class LarkUserOAuthService {
       config,
       accessToken: token.accessToken,
     });
-    this.store.set({
+    await this.store.set({
       appId: normalizedAppId,
       userAccessToken: token.accessToken,
       refreshToken: token.refreshToken,
@@ -299,14 +299,14 @@ export class LarkUserOAuthService {
   ): Promise<LarkUserOAuthStatus> {
     const pending = this.pending.get(state);
     if (!pending || pending.expiresAt <= Date.now()) {
-      this.deletePendingAuthorization(state);
+      await this.deletePendingAuthorization(state);
       throw new Error("飞书 OAuth 授权状态无效或已过期，请重新发起授权");
     }
     return this.completeAuthorization(pending.appId, codeOrCallbackUrl, state);
   }
 
-  discardAuthorization(state: string): void {
-    this.deletePendingAuthorization(state);
+  async discardAuthorization(state: string): Promise<void> {
+    await this.deletePendingAuthorization(state);
   }
 
   hasPendingAuthorization(state: string): boolean {
@@ -314,12 +314,12 @@ export class LarkUserOAuthService {
     return Boolean(pending && pending.expiresAt > Date.now());
   }
 
-  storeAuthorizationCallback(input: {
+  async storeAuthorizationCallback(input: {
     state: string;
     code?: string | null;
     error?: string | null;
-  }): void {
-    this.store.setAuthorizationCallback({
+  }): Promise<void> {
+    await this.store.setAuthorizationCallback({
       state: input.state.trim(),
       code: input.code?.trim() || null,
       error: input.error?.trim() || null,
@@ -327,40 +327,43 @@ export class LarkUserOAuthService {
     });
   }
 
-  consumeAuthorizationCallback(state: string): {
+  async consumeAuthorizationCallback(state: string): Promise<{
     code: string | null;
     error: string | null;
-  } | null {
-    const callback = this.store.consumeAuthorizationCallback(state);
+  } | null> {
+    const callback = await this.store.consumeAuthorizationCallback(state);
     if (!callback || callback.expiresAt <= Date.now()) return null;
     return { code: callback.code, error: callback.error };
   }
 
-  private setPendingAuthorization(state: string, authorization: PendingAuthorization): void {
+  private async setPendingAuthorization(
+    state: string,
+    authorization: PendingAuthorization,
+  ): Promise<void> {
     this.pending.set(state, authorization);
-    this.store.setPendingAuthorization({
+    await this.store.setPendingAuthorization({
       state,
       ...authorization,
     } satisfies StoredLarkPendingAuthorization);
   }
 
-  private deletePendingAuthorization(state: string): void {
+  private async deletePendingAuthorization(state: string): Promise<void> {
     this.pending.delete(state);
-    this.store.deletePendingAuthorization(state);
+    await this.store.deletePendingAuthorization(state);
   }
 
-  private deletePendingAuthorizationsForApp(appId: string): void {
+  private async deletePendingAuthorizationsForApp(appId: string): Promise<void> {
     for (const [state, authorization] of this.pending) {
       if (authorization.appId === appId) {
         this.pending.delete(state);
       }
     }
-    this.store.deletePendingAuthorizationsForApp(appId);
+    await this.store.deletePendingAuthorizationsForApp(appId);
   }
 
-  disconnect(appId: string): LarkUserOAuthStatus {
+  async disconnect(appId: string): Promise<LarkUserOAuthStatus> {
     const normalizedAppId = appId.trim();
-    this.store.delete(normalizedAppId);
+    await this.store.delete(normalizedAppId);
     return this.getStatus(normalizedAppId);
   }
 
@@ -398,7 +401,7 @@ export class LarkUserOAuthService {
       if (!credential) {
         throw new LarkUserAuthorizationRequiredError(normalizedAppId);
       }
-      this.store.set({
+      await this.store.set({
         ...credential,
         openId: user.openId?.trim() || credential.openId,
         email: user.email?.trim() || credential.email,
@@ -413,7 +416,7 @@ export class LarkUserOAuthService {
       if (!isDefinitiveUserOAuthFailure(error)) {
         throw new LarkUserOAuthTemporaryError(toUserOAuthFailureMessage(error), { cause: error });
       }
-      this.store.delete(normalizedAppId);
+      await this.store.delete(normalizedAppId);
       throw new LarkUserAuthorizationRequiredError(normalizedAppId, { cause: error });
     }
   }
@@ -426,7 +429,7 @@ export class LarkUserOAuthService {
       credential.refreshTokenExpiresAt &&
       Date.parse(credential.refreshTokenExpiresAt) <= Date.now()
     ) {
-      this.store.delete(credential.appId);
+      await this.store.delete(credential.appId);
       throw new LarkUserAuthorizationRequiredError(credential.appId);
     }
     try {
@@ -443,7 +446,7 @@ export class LarkUserOAuthService {
       if (!hasRequiredScopes(refreshedScope, requiredScopes)) {
         throw new Error("飞书刷新后的用户授权缺少当前操作所需权限");
       }
-      this.store.set({
+      await this.store.set({
         ...credential,
         userAccessToken: token.accessToken,
         refreshToken: token.refreshToken ?? credential.refreshToken,
@@ -459,7 +462,7 @@ export class LarkUserOAuthService {
       if (!isDefinitiveUserOAuthFailure(error)) {
         throw new LarkUserOAuthTemporaryError(toUserOAuthFailureMessage(error), { cause: error });
       }
-      this.store.delete(credential.appId);
+      await this.store.delete(credential.appId);
       throw new LarkUserAuthorizationRequiredError(credential.appId, { cause: error });
     }
   }

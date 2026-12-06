@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { AsyncQueue, pathExists, ensurePrivateDirectoryAsync } from "./async-io.js";
+import { readFile, readdir, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
@@ -6,11 +7,7 @@ import {
   type PluginAppDefinition,
   type PluginAppState,
 } from "@getpaseo/protocol/messages";
-import {
-  ensurePrivateDirectory,
-  ensurePrivateFile,
-  writePrivateFileAtomicSync,
-} from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
 import { renderPluginAppHtml } from "./plugin-app-html-export.js";
 
 function safeSegment(value: string, label: string): string {
@@ -22,107 +19,119 @@ function safeSegment(value: string, label: string): string {
 }
 
 export class PluginAppStore {
+  private readonly operations = new AsyncQueue();
+
   constructor(private readonly root: string) {}
 
-  get(
+  async get(
     pluginId: string,
     definition: PluginAppDefinition,
     projectId: string,
     now = new Date().toISOString(),
-  ): PluginAppState {
-    const filePath = this.filePath(pluginId, definition.id, projectId);
-    if (!existsSync(filePath)) {
-      return PluginAppStateSchema.parse({
-        pluginId,
-        appId: definition.id,
-        projectId,
-        defaultAgent: null,
-        category: definition.category,
-        name: definition.initialDocument?.title,
-        knowledge: "",
-        data: {},
-        document: definition.initialDocument ?? null,
-        conversation: [],
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-    ensurePrivateFile(filePath);
-    const state = PluginAppStateSchema.parse(JSON.parse(readFileSync(filePath, "utf8")) as unknown);
-    if (
-      state.pluginId !== pluginId ||
-      state.appId !== definition.id ||
-      state.projectId !== projectId
-    ) {
-      throw new Error(
-        `Stored plugin app identity does not match ${pluginId}/${definition.id}/${projectId}`,
+  ): Promise<PluginAppState> {
+    return this.operations.run(async () => {
+      const filePath = this.filePath(pluginId, definition.id, projectId);
+      if (!(await pathExists(filePath))) {
+        return PluginAppStateSchema.parse({
+          pluginId,
+          appId: definition.id,
+          projectId,
+          defaultAgent: null,
+          category: definition.category,
+          name: definition.initialDocument?.title,
+          knowledge: "",
+          data: {},
+          document: definition.initialDocument ?? null,
+          conversation: [],
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      await ensurePrivateFileAsync(filePath);
+      const state = PluginAppStateSchema.parse(
+        JSON.parse(await readFile(filePath, "utf8")) as unknown,
       );
-    }
-    return state;
+      if (
+        state.pluginId !== pluginId ||
+        state.appId !== definition.id ||
+        state.projectId !== projectId
+      ) {
+        throw new Error(
+          `Stored plugin app identity does not match ${pluginId}/${definition.id}/${projectId}`,
+        );
+      }
+      return state;
+    });
   }
 
-  save(state: PluginAppState): PluginAppState {
-    const parsed = PluginAppStateSchema.parse(state);
-    if (!parsed.projectId) {
-      throw new Error("Project-scoped plugin app state requires projectId");
-    }
-    const filePath = this.filePath(parsed.pluginId, parsed.appId, parsed.projectId);
-    const htmlPath = parsed.document
-      ? this.htmlPath(parsed.pluginId, parsed.appId, parsed.projectId)
-      : undefined;
-    const persisted = PluginAppStateSchema.parse({ ...parsed, htmlPath });
-    ensurePrivateDirectory(path.dirname(filePath));
-    if (persisted.document && htmlPath) {
-      writePrivateFileAtomicSync(htmlPath, renderPluginAppHtml(persisted.document));
-    }
-    writePrivateFileAtomicSync(filePath, JSON.stringify(persisted, null, 2));
-    return persisted;
+  async save(state: PluginAppState): Promise<PluginAppState> {
+    return this.operations.run(async () => {
+      const parsed = PluginAppStateSchema.parse(state);
+      if (!parsed.projectId) {
+        throw new Error("Project-scoped plugin app state requires projectId");
+      }
+      const filePath = this.filePath(parsed.pluginId, parsed.appId, parsed.projectId);
+      const htmlPath = parsed.document
+        ? this.htmlPath(parsed.pluginId, parsed.appId, parsed.projectId)
+        : undefined;
+      const persisted = PluginAppStateSchema.parse({ ...parsed, htmlPath });
+      await ensurePrivateDirectoryAsync(path.dirname(filePath));
+      if (persisted.document && htmlPath) {
+        await writePrivateFileAtomic(htmlPath, renderPluginAppHtml(persisted.document));
+      }
+      await writePrivateFileAtomic(filePath, JSON.stringify(persisted, null, 2));
+      return persisted;
+    });
   }
 
-  getHtmlPreview(
+  async getHtmlPreview(
     pluginId: string,
     definition: PluginAppDefinition,
     projectId: string,
-  ): { html: string; htmlPath: string } | null {
-    const current = this.get(pluginId, definition, projectId);
+  ): Promise<{ html: string; htmlPath: string } | null> {
+    const current = await this.get(pluginId, definition, projectId);
     if (!current.document) return null;
-    const saved = this.save(current);
+    const saved = await this.save(current);
     if (!saved.htmlPath) return null;
-    ensurePrivateFile(saved.htmlPath);
+    await ensurePrivateFileAsync(saved.htmlPath);
     return {
-      html: readFileSync(saved.htmlPath, "utf8"),
+      html: await readFile(saved.htmlPath, "utf8"),
       htmlPath: saved.htmlPath,
     };
   }
 
-  list(pluginId: string, definition: PluginAppDefinition): PluginAppState[] {
-    const projectsRoot = this.projectsRoot(pluginId, definition.id);
-    if (!existsSync(projectsRoot)) return [];
-    const states: PluginAppState[] = [];
-    for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const filePath = path.join(projectsRoot, entry.name, "state.json");
-      if (!existsSync(filePath)) continue;
-      try {
-        ensurePrivateFile(filePath);
-        const state = PluginAppStateSchema.parse(
-          JSON.parse(readFileSync(filePath, "utf8")) as unknown,
-        );
-        if (state.pluginId === pluginId && state.appId === definition.id && state.projectId) {
-          states.push(state);
+  async list(pluginId: string, definition: PluginAppDefinition): Promise<PluginAppState[]> {
+    return this.operations.run(async () => {
+      const projectsRoot = this.projectsRoot(pluginId, definition.id);
+      if (!(await pathExists(projectsRoot))) return [];
+      const states: PluginAppState[] = [];
+      for (const entry of await readdir(projectsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const filePath = path.join(projectsRoot, entry.name, "state.json");
+        if (!(await pathExists(filePath))) continue;
+        try {
+          await ensurePrivateFileAsync(filePath);
+          const state = PluginAppStateSchema.parse(
+            JSON.parse(await readFile(filePath, "utf8")) as unknown,
+          );
+          if (state.pluginId === pluginId && state.appId === definition.id && state.projectId) {
+            states.push(state);
+          }
+        } catch {
+          // Ignore corrupt or stale entries so one project does not hide the rest.
         }
-      } catch {
-        // Ignore corrupt or stale entries so one project does not hide the rest.
       }
-    }
-    return states.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+      return states.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    });
   }
 
-  delete(pluginId: string, appId: string, projectId: string): boolean {
-    const projectRoot = path.dirname(this.filePath(pluginId, appId, projectId));
-    if (!existsSync(projectRoot)) return false;
-    rmSync(projectRoot, { recursive: true, force: true });
-    return true;
+  async delete(pluginId: string, appId: string, projectId: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      const projectRoot = path.dirname(this.filePath(pluginId, appId, projectId));
+      if (!(await pathExists(projectRoot))) return false;
+      await rm(projectRoot, { recursive: true, force: true });
+      return true;
+    });
   }
 
   private projectsRoot(pluginId: string, appId: string): string {

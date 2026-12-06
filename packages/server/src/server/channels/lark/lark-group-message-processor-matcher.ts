@@ -69,7 +69,7 @@ function isBotMessage(event: NormalizedLarkMessageEvent): boolean {
   return senderType === "app" || senderType === "bot";
 }
 
-export function matchLarkGroupMessageProcessor(input: {
+export async function matchLarkGroupMessageProcessor(input: {
   processor: LarkGroupMessageProcessor;
   event: NormalizedLarkMessageEvent;
   chatName: string | null;
@@ -77,19 +77,19 @@ export function matchLarkGroupMessageProcessor(input: {
   appId?: string | null;
   now?: Date;
   python?: LarkPythonPredicate;
-}): boolean {
+}): Promise<boolean> {
   if (
     !input.processor.enabled ||
     input.event.chatType?.trim().toLowerCase() === "p2p" ||
     (isBotMessage(input.event) && input.processor.audienceAllowRuleGroups === undefined) ||
     !isLarkMessageActiveTime(input.processor.activeTimeRanges ?? [], input.now ?? new Date()) ||
-    !getLarkGroupMessageProcessorAudience(input).passes
+    !(await getLarkGroupMessageProcessorAudience(input)).passes
   ) {
     return false;
   }
   const { allow, deny } = resolveMessageRuleLists(input.processor);
   const decision = resolveLarkMessageRuleDecision(
-    evaluateLarkMessageRules(
+    await evaluateLarkMessageRules(
       allow,
       deny,
       input.event.text,

@@ -144,7 +144,7 @@ describe("PluginHttpServiceManager", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    expect(manager.getJob(job.id)?.status).toBe("succeeded");
+    expect((await manager.getJob(job.id))?.status).toBe("succeeded");
     expect(memoryWriter.write).toHaveBeenCalledWith({
       pluginId: "demo-plugin",
       serviceName: "processor",
@@ -176,13 +176,13 @@ describe("PluginHttpServiceManager", () => {
     const job = await manager.submit("demo-plugin", "processor", {});
     for (
       let attempt = 0;
-      attempt < 50 && ["queued", "running"].includes(manager.getJob(job.id)?.status ?? "");
+      attempt < 50 && ["queued", "running"].includes((await manager.getJob(job.id))?.status ?? "");
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    expect(manager.getJob(job.id)?.status).toBe("failed");
+    expect((await manager.getJob(job.id))?.status).toBe("failed");
     expect(memoryWriter.write).not.toHaveBeenCalled();
   });
 
@@ -219,7 +219,7 @@ describe("PluginHttpServiceManager", () => {
     const job = await manager.submit("demo-plugin", "processor", { title: "旧标题" });
     for (
       let attempt = 0;
-      attempt < 50 && manager.getJob(job.id)?.status !== "running";
+      attempt < 50 && (await manager.getJob(job.id))?.status !== "running";
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -239,7 +239,7 @@ describe("PluginHttpServiceManager", () => {
     });
     for (
       let attempt = 0;
-      attempt < 50 && manager.getJob(job.id)?.status !== "succeeded";
+      attempt < 50 && (await manager.getJob(job.id))?.status !== "succeeded";
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -249,7 +249,7 @@ describe("PluginHttpServiceManager", () => {
       input: { title: "新标题" },
     });
     await expect(manager.deleteJob(job.id)).resolves.toBe(true);
-    expect(manager.getJob(job.id)).toBeNull();
+    expect(await manager.getJob(job.id)).toBeNull();
   });
 
   it("creates an editable draft and starts it only after explicit confirmation", async () => {
@@ -302,12 +302,12 @@ describe("PluginHttpServiceManager", () => {
 
     for (
       let attempt = 0;
-      attempt < 50 && manager.getJob(draft.id)?.status !== "succeeded";
+      attempt < 50 && (await manager.getJob(draft.id))?.status !== "succeeded";
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    expect(manager.getJob(draft.id)).toMatchObject({
+    expect(await manager.getJob(draft.id)).toMatchObject({
       status: "succeeded",
       workflowRunId: "workflow-run-draft",
       result: { data: { stage: "release" } },
@@ -447,14 +447,14 @@ describe("PluginHttpServiceManager", () => {
       },
     );
     expect(remove.status).toBe(200);
-    expect(manager.getJob(accepted.processId)).toBeNull();
+    expect(await manager.getJob(accepted.processId)).toBeNull();
 
     const retained = await manager.submit("demo-plugin", "project-1:listener-1:default", {
       question: "cleanup",
     });
     for (
       let attempt = 0;
-      attempt < 50 && manager.getJob(retained.id)?.status !== "succeeded";
+      attempt < 50 && (await manager.getJob(retained.id))?.status !== "succeeded";
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -530,7 +530,7 @@ describe("PluginHttpServiceManager", () => {
     });
     for (
       let attempt = 0;
-      attempt < 50 && manager.getJob(job.id)?.status !== "succeeded";
+      attempt < 50 && (await manager.getJob(job.id))?.status !== "succeeded";
       attempt += 1
     ) {
       await new Promise((resolve) => setTimeout(resolve, 10));

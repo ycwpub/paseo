@@ -11,8 +11,6 @@ import type {
 } from "../../../../server/dist/server/server/agent/agent-manager";
 import type { AgentStorage } from "../../../../server/dist/server/server/agent/agent-storage";
 import type { BoundCreateAgentCommand } from "../../../../server/dist/server/server/agent/create-agent/create";
-import type { AssistantStore } from "../../../../server/dist/server/server/assistants/assistant-store";
-import type { TeamStore } from "../../../../server/dist/server/server/team/team-store";
 import type { LarkChannelClientAdapter } from "../../../../server/dist/server/server/channels/lark/lark-client-adapter";
 import type { NormalizedLarkMessageEvent } from "../../../../server/dist/server/server/channels/lark/lark-message-format";
 import type { LarkChannelSessionRequest } from "../../../../server/dist/server/server/channels/lark/lark-channel-session";
@@ -23,7 +21,13 @@ import type { AgentMessageDelivery } from "../../../../server/dist/server/server
 // boundaries are doubles; the full app connects to the normal isolated daemon.
 export async function createLarkRelayQueueHarness(agentId: string) {
   const serverRoot = path.resolve(__dirname, "../../../../server/dist/server/server");
-  const [{ LarkChannelService }, { LarkChannelStore }, { LarkChannelSession }] = await Promise.all([
+  const [
+    { LarkChannelService },
+    { LarkChannelStore },
+    { LarkChannelSession },
+    { AssistantStore },
+    { TeamStore },
+  ] = await Promise.all([
     import(
       pathToFileURL(path.join(serverRoot, "channels/lark/lark-channel-service.js")).href
     ) as Promise<
@@ -39,11 +43,19 @@ export async function createLarkRelayQueueHarness(agentId: string) {
     ) as Promise<
       typeof import("../../../../server/dist/server/server/channels/lark/lark-channel-session")
     >,
+    import(pathToFileURL(path.join(serverRoot, "assistants/assistant-store.js")).href) as Promise<
+      typeof import("../../../../server/dist/server/server/assistants/assistant-store")
+    >,
+    import(pathToFileURL(path.join(serverRoot, "team/team-store.js")).href) as Promise<
+      typeof import("../../../../server/dist/server/server/team/team-store")
+    >,
   ]);
   const home = await mkdtemp(path.join(tmpdir(), "paseo-lark-queue-browser-"));
   const logger = pino({ level: "silent" });
-  const store = new LarkChannelStore({ paseoHome: home, logger });
-  const bot = store.configure({
+  const store = await LarkChannelStore.open({ paseoHome: home, logger });
+  const assistantStore = await AssistantStore.open({ paseoHome: home, logger });
+  const teamStore = await TeamStore.open({ paseoHome: home, logger, assistantStore });
+  const bot = await store.configure({
     appId: "cli_queue_fixture",
     appSecret: "fixture-secret",
     target: {
@@ -56,8 +68,8 @@ export async function createLarkRelayQueueHarness(agentId: string) {
       workspaceId: null,
     },
   });
-  store.setEnabled(bot.id, true);
-  const pairing = store.upsertPendingPairing(bot.id, {
+  await store.setEnabled(bot.id, true);
+  const pairing = await store.upsertPendingPairing(bot.id, {
     openId: "ou_queue_user",
     unionId: null,
     chatId: "oc_queue",
@@ -65,8 +77,9 @@ export async function createLarkRelayQueueHarness(agentId: string) {
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
-  const user = store.approvePairing(bot.id, pairing.code, new Date().toISOString())!;
-  store.recordThreadConversation(bot.id, {
+  const user = await store.approvePairing(bot.id, pairing.code, new Date().toISOString());
+  if (!user) throw new Error("Queue fixture pairing was not approved");
+  await store.recordThreadConversation(bot.id, {
     chatId: "oc_queue",
     threadId: "omt_queue",
     rootMessageId: "om_queue_root",
@@ -159,7 +172,8 @@ export async function createLarkRelayQueueHarness(agentId: string) {
       });
     },
   };
-  const service = new LarkChannelService({
+  const service = await LarkChannelService.open({
+    paseoHome: home,
     store,
     logger,
     agentManager: manager,
@@ -168,8 +182,8 @@ export async function createLarkRelayQueueHarness(agentId: string) {
     createAgent: (() => {
       throw new Error("Unexpected Agent creation");
     }) as unknown as BoundCreateAgentCommand,
-    assistantStore: { get: () => null } as unknown as AssistantStore,
-    teamStore: { get: () => null } as unknown as TeamStore,
+    assistantStore,
+    teamStore,
     userOAuthService: {
       getStatus: () => oauthStatus,
       verifyAuthorization: async () => oauthStatus,

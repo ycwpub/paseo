@@ -1,16 +1,10 @@
 import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import type {
-  ComposerAttachment,
-  UserComposerAttachment,
-} from "@/attachments/types";
+import type { ComposerAttachment, UserComposerAttachment } from "@/attachments/types";
 import { larkChannelQueryKey } from "@/data/lark-channel";
 import { useLarkChannelStatus } from "@/data/use-lark-channel-status";
-import {
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { useLarkRelayQueueEditor } from "./use-lark-relay-queue-editor";
 import type { QueuedMessageRowView } from "./queued-message-list";
@@ -28,17 +22,13 @@ interface Input extends Draft {
   disabled: boolean;
   setText: (text: string) => void;
   setAttachments: (attachments: UserComposerAttachment[]) => void;
-  suppressWorkspaceAttachments: (
-    attachments: readonly ComposerAttachment[]
-  ) => void;
+  suppressWorkspaceAttachments: (attachments: readonly ComposerAttachment[]) => void;
   resetWorkspaceAttachmentSuppression: () => void;
   focusInput: () => void;
 }
 
 export function larkRelayQueueRowId(botId: string, messageId: string) {
-  return `lark-relay-queued-message-${encodeURIComponent(
-    botId
-  )}:${encodeURIComponent(messageId)}`;
+  return `lark-relay-queued-message-${encodeURIComponent(botId)}:${encodeURIComponent(messageId)}`;
 }
 
 export function useLarkRelayQueueActions(input: Input) {
@@ -48,20 +38,16 @@ export function useLarkRelayQueueActions(input: Input) {
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supportsLark = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.serverInfo?.features?.larkChannel === true
+    (state) => state.sessions[serverId]?.serverInfo?.features?.larkChannel === true,
   );
   const supported = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.serverInfo?.features
-        ?.lark_relay_queue_actions === true
+    (state) => state.sessions[serverId]?.serverInfo?.features?.lark_relay_queue_actions === true,
   );
   const query = useLarkChannelStatus(serverId, supportsLark);
   const { editor, state } = useLarkRelayQueueEditor(serverId, agentId, {
     mutate: async (request) => {
       if (!supported) throw new Error(t("composer.queue.larkUpgrade"));
-      if (!client || !isConnected)
-        throw new Error(t("composer.queue.larkDisconnected"));
+      if (!client || !isConnected) throw new Error(t("composer.queue.larkDisconnected"));
       return client.mutateLarkRelayQueue(request);
     },
     readDraft: () => ({
@@ -87,7 +73,7 @@ export function useLarkRelayQueueActions(input: Input) {
       const remaining = Date.parse(expiry) - Date.now();
       const timer = setTimeout(
         renew,
-        Number.isFinite(remaining) ? Math.max(1000, remaining / 2) : 1000
+        Number.isFinite(remaining) ? Math.max(1000, remaining / 2) : 1000,
       );
       return () => clearTimeout(timer);
     },
@@ -97,11 +83,9 @@ export function useLarkRelayQueueActions(input: Input) {
   const messages = useMemo(
     () =>
       supportsLark
-        ? (query.data?.queuedMessages ?? []).filter(
-            (message) => message.agentId === agentId
-          )
+        ? (query.data?.queuedMessages ?? []).filter((message) => message.agentId === agentId)
         : [],
-    [agentId, query.data?.queuedMessages, supportsLark]
+    [agentId, query.data?.queuedMessages, supportsLark],
   );
   const rows = useMemo(
     () =>
@@ -111,7 +95,7 @@ export function useLarkRelayQueueActions(input: Input) {
         testID: larkRelayQueueRowId(message.botId, message.messageId),
         sourceLabel: t("composer.queue.larkPending"),
       })),
-    [messages, t]
+    [messages, t],
   );
   const disabled =
     !isConnected ||
@@ -120,17 +104,14 @@ export function useLarkRelayQueueActions(input: Input) {
     state.pending ||
     state.editing !== null ||
     messages.some((message) => message.editing);
-  const find = useCallback(
-    (id: string) => rows.find((row) => row.id === id),
-    [rows]
-  );
+  const find = useCallback((id: string) => rows.find((row) => row.id === id), [rows]);
   const onEdit = useCallback(
     (id: string) => {
       if (disabled) return;
       const message = find(id);
       if (message) void editor.begin(message);
     },
-    [disabled, editor, find]
+    [disabled, editor, find],
   );
   const onRemove = useCallback(
     (id: string) => {
@@ -143,7 +124,7 @@ export function useLarkRelayQueueActions(input: Input) {
           messageId: message.messageId,
         });
     },
-    [disabled, editor, find]
+    [disabled, editor, find],
   );
   const onSteer = useCallback(
     async (id: string) => {
@@ -156,7 +137,7 @@ export function useLarkRelayQueueActions(input: Input) {
           messageId: message.messageId,
         });
     },
-    [disabled, editor, find]
+    [disabled, editor, find],
   );
   const onReorder = useCallback(
     (ordered: readonly QueuedMessageRowView[]) => {
@@ -173,7 +154,7 @@ export function useLarkRelayQueueActions(input: Input) {
         order: next.map(({ botId, messageId }) => ({ botId, messageId })),
       });
     },
-    [disabled, editor, find, rows]
+    [disabled, editor, find, rows],
   );
   const onMove = useCallback(
     (id: string, direction: "up" | "down") => {
@@ -184,7 +165,7 @@ export function useLarkRelayQueueActions(input: Input) {
       [next[index], next[target]] = [next[target]!, next[index]!];
       onReorder(next);
     },
-    [onReorder, rows]
+    [onReorder, rows],
   );
   const cancel = useCallback(() => {
     void editor.cancel();
@@ -195,7 +176,7 @@ export function useLarkRelayQueueActions(input: Input) {
       void editor.submit(text);
       return true;
     },
-    [editor]
+    [editor],
   );
   return {
     messages: rows,

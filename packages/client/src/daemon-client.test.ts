@@ -6092,115 +6092,121 @@ test("requests branch suggestions via RPC", async () => {
   });
 });
 
-test.each([undefined, "project-config-owner"])("reads project config via correlated RPC (projectId=%s)", async (projectId) => {
-  const logger = createMockLogger();
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger,
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
+test.each([undefined, "project-config-owner"])(
+  "reads project config via correlated RPC (projectId=%s)",
+  async (projectId) => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
 
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
 
-  const promise = client.readProjectConfig("/repo/app", "read-project-config-1", projectId);
+    const promise = client.readProjectConfig("/repo/app", "read-project-config-1", projectId);
 
-  expect(mock.sent).toHaveLength(1);
-  const request = parseSentFrame(mock.sent[0]);
-  expect(request).toEqual({
-    type: "read_project_config_request",
-    requestId: "read-project-config-1",
-    repoRoot: "/repo/app",
-    ...(projectId ? { projectId } : {}),
-  });
+    expect(mock.sent).toHaveLength(1);
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request).toEqual({
+      type: "read_project_config_request",
+      requestId: "read-project-config-1",
+      repoRoot: "/repo/app",
+      ...(projectId ? { projectId } : {}),
+    });
 
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "read_project_config_response",
-      payload: {
-        requestId: "read-project-config-1",
-        repoRoot: "/repo/app",
-        ok: true,
-        config: { worktree: { setup: "npm install" } },
-        revision: { mtimeMs: 10, size: 20 },
-      },
-    }),
-  );
-
-  await expect(promise).resolves.toEqual({
-    requestId: "read-project-config-1",
-    repoRoot: "/repo/app",
-    ok: true,
-    config: { worktree: { setup: "npm install" } },
-    revision: { mtimeMs: 10, size: 20 },
-  });
-});
-
-test.each([undefined, "project-config-owner"])("writes project config via correlated RPC and returns inline failures (projectId=%s)", async (projectId) => {
-  const logger = createMockLogger();
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger,
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-
-  const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
-
-  const promise = client.writeProjectConfig({
-    projectId,
-    requestId: "write-project-config-1",
-    repoRoot: "/repo/app",
-    config: { worktree: { setup: ["npm install"] } },
-    expectedRevision: { mtimeMs: 10, size: 20 },
-  });
-
-  expect(mock.sent).toHaveLength(1);
-  const request = parseSentFrame(mock.sent[0]);
-  expect(request).toEqual({
-    type: "write_project_config_request",
-    ...(projectId ? { projectId } : {}),
-    requestId: "write-project-config-1",
-    repoRoot: "/repo/app",
-    config: { worktree: { setup: ["npm install"] } },
-    expectedRevision: { mtimeMs: 10, size: 20 },
-  });
-
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "write_project_config_response",
-      payload: {
-        requestId: "write-project-config-1",
-        repoRoot: "/repo/app",
-        ok: false,
-        error: {
-          code: "stale_project_config",
-          currentRevision: { mtimeMs: 11, size: 21 },
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "read_project_config_response",
+        payload: {
+          requestId: "read-project-config-1",
+          repoRoot: "/repo/app",
+          ok: true,
+          config: { worktree: { setup: "npm install" } },
+          revision: { mtimeMs: 10, size: 20 },
         },
-      },
-    }),
-  );
+      }),
+    );
 
-  await expect(promise).resolves.toEqual({
-    requestId: "write-project-config-1",
-    repoRoot: "/repo/app",
-    ok: false,
-    error: {
-      code: "stale_project_config",
-      currentRevision: { mtimeMs: 11, size: 21 },
-    },
-  });
-});
+    await expect(promise).resolves.toEqual({
+      requestId: "read-project-config-1",
+      repoRoot: "/repo/app",
+      ok: true,
+      config: { worktree: { setup: "npm install" } },
+      revision: { mtimeMs: 10, size: 20 },
+    });
+  },
+);
+
+test.each([undefined, "project-config-owner"])(
+  "writes project config via correlated RPC and returns inline failures (projectId=%s)",
+  async (projectId) => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+
+    const promise = client.writeProjectConfig({
+      projectId,
+      requestId: "write-project-config-1",
+      repoRoot: "/repo/app",
+      config: { worktree: { setup: ["npm install"] } },
+      expectedRevision: { mtimeMs: 10, size: 20 },
+    });
+
+    expect(mock.sent).toHaveLength(1);
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request).toEqual({
+      type: "write_project_config_request",
+      ...(projectId ? { projectId } : {}),
+      requestId: "write-project-config-1",
+      repoRoot: "/repo/app",
+      config: { worktree: { setup: ["npm install"] } },
+      expectedRevision: { mtimeMs: 10, size: 20 },
+    });
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "write_project_config_response",
+        payload: {
+          requestId: "write-project-config-1",
+          repoRoot: "/repo/app",
+          ok: false,
+          error: {
+            code: "stale_project_config",
+            currentRevision: { mtimeMs: 11, size: 21 },
+          },
+        },
+      }),
+    );
+
+    await expect(promise).resolves.toEqual({
+      requestId: "write-project-config-1",
+      repoRoot: "/repo/app",
+      ok: false,
+      error: {
+        code: "stale_project_config",
+        currentRevision: { mtimeMs: 11, size: 21 },
+      },
+    });
+  },
+);
 
 test("requests directory suggestions via RPC", async () => {
   const logger = createMockLogger();

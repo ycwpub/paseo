@@ -226,11 +226,11 @@ describe("inspectLinuxHelper", () => {
     run.mockImplementation(async (_file, args) => {
       if (args[0] === "--status-json") return status;
       let output = "";
-      runInNewContext(args[3]!, {
+      await runInNewContext(args[3]!, {
         require: () => ({
-          readFileSync: () =>
+          readFile: async () =>
             "Uid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nGroups:\t\nNoNewPrivs:\t1\n",
-          readlinkSync: () => "net:[456]",
+          readlink: async () => "net:[456]",
         }),
         console: {
           log: (value: string) => {

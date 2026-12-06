@@ -64,12 +64,12 @@ function privateMessage(id: string, createTime: number) {
   };
 }
 
-function createPoller(input: {
+async function createPoller(input: {
   paseoHome: string;
   searchPrivateMessagesAsUser: ReturnType<typeof vi.fn>;
   prepareReply: ReturnType<typeof vi.fn>;
 }) {
-  return new LarkSubstitutePrivatePoller({
+  return await LarkSubstitutePrivatePoller.open({
     paseoHome: input.paseoHome,
     channelStore: {
       getBot: vi.fn(() => ({
@@ -123,7 +123,7 @@ describe("Lark substitute private compensation scan", () => {
       privateMessage("om_recent", NOW - 6 * 60_000),
     ]);
     const prepareReply = vi.fn(async () => ({ kind: "skip" as const }));
-    const poller = createPoller({ paseoHome, searchPrivateMessagesAsUser, prepareReply });
+    const poller = await createPoller({ paseoHome, searchPrivateMessagesAsUser, prepareReply });
 
     await poller.runMode(mode());
     await poller.runMode(mode());
@@ -153,7 +153,7 @@ describe("Lark substitute private compensation scan", () => {
       .mockResolvedValueOnce([firstMessage, latestMessage])
       .mockResolvedValueOnce([firstMessage, latestMessage]);
     const prepareReply = vi.fn(async () => ({ kind: "skip" as const }));
-    const poller = createPoller({ paseoHome, searchPrivateMessagesAsUser, prepareReply });
+    const poller = await createPoller({ paseoHome, searchPrivateMessagesAsUser, prepareReply });
 
     await poller.runMode(mode());
     await vi.advanceTimersByTimeAsync(4 * 60_000);
@@ -182,7 +182,7 @@ describe("Lark substitute private compensation scan", () => {
       .mockResolvedValueOnce([firstMessage, latestMessage])
       .mockResolvedValueOnce([firstMessage, latestMessage]);
     const prepareReply = vi.fn(async () => ({ kind: "skip" as const }));
-    const poller = createPoller({ paseoHome, searchPrivateMessagesAsUser, prepareReply });
+    const poller = await createPoller({ paseoHome, searchPrivateMessagesAsUser, prepareReply });
 
     await poller.runMode(mode());
     await vi.advanceTimersByTimeAsync(2 * 60_000);
@@ -206,7 +206,7 @@ describe("Lark substitute private compensation scan", () => {
     const searchPrivateMessagesAsUser = vi.fn(async () => [
       privateMessage("om_recent", NOW - 6 * 60_000),
     ]);
-    const poller = createPoller({
+    const poller = await createPoller({
       paseoHome,
       searchPrivateMessagesAsUser,
       prepareReply: vi.fn(async () => ({ kind: "skip" as const })),

@@ -18,10 +18,10 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function context(overrides: Partial<LarkInvocationInput> = {}) {
-  const store = new LarkInvocationContextStore(home);
-  return store.bind(
-    store.create({
+async function context(overrides: Partial<LarkInvocationInput> = {}) {
+  const store = await LarkInvocationContextStore.open(home);
+  return await store.bind(
+    await store.create({
       receivingBotId: "bot-substitute",
       receivingAppId: "cli_substitute",
       historyBotId: "bot-original",
@@ -62,27 +62,27 @@ function transport() {
   };
 }
 
-test("invocation binding rejects another agent and expired IDs", () => {
-  const record = context();
-  expect(() =>
+test("invocation binding rejects another agent and expired IDs", async () => {
+  const record = await context();
+  await expect(
     readLarkInvocationContext({
       paseoHome: home,
       invocationId: record.invocationId,
       agentId: "another-agent",
     }),
-  ).toThrow("does not belong");
-  expect(() =>
+  ).rejects.toThrow("does not belong");
+  await expect(
     readLarkInvocationContext({
       paseoHome: home,
       invocationId: record.invocationId,
       agentId: "agent-one",
       now: record.expiresAt,
     }),
-  ).toThrow("expired");
+  ).rejects.toThrow("expired");
 });
 
 test("bounded index retains bots and rejects cross-invocation cursors", async () => {
-  const record = context();
+  const record = await context();
   const api = transport();
   const reader = new LarkInvocationHistoryReader(record, api);
   const index = await reader.index({ limit: 30 });
@@ -130,7 +130,7 @@ test("resource streams stop at the byte limit", async () => {
 });
 
 test("a root-only topic never includes another topic or unidentifiable messages", async () => {
-  const record = context({ threadId: null });
+  const record = await context({ threadId: null });
   const api = transport();
   api.list.mockResolvedValue({
     items: [
@@ -165,7 +165,7 @@ test("relay history uses the original immutable question anchor, not the generat
     parentMessageId: "om_quote",
     quotedMessageId: "om_quote",
   };
-  const record = context({
+  const record = await context({
     ...historyAnchor,
     messageId: "om_generated_delivery",
     historyAnchor,
@@ -188,14 +188,14 @@ test("relay history uses the original immutable question anchor, not the generat
 });
 
 test("legitimate null-thread and null-root context retains explicit chat scope", async () => {
-  const record = context({ threadId: null, rootMessageId: null, quotedMessageId: null });
+  const record = await context({ threadId: null, rootMessageId: null, quotedMessageId: null });
   expect(record).toMatchObject({ historyScope: "chat" });
   const index = await new LarkInvocationHistoryReader(record, transport()).index();
   expect(index.messages.map((item) => item.messageId)).toEqual(["om_answer"]);
 });
 
 test("a known parent with unresolved topic identity is a visible failure, not chat scope", async () => {
-  const record = context({
+  const record = await context({
     threadId: null,
     rootMessageId: null,
     quotedMessageId: "om_parent",
@@ -209,13 +209,13 @@ test("a known parent with unresolved topic identity is a visible failure, not ch
   expect(api.get).not.toHaveBeenCalled();
 });
 
-test("spoofing the owning agent ID without its launch credential is rejected", () => {
-  const record = context();
-  expect(() =>
+test("spoofing the owning agent ID without its launch credential is rejected", async () => {
+  const record = await context();
+  await expect(
     readLarkInvocationContext({
       paseoHome: home,
       invocationId: record.invocationId,
       agentId: "agent-one",
     }),
-  ).toThrow("identity credential");
+  ).rejects.toThrow("identity credential");
 });

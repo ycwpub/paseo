@@ -22,10 +22,10 @@ afterEach(() => {
   }
 });
 
-function createHarness(gatewayOverrides: Partial<LarkUserOAuthGateway> = {}) {
+async function createHarness(gatewayOverrides: Partial<LarkUserOAuthGateway> = {}) {
   const paseoHome = mkdtempSync(path.join(os.tmpdir(), "paseo-lark-oauth-service-"));
   roots.push(paseoHome);
-  const store = new LarkUserOAuthStore({ paseoHome });
+  const store = await LarkUserOAuthStore.open({ paseoHome });
   const gateway: LarkUserOAuthGateway = {
     exchangeAuthorizationCode: vi.fn(async () => ({
       accessToken: "u-token",
@@ -67,10 +67,10 @@ function createHarness(gatewayOverrides: Partial<LarkUserOAuthGateway> = {}) {
 }
 
 describe("LarkUserOAuthService", () => {
-  it("rejects custom-scheme redirects before creating pending authorization", () => {
-    const { service } = createHarness();
+  it("rejects custom-scheme redirects before creating pending authorization", async () => {
+    const { service } = await createHarness();
 
-    expect(() => service.startAuthorization("cli_test", "paseo://oauth/lark")).toThrow(
+    await expect(service.startAuthorization("cli_test", "paseo://oauth/lark")).rejects.toThrow(
       "必须使用 HTTP 或 HTTPS",
     );
   });
@@ -78,8 +78,8 @@ describe("LarkUserOAuthService", () => {
   it("exchanges an authorization code and stores refreshable user credentials", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-29T02:00:00.000Z"));
-    const { gateway, service, store } = createHarness();
-    const authorization = service.startAuthorization(
+    const { gateway, service, store } = await createHarness();
+    const authorization = await service.startAuthorization(
       "cli_test",
       DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
     );
@@ -140,8 +140,8 @@ describe("LarkUserOAuthService", () => {
         refreshTokenExpiresIn: 2_592_000,
       };
     });
-    const { service, store } = createHarness({ refreshAccessToken });
-    store.set({
+    const { service, store } = await createHarness({ refreshAccessToken });
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -168,13 +168,13 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("keeps the current refresh token when the refresh response does not rotate it", async () => {
-    const { service, store } = createHarness({
+    const { service, store } = await createHarness({
       refreshAccessToken: vi.fn(async () => ({
         accessToken: "u-token-new",
         expiresIn: 7200,
       })),
     });
-    store.set({
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -193,8 +193,8 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("requires reauthorization when a legacy grant lacks private-message search scopes", async () => {
-    const { service, store } = createHarness();
-    store.set({
+    const { service, store } = await createHarness();
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -219,8 +219,8 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("keeps substitute mode authorized when optional directory and Wiki scopes are absent", async () => {
-    const { service, store } = createHarness();
-    store.set({
+    const { service, store } = await createHarness();
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-current",
       refreshToken: "r-token-current",
@@ -244,8 +244,8 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("requires reauthorization when a grant lacks user message read permission", async () => {
-    const { service, store } = createHarness();
-    store.set({
+    const { service, store } = await createHarness();
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -270,8 +270,8 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("requires reauthorization when a legacy grant lacks relay-chat creation permission", async () => {
-    const { service, store } = createHarness();
-    store.set({
+    const { service, store } = await createHarness();
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -300,9 +300,9 @@ describe("LarkUserOAuthService", () => {
       accessToken: "u-token-refreshed",
       expiresIn: 7200,
     }));
-    const { service, store } = createHarness({ refreshAccessToken });
+    const { service, store } = await createHarness({ refreshAccessToken });
     const chatLookupScopes = ["offline_access", "im:chat:read"] as const;
-    store.set({
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -338,8 +338,8 @@ describe("LarkUserOAuthService", () => {
       email: "verified@example.com",
       displayName: "已授权用户",
     }));
-    const { gateway, service, store } = createHarness({ getUserInfo });
-    store.set({
+    const { gateway, service, store } = await createHarness({ getUserInfo });
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-current",
       refreshToken: "r-token-current",
@@ -365,12 +365,12 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("clears a rejected grant so a real verification failure requests new authorization", async () => {
-    const { service, store } = createHarness({
+    const { service, store } = await createHarness({
       getUserInfo: vi.fn(async () => {
         throw new Error("user token rejected");
       }),
     });
-    store.set({
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-current",
       refreshToken: "r-token-current",
@@ -395,12 +395,12 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("keeps credentials when verification fails because the network is unreachable", async () => {
-    const { service, store } = createHarness({
+    const { service, store } = await createHarness({
       getUserInfo: vi.fn(async () => {
         throw Object.assign(new Error("fetch failed"), { code: "ENETUNREACH" });
       }),
     });
-    store.set({
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-current",
       refreshToken: "r-token-current",
@@ -419,12 +419,12 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("removes invalid credentials and requires a new authorization when refresh fails", async () => {
-    const { service, store } = createHarness({
+    const { service, store } = await createHarness({
       refreshAccessToken: vi.fn(async () => {
         throw new Error("refresh denied");
       }),
     });
-    store.set({
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -445,12 +445,12 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("keeps credentials when refresh fails because the network is unreachable", async () => {
-    const { service, store } = createHarness({
+    const { service, store } = await createHarness({
       refreshAccessToken: vi.fn(async () => {
         throw Object.assign(new Error("fetch failed"), { code: "ENETUNREACH" });
       }),
     });
-    store.set({
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token-old",
       refreshToken: "r-token-old",
@@ -469,8 +469,8 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("rejects a callback with a mismatched state", async () => {
-    const { service } = createHarness();
-    const authorization = service.startAuthorization(
+    const { service } = await createHarness();
+    const authorization = await service.startAuthorization(
       "cli_test",
       DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
     );
@@ -484,8 +484,8 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("completes authorization directly from the HTTP callback state", async () => {
-    const { service } = createHarness();
-    const authorization = service.startAuthorization(
+    const { service } = await createHarness();
+    const authorization = await service.startAuthorization(
       "cli_test",
       DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
     );
@@ -499,12 +499,12 @@ describe("LarkUserOAuthService", () => {
   });
 
   it("invalidates an older authorization link when generating a new link for the same app", async () => {
-    const { service } = createHarness();
-    const olderAuthorization = service.startAuthorization(
+    const { service } = await createHarness();
+    const olderAuthorization = await service.startAuthorization(
       "cli_test",
       DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
     );
-    const newerAuthorization = service.startAuthorization(
+    const newerAuthorization = await service.startAuthorization(
       "cli_test",
       DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
     );
@@ -547,16 +547,16 @@ describe("LarkUserOAuthService", () => {
     };
     const initialService = new LarkUserOAuthService(
       channelStore,
-      new LarkUserOAuthStore({ paseoHome }),
+      await LarkUserOAuthStore.open({ paseoHome }),
       gateway,
     );
-    const authorization = initialService.startAuthorization(
+    const authorization = await initialService.startAuthorization(
       "cli_test",
       DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
     );
     const restartedService = new LarkUserOAuthService(
       channelStore,
-      new LarkUserOAuthStore({ paseoHome }),
+      await LarkUserOAuthStore.open({ paseoHome }),
       gateway,
     );
 

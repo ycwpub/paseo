@@ -51,7 +51,7 @@ async function runnerFromCliExecutable(): Promise<string | null> {
   ]);
   if (!executable) return null;
   const packageRoot = path.dirname(path.dirname(executable));
-  return existingFile([
+  return await existingFile([
     path.join(packageRoot, "skills", "argos_alarm", "scripts", "argos-alarm-runner.mjs"),
     path.join(packageRoot, "scripts", "argos_alarm", "argos-alarm-runner.mjs"),
   ]);

@@ -10,7 +10,7 @@ import {
 } from "./project-sandbox-runtime-adapter.js";
 
 async function verifyTlsFixture(bufferHead: boolean): Promise<void> {
-  const ca = generateMitmCertificateAuthority();
+  const ca = await generateMitmCertificateAuthority();
   const leaf = signMitmLeafCertificate(ca, "example.test", false);
   const failures: Error[] = [];
   const sockets = new Set<net.Socket>();
@@ -58,8 +58,8 @@ async function verifyTlsFixture(bufferHead: boolean): Promise<void> {
 }
 
 async function verifyRejectedCertificate(): Promise<void> {
-  const ca = generateMitmCertificateAuthority();
-  const otherCa = generateMitmCertificateAuthority();
+  const ca = await generateMitmCertificateAuthority();
+  const otherCa = await generateMitmCertificateAuthority();
   const leaf = signMitmLeafCertificate(ca, "example.test", false);
   const failures: NodeJS.ErrnoException[] = [];
   let closed!: () => void;
@@ -122,7 +122,7 @@ describe("sandbox-runtime proxy adapter", () => {
   );
 
   it("reports and closes a client that never finishes its TLS handshake", async () => {
-    const ca = generateMitmCertificateAuthority();
+    const ca = await generateMitmCertificateAuthority();
     const leaf = signMitmLeafCertificate(ca, "example.test", false);
     const failures: NodeJS.ErrnoException[] = [];
     const server = net.createServer((socket) =>

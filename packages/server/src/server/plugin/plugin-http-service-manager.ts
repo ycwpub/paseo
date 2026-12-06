@@ -1,3 +1,4 @@
+import { AsyncQueue } from "./async-io.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -250,6 +251,8 @@ function listenerRuntimeStatus(
 }
 
 export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
+  private readonly operations = new AsyncQueue();
+
   private readonly logger: Logger;
   private readonly store: PluginHttpJobStore;
   private readonly configStore: PluginHttpConfigStore;
@@ -287,9 +290,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     this.memoryWriter = options.memoryWriter ?? null;
     this.now = options.now ?? (() => new Date());
     this.localAddressProvider = options.localAddressProvider ?? listLocalHttpAddresses;
-    this.store.initialize(this.now().toISOString());
-    this.configStore.initialize();
-    this.cleanupTimer = setInterval(() => {
+    this.cleanupTimer = setInterval(async () => {
       void this.cleanupExpiredJobs().catch((error) => {
         this.logger.warn({ err: error }, "Plugin HTTP retention cleanup failed");
       });
@@ -298,20 +299,29 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
   }
 
   async reconcile(bindings: PluginHttpServiceBinding[]): Promise<void> {
-    this.staticBindings = bindings;
-    await this.reconcileAll();
+    return this.operations.run(async () => {
+      await this.initialize();
+      this.staticBindings = bindings;
+      await this.reconcileAll();
+    });
+  }
+
+  async initialize(): Promise<void> {
+    await this.store.initialize(this.now().toISOString());
+    await this.configStore.initialize();
   }
 
   getStatus(pluginId: string, serviceName: string): PluginHttpServiceSummary | null {
     return this.statuses.get(serviceKey(pluginId, serviceName)) ?? null;
   }
 
-  getProjectConfig(
+  async getProjectConfig(
     pluginId: string,
     projectId: string,
-  ): { config: PluginHttpProjectConfig; runtimes: PluginHttpListenerRuntime[] } {
+  ): Promise<{ config: PluginHttpProjectConfig; runtimes: PluginHttpListenerRuntime[] }> {
     const config = normalizePluginHttpProjectConfigPaths(
-      this.configStore.get(pluginId, projectId) ?? this.defaultProjectConfig(pluginId, projectId),
+      (await this.configStore.get(pluginId, projectId)) ??
+        this.defaultProjectConfig(pluginId, projectId),
     );
     return { config, runtimes: this.projectRuntimes(config) };
   }
@@ -319,21 +329,23 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
   async saveProjectConfig(
     input: Omit<PluginHttpProjectConfig, "updatedAt">,
   ): Promise<{ config: PluginHttpProjectConfig; runtimes: PluginHttpListenerRuntime[] }> {
-    const config = normalizePluginHttpProjectConfigPaths(
-      PluginHttpProjectConfigSchema.parse({
-        ...input,
-        listeners: input.listeners.map((listener) => ({
-          ...listener,
-          authTokenEnv: undefined,
-        })),
-        updatedAt: this.now().toISOString(),
-      }),
-    );
-    this.validateProjectConfig(config);
-    this.configStore.save(config);
-    await this.reconcileAll();
-    await this.cleanupProjectJobs(config.pluginId, config.projectId);
-    return { config, runtimes: this.projectRuntimes(config) };
+    return this.operations.run(async () => {
+      const config = normalizePluginHttpProjectConfigPaths(
+        PluginHttpProjectConfigSchema.parse({
+          ...input,
+          listeners: input.listeners.map((listener) => ({
+            ...listener,
+            authTokenEnv: undefined,
+          })),
+          updatedAt: this.now().toISOString(),
+        }),
+      );
+      this.validateProjectConfig(config);
+      await this.configStore.save(config);
+      await this.reconcileAll();
+      await this.cleanupProjectJobs(config.pluginId, config.projectId);
+      return { config, runtimes: this.projectRuntimes(config) };
+    });
   }
 
   getLocalAddresses(): PluginHttpLocalAddress[] {
@@ -347,7 +359,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     target: PluginHttpTestTarget;
     body?: Record<string, unknown>;
   }): Promise<Omit<PluginHttpTestResponse, "requestId">> {
-    const storedConfig = this.configStore.get(input.pluginId, input.projectId);
+    const storedConfig = await this.configStore.get(input.pluginId, input.projectId);
     const config = storedConfig ? normalizePluginHttpProjectConfigPaths(storedConfig) : null;
     if (!config) throw new Error("请先保存并应用 HTTP 服务配置");
     const listener = config.listeners.find((candidate) => candidate.id === input.listenerId);
@@ -359,7 +371,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     const authToken = listener.authTokenEnv
       ? (process.env[listener.authTokenEnv]?.trim() ?? "")
       : "";
-    return executePluginHttpTest({
+    return await executePluginHttpTest({
       listener,
       runtime,
       target: input.target,
@@ -373,20 +385,22 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     sourceProjectId: string,
     targetProjectId: string,
   ): Promise<PluginHttpProjectConfig | null> {
-    const storedSource = this.configStore.get(pluginId, sourceProjectId);
-    const source = storedSource ? normalizePluginHttpProjectConfigPaths(storedSource) : null;
-    if (!source) return null;
-    if (this.configStore.get(pluginId, targetProjectId)) {
-      throw new Error("目标 Project 已存在 HTTP 服务配置");
-    }
-    const config = buildCopiedPluginHttpProjectConfig({
-      source,
-      targetProjectId,
-      timestamp: this.now().toISOString(),
+    return this.operations.run(async () => {
+      const storedSource = await this.configStore.get(pluginId, sourceProjectId);
+      const source = storedSource ? normalizePluginHttpProjectConfigPaths(storedSource) : null;
+      if (!source) return null;
+      if (await this.configStore.get(pluginId, targetProjectId)) {
+        throw new Error("目标 Project 已存在 HTTP 服务配置");
+      }
+      const config = buildCopiedPluginHttpProjectConfig({
+        source,
+        targetProjectId,
+        timestamp: this.now().toISOString(),
+      });
+      await this.configStore.save(config);
+      await this.reconcileAll();
+      return config;
     });
-    this.configStore.save(config);
-    await this.reconcileAll();
-    return config;
   }
 
   async submit(pluginId: string, serviceName: string, input: unknown): Promise<PluginHttpJob> {
@@ -396,7 +410,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     if (!binding || status?.status !== "running") {
       throw new Error(`Plugin HTTP service is not running: ${pluginId}/${serviceName}`);
     }
-    return this.submitBinding(binding, input);
+    return await this.submitBinding(binding, input);
   }
 
   async createDraft(
@@ -409,7 +423,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     if (!binding) {
       throw new Error(`Plugin HTTP service is not available: ${pluginId}/${serviceName}`);
     }
-    return this.store.create({
+    return await this.store.create({
       pluginId,
       serviceName,
       projectId,
@@ -420,7 +434,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
   }
 
   async startJob(processId: string): Promise<PluginHttpJob | null> {
-    const job = this.store.get(processId);
+    const job = await this.store.get(processId);
     if (!job) return null;
     if (job.status !== "draft") {
       throw new Error("Only draft plugin jobs can be started");
@@ -454,11 +468,11 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     return queued;
   }
 
-  getJob(processId: string): PluginHttpJob | null {
-    return this.store.get(processId);
+  async getJob(processId: string): Promise<PluginHttpJob | null> {
+    return await this.store.get(processId);
   }
 
-  listJobs(options: {
+  async listJobs(options: {
     pluginId?: string;
     serviceName?: string;
     projectId?: string;
@@ -468,26 +482,26 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     routeId?: string;
     createdBefore?: string;
     createdAfter?: string;
-  }): PluginHttpJob[] {
-    return this.store.list(options);
+  }): Promise<PluginHttpJob[]> {
+    return await this.store.list(options);
   }
 
   async updateJob(processId: string, input: unknown): Promise<PluginHttpJob | null> {
-    const job = this.store.get(processId);
+    const job = await this.store.get(processId);
     if (!job) return null;
     if (job.status === "queued" || job.status === "running") {
       throw new Error("A running plugin job cannot be edited");
     }
-    return this.store.update(processId, (current) => ({ ...current, input }));
+    return await this.store.update(processId, (current) => ({ ...current, input }));
   }
 
   async deleteJob(processId: string): Promise<boolean> {
-    const job = this.store.get(processId);
+    const job = await this.store.get(processId);
     if (!job) return false;
     if (job.status === "queued" || job.status === "running") {
       throw new Error("A running plugin job cannot be deleted");
     }
-    return this.store.delete(processId);
+    return await this.store.delete(processId);
   }
 
   async deleteJobs(processIds: string[]): Promise<{
@@ -497,7 +511,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     const deletable: string[] = [];
     const skipped: Array<{ processId: string; reason: string }> = [];
     for (const processId of new Set(processIds)) {
-      const job = this.store.get(processId);
+      const job = await this.store.get(processId);
       if (!job) {
         skipped.push({ processId, reason: "Request not found" });
       } else if (job.status === "queued" || job.status === "running") {
@@ -510,9 +524,9 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
   }
 
   async cleanupProjectJobs(pluginId: string, projectId: string): Promise<string[]> {
-    const config = this.configStore.get(pluginId, projectId);
+    const config = await this.configStore.get(pluginId, projectId);
     if (!config) return [];
-    const jobs = this.store.list({ pluginId, projectId, limit: Number.MAX_SAFE_INTEGER });
+    const jobs = await this.store.list({ pluginId, projectId, limit: Number.MAX_SAFE_INTEGER });
     const deletable = new Set<string>();
     const now = this.now().getTime();
     for (const listener of config.listeners) {
@@ -530,37 +544,46 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
         }
       }
     }
-    return this.store.deleteMany([...deletable]);
+    return await this.store.deleteMany([...deletable]);
   }
 
   async stop(): Promise<void> {
-    if (this.cleanupTimer) {
-      clearInterval(this.cleanupTimer);
-      this.cleanupTimer = null;
-    }
-    await this.closeServers();
-    for (const [key, status] of this.statuses) {
-      this.statuses.set(key, {
-        ...status,
-        status: "stopped",
-        boundPort: null,
-        submitUrl: null,
-        resultUrlTemplate: null,
-      });
-    }
+    return this.operations.run(async () => {
+      if (this.cleanupTimer) {
+        clearInterval(this.cleanupTimer);
+        this.cleanupTimer = null;
+      }
+      await this.closeServers();
+      for (const [key, status] of this.statuses) {
+        this.statuses.set(key, {
+          ...status,
+          status: "stopped",
+          boundPort: null,
+          submitUrl: null,
+          resultUrlTemplate: null,
+        });
+      }
+    });
   }
 
   private async reconcileAll(): Promise<void> {
     await this.closeServers();
     this.statuses.clear();
     this.bindings.clear();
-    const managedPluginIds = new Set(this.configStore.list().map((config) => config.pluginId));
+    const managedPluginIds = new Set(
+      (await this.configStore.list()).map((config) => config.pluginId),
+    );
     const bindings = [
       ...this.staticBindings.filter((binding) => !managedPluginIds.has(binding.pluginId)),
-      ...this.configStore
-        .list()
-        .map(normalizePluginHttpProjectConfigPaths)
-        .flatMap((config) => this.managedBindings(config)),
+      ...(
+        await Promise.all(
+          (
+            await this.configStore.list()
+          )
+            .map(normalizePluginHttpProjectConfigPaths)
+            .map((config) => this.managedBindings(config)),
+        )
+      ).flat(),
     ];
     const groups = new Map<string, PluginHttpServiceBinding[]>();
     for (const binding of bindings) {
@@ -580,7 +603,9 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     }
   }
 
-  private managedBindings(config: PluginHttpProjectConfig): PluginHttpServiceBinding[] {
+  private async managedBindings(
+    config: PluginHttpProjectConfig,
+  ): Promise<PluginHttpServiceBinding[]> {
     const bindings: PluginHttpServiceBinding[] = [];
     for (const listener of config.listeners) {
       if (!listener.enabled) continue;
@@ -592,7 +617,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
         listenerId: listener.id,
       };
       if (listener.defaultJobApi?.enabled) {
-        const workflow = this.resolveHandlerWorkflow({
+        const workflow = await this.resolveHandlerWorkflow({
           config,
           listener,
           routeId: "default",
@@ -619,7 +644,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
       }
       for (const route of listener.routes) {
         if (!route.enabled) continue;
-        const workflow = this.resolveHandlerWorkflow({
+        const workflow = await this.resolveHandlerWorkflow({
           config,
           listener,
           routeId: route.id,
@@ -771,13 +796,13 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     }
   }
 
-  private resolveHandlerWorkflow(input: {
+  private async resolveHandlerWorkflow(input: {
     config: PluginHttpProjectConfig;
     listener: PluginHttpListener;
     routeId: string;
     routeName: string;
     handler: PluginHttpHandler;
-  }): { workflowPath: string; targetNodeId?: string } {
+  }): Promise<{ workflowPath: string; targetNodeId?: string }> {
     if (input.handler.mode === "workflow") {
       return {
         workflowPath: input.handler.workflowPath,
@@ -785,7 +810,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
       };
     }
     return {
-      workflowPath: materializePluginHttpCustomWorkflow({
+      workflowPath: await materializePluginHttpCustomWorkflow({
         directory: this.inlineWorkflowDirectory,
         pluginId: input.config.pluginId,
         projectId: input.config.projectId,
@@ -840,7 +865,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
     });
     if (activeRoutes.length === 0) return;
 
-    const server = createServer((request, response) => {
+    const server = createServer(async (request, response) => {
       void this.handleRequest(activeRoutes, request, response).catch((error) => {
         this.logger.error({ err: error }, "Plugin HTTP request failed");
         if (!response.headersSent) {
@@ -952,7 +977,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
       writeJson(response, 400, { error: "Missing request_id query parameter" });
       return;
     }
-    const job = this.store.get(processId);
+    const job = await this.store.get(processId);
     if (
       !job ||
       job.pluginId !== route.binding.pluginId ||
@@ -1087,7 +1112,7 @@ export class PluginHttpServiceManager implements PluginHttpServiceRuntime {
   }
 
   private async cleanupExpiredJobs(): Promise<void> {
-    for (const config of this.configStore.list()) {
+    for (const config of await this.configStore.list()) {
       await this.cleanupProjectJobs(config.pluginId, config.projectId);
     }
   }

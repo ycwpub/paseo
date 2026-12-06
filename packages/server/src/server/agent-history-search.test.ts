@@ -129,72 +129,101 @@ describe("scoreAgentHistoryCandidate", () => {
 
 describe("rankAgentHistoryCandidates", () => {
   it("drops nonmatches", () => {
-    expect(rankAgentHistoryCandidates("stripe", [
-      candidate({ title: "Add Stripe billing" }),
-      candidate({ title: "Fix terminal resize" }),
-    ], byUpdatedAtDesc).map(({ candidate: entry }) => entry.agent.title)).toEqual(["Add Stripe billing"]);
+    expect(
+      rankAgentHistoryCandidates(
+        "stripe",
+        [candidate({ title: "Add Stripe billing" }), candidate({ title: "Fix terminal resize" })],
+        byUpdatedAtDesc,
+      ).map(({ candidate: entry }) => entry.agent.title),
+    ).toEqual(["Add Stripe billing"]);
   });
 
   it("ranks whole words above substrings", () => {
-    expect(rankAgentHistoryCandidates("bill", [
-      candidate({ title: "unbilled usage report" }),
-      candidate({ title: "bill the customer" }),
-    ], byUpdatedAtDesc).map(({ candidate: entry }) => entry.agent.title)).toEqual([
-      "bill the customer", "unbilled usage report",
-    ]);
+    expect(
+      rankAgentHistoryCandidates(
+        "bill",
+        [candidate({ title: "unbilled usage report" }), candidate({ title: "bill the customer" })],
+        byUpdatedAtDesc,
+      ).map(({ candidate: entry }) => entry.agent.title),
+    ).toEqual(["bill the customer", "unbilled usage report"]);
   });
 
   it("ranks workspace names above shared project names", () => {
-    const ranked = rankAgentHistoryCandidates("paseo", [
-      candidate({ title: "unrelated work", projectName: "getpaseo/paseo" }),
-      candidate({ workspaceName: "paseo", projectName: "getpaseo/paseo" }),
-    ], byUpdatedAtDesc);
+    const ranked = rankAgentHistoryCandidates(
+      "paseo",
+      [
+        candidate({ title: "unrelated work", projectName: "getpaseo/paseo" }),
+        candidate({ workspaceName: "paseo", projectName: "getpaseo/paseo" }),
+      ],
+      byUpdatedAtDesc,
+    );
     expect(ranked[0].candidate.project.workspaceName).toBe("paseo");
   });
 
   it("ranks exact hits above typo hits", () => {
-    expect(rankAgentHistoryCandidates("billing", [
-      candidate({ title: "bulling the customer" }),
-      candidate({ title: "prorated billing edge cases" }),
-    ], byUpdatedAtDesc).map(({ candidate: entry }) => entry.agent.title)).toEqual([
-      "prorated billing edge cases", "bulling the customer",
-    ]);
+    expect(
+      rankAgentHistoryCandidates(
+        "billing",
+        [
+          candidate({ title: "bulling the customer" }),
+          candidate({ title: "prorated billing edge cases" }),
+        ],
+        byUpdatedAtDesc,
+      ).map(({ candidate: entry }) => entry.agent.title),
+    ).toEqual(["prorated billing edge cases", "bulling the customer"]);
   });
 
   it("uses the caller's ordering to break ties", () => {
-    expect(rankAgentHistoryCandidates("stripe", [
-      candidate({ title: "stripe one", updatedAt: "2026-08-01T00:00:00.000Z" }),
-      candidate({ title: "stripe two", updatedAt: "2026-08-06T00:00:00.000Z" }),
-    ], byUpdatedAtDesc).map(({ candidate: entry }) => entry.agent.title)).toEqual(["stripe two", "stripe one"]);
+    expect(
+      rankAgentHistoryCandidates(
+        "stripe",
+        [
+          candidate({ title: "stripe one", updatedAt: "2026-08-01T00:00:00.000Z" }),
+          candidate({ title: "stripe two", updatedAt: "2026-08-06T00:00:00.000Z" }),
+        ],
+        byUpdatedAtDesc,
+      ).map(({ candidate: entry }) => entry.agent.title),
+    ).toEqual(["stripe two", "stripe one"]);
   });
 });
 
 describe("describeAgentHistoryMatches", () => {
   it("describes the matching field and range", () => {
-    expect(describeAgentHistoryMatches("stripe", candidate({ workspaceName: "Add Stripe billing" })))
-      .toEqual([{ field: "workspace", ranges: [{ start: 4, length: 6 }] }]);
+    expect(
+      describeAgentHistoryMatches("stripe", candidate({ workspaceName: "Add Stripe billing" })),
+    ).toEqual([{ field: "workspace", ranges: [{ start: 4, length: 6 }] }]);
   });
 
   it("describes tokens spread across fields", () => {
-    expect(describeAgentHistoryMatches("stripe main", candidate({
-      workspaceName: "Add Stripe billing", branch: "main",
-    }))).toEqual([
+    expect(
+      describeAgentHistoryMatches(
+        "stripe main",
+        candidate({
+          workspaceName: "Add Stripe billing",
+          branch: "main",
+        }),
+      ),
+    ).toEqual([
       { field: "workspace", ranges: [{ start: 4, length: 6 }] },
       { field: "branch", ranges: [{ start: 0, length: 4 }] },
     ]);
   });
 
   it("merges overlapping token ranges", () => {
-    expect(describeAgentHistoryMatches("bill billing", candidate({ title: "prorated billing" })))
-      .toEqual([{ field: "title", ranges: [{ start: 9, length: 7 }] }]);
+    expect(
+      describeAgentHistoryMatches("bill billing", candidate({ title: "prorated billing" })),
+    ).toEqual([{ field: "title", ranges: [{ start: 9, length: 7 }] }]);
   });
 
   it("highlights the complete word behind a typo", () => {
-    expect(describeAgentHistoryMatches("bulling", candidate({ title: "customer billing" })))
-      .toEqual([{ field: "title", ranges: [{ start: 9, length: 7 }] }]);
+    expect(
+      describeAgentHistoryMatches("bulling", candidate({ title: "customer billing" })),
+    ).toEqual([{ field: "title", ranges: [{ start: 9, length: 7 }] }]);
   });
 
   it("returns no ranges for nonmatches", () => {
-    expect(describeAgentHistoryMatches("rosetta", candidate({ title: "customer billing" }))).toEqual([]);
+    expect(
+      describeAgentHistoryMatches("rosetta", candidate({ title: "customer billing" })),
+    ).toEqual([]);
   });
 });

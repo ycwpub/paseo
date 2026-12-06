@@ -22,7 +22,7 @@ export interface HelperAuthorizationProcess {
   kill(): Promise<void>;
 }
 export interface HelperInstallDependencies {
-  supported(): boolean;
+  supported(): boolean | Promise<boolean>;
   inspect(): Promise<{
     ready: boolean;
     path: string | null;
@@ -72,7 +72,7 @@ export class HelperInstallService {
   constructor(private readonly deps: HelperInstallDependencies) {}
 
   async status(owner: object): Promise<HelperInstallState> {
-    const supported = this.deps.supported();
+    const supported = await this.deps.supported();
     const inspected = supported
       ? await this.deps.inspect()
       : { ready: false, path: null, reason: "helper 安装仅支持 Debian 或 VE Linux" };
@@ -84,7 +84,7 @@ export class HelperInstallService {
   }
 
   async start(owner: object): Promise<HelperInstallState> {
-    if (!this.deps.supported()) throw new Error("当前 Host 不支持 Linux helper");
+    if (!(await this.deps.supported())) throw new Error("当前 Host 不支持 Linux helper");
     if (this.installation && (running(this.installation.task) || this.installation.settling)) {
       if (this.installation.owner !== owner) throw new Error("其他连接正在安装 helper");
       return this.status(owner);

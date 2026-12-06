@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { ProjectToolAuditDraft } from "./project-call-permissions-model";
 import {
   testProjectToolAuditRules,
@@ -25,7 +25,7 @@ export function ProjectToolAuditRuleTester({ value }: { value: ProjectToolAuditD
       <View style={styles.identityRow}>
         <View style={styles.identityField}>
           <Text style={styles.label}>工具名称</Text>
-          <TextInput
+          <FormTextInput
             value={toolName}
             onChangeText={setToolName}
             accessibilityLabel="测试工具名称"
@@ -36,7 +36,7 @@ export function ProjectToolAuditRuleTester({ value }: { value: ProjectToolAuditD
       <View style={styles.commandRow}>
         <View style={styles.commandField}>
           <Text style={styles.label}>指令</Text>
-          <TextInput
+          <FormTextInput
             value={command}
             onChangeText={setCommand}
             accessibilityLabel="测试指令"

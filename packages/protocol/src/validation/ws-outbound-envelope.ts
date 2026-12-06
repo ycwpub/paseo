@@ -1,8 +1,5 @@
 import { z } from "zod";
-import {
-  PluginHttpDefaultJobApiSchema,
-  PluginHttpRouteSchema,
-} from "../plugin/http-management.js";
+import { PluginHttpDefaultJobApiSchema, PluginHttpRouteSchema } from "../plugin/http-management.js";
 import {
   AgentSnapshotPayloadSchema,
   ProjectCheckoutLiteGitNonPaseoPayloadSchema,

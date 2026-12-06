@@ -473,7 +473,7 @@ describe("executeBambooPublicClosedLoop", () => {
       pluginId: "bamboo",
       resultId: "123",
     });
-    h.input.record = store.bindExecutionWorkspace(request, h.cwd, {
+    h.input.record = await store.bindExecutionWorkspace(request, h.cwd, {
       config: CONFIG,
       projectId: "project-1",
       workspaceId: "new-workspace",

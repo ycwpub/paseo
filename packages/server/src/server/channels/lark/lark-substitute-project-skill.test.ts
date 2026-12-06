@@ -57,7 +57,7 @@ function mode(cwd: string): LarkSubstituteMode {
 }
 
 describe("LarkSubstituteProjectSkillSync", () => {
-  it("links one managed reply Skill into every supported Project skill root", () => {
+  it("links one managed reply Skill into every supported Project skill root", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-substitute-skill-"));
     temporaryDirectories.push(root);
     const paseoHome = path.join(root, "home");
@@ -68,7 +68,7 @@ describe("LarkSubstituteProjectSkillSync", () => {
       logger: pino({ level: "silent" }),
     });
 
-    sync.sync([mode(cwd)]);
+    await sync.sync([mode(cwd)]);
 
     for (const providerRoot of [".agents", ".codex", ".claude", ".trae"]) {
       const linkPath = path.join(cwd, providerRoot, "skills", "lark-substitute-reply");
@@ -85,7 +85,7 @@ describe("LarkSubstituteProjectSkillSync", () => {
     ).toBe(buildLarkSubstituteReplySkill());
   });
 
-  it("does not overwrite a Project-owned skill with the same name", () => {
+  it("does not overwrite a Project-owned skill with the same name", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-substitute-skill-owned-"));
     temporaryDirectories.push(root);
     const paseoHome = path.join(root, "home");
@@ -94,7 +94,7 @@ describe("LarkSubstituteProjectSkillSync", () => {
     mkdirSync(skillPath, { recursive: true });
     writeFileSync(path.join(skillPath, "SKILL.md"), "user-owned");
 
-    new LarkSubstituteProjectSkillSync({
+    await new LarkSubstituteProjectSkillSync({
       paseoHome,
       logger: pino({ level: "silent" }),
     }).sync([mode(cwd)]);
@@ -102,7 +102,7 @@ describe("LarkSubstituteProjectSkillSync", () => {
     expect(readFileSync(path.join(skillPath, "SKILL.md"), "utf8")).toBe("user-owned");
   });
 
-  it("removes only its own links when the Project is no longer bound", () => {
+  it("removes only its own links when the Project is no longer bound", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "paseo-substitute-skill-cleanup-"));
     temporaryDirectories.push(root);
     const paseoHome = path.join(root, "home");
@@ -112,9 +112,9 @@ describe("LarkSubstituteProjectSkillSync", () => {
       paseoHome,
       logger: pino({ level: "silent" }),
     });
-    sync.sync([mode(cwd)]);
+    await sync.sync([mode(cwd)]);
 
-    sync.sync([], [cwd]);
+    await sync.sync([], [cwd]);
 
     expect(exists(path.join(cwd, ".agents", "skills", "lark-substitute-reply"))).toBe(false);
   });

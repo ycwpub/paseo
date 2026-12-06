@@ -37,18 +37,18 @@ export async function dispatchLarkSubstituteSessionRequest(
     return true;
   }
   if (isLarkSubstituteSessionRequest(message)) {
-    handleLarkSubstituteSessionRequest(message, service, emitResponse);
+    await handleLarkSubstituteSessionRequest(message, service, emitResponse);
     return true;
   }
   return false;
 }
 
-export function emitLarkSubstituteSessionRequestError(
+export async function emitLarkSubstituteSessionRequestError(
   message: SessionInboundMessage,
   service: LarkChannelService,
   emitResponse: EmitResponse,
   error: string,
-): boolean {
+): Promise<boolean> {
   if (isLarkSubstituteReplySessionRequest(message)) {
     emitLarkSubstituteReplySessionError(message, emitResponse, error);
     return true;
@@ -58,7 +58,7 @@ export function emitLarkSubstituteSessionRequestError(
     return true;
   }
   if (isLarkSubstituteSessionRequest(message)) {
-    emitLarkSubstituteSessionError(message, service, emitResponse, error);
+    await emitLarkSubstituteSessionError(message, service, emitResponse, error);
     return true;
   }
   return false;

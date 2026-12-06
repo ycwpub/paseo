@@ -1,13 +1,5 @@
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from "node:fs";
-import { createHash } from "node:crypto";
+import { chmod, copyFile, access, mkdir, rename, rm, stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { resolvePaseoHome } from "../../paseo-home.js";
@@ -21,7 +13,7 @@ const CODEX_NODE_REPL_SUFFIX = path.join(
   "node_repl",
 );
 
-export function resolveBackgroundMcpCommand(command: string): string {
+export async function resolveBackgroundMcpCommand(command: string): Promise<string> {
   if (
     process.platform !== "darwin" ||
     !path.isAbsolute(command) ||
@@ -31,7 +23,7 @@ export function resolveBackgroundMcpCommand(command: string): string {
   }
 
   try {
-    const source = statSync(command);
+    const source = await stat(command);
     if (!source.isFile()) {
       return command;
     }
@@ -51,18 +43,23 @@ export function resolveBackgroundMcpCommand(command: string): string {
       cacheKey,
     );
     const cachedCommand = path.join(cacheDirectory, path.basename(command));
-    if (existsSync(cachedCommand)) {
+    if (
+      await access(cachedCommand).then(
+        () => true,
+        () => false,
+      )
+    ) {
       return cachedCommand;
     }
 
-    mkdirSync(cacheDirectory, { recursive: true, mode: 0o700 });
-    const temporaryCommand = `${cachedCommand}.tmp-${process.pid}-${Date.now()}`;
+    await mkdir(cacheDirectory, { recursive: true, mode: 0o700 });
+    const temporaryCommand = `${cachedCommand}.tmp-${process.pid}-${randomUUID()}`;
     try {
-      copyFileSync(command, temporaryCommand);
-      chmodSync(temporaryCommand, 0o700);
-      renameSync(temporaryCommand, cachedCommand);
+      await copyFile(command, temporaryCommand);
+      await chmod(temporaryCommand, 0o700);
+      await rename(temporaryCommand, cachedCommand);
     } finally {
-      rmSync(temporaryCommand, { force: true });
+      await rm(temporaryCommand, { force: true });
     }
     return cachedCommand;
   } catch {

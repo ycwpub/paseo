@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- History rows bind selection to record identities. */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import type {
   SecurityRequestHistoryKind,
@@ -8,7 +9,8 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
+import { SearchField } from "@/components/ui/search-field";
 import { useProjects } from "@/hooks/use-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { SettingsGroup } from "@/components/settings/headings/settings-group";
@@ -58,7 +60,8 @@ function HistoryCheckbox(props: {
     [props.disabled, props.selected],
   );
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="checkbox"
       accessibilityLabel={props.label}
       accessibilityState={accessibilityState}
@@ -71,7 +74,7 @@ function HistoryCheckbox(props: {
       ]}
     >
       {props.selected ? <Text style={styles.checkmark}>✓</Text> : null}
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -263,7 +266,9 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                 ) : null}
                 <View style={styles.filterField}>
                   <Text style={settingsStyles.rowHint}>请求类型</Text>
-                  <TextInput
+                  <SearchField
+                    fullWidth
+                    clearAccessibilityLabel="清除请求类型"
                     value={queryText}
                     onChangeText={setQueryText}
                     placeholder={
@@ -274,7 +279,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                 </View>
                 <View style={styles.filterField}>
                   <Text style={settingsStyles.rowHint}>开始时间</Text>
-                  <TextInput
+                  <FormTextInput
                     value={fromText}
                     onChangeText={setFromText}
                     placeholder="YYYY-MM-DD HH:mm"
@@ -283,7 +288,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
                 </View>
                 <View style={styles.filterField}>
                   <Text style={settingsStyles.rowHint}>结束时间</Text>
-                  <TextInput
+                  <FormTextInput
                     value={toText}
                     onChangeText={setToText}
                     placeholder="YYYY-MM-DD HH:mm"
@@ -376,6 +381,7 @@ export function SecurityRequestHistoryPage(props: SecurityRequestHistoryPageProp
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   filters: {
     alignItems: "flex-end",
     flexDirection: "row",

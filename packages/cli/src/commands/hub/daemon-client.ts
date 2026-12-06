@@ -40,7 +40,11 @@ export interface HubDaemonConnection {
 export const productionHubDaemonConnection: HubDaemonConnection = {
   async connect(target) {
     const client = await connectToDaemon({ target });
-    const normalize = <T extends { status: Omit<HubStatus, "permissions"> & { permissions?: string[] } }>(response: T) => ({
+    const normalize = <
+      T extends { status: Omit<HubStatus, "permissions"> & { permissions?: string[] } },
+    >(
+      response: T,
+    ) => ({
       ...response,
       status: { ...response.status, permissions: response.status.permissions ?? [] },
     });

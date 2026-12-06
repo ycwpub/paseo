@@ -4,7 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import {
   createProjectToolAuditRuleDraft,
@@ -51,12 +51,12 @@ function ToolAuditRuleRow(props: {
   return (
     <View style={styles.ruleCard}>
       <View style={styles.row}>
-        <TextInput
+        <FormTextInput
           value={rule.id}
           onChangeText={(id) => onChange({ ...rule, id })}
           placeholder="规则 ID"
           accessibilityLabel="工具审核规则 ID"
-          style={styles.flexInput}
+          frameStyle={styles.flexInput}
         />
         <ChoiceButtons
           value={rule.action}
@@ -80,13 +80,13 @@ function ToolAuditRuleRow(props: {
         ]}
         onChange={(type) => onChange({ ...rule, tool: { ...rule.tool, type } })}
       />
-      <TextInput
+      <FormTextInput
         value={rule.tool.value}
         onChangeText={(toolName) => onChange({ ...rule, tool: { ...rule.tool, value: toolName } })}
         placeholder="工具名，例如 exec_command、Bash、Read"
         accessibilityLabel="工具名匹配值"
       />
-      <TextInput
+      <FormTextInput
         value={rule.parameters?.value ?? ""}
         onChangeText={(value) =>
           onChange({
@@ -154,7 +154,7 @@ export function ProjectToolAuditEditor({
         <>
           <SettingsSection title="审核 Hook">
             <View style={styles.fields}>
-              <TextInput
+              <FormTextInput
                 value={value.hookCommand}
                 onChangeText={(hookCommand) =>
                   onChange({ ...value, configured: true, hookCommand })
@@ -162,14 +162,14 @@ export function ProjectToolAuditEditor({
                 placeholder="可执行文件，例如 /usr/local/bin/paseo-tool-review"
                 accessibilityLabel="工具审核 Hook 命令"
               />
-              <TextInput
+              <FormTextInput
                 value={value.hookArgs}
                 onChangeText={(hookArgs) => onChange({ ...value, configured: true, hookArgs })}
                 placeholder={"参数，每行一个\n--mode\nstrict"}
                 accessibilityLabel="工具审核 Hook 参数"
                 multiline
               />
-              <TextInput
+              <FormTextInput
                 value={value.hookTimeoutMs}
                 onChangeText={(hookTimeoutMs) =>
                   onChange({ ...value, configured: true, hookTimeoutMs })

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { Pressable, View, type PressableStateCallbackType } from "react-native";
+import { View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import { Field } from "@/components/ui/form-field";
 import { SelectFieldTrigger } from "@/components/ui/select-field";
@@ -59,7 +60,7 @@ export function WeekdayMultiSelectField({
   return (
     <Field label="星期" hint="可多选。">
       <View ref={anchorRef} collapsable={false}>
-        <Pressable
+        <PressHighlight
           onPress={handlePress}
           accessibilityRole="button"
           accessibilityLabel={`星期（${displayLabel}）`}
@@ -73,7 +74,7 @@ export function WeekdayMultiSelectField({
               active={pressed || open}
             />
           )}
-        </Pressable>
+        </PressHighlight>
       </View>
       <Combobox
         options={WEEKDAY_OPTIONS}

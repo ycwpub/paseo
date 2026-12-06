@@ -37,8 +37,8 @@ test.each(["history", "dispatch"] as const)(
   "concurrent public entries preserve both relay owners across deferred A %s",
   async (boundary) => {
     const logger = pino({ level: "silent" });
-    const store = new LarkChannelStore({ paseoHome: home, logger });
-    const bot = store.configure({
+    const store = await LarkChannelStore.open({ paseoHome: home, logger });
+    const bot = await store.configure({
       appId: "cli_source",
       appSecret: "source-secret",
       target: {
@@ -51,8 +51,8 @@ test.each(["history", "dispatch"] as const)(
         workspaceId: null,
       },
     });
-    store.setEnabled(bot.id, true);
-    const pairing = store.upsertPendingPairing(bot.id, {
+    await store.setEnabled(bot.id, true);
+    const pairing = await store.upsertPendingPairing(bot.id, {
       openId: "ou_user",
       unionId: null,
       chatId: "oc_chat",
@@ -60,7 +60,7 @@ test.each(["history", "dispatch"] as const)(
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     });
-    const user = store.approvePairing(bot.id, pairing.code, new Date().toISOString())!;
+    const user = (await store.approvePairing(bot.id, pairing.code, new Date().toISOString()))!;
     const event = (turn: string): NormalizedLarkMessageEvent => ({
       eventId: `evt_${turn}`,
       messageId: `om_${turn}`,
@@ -88,7 +88,7 @@ test.each(["history", "dispatch"] as const)(
       ],
     });
     for (const turn of ["a", "b"]) {
-      store.recordThreadConversation(bot.id, {
+      await store.recordThreadConversation(bot.id, {
         chatId: "oc_chat",
         threadId: `omt_${turn}`,
         rootMessageId: `om_root_${turn}`,
@@ -174,7 +174,7 @@ test.each(["history", "dispatch"] as const)(
       },
     );
     let storageReads = 0;
-    service = new LarkChannelService({
+    service = await LarkChannelService.open({
       agentMessages: createAgentMessageDeliveryStub(),
       store,
       adapter,
@@ -198,8 +198,8 @@ test.each(["history", "dispatch"] as const)(
         },
       } as unknown as AgentStorage,
       createAgent: vi.fn() as unknown as BoundCreateAgentCommand,
-      assistantStore: { get: () => null } as unknown as AssistantStore,
-      teamStore: { get: () => null } as unknown as TeamStore,
+      assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
+      teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
     });
     const internals = service as unknown as {
       transport: LarkChannelTransport;

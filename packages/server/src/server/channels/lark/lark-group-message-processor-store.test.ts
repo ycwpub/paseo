@@ -24,13 +24,16 @@ const processorInput = {
 };
 
 describe("Lark group message processor stores", () => {
-  test("keeps each processor in place across toggles, edits and restart", () => {
+  test("keeps each processor in place across toggles, edits and restart", async () => {
     const home = createHome();
-    const store = new LarkGroupMessageProcessorStore(home);
-    const processors = [0, 1, 2].map((index) =>
-      store.create(
-        { ...processorInput, name: `processor-${index}` },
-        `2026-12-04T00:00:0${index}.000Z`,
+    const store = await LarkGroupMessageProcessorStore.open(home);
+    const processors = await Promise.all(
+      [0, 1, 2].map(
+        async (index) =>
+          await store.create(
+            { ...processorInput, name: `processor-${index}` },
+            `2026-12-04T00:00:0${index}.000Z`,
+          ),
       ),
     );
     const initial = store.list();
@@ -40,7 +43,7 @@ describe("Lark group message processor stores", () => {
     );
 
     for (const [index, enabled] of [false, true, false].entries()) {
-      store.setEnabled(store.list()[1]!.id, enabled, `2026-12-04T01:00:0${index}.000Z`);
+      await store.setEnabled(store.list()[1]!.id, enabled, `2026-12-04T01:00:0${index}.000Z`);
       expect(store.list()).toEqual(
         initial.map((processor) =>
           processor.id === target.id
@@ -49,20 +52,20 @@ describe("Lark group message processor stores", () => {
         ),
       );
     }
-    const edited = store.update(
+    const edited = await store.update(
       target.id,
       { ...store.get(target.id)!, name: "edited" },
       "2026-12-04T02:00:00.000Z",
     );
     const expected = initial.map((processor) => (processor.id === target.id ? edited : processor));
     expect(store.list()).toEqual(expected);
-    expect(new LarkGroupMessageProcessorStore(home).list()).toEqual(expected);
+    expect((await LarkGroupMessageProcessorStore.open(home)).list()).toEqual(expected);
   });
 
-  test("persists processor defaults and state changes", () => {
+  test("persists processor defaults and state changes", async () => {
     const home = createHome();
-    const store = new LarkGroupMessageProcessorStore(home);
-    const created = store.create(processorInput, "2026-10-13T00:00:00.000Z");
+    const store = await LarkGroupMessageProcessorStore.open(home);
+    const created = await store.create(processorInput, "2026-10-13T00:00:00.000Z");
 
     expect(created).toMatchObject({
       name: "研发群自动答疑",
@@ -70,15 +73,17 @@ describe("Lark group message processor stores", () => {
       scan: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60 },
       context: { previousMessageCount: 10, followingMessageCount: 10 },
     });
-    expect(store.setEnabled(created.id, false, "2026-10-13T00:01:00.000Z")?.enabled).toBe(false);
-    expect(new LarkGroupMessageProcessorStore(home).get(created.id)?.enabled).toBe(false);
+    expect((await store.setEnabled(created.id, false, "2026-10-13T00:01:00.000Z"))?.enabled).toBe(
+      false,
+    );
+    expect((await LarkGroupMessageProcessorStore.open(home)).get(created.id)?.enabled).toBe(false);
     expect(created.audienceAllowRuleGroups).toBeUndefined();
   });
 
-  test("preserves new rules across update and restart without changing legacy absence", () => {
+  test("preserves new rules across update and restart without changing legacy absence", async () => {
     const home = createHome();
-    const store = new LarkGroupMessageProcessorStore(home);
-    const created = store.create(
+    const store = await LarkGroupMessageProcessorStore.open(home);
+    const created = await store.create(
       {
         ...processorInput,
         audienceAllowRuleGroups: [],
@@ -97,8 +102,8 @@ describe("Lark group message processor stores", () => {
       },
       "2026-12-04T00:00:00Z",
     );
-    store.setEnabled(created.id, false, "2026-12-04T00:01:00Z");
-    expect(new LarkGroupMessageProcessorStore(home).get(created.id)).toMatchObject({
+    await store.setEnabled(created.id, false, "2026-12-04T00:01:00Z");
+    expect((await LarkGroupMessageProcessorStore.open(home)).get(created.id)).toMatchObject({
       enabled: false,
       audienceAllowRuleGroups: [],
       audienceDenyRuleGroups: [],
@@ -108,10 +113,10 @@ describe("Lark group message processor stores", () => {
     });
   });
 
-  test("deduplicates tasks by processor and message across restarts", () => {
+  test("deduplicates tasks by processor and message across restarts", async () => {
     const home = createHome();
-    const store = new LarkGroupMessageProcessorTaskStore(home);
-    const task = store.enqueue(
+    const store = await LarkGroupMessageProcessorTaskStore.open(home);
+    const task = await store.enqueue(
       {
         processorId: "processor-1",
         processorName: "研发群自动答疑",
@@ -130,21 +135,25 @@ describe("Lark group message processor stores", () => {
 
     expect(store.hasMessage("processor-1", "om_1")).toBe(true);
     expect(
-      new LarkGroupMessageProcessorTaskStore(home).enqueue(
-        {
-          processorId: "processor-1",
-          processorName: "研发群自动答疑",
-          botId: "bot-1",
-          source: "scan",
-          chatId: "oc_research",
-          chatName: "研发群",
-          messageId: "om_1",
-          senderOpenId: "ou_alice",
-          senderName: "Alice",
-          content: "如何排查失败？",
-          scheduledAt: null,
-        },
-        "2026-10-13T00:02:00.000Z",
+      (
+        await (
+          await LarkGroupMessageProcessorTaskStore.open(home)
+        ).enqueue(
+          {
+            processorId: "processor-1",
+            processorName: "研发群自动答疑",
+            botId: "bot-1",
+            source: "scan",
+            chatId: "oc_research",
+            chatName: "研发群",
+            messageId: "om_1",
+            senderOpenId: "ou_alice",
+            senderName: "Alice",
+            content: "如何排查失败？",
+            scheduledAt: null,
+          },
+          "2026-10-13T00:02:00.000Z",
+        )
       ).id,
     ).toBe(task.id);
     expect(
@@ -154,10 +163,10 @@ describe("Lark group message processor stores", () => {
     ).toHaveLength(1);
   });
 
-  test("marks unfinished tasks failed after restart and supports retry", () => {
+  test("marks unfinished tasks failed after restart and supports retry", async () => {
     const home = createHome();
-    const store = new LarkGroupMessageProcessorTaskStore(home);
-    const task = store.enqueue(
+    const store = await LarkGroupMessageProcessorTaskStore.open(home);
+    const task = await store.enqueue(
       {
         processorId: "processor-1",
         processorName: "研发群自动答疑",
@@ -173,21 +182,23 @@ describe("Lark group message processor stores", () => {
       },
       "2026-10-13T00:00:00.000Z",
     );
-    store.markRunning(task.id, "2026-10-13T00:01:00.000Z");
+    await store.markRunning(task.id, "2026-10-13T00:01:00.000Z");
 
-    const restarted = new LarkGroupMessageProcessorTaskStore(home);
+    const restarted = await LarkGroupMessageProcessorTaskStore.open(home);
     expect(restarted.get(task.id)).toMatchObject({
       status: "failed",
       failureStage: "processing",
       error: "Paseo daemon 重启前任务未完成",
     });
-    expect(restarted.resetFailedForRetry([task.id], "2026-10-13T00:02:00.000Z")).toEqual([task.id]);
+    expect(await restarted.resetFailedForRetry([task.id], "2026-10-13T00:02:00.000Z")).toEqual([
+      task.id,
+    ]);
     expect(restarted.get(task.id)?.status).toBe("pending");
   });
 
-  test("records a scan failure as a visible failed task", () => {
-    const store = new LarkGroupMessageProcessorTaskStore(createHome());
-    const task = store.recordOperationalFailure(
+  test("records a scan failure as a visible failed task", async () => {
+    const store = await LarkGroupMessageProcessorTaskStore.open(createHome());
+    const task = await store.recordOperationalFailure(
       {
         processorId: "processor-1",
         processorName: "研发群自动答疑",

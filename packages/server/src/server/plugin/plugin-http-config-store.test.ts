@@ -12,12 +12,12 @@ describe("PluginHttpConfigStore", () => {
     tempRoot = null;
   });
 
-  it("persists project-scoped multi-listener configurations", () => {
+  it("persists project-scoped multi-listener configurations", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-http-config-"));
     const directory = path.join(tempRoot, "configs");
     const store = new PluginHttpConfigStore(directory);
-    store.initialize();
-    store.save({
+    await store.initialize();
+    await store.save({
       version: 1,
       pluginId: "workflow-http-service",
       projectId: "project-1",
@@ -53,7 +53,14 @@ describe("PluginHttpConfigStore", () => {
     });
 
     const reloaded = new PluginHttpConfigStore(directory);
-    reloaded.initialize();
-    expect(reloaded.get("workflow-http-service", "project-1")?.listeners).toHaveLength(2);
+    await reloaded.initialize();
+    expect((await reloaded.get("workflow-http-service", "project-1"))?.listeners).toHaveLength(2);
+    const lazy = new PluginHttpConfigStore(directory);
+    expect((await lazy.get("workflow-http-service", "project-1"))?.listeners).toHaveLength(2);
+    const config = (await lazy.list())[0]!;
+    await Promise.all(
+      ["project-2", "project-3"].map((projectId) => lazy.save({ ...config, projectId })),
+    );
+    expect(await new PluginHttpConfigStore(directory).list()).toHaveLength(3);
   });
 });

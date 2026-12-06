@@ -1,6 +1,8 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop, react-perf/jsx-no-jsx-as-prop, react/jsx-max-depth -- The recursive workflow form binds controls to the current draft and intentionally composes nested editor sections. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useIsFocused } from "@react-navigation/native";
 import { useTranslation } from "react-i18next";
 import {
@@ -1065,7 +1067,8 @@ function WorkflowListPane({
         {scripts.map((script) => {
           const inspecting = inspectingPath === script.path;
           return (
-            <Pressable
+            <PressHighlight
+              highlightStyle={styles.pressHighlight}
               key={script.path}
               disabled={inspecting}
               onPress={() => onSelect(script.path)}
@@ -1099,7 +1102,7 @@ function WorkflowListPane({
                   <LoadingSpinner size="small" color={styles.loadingIcon.color} />
                 </View>
               ) : null}
-            </Pressable>
+            </PressHighlight>
           );
         })}
       </ScrollView>
@@ -1290,16 +1293,9 @@ function WorkflowSelectedNodeRuns({
                     </View>
                   </View>
                   {linkedAgentId ? (
-                    <Pressable
-                      onPress={() => onOpenAgent(linkedAgentId)}
-                      style={({ hovered, pressed }) => [
-                        styles.runNodeAgentLink,
-                        (hovered || pressed) && styles.runNodeInteractive,
-                      ]}
-                      accessibilityRole="button"
-                    >
+                    <ToolbarButton label={linkedAgentId} onPress={() => onOpenAgent(linkedAgentId)}>
                       <ExternalLink size={12} color={styles.runNodeIcon.color} />
-                    </Pressable>
+                    </ToolbarButton>
                   ) : null}
                   <Text
                     style={[
@@ -1675,6 +1671,7 @@ function formatMillisecondsAsSeconds(value: number | undefined): string {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   container: {
     flex: 1,
     minHeight: 0,

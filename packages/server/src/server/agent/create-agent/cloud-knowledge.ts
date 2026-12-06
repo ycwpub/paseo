@@ -25,8 +25,8 @@ interface PrepareAgentCloudKnowledgeInput {
   assistant?: Assistant | null;
   projectRegistry?: Pick<ProjectRegistry, "get">;
   workspaceRegistry?: Pick<WorkspaceRegistry, "get">;
-  readPluginProjectContext?: (projectId: string) => string | null;
-  readSubstituteProjectContext?: (projectId: string) => string | null;
+  readPluginProjectContext?: (projectId: string) => string | null | Promise<string | null>;
+  readSubstituteProjectContext?: (projectId: string) => string | null | Promise<string | null>;
   logger: Logger;
 }
 

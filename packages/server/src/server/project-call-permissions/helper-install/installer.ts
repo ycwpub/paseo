@@ -106,7 +106,7 @@ export async function prepareLinuxHelperInstall(
   dependencies: LinuxHelperInstallDependencies = {},
 ): Promise<PreparedLinuxHelperInstall> {
   options.signal?.throwIfAborted();
-  const capability = detectDebianExternalProxyCapability(dependencies);
+  const capability = await detectDebianExternalProxyCapability(dependencies);
   if (!capability.available) throw new Error(capability.reason);
   const arch = dependencies.arch ?? process.arch;
   if (arch !== "x64" && arch !== "arm64") throw new Error("网络 helper 仅支持 x64 或 arm64 Linux");

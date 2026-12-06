@@ -8,7 +8,7 @@ import {
 describe("evaluateLarkMessageRules", () => {
   const text = "线上支付失败排查";
 
-  test("passes raw message context to Python rules and retains deny precedence", () => {
+  test("passes raw message context to Python rules and retains deny precedence", async () => {
     const raw = { message_id: "om_alert", content: '{"level":"critical"}' };
     const allow = {
       id: "allow",
@@ -21,15 +21,17 @@ describe("evaluateLarkMessageRules", () => {
       type: "python" as const,
       script: "result = message_content.get('level') == 'critical'",
     };
-    expect(evaluateLarkMessageRules([allow], [], text, undefined, raw).staticAllow).toBe(true);
+    expect((await evaluateLarkMessageRules([allow], [], text, undefined, raw)).staticAllow).toBe(
+      true,
+    );
     expect(
       resolveLarkMessageRuleDecision(
-        evaluateLarkMessageRules([allow], [deny], text, undefined, raw),
+        await evaluateLarkMessageRules([allow], [deny], text, undefined, raw),
       ).proceed,
     ).toBe(false);
     expect(
       resolveLarkMessageRuleDecision(
-        evaluateLarkMessageRules([allow], [deny], text, undefined, {
+        await evaluateLarkMessageRules([allow], [deny], text, undefined, {
           ...raw,
           content: '{"level":"info"}',
         }),
@@ -37,7 +39,7 @@ describe("evaluateLarkMessageRules", () => {
     ).toBe(true);
   });
 
-  test("keeps extracted Python value separate from normalized message text", () => {
+  test("keeps extracted Python value separate from normalized message text", async () => {
     const rule = {
       id: "python",
       type: "python" as const,
@@ -46,9 +48,11 @@ describe("evaluateLarkMessageRules", () => {
         "result = value == 'order=ots_123' and message_text == '线上支付失败排查' and message_content['text'] == value",
     };
     expect(
-      evaluateLarkMessageRules([rule], [], text, undefined, {
-        content: '{"text":"order=ots_123"}',
-      }).staticAllow,
+      (
+        await evaluateLarkMessageRules([rule], [], text, undefined, {
+          content: '{"text":"order=ots_123"}',
+        })
+      ).staticAllow,
     ).toBe(true);
   });
 
@@ -63,9 +67,11 @@ describe("evaluateLarkMessageRules", () => {
     { id: "python", type: "python", script: "result = value == 'order=ots_123'", input },
   ];
 
-  test.each(fieldRules)("matches $type against the extracted string", (rule) => {
+  test.each(fieldRules)("matches $type against the extracted string", async (rule) => {
     const python = vi.fn((_script: string, value: string) => value === "order=ots_123");
-    expect(evaluateLarkMessageRules([rule], [], text, python, rawMessage).staticAllow).toBe(true);
+    expect((await evaluateLarkMessageRules([rule], [], text, python, rawMessage)).staticAllow).toBe(
+      true,
+    );
     if (rule.type === "python") {
       expect(python).toHaveBeenCalledWith(rule.script, "order=ots_123", {
         message: rawMessage,
@@ -74,18 +80,20 @@ describe("evaluateLarkMessageRules", () => {
     }
   });
 
-  test("does not match missing or non-string fields, including Python", () => {
+  test("does not match missing or non-string fields, including Python", async () => {
     const python = vi.fn(() => true);
     for (const raw of [undefined, {}, { content: '{"text":null}' }, { content: '{"text":42}' }]) {
       for (const rule of fieldRules) {
-        expect(evaluateLarkMessageRules([rule], [], text, python, raw).staticAllow).toBe(false);
+        expect((await evaluateLarkMessageRules([rule], [], text, python, raw)).staticAllow).toBe(
+          false,
+        );
       }
     }
     expect(python).not.toHaveBeenCalled();
   });
 
-  test("applies extracted deny values before a matching body allow rule", () => {
-    const evaluation = evaluateLarkMessageRules(
+  test("applies extracted deny values before a matching body allow rule", async () => {
+    const evaluation = await evaluateLarkMessageRules(
       [{ id: "allow", type: "equals", value: text }],
       [{ id: "deny", type: "contains", value: "ots", input }],
       text,
@@ -95,51 +103,52 @@ describe("evaluateLarkMessageRules", () => {
     expect(resolveLarkMessageRuleDecision(evaluation).proceed).toBe(false);
   });
 
-  test("matches equals rules only when the text is identical", () => {
+  test("matches equals rules only when the text is identical", async () => {
     expect(
-      evaluateLarkMessageRules([{ id: "e", type: "equals", value: text }], [], text).staticAllow,
+      (await evaluateLarkMessageRules([{ id: "e", type: "equals", value: text }], [], text))
+        .staticAllow,
     ).toBe(true);
     expect(
-      evaluateLarkMessageRules([{ id: "e", type: "equals", value: "线上支付" }], [], text)
+      (await evaluateLarkMessageRules([{ id: "e", type: "equals", value: "线上支付" }], [], text))
         .staticAllow,
     ).toBe(false);
   });
 
-  test("matches contains rules against a substring", () => {
+  test("matches contains rules against a substring", async () => {
     expect(
-      evaluateLarkMessageRules([{ id: "c", type: "contains", value: "支付" }], [], text)
+      (await evaluateLarkMessageRules([{ id: "c", type: "contains", value: "支付" }], [], text))
         .staticAllow,
     ).toBe(true);
     expect(
-      evaluateLarkMessageRules([{ id: "c", type: "contains", value: "无关" }], [], text)
+      (await evaluateLarkMessageRules([{ id: "c", type: "contains", value: "无关" }], [], text))
         .staticAllow,
     ).toBe(false);
   });
 
-  test("matches starts_with rules against the prefix", () => {
+  test("matches starts_with rules against the prefix", async () => {
     expect(
-      evaluateLarkMessageRules([{ id: "s", type: "starts_with", value: "线上" }], [], text)
+      (await evaluateLarkMessageRules([{ id: "s", type: "starts_with", value: "线上" }], [], text))
         .staticAllow,
     ).toBe(true);
     expect(
-      evaluateLarkMessageRules([{ id: "s", type: "starts_with", value: "支付" }], [], text)
+      (await evaluateLarkMessageRules([{ id: "s", type: "starts_with", value: "支付" }], [], text))
         .staticAllow,
     ).toBe(false);
   });
 
-  test("matches ends_with rules against the suffix", () => {
+  test("matches ends_with rules against the suffix", async () => {
     expect(
-      evaluateLarkMessageRules([{ id: "en", type: "ends_with", value: "排查" }], [], text)
+      (await evaluateLarkMessageRules([{ id: "en", type: "ends_with", value: "排查" }], [], text))
         .staticAllow,
     ).toBe(true);
     expect(
-      evaluateLarkMessageRules([{ id: "en", type: "ends_with", value: "线上" }], [], text)
+      (await evaluateLarkMessageRules([{ id: "en", type: "ends_with", value: "线上" }], [], text))
         .staticAllow,
     ).toBe(false);
   });
 
-  test("resolves a static value deny before allowing", () => {
-    const evaluation = evaluateLarkMessageRules(
+  test("resolves a static value deny before allowing", async () => {
+    const evaluation = await evaluateLarkMessageRules(
       [{ id: "c", type: "contains", value: "支付" }],
       [{ id: "s", type: "starts_with", value: "线上" }],
       text,
@@ -151,8 +160,8 @@ describe("evaluateLarkMessageRules", () => {
     });
   });
 
-  test("proceeds and replies to all messages when allow and deny lists are both empty", () => {
-    const evaluation = evaluateLarkMessageRules([], [], text);
+  test("proceeds and replies to all messages when allow and deny lists are both empty", async () => {
+    const evaluation = await evaluateLarkMessageRules([], [], text);
     expect(evaluation.allowExists).toBe(false);
     expect(resolveLarkMessageRuleDecision(evaluation)).toEqual({
       proceed: true,

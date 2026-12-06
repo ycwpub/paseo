@@ -223,7 +223,7 @@ export interface PaseoToolHostDependencies {
   assistantStore?: Pick<AssistantStore, "get"> | null;
   teamStore?: Pick<TeamStore, "get"> | null;
   pluginProjectService?: {
-    getPluginProjectForProject(projectId: string): PluginProjectSnapshot | null;
+    getPluginProjectForProject(projectId: string): Promise<PluginProjectSnapshot | null>;
     updatePluginProjectForProject(
       projectId: string,
       update: PluginProjectUpdate,
@@ -2035,7 +2035,7 @@ function createToolCatalog(
         throw new Error("插件项目服务未配置");
       }
       const projectId = await resolveCallerProjectId();
-      const snapshot = options.pluginProjectService.getPluginProjectForProject(projectId);
+      const snapshot = await options.pluginProjectService.getPluginProjectForProject(projectId);
       if (!snapshot) {
         throw new Error(`当前 Project ${projectId} 未绑定插件项目`);
       }

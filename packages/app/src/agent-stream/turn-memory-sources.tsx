@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Brain, ChevronDown, ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { PaseoMemoryDetail, PaseoMemoryState } from "@getpaseo/protocol/messages";
@@ -10,10 +11,6 @@ const ThemedBrain = withUnistyles(Brain);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-
-function triggerStyle({ pressed }: PressableStateCallbackType) {
-  return [styles.trigger, pressed ? styles.triggerPressed : null];
-}
 
 function scopeLabel(detail: PaseoMemoryDetail): string {
   if (!detail.scope || detail.scope.type === "global") return "全局";
@@ -124,11 +121,12 @@ export function TurnMemorySources({
 
   return (
     <View style={styles.container}>
-      <Pressable
+      <PressHighlight
         accessibilityRole="button"
         accessibilityState={accessibilityState}
         onPress={toggle}
-        style={triggerStyle}
+        style={styles.trigger}
+        highlightStyle={styles.triggerPressed}
         testID="turn-memory-sources-trigger"
       >
         <ThemedBrain size={14} uniProps={mutedIconMapping} />
@@ -138,7 +136,7 @@ export function TurnMemorySources({
         ) : (
           <ThemedChevronRight size={14} uniProps={mutedIconMapping} />
         )}
-      </Pressable>
+      </PressHighlight>
       {expanded ? (
         <View style={styles.panel}>
           {details.map((detail, index) => (

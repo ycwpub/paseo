@@ -1,12 +1,5 @@
-import { useCallback, type ReactNode } from "react";
-import {
-  Pressable,
-  Text,
-  View,
-  type PressableStateCallbackType,
-  type StyleProp,
-  type ViewStyle,
-} from "react-native";
+import { useCallback, useState, type ReactNode } from "react";
+import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
   Archive,
@@ -22,6 +15,7 @@ import { SidebarDisplayPreferencesMenu } from "@/components/sidebar/display-pref
 import { useSidebarModel } from "@/components/sidebar/sidebar-model";
 import { useSidebarWorkspaceBulkArchive } from "@/components/sidebar/sidebar-workspace-bulk-archive";
 import { Shortcut } from "@/components/ui/shortcut";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -108,36 +102,27 @@ function HeaderIconButton({
   disabled?: boolean;
   shortcutKeys?: ReturnType<typeof useShortcutKeys>;
 }) {
-  const style = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) =>
-      [
-        styles.iconButton,
-        (hovered || pressed) && styles.iconButtonHovered,
-        disabled && styles.iconButtonDisabled,
-      ] satisfies StyleProp<ViewStyle>,
-    [disabled],
-  );
+  const [hovered, setHovered] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const handleHoverIn = useCallback(() => setHovered(true), []);
+  const handleHoverOut = useCallback(() => setHovered(false), []);
+  const handlePressIn = useCallback(() => setPressed(true), []);
+  const handlePressOut = useCallback(() => setPressed(false), []);
 
   return (
-    <Tooltip delayDuration={300}>
-      <TooltipTrigger asChild>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={label}
-          disabled={disabled}
-          testID={testID}
-          style={style}
-          onPress={onPress}
-        >
-          {({ hovered, pressed }) => (
-            <HeaderIcon name={icon} highlighted={Boolean(hovered || pressed)} />
-          )}
-        </Pressable>
-      </TooltipTrigger>
-      <TooltipContent side="bottom" align="center" offset={8}>
-        <HeaderTooltipContent label={label} shortcutKeys={shortcutKeys} />
-      </TooltipContent>
-    </Tooltip>
+    <ToolbarButton
+      label={label}
+      disabled={disabled}
+      testID={testID}
+      onPress={onPress}
+      shortcut={shortcutKeys}
+      onHoverIn={handleHoverIn}
+      onHoverOut={handleHoverOut}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+    >
+      <HeaderIcon name={icon} highlighted={hovered || pressed} />
+    </ToolbarButton>
   );
 }
 
@@ -264,19 +249,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
-  },
-  iconButton: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.md,
-  },
-  iconButtonHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  iconButtonDisabled: {
-    opacity: 0.4,
   },
   tooltipRow: {
     flexDirection: "row",

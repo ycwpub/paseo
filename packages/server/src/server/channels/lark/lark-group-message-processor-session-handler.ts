@@ -35,7 +35,7 @@ export async function handleLarkGroupMessageProcessorSessionRequest(
       });
       return;
     case "channel.lark.group_processor.create.request": {
-      const processor = service.createGroupMessageProcessor(message.processor);
+      const processor = await service.createGroupMessageProcessor(message.processor);
       emit({
         type: "channel.lark.group_processor.create.response",
         payload: {
@@ -48,7 +48,10 @@ export async function handleLarkGroupMessageProcessorSessionRequest(
       return;
     }
     case "channel.lark.group_processor.update.request": {
-      const processor = service.updateGroupMessageProcessor(message.processorId, message.processor);
+      const processor = await service.updateGroupMessageProcessor(
+        message.processorId,
+        message.processor,
+      );
       emit({
         type: "channel.lark.group_processor.update.response",
         payload: {
@@ -61,7 +64,7 @@ export async function handleLarkGroupMessageProcessorSessionRequest(
       return;
     }
     case "channel.lark.group_processor.set_enabled.request": {
-      const processor = service.setGroupMessageProcessorEnabled(
+      const processor = await service.setGroupMessageProcessorEnabled(
         message.processorId,
         message.enabled,
       );
@@ -77,7 +80,7 @@ export async function handleLarkGroupMessageProcessorSessionRequest(
       return;
     }
     case "channel.lark.group_processor.delete.request": {
-      const ok = service.deleteGroupMessageProcessor(message.processorId);
+      const ok = await service.deleteGroupMessageProcessor(message.processorId);
       emit({
         type: "channel.lark.group_processor.delete.response",
         payload: {
@@ -121,7 +124,7 @@ export async function handleLarkGroupMessageProcessorSessionRequest(
         type: "channel.lark.group_processor_task.pause.response",
         payload: {
           requestId: message.requestId,
-          pausedTaskIds: service.pauseGroupMessageProcessorTasks(
+          pausedTaskIds: await service.pauseGroupMessageProcessorTasks(
             message.processorId,
             message.taskIds,
           ),
@@ -135,7 +138,7 @@ export async function handleLarkGroupMessageProcessorSessionRequest(
         type: "channel.lark.group_processor_task.retry.response",
         payload: {
           requestId: message.requestId,
-          retriedTaskIds: service.retryGroupMessageProcessorTasks(
+          retriedTaskIds: await service.retryGroupMessageProcessorTasks(
             message.processorId,
             message.taskIds,
           ),
@@ -149,7 +152,7 @@ export async function handleLarkGroupMessageProcessorSessionRequest(
         type: "channel.lark.group_processor_task.delete.response",
         payload: {
           requestId: message.requestId,
-          deletedTaskIds: service.deleteGroupMessageProcessorTasks(
+          deletedTaskIds: await service.deleteGroupMessageProcessorTasks(
             message.processorId,
             message.taskIds,
           ),

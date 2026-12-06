@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { pathExists } from "./async-io.js";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -120,7 +121,11 @@ function pathContainsOrEquals(parent: string, child: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-function resolvePluginPath(pluginRoot: string, relativePath: string, label: string): string {
+async function resolvePluginPath(
+  pluginRoot: string,
+  relativePath: string,
+  label: string,
+): Promise<string> {
   if (!relativePath.startsWith("./")) {
     throw new Error(`${label} must use a ./-prefixed path`);
   }
@@ -128,10 +133,10 @@ function resolvePluginPath(pluginRoot: string, relativePath: string, label: stri
   if (!pathContainsOrEquals(pluginRoot, candidate)) {
     throw new Error(`${label} escapes the plugin root`);
   }
-  if (!existsSync(candidate)) {
+  if (!(await pathExists(candidate))) {
     throw new Error(`${label} does not exist: ${relativePath}`);
   }
-  const resolved = realpathSync(candidate);
+  const resolved = await realpath(candidate);
   if (!pathContainsOrEquals(pluginRoot, resolved)) {
     throw new Error(`${label} resolves outside the plugin root`);
   }
@@ -143,20 +148,20 @@ function manifestPaths(value: string | string[] | undefined): string[] {
   return Array.isArray(value) ? value : [value];
 }
 
-function resolveComponentPaths(
+async function resolveComponentPaths(
   pluginRoot: string,
   declaredPaths: string[],
   defaultPaths: string[],
   label: string,
-): string[] {
-  const candidates = [
-    ...declaredPaths,
-    ...defaultPaths.filter((entry) => existsSync(path.resolve(pluginRoot, entry))),
-  ];
+): Promise<string[]> {
+  const candidates = [...declaredPaths];
+  for (const entry of defaultPaths) {
+    if (await pathExists(path.resolve(pluginRoot, entry))) candidates.push(entry);
+  }
   const paths: string[] = [];
   const seen = new Set<string>();
   for (const [index, entry] of candidates.entries()) {
-    const resolved = resolvePluginPath(pluginRoot, entry, `${label}[${index}]`);
+    const resolved = await resolvePluginPath(pluginRoot, entry, `${label}[${index}]`);
     if (seen.has(resolved)) continue;
     seen.add(resolved);
     paths.push(resolved);
@@ -200,10 +205,10 @@ function parseFrontMatter(content: string): { name?: string; description?: strin
   };
 }
 
-function readSkill(skillDir: string): PluginSkillDefinition | null {
+async function readSkill(skillDir: string): Promise<PluginSkillDefinition | null> {
   const skillPath = path.join(skillDir, "SKILL.md");
-  if (!existsSync(skillPath) || !statSync(skillPath).isFile()) return null;
-  const content = readFileSync(skillPath, "utf8");
+  if (!(await pathExists(skillPath)) || !(await stat(skillPath)).isFile()) return null;
+  const content = await readFile(skillPath, "utf8");
   if (!content.trim()) return null;
   const frontMatter = parseFrontMatter(content);
   return {
@@ -214,16 +219,16 @@ function readSkill(skillDir: string): PluginSkillDefinition | null {
   };
 }
 
-function discoverSkills(skillsPath: string): PluginSkillDefinition[] {
-  const directSkill = readSkill(skillsPath);
+async function discoverSkills(skillsPath: string): Promise<PluginSkillDefinition[]> {
+  const directSkill = await readSkill(skillsPath);
   if (directSkill) return [directSkill];
-  if (!statSync(skillsPath).isDirectory()) {
+  if (!(await stat(skillsPath)).isDirectory()) {
     throw new Error(`Plugin skills path is not a directory: ${skillsPath}`);
   }
   const skills: PluginSkillDefinition[] = [];
-  for (const entry of readdirSync(skillsPath, { withFileTypes: true })) {
+  for (const entry of await readdir(skillsPath, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    const skill = readSkill(path.join(skillsPath, entry.name));
+    const skill = await readSkill(path.join(skillsPath, entry.name));
     if (skill) skills.push(skill);
   }
   return skills;
@@ -271,11 +276,11 @@ function discoverMcpServersFromConfig(value: unknown): PluginMcpDefinition[] {
   }));
 }
 
-function discoverMcpServers(configPath: string): PluginMcpDefinition[] {
-  if (!statSync(configPath).isFile()) {
+async function discoverMcpServers(configPath: string): Promise<PluginMcpDefinition[]> {
+  if (!(await stat(configPath)).isFile()) {
     throw new Error(`Plugin MCP path is not a file: ${configPath}`);
   }
-  return discoverMcpServersFromConfig(JSON.parse(readFileSync(configPath, "utf8")) as unknown);
+  return discoverMcpServersFromConfig(JSON.parse(await readFile(configPath, "utf8")) as unknown);
 }
 
 function normalizeHttpRoutePath(value: string, label: string): string {
@@ -294,35 +299,37 @@ function extractHttpServiceMap(value: unknown): Record<string, unknown> {
   return isRecord(wrapped) ? wrapped : value;
 }
 
-function discoverHttpServices(
+async function discoverHttpServices(
   pluginRoot: string,
   configPath: string,
-): PluginHttpServiceDefinition[] {
-  if (!statSync(configPath).isFile()) {
+): Promise<PluginHttpServiceDefinition[]> {
+  if (!(await stat(configPath)).isFile()) {
     throw new Error(`Plugin HTTP services path is not a file: ${configPath}`);
   }
-  const parsed = JSON.parse(readFileSync(configPath, "utf8")) as unknown;
-  return Object.entries(extractHttpServiceMap(parsed)).map(([name, config]) => {
-    const service = PluginHttpServiceConfigSchema.parse(config);
-    const workflowPath = resolvePluginPath(
-      pluginRoot,
-      service.workflow,
-      `httpServices.${name}.workflow`,
-    );
-    if (!statSync(workflowPath).isFile()) {
-      throw new Error(`HTTP service workflow is not a file: ${service.workflow}`);
-    }
-    return {
-      name,
-      host: service.host,
-      port: service.port,
-      path: normalizeHttpRoutePath(service.path, `httpServices.${name}.path`),
-      workflowPath,
-      authTokenEnv: service.authTokenEnv,
-      maxBodyBytes: service.maxBodyBytes,
-      memory: service.memory,
-    };
-  });
+  const parsed = JSON.parse(await readFile(configPath, "utf8")) as unknown;
+  return Promise.all(
+    Object.entries(extractHttpServiceMap(parsed)).map(async ([name, config]) => {
+      const service = PluginHttpServiceConfigSchema.parse(config);
+      const workflowPath = await resolvePluginPath(
+        pluginRoot,
+        service.workflow,
+        `httpServices.${name}.workflow`,
+      );
+      if (!(await stat(workflowPath)).isFile()) {
+        throw new Error(`HTTP service workflow is not a file: ${service.workflow}`);
+      }
+      return {
+        name,
+        host: service.host,
+        port: service.port,
+        path: normalizeHttpRoutePath(service.path, `httpServices.${name}.path`),
+        workflowPath,
+        authTokenEnv: service.authTokenEnv,
+        maxBodyBytes: service.maxBodyBytes,
+        memory: service.memory,
+      };
+    }),
+  );
 }
 
 function extractAppMap(value: unknown): Record<string, unknown> {
@@ -330,34 +337,39 @@ function extractAppMap(value: unknown): Record<string, unknown> {
   return isRecord(value.apps) ? value.apps : value;
 }
 
-function discoverApps(pluginRoot: string, configPath: string): PluginAppDefinition[] {
-  if (!statSync(configPath).isFile()) {
+async function discoverApps(
+  pluginRoot: string,
+  configPath: string,
+): Promise<PluginAppDefinition[]> {
+  if (!(await stat(configPath)).isFile()) {
     throw new Error(`Plugin apps path is not a file: ${configPath}`);
   }
-  const parsed = JSON.parse(readFileSync(configPath, "utf8")) as unknown;
-  return Object.entries(extractAppMap(parsed)).map(([name, config]) => {
-    const app = PluginAppConfigSchema.parse(config);
-    if (app.id !== name) {
-      throw new Error(`Plugin app key ${name} must match its id ${app.id}`);
-    }
-    const initialDocument = app.document
-      ? PluginAppDocumentSchema.parse(
-          JSON.parse(
-            readFileSync(
-              resolvePluginPath(pluginRoot, app.document, `apps.${name}.document`),
-              "utf8",
-            ),
-          ) as unknown,
-        )
-      : undefined;
-    return PluginAppDefinitionSchema.parse({
-      id: app.id,
-      category: app.category,
-      icon: app.icon,
-      project: app.project ?? DEFAULT_PLUGIN_APP_PROJECT_BINDING,
-      initialDocument,
-    });
-  });
+  const parsed = JSON.parse(await readFile(configPath, "utf8")) as unknown;
+  return Promise.all(
+    Object.entries(extractAppMap(parsed)).map(async ([name, config]) => {
+      const app = PluginAppConfigSchema.parse(config);
+      if (app.id !== name) {
+        throw new Error(`Plugin app key ${name} must match its id ${app.id}`);
+      }
+      const initialDocument = app.document
+        ? PluginAppDocumentSchema.parse(
+            JSON.parse(
+              await readFile(
+                await resolvePluginPath(pluginRoot, app.document, `apps.${name}.document`),
+                "utf8",
+              ),
+            ) as unknown,
+          )
+        : undefined;
+      return PluginAppDefinitionSchema.parse({
+        id: app.id,
+        category: app.category,
+        icon: app.icon,
+        project: app.project ?? DEFAULT_PLUGIN_APP_PROJECT_BINDING,
+        initialDocument,
+      });
+    }),
+  );
 }
 
 function uniqueNamedDefinitions<T extends { name: string }>(definitions: T[]): T[] {
@@ -380,19 +392,19 @@ function uniqueAppDefinitions(definitions: PluginAppDefinition[]): PluginAppDefi
   });
 }
 
-function loadManifest(root: string): PluginManifest {
+async function loadManifest(root: string): Promise<PluginManifest> {
   const codexManifestPath = path.join(root, ".codex-plugin", "plugin.json");
-  if (existsSync(codexManifestPath)) {
+  if (await pathExists(codexManifestPath)) {
     return PluginManifestSchema.parse(
-      JSON.parse(readFileSync(codexManifestPath, "utf8")) as unknown,
+      JSON.parse(await readFile(codexManifestPath, "utf8")) as unknown,
     );
   }
 
   const paseoManifestPath = path.join(root, "paseo-plugin.json");
-  if (!existsSync(paseoManifestPath)) {
+  if (!(await pathExists(paseoManifestPath))) {
     throw new Error(`Missing paseo-plugin.json or .codex-plugin/plugin.json in ${root}`);
   }
-  const raw = JSON.parse(readFileSync(paseoManifestPath, "utf8")) as unknown;
+  const raw = JSON.parse(await readFile(paseoManifestPath, "utf8")) as unknown;
   if (!isRecord(raw)) throw new Error(`Invalid plugin manifest: ${paseoManifestPath}`);
   const resources = isRecord(raw.resources) ? raw.resources : {};
   const name = stringValue(raw.name) ?? stringValue(raw.id);
@@ -409,27 +421,27 @@ function loadManifest(root: string): PluginManifest {
   });
 }
 
-export function assertPluginTreeSafe(pluginRoot: string): void {
-  const root = realpathSync(pluginRoot);
-  const visit = (directory: string): void => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+export async function assertPluginTreeSafe(pluginRoot: string): Promise<void> {
+  const root = await realpath(pluginRoot);
+  const visit = async (directory: string): Promise<void> => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
       const entryPath = path.join(directory, entry.name);
-      const stats = lstatSync(entryPath);
+      const stats = await lstat(entryPath);
       if (stats.isSymbolicLink()) {
         throw new Error(`Plugin packages cannot contain symbolic links: ${entryPath}`);
       }
-      if (stats.isDirectory()) visit(entryPath);
+      if (stats.isDirectory()) await visit(entryPath);
     }
   };
-  visit(root);
+  await visit(root);
 }
 
-export function loadPluginPackage(pluginRootInput: string): LoadedPluginPackage {
-  if (!existsSync(pluginRootInput) || !statSync(pluginRootInput).isDirectory()) {
+export async function loadPluginPackage(pluginRootInput: string): Promise<LoadedPluginPackage> {
+  if (!(await pathExists(pluginRootInput)) || !(await stat(pluginRootInput)).isDirectory()) {
     throw new Error(`Plugin directory does not exist: ${pluginRootInput}`);
   }
-  const root = realpathSync(pluginRootInput);
-  const manifest = loadManifest(root);
+  const root = await realpath(pluginRootInput);
+  const manifest = await loadManifest(root);
   if (!PLUGIN_NAME_PATTERN.test(manifest.name)) {
     throw new Error(`Plugin name must be kebab-case: ${manifest.name}`);
   }
@@ -440,46 +452,57 @@ export function loadPluginPackage(pluginRootInput: string): LoadedPluginPackage 
     throw new Error("Plugin description is required");
   }
 
-  const skillPaths = resolveComponentPaths(
+  const skillPaths = await resolveComponentPaths(
     root,
     manifestPaths(manifest.skills),
     ["./skills/"],
     "skills",
   );
-  const skills = uniqueNamedDefinitions(skillPaths.flatMap((entry) => discoverSkills(entry)));
+  const skills = uniqueNamedDefinitions((await Promise.all(skillPaths.map(discoverSkills))).flat());
   const declaredMcpPaths =
     typeof manifest.mcpServers === "string" || Array.isArray(manifest.mcpServers)
       ? manifestPaths(manifest.mcpServers)
       : [];
-  const mcpPaths = resolveComponentPaths(root, declaredMcpPaths, ["./.mcp.json"], "mcpServers");
+  const mcpPaths = await resolveComponentPaths(
+    root,
+    declaredMcpPaths,
+    ["./.mcp.json"],
+    "mcpServers",
+  );
   const inlineMcpServers = isRecord(manifest.mcpServers)
     ? discoverMcpServersFromConfig(manifest.mcpServers)
     : [];
   const mcpServers = uniqueNamedDefinitions([
     ...inlineMcpServers,
-    ...mcpPaths.flatMap((entry) => discoverMcpServers(entry)),
+    ...(await Promise.all(mcpPaths.map(discoverMcpServers))).flat(),
   ]);
-  const httpServicePaths = resolveComponentPaths(
+  const httpServicePaths = await resolveComponentPaths(
     root,
     manifestPaths(manifest.httpServices),
     ["./.http.json"],
     "httpServices",
   );
   const httpServices = uniqueNamedDefinitions(
-    httpServicePaths.flatMap((entry) => discoverHttpServices(root, entry)),
+    (
+      await Promise.all(
+        httpServicePaths.map(async (entry) => await discoverHttpServices(root, entry)),
+      )
+    ).flat(),
   );
-  const appPaths = resolveComponentPaths(
+  const appPaths = await resolveComponentPaths(
     root,
     manifestPaths(manifest.apps),
     ["./.app.json"],
     "apps",
   );
-  const apps = uniqueAppDefinitions(appPaths.flatMap((entry) => discoverApps(root, entry)));
+  const apps = uniqueAppDefinitions(
+    (await Promise.all(appPaths.map(async (entry) => await discoverApps(root, entry)))).flat(),
+  );
   const unsupportedComponents: PluginUnsupportedComponent[] = [];
   if (
     manifest.hooks !== undefined ||
-    existsSync(path.join(root, "hooks", "hooks.json")) ||
-    existsSync(path.join(root, "hooks.json"))
+    (await pathExists(path.join(root, "hooks", "hooks.json"))) ||
+    (await pathExists(path.join(root, "hooks.json")))
   ) {
     unsupportedComponents.push("hooks");
   }

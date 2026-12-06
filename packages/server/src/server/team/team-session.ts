@@ -63,7 +63,7 @@ export class TeamSession {
           return;
         }
         case "team.create.request": {
-          const team = this.store.create(message.team);
+          const team = await this.store.create(message.team);
           this.emitChanged();
           this.host.emit({
             type: "team.create.response",
@@ -72,7 +72,7 @@ export class TeamSession {
           return;
         }
         case "team.update.request": {
-          const team = this.store.update(message.team);
+          const team = await this.store.update(message.team);
           if (!team) {
             this.host.emit({
               type: "team.update.response",
@@ -88,7 +88,7 @@ export class TeamSession {
           return;
         }
         case "team.delete.request": {
-          const ok = this.store.delete(message.id);
+          const ok = await this.store.delete(message.id);
           if (ok) this.emitChanged();
           this.host.emit({
             type: "team.delete.response",

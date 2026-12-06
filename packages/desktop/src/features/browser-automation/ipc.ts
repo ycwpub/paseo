@@ -5,7 +5,12 @@ import type {
   BrowserAutomationConsoleLogEntry,
   BrowserAutomationDialogEvent,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import type { TabContents, BrowserRegistry, TabImage, AutomationExecutionContext } from "./service.js";
+import type {
+  TabContents,
+  BrowserRegistry,
+  TabImage,
+  AutomationExecutionContext,
+} from "./service.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 import { CdpSessionQueue } from "./cdp-session-queue.js";
 import {
@@ -17,7 +22,11 @@ import {
   promptShimRestoreScript,
 } from "./dialog-handling.js";
 import { BrowserTabClosedError, executeAutomationCommand, hasPaintedPixels } from "./service.js";
-import { guardHostPointerFocus, type FocusGuardHostWebContents, type PointerFocusGuardResult } from "./focus-guard.js";
+import {
+  guardHostPointerFocus,
+  type FocusGuardHostWebContents,
+  type PointerFocusGuardResult,
+} from "./focus-guard.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
 import {
   listRegisteredPaseoBrowserIdsForWorkspace,
@@ -164,7 +173,10 @@ export function adaptWebContents(
   };
 }
 
-function captureViewportFrame(contents: BrowserAutomationWebContents, signal: AbortSignal): Promise<TabImage> {
+function captureViewportFrame(
+  contents: BrowserAutomationWebContents,
+  signal: AbortSignal,
+): Promise<TabImage> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const stop = () => {
@@ -172,8 +184,14 @@ function captureViewportFrame(contents: BrowserAutomationWebContents, signal: Ab
       contents.removeListener("destroyed", destroyed);
       if (!contents.isDestroyed()) contents.endFrameSubscription();
     };
-    const abort = () => { stop(); reject(signal.reason); };
-    const destroyed = () => { stop(); reject(new BrowserTabClosedError()); };
+    const abort = () => {
+      stop();
+      reject(signal.reason);
+    };
+    const destroyed = () => {
+      stop();
+      reject(new BrowserTabClosedError());
+    };
     signal.addEventListener("abort", abort, { once: true });
     contents.once("destroyed", destroyed);
     try {
@@ -447,9 +465,11 @@ function createRegistry(
       listRegisteredPaseoBrowserIdsForWorkspace(workspaceId).filter(getContents),
     getTabContents(browserId: string): TabContents | null {
       const contents = getContents(browserId);
-      return contents ? adaptWebContents(contents, {
-        guardPointerFocus: () => guardHostPointerFocus({ hostContents, browserId }),
-      }) : null;
+      return contents
+        ? adaptWebContents(contents, {
+            guardPointerFocus: () => guardHostPointerFocus({ hostContents, browserId }),
+          })
+        : null;
     },
     getBrowserScope: getPaseoBrowserScope,
     getWorkspaceActiveBrowserId(scope: BrowserWorkspaceScope): string | null {
@@ -459,10 +479,15 @@ function createRegistry(
 }
 
 function parseAutomationExecutionContext(rawContext: unknown): AutomationExecutionContext | null {
-  if (typeof rawContext !== "object" || rawContext === null || Array.isArray(rawContext)) return null;
+  if (typeof rawContext !== "object" || rawContext === null || Array.isArray(rawContext))
+    return null;
   const record = rawContext as Record<string, unknown>;
   if (typeof record.serverId !== "string" || !record.serverId.trim()) return null;
-  if (record.uploadRoot !== null && (typeof record.uploadRoot !== "string" || !record.uploadRoot.trim())) return null;
+  if (
+    record.uploadRoot !== null &&
+    (typeof record.uploadRoot !== "string" || !record.uploadRoot.trim())
+  )
+    return null;
   return {
     serverId: record.serverId.trim(),
     uploadRoot: typeof record.uploadRoot === "string" ? record.uploadRoot.trim() : null,
@@ -475,52 +500,60 @@ export function registerBrowserAutomationIpc(options?: {
 }): void {
   const ipc = options?.ipc ?? ipcMain;
 
-  ipc.handle("paseo:browser:execute-automation-command", async (event, rawRequest: unknown, rawContext: unknown) => {
-    const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
-    const hostWebContentsId = hostContents?.id;
-    if (!hostContents || typeof hostWebContentsId !== "number") {
-      return {
-        requestId: readRequestId(rawRequest),
-        ok: false as const,
-        error: {
-          code: "browser_unsupported" as const,
-          message: "Browser automation requires a host window.",
-        },
-      };
-    }
-    const context = parseAutomationExecutionContext(rawContext);
-    if (!context) return {
-      requestId: readRequestId(rawRequest),
-      ok: false as const,
-      error: { code: "browser_unsupported" as const, message: "Invalid automation execution context.", retryable: false },
-    };
-    const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
-    if (!parsed.success) {
-      return {
-        requestId: readRequestId(rawRequest),
-        ok: false as const,
-        error: {
-          code: "browser_unsupported" as const,
-          message: `Invalid automation request: ${parsed.error.message}`,
-          retryable: false,
-        },
-      };
-    }
-    if (parsed.data.managed && (!parsed.data.workspaceId || !options?.sessionIsLive)) {
-      return {
-        requestId: parsed.data.requestId,
-        ok: false as const,
-        error: {
-          code: "browser_disabled" as const,
-          message: "A live Project browser session is required.",
-        },
-      };
-    }
-    const registry = createRegistry(hostContents, options?.sessionIsLive);
-    return executeAutomationCommand(parsed.data, registry, context, {
-      snapshotEngine: hostSnapshotEngines.get(hostContents),
-    });
-  });
+  ipc.handle(
+    "paseo:browser:execute-automation-command",
+    async (event, rawRequest: unknown, rawContext: unknown) => {
+      const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
+      const hostWebContentsId = hostContents?.id;
+      if (!hostContents || typeof hostWebContentsId !== "number") {
+        return {
+          requestId: readRequestId(rawRequest),
+          ok: false as const,
+          error: {
+            code: "browser_unsupported" as const,
+            message: "Browser automation requires a host window.",
+          },
+        };
+      }
+      const context = parseAutomationExecutionContext(rawContext);
+      if (!context)
+        return {
+          requestId: readRequestId(rawRequest),
+          ok: false as const,
+          error: {
+            code: "browser_unsupported" as const,
+            message: "Invalid automation execution context.",
+            retryable: false,
+          },
+        };
+      const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
+      if (!parsed.success) {
+        return {
+          requestId: readRequestId(rawRequest),
+          ok: false as const,
+          error: {
+            code: "browser_unsupported" as const,
+            message: `Invalid automation request: ${parsed.error.message}`,
+            retryable: false,
+          },
+        };
+      }
+      if (parsed.data.managed && (!parsed.data.workspaceId || !options?.sessionIsLive)) {
+        return {
+          requestId: parsed.data.requestId,
+          ok: false as const,
+          error: {
+            code: "browser_disabled" as const,
+            message: "A live Project browser session is required.",
+          },
+        };
+      }
+      const registry = createRegistry(hostContents, options?.sessionIsLive);
+      return executeAutomationCommand(parsed.data, registry, context, {
+        snapshotEngine: hostSnapshotEngines.get(hostContents),
+      });
+    },
+  );
 }
 
 function readRequestId(rawRequest: unknown): string {

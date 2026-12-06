@@ -58,14 +58,6 @@ const RUNTIME_INFO: AgentRuntimeInfo = {
   sessionId: "session-1",
 };
 
-test("custom providers forward feature values and mutations", async () => {
-  const inner = new FakeSession();
-  const wrapped = wrapSessionProvider("custom-claude", inner);
-  expect(wrapped.features).toBe(inner.features);
-  await wrapped.setFeature?.("fast_mode", true);
-  expect(inner.recordedCalls).toContain("setFeature:fast_mode:true");
-});
-
 class FakeSession implements AgentSession {
   readonly provider = "claude";
   id = "session-1";
@@ -76,10 +68,6 @@ class FakeSession implements AgentSession {
   readonly steers: Array<{ prompt: AgentPromptInput; options: SteerActiveTurnOptions }> = [];
   readonly features = [];
   readonly recordedCalls: string[] = [];
-
-  async setFeature(featureId: string, value: unknown): Promise<void> {
-    this.recordedCalls.push(`setFeature:${featureId}:${String(value)}`);
-  }
 
   async run() {
     this.recordedCalls.push("run");

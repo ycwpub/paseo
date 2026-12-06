@@ -1,12 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,10 +9,7 @@ function writeExecutable(filePath: string, contents: string): void {
   writeFileSync(filePath, contents, "utf8");
   chmodSync(filePath, 0o755);
 }
-function createFakeMacBundle(options: {
-  includeHelper: boolean;
-  appName?: string;
-}): {
+function createFakeMacBundle(options: { includeHelper: boolean; appName?: string }): {
   root: string;
   shimPath: string;
 } {
@@ -36,7 +26,7 @@ function createFakeMacBundle(options: {
     `${appName} Helper (Plugin).app`,
     "Contents",
     "MacOS",
-    `${appName} Helper (Plugin)`
+    `${appName} Helper (Plugin)`,
   );
   mkdirSync(dirname(shimPath), { recursive: true });
   mkdirSync(dirname(mainPath), { recursive: true });
@@ -52,7 +42,7 @@ function createFakeMacBundle(options: {
         'printf "helper env=%s/%s cli=%s\\n" "$ELECTRON_RUN_AS_NODE" "$PASEO_NODE_ENV" "$PASEO_CLI"',
         'printf "args=%s\\n" "$*"',
         "",
-      ].join("\n")
+      ].join("\n"),
     );
   }
   return { root, shimPath };

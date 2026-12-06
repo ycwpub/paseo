@@ -36,7 +36,6 @@ import {
   Notification,
   ToolCall,
   TodoListCard,
-  CompactionMarker,
   ProviderSwitchMarker,
   MessageOuterSpacingProvider,
   type InlinePathTarget,
@@ -84,11 +83,7 @@ import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
 import { presentChatOutlinePrompts } from "@/agent-stream/chat-outline/loaded-prompt-model";
-import {
-  CHAT_OUTLINE_CONTENT_INSET,
-  CHAT_OUTLINE_MIN_PANEL_WIDTH,
-  shouldReserveChatOutlineContentInset,
-} from "@/agent-stream/chat-outline/layout";
+import { CHAT_OUTLINE_CONTENT_INSET } from "@/agent-stream/chat-outline/layout";
 import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { planTimelineTailFetch } from "@/timeline/resume-sync-plan";
@@ -130,7 +125,6 @@ import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { openWorkingDiffInExplorer } from "@/workspace-tabs/open-working-diff-in-explorer";
 import { ReasoningItem } from "./reasoning-item";
-import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { deriveStreamTurnTiming } from "@/timeline/turn-time";
 import { projectProcessVisibility } from "./process-visibility";
 import { ProcessingDisclosure } from "./processing-disclosure";
@@ -589,10 +583,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     const changeItemsByAssistantId = useMemo(
-      () => indexTurnChangeItemsByAssistantId({
-        tail: effectiveStreamItems,
-        head: effectiveStreamHead ?? EMPTY_STREAM_HEAD,
-      }),
+      () =>
+        indexTurnChangeItemsByAssistantId({
+          tail: effectiveStreamItems,
+          head: effectiveStreamHead ?? EMPTY_STREAM_HEAD,
+        }),
       [effectiveStreamItems, effectiveStreamHead],
     );
     const presentStream = useMemo(() => createStreamPresentation(), []);
@@ -1161,7 +1156,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               isActive={disclosure.isActive}
               durationMs={
                 disclosure.assistantId
-                  ? (baseRenderModel.turnTiming.byItemId.get(disclosure.assistantId)?.durationMs ?? undefined)
+                  ? (baseRenderModel.turnTiming.byItemId.get(disclosure.assistantId)?.durationMs ??
+                    undefined)
                   : undefined
               }
               onToggle={toggleProcessVisibility}
@@ -1428,7 +1424,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     agentId,
                     segments: renderModel.segments,
                     historyRowRevision,
-                    liveHeadRowRevision: { expandedToolCallGroups, processExpansionRevision: processExpansion.revision },
+                    liveHeadRowRevision: {
+                      expandedToolCallGroups,
+                      processExpansionRevision: processExpansion.revision,
+                    },
                     boundary,
                     renderers,
                     listEmptyComponent,

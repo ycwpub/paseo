@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Candidate rows bind selection to their Open ID. */
 import { type ComponentProps, useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import type {
   LarkDirectoryChat,
@@ -33,7 +34,8 @@ function CandidateCheckbox({
 }) {
   const accessibilityState = useMemo(() => ({ checked: selected, disabled }), [disabled, selected]);
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="checkbox"
       accessibilityLabel={label}
       accessibilityState={accessibilityState}
@@ -46,7 +48,7 @@ function CandidateCheckbox({
       ]}
     >
       {selected ? <Text style={styles.checkmark}>✓</Text> : null}
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -353,6 +355,7 @@ export function OptionalLarkContactGroupUserScan({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   formCard: {
     gap: theme.spacing[4],
   },

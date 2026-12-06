@@ -1,9 +1,9 @@
 import { useCallback } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { RefreshCw } from "lucide-react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { StyleSheet } from "react-native-unistyles";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { Button } from "@/components/ui/button";
 import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -127,19 +127,17 @@ export function CloudKnowledgeCacheControl({
   return (
     <View style={styles.container}>
       <View style={styles.statusRow}>
-        <Pressable
+        <Button
+          variant="outline"
+          size="sm"
           accessibilityLabel="强制缓存云文档"
           disabled={cacheMutation.isPending}
+          loading={cacheMutation.isPending}
+          leftIcon={RefreshCw}
           onPress={cache}
-          style={styles.button}
         >
-          {cacheMutation.isPending ? (
-            <LoadingSpinner size="small" color={styles.buttonText.color} />
-          ) : (
-            <RefreshCw size={13} color={styles.buttonText.color} />
-          )}
-          <Text style={styles.buttonText}>{cacheButtonText(status)}</Text>
-        </Pressable>
+          {cacheButtonText(status)}
+        </Button>
         <Text style={error ? styles.errorText : styles.statusText} numberOfLines={2}>
           {error ?? statusText}
         </Text>
@@ -160,21 +158,6 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: "wrap",
     alignItems: "center",
     gap: theme.spacing[2],
-  },
-  button: {
-    minHeight: 28,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-    paddingHorizontal: theme.spacing[2],
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface1,
-  },
-  buttonText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
   },
   statusText: {
     flex: 1,

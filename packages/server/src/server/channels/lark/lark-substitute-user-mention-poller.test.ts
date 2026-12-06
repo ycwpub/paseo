@@ -34,7 +34,7 @@ const source = (id = "om_1", openId = "ou_me") =>
 let home = "";
 let poller: LarkSubstituteUserMentionPoller;
 afterEach(async () => {
-  poller?.stop();
+  await poller?.stop();
   vi.useRealTimers();
   if (home) await rm(home, { recursive: true, force: true });
 });
@@ -54,13 +54,13 @@ async function harness() {
     onMessage,
     onFailure,
   };
-  poller = new LarkSubstituteUserMentionPoller(options);
+  poller = await LarkSubstituteUserMentionPoller.open(options);
   return { search, onMessage, onFailure, options };
 }
 it("starts continuous discovery with group and private scans disabled", async () => {
   const h = await harness();
   poller.sync([mode]);
-  await vi.advanceTimersByTimeAsync(0);
+  await poller.runBot("b1");
   expect(h.onMessage).toHaveBeenCalledWith(
     "b1",
     expect.objectContaining({
@@ -69,6 +69,7 @@ it("starts continuous discovery with group and private scans disabled", async ()
     }),
   );
   await vi.advanceTimersByTimeAsync(30000);
+  await poller.runBot("b1");
   expect(h.search).toHaveBeenCalledTimes(2);
 });
 it("shares search per application and validates explicit mention and human sender", async () => {
@@ -80,7 +81,7 @@ it("shares search per application and validates explicit mention and human sende
     { ...source("om_private"), chatType: "p2p" },
   ]);
   poller.sync([mode, { ...mode, id: "m2" }]);
-  await vi.advanceTimersByTimeAsync(0);
+  await poller.runBot("b1");
   expect(h.search).toHaveBeenCalledTimes(1);
   expect(h.onMessage).toHaveBeenCalledTimes(1);
 });
@@ -88,16 +89,17 @@ it("retains the window on failure and persists the cursor across restart", async
   const h = await harness();
   h.search.mockRejectedValueOnce(new Error("temporarily unavailable"));
   poller.sync([mode]);
-  await vi.advanceTimersByTimeAsync(0);
+  await poller.runBot("b1");
   expect(h.onFailure).toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(30000);
+  await poller.runBot("b1");
   const first = h.search.mock.calls[0]?.[1];
   expect(h.search.mock.calls[1]?.[1].start).toEqual(first?.start);
-  poller.stop();
+  await poller.stop();
   vi.setSystemTime(new Date("2026-12-03T04:20:00Z"));
-  poller = new LarkSubstituteUserMentionPoller(h.options);
+  poller = await LarkSubstituteUserMentionPoller.open(h.options);
   poller.sync([mode]);
-  await vi.advanceTimersByTimeAsync(0);
+  await poller.runBot("b1");
   expect(h.search.mock.calls.at(-1)?.[1].start.getTime()).toBeLessThan(
     Date.parse("2026-12-03T04:02:00Z"),
   );

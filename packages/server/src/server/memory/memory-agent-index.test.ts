@@ -75,11 +75,11 @@ function createState(paseoHome: string): PaseoMemoryState {
 }
 
 describe("MemoryAgentIndex", () => {
-  test("writes only visible memory summaries and relative paths", () => {
+  test("writes only visible memory summaries and relative paths", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-memory-index-"));
     const index = new MemoryAgentIndex(paseoHome);
     const state = createState(paseoHome);
-    const indexPath = index.write({
+    const indexPath = await index.write({
       agentId: "agent-1",
       state,
       enabled: true,

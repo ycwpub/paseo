@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import { StoreOperations, readOptionalFile } from "../async-storage.js";
 import type {
   LarkDeliveryTarget,
   LarkMessagePayload,
@@ -52,6 +52,9 @@ function digest(payload: LarkMessagePayload): string {
 
 /** One daemon owner per private store. Persist intent before any remote side effect. */
 export class LarkDeliveryService {
+  private readonly operations = new StoreOperations();
+  private loaded = false;
+  private storageError: unknown;
   private readonly receipts = new Map<string, LarkDeliveryReceipt>();
   private readonly sending = new Map<string, Promise<LarkDeliveryReceipt>>();
   private readonly deleting = new Map<string, Promise<void>>();
@@ -81,38 +84,72 @@ export class LarkDeliveryService {
       .min(1)
       .max(5000)
       .parse(options.maxEntries ?? 5000);
-    if (existsSync(this.filePath)) {
-      ensurePrivateFile(this.filePath);
-      const stored = StoreSchema.parse(JSON.parse(readFileSync(this.filePath, "utf8")));
-      for (const receipt of stored.receipts) {
-        this.receipts.set(key(receipt), { ...receipt, updatedAt: receipt.updatedAt ?? this.now() });
+  }
+
+  static async open(
+    options: ConstructorParameters<typeof LarkDeliveryService>[0],
+  ): Promise<LarkDeliveryService> {
+    const service = new LarkDeliveryService(options);
+    await service.initialize();
+    return service;
+  }
+
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (this.loaded) return;
+      const raw = await readOptionalFile(this.filePath);
+      if (raw !== null) {
+        await ensurePrivateFileAsync(this.filePath);
+        const stored = StoreSchema.parse(JSON.parse(raw));
+        for (const receipt of stored.receipts) {
+          this.receipts.set(key(receipt), {
+            ...receipt,
+            updatedAt: receipt.updatedAt ?? this.now(),
+          });
+        }
+        for (const source of stored.recalledSources)
+          this.recalledSources.set(this.sourceKey(source), {
+            ...source,
+            updatedAt: source.updatedAt ?? this.now(),
+          });
+        await this.prune();
+        await this.persist();
       }
-      for (const source of stored.recalledSources)
-        this.recalledSources.set(this.sourceKey(source), {
-          ...source,
-          updatedAt: source.updatedAt ?? this.now(),
-        });
-      this.prune();
-      this.persist();
+      this.loaded = true;
+    });
+  }
+
+  async get(target: LarkDeliveryTarget): Promise<LarkDeliveryReceipt | null> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      await this.prune();
+      const receipt = this.receipts.get(key(target));
+      if (receipt && receipt.appId !== target.appId) throw new Error("Lark delivery owner changed");
+      return receipt ? { ...receipt } : null;
+    });
+  }
+
+  private ensureLoaded(): void {
+    this.operations.assertAvailable();
+    if (this.storageError) throw this.storageError;
+    if (!this.loaded)
+      throw new Error("Delivery store is not loaded; await LarkDeliveryService.open()");
+  }
+
+  private async persist(): Promise<void> {
+    try {
+      await writePrivateFileAtomic(
+        this.filePath,
+        JSON.stringify({
+          version: 1,
+          receipts: [...this.receipts.values()],
+          recalledSources: [...this.recalledSources.values()],
+        }),
+      );
+    } catch (error) {
+      this.storageError = error;
+      throw error;
     }
-  }
-
-  get(target: LarkDeliveryTarget): LarkDeliveryReceipt | null {
-    this.prune();
-    const receipt = this.receipts.get(key(target));
-    if (receipt && receipt.appId !== target.appId) throw new Error("Lark delivery owner changed");
-    return receipt ? { ...receipt } : null;
-  }
-
-  private persist(): void {
-    writePrivateFileAtomicSync(
-      this.filePath,
-      JSON.stringify({
-        version: 1,
-        receipts: [...this.receipts.values()],
-        recalledSources: [...this.recalledSources.values()],
-      }),
-    );
   }
 
   private sourceKey(source: LarkMessageDeletedEvent & { botId: string }): string {
@@ -120,7 +157,7 @@ export class LarkDeliveryService {
   }
 
   /** Bounded by the store caps; never forget unresolved or active remote operations. */
-  private prune(): void {
+  private async prune(): Promise<void> {
     const cutoff = this.now() - this.retentionMs;
     const protectedSources = new Set<string>();
     let changed = false;
@@ -150,7 +187,7 @@ export class LarkDeliveryService {
         changed = true;
       }
     }
-    if (changed) this.persist();
+    if (changed) await this.persist();
   }
 
   private assertSourceLive(target: LarkDeliveryTarget): void {
@@ -158,6 +195,7 @@ export class LarkDeliveryService {
   }
 
   isSourceRevoked(target: LarkDeliveryTarget): boolean {
+    this.ensureLoaded();
     return Boolean(
       target.sourceMessageId &&
       this.recalledSources.has(
@@ -171,6 +209,7 @@ export class LarkDeliveryService {
   }
 
   isReplyMessage(target: LarkDeliveryTarget, event: LarkMessageDeletedEvent): boolean {
+    this.ensureLoaded();
     return [...this.receipts.values()].some(
       (receipt) =>
         receipt.botId === target.botId &&
@@ -183,95 +222,107 @@ export class LarkDeliveryService {
     );
   }
 
-  recallSource(botId: string, event: LarkMessageDeletedEvent): LarkDeliveryTarget[] {
-    this.prune();
-    const sources = new Map<string, RecalledSource>();
-    const addSource = (chatId: string, messageId: string) => {
-      const source = { appId: event.appId, botId, chatId, messageId, updatedAt: this.now() };
-      sources.set(this.sourceKey(source), source);
-    };
-    addSource(event.chatId, event.messageId);
-    for (const receipt of this.receipts.values()) {
-      if (
-        receipt.botId === botId &&
-        receipt.appId === event.appId &&
-        receipt.chatId === event.chatId &&
-        receipt.messageId === event.messageId &&
-        receipt.sourceMessageId
-      )
-        addSource(receipt.sourceChatId ?? receipt.chatId, receipt.sourceMessageId);
-    }
-    const newCount = [...sources.keys()].filter((id) => !this.recalledSources.has(id)).length;
-    if (this.recalledSources.size + newCount > this.maxEntries)
-      throw new Error("Lark recalled source limit reached");
-    for (const [id, source] of sources) this.recalledSources.set(id, source);
-    const targets: LarkDeliveryTarget[] = [];
-    for (const receipt of this.receipts.values()) {
-      if (receipt.botId !== botId || receipt.appId !== event.appId) continue;
-      if (receipt.chatId === event.chatId && receipt.messageId === event.messageId) {
-        receipt.status = "revoked";
-        receipt.updatedAt = this.now();
-        targets.push({ ...receipt });
-        continue;
+  async recallSource(botId: string, event: LarkMessageDeletedEvent): Promise<LarkDeliveryTarget[]> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      await this.prune();
+      const sources = new Map<string, RecalledSource>();
+      const addSource = (chatId: string, messageId: string) => {
+        const source = { appId: event.appId, botId, chatId, messageId, updatedAt: this.now() };
+        sources.set(this.sourceKey(source), source);
+      };
+      addSource(event.chatId, event.messageId);
+      for (const receipt of this.receipts.values()) {
+        if (
+          receipt.botId === botId &&
+          receipt.appId === event.appId &&
+          receipt.chatId === event.chatId &&
+          receipt.messageId === event.messageId &&
+          receipt.sourceMessageId
+        )
+          addSource(receipt.sourceChatId ?? receipt.chatId, receipt.sourceMessageId);
       }
-      if (
-        receipt.sourceMessageId &&
-        sources.has(
-          this.sourceKey({
-            ...receipt,
-            chatId: receipt.sourceChatId ?? receipt.chatId,
-            messageId: receipt.sourceMessageId,
-          }),
-        ) &&
-        receipt.status !== "revoked"
-      ) {
-        receipt.status = "revoke_requested";
-        receipt.updatedAt = this.now();
-        targets.push({ ...receipt });
+      const newCount = [...sources.keys()].filter((id) => !this.recalledSources.has(id)).length;
+      if (this.recalledSources.size + newCount > this.maxEntries)
+        throw new Error("Lark recalled source limit reached");
+      for (const [id, source] of sources) this.recalledSources.set(id, source);
+      const targets: LarkDeliveryTarget[] = [];
+      for (const receipt of this.receipts.values()) {
+        if (receipt.botId !== botId || receipt.appId !== event.appId) continue;
+        if (receipt.chatId === event.chatId && receipt.messageId === event.messageId) {
+          receipt.status = "revoked";
+          receipt.updatedAt = this.now();
+          targets.push({ ...receipt });
+          continue;
+        }
+        if (
+          receipt.sourceMessageId &&
+          sources.has(
+            this.sourceKey({
+              ...receipt,
+              chatId: receipt.sourceChatId ?? receipt.chatId,
+              messageId: receipt.sourceMessageId,
+            }),
+          ) &&
+          receipt.status !== "revoked"
+        ) {
+          receipt.status = "revoke_requested";
+          receipt.updatedAt = this.now();
+          targets.push({ ...receipt });
+        }
       }
-    }
-    this.persist();
-    return targets;
+      await this.persist();
+      return targets;
+    });
   }
 
   async prepareCard(
     target: LarkDeliveryTarget,
     create: () => Promise<string | null>,
   ): Promise<string | null> {
-    this.prune();
-    this.assertSourceLive(target);
-    const known = this.get(target);
-    if (known?.status === "revoked" || known?.status === "revoke_requested")
-      throw new Error("Lark delivery revoked");
-    if (known?.cardId !== undefined) return known.cardId;
-    const active = this.preparing.get(key(target));
-    if (active) return active;
-    if (!known && this.receipts.size >= this.maxEntries)
-      throw new Error("Lark delivery receipt limit reached");
-    const receipt: LarkDeliveryReceipt = known ?? {
-      ...target,
-      uuid: randomUUID(),
-      digest: "",
-      status: "pending",
-      messageId: null,
-      threadId: null,
-      updatedAt: this.now(),
-    };
-    this.receipts.set(key(target), receipt);
-    this.persist();
-    const task = (async () => {
-      receipt.cardId = await create();
-      receipt.updatedAt = this.now();
-      this.persist();
-      return receipt.cardId;
-    })();
-    this.preparing.set(key(target), task);
-    void task
-      .finally(() => {
-        this.preparing.delete(key(target));
-      })
-      .catch(() => {});
-    return task;
+    const result = await this.operations.run(async () => {
+      this.ensureLoaded();
+      await this.prune();
+      this.assertSourceLive(target);
+      const known = await this.get(target);
+      if (known?.status === "revoked" || known?.status === "revoke_requested")
+        throw new Error("Lark delivery revoked");
+      if (known?.cardId !== undefined) return { task: Promise.resolve(known.cardId) };
+      const active = this.preparing.get(key(target));
+      if (active) return { task: active };
+      if (!known && this.receipts.size >= this.maxEntries)
+        throw new Error("Lark delivery receipt limit reached");
+      const receipt: LarkDeliveryReceipt = known ?? {
+        ...target,
+        uuid: randomUUID(),
+        digest: "",
+        status: "pending",
+        messageId: null,
+        threadId: null,
+        updatedAt: this.now(),
+      };
+      this.receipts.set(key(target), receipt);
+      await this.persist();
+      const task = this.operations.detached(async () => {
+        const cardId = await create();
+        return await this.operations.run(async () => {
+          this.ensureLoaded();
+          const current = this.receipts.get(key(target))!;
+          current.cardId = cardId;
+          current.updatedAt = this.now();
+          await this.persist();
+          return cardId;
+        });
+      });
+      this.preparing.set(key(target), task);
+      void task
+        .finally(() => {
+          this.preparing.delete(key(target));
+        })
+        .catch(() => {});
+      return { task };
+    });
+    return result.task;
   }
 
   async send(
@@ -279,50 +330,59 @@ export class LarkDeliveryService {
     payload: LarkMessagePayload,
     send: Sender,
   ): Promise<LarkDeliveryReceipt> {
-    this.prune();
     target = { ...target, sourceMessageId: target.sourceMessageId ?? payload.replyMessageId };
-    this.assertSourceLive(target);
-    const existing = this.get(target);
-    if (existing?.digest && existing.digest !== digest(payload))
-      throw new Error("Lark delivery payload changed");
-    if (existing?.status === "revoked" || existing?.status === "revoke_requested") {
-      throw new Error("Lark delivery revoked");
-    }
-    if (existing?.messageId) return existing;
-    const current = this.sending.get(key(target));
-    if (current) return current;
-    if (!existing && this.receipts.size >= this.maxEntries)
-      throw new Error("Lark delivery receipt limit reached");
-    const receipt: LarkDeliveryReceipt = existing ?? {
-      ...target,
-      uuid: randomUUID(),
-      digest: digest(payload),
-      status: "pending",
-      messageId: null,
-      threadId: null,
-      updatedAt: this.now(),
-    };
-    receipt.digest = digest(payload);
-    receipt.sourceMessageId = target.sourceMessageId;
-    this.receipts.set(key(target), receipt);
-    this.persist();
-    return this.performSend(target, receipt, send);
+    const result = await this.operations.run(async () => {
+      this.ensureLoaded();
+      await this.prune();
+      this.assertSourceLive(target);
+      const existing = await this.get(target);
+      if (existing?.digest && existing.digest !== digest(payload))
+        throw new Error("Lark delivery payload changed");
+      if (existing?.status === "revoked" || existing?.status === "revoke_requested") {
+        throw new Error("Lark delivery revoked");
+      }
+      if (existing?.messageId) return { task: Promise.resolve(existing) };
+      const current = this.sending.get(key(target));
+      if (current) return { task: current };
+      if (!existing && this.receipts.size >= this.maxEntries)
+        throw new Error("Lark delivery receipt limit reached");
+      const receipt: LarkDeliveryReceipt = existing ?? {
+        ...target,
+        uuid: randomUUID(),
+        digest: digest(payload),
+        status: "pending",
+        messageId: null,
+        threadId: null,
+        updatedAt: this.now(),
+      };
+      receipt.digest = digest(payload);
+      receipt.sourceMessageId = target.sourceMessageId;
+      this.receipts.set(key(target), receipt);
+      await this.persist();
+      return { task: this.performSend(target, receipt, send) };
+    });
+    return result.task;
   }
 
-  private performSend(
+  private async performSend(
     target: LarkDeliveryTarget,
     receipt: LarkDeliveryReceipt,
     send: Sender,
   ): Promise<LarkDeliveryReceipt> {
-    const task = (async () => {
+    const task = this.operations.detached(async () => {
       const result = await send(receipt.uuid);
       if (!result.messageId) throw new Error("Lark delivery is missing message_id");
-      Object.assign(receipt, result);
-      if (receipt.status !== "revoke_requested") receipt.status = "sent";
-      receipt.updatedAt = this.now();
-      this.persist();
-      return { ...receipt };
-    })();
+      return await this.operations.run(async () => {
+        this.ensureLoaded();
+        const current = this.receipts.get(key(target))!;
+        Object.assign(current, result);
+        if (current.status !== "revoke_requested" && current.status !== "revoked")
+          current.status = "sent";
+        current.updatedAt = this.now();
+        await this.persist();
+        return { ...current };
+      });
+    });
     this.sending.set(key(target), task);
     void task
       .finally(() => {
@@ -333,31 +393,39 @@ export class LarkDeliveryService {
   }
 
   async revoke(target: LarkDeliveryTarget, remove: Remover): Promise<void> {
-    const known = this.get(target);
-    if (!known) throw new Error("Lark delivery receipt not found");
-    if (known.status === "revoked") return;
-    const receipt = this.receipts.get(key(target))!;
-    receipt.status = "revoke_requested";
-    receipt.updatedAt = this.now();
-    this.persist();
-    const current = this.deleting.get(key(target));
-    if (current) return current;
-    const task = (async () => {
-      await this.sending.get(key(target));
-      if (!receipt.messageId)
-        throw new Error("Lark delivery outcome unknown; recover revocation first");
-      await remove(receipt.messageId);
-      receipt.status = "revoked";
+    const result = await this.operations.run(async () => {
+      this.ensureLoaded();
+      const known = await this.get(target);
+      if (!known) throw new Error("Lark delivery receipt not found");
+      if (known.status === "revoked") return { task: Promise.resolve() };
+      const receipt = this.receipts.get(key(target))!;
+      receipt.status = "revoke_requested";
       receipt.updatedAt = this.now();
-      this.persist();
-    })();
-    this.deleting.set(key(target), task);
-    void task
-      .finally(() => {
-        this.deleting.delete(key(target));
-      })
-      .catch(() => {});
-    return task;
+      await this.persist();
+      const deleting = this.deleting.get(key(target));
+      if (deleting) return { task: deleting };
+      const task = this.operations.detached(async () => {
+        await this.sending.get(key(target));
+        const messageId = this.receipts.get(key(target))?.messageId;
+        if (!messageId) throw new Error("Lark delivery outcome unknown; recover revocation first");
+        await remove(messageId);
+        await this.operations.run(async () => {
+          this.ensureLoaded();
+          const current = this.receipts.get(key(target))!;
+          current.status = "revoked";
+          current.updatedAt = this.now();
+          await this.persist();
+        });
+      });
+      this.deleting.set(key(target), task);
+      void task
+        .finally(() => {
+          this.deleting.delete(key(target));
+        })
+        .catch(() => {});
+      return { task };
+    });
+    await result.task;
   }
 
   async recoverRevocation(
@@ -366,7 +434,7 @@ export class LarkDeliveryService {
     send: Sender,
     remove: Remover,
   ): Promise<void> {
-    const known = this.get(target);
+    const known = await this.get(target);
     if (!known || known.status !== "revoke_requested" || known.digest !== digest(payload)) {
       throw new Error("Lark delivery revocation recovery mismatch");
     }

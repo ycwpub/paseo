@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -46,6 +46,7 @@ import {
   reconcileManagedProjectRepositories,
 } from "./project-repository-classification.js";
 import { syncProjectGitResources } from "./project-git-resource-sync.js";
+import { projectPathExists } from "./project-filesystem.js";
 
 export interface ResolvedProjectDirectories {
   project: string[];
@@ -95,7 +96,7 @@ function resolveProjectPath(projectRoot: string, value: string): string {
   return path.isAbsolute(value) ? path.resolve(value) : path.resolve(projectRoot, value);
 }
 
-export function resolveProjectDirectories(input: {
+export async function resolveProjectDirectories(input: {
   projectId: string;
   projectRoot: string;
   projectDirectory?: string;
@@ -104,7 +105,7 @@ export function resolveProjectDirectories(input: {
   projectConfig: PaseoProjectConfig | undefined;
   paseoHome?: string;
   variables?: Record<string, string>;
-}): ResolvedProjectDirectories {
+}): Promise<ResolvedProjectDirectories> {
   const variables = {
     ...input.variables,
     projectId: input.projectId,
@@ -144,7 +145,13 @@ export function resolveProjectDirectories(input: {
     new Set([
       ...configuredKnowledge,
       ...configuredGeneralKnowledge,
-      ...automaticKnowledge.filter((entry) => existsSync(entry)),
+      ...(
+        await Promise.all(
+          automaticKnowledge.map(async (entry) =>
+            (await projectPathExists(entry)) ? [entry] : [],
+          ),
+        )
+      ).flat(),
     ]),
   );
   const workspaceData = Array.from(
@@ -272,11 +279,11 @@ async function readProjectConfig(
   }
 }
 
-function readPluginProjectPrompt(
-  reader: ((projectId: string) => string | null) | undefined,
+async function readPluginProjectPrompt(
+  reader: ((projectId: string) => string | null | Promise<string | null>) | undefined,
   projectId: string,
-): string {
-  return reader?.(projectId) ?? "";
+): Promise<string> {
+  return (await reader?.(projectId)) ?? "";
 }
 
 export async function loadProjectAgentContext(input: {
@@ -285,8 +292,8 @@ export async function loadProjectAgentContext(input: {
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
   paseoHome?: string;
   cloudDocumentCacheService?: CloudDocumentCacheService;
-  readPluginProjectContext?: (projectId: string) => string | null;
-  readSubstituteProjectContext?: (projectId: string) => string | null;
+  readPluginProjectContext?: (projectId: string) => string | null | Promise<string | null>;
+  readSubstituteProjectContext?: (projectId: string) => string | null | Promise<string | null>;
   logger?: Pick<Logger, "warn">;
 }): Promise<ProjectAgentContext | null> {
   const workspace = await input.workspaceRegistry.get(input.workspaceId);
@@ -299,7 +306,7 @@ export async function loadProjectAgentContext(input: {
     : (project.rootPath ?? workspace.cwd);
   const projectDirectory = project.rootPath ? path.resolve(project.rootPath) : projectRoot;
   if (input.paseoHome) {
-    ensureManagedProjectStorageRoot(input.paseoHome, project.projectId);
+    await ensureManagedProjectStorageRoot(input.paseoHome, project.projectId);
   }
   let projectConfig = await readProjectConfig(project, projectRoot, input.paseoHome, input.logger);
   if (input.paseoHome) {
@@ -325,7 +332,7 @@ export async function loadProjectAgentContext(input: {
     workspaceName: workspace.title ?? workspace.displayName,
     workspaceDirectory: workspace.cwd,
   };
-  const directories = resolveProjectDirectories({
+  const directories = await resolveProjectDirectories({
     projectId: project.projectId,
     projectRoot,
     projectDirectory,
@@ -367,7 +374,7 @@ export async function loadProjectAgentContext(input: {
         workspaceName: workspace.title ?? workspace.displayName,
         workspaceDirectory: workspace.cwd,
       };
-      const ancestorDirectories = resolveProjectDirectories({
+      const ancestorDirectories = await resolveProjectDirectories({
         projectId: ancestor.projectId,
         projectRoot: ancestorRoot,
         projectDirectory: ancestorDirectory,
@@ -411,14 +418,14 @@ export async function loadProjectAgentContext(input: {
   ]);
   const larkContextPrompt = input.paseoHome
     ? buildProjectLarkContextPrompt(
-        readProjectLarkContextSnapshots(input.paseoHome, project.projectId),
+        await readProjectLarkContextSnapshots(input.paseoHome, project.projectId),
       )
     : "";
-  const pluginProjectPrompt = readPluginProjectPrompt(
+  const pluginProjectPrompt = await readPluginProjectPrompt(
     input.readPluginProjectContext,
     project.projectId,
   );
-  const substituteProjectPrompt = readPluginProjectPrompt(
+  const substituteProjectPrompt = await readPluginProjectPrompt(
     input.readSubstituteProjectContext,
     project.projectId,
   );
@@ -430,11 +437,11 @@ export async function loadProjectAgentContext(input: {
     managedWorkspacePath &&
     directories.workspaceData.includes(managedWorkspacePath)
   ) {
-    ensureManagedWorkspacePath(input.paseoHome, project.projectId, workspace.workspaceId);
+    await ensureManagedWorkspacePath(input.paseoHome, project.projectId, workspace.workspaceId);
   }
   for (const directory of directories.workspaceData) {
     try {
-      mkdirSync(directory, { recursive: true });
+      await mkdir(directory, { recursive: true });
     } catch (error) {
       input.logger?.warn(
         { err: error, directory, workspaceId: workspace.workspaceId },
@@ -471,8 +478,8 @@ export async function withProjectAgentContext(input: {
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
   paseoHome?: string;
   cloudDocumentCacheService?: CloudDocumentCacheService;
-  readPluginProjectContext?: (projectId: string) => string | null;
-  readSubstituteProjectContext?: (projectId: string) => string | null;
+  readPluginProjectContext?: (projectId: string) => string | null | Promise<string | null>;
+  readSubstituteProjectContext?: (projectId: string) => string | null | Promise<string | null>;
   onAuthIssues?: (issues: readonly CloudDocumentAuthenticationIssue[]) => void;
   logger?: Pick<Logger, "warn">;
 }): Promise<ProjectAwareAgentSessionConfig> {

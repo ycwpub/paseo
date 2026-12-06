@@ -61,7 +61,7 @@ export class LarkSubstituteAgentRedelivery {
 
   handle(event: AgentManagerEvent): Promise<void> {
     this.eventQueue = this.eventQueue
-      .then(() => this.process(event))
+      .then(async () => this.process(event))
       .catch((error: unknown) => {
         this.dependencies.error(
           { err: error },

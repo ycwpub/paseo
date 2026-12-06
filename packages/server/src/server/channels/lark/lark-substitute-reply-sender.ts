@@ -10,7 +10,7 @@ export class LarkSubstituteReplySender {
     >,
   ) {}
 
-  replyToMessageInThread(
+  async replyToMessageInThread(
     config: StoredLarkChannelConfig,
     messageId: string,
     text: string,
@@ -19,7 +19,7 @@ export class LarkSubstituteReplySender {
     return this.adapter.replyToMessageInThread(config, messageId, text);
   }
 
-  replyInThread(
+  async replyInThread(
     config: StoredLarkChannelConfig,
     messageId: string,
     text: string,

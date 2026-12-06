@@ -57,7 +57,7 @@ export class PluginWorkflowMemoryStoreWriter implements PluginWorkflowMemoryWrit
     result: unknown;
   }): Promise<void> {
     const payload = PluginMemoryPayloadSchema.parse(readObjectPath(input.result, input.outputPath));
-    const settings = normalizeMemorySettings(this.store.getState().settings);
+    const settings = normalizeMemorySettings((await this.store.getState()).settings);
     const targets = Array.from(
       new Map(payload.targets.map((scope) => [scopeKey(scope), scope])).values(),
     );
@@ -69,7 +69,7 @@ export class PluginWorkflowMemoryStoreWriter implements PluginWorkflowMemoryWrit
           settings,
         });
         if (!decision.accepted) continue;
-        this.store.upsertExtractedMemory({
+        await this.store.upsertExtractedMemory({
           ...entry,
           content: decision.content,
           scope: target,

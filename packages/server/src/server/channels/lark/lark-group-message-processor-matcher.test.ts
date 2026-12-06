@@ -61,7 +61,7 @@ function event(overrides: Partial<NormalizedLarkMessageEvent> = {}): NormalizedL
 }
 
 describe("matchLarkGroupMessageProcessor", () => {
-  test("provides the same message context to Python user and conversation rules", () => {
+  test("provides the same message context to Python user and conversation rules", async () => {
     const value = processor();
     value.audienceAllowRuleGroups = [
       {
@@ -91,43 +91,49 @@ describe("matchLarkGroupMessageProcessor", () => {
       }),
       chatName: "支付研发群",
     };
-    expect(matchLarkGroupMessageProcessor(input)).toBe(true);
-    expect(matchLarkGroupMessageProcessor({ ...input, event: event() })).toBe(false);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(true);
+    expect(await matchLarkGroupMessageProcessor({ ...input, event: event() })).toBe(false);
     value.audienceDenyRuleGroups = value.audienceAllowRuleGroups;
-    expect(matchLarkGroupMessageProcessor(input)).toBe(false);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(false);
   });
 
-  test.each(["realtime", "scan"])("extracts content from a normalized %s message", (source) => {
-    const content = JSON.stringify({ text: "原始字符串" });
-    const message = { message_id: "om_raw", chat_id: "oc_group", chat_type: "group" };
-    const normalized =
-      source === "realtime"
-        ? normalizeLarkMessageEvent({ message: { ...message, message_type: "text", content } })
-        : normalizeLarkApiMessage({ ...message, msg_type: "text", body: { content } }, "oc_group");
-    expect(normalized).not.toBeNull();
-    if (!normalized) throw new Error("Message did not normalize");
-    const value = processor();
-    value.messageAllowlist = [
-      {
-        id: "a",
-        type: "equals",
-        value: "原始字符串",
-        input: {
-          type: "raw_message",
-          path: source === "realtime" ? "content.text" : "body.content.text",
+  test.each(["realtime", "scan"])(
+    "extracts content from a normalized %s message",
+    async (source) => {
+      const content = JSON.stringify({ text: "原始字符串" });
+      const message = { message_id: "om_raw", chat_id: "oc_group", chat_type: "group" };
+      const normalized =
+        source === "realtime"
+          ? normalizeLarkMessageEvent({ message: { ...message, message_type: "text", content } })
+          : normalizeLarkApiMessage(
+              { ...message, msg_type: "text", body: { content } },
+              "oc_group",
+            );
+      expect(normalized).not.toBeNull();
+      if (!normalized) throw new Error("Message did not normalize");
+      const value = processor();
+      value.messageAllowlist = [
+        {
+          id: "a",
+          type: "equals",
+          value: "原始字符串",
+          input: {
+            type: "raw_message",
+            path: source === "realtime" ? "content.text" : "body.content.text",
+          },
         },
-      },
-    ];
-    expect(
-      matchLarkGroupMessageProcessor({
-        processor: value,
-        event: { ...normalized, text: "不同的归一化正文" },
-        chatName: "研发群",
-      }),
-    ).toBe(true);
-  });
+      ];
+      expect(
+        await matchLarkGroupMessageProcessor({
+          processor: value,
+          event: { ...normalized, text: "不同的归一化正文" },
+          chatName: "研发群",
+        }),
+      ).toBe(true);
+    },
+  );
 
-  test("passes original message fields to whitelist and blacklist evaluation", () => {
+  test("passes original message fields to whitelist and blacklist evaluation", async () => {
     const value = processor();
     value.messageAllowlist = [
       {
@@ -142,8 +148,8 @@ describe("matchLarkGroupMessageProcessor", () => {
       event: event({ rawMessage: { message_id: "om_allowed" } }),
       chatName: "支付研发群",
     };
-    expect(matchLarkGroupMessageProcessor(input)).toBe(true);
-    expect(matchLarkGroupMessageProcessor({ ...input, event: event() })).toBe(false);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(true);
+    expect(await matchLarkGroupMessageProcessor({ ...input, event: event() })).toBe(false);
     value.messageDenylist = [
       {
         id: "d",
@@ -152,22 +158,22 @@ describe("matchLarkGroupMessageProcessor", () => {
         input: { type: "raw_message", path: "message_id" },
       },
     ];
-    expect(matchLarkGroupMessageProcessor(input)).toBe(false);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(false);
   });
 
-  test("applies regex message deny rules before processing", () => {
+  test("applies regex message deny rules before processing", async () => {
     const value = processor();
     value.messageDenylist = [{ id: "d", type: "regex", pattern: "失败" }];
 
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event(),
         chatName: "支付研发群",
       }),
     ).toBe(false);
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event({ text: "发布计划" }),
         chatName: "支付研发群",
@@ -175,19 +181,19 @@ describe("matchLarkGroupMessageProcessor", () => {
     ).toBe(true);
   });
 
-  test("requires a matching message whitelist when only static rules exist", () => {
+  test("requires a matching message whitelist when only static rules exist", async () => {
     const value = processor();
     value.messageAllowlist = [{ id: "a", type: "regex", pattern: "^线上" }];
 
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event(),
         chatName: "支付研发群",
       }),
     ).toBe(true);
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event({ text: "闲聊一下" }),
         chatName: "支付研发群",
@@ -195,14 +201,14 @@ describe("matchLarkGroupMessageProcessor", () => {
     ).toBe(false);
   });
 
-  test("evaluates python message rules through the injected predicate", () => {
+  test("evaluates python message rules through the injected predicate", async () => {
     const value = processor();
     value.messageAllowlist = [{ id: "p", type: "python", script: "result = '支付' in value" }];
     const python = (script: string, input: string) =>
       script === "result = '支付' in value" && input.includes("支付");
 
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event(),
         chatName: "支付研发群",
@@ -210,7 +216,7 @@ describe("matchLarkGroupMessageProcessor", () => {
       }),
     ).toBe(true);
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event({ text: "今天天气" }),
         chatName: "支付研发群",
@@ -219,18 +225,18 @@ describe("matchLarkGroupMessageProcessor", () => {
     ).toBe(false);
   });
 
-  test("ignores private and bot-authored messages", () => {
+  test("ignores private and bot-authored messages", async () => {
     const value = processor();
 
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event({ chatType: "p2p" }),
         chatName: null,
       }),
     ).toBe(false);
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event({ senderType: "app" }),
         chatName: "支付研发群",
@@ -238,7 +244,7 @@ describe("matchLarkGroupMessageProcessor", () => {
     ).toBe(false);
   });
 
-  test("accepts explicitly whitelisted bots and still applies bot blacklists", () => {
+  test("accepts explicitly whitelisted bots and still applies bot blacklists", async () => {
     const value = processor();
     const botEvent = event({ senderType: "app", senderAppId: "cli_b" });
     value.audienceAllowRuleGroups = [
@@ -249,21 +255,21 @@ describe("matchLarkGroupMessageProcessor", () => {
       },
     ];
     const input = { processor: value, event: botEvent, chatName: "支付研发群" };
-    expect(matchLarkGroupMessageProcessor(input)).toBe(true);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(true);
     value.audienceDenyRuleGroups = value.audienceAllowRuleGroups;
-    expect(matchLarkGroupMessageProcessor(input)).toBe(false);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(false);
     value.audienceDenyRuleGroups = [];
-    expect(matchLarkGroupMessageProcessor({ ...input, event: event({ senderType: "bot" }) })).toBe(
-      false,
-    );
+    expect(
+      await matchLarkGroupMessageProcessor({ ...input, event: event({ senderType: "bot" }) }),
+    ).toBe(false);
   });
 
-  test("keeps legacy scope but requires an explicit audience whitelist when configured", () => {
+  test("keeps legacy scope but requires an explicit audience whitelist when configured", async () => {
     const value = processor();
     const input = { processor: value, event: event(), chatName: "支付研发群" };
-    expect(matchLarkGroupMessageProcessor(input)).toBe(true);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(true);
     value.audienceAllowRuleGroups = [];
-    expect(matchLarkGroupMessageProcessor(input)).toBe(false);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(false);
     value.audienceAllowRuleGroups = [
       {
         id: "allow",
@@ -275,15 +281,15 @@ describe("matchLarkGroupMessageProcessor", () => {
         ],
       },
     ];
-    expect(matchLarkGroupMessageProcessor(input)).toBe(true);
-    expect(matchLarkGroupMessageProcessor({ ...input, event: event({ openId: "ou_bob" }) })).toBe(
-      false,
-    );
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(true);
+    expect(
+      await matchLarkGroupMessageProcessor({ ...input, event: event({ openId: "ou_bob" }) }),
+    ).toBe(false);
     value.audienceDenyRuleGroups = value.audienceAllowRuleGroups;
-    expect(matchLarkGroupMessageProcessor(input)).toBe(false);
+    expect(await matchLarkGroupMessageProcessor(input)).toBe(false);
   });
 
-  test("shares group regex and overnight active-time matching with substitute", () => {
+  test("shares group regex and overnight active-time matching with substitute", async () => {
     const value = processor();
     value.audienceAllowRuleGroups = [
       {
@@ -303,17 +309,17 @@ describe("matchLarkGroupMessageProcessor", () => {
     ];
     const input = { processor: value, event: event(), chatName: "支付研发群" };
     expect(
-      matchLarkGroupMessageProcessor({ ...input, now: new Date("2026-12-07T15:00:00Z") }),
+      await matchLarkGroupMessageProcessor({ ...input, now: new Date("2026-12-07T15:00:00Z") }),
     ).toBe(true);
     expect(
-      matchLarkGroupMessageProcessor({ ...input, now: new Date("2026-12-07T17:00:00Z") }),
+      await matchLarkGroupMessageProcessor({ ...input, now: new Date("2026-12-07T17:00:00Z") }),
     ).toBe(true);
     expect(
-      matchLarkGroupMessageProcessor({ ...input, now: new Date("2026-12-07T18:00:00Z") }),
+      await matchLarkGroupMessageProcessor({ ...input, now: new Date("2026-12-07T18:00:00Z") }),
     ).toBe(false);
   });
 
-  test("narrows scan chats without dropping a chat because one user is blacklisted", () => {
+  test("narrows scan chats without dropping a chat because one user is blacklisted", async () => {
     const value = processor();
     value.audienceAllowRuleGroups = [
       {
@@ -341,7 +347,7 @@ describe("matchLarkGroupMessageProcessor", () => {
     value.audienceAllowRuleGroups[0]!.userRules = [{ id: "bots", type: "all_bots" }];
     expect(selectLarkGroupMessageProcessorScanChats(value, chats)).toEqual([chats[0]]);
     expect(
-      matchLarkGroupMessageProcessor({
+      await matchLarkGroupMessageProcessor({
         processor: value,
         event: event({ senderType: "bot" }),
         chatName: chats[0]!.name,

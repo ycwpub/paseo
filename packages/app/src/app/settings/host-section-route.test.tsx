@@ -14,10 +14,14 @@ vi.mock("expo-router", () => ({
   Redirect: ({ href }: { href: string }) => <div data-testid="redirect">{href}</div>,
 }));
 vi.mock("@/components/host-route-bootstrap-boundary", () => ({
-  HostRouteBootstrapBoundary: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  HostRouteBootstrapBoundary: ({ children }: { children: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
 }));
 vi.mock("@/screens/settings-screen", () => ({
-  default: ({ view }: { view: unknown }) => <div data-testid="settings-view">{JSON.stringify(view)}</div>,
+  default: ({ view }: { view: unknown }) => (
+    <div data-testid="settings-view">{JSON.stringify(view)}</div>
+  ),
 }));
 
 afterEach(() => {
@@ -26,17 +30,23 @@ afterEach(() => {
 });
 
 describe("integrated host settings routes", () => {
-  it.each(["connections", "agents", "host", "devices", "daemon", "agent-profiles", "voice", "memory"])(
-    "renders the distinct %s section without redirecting it",
-    (section) => {
-      routeParams = { serverId: "host-1", hostSection: section };
-      render(<HostSectionRoute />);
-      expect(screen.getByTestId("settings-view").textContent).toBe(
-        JSON.stringify({ kind: "host", serverId: "host-1", section }),
-      );
-      expect(screen.queryByTestId("redirect")).toBeNull();
-    },
-  );
+  it.each([
+    "connections",
+    "agents",
+    "host",
+    "devices",
+    "daemon",
+    "agent-profiles",
+    "voice",
+    "memory",
+  ])("renders the distinct %s section without redirecting it", (section) => {
+    routeParams = { serverId: "host-1", hostSection: section };
+    render(<HostSectionRoute />);
+    expect(screen.getByTestId("settings-view").textContent).toBe(
+      JSON.stringify({ kind: "host", serverId: "host-1", section }),
+    );
+    expect(screen.queryByTestId("redirect")).toBeNull();
+  });
 
   it("redirects legacy orchestration links to the retained agents section", () => {
     routeParams = { serverId: "host-1", hostSection: "orchestration" };

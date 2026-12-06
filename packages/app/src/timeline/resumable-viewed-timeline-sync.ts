@@ -1,9 +1,7 @@
 import {
   createViewedTimelineOwner,
   createViewedTimelineSync,
-  type TimelineReplica,
   type ViewedTimelineOwner,
-  type ViewedTimelineOwnerPorts,
   type ViewedTimelineSync,
   type ViewedTimelineSyncPorts,
 } from "./viewed-timeline-sync";

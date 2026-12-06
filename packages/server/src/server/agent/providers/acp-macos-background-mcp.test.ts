@@ -17,12 +17,14 @@ import { asInternals } from "../../test-utils/class-mocks.js";
 import { ACPAgentSession, DEFAULT_ACP_CAPABILITIES } from "./acp-agent.js";
 
 interface ACPMcpInternals {
-  acpMcpServers(): Array<{
-    name: string;
-    command: string;
-    args: string[];
-    env: Array<{ name: string; value: string }>;
-  }>;
+  acpMcpServers(): Promise<
+    Array<{
+      name: string;
+      command: string;
+      args: string[];
+      env: Array<{ name: string; value: string }>;
+    }>
+  >;
 }
 
 const tempDirectories: string[] = [];
@@ -41,7 +43,7 @@ afterEach(() => {
 });
 
 describe("TRAE ACP macOS MCP launch", () => {
-  test("runs Codex-bundled node_repl from a private path outside the app bundle", () => {
+  test("runs Codex-bundled node_repl from a private path outside the app bundle", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
 
     const root = mkdtempSync(path.join(os.tmpdir(), "paseo-trae-mcp-"));
@@ -84,7 +86,7 @@ describe("TRAE ACP macOS MCP launch", () => {
       },
     );
 
-    const [server] = asInternals<ACPMcpInternals>(session).acpMcpServers();
+    const [server] = await asInternals<ACPMcpInternals>(session).acpMcpServers();
 
     expect(server).toMatchObject({
       name: "node_repl",
@@ -98,7 +100,7 @@ describe("TRAE ACP macOS MCP launch", () => {
     expect(statSync(server.command).mode & 0o111).not.toBe(0);
   });
 
-  test("keeps the original command for non-TRAE providers", () => {
+  test("keeps the original command for non-TRAE providers", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
 
     const sourceCommand = "/Applications/Codex.app/Contents/Resources/cua_node/bin/node_repl";
@@ -122,7 +124,7 @@ describe("TRAE ACP macOS MCP launch", () => {
       },
     );
 
-    const [server] = asInternals<ACPMcpInternals>(session).acpMcpServers();
+    const [server] = await asInternals<ACPMcpInternals>(session).acpMcpServers();
     expect(server.command).toBe(sourceCommand);
   });
 });

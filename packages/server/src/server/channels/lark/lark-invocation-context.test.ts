@@ -18,15 +18,15 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-test("scope derives from event identity and a forged chat scope cannot override a root", () => {
+test("scope derives from event identity and a forged chat scope cannot override a root", async () => {
   const identity = { threadId: null, rootMessageId: null, quotedMessageId: null };
   expect(deriveLarkHistoryScope(identity)).toBe("chat");
   expect(deriveLarkHistoryScope({ ...identity, threadId: "omt_thread" })).toBe("topic");
   expect(deriveLarkHistoryScope({ ...identity, rootMessageId: "om_root" })).toBe("topic");
   expect(deriveLarkHistoryScope({ ...identity, parentMessageId: "om_parent" })).toBe("unresolved");
   expect(deriveLarkHistoryScope({ ...identity, quotedMessageId: "om_quote" })).toBe("unresolved");
-  const store = new LarkInvocationContextStore(home);
-  const context = store.create({
+  const store = await LarkInvocationContextStore.open(home);
+  const context = await store.create({
     ...identity,
     rootMessageId: "om_root",
     receivingBotId: "bot-one",
@@ -47,10 +47,10 @@ test("scope derives from event identity and a forged chat scope cannot override 
   ).toBe(false);
 });
 
-test("credentials authorize persisted contexts but never enter public prompts or invocation files", () => {
-  const store = new LarkInvocationContextStore(home);
-  const bound = store.bind(
-    store.create({
+test("credentials authorize persisted contexts but never enter public prompts or invocation files", async () => {
+  const store = await LarkInvocationContextStore.open(home);
+  const bound = await store.bind(
+    await store.create({
       receivingBotId: "bot-one",
       receivingAppId: "cli_one",
       historyBotId: "bot-one",
@@ -66,9 +66,9 @@ test("credentials authorize persisted contexts but never enter public prompts or
     "agent-one",
     home,
   );
-  const agentIdentityCredential = issueAgentLocalIdentityCredential(home, "agent-one");
+  const agentIdentityCredential = await issueAgentLocalIdentityCredential(home, "agent-one");
   expect(
-    readLarkInvocationContext({
+    await readLarkInvocationContext({
       paseoHome: home,
       invocationId: bound.invocationId,
       agentId: "agent-one",
@@ -87,9 +87,9 @@ test("credentials authorize persisted contexts but never enter public prompts or
   ).not.toContain(agentIdentityCredential);
 });
 
-test("unresolved parent identity is disclosed in the invocation prompt", () => {
-  const store = new LarkInvocationContextStore(home);
-  const context = store.create({
+test("unresolved parent identity is disclosed in the invocation prompt", async () => {
+  const store = await LarkInvocationContextStore.open(home);
+  const context = await store.create({
     receivingBotId: "bot-one",
     receivingAppId: "cli_one",
     historyBotId: "bot-one",

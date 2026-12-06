@@ -45,12 +45,22 @@ import { StructuredAgentFallbackError } from "./agent/agent-response-loop.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { AgentManagerEvent, ManagedAgent } from "./agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
-import { createPersistedProjectRecord, createPersistedWorkspaceRecord } from "./workspace-registry.js";
+import {
+  createPersistedProjectRecord,
+  createPersistedWorkspaceRecord,
+} from "./workspace-registry.js";
 import type { WorkspaceGitRuntimeSnapshot } from "./workspace-git-service.js";
 import { createAgentQueueBackend } from "./session/agent-queue-source.js";
-import { createAgentMessageDelivery, createMemoryAgentMessageQueueStore } from "./agent/agent-messages/index.js";
+import {
+  createAgentMessageDelivery,
+  createMemoryAgentMessageQueueStore,
+} from "./agent/agent-messages/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
-import { terminalCleanupRecordPath, terminalWorkerDirectory, writeTerminalCleanupRecord } from "../terminal/terminal-worker-record.js";
+import {
+  terminalCleanupRecordPath,
+  terminalWorkerDirectory,
+  writeTerminalCleanupRecord,
+} from "../terminal/terminal-worker-record.js";
 import { WorkspaceLabelError, type WorkspaceLabelService } from "./workspace-labels/index.js";
 import { resolveGlobalProjectConfigPath } from "./project/project-config-storage.js";
 import { resolveManagedProjectSourceDirectory } from "./project/project-source-directory.js";
@@ -435,7 +445,11 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
           onMessageToSource: (source: object, message: SessionOutboundMessage) =>
             options.targetedMessages?.push({ source, message }),
         }
-      : { onMessageToSource: (_source, message) => { messages.push(message); } }),
+      : {
+          onMessageToSource: (_source, message) => {
+            messages.push(message);
+          },
+        }),
     onBinaryMessage: createBinaryMessageHandler(options.binaryMessages),
     logger,
     downloadTokenStore: options.downloadTokenStore ?? asDownloadTokenStore(),
@@ -612,7 +626,8 @@ describe("Lark substitute mode main Session routing", () => {
     expect(
       messages.map((message) => ({
         type: message.type,
-        requestId: "payload" in message && "requestId" in message.payload ? message.payload.requestId : null,
+        requestId:
+          "payload" in message && "requestId" in message.payload ? message.payload.requestId : null,
       })),
     ).toEqual([
       { type: "channel.lark.substitute.create.response", requestId: "create" },
@@ -1336,43 +1351,55 @@ describe("workspace file access (behavior preservation)", () => {
     const session = createSessionForTest({ messages, paseoHome });
     const source = {};
 
-    await session.handleMessage({
-      type: "file.upload.request",
-      fileName: "notes.txt",
-      mimeType: "text/plain",
-      size: 11,
-      modifiedAt: "2026-05-02T00:00:00.000Z",
-      requestId: "req-upload",
-    }, source);
-    await session.handleBinaryFrame({
-      kind: "file_transfer",
-      frame: uploadFrame({
-        opcode: FileTransferOpcode.FileBegin,
+    await session.handleMessage(
+      {
+        type: "file.upload.request",
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        size: 11,
+        modifiedAt: "2026-05-02T00:00:00.000Z",
         requestId: "req-upload",
-        metadata: {
-          mime: "text/plain",
-          size: 11,
-          encoding: "binary",
-          modifiedAt: "2026-05-02T00:00:00.000Z",
-          fileName: "notes.txt",
-        },
-      }),
-    }, source);
-    await session.handleBinaryFrame({
-      kind: "file_transfer",
-      frame: uploadFrame({
-        opcode: FileTransferOpcode.FileChunk,
-        requestId: "req-upload",
-        payload: new TextEncoder().encode("hello world"),
-      }),
-    }, source);
-    await session.handleBinaryFrame({
-      kind: "file_transfer",
-      frame: uploadFrame({
-        opcode: FileTransferOpcode.FileEnd,
-        requestId: "req-upload",
-      }),
-    }, source);
+      },
+      source,
+    );
+    await session.handleBinaryFrame(
+      {
+        kind: "file_transfer",
+        frame: uploadFrame({
+          opcode: FileTransferOpcode.FileBegin,
+          requestId: "req-upload",
+          metadata: {
+            mime: "text/plain",
+            size: 11,
+            encoding: "binary",
+            modifiedAt: "2026-05-02T00:00:00.000Z",
+            fileName: "notes.txt",
+          },
+        }),
+      },
+      source,
+    );
+    await session.handleBinaryFrame(
+      {
+        kind: "file_transfer",
+        frame: uploadFrame({
+          opcode: FileTransferOpcode.FileChunk,
+          requestId: "req-upload",
+          payload: new TextEncoder().encode("hello world"),
+        }),
+      },
+      source,
+    );
+    await session.handleBinaryFrame(
+      {
+        kind: "file_transfer",
+        frame: uploadFrame({
+          opcode: FileTransferOpcode.FileEnd,
+          requestId: "req-upload",
+        }),
+      },
+      source,
+    );
 
     const response = messages.find((message) => message.type === "file.upload.response");
     if (response?.type !== "file.upload.response") {
@@ -1802,7 +1829,7 @@ test("push token registration can be revoked by the connected client", async () 
     type: "client_heartbeat",
     deviceType: "mobile",
     focusedAgentId: null,
-      focusedTerminalId: null,
+    focusedTerminalId: null,
     lastActivityAt: "2026-08-10T00:00:00.000Z",
     appVisible: false,
   });
@@ -1843,7 +1870,7 @@ test("push token revocation only acknowledges durable removal", async () => {
     type: "client_heartbeat",
     deviceType: "mobile",
     focusedAgentId: null,
-      focusedTerminalId: null,
+    focusedTerminalId: null,
     lastActivityAt: "2026-08-10T00:00:00.000Z",
     appVisible: false,
   });
@@ -1891,7 +1918,8 @@ describe("daemon status + pairing RPC", () => {
     };
     const session = createSessionForTest({
       messages,
-      bytedcliLarkAuthService: createStub<NonNullable<SessionOptions["bytedcliLarkAuthService"]>>(service),
+      bytedcliLarkAuthService:
+        createStub<NonNullable<SessionOptions["bytedcliLarkAuthService"]>>(service),
     });
 
     await session.handleMessage({
@@ -2155,13 +2183,15 @@ describe("session provider refresh cwd routing", () => {
       getSnapshot,
       warmUpSnapshotForCwd,
     } = createProviderSnapshotManagerStub();
-    getSnapshot.mockReturnValue(createProviderSnapshot([
-      {
-        provider: "codex",
-        status: "loading",
-        enabled: true,
-      },
-    ]));
+    getSnapshot.mockReturnValue(
+      createProviderSnapshot([
+        {
+          provider: "codex",
+          status: "loading",
+          enabled: true,
+        },
+      ]),
+    );
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     await session.handleMessage({
@@ -2186,13 +2216,15 @@ describe("session provider refresh cwd routing", () => {
     const messages: unknown[] = [];
     const { manager: providerSnapshotManager, warmUpSnapshotForCwd } =
       createProviderSnapshotManagerStub();
-    providerSnapshotManager.getSnapshot = vi.fn(() => createProviderSnapshot([
-      {
-        provider: "codex",
-        status: "loading",
-        enabled: false,
-      },
-    ]));
+    providerSnapshotManager.getSnapshot = vi.fn(() =>
+      createProviderSnapshot([
+        {
+          provider: "codex",
+          status: "loading",
+          enabled: false,
+        },
+      ]),
+    );
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     await session.handleMessage({
@@ -2217,13 +2249,15 @@ describe("session provider refresh cwd routing", () => {
     const messages: unknown[] = [];
     const { manager: providerSnapshotManager, warmUpSnapshotForCwd } =
       createProviderSnapshotManagerStub();
-    providerSnapshotManager.getSnapshot = vi.fn(() => createProviderSnapshot([
-      {
-        provider: "codex",
-        status: "loading",
-        enabled: false,
-      },
-    ]));
+    providerSnapshotManager.getSnapshot = vi.fn(() =>
+      createProviderSnapshot([
+        {
+          provider: "codex",
+          status: "loading",
+          enabled: false,
+        },
+      ]),
+    );
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
     await session.handleMessage({
@@ -2252,23 +2286,27 @@ describe("session provider refresh cwd routing", () => {
       getSnapshot,
       warmUpSnapshotForCwd,
     } = createProviderSnapshotManagerStub();
-    getSnapshot.mockReturnValueOnce(createProviderSnapshot([
-      {
-        provider: "codex",
-        status: "loading",
-        enabled: true,
-      },
-    ]));
-    getSnapshot.mockReturnValue(createProviderSnapshot([
-      {
-        provider: "codex",
-        status: "ready",
-        enabled: true,
-        models: [{ provider: "codex", id: "gpt-5.4", label: "GPT-5.4" }],
-        modes: [],
-        fetchedAt: "2026-05-28T00:00:00.000Z",
-      },
-    ]));
+    getSnapshot.mockReturnValueOnce(
+      createProviderSnapshot([
+        {
+          provider: "codex",
+          status: "loading",
+          enabled: true,
+        },
+      ]),
+    );
+    getSnapshot.mockReturnValue(
+      createProviderSnapshot([
+        {
+          provider: "codex",
+          status: "ready",
+          enabled: true,
+          models: [{ provider: "codex", id: "gpt-5.4", label: "GPT-5.4" }],
+          modes: [],
+          fetchedAt: "2026-05-28T00:00:00.000Z",
+        },
+      ]),
+    );
     warmUpSnapshotForCwd.mockReturnValue(warmupDeferred.promise);
     const session = createSessionForTest({ messages, providerSnapshotManager });
 
@@ -2423,10 +2461,14 @@ describe("session checkout merge handling", () => {
       requestId: "request-merge-from-base-success",
     });
 
-    expect(checkoutGitMocks.mergeFromBase).toHaveBeenCalledWith("/tmp/request-worktree", {
-      baseRef: "main",
-      requireCleanTarget: true,
-    }, { paseoHome: "/tmp/paseo-home", worktreesRoot: undefined });
+    expect(checkoutGitMocks.mergeFromBase).toHaveBeenCalledWith(
+      "/tmp/request-worktree",
+      {
+        baseRef: "main",
+        requireCleanTarget: true,
+      },
+      { paseoHome: "/tmp/paseo-home", worktreesRoot: undefined },
+    );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       reason: "merge-from-base",
@@ -3155,14 +3197,12 @@ describe("session checkout pull request merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      mergePullRequest: vi.fn(
-        async (input: Parameters<GitHubService["mergePullRequest"]>[0]) => {
-          if (input.status?.forgeSpecific?.mergeStateStatus === "BLOCKED") {
-            throw new Error("GitHub does not report this pull request as ready for direct merge");
-          }
-          return { success: true as const };
-        },
-      ),
+      mergePullRequest: vi.fn(async (input: Parameters<GitHubService["mergePullRequest"]>[0]) => {
+        if (input.status?.forgeSpecific?.mergeStateStatus === "BLOCKED") {
+          throw new Error("GitHub does not report this pull request as ready for direct merge");
+        }
+        return { success: true as const };
+      }),
     };
     const createSnapshot = (mergeStateStatus: "CLEAN" | "BLOCKED") => ({
       forge: {
@@ -3370,10 +3410,12 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      enablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["enablePullRequestAutoMerge"]>[0]) => {
-        assertPullRequestAutoMergeEnableReady(input);
-        return { success: true as const };
-      }),
+      enablePullRequestAutoMerge: vi.fn(
+        async (input: Parameters<GitHubService["enablePullRequestAutoMerge"]>[0]) => {
+          assertPullRequestAutoMergeEnableReady(input);
+          return { success: true as const };
+        },
+      ),
     };
     const workspaceGitService = {
       getSnapshot: vi.fn().mockResolvedValue({
@@ -3432,10 +3474,12 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      disablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
-        assertPullRequestAutoMergeDisableReady(input);
-        return { success: true as const };
-      }),
+      disablePullRequestAutoMerge: vi.fn(
+        async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
+          assertPullRequestAutoMergeDisableReady(input);
+          return { success: true as const };
+        },
+      ),
     };
     const workspaceGitService = {
       getSnapshot: vi.fn().mockResolvedValue({
@@ -3547,10 +3591,12 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      enablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["enablePullRequestAutoMerge"]>[0]) => {
-        assertPullRequestAutoMergeEnableReady(input);
-        return { success: true as const };
-      }),
+      enablePullRequestAutoMerge: vi.fn(
+        async (input: Parameters<GitHubService["enablePullRequestAutoMerge"]>[0]) => {
+          assertPullRequestAutoMergeEnableReady(input);
+          return { success: true as const };
+        },
+      ),
     };
     const workspaceGitService = {
       getSnapshot: vi.fn().mockResolvedValue({
@@ -3608,10 +3654,12 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      disablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
-        assertPullRequestAutoMergeDisableReady(input);
-        return { success: true as const };
-      }),
+      disablePullRequestAutoMerge: vi.fn(
+        async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
+          assertPullRequestAutoMergeDisableReady(input);
+          return { success: true as const };
+        },
+      ),
     };
     const workspaceGitService = {
       getSnapshot: vi.fn().mockResolvedValue({
@@ -3668,10 +3716,12 @@ describe("session checkout pull request auto-merge", () => {
     const messages: unknown[] = [];
     const github = {
       invalidate: vi.fn(),
-      disablePullRequestAutoMerge: vi.fn(async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
-        assertPullRequestAutoMergeDisableReady(input);
-        return { success: true as const };
-      }),
+      disablePullRequestAutoMerge: vi.fn(
+        async (input: Parameters<GitHubService["disablePullRequestAutoMerge"]>[0]) => {
+          assertPullRequestAutoMergeDisableReady(input);
+          return { success: true as const };
+        },
+      ),
     };
     const workspaceGitService = {
       getSnapshot: vi.fn().mockResolvedValue({
@@ -3764,7 +3814,9 @@ describe("session checkout pull and push handling", () => {
     });
 
     expect(checkoutGitMocks.pushCurrentBranch).toHaveBeenCalledWith(
-      "/tmp/request-worktree", undefined, { paseoHome: "/tmp/paseo-home", worktreesRoot: undefined },
+      "/tmp/request-worktree",
+      undefined,
+      { paseoHome: "/tmp/paseo-home", worktreesRoot: undefined },
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
@@ -4091,9 +4143,11 @@ describe("session workspace descriptors", () => {
 
   test("reads descriptor diff stat from the workspace runtime store", async () => {
     const workspaceRuntimeStore = createWorkspaceRuntimeStore();
-    workspaceRuntimeStore.set(createWorkspaceGitSnapshot("/tmp/workspace", {
-      git: { diffStat: { additions: 7, deletions: 2 } },
-    }));
+    workspaceRuntimeStore.set(
+      createWorkspaceGitSnapshot("/tmp/workspace", {
+        git: { diffStat: { additions: 7, deletions: 2 } },
+      }),
+    );
     const workspaceGitService = {
       getSnapshot: vi.fn(),
       peekSnapshot: vi.fn(() =>
@@ -5714,7 +5768,6 @@ describe("agent config setters", () => {
   });
 });
 
-
 const heartbeatBackgroundWork = {
   id: "heartbeat:heartbeat-a",
   kind: "heartbeat",
@@ -6217,8 +6270,6 @@ describe("workspace label editing", () => {
 });
 
 describe("session authorization permissions", () => {
-  
-
   test("rejects an operation without its semantic permission", async () => {
     const messages: SessionOutboundMessage[] = [];
     const session = createSessionForTest({
@@ -6418,14 +6469,7 @@ describe("project config RPC authorization", () => {
     return root;
   }
 
-  
-
   // POSIX-only: creates a directory symlink without Windows privileges.
-  
-
-  
-
-  
 
   test("write_project_config_request emits stale and write-failed inline domain failures", async () => {
     const staleRoot = makeRoot();
@@ -6434,19 +6478,17 @@ describe("project config RPC authorization", () => {
     const writeFailedRoot = makeRoot();
     const staleProject = createProjectRecord(staleRoot);
     const writeFailedProject = createProjectRecord(writeFailedRoot);
-    const managedWriteRoot = resolveManagedProjectStorageRoot(paseoHome, writeFailedProject.projectId);
+    const managedWriteRoot = resolveManagedProjectStorageRoot(
+      paseoHome,
+      writeFailedProject.projectId,
+    );
     mkdirSync(managedWriteRoot, { recursive: true });
     const messages: unknown[] = [];
     const session = createSessionForTest({
       messages,
       paseoHome,
       projectRegistry: {
-        list: vi
-          .fn()
-          .mockResolvedValue([
-            staleProject,
-            writeFailedProject,
-          ]),
+        list: vi.fn().mockResolvedValue([staleProject, writeFailedProject]),
       },
     });
 
@@ -6551,8 +6593,6 @@ describe("daemon status + pairing RPC", () => {
     return home;
   }
 
-  
-
   test("daemon.get_status.request reports what a terminal cleanup could not confirm gone", async () => {
     const messages: unknown[] = [];
     const paseoHome = makeHome();
@@ -6624,10 +6664,6 @@ describe("daemon status + pairing RPC", () => {
       expect.objectContaining({ type: "daemon.get_status.response" }),
     );
   });
-
-  
-
-  
 });
 
 test("provider snapshots preserve versionless visibility while capabilities update independently", async () => {

@@ -18,13 +18,13 @@ describe("PaseoMemoryStore daily organization", () => {
   });
 
   test("merges duplicate files and removes low-value automatic memory", async () => {
-    const store = new PaseoMemoryStore({
+    const store = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
       resolveWorkspaceProjectId: (workspaceId) =>
         workspaceId === "workspace-1" ? "project-1" : null,
     });
-    const duplicate = store.upsertExtractedMemory({
+    const duplicate = await store.upsertExtractedMemory({
       title: "Concise answer preference",
       category: "preference",
       content: "Prefer concise Chinese answers.",
@@ -33,7 +33,7 @@ describe("PaseoMemoryStore daily organization", () => {
       sourceAgentId: "agent-1",
       scope: { type: "project", id: "project-1" },
     });
-    const lowValue = store.upsertExtractedMemory({
+    const lowValue = await store.upsertExtractedMemory({
       title: "Temporary observation",
       category: "other",
       content: "A temporary observation that was never useful.",
@@ -43,7 +43,7 @@ describe("PaseoMemoryStore daily organization", () => {
       sourceAgentId: "agent-1",
       scope: { type: "project", id: "project-1" },
     });
-    const exported = JSON.parse(store.getState().exportJson!) as {
+    const exported = JSON.parse((await store.getState()).exportJson!) as {
       settings: object;
       summary: string;
       details: Array<Record<string, unknown>>;
@@ -55,7 +55,7 @@ describe("PaseoMemoryStore daily organization", () => {
     duplicateExport.title = "Chinese answer style";
     duplicateExport.sourceAgentIds = ["agent-2"];
     duplicateExport.keywords = ["Chinese"];
-    store.update({
+    await store.update({
       importJson: JSON.stringify({
         version: 2,
         exportedAt: "2026-08-25T00:00:00.000Z",
@@ -75,14 +75,16 @@ describe("PaseoMemoryStore daily organization", () => {
     }
     await writeFile(catalogPath, JSON.stringify(catalog, null, 2));
 
-    const reloaded = new PaseoMemoryStore({
+    const reloaded = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
       resolveWorkspaceProjectId: (workspaceId) =>
         workspaceId === "workspace-1" ? "project-1" : null,
     });
-    const plan = reloaded.organizeOlderMemories(new Date("2026-08-26T00:00:00.000Z").getTime());
-    const state = reloaded.getState();
+    const plan = await reloaded.organizeOlderMemories(
+      new Date("2026-08-26T00:00:00.000Z").getTime(),
+    );
+    const state = await reloaded.getState();
 
     expect(plan.merges).toHaveLength(1);
     expect(plan.removeIds).toEqual([lowValue.id]);

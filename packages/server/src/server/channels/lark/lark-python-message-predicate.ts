@@ -28,18 +28,18 @@ const MESSAGE_CONTEXT = [
 ].join("\n");
 
 /** Adds message context through stdin while retaining the existing execution boundary. */
-export function evaluateLarkPythonMessagePredicate(
+export async function evaluateLarkPythonMessagePredicate(
   script: string,
   input: string,
   options: LarkPythonMessagePredicateOptions = {},
-): boolean {
+): Promise<boolean> {
   try {
     const context = JSON.stringify({
       value: input,
       message: options.message ?? {},
       message_text: options.messageText ?? input,
     });
-    return evaluateLarkPythonPredicate(`${MESSAGE_CONTEXT}\n${script}`, context, options);
+    return await evaluateLarkPythonPredicate(`${MESSAGE_CONTEXT}\n${script}`, context, options);
   } catch {
     return false;
   }

@@ -12,11 +12,31 @@ describe("PluginHttpJobStore", () => {
     tempRoot = null;
   });
 
+  it("serializes concurrent updates and loads drafts before uninitialized reads", async () => {
+    tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-job-concurrency-"));
+    const store = new PluginHttpJobStore(tempRoot);
+    const job = await store.create({
+      pluginId: "demo",
+      serviceName: "processor",
+      status: "draft",
+      input: { count: 0 },
+      createdAt: "2026-12-06T00:00:00.000Z",
+    });
+    const increment = (current: typeof job) => ({
+      ...current,
+      input: { count: (current.input as { count: number }).count + 1 },
+    });
+    await Promise.all(Array.from({ length: 10 }, () => store.update(job.id, increment)));
+    const restored = new PluginHttpJobStore(tempRoot);
+    expect((await restored.list({}))[0]?.input).toEqual({ count: 10 });
+    expect((await restored.get(job.id))?.status).toBe("draft");
+  });
+
   it("persists jobs and marks interrupted jobs failed after restart", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-http-jobs-"));
     const directory = path.join(tempRoot, "jobs");
     const store = new PluginHttpJobStore(directory);
-    store.initialize("2026-08-18T08:00:00.000Z");
+    await store.initialize("2026-08-18T08:00:00.000Z");
     const created = await store.create({
       pluginId: "demo-plugin",
       serviceName: "processor",
@@ -30,9 +50,9 @@ describe("PluginHttpJobStore", () => {
     }));
 
     const reloaded = new PluginHttpJobStore(directory);
-    reloaded.initialize("2026-08-18T08:03:00.000Z");
+    await reloaded.initialize("2026-08-18T08:03:00.000Z");
 
-    expect(reloaded.get(created.id)).toMatchObject({
+    expect(await reloaded.get(created.id)).toMatchObject({
       status: "failed",
       errorCode: "DAEMON_RESTARTED",
       endedAt: "2026-08-18T08:03:00.000Z",
@@ -44,7 +64,7 @@ describe("PluginHttpJobStore", () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-http-drafts-"));
     const directory = path.join(tempRoot, "jobs");
     const store = new PluginHttpJobStore(directory);
-    store.initialize();
+    await store.initialize();
     const created = await store.create({
       pluginId: "byte-development",
       serviceName: "development",
@@ -55,9 +75,9 @@ describe("PluginHttpJobStore", () => {
     });
 
     const reloaded = new PluginHttpJobStore(directory);
-    reloaded.initialize("2026-08-20T09:00:00.000Z");
+    await reloaded.initialize("2026-08-20T09:00:00.000Z");
 
-    expect(reloaded.get(created.id)).toMatchObject({
+    expect(await reloaded.get(created.id)).toMatchObject({
       status: "draft",
       projectId: "project-1",
       input: { flow_title: "支付优化" },
@@ -69,7 +89,7 @@ describe("PluginHttpJobStore", () => {
   it("lists the latest plugin jobs and filters them by project", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-http-jobs-"));
     const store = new PluginHttpJobStore(path.join(tempRoot, "jobs"));
-    store.initialize();
+    await store.initialize();
     await store.create({
       pluginId: "byte-development",
       serviceName: "development",
@@ -90,21 +110,21 @@ describe("PluginHttpJobStore", () => {
     });
 
     expect(
-      store
-        .list({
+      (
+        await store.list({
           pluginId: "byte-development",
           serviceName: "development",
           projectId: "project-a",
         })
-        .map((job) => job.id),
+      ).map((job) => job.id),
     ).toEqual([latest.id, expect.any(String)]);
-    expect(store.list({ pluginId: "byte-development", limit: 1 })).toHaveLength(1);
+    expect(await store.list({ pluginId: "byte-development", limit: 1 })).toHaveLength(1);
   });
 
   it("updates job input and deletes persisted jobs", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-http-jobs-"));
     const store = new PluginHttpJobStore(path.join(tempRoot, "jobs"));
-    store.initialize();
+    await store.initialize();
     const created = await store.create({
       pluginId: "byte-development",
       serviceName: "development",
@@ -116,15 +136,15 @@ describe("PluginHttpJobStore", () => {
       ...current,
       input: { flow_title: "新标题" },
     }));
-    expect(store.get(created.id)?.input).toEqual({ flow_title: "新标题" });
+    expect((await store.get(created.id))?.input).toEqual({ flow_title: "新标题" });
     await expect(store.delete(created.id)).resolves.toBe(true);
-    expect(store.get(created.id)).toBeNull();
+    expect(await store.get(created.id)).toBeNull();
   });
 
   it("filters managed requests by status, listener, route, and creation time", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-http-jobs-"));
     const store = new PluginHttpJobStore(path.join(tempRoot, "jobs"));
-    store.initialize();
+    await store.initialize();
     const older = await store.create({
       pluginId: "workflow-http-service",
       serviceName: "project-1:listener-1:route-1",
@@ -150,7 +170,7 @@ describe("PluginHttpJobStore", () => {
     });
 
     expect(
-      store.list({
+      await store.list({
         pluginId: "workflow-http-service",
         projectId: "project-1",
         listenerId: "listener-1",

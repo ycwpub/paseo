@@ -5,7 +5,7 @@ import {
   type WorkflowScript,
   type WorkflowStep,
 } from "@getpaseo/protocol/workflow/types";
-import { writePrivateFileAtomicSync } from "../private-files.js";
+import { writePrivateFileAtomic } from "../private-files.js";
 
 export function buildPluginHttpCustomWorkflow(input: {
   name: string;
@@ -24,7 +24,7 @@ export function buildPluginHttpCustomWorkflow(input: {
   });
 }
 
-export function materializePluginHttpCustomWorkflow(input: {
+export async function materializePluginHttpCustomWorkflow(input: {
   directory: string;
   pluginId: string;
   projectId: string;
@@ -32,13 +32,13 @@ export function materializePluginHttpCustomWorkflow(input: {
   routeId: string;
   name: string;
   step: WorkflowStep;
-}): string {
+}): Promise<string> {
   const identity = [input.pluginId, input.projectId, input.listenerId, input.routeId].join(
     "\u0000",
   );
   const fileName = `${createHash("sha256").update(identity).digest("hex")}.json`;
   const filePath = path.join(input.directory, fileName);
   const script = buildPluginHttpCustomWorkflow({ name: input.name, step: input.step });
-  writePrivateFileAtomicSync(filePath, `${JSON.stringify(script, null, 2)}\n`);
+  await writePrivateFileAtomic(filePath, `${JSON.stringify(script, null, 2)}\n`);
   return filePath;
 }

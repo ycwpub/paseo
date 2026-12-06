@@ -6,21 +6,14 @@ import type {
   AgentSnapshotPayload,
   UploadedFileAttachment,
 } from "@getpaseo/protocol/messages";
-import type {
-  AgentProvider,
-  ProviderOptions,
-} from "@getpaseo/protocol/agent-types";
+import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { AgentProviderSwitchError } from "@getpaseo/client/internal/daemon-client";
 import type { SelectedFile } from "@/attachments/selected-file";
-import {
-  prepareImageAttachmentsForSend,
-  withRetainedAttachments,
-} from "@/attachments/service";
+import { prepareImageAttachmentsForSend, withRetainedAttachments } from "@/attachments/service";
 import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import { optimisticEnqueueAgentMessage } from "@/agent-queue";
 import type { SyncClient } from "@/sync";
 import type { StagedProviderSwitch } from "@/composer/provider-switch";
-import { forgeItemKey } from "@/composer/attachments/forge-item-key";
 import { i18n } from "@/i18n/i18next";
 import type {
   AttachmentMetadata,
@@ -92,10 +85,8 @@ export interface ComposerSendClient {
       messageId: string;
       activeTurnBehavior?: AgentActiveTurnBehavior;
       images?: Array<{ data: string; mimeType: string }>;
-      attachments: ReturnType<
-        typeof splitComposerAttachmentsForSubmit
-      >["attachments"];
-    }
+      attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
+    },
   ) => Promise<unknown>;
   switchAgentProvider?: (
     agentId: string,
@@ -108,17 +99,11 @@ export interface ComposerSendClient {
       text: string;
       messageId: string;
       images?: Array<{ data: string; mimeType: string }>;
-      attachments?: ReturnType<
-        typeof splitComposerAttachmentsForSubmit
-      >["attachments"];
+      attachments?: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
       activeTurnBehavior?: "queue";
-    }
+    },
   ) => Promise<{ agent?: AgentSnapshotPayload }>;
-  uploadFile: (input: {
-    fileName: string;
-    mimeType: string;
-    bytes: Uint8Array;
-  }) => Promise<{
+  uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
     requestId: string;
     file: UploadedFileAttachment | null;
     error: string | null;
@@ -137,21 +122,16 @@ export interface MessageSubmissionWriter {
   begin: (
     agentId: string,
     message: UserMessageItem,
-    options?: { providerSwitch?: ProviderSwitchItem }
+    options?: { providerSwitch?: ProviderSwitchItem },
   ) => void;
   accept: (agentId: string, clientMessageId: string) => void;
-  reject: (
-    agentId: string,
-    clientMessageId: string
-  ) => MessageSubmissionRejectionOutcome;
+  reject: (agentId: string, clientMessageId: string) => MessageSubmissionRejectionOutcome;
 }
 
 export interface QueueWriter {
   read: (agentId: string) => QueuedComposerMessage[];
   write: (
-    updater: (
-      prev: Map<string, QueuedComposerMessage[]>
-    ) => Map<string, QueuedComposerMessage[]>
+    updater: (prev: Map<string, QueuedComposerMessage[]>) => Map<string, QueuedComposerMessage[]>,
   ) => void;
 }
 
@@ -187,7 +167,7 @@ export async function pickAndPersistImages(input: {
         mimeType,
         fileName,
       });
-    })
+    }),
   );
 }
 
@@ -209,7 +189,7 @@ export async function uploadFileAttachments(input: {
         i18n.t("composer.errors.fileTooLarge", {
           size: "50MB",
           fileName: file.fileName,
-        })
+        }),
       );
     }
     prepared.push({
@@ -230,9 +210,7 @@ export async function uploadFileAttachments(input: {
   return result;
 }
 
-export function removeComposerAttachmentAtIndex<
-  T extends ComposerAttachment
->(input: {
+export function removeComposerAttachmentAtIndex<T extends ComposerAttachment>(input: {
   attachments: T[];
   index: number;
   deleteAttachments: AttachmentPersister["deleteAttachments"];
@@ -252,9 +230,7 @@ export interface CancelComposerAgentInput {
   isConnected: boolean;
 }
 
-export function cancelComposerAgent(
-  input: CancelComposerAgentInput
-): Promise<void> | null {
+export function cancelComposerAgent(input: CancelComposerAgentInput): Promise<void> | null {
   if (!input.isAgentRunning || input.isCancellingAgent) return null;
   if (!input.isConnected || !input.client) return null;
   try {
@@ -270,11 +246,9 @@ export interface DispatchComposerAgentMessageInput {
   text: string;
   attachments: ComposerAttachment[];
   attachmentSubmitFormat?: ComposerAttachmentSubmitFormat;
-  uploadImages?: (
-    images: AttachmentMetadata[]
-  ) => Promise<UploadedFileAttachment[] | undefined>;
+  uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
   encodeImages?: (
-    images: AttachmentMetadata[]
+    images: AttachmentMetadata[],
   ) => Promise<Array<{ data: string; mimeType: string }> | undefined>;
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
@@ -282,14 +256,12 @@ export interface DispatchComposerAgentMessageInput {
   currentProvider?: AgentProvider | null;
   currentModel?: string | null;
   stagedProviderSwitch?: StagedProviderSwitch | null;
-  onProviderSwitchCommitted?: (
-    agent: AgentSnapshotPayload | undefined
-  ) => void | Promise<void>;
+  onProviderSwitchCommitted?: (agent: AgentSnapshotPayload | undefined) => void | Promise<void>;
   onProviderSwitchQueued?: () => void;
 }
 
 export async function dispatchComposerAgentMessage(
-  input: DispatchComposerAgentMessageInput
+  input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
@@ -303,23 +275,15 @@ export async function dispatchComposerAgentMessage(
     timestamp,
     images: [...wirePayload.images, ...sent.images],
     attachments: sent.attachments,
-    ...(input.activeTurnBehavior === "steer" &&
-    input.activeTurnId &&
-    !input.stagedProviderSwitch
+    ...(input.activeTurnBehavior === "steer" && input.activeTurnId && !input.stagedProviderSwitch
       ? { turnId: input.activeTurnId }
       : {}),
   });
-  const pendingProviderSwitch = buildPendingProviderSwitch(
-    input,
-    clientMessageId,
-    timestamp
-  );
+  const pendingProviderSwitch = buildPendingProviderSwitch(input, clientMessageId, timestamp);
   input.submission.begin(
     input.agentId,
     userMessage,
-    pendingProviderSwitch
-      ? { providerSwitch: pendingProviderSwitch }
-      : undefined
+    pendingProviderSwitch ? { providerSwitch: pendingProviderSwitch } : undefined,
   );
   try {
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
@@ -333,10 +297,7 @@ export async function dispatchComposerAgentMessage(
         text: input.text,
         messageId: clientMessageId,
         ...(imagePayload.images ? { images: imagePayload.images } : {}),
-        attachments: [
-          ...wirePayload.attachments,
-          ...(imagePayload.attachments ?? []),
-        ],
+        attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
       });
       if (isQueuedDeliveryResult(result)) {
         input.submission.reject(input.agentId, clientMessageId);
@@ -347,21 +308,12 @@ export async function dispatchComposerAgentMessage(
       await input.onProviderSwitchCommitted?.(result.agent);
       return;
     }
-    const result = await input.client.sendAgentMessage(
-      input.agentId,
-      input.text,
-      {
-        messageId: clientMessageId,
-        ...(input.activeTurnBehavior
-          ? { activeTurnBehavior: input.activeTurnBehavior }
-          : {}),
-        ...(imagePayload.images ? { images: imagePayload.images } : {}),
-        attachments: [
-          ...wirePayload.attachments,
-          ...(imagePayload.attachments ?? []),
-        ],
-      }
-    );
+    const result = await input.client.sendAgentMessage(input.agentId, input.text, {
+      messageId: clientMessageId,
+      ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
+      ...(imagePayload.images ? { images: imagePayload.images } : {}),
+      attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
+    });
     if (isQueuedDeliveryResult(result)) {
       input.submission.reject(input.agentId, clientMessageId);
       return;
@@ -387,9 +339,7 @@ export interface QueueComposerMessageResult {
   queued: QueuedComposerMessage | null;
 }
 
-export function queueComposerMessage(
-  input: QueueComposerMessageInput
-): QueueComposerMessageResult {
+export function queueComposerMessage(input: QueueComposerMessageInput): QueueComposerMessageResult {
   const trimmed = input.text.trim();
   if (!trimmed && input.attachments.length === 0) {
     return { queued: null };
@@ -419,17 +369,15 @@ export interface EditQueuedComposerMessageResult {
 }
 
 export function editQueuedComposerMessage(
-  input: EditQueuedComposerMessageInput
+  input: EditQueuedComposerMessageInput,
 ): EditQueuedComposerMessageResult | null {
-  const item = input.queue
-    .read(input.agentId)
-    .find((q) => q.id === input.messageId);
+  const item = input.queue.read(input.agentId).find((q) => q.id === input.messageId);
   if (!item) return null;
   input.queue.write((prev) => {
     const next = new Map(prev);
     next.set(
       input.agentId,
-      (prev.get(input.agentId) ?? []).filter((q) => q.id !== input.messageId)
+      (prev.get(input.agentId) ?? []).filter((q) => q.id !== input.messageId),
     );
     return next;
   });
@@ -442,23 +390,16 @@ export function editQueuedComposerMessage(
 export interface OpenComposerAttachmentInput {
   attachment: ComposerAttachment;
   setLightboxMetadata: (metadata: AttachmentMetadata) => void;
-  openWorkspaceAttachment: (input: {
-    attachment: ComposerAttachment;
-  }) => boolean;
+  openWorkspaceAttachment: (input: { attachment: ComposerAttachment }) => boolean;
   openExternalUrl: (url: string) => void;
 }
 
-export function openComposerAttachment(
-  input: OpenComposerAttachmentInput
-): void {
+export function openComposerAttachment(input: OpenComposerAttachmentInput): void {
   if (input.attachment.kind === "image") {
     input.setLightboxMetadata(input.attachment.metadata);
     return;
   }
-  if (
-    input.attachment.kind === "file" ||
-    input.attachment.kind === "workspace_file"
-  ) {
+  if (input.attachment.kind === "file" || input.attachment.kind === "workspace_file") {
     return;
   }
   if (input.attachment.kind === "agent_attachment") {
@@ -475,17 +416,13 @@ export function openComposerAttachment(
   input.openExternalUrl(input.attachment.item.url);
 }
 
-export function buildForgeAttachment(
-  item: ForgeSearchItem
-): UserComposerAttachment {
+export function buildForgeAttachment(item: ForgeSearchItem): UserComposerAttachment {
   return item.kind === "change_request"
     ? { kind: "forge_change_request", item }
     : { kind: "forge_issue", item };
 }
 
-function isForgeAttachment(
-  attachment: UserComposerAttachment
-): attachment is Extract<
+function isForgeAttachment(attachment: UserComposerAttachment): attachment is Extract<
   UserComposerAttachment,
   {
     kind: "forge_issue" | "forge_change_request" | "github_issue" | "github_pr";
@@ -504,7 +441,7 @@ function isForgeAttachment(
 
 export function toggleForgeAttachment(
   current: UserComposerAttachment[],
-  item: ForgeSearchItem
+  item: ForgeSearchItem,
 ): UserComposerAttachment[] {
   const matches = (attachment: UserComposerAttachment) =>
     isForgeAttachment(attachment) &&
@@ -531,7 +468,7 @@ export function toggleForgeAttachmentFromPicker({
     (attachment) =>
       isForgeAttachment(attachment) &&
       attachment.item.kind === item.kind &&
-      attachment.item.number === item.number
+      attachment.item.number === item.number,
   );
   if (existingAttachment) {
     markForgeAttachmentRemoved(existingAttachment);
@@ -541,29 +478,27 @@ export function toggleForgeAttachmentFromPicker({
 
 export function findForgeItemByOption(
   items: readonly ForgeSearchItem[],
-  optionId: string
+  optionId: string,
 ): ForgeSearchItem | undefined {
-  return items.find(
-    (candidate) => `${candidate.kind}:${candidate.number}` === optionId
-  );
+  return items.find((candidate) => `${candidate.kind}:${candidate.number}` === optionId);
 }
 
 export function isAttachmentSelectedForForgeItem(
   current: readonly ComposerAttachment[],
-  item: ForgeSearchItem
+  item: ForgeSearchItem,
 ): boolean {
   return userAttachmentsOnly(current).some(
     (attachment) =>
       isForgeAttachment(attachment) &&
       attachment.item.kind === item.kind &&
-      attachment.item.number === item.number
+      attachment.item.number === item.number,
   );
 }
 
 function buildPendingProviderSwitch(
   input: DispatchComposerAgentMessageInput,
   clientMessageId: string,
-  timestamp: Date
+  timestamp: Date,
 ): ProviderSwitchItem | undefined {
   if (
     !input.stagedProviderSwitch ||
@@ -593,15 +528,11 @@ function isQueuedDeliveryResult(result: unknown): boolean {
 }
 
 async function prepareImagePayload(
-  input: Pick<
-    DispatchComposerAgentMessageInput,
-    "client" | "uploadImages" | "encodeImages"
-  >,
-  images: AttachmentMetadata[]
+  input: Pick<DispatchComposerAgentMessageInput, "client" | "uploadImages" | "encodeImages">,
+  images: AttachmentMetadata[],
 ) {
   return await withRetainedAttachments(images, async () => {
-    if (input.uploadImages)
-      return { attachments: await input.uploadImages(images) };
+    if (input.uploadImages) return { attachments: await input.uploadImages(images) };
     if (input.encodeImages) return { images: await input.encodeImages(images) };
     return await prepareImageAttachmentsForSend({
       client: input.client,
@@ -628,7 +559,7 @@ function separateUploadedImages(attachments: AgentAttachment[]) {
       mimeType,
       size,
       path,
-    }))
+    })),
   );
   return { images: images ?? [], attachments: rest };
 }
@@ -651,7 +582,7 @@ function buildOptimisticQueueItem(input: {
         size: 0,
         path: "",
         role: "image",
-      })
+      }),
     ),
   ];
   const sw = input.canSwitchProvider ? input.stagedProviderSwitch : null;
@@ -660,9 +591,7 @@ function buildOptimisticQueueItem(input: {
         provider: sw.provider,
         ...(sw.model !== null ? { model: sw.model } : {}),
         ...(sw.modeId !== null ? { modeId: sw.modeId } : {}),
-        ...(sw.thinkingOptionId !== null
-          ? { thinkingOptionId: sw.thinkingOptionId }
-          : {}),
+        ...(sw.thinkingOptionId !== null ? { thinkingOptionId: sw.thinkingOptionId } : {}),
         ...(sw.providerOptions ? { providerOptions: sw.providerOptions } : {}),
       }
     : undefined;
@@ -686,11 +615,8 @@ function buildOptimisticQueueItem(input: {
 export async function enqueueComposerAgentMessage(
   input: Omit<
     DispatchComposerAgentMessageInput,
-    | "submission"
-    | "activeTurnBehavior"
-    | "activeTurnId"
-    | "onProviderSwitchCommitted"
-  > & { onProviderSwitchQueued?: () => void }
+    "submission" | "activeTurnBehavior" | "activeTurnId" | "onProviderSwitchCommitted"
+  > & { onProviderSwitchQueued?: () => void },
 ): Promise<void> {
   const text = input.text.trim();
   if (!text && input.attachments.length === 0) return;
@@ -708,7 +634,7 @@ export async function enqueueComposerAgentMessage(
           wirePayload,
           stagedProviderSwitch: input.stagedProviderSwitch,
           canSwitchProvider: Boolean(input.client.switchAgentProvider),
-        })
+        }),
       )
     : null;
   try {
@@ -717,10 +643,7 @@ export async function enqueueComposerAgentMessage(
       messageId,
       activeTurnBehavior: "queue" as const,
       ...(imagePayload.images ? { images: imagePayload.images } : {}),
-      attachments: [
-        ...wirePayload.attachments,
-        ...(imagePayload.attachments ?? []),
-      ],
+      attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
     };
     if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
       await input.client.switchAgentProvider(input.agentId, {

@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-jsx-as-prop -- History rows bind selection and rule actions to their request identity. */
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import type {
   SecurityRequestHistoryKind,
@@ -44,7 +45,8 @@ function HistoryCheckbox(props: {
     [props.disabled, props.selected],
   );
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="checkbox"
       accessibilityLabel={props.label}
       accessibilityState={accessibilityState}
@@ -57,7 +59,7 @@ function HistoryCheckbox(props: {
       ]}
     >
       {props.selected ? <Text style={styles.checkmark}>✓</Text> : null}
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -315,6 +317,7 @@ export function SecurityRequestHistorySection(props: SecurityRequestHistorySecti
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   row: {
     alignItems: "center",
     borderTopColor: theme.colors.border,

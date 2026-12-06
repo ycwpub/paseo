@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { StoreOperations, pathExists } from "../async-storage.js";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
@@ -19,7 +20,7 @@ import {
   type LarkChannelSubstitute,
   type LarkChannelTarget,
 } from "@getpaseo/protocol/messages";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 
 const LARK_CHANNEL_STORE_VERSION = 5;
 const LEGACY_LARK_CHANNEL_STORE_VERSION_V4 = 4;
@@ -427,6 +428,22 @@ function buildEmptyStatus(): Omit<LarkChannelStatus, "activeBotId" | "bots"> {
 }
 
 export class LarkChannelStore {
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (!this.loaded) await this.load();
+    });
+  }
+
+  private readonly operations = new StoreOperations();
+  static async open(options: {
+    paseoHome: string;
+    logger: pino.Logger;
+  }): Promise<LarkChannelStore> {
+    const store = new LarkChannelStore(options);
+    await store.initialize();
+    return store;
+  }
+
   private readonly filePath: string;
   private readonly logger: pino.Logger;
   private loaded = false;
@@ -489,168 +506,189 @@ export class LarkChannelStore {
     });
   }
 
-  configure(input: ConfigureLarkChannelStoreInput): StoredLarkChannelBot {
-    this.ensureLoaded();
-    const next: LarkChannelStorePayload = clonePayload(this.payload);
-    const index = this.resolveConfigureIndex(next, input);
-    const bot = next.bots[index]!;
+  async configure(input: ConfigureLarkChannelStoreInput): Promise<StoredLarkChannelBot> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next: LarkChannelStorePayload = clonePayload(this.payload);
+      const index = this.resolveConfigureIndex(next, input);
+      const bot = next.bots[index]!;
 
-    if (input.name !== undefined) {
-      bot.name = trimToNull(input.name);
-    }
-    const appId = trimToNull(input.appId);
-    if (appId) {
-      bot.config.appId = appId;
-    }
-    const appSecret = trimToNull(input.appSecret);
-    if (appSecret) {
-      bot.config.appSecret = appSecret;
-    }
-    const encryptKey = trimToNull(input.encryptKey);
-    if (encryptKey) {
-      bot.config.encryptKey = encryptKey;
-    } else if (input.clearEncryptKey) {
-      bot.config.encryptKey = null;
-    }
-    const verificationToken = trimToNull(input.verificationToken);
-    if (verificationToken) {
-      bot.config.verificationToken = verificationToken;
-    } else if (input.clearVerificationToken) {
-      bot.config.verificationToken = null;
-    }
-    if (input.domain) {
-      bot.config.domain = input.domain;
-    }
-    if (input.target) {
-      bot.config.target = input.target;
-    }
-    if (input.substitute) {
-      const substitute = normalizeSubstitute(input.substitute);
-      if (input.substitute.enabled && !substitute.openId) {
-        throw new Error("Substitute Open ID is required when substitute mode is enabled");
+      if (input.name !== undefined) {
+        bot.name = trimToNull(input.name);
       }
-      bot.config.substitute = substitute;
-    }
-    next.activeBotId = bot.id;
-    this.replaceAndPersist(next);
-    return this.getBot(bot.id)!;
+      const appId = trimToNull(input.appId);
+      if (appId) {
+        bot.config.appId = appId;
+      }
+      const appSecret = trimToNull(input.appSecret);
+      if (appSecret) {
+        bot.config.appSecret = appSecret;
+      }
+      const encryptKey = trimToNull(input.encryptKey);
+      if (encryptKey) {
+        bot.config.encryptKey = encryptKey;
+      } else if (input.clearEncryptKey) {
+        bot.config.encryptKey = null;
+      }
+      const verificationToken = trimToNull(input.verificationToken);
+      if (verificationToken) {
+        bot.config.verificationToken = verificationToken;
+      } else if (input.clearVerificationToken) {
+        bot.config.verificationToken = null;
+      }
+      if (input.domain) {
+        bot.config.domain = input.domain;
+      }
+      if (input.target) {
+        bot.config.target = input.target;
+      }
+      if (input.substitute) {
+        const substitute = normalizeSubstitute(input.substitute);
+        if (input.substitute.enabled && !substitute.openId) {
+          throw new Error("Substitute Open ID is required when substitute mode is enabled");
+        }
+        bot.config.substitute = substitute;
+      }
+      next.activeBotId = bot.id;
+      await this.replaceAndPersist(next);
+      return this.getBot(bot.id)!;
+    });
   }
 
-  deleteBot(botId: string): boolean {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const remaining = next.bots.filter((bot) => bot.id !== botId);
-    if (remaining.length === next.bots.length) {
-      return false;
-    }
-    next.bots = remaining;
-    next.activeBotId = normalizeActiveBotId(
-      next.activeBotId === botId ? null : next.activeBotId,
-      next.bots,
-    );
-    this.replaceAndPersist(next);
-    return true;
+  async deleteBot(botId: string): Promise<boolean> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const remaining = next.bots.filter((bot) => bot.id !== botId);
+      if (remaining.length === next.bots.length) {
+        return false;
+      }
+      next.bots = remaining;
+      next.activeBotId = normalizeActiveBotId(
+        next.activeBotId === botId ? null : next.activeBotId,
+        next.bots,
+      );
+      await this.replaceAndPersist(next);
+      return true;
+    });
   }
 
-  setEnabled(botId: string | null | undefined, enabled: boolean): StoredLarkChannelBot {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const index = this.requireBotIndex(next, botId);
-    next.bots[index]!.config.enabled = enabled;
-    next.activeBotId = next.bots[index]!.id;
-    this.replaceAndPersist(next);
-    return this.getBot(next.activeBotId)!;
+  async setEnabled(
+    botId: string | null | undefined,
+    enabled: boolean,
+  ): Promise<StoredLarkChannelBot> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const index = this.requireBotIndex(next, botId);
+      next.bots[index]!.config.enabled = enabled;
+      next.activeBotId = next.bots[index]!.id;
+      await this.replaceAndPersist(next);
+      return this.getBot(next.activeBotId)!;
+    });
   }
 
-  upsertPendingPairing(
+  async upsertPendingPairing(
     botId: string | null | undefined,
     input: UpsertLarkPendingPairingInput,
-  ): LarkChannelPendingPairing {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const index = this.requireBotIndex(next, botId);
-    const bot = next.bots[index]!;
-    const existingIndex = bot.pendingPairings.findIndex((pairing) =>
-      sameLarkIdentity(pairing, input),
-    );
-    const pairing: LarkChannelPendingPairing = {
-      code:
-        existingIndex >= 0 ? bot.pendingPairings[existingIndex]!.code : randomUUID().slice(0, 8),
-      openId: input.openId,
-      unionId: input.unionId,
-      chatId: input.chatId,
-      displayName: input.displayName,
-      createdAt: input.createdAt,
-      expiresAt: input.expiresAt,
-    };
-    if (existingIndex >= 0) {
-      bot.pendingPairings[existingIndex] = pairing;
-    } else {
-      bot.pendingPairings.push(pairing);
-    }
-    this.replaceAndPersist(next);
-    return pairing;
+  ): Promise<LarkChannelPendingPairing> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const index = this.requireBotIndex(next, botId);
+      const bot = next.bots[index]!;
+      const existingIndex = bot.pendingPairings.findIndex((pairing) =>
+        sameLarkIdentity(pairing, input),
+      );
+      const pairing: LarkChannelPendingPairing = {
+        code:
+          existingIndex >= 0 ? bot.pendingPairings[existingIndex]!.code : randomUUID().slice(0, 8),
+        openId: input.openId,
+        unionId: input.unionId,
+        chatId: input.chatId,
+        displayName: input.displayName,
+        createdAt: input.createdAt,
+        expiresAt: input.expiresAt,
+      };
+      if (existingIndex >= 0) {
+        bot.pendingPairings[existingIndex] = pairing;
+      } else {
+        bot.pendingPairings.push(pairing);
+      }
+      await this.replaceAndPersist(next);
+      return pairing;
+    });
   }
 
-  approvePairing(
+  async approvePairing(
     botId: string | null | undefined,
     code: string,
     authorizedAt: string,
-  ): LarkChannelAuthorizedUser | null {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const index = this.requireBotIndex(next, botId);
-    const bot = next.bots[index]!;
-    const pairingIndex = bot.pendingPairings.findIndex((pairing) => pairing.code === code);
-    if (pairingIndex < 0) {
-      return null;
-    }
-    const [pairing] = bot.pendingPairings.splice(pairingIndex, 1);
-    const existingIndex = bot.authorizedUsers.findIndex((user) => sameLarkIdentity(user, pairing));
-    const user: LarkChannelAuthorizedUser = {
-      id: existingIndex >= 0 ? bot.authorizedUsers[existingIndex]!.id : randomUUID(),
-      openId: pairing.openId,
-      unionId: pairing.unionId,
-      chatId: pairing.chatId,
-      displayName: pairing.displayName,
-      authorizedAt,
-    };
-    if (existingIndex >= 0) {
-      bot.authorizedUsers[existingIndex] = user;
-    } else {
-      bot.authorizedUsers.push(user);
-    }
-    this.replaceAndPersist(next);
-    return user;
+  ): Promise<LarkChannelAuthorizedUser | null> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const index = this.requireBotIndex(next, botId);
+      const bot = next.bots[index]!;
+      const pairingIndex = bot.pendingPairings.findIndex((pairing) => pairing.code === code);
+      if (pairingIndex < 0) {
+        return null;
+      }
+      const [pairing] = bot.pendingPairings.splice(pairingIndex, 1);
+      const existingIndex = bot.authorizedUsers.findIndex((user) =>
+        sameLarkIdentity(user, pairing),
+      );
+      const user: LarkChannelAuthorizedUser = {
+        id: existingIndex >= 0 ? bot.authorizedUsers[existingIndex]!.id : randomUUID(),
+        openId: pairing.openId,
+        unionId: pairing.unionId,
+        chatId: pairing.chatId,
+        displayName: pairing.displayName,
+        authorizedAt,
+      };
+      if (existingIndex >= 0) {
+        bot.authorizedUsers[existingIndex] = user;
+      } else {
+        bot.authorizedUsers.push(user);
+      }
+      await this.replaceAndPersist(next);
+      return user;
+    });
   }
 
-  rejectPairing(botId: string | null | undefined, code: string): boolean {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const index = this.requireBotIndex(next, botId);
-    const bot = next.bots[index]!;
-    const remaining = bot.pendingPairings.filter((pairing) => pairing.code !== code);
-    if (remaining.length === bot.pendingPairings.length) {
-      return false;
-    }
-    bot.pendingPairings = remaining;
-    this.replaceAndPersist(next);
-    return true;
+  async rejectPairing(botId: string | null | undefined, code: string): Promise<boolean> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const index = this.requireBotIndex(next, botId);
+      const bot = next.bots[index]!;
+      const remaining = bot.pendingPairings.filter((pairing) => pairing.code !== code);
+      if (remaining.length === bot.pendingPairings.length) {
+        return false;
+      }
+      bot.pendingPairings = remaining;
+      await this.replaceAndPersist(next);
+      return true;
+    });
   }
 
-  revokeUser(botId: string | null | undefined, userId: string): boolean {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const index = this.requireBotIndex(next, botId);
-    const bot = next.bots[index]!;
-    const remaining = bot.authorizedUsers.filter((user) => user.id !== userId);
-    if (remaining.length === bot.authorizedUsers.length) {
-      return false;
-    }
-    bot.authorizedUsers = remaining;
-    bot.conversations = bot.conversations.filter((conversation) => conversation.userId !== userId);
-    this.replaceAndPersist(next);
-    return true;
+  async revokeUser(botId: string | null | undefined, userId: string): Promise<boolean> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const index = this.requireBotIndex(next, botId);
+      const bot = next.bots[index]!;
+      const remaining = bot.authorizedUsers.filter((user) => user.id !== userId);
+      if (remaining.length === bot.authorizedUsers.length) {
+        return false;
+      }
+      bot.authorizedUsers = remaining;
+      bot.conversations = bot.conversations.filter(
+        (conversation) => conversation.userId !== userId,
+      );
+      await this.replaceAndPersist(next);
+      return true;
+    });
   }
 
   findAuthorizedUser(
@@ -689,119 +727,127 @@ export class LarkChannelStore {
     );
   }
 
-  claimIncomingEvent(
+  async claimIncomingEvent(
     botId: string | null | undefined,
     eventKey: string,
     processedAt: string,
-  ): boolean {
-    this.ensureLoaded();
-    const now = Date.parse(processedAt);
-    if (!Number.isFinite(now)) {
-      throw new Error("Invalid Lark event processedAt timestamp");
-    }
-    const next = clonePayload(this.payload);
-    const botIndex = this.requireBotIndex(next, botId);
-    const bot = next.bots[botIndex]!;
-    const retentionCutoff = now - PROCESSED_EVENT_RETENTION_MS;
-    const retainedEvents = bot.processedEvents.filter((event) => {
-      const timestamp = Date.parse(event.processedAt);
-      return Number.isFinite(timestamp) && timestamp > retentionCutoff;
-    });
-    const alreadyProcessed = retainedEvents.some((event) => event.key === eventKey);
-    if (alreadyProcessed) {
-      if (retainedEvents.length !== bot.processedEvents.length) {
-        bot.processedEvents = retainedEvents;
-        this.replaceAndPersist(next);
+  ): Promise<boolean> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const now = Date.parse(processedAt);
+      if (!Number.isFinite(now)) {
+        throw new Error("Invalid Lark event processedAt timestamp");
       }
-      return false;
-    }
+      const next = clonePayload(this.payload);
+      const botIndex = this.requireBotIndex(next, botId);
+      const bot = next.bots[botIndex]!;
+      const retentionCutoff = now - PROCESSED_EVENT_RETENTION_MS;
+      const retainedEvents = bot.processedEvents.filter((event) => {
+        const timestamp = Date.parse(event.processedAt);
+        return Number.isFinite(timestamp) && timestamp > retentionCutoff;
+      });
+      const alreadyProcessed = retainedEvents.some((event) => event.key === eventKey);
+      if (alreadyProcessed) {
+        if (retainedEvents.length !== bot.processedEvents.length) {
+          bot.processedEvents = retainedEvents;
+          await this.replaceAndPersist(next);
+        }
+        return false;
+      }
 
-    retainedEvents.push({ key: eventKey, processedAt });
-    retainedEvents.sort(
-      (left, right) => Date.parse(left.processedAt) - Date.parse(right.processedAt),
-    );
-    bot.processedEvents = retainedEvents.slice(-MAX_PROCESSED_EVENTS_PER_BOT);
-    this.replaceAndPersist(next);
-    return true;
+      retainedEvents.push({ key: eventKey, processedAt });
+      retainedEvents.sort(
+        (left, right) => Date.parse(left.processedAt) - Date.parse(right.processedAt),
+      );
+      bot.processedEvents = retainedEvents.slice(-MAX_PROCESSED_EVENTS_PER_BOT);
+      await this.replaceAndPersist(next);
+      return true;
+    });
   }
 
-  recordThreadConversation(
+  async recordThreadConversation(
     botId: string | null | undefined,
     input: RecordLarkThreadConversationInput,
-  ): void {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const botIndex = this.requireBotIndex(next, botId);
-    const bot = next.bots[botIndex]!;
-    const index = bot.conversations.findIndex(
-      (conversation) =>
-        conversation.chatId === input.chatId && conversation.threadId === input.threadId,
-    );
-    const record: LarkChannelConversation = {
-      chatId: input.chatId,
-      threadId: input.threadId,
-      rootMessageId: input.rootMessageId,
-      userId: input.userId,
-      agentId: input.agentId,
-      title: input.title,
-      createdAt: index >= 0 ? bot.conversations[index]!.createdAt : input.now,
-      lastInboundAt: input.now,
-      lastOutboundAt: index >= 0 ? bot.conversations[index]!.lastOutboundAt : null,
-    };
-    if (index >= 0) {
-      bot.conversations[index] = record;
-    } else {
-      bot.conversations.push(record);
-    }
-    this.replaceAndPersist(next);
+  ): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const botIndex = this.requireBotIndex(next, botId);
+      const bot = next.bots[botIndex]!;
+      const index = bot.conversations.findIndex(
+        (conversation) =>
+          conversation.chatId === input.chatId && conversation.threadId === input.threadId,
+      );
+      const record: LarkChannelConversation = {
+        chatId: input.chatId,
+        threadId: input.threadId,
+        rootMessageId: input.rootMessageId,
+        userId: input.userId,
+        agentId: input.agentId,
+        title: input.title,
+        createdAt: index >= 0 ? bot.conversations[index]!.createdAt : input.now,
+        lastInboundAt: input.now,
+        lastOutboundAt: index >= 0 ? bot.conversations[index]!.lastOutboundAt : null,
+      };
+      if (index >= 0) {
+        bot.conversations[index] = record;
+      } else {
+        bot.conversations.push(record);
+      }
+      await this.replaceAndPersist(next);
+    });
   }
 
-  markConversationOutbound(
+  async markConversationOutbound(
     botId: string | null | undefined,
     agentId: string,
     chatId: string,
     threadId: string,
     outboundAt: string,
-  ): void {
-    this.ensureLoaded();
-    const next = clonePayload(this.payload);
-    const botIndex = this.requireBotIndex(next, botId);
-    const bot = next.bots[botIndex]!;
-    const index = bot.conversations.findIndex(
-      (conversation) =>
-        conversation.agentId === agentId &&
-        conversation.chatId === chatId &&
-        conversation.threadId === threadId,
-    );
-    if (index < 0) {
-      return;
-    }
-    bot.conversations[index] = {
-      ...bot.conversations[index]!,
-      lastOutboundAt: outboundAt,
-    };
-    this.replaceAndPersist(next);
+  ): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const next = clonePayload(this.payload);
+      const botIndex = this.requireBotIndex(next, botId);
+      const bot = next.bots[botIndex]!;
+      const index = bot.conversations.findIndex(
+        (conversation) =>
+          conversation.agentId === agentId &&
+          conversation.chatId === chatId &&
+          conversation.threadId === threadId,
+      );
+      if (index < 0) {
+        return;
+      }
+      bot.conversations[index] = {
+        ...bot.conversations[index]!,
+        lastOutboundAt: outboundAt,
+      };
+      await this.replaceAndPersist(next);
+    });
   }
 
-  cleanupExpiredPairings(nowIso: string): boolean {
-    this.ensureLoaded();
-    const now = Date.parse(nowIso);
-    const next = clonePayload(this.payload);
-    let changed = false;
-    next.bots = next.bots.map((bot) => {
-      const pendingPairings = bot.pendingPairings.filter(
-        (pairing) => Date.parse(pairing.expiresAt) > now,
-      );
-      if (pendingPairings.length !== bot.pendingPairings.length) {
-        changed = true;
+  async cleanupExpiredPairings(nowIso: string): Promise<boolean> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const now = Date.parse(nowIso);
+      const next = clonePayload(this.payload);
+      let changed = false;
+      next.bots = next.bots.map((bot) => {
+        const pendingPairings = bot.pendingPairings.filter(
+          (pairing) => Date.parse(pairing.expiresAt) > now,
+        );
+        if (pendingPairings.length !== bot.pendingPairings.length) {
+          changed = true;
+        }
+        return { ...bot, pendingPairings };
+      });
+      if (!changed) {
+        return false;
       }
-      return { ...bot, pendingPairings };
+      await this.replaceAndPersist(next);
+      return true;
     });
-    if (!changed) {
-      return false;
-    }
-    this.replaceAndPersist(next);
-    return true;
   }
 
   private resolveConfigureIndex(
@@ -866,16 +912,18 @@ export class LarkChannelStore {
   }
 
   private ensureLoaded(): void {
-    if (this.loaded) {
-      return;
-    }
-    if (!existsSync(this.filePath)) {
+    this.operations.assertAvailable();
+    if (!this.loaded)
+      throw new Error("LarkChannelStore is not loaded; await LarkChannelStore.open()");
+  }
+  private async load(): Promise<void> {
+    if (!(await pathExists(this.filePath))) {
       this.payload = createDefaultPayload();
       this.loaded = true;
       return;
     }
-    ensurePrivateFile(this.filePath);
-    const raw = readFileSync(this.filePath, "utf8");
+    await ensurePrivateFileAsync(this.filePath);
+    const raw = await readFile(this.filePath, "utf8");
     try {
       this.payload = normalizePayload(JSON.parse(raw));
     } catch (error) {
@@ -888,10 +936,10 @@ export class LarkChannelStore {
     this.loaded = true;
   }
 
-  private replaceAndPersist(payload: LarkChannelStorePayload): void {
+  private async replaceAndPersist(payload: LarkChannelStorePayload): Promise<void> {
     const activeBotId = normalizeActiveBotId(payload.activeBotId, payload.bots);
     const parsed = LarkChannelStorePayloadSchema.parse({ ...payload, activeBotId });
-    writePrivateFileAtomicSync(this.filePath, JSON.stringify(parsed, null, 2));
+    await writePrivateFileAtomic(this.filePath, JSON.stringify(parsed, null, 2));
     this.payload = parsed;
     this.loaded = true;
   }

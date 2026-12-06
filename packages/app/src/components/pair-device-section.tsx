@@ -9,7 +9,7 @@ import { RotateCw, Copy, Check } from "lucide-react-native";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
 import {
@@ -38,9 +38,6 @@ const ThemedCopy = withUnistyles(Copy, (theme) => ({
 }));
 const ThemedCheck = withUnistyles(Check, (theme) => ({
   color: theme.colors.accent,
-}));
-const ThemedTextInput = withUnistyles(TextInput, (theme) => ({
-  selectionColor: theme.colors.accent,
 }));
 
 type PairingViewState =
@@ -759,7 +756,7 @@ function RelayPairingCard({
       </View>
       <View style={styles.linkRow}>
         <View style={styles.inputWrapper}>
-          <ThemedTextInput style={styles.linkInput} value={offer.url} readOnly selectTextOnFocus />
+          <FormTextInput initialValue={offer.url} resetKey={offer.url} readOnly selectTextOnFocus />
         </View>
         <Button variant="outline" size="sm" leftIcon={copyButtonIcon} onPress={handleCopyPress}>
           {copied ? labels.copied : labels.copy}
@@ -930,17 +927,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   inputWrapper: {
     flex: 1,
-    borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0,
-    overflow: "hidden",
   },
-  linkInput: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    outlineStyle: "none",
-  } as object,
 }));

@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { pathExists } from "../channels/async-storage.js";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type pino from "pino";
-import { writePrivateFileAtomicSync } from "../private-files.js";
+import { writePrivateFileAtomic } from "../private-files.js";
 import { DAILY_MEMORY_MINIMUM_AGE_MS, type MemoryOrganizationPlan } from "./memory-organization.js";
 
 const DAILY_CONSOLIDATION_INTERVAL_MS = 24 * 60 * 60 * 1_000;
@@ -23,7 +24,7 @@ export interface MemoryDailyConsolidatorOptions {
   store: DailyConsolidationStore;
   logger: pino.Logger;
   now?: () => Date;
-  onChanged?: () => void;
+  onChanged?: () => void | Promise<void>;
   setIntervalFn?: typeof setInterval;
   clearIntervalFn?: typeof clearInterval;
 }
@@ -33,7 +34,7 @@ export class MemoryDailyConsolidator {
   private readonly store: DailyConsolidationStore;
   private readonly logger: pino.Logger;
   private readonly now: () => Date;
-  private readonly onChanged: () => void;
+  private readonly onChanged: () => void | Promise<void>;
   private readonly setIntervalFn: typeof setInterval;
   private readonly clearIntervalFn: typeof clearInterval;
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -49,34 +50,38 @@ export class MemoryDailyConsolidator {
     this.clearIntervalFn = options.clearIntervalFn ?? clearInterval;
   }
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.timer) return;
-    void this.runIfDue();
+    await this.runIfDue();
     this.timer = this.setIntervalFn(() => {
-      void this.runIfDue();
+      void this.runIfDue().catch((error) => {
+        this.logger.error({ err: error }, "Daily memory due check failed");
+      });
     }, DUE_CHECK_INTERVAL_MS);
     this.timer.unref?.();
   }
 
-  stop(): void {
-    if (!this.timer) return;
-    this.clearIntervalFn(this.timer);
+  async stop(): Promise<void> {
+    if (this.timer) this.clearIntervalFn(this.timer);
     this.timer = null;
+    await this.running;
   }
 
-  runIfDue(): Promise<MemoryOrganizationPlan | null> {
+  async runIfDue(): Promise<MemoryOrganizationPlan | null> {
     if (this.running) return this.running;
     const task = this.runIfDueInternal();
     this.running = task;
-    void task.finally(() => {
-      if (this.running === task) this.running = null;
-    });
+    void task
+      .finally(() => {
+        if (this.running === task) this.running = null;
+      })
+      .catch(() => {});
     return task;
   }
 
   private async runIfDueInternal(): Promise<MemoryOrganizationPlan | null> {
     const startedAt = this.now();
-    const state = this.readState();
+    const state = await this.readState();
     const lastRunAt = state.lastSuccessfulRunAt
       ? new Date(state.lastSuccessfulRunAt).getTime()
       : Number.NaN;
@@ -91,11 +96,11 @@ export class MemoryDailyConsolidator {
       const result = await this.store.organizeOlderMemories(
         startedAt.getTime() - DAILY_MEMORY_MINIMUM_AGE_MS,
       );
-      this.writeState({
+      await this.writeState({
         version: 1,
         lastSuccessfulRunAt: startedAt.toISOString(),
       });
-      this.onChanged();
+      await this.onChanged();
       this.logger.info(
         {
           durationMs: this.now().getTime() - startedAt.getTime(),
@@ -114,13 +119,13 @@ export class MemoryDailyConsolidator {
     }
   }
 
-  private readState(): DailyConsolidationState {
-    if (!existsSync(this.statePath)) {
+  private async readState(): Promise<DailyConsolidationState> {
+    if (!(await pathExists(this.statePath))) {
       return { version: 1, lastSuccessfulRunAt: null };
     }
     try {
       const parsed = JSON.parse(
-        readFileSync(this.statePath, "utf8"),
+        await readFile(this.statePath, "utf8"),
       ) as Partial<DailyConsolidationState>;
       return {
         version: 1,
@@ -129,11 +134,11 @@ export class MemoryDailyConsolidator {
       };
     } catch (error) {
       this.logger.warn({ err: error }, "Failed to read daily memory organization state");
-      return { version: 1, lastSuccessfulRunAt: null };
+      throw error;
     }
   }
 
-  private writeState(state: DailyConsolidationState): void {
-    writePrivateFileAtomicSync(this.statePath, JSON.stringify(state, null, 2));
+  private async writeState(state: DailyConsolidationState): Promise<void> {
+    await writePrivateFileAtomic(this.statePath, JSON.stringify(state, null, 2));
   }
 }

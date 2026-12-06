@@ -21,7 +21,7 @@ describe("plugin package", () => {
     tempRoot = null;
   });
 
-  it("loads Codex-compatible Skills and MCP servers", () => {
+  it("loads Codex-compatible Skills and MCP servers", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-package-"));
     const pluginRoot = path.join(tempRoot, "demo");
     writeManifest(pluginRoot, {
@@ -60,7 +60,7 @@ describe("plugin package", () => {
     mkdirSync(path.join(pluginRoot, "hooks"), { recursive: true });
     writeFileSync(path.join(pluginRoot, "hooks", "hooks.json"), "{}", "utf8");
 
-    const result = loadPluginPackage(pluginRoot);
+    const result = await loadPluginPackage(pluginRoot);
 
     expect(result.manifest.name).toBe("demo-plugin");
     expect(result.skills.map((skill) => skill.name)).toEqual(["review"]);
@@ -68,7 +68,7 @@ describe("plugin package", () => {
     expect(result.unsupportedComponents).toEqual(["hooks"]);
   });
 
-  it("loads declarative resources from the main paseo-plugin.json manifest", () => {
+  it("loads declarative resources from the main paseo-plugin.json manifest", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-unified-plugin-package-"));
     const pluginRoot = path.join(tempRoot, "demo");
     mkdirSync(path.join(pluginRoot, "skills", "review"), { recursive: true });
@@ -89,13 +89,13 @@ describe("plugin package", () => {
       "utf8",
     );
 
-    const result = loadPluginPackage(pluginRoot);
+    const result = await loadPluginPackage(pluginRoot);
 
     expect(result.manifest.name).toBe("demo-plugin");
     expect(result.skills.map((skill) => skill.name)).toEqual(["review"]);
   });
 
-  it("rejects component paths and symlinks that escape the package", () => {
+  it("rejects component paths and symlinks that escape the package", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-package-safe-"));
     const pluginRoot = path.join(tempRoot, "demo");
     writeManifest(pluginRoot, {
@@ -106,7 +106,7 @@ describe("plugin package", () => {
     });
     mkdirSync(path.join(tempRoot, "outside"), { recursive: true });
 
-    expect(() => loadPluginPackage(pluginRoot)).toThrow("must use a ./-prefixed path");
+    await expect(loadPluginPackage(pluginRoot)).rejects.toThrow("must use a ./-prefixed path");
 
     writeManifest(pluginRoot, {
       name: "demo-plugin",
@@ -115,10 +115,10 @@ describe("plugin package", () => {
     });
     writeFileSync(path.join(tempRoot, "outside.txt"), "secret", "utf8");
     symlinkSync(path.join(tempRoot, "outside.txt"), path.join(pluginRoot, "outside-link"));
-    expect(() => assertPluginTreeSafe(pluginRoot)).toThrow("symbolic links");
+    await expect(assertPluginTreeSafe(pluginRoot)).rejects.toThrow("symbolic links");
   });
 
-  it("discovers default components and inline MCP servers", () => {
+  it("discovers default components and inline MCP servers", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-package-defaults-"));
     const pluginRoot = path.join(tempRoot, "demo");
     writeManifest(pluginRoot, {
@@ -165,7 +165,7 @@ describe("plugin package", () => {
       "utf8",
     );
 
-    const result = loadPluginPackage(pluginRoot);
+    const result = await loadPluginPackage(pluginRoot);
 
     expect(result.skills.map((skill) => skill.name)).toEqual(["review"]);
     expect(result.mcpServers.map((server) => server.name)).toEqual(["inline", "fileServer"]);
@@ -187,7 +187,7 @@ describe("plugin package", () => {
     expect(result.unsupportedComponents).toEqual([]);
   });
 
-  it("requires semantic plugin versions", () => {
+  it("requires semantic plugin versions", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-package-version-"));
     const pluginRoot = path.join(tempRoot, "demo");
     writeManifest(pluginRoot, {
@@ -196,10 +196,10 @@ describe("plugin package", () => {
       description: "Demo plugin",
     });
 
-    expect(() => loadPluginPackage(pluginRoot)).toThrow("semantic versioning");
+    await expect(loadPluginPackage(pluginRoot)).rejects.toThrow("semantic versioning");
   });
 
-  it("loads workflow-backed HTTP service definitions", () => {
+  it("loads workflow-backed HTTP service definitions", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-package-http-"));
     const pluginRoot = path.join(tempRoot, "demo");
     writeManifest(pluginRoot, {
@@ -225,7 +225,7 @@ describe("plugin package", () => {
       "utf8",
     );
 
-    const result = loadPluginPackage(pluginRoot);
+    const result = await loadPluginPackage(pluginRoot);
 
     expect(result.httpServices).toEqual([
       expect.objectContaining({

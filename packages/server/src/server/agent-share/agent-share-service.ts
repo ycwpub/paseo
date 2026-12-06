@@ -72,7 +72,7 @@ export class AgentShareService {
     if (!baseUrl) throw new Error("当前 Host 未监听 TCP 地址，无法生成 HTTP 分享链接");
     const rows = await this.options.agentSource.getTimelineRows(agentId);
     const projected = projectTimelineRows({ rows, mode: "projected" });
-    const snapshot = this.options.store.create({
+    const snapshot = await this.options.store.create({
       agentId,
       title: agent?.config.title?.trim() || "Paseo 会话",
       messages: buildAgentShareMessages(projected, options),
@@ -87,7 +87,7 @@ export class AgentShareService {
     };
   }
 
-  public delete(shareId: string): boolean {
-    return this.options.store.delete(shareId);
+  public async delete(shareId: string): Promise<boolean> {
+    return await this.options.store.delete(shareId);
   }
 }

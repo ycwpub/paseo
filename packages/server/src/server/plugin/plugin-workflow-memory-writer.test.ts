@@ -13,7 +13,7 @@ describe("PluginWorkflowMemoryStoreWriter", () => {
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-plugin-memory-"));
-    store = new PaseoMemoryStore({
+    store = await PaseoMemoryStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
@@ -51,7 +51,7 @@ describe("PluginWorkflowMemoryStoreWriter", () => {
       },
     });
 
-    const details = store.getState().details;
+    const details = (await store.getState()).details;
     expect(details).toHaveLength(3);
     expect(details.map((detail) => detail.scope)).toEqual(
       expect.arrayContaining([
@@ -92,7 +92,7 @@ describe("PluginWorkflowMemoryStoreWriter", () => {
       },
     });
 
-    expect(store.getState().details).toEqual([]);
+    expect((await store.getState()).details).toEqual([]);
   });
 
   it("fails when the configured output path is absent", async () => {

@@ -30,7 +30,7 @@ describe("importProviderResourcesOnStartup", () => {
     tempRoot = null;
   });
 
-  test("imports provider skills and MCP servers while skipping Paseo-managed skill symlinks", () => {
+  test("imports provider skills and MCP servers while skipping Paseo-managed skill symlinks", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-"));
     const homeDir = path.join(tempRoot, "home");
     const codexHome = path.join(homeDir, ".codex");
@@ -83,7 +83,7 @@ describe("importProviderResourcesOnStartup", () => {
     const mcpStore = new McpStore({ paseoHome, logger });
     const skillStore = new SkillStore({ paseoHome, logger });
 
-    const result = importProviderResourcesOnStartup({
+    const result = await importProviderResourcesOnStartup({
       paseoHome,
       mcpStore,
       skillStore,
@@ -94,20 +94,19 @@ describe("importProviderResourcesOnStartup", () => {
 
     expect(result.skillsImported).toBe(3);
     expect(result.mcpServersImported).toBe(3);
-    expect(
-      skillStore
-        .list()
-        .map((skill) => skill.name)
-        .sort(),
-    ).toEqual(["alpha", "bravo", "charlie"]);
-    for (const skill of skillStore.list()) {
+    expect((await skillStore.list()).map((skill) => skill.name).sort()).toEqual([
+      "alpha",
+      "bravo",
+      "charlie",
+    ]);
+    for (const skill of await skillStore.list()) {
       expect(skill.source).toBe("builtin");
       expect(skill.enabled).toBe(true);
       expect(skill.tags).toContain("imported");
       expect(skill.path).toMatch(/SKILL\.md$/u);
     }
 
-    const serversByName = new Map(mcpStore.list().map((server) => [server.name, server]));
+    const serversByName = new Map((await mcpStore.list()).map((server) => [server.name, server]));
     expect(serversByName.get("node_repl")?.transport).toEqual({
       type: "stdio",
       command: "node",
@@ -123,7 +122,7 @@ describe("importProviderResourcesOnStartup", () => {
       command: "uv",
       args: ["run", "tool.py"],
     });
-    for (const server of mcpStore.list()) {
+    for (const server of await mcpStore.list()) {
       expect(server.enabled).toBe(true);
       expect(JSON.parse(server.originalJson).__paseoImported).toBe(true);
     }
@@ -170,7 +169,7 @@ describe("importProviderResourcesOnStartup", () => {
         "    command: default-server",
       ].join("\n"),
     },
-  ])("respects source enabled state on first $format import", ({ configPath, content }) => {
+  ])("respects source enabled state on first $format import", async ({ configPath, content }) => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-enabled-"));
     const homeDir = path.join(tempRoot, "home");
     const codexHome = path.join(homeDir, ".codex");
@@ -182,7 +181,7 @@ describe("importProviderResourcesOnStartup", () => {
 
     const mcpStore = new McpStore({ paseoHome, logger });
     const skillStore = new SkillStore({ paseoHome, logger });
-    const result = importProviderResourcesOnStartup({
+    const result = await importProviderResourcesOnStartup({
       paseoHome,
       mcpStore,
       skillStore,
@@ -194,15 +193,20 @@ describe("importProviderResourcesOnStartup", () => {
     expect(result.mcpServersImported).toBe(3);
     const persistedStore = new McpStore({ paseoHome, logger });
     expect(
-      Object.fromEntries(persistedStore.list().map((server) => [server.name, server.enabled])),
+      Object.fromEntries(
+        (await persistedStore.list()).map((server) => [server.name, server.enabled]),
+      ),
     ).toEqual({ disabled: false, enabled: true, default: true });
-    const config = withSharedMcpServers({ provider: "codex", cwd: homeDir }, persistedStore.list());
+    const config = withSharedMcpServers(
+      { provider: "codex", cwd: homeDir },
+      await persistedStore.list(),
+    );
     expect(Object.keys(config.mcpServers ?? {}).sort()).toEqual(["default", "enabled"]);
   });
 
   test.each([true, false])(
     "preserves a manual enabled=%s choice when imported metadata changes",
-    (enabled) => {
+    async (enabled) => {
       tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-choice-"));
       const homeDir = path.join(tempRoot, "home");
       const codexHome = path.join(homeDir, ".codex");
@@ -225,16 +229,16 @@ describe("importProviderResourcesOnStartup", () => {
         homeDir,
         codexHome,
       };
-      importProviderResourcesOnStartup(options);
-      const server = mcpStore.list()[0]!;
+      await importProviderResourcesOnStartup(options);
+      const server = (await mcpStore.list())[0]!;
       expect(server.enabled).toBe(!enabled);
-      mcpStore.update({ id: server.id, enabled });
+      await mcpStore.update({ id: server.id, enabled });
 
       writeFileSync(sourcePath, sourceConfig.replace("old-server", "new-server"), "utf8");
       const reloadedStore = new McpStore({ paseoHome, logger });
-      importProviderResources({ ...options, mcpStore: reloadedStore });
+      await importProviderResources({ ...options, mcpStore: reloadedStore });
 
-      const persistedServers = new McpStore({ paseoHome, logger }).list();
+      const persistedServers = await new McpStore({ paseoHome, logger }).list();
       expect(persistedServers).toHaveLength(1);
       expect(persistedServers[0]).toMatchObject({
         id: server.id,
@@ -244,7 +248,7 @@ describe("importProviderResourcesOnStartup", () => {
     },
   );
 
-  test("preserves disabled imported resources on later startup imports", () => {
+  test("preserves disabled imported resources on later startup imports", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-preserve-"));
     const homeDir = path.join(tempRoot, "home");
     const codexHome = path.join(homeDir, ".codex");
@@ -261,7 +265,7 @@ describe("importProviderResourcesOnStartup", () => {
 
     const mcpStore = new McpStore({ paseoHome, logger });
     const skillStore = new SkillStore({ paseoHome, logger });
-    importProviderResourcesOnStartup({
+    await importProviderResourcesOnStartup({
       paseoHome,
       mcpStore,
       skillStore,
@@ -270,12 +274,12 @@ describe("importProviderResourcesOnStartup", () => {
       codexHome,
     });
 
-    const skill = skillStore.list()[0]!;
-    const server = mcpStore.list()[0]!;
-    skillStore.update({ id: skill.id, enabled: false });
-    mcpStore.update({ id: server.id, enabled: false });
+    const skill = (await skillStore.list())[0]!;
+    const server = (await mcpStore.list())[0]!;
+    await skillStore.update({ id: skill.id, enabled: false });
+    await mcpStore.update({ id: server.id, enabled: false });
 
-    importProviderResourcesOnStartup({
+    await importProviderResourcesOnStartup({
       paseoHome,
       mcpStore,
       skillStore,
@@ -284,13 +288,13 @@ describe("importProviderResourcesOnStartup", () => {
       codexHome,
     });
 
-    expect(skillStore.list()).toHaveLength(1);
-    expect(skillStore.list()[0]?.enabled).toBe(false);
-    expect(mcpStore.list()).toHaveLength(1);
-    expect(mcpStore.list()[0]?.enabled).toBe(false);
+    expect(await skillStore.list()).toHaveLength(1);
+    expect((await skillStore.list())[0]?.enabled).toBe(false);
+    expect(await mcpStore.list()).toHaveLength(1);
+    expect((await mcpStore.list())[0]?.enabled).toBe(false);
   });
 
-  test("discovers resources added after startup without rewriting unchanged entries", () => {
+  test("discovers resources added after startup without rewriting unchanged entries", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-resource-importer-refresh-"));
     const homeDir = path.join(tempRoot, "home");
     const codexHome = path.join(homeDir, ".codex");
@@ -307,7 +311,7 @@ describe("importProviderResourcesOnStartup", () => {
 
     const mcpStore = new McpStore({ paseoHome, logger });
     const skillStore = new SkillStore({ paseoHome, logger });
-    importProviderResources({
+    await importProviderResources({
       paseoHome,
       mcpStore,
       skillStore,
@@ -316,8 +320,8 @@ describe("importProviderResourcesOnStartup", () => {
       codexHome,
     });
 
-    const alphaUpdatedAt = skillStore.list()[0]!.updatedAt;
-    const nodeUpdatedAt = mcpStore.list()[0]!.updatedAt;
+    const alphaUpdatedAt = (await skillStore.list())[0]!.updatedAt;
+    const nodeUpdatedAt = (await mcpStore.list())[0]!.updatedAt;
 
     writeSkill(path.join(homeDir, ".trae-cn", "skills", "bravo"), "bravo", "Bravo skill");
     mkdirSync(path.join(homeDir, ".trae-cn"), { recursive: true });
@@ -327,7 +331,7 @@ describe("importProviderResourcesOnStartup", () => {
       "utf8",
     );
 
-    importProviderResources({
+    await importProviderResources({
       paseoHome,
       mcpStore,
       skillStore,
@@ -336,22 +340,15 @@ describe("importProviderResourcesOnStartup", () => {
       codexHome,
     });
 
-    expect(
-      skillStore
-        .list()
-        .map((skill) => skill.name)
-        .sort(),
-    ).toEqual(["alpha", "bravo"]);
-    expect(
-      mcpStore
-        .list()
-        .map((server) => server.name)
-        .sort(),
-    ).toEqual(["node_repl", "search"]);
-    expect(skillStore.list().find((skill) => skill.name === "alpha")?.updatedAt).toBe(
+    expect((await skillStore.list()).map((skill) => skill.name).sort()).toEqual(["alpha", "bravo"]);
+    expect((await mcpStore.list()).map((server) => server.name).sort()).toEqual([
+      "node_repl",
+      "search",
+    ]);
+    expect((await skillStore.list()).find((skill) => skill.name === "alpha")?.updatedAt).toBe(
       alphaUpdatedAt,
     );
-    expect(mcpStore.list().find((server) => server.name === "node_repl")?.updatedAt).toBe(
+    expect((await mcpStore.list()).find((server) => server.name === "node_repl")?.updatedAt).toBe(
       nodeUpdatedAt,
     );
   });

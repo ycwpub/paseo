@@ -173,7 +173,8 @@ export class WorkspaceReconciliationService {
   private reconcileQueuedMode: "metadata" | "full" | null = null;
 
   constructor(options: WorkspaceReconciliationServiceOptions) {
-    this.directoryInspection = options.inspectDirectory ??
+    this.directoryInspection =
+      options.inspectDirectory ??
       (async (targetPath) => ((await stat(targetPath)).isDirectory() ? "directory" : "missing"));
     this.inspectionTimeoutMs = options.inspectionTimeoutMs ?? DEFAULT_INSPECTION_TIMEOUT_MS;
     this.serverId = options.serverId;
@@ -237,20 +238,27 @@ export class WorkspaceReconciliationService {
       this.projectRegistry.list(),
       this.workspaceRegistry.listActive(),
     ]);
-    const projects = allProjects.filter((project): project is DirectoryBackedProjectRecord =>
-      !project.archivedAt && hasProjectDirectory(project));
+    const projects = allProjects.filter(
+      (project): project is DirectoryBackedProjectRecord =>
+        !project.archivedAt && hasProjectDirectory(project),
+    );
     const activeWorkspaces = workspaces.filter((workspace) => !workspace.archivedAt);
     const affectedDirectories = options?.rootPaths
       ? await findAffectedCheckoutDirectories(
           options.rootPaths,
-          [...projects.map((project) => project.rootPath), ...activeWorkspaces.map((workspace) => workspace.cwd)],
+          [
+            ...projects.map((project) => project.rootPath),
+            ...activeWorkspaces.map((workspace) => workspace.cwd),
+          ],
           (path, read) => this.inspectPath(path, "scope", read),
         )
       : null;
     const isAffectedDirectory = (cwd: string) => affectedDirectories?.has(cwd) ?? true;
     const workspacesByProject = new Map<string, PersistedWorkspaceRecord[]>();
-    const workspaceStates = await mapBounded(activeWorkspaces.filter((workspace) => isAffectedDirectory(workspace.cwd)),
-      async (workspace) => ({ workspace, state: await this.inspectDirectory(workspace.cwd) }));
+    const workspaceStates = await mapBounded(
+      activeWorkspaces.filter((workspace) => isAffectedDirectory(workspace.cwd)),
+      async (workspace) => ({ workspace, state: await this.inspectDirectory(workspace.cwd) }),
+    );
     for (const { workspace, state } of workspaceStates) {
       if (state !== "directory") continue;
       if ((await this.workspaceRegistry.get(workspace.workspaceId))?.archivedAt !== null) continue;
@@ -258,9 +266,13 @@ export class WorkspaceReconciliationService {
       siblings.push(workspace);
       workspacesByProject.set(workspace.projectId, siblings);
     }
-    const projectStates = await mapBounded(projects.filter((project) =>
-      isAffectedDirectory(project.rootPath) || workspacesByProject.has(project.projectId)),
-      async (project) => ({ project, state: await this.inspectDirectory(project.rootPath) }));
+    const projectStates = await mapBounded(
+      projects.filter(
+        (project) =>
+          isAffectedDirectory(project.rootPath) || workspacesByProject.has(project.projectId),
+      ),
+      async (project) => ({ project, state: await this.inspectDirectory(project.rootPath) }),
+    );
     await this.reconcileGitMetadataForProjects(
       projectStates.filter(({ state }) => state === "directory").map(({ project }) => project),
       workspacesByProject,
@@ -278,19 +290,27 @@ export class WorkspaceReconciliationService {
     const allProjects = await this.projectRegistry.list();
     const allWorkspaces = await this.workspaceRegistry.listActive();
 
-    const activeProjects = allProjects.filter((project): project is DirectoryBackedProjectRecord =>
-      !project.archivedAt && hasProjectDirectory(project));
-    const activeProjectsById = new Map(activeProjects.map((project) => [project.projectId, project]));
+    const activeProjects = allProjects.filter(
+      (project): project is DirectoryBackedProjectRecord =>
+        !project.archivedAt && hasProjectDirectory(project),
+    );
+    const activeProjectsById = new Map(
+      activeProjects.map((project) => [project.projectId, project]),
+    );
     const activeWorkspaces = allWorkspaces.filter((w) => !w.archivedAt);
     const workspaceDirectoryStates = await mapBounded(activeWorkspaces, async (workspace) => ({
       workspace,
       state: await this.inspectDirectory(workspace.cwd),
     }));
     const projectStates = await mapBounded(activeProjects, async (project) => ({
-      project, state: await this.inspectDirectory(project.rootPath),
+      project,
+      state: await this.inspectDirectory(project.rootPath),
     }));
-    const reachableProjectIds = new Set(projectStates.filter(({ state }) => state === "directory")
-      .map(({ project }) => project.projectId));
+    const reachableProjectIds = new Set(
+      projectStates
+        .filter(({ state }) => state === "directory")
+        .map(({ project }) => project.projectId),
+    );
 
     const workspacesByProject = new Map<string, PersistedWorkspaceRecord[]>();
     for (const { workspace, state } of workspaceDirectoryStates) {
@@ -303,25 +323,34 @@ export class WorkspaceReconciliationService {
 
     // A missing volume does not prove a workspace was deleted.
     const missingWorkspaces = workspaceDirectoryStates
-      .filter(({ workspace, state }) => state === "missing" && reachableProjectIds.has(workspace.projectId))
+      .filter(
+        ({ workspace, state }) =>
+          state === "missing" && reachableProjectIds.has(workspace.projectId),
+      )
       .map(({ workspace }) => workspace);
     await mapBounded(missingWorkspaces, async (workspace) => {
-        const current = await this.workspaceRegistry.get(workspace.workspaceId);
-        const project = await this.projectRegistry.get(workspace.projectId);
-        if (!current || current.archivedAt || current.cwd !== workspace.cwd ||
-          current.projectId !== workspace.projectId || !project || project.archivedAt ||
-          project.rootPath !== activeProjectsById.get(project.projectId)?.rootPath) return;
-        const timestamp = new Date().toISOString();
-        if (!(await this.workspaceRegistry.archive(workspace.workspaceId, timestamp))) return;
-        await this.onWorkspaceArchived?.(workspace.workspaceId);
-        changes.push({
-          kind: "workspace_archived",
-          workspaceId: workspace.workspaceId,
-          directory: workspace.cwd,
-          reason: "directory_missing",
-        });
-
+      const current = await this.workspaceRegistry.get(workspace.workspaceId);
+      const project = await this.projectRegistry.get(workspace.projectId);
+      if (
+        !current ||
+        current.archivedAt ||
+        current.cwd !== workspace.cwd ||
+        current.projectId !== workspace.projectId ||
+        !project ||
+        project.archivedAt ||
+        project.rootPath !== activeProjectsById.get(project.projectId)?.rootPath
+      )
+        return;
+      const timestamp = new Date().toISOString();
+      if (!(await this.workspaceRegistry.archive(workspace.workspaceId, timestamp))) return;
+      await this.onWorkspaceArchived?.(workspace.workspaceId);
+      changes.push({
+        kind: "workspace_archived",
+        workspaceId: workspace.workspaceId,
+        directory: workspace.cwd,
+        reason: "directory_missing",
       });
+    });
 
     // 2. Reconcile mutable git metadata without changing identity or membership.
     //    Projects persist until explicitly removed, even when they currently have
@@ -410,24 +439,40 @@ export class WorkspaceReconciliationService {
       }),
     );
     const project = await this.projectRegistry.get(input.project.projectId);
-    if (!project || project.archivedAt || !hasProjectDirectory(project) || project.rootPath !== input.project.rootPath) return;
+    if (
+      !project ||
+      project.archivedAt ||
+      !hasProjectDirectory(project) ||
+      project.rootPath !== input.project.rootPath
+    )
+      return;
     if (currentGit) await this.reconcileProjectMetadata(project, currentGit, changes);
     await Promise.all(
       workspaceCheckouts.map(async (entry) => {
         if (!entry) return;
         const { workspace, checkout: wsGit } = entry;
         const timestamp = new Date().toISOString();
-        if (!reconcileWorkspacePlacement({ workspace, checkout: wsGit, updatedAt: timestamp })) return;
+        if (!reconcileWorkspacePlacement({ workspace, checkout: wsGit, updatedAt: timestamp }))
+          return;
         let fields: Partial<MutableWorkspacePlacement> | null = null;
         await this.workspaceRegistry.update(workspace.workspaceId, (current) => {
           if (!isStillReconcilable(current, workspace)) return current;
-          const update = reconcileWorkspacePlacement({ workspace: current, checkout: wsGit, updatedAt: timestamp });
+          const update = reconcileWorkspacePlacement({
+            workspace: current,
+            checkout: wsGit,
+            updatedAt: timestamp,
+          });
           if (!update) return current;
           fields = update.fields;
           return { ...current, ...fields, updatedAt: timestamp };
         });
         if (!fields) return;
-        changes.push({ kind: "workspace_updated", workspaceId: workspace.workspaceId, directory: workspace.cwd, fields });
+        changes.push({
+          kind: "workspace_updated",
+          workspaceId: workspace.workspaceId,
+          directory: workspace.cwd,
+          fields,
+        });
       }),
     );
   }
@@ -462,14 +507,14 @@ export class WorkspaceReconciliationService {
         applied = true;
         return { ...current, ...projectUpdates, updatedAt: timestamp };
       });
-      if (applied) changes.push({
-        kind: "project_updated",
-        projectId: project.projectId,
-        directory: project.rootPath,
-        fields: projectUpdates,
-      });
+      if (applied)
+        changes.push({
+          kind: "project_updated",
+          projectId: project.projectId,
+          directory: project.rootPath,
+          fields: projectUpdates,
+        });
     }
-
   }
 
   private async syncProjectRootWatches(): Promise<void> {
@@ -553,24 +598,9 @@ export class WorkspaceReconciliationService {
     this.reconciling = true;
     try {
       await this.syncProjectRootWatches();
-      const result = mode === "full" ? await this.runOnce() : await this.reconcileGitMetadata({ rootPaths });
-      const workspaceIds = new Set<string>();
-      const projectIds = new Set<string>();
-      for (const change of result.changesApplied) {
-        if (change.kind === "workspace_updated" || change.kind === "workspace_archived") {
-          workspaceIds.add(change.workspaceId);
-        }
-        if (change.kind === "project_updated") projectIds.add(change.projectId);
-      }
-      if (projectIds.size > 0) {
-        const workspaces = await this.workspaceRegistry.listAll();
-        for (const workspaceId of workspaceIdsForProjects(workspaces, projectIds)) {
-          workspaceIds.add(workspaceId);
-        }
-      }
-      if (!this.disposed && workspaceIds.size > 0) {
-        await this.onWorkspacesChanged?.(Array.from(workspaceIds));
-      }
+      const result =
+        mode === "full" ? await this.runOnce() : await this.reconcileGitMetadata({ rootPaths });
+      await this.notifyReconciledWorkspaces(result.changesApplied);
     } catch (error) {
       for (const rootPath of rootPaths) this.changedRoots.add(rootPath);
       if (!this.disposed) {
@@ -586,7 +616,30 @@ export class WorkspaceReconciliationService {
     }
   }
 
-  private async readCheckout(cwd: string, readSession: CheckoutReadSession): Promise<ProjectCheckoutLitePayload> {
+  private async notifyReconciledWorkspaces(changes: ReconciliationChange[]): Promise<void> {
+    const workspaceIds = new Set<string>();
+    const projectIds = new Set<string>();
+    for (const change of changes) {
+      if (change.kind === "workspace_updated" || change.kind === "workspace_archived") {
+        workspaceIds.add(change.workspaceId);
+      }
+      if (change.kind === "project_updated") projectIds.add(change.projectId);
+    }
+    if (projectIds.size > 0) {
+      const workspaces = await this.workspaceRegistry.listAll();
+      for (const workspaceId of workspaceIdsForProjects(workspaces, projectIds)) {
+        workspaceIds.add(workspaceId);
+      }
+    }
+    if (!this.disposed && workspaceIds.size > 0) {
+      await this.onWorkspacesChanged?.(Array.from(workspaceIds));
+    }
+  }
+
+  private async readCheckout(
+    cwd: string,
+    readSession: CheckoutReadSession,
+  ): Promise<ProjectCheckoutLitePayload> {
     if (!this.workspaceGitService) {
       return {
         cwd,
@@ -607,7 +660,9 @@ export class WorkspaceReconciliationService {
   }
 
   private async inspectDirectory(targetPath: string): Promise<DirectoryState> {
-    const result = await this.inspectPath(targetPath, "directory", () => this.directoryInspection(targetPath));
+    const result = await this.inspectPath(targetPath, "directory", () =>
+      this.directoryInspection(targetPath),
+    );
     return typeof result === "string" ? result : "directory";
   }
 
@@ -617,28 +672,39 @@ export class WorkspaceReconciliationService {
     read: () => Promise<DirectoryInspection>,
   ): Promise<DirectoryInspection> {
     const key = `${purpose}:${targetPath}`;
-    while (!this.disposed && !this.pendingInspections.has(key) &&
-      this.pendingInspections.size >= INSPECTION_CONCURRENCY) {
+    while (
+      !this.disposed &&
+      !this.pendingInspections.has(key) &&
+      this.pendingInspections.size >= INSPECTION_CONCURRENCY
+    ) {
       if (this.timedOutPaths.size === INSPECTION_CONCURRENCY) return "unreadable";
       await new Promise<void>((resolve) => this.inspectionWaiters.add(resolve));
     }
     if (this.disposed) return "unreadable";
     let pending = this.pendingInspections.get(key);
     if (!pending) {
-      pending = Promise.resolve().then(read).catch((error) => {
-        if (isMissingPathError(error)) return "missing" as const;
-        this.logger.warn({ err: error, targetPath },
-          "Skipped workspace reconciliation after directory inspection failed");
-        return "unreadable" as const;
-      }).finally(() => {
-        this.pendingInspections.delete(key);
-        this.timedOutPaths.delete(key);
-        this.wakeInspectionWaiters();
-        if (this.inspectionSaturated && this.timedOutPaths.size === 0) {
-          this.inspectionSaturated = false;
-          this.logger.info({}, "Timed-out workspace directory inspections drained; reconciliation capacity restored");
-        }
-      });
+      pending = Promise.resolve()
+        .then(read)
+        .catch((error) => {
+          if (isMissingPathError(error)) return "missing" as const;
+          this.logger.warn(
+            { err: error, targetPath },
+            "Skipped workspace reconciliation after directory inspection failed",
+          );
+          return "unreadable" as const;
+        })
+        .finally(() => {
+          this.pendingInspections.delete(key);
+          this.timedOutPaths.delete(key);
+          this.wakeInspectionWaiters();
+          if (this.inspectionSaturated && this.timedOutPaths.size === 0) {
+            this.inspectionSaturated = false;
+            this.logger.info(
+              {},
+              "Timed-out workspace directory inspections drained; reconciliation capacity restored",
+            );
+          }
+        });
       this.pendingInspections.set(key, pending);
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -651,10 +717,15 @@ export class WorkspaceReconciliationService {
             this.wakeInspectionWaiters();
             if (!this.inspectionSaturated && this.timedOutPaths.size === INSPECTION_CONCURRENCY) {
               this.inspectionSaturated = true;
-              this.logger.warn({ paths: [...this.timedOutPaths.values()] },
-                "Workspace directory inspection saturated; preserving uninspected workspaces");
+              this.logger.warn(
+                { paths: [...this.timedOutPaths.values()] },
+                "Workspace directory inspection saturated; preserving uninspected workspaces",
+              );
             }
-            this.logger.warn({ targetPath }, "Skipped workspace reconciliation after directory inspection timed out");
+            this.logger.warn(
+              { targetPath },
+              "Skipped workspace reconciliation after directory inspection timed out",
+            );
             resolve("unreadable");
           }, this.inspectionTimeoutMs);
         }),
@@ -737,7 +808,8 @@ async function findAffectedCheckoutDirectories(
     const path = typeof entry === "string" ? candidate : entry.path;
     const repository = typeof entry === "string" ? null : entry.repository;
     const commonDir = repository?.commonDir;
-    const sharesMetadata = commonDir &&
+    const sharesMetadata =
+      commonDir &&
       (repositories.matchesExact(commonDir.path) ||
         (commonDir.missing && gitEntries.matches(commonDir.path)));
     const hasIndependentNestedRepository =
@@ -757,17 +829,24 @@ function isMissingPathError(error: unknown): boolean {
 async function mapBounded<T, R>(items: T[], visit: (item: T) => Promise<R>): Promise<R[]> {
   const results: R[] = [];
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(INSPECTION_CONCURRENCY, items.length) }, async () => {
-    let count = 0;
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await visit(items[index]!);
-      if (++count % 32 === 0) await yieldToLoop();
-    }
-  }));
+  await Promise.all(
+    Array.from({ length: Math.min(INSPECTION_CONCURRENCY, items.length) }, async () => {
+      let count = 0;
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await visit(items[index]!);
+        if (++count % 32 === 0) await yieldToLoop();
+      }
+    }),
+  );
   return results;
 }
 
-function isStillReconcilable(current: PersistedWorkspaceRecord, scanned: PersistedWorkspaceRecord): boolean {
-  return !current.archivedAt && current.cwd === scanned.cwd && current.projectId === scanned.projectId;
+function isStillReconcilable(
+  current: PersistedWorkspaceRecord,
+  scanned: PersistedWorkspaceRecord,
+): boolean {
+  return (
+    !current.archivedAt && current.cwd === scanned.cwd && current.projectId === scanned.projectId
+  );
 }

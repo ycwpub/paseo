@@ -1,9 +1,27 @@
 import { writeFile } from "node:fs/promises";
+import type { WebSocketRoute } from "@playwright/test";
 import type { SessionInboundMessage } from "@getpaseo/protocol/messages";
 import { expect, test } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { createLarkRelayQueueHarness } from "../support/helpers/lark-relay-queue";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+
+async function sendInjectedSaveFailure(
+  socket: Pick<WebSocketRoute, "send">,
+  channel: Awaited<ReturnType<typeof createLarkRelayQueueHarness>>,
+  requestId: string,
+): Promise<void> {
+  const status = await channel.status();
+  socket.send(
+    JSON.stringify({
+      type: "session",
+      message: {
+        type: "channel.lark.queue.mutate.response",
+        payload: { requestId, status, error: "Injected save failure" },
+      },
+    }),
+  );
+}
 
 test("Lark queue controls edit, cancel, remove, steer and reorder the authoritative service queue", async ({
   page,
@@ -38,19 +56,7 @@ test("Lark queue controls edit, cancel, remove, steer and reorder the authoritat
             failNextSave
           ) {
             failNextSave = false;
-            ws.send(
-              JSON.stringify({
-                type: "session",
-                message: {
-                  type: "channel.lark.queue.mutate.response",
-                  payload: {
-                    requestId: request.requestId,
-                    status: channel.status(),
-                    error: "Injected save failure",
-                  },
-                },
-              }),
-            );
+            pendingRequests.push(sendInjectedSaveFailure(ws, channel, request.requestId));
             return;
           }
           const work = channel.request(request);
@@ -88,7 +94,7 @@ test("Lark queue controls edit, cancel, remove, steer and reorder the authoritat
     await expect(composer).toHaveValue("Queued Lark message B");
     await channel.finish();
     expect(channel.prompts).toHaveLength(1);
-    expect(channel.status().queuedMessages?.[0]?.messageId).toBe("om_b");
+    expect((await channel.status()).queuedMessages?.[0]?.messageId).toBe("om_b");
     await composer.fill("Edited Lark message B");
     await agent.client.sendAgentMessage(agent.agentId, "Running input shortcut fixture");
     await agent.client.waitForAgentUpsert(
@@ -101,7 +107,7 @@ test("Lark queue controls edit, cancel, remove, steer and reorder the authoritat
     await expect(queue.getByRole("alert")).toHaveText("Injected save failure");
     await expect(composer).toHaveValue("Edited Lark message B");
     expect(channel.prompts).toHaveLength(1);
-    expect(channel.status().queuedMessages?.[0]?.text).toBe("Queued Lark message B");
+    expect((await channel.status()).queuedMessages?.[0]?.text).toBe("Queued Lark message B");
     await page.screenshot({ path: testInfo.outputPath("lark-queue-edit-recovery.png") });
     await composer.press("Enter");
     await expect(composer).toHaveValue("Existing composer draft");
@@ -115,7 +121,7 @@ test("Lark queue controls edit, cancel, remove, steer and reorder the authoritat
     await page.getByRole("button", { name: "取消编辑排队消息", exact: true }).click();
     await expect(composer).toHaveValue("Existing composer draft");
     await expect(queue).toContainText("Queued Lark message C");
-    expect(channel.status().queuedMessages?.[0]?.text).toBe("Queued Lark message C");
+    expect((await channel.status()).queuedMessages?.[0]?.text).toBe("Queued Lark message C");
     const commandEdits: string[] = [];
     for (const command of [
       { query: "/cle", text: "/clear", previousText: "Queued Lark message C", pointer: true },
@@ -143,7 +149,9 @@ test("Lark queue controls edit, cancel, remove, steer and reorder the authoritat
       await expect(page.getByTestId(`workspace-tab-agent_${agent.agentId}`)).toBeVisible();
       await composer.press("Enter");
       await expect(composer).toHaveValue("Existing composer draft");
-      await expect.poll(() => channel.status().queuedMessages?.[0]?.text).toBe(command.text);
+      await expect
+        .poll(async () => (await channel.status()).queuedMessages?.[0]?.text)
+        .toBe(command.text);
       const snapshot = await agent.client.fetchAgent({ agentId: agent.agentId });
       expect(snapshot?.agent.id).toBe(agent.agentId);
       expect(snapshot?.agent.archivedAt ?? null).toBeNull();
@@ -173,7 +181,7 @@ test("Lark queue controls edit, cancel, remove, steer and reorder the authoritat
     await page.mouse.move(first!.x + first!.width / 2, first!.y + first!.height / 2, { steps: 12 });
     await page.mouse.up();
     await expect
-      .poll(() => channel.status().queuedMessages?.map((item) => item.messageId))
+      .poll(async () => (await channel.status()).queuedMessages?.map((item) => item.messageId))
       .toEqual(["om_f", "om_c", "om_e"]);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(steer()).toHaveCount(3);
@@ -190,7 +198,7 @@ test("Lark queue controls edit, cancel, remove, steer and reorder the authoritat
     expect(channel.prompts[2]!.text).toContain("Queued Lark message E");
     expect(channel.currentSourceMessageId()).toBe("om_e");
     await expect(queue).not.toContainText("Queued Lark message E");
-    expect(channel.status().queuedMessages?.map((item) => item.messageId)).toEqual([
+    expect((await channel.status()).queuedMessages?.map((item) => item.messageId)).toEqual([
       "om_f",
       "om_c",
     ]);

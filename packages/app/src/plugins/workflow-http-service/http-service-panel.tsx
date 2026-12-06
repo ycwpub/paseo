@@ -1,6 +1,7 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Listener tabs and the selected editor bind to the current Project draft. */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Plus, Save, Trash2 } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -357,7 +358,8 @@ function HttpServiceProjectConsole({
           const runtime = runtimes.find((entry) => entry.listenerId === listener.id);
           const selected = listener.id === selectedListenerId;
           return (
-            <Pressable
+            <PressHighlight
+              highlightStyle={styles.pressHighlight}
               key={listener.id}
               style={[styles.listenerTab, selected && styles.listenerTabSelected]}
               onPress={() => setSelectedListenerId(listener.id)}
@@ -372,7 +374,7 @@ function HttpServiceProjectConsole({
               <Text style={styles.listenerTabMeta}>
                 {listener.routes.length + (listener.defaultJobApi?.enabled ? 1 : 0)} 个处理入口
               </Text>
-            </Pressable>
+            </PressHighlight>
           );
         })}
       </View>
@@ -459,6 +461,7 @@ export function HttpServicePanel({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   container: {
     flex: 1,
     gap: theme.spacing[6],

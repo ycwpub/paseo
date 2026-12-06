@@ -38,22 +38,22 @@ describe("LarkReminderService", () => {
   let channelStore: LarkChannelStore;
   let botId: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-08-18T08:00:00.000Z"));
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-lark-reminder-"));
-    channelStore = new LarkChannelStore({
+    channelStore = await LarkChannelStore.open({
       paseoHome: tempRoot,
       logger: createTestLogger(),
     });
-    const bot = channelStore.configure({
+    const bot = await channelStore.configure({
       createNew: true,
       name: "Reminder bot",
       appId: "cli_test",
       appSecret: "secret",
     });
     botId = bot.id;
-    channelStore.setEnabled(botId, true);
+    await channelStore.setEnabled(botId, true);
   });
 
   afterEach(() => {
@@ -64,7 +64,7 @@ describe("LarkReminderService", () => {
   it("sends immediately and repeats until a target user replies", async () => {
     const adapter = createAdapter();
     const emitChanged = vi.fn();
-    const service = new LarkReminderService({
+    const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter,
@@ -72,7 +72,7 @@ describe("LarkReminderService", () => {
       emitChanged,
     });
     service.start();
-    const reminder = service.create({
+    const reminder = await service.create({
       name: "等待确认",
       botId,
       chatId: "oc_team",
@@ -91,7 +91,7 @@ describe("LarkReminderService", () => {
     );
     expect(service.list()[0]).toMatchObject({ id: reminder.id, status: "active", sendCount: 1 });
 
-    service.handleIncomingEvent(botId, replyEvent("ou_alice", Date.now() + 1_000));
+    await service.handleIncomingEvent(botId, replyEvent("ou_alice", Date.now() + 1_000));
     expect(service.list()[0]).toMatchObject({
       status: "completed",
       reply: { openId: "ou_alice", text: "已确认" },
@@ -101,12 +101,12 @@ describe("LarkReminderService", () => {
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
     expect(adapter.sendText).toHaveBeenCalledTimes(1);
     expect(emitChanged).toHaveBeenCalled();
-    service.stop();
+    await service.stop();
   });
 
-  it("ignores replies from users who are not being reminded", () => {
+  it("ignores replies from users who are not being reminded", async () => {
     const adapter = createAdapter();
-    const service = new LarkReminderService({
+    const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter,
@@ -114,7 +114,7 @@ describe("LarkReminderService", () => {
       emitChanged: vi.fn(),
     });
     service.start();
-    service.create({
+    await service.create({
       botId,
       chatId: "oc_team",
       targetOpenIds: ["ou_alice"],
@@ -124,13 +124,13 @@ describe("LarkReminderService", () => {
       enabled: true,
     });
 
-    service.handleIncomingEvent(botId, replyEvent("ou_charlie", Date.now() + 1_000));
+    await service.handleIncomingEvent(botId, replyEvent("ou_charlie", Date.now() + 1_000));
     expect(service.list()[0]?.status).toBe("active");
-    service.stop();
+    await service.stop();
   });
 
-  it("rejects reminders that request the unsupported user sending identity", () => {
-    const service = new LarkReminderService({
+  it("rejects reminders that request the unsupported user sending identity", async () => {
+    const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter: createAdapter(),
@@ -138,8 +138,8 @@ describe("LarkReminderService", () => {
       emitChanged: vi.fn(),
     });
 
-    expect(() => {
-      service.create({
+    expect(async () => {
+      await service.create({
         botId,
         chatId: "oc_team",
         targetOpenIds: ["ou_alice"],
@@ -153,7 +153,7 @@ describe("LarkReminderService", () => {
     }).toThrow();
   });
 
-  it("migrates old user-authored reminders to bot identity", () => {
+  it("migrates old user-authored reminders to bot identity", async () => {
     const channelsDirectory = path.join(tempRoot, "channels");
     mkdirSync(channelsDirectory, { recursive: true });
     const reminderFile = path.join(channelsDirectory, "lark-reminders.json");
@@ -187,7 +187,7 @@ describe("LarkReminderService", () => {
       { mode: 0o600 },
     );
 
-    const service = new LarkReminderService({
+    const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter: createAdapter(),
@@ -204,7 +204,7 @@ describe("LarkReminderService", () => {
 
   it("updates a reminder without losing its execution history", async () => {
     const adapter = createAdapter();
-    const service = new LarkReminderService({
+    const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter,
@@ -212,7 +212,7 @@ describe("LarkReminderService", () => {
       emitChanged: vi.fn(),
     });
     service.start();
-    const reminder = service.create({
+    const reminder = await service.create({
       name: "等待确认",
       botId,
       chatId: "oc_team",
@@ -225,7 +225,7 @@ describe("LarkReminderService", () => {
     await vi.runOnlyPendingTimersAsync();
     expect(service.list()[0]?.sendCount).toBe(1);
 
-    const updated = service.update(reminder.id, {
+    const updated = await service.update(reminder.id, {
       name: "更新后的提醒",
       botId,
       chatId: "oc_updated",
@@ -254,11 +254,11 @@ describe("LarkReminderService", () => {
       '<at user_id="ou_bob"></at> 新提醒',
     );
     expect(service.list()[0]?.sendCount).toBe(2);
-    service.stop();
+    await service.stop();
   });
 
-  it("rejects updates for unknown reminders", () => {
-    const service = new LarkReminderService({
+  it("rejects updates for unknown reminders", async () => {
+    const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter: createAdapter(),
@@ -266,7 +266,7 @@ describe("LarkReminderService", () => {
       emitChanged: vi.fn(),
     });
 
-    expect(() =>
+    await expect(
       service.update("missing", {
         name: "不存在",
         botId,
@@ -276,12 +276,12 @@ describe("LarkReminderService", () => {
         frequencySeconds: 60,
         sender: { type: "bot" },
       }),
-    ).toThrow("Lark reminder not found");
+    ).rejects.toThrow("Lark reminder not found");
   });
 
   it("restores active tasks after a daemon restart without duplicating the schedule", async () => {
     const firstAdapter = createAdapter();
-    const first = new LarkReminderService({
+    const first = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter: firstAdapter,
@@ -289,7 +289,7 @@ describe("LarkReminderService", () => {
       emitChanged: vi.fn(),
     });
     first.start();
-    first.create({
+    await first.create({
       botId,
       chatId: "oc_team",
       targetOpenIds: ["ou_alice"],
@@ -299,10 +299,10 @@ describe("LarkReminderService", () => {
       enabled: true,
     });
     await vi.runOnlyPendingTimersAsync();
-    first.stop();
+    await first.stop();
 
     const secondAdapter = createAdapter();
-    const second = new LarkReminderService({
+    const second = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter: secondAdapter,
@@ -314,7 +314,7 @@ describe("LarkReminderService", () => {
 
     expect(secondAdapter.sendText).toHaveBeenCalledTimes(1);
     expect(second.list()[0]?.sendCount).toBe(2);
-    second.stop();
+    await second.stop();
   });
 
   it("does not send after the task is stopped during an in-flight reply check", async () => {
@@ -326,7 +326,7 @@ describe("LarkReminderService", () => {
           resolveMessages = resolve;
         }),
     );
-    const service = new LarkReminderService({
+    const service = await LarkReminderService.open({
       paseoHome: tempRoot,
       channelStore,
       adapter,
@@ -334,7 +334,7 @@ describe("LarkReminderService", () => {
       emitChanged: vi.fn(),
     });
     service.start();
-    const reminder = service.create({
+    const reminder = await service.create({
       botId,
       chatId: "oc_team",
       targetOpenIds: ["ou_alice"],
@@ -346,12 +346,12 @@ describe("LarkReminderService", () => {
 
     const timerRun = vi.runOnlyPendingTimersAsync();
     await vi.waitFor(() => expect(adapter.listChatMessages).toHaveBeenCalledTimes(1));
-    service.setEnabled(reminder.id, false);
+    await service.setEnabled(reminder.id, false);
     resolveMessages?.([]);
     await timerRun;
 
     expect(adapter.sendText).not.toHaveBeenCalled();
     expect(service.list()[0]?.status).toBe("paused");
-    service.stop();
+    await service.stop();
   });
 });

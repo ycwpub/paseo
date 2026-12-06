@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { evaluateLarkPythonMessagePredicate as evaluate } from "./lark-python-message-predicate.js";
 
 describe("evaluateLarkPythonMessagePredicate", () => {
-  test("provides raw message, parsed content, and exact text without replacing selected value", () => {
+  test("provides raw message, parsed content, and exact text without replacing selected value", async () => {
     const message = {
       message_id: "om_card",
       content: JSON.stringify({ elements: [{ tag: "button", value: { result_id: 123 } }] }),
@@ -21,13 +21,13 @@ describe("evaluateLarkPythonMessagePredicate", () => {
       "    and value == 'ou_sender'",
       ")",
     ].join("\n");
-    expect(evaluate(script, "ou_sender", { message, messageText })).toBe(true);
+    expect(await evaluate(script, "ou_sender", { message, messageText })).toBe(true);
   });
 
-  test("accepts dictionary content without changing the original object", () => {
+  test("accepts dictionary content without changing the original object", async () => {
     const message = { content: { text: "结算问题", nested: { enabled: true } } };
     expect(
-      evaluate(
+      await evaluate(
         "message_content['nested']['enabled'] = False\nresult = message_content['text'] == '结算问题'",
         "结算问题",
         { message },
@@ -36,9 +36,9 @@ describe("evaluateLarkPythonMessagePredicate", () => {
     expect(message.content.nested.enabled).toBe(true);
   });
 
-  test("reads API body.content when top-level content is absent", () => {
+  test("reads API body.content when top-level content is absent", async () => {
     expect(
-      evaluate(
+      await evaluate(
         "result = 'content' not in message and isinstance(message['body']['content'], str) and message_content.get('text') == '扫描正文'",
         "扫描正文",
         { message: { body: { content: '{"text":"扫描正文"}' } } },
@@ -50,9 +50,9 @@ describe("evaluateLarkPythonMessagePredicate", () => {
     ["present content", '{"text":"实时正文"}', { text: "实时正文" }],
     ["null content", null, {}],
     ["invalid content", "{invalid", {}],
-  ])("keeps top-level %s authoritative", (_name, content, expected) => {
+  ])("keeps top-level %s authoritative", async (_name, content, expected) => {
     expect(
-      evaluate(
+      await evaluate(
         `result = message_content == json.loads(${JSON.stringify(JSON.stringify(expected))})`,
         "归一化正文",
         { message: { content, body: { content: '{"text":"其他正文"}' } } },
@@ -70,9 +70,9 @@ describe("evaluateLarkPythonMessagePredicate", () => {
     ["JSON number", { content: "123" }],
     ["JSON string", { content: '"正文"' }],
     ["double-encoded object", { content: JSON.stringify('{"text":"正文"}') }],
-  ])("uses an empty content dict for %s", (_name, message) => {
+  ])("uses an empty content dict for %s", async (_name, message) => {
     expect(
-      evaluate(
+      await evaluate(
         "result = isinstance(message, dict) and message_content == {} and '结算' in message_text",
         "结算问题",
         { message },
@@ -80,32 +80,36 @@ describe("evaluateLarkPythonMessagePredicate", () => {
     ).toBe(true);
   });
 
-  test("preserves explicitly empty text independently of value", () => {
+  test("preserves explicitly empty text independently of value", async () => {
     expect(
-      evaluate("result = message_text == '' and value == 'oc_group'", "oc_group", {
+      await evaluate("result = message_text == '' and value == 'oc_group'", "oc_group", {
         messageText: "",
       }),
     ).toBe(true);
   });
 
-  test("retains invalid original content", () => {
+  test("retains invalid original content", async () => {
     expect(
-      evaluate("result = message_content == {} and message['content'] == '{invalid'", "正文", {
-        message: { content: "{invalid" },
-      }),
+      await evaluate(
+        "result = message_content == {} and message['content'] == '{invalid'",
+        "正文",
+        {
+          message: { content: "{invalid" },
+        },
+      ),
     ).toBe(true);
   });
 
-  test("retains timeouts, script errors and boolean result validation", () => {
-    expect(evaluate("while True: pass", "正文", { timeoutMs: 50 })).toBe(false);
-    expect(evaluate("result = missing_value", "正文")).toBe(false);
-    expect(evaluate("result = 'true'", "正文")).toBe(false);
-    expect(evaluate("result = '结算' in value", "结算问题")).toBe(true);
+  test("retains timeouts, script errors and boolean result validation", async () => {
+    expect(await evaluate("while True: pass", "正文", { timeoutMs: 50 })).toBe(false);
+    expect(await evaluate("result = missing_value", "正文")).toBe(false);
+    expect(await evaluate("result = 'true'", "正文")).toBe(false);
+    expect(await evaluate("result = '结算' in value", "结算问题")).toBe(true);
   });
 
-  test("treats an unserializable message as a non-match", () => {
+  test("treats an unserializable message as a non-match", async () => {
     const message: Record<string, unknown> = {};
     message.self = message;
-    expect(evaluate("result = True", "正文", { message })).toBe(false);
+    expect(await evaluate("result = True", "正文", { message })).toBe(false);
   });
 });

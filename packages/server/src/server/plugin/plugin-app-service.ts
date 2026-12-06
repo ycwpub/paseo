@@ -1,3 +1,4 @@
+import { AsyncQueue } from "./async-io.js";
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import {
@@ -52,8 +53,8 @@ export interface PluginAppServiceOptions {
   providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   httpRuntime: PluginHttpServiceRuntime;
-  resolveApp: (pluginId: string, appId: string) => PluginAppContext;
-  listHttpTargets: () => PluginHttpTarget[];
+  resolveApp: (pluginId: string, appId: string) => Promise<PluginAppContext>;
+  listHttpTargets: () => Promise<PluginHttpTarget[]>;
   generate?: (input: GenerateAppInput) => Promise<PluginAppGeneration>;
   now?: () => Date;
 }
@@ -208,6 +209,8 @@ function projectScopedActionInput(
 }
 
 export class PluginAppService implements PluginAppRuntime {
+  private readonly operations = new AsyncQueue();
+
   private readonly store: PluginAppStore;
   private readonly logger: pino.Logger;
   private readonly now: () => Date;
@@ -220,132 +223,147 @@ export class PluginAppService implements PluginAppRuntime {
     this.generateOverride = options.generate;
   }
 
-  get(pluginId: string, appId: string, projectId: string): PluginAppState {
-    const context = this.options.resolveApp(pluginId, appId);
-    return this.store.get(pluginId, context.definition, projectId, this.now().toISOString());
+  async get(pluginId: string, appId: string, projectId: string): Promise<PluginAppState> {
+    const context = await this.options.resolveApp(pluginId, appId);
+    return await this.store.get(pluginId, context.definition, projectId, this.now().toISOString());
   }
 
-  configure(input: PluginAppConfigureInput): PluginAppState {
-    const context = this.options.resolveApp(input.pluginId, input.appId);
-    const timestamp = this.now().toISOString();
-    const current = this.store.get(input.pluginId, context.definition, input.projectId, timestamp);
-    return this.store.save({
-      ...current,
-      defaultAgent: input.defaultAgent,
-      ...(input.data ? { data: { ...current.data, ...input.data } } : {}),
-      updatedAt: timestamp,
+  async configure(input: PluginAppConfigureInput): Promise<PluginAppState> {
+    return this.operations.run(async () => {
+      const context = await this.options.resolveApp(input.pluginId, input.appId);
+      const timestamp = this.now().toISOString();
+      const current = await this.store.get(
+        input.pluginId,
+        context.definition,
+        input.projectId,
+        timestamp,
+      );
+      return await this.store.save({
+        ...current,
+        defaultAgent: input.defaultAgent,
+        ...(input.data ? { data: { ...current.data, ...input.data } } : {}),
+        updatedAt: timestamp,
+      });
     });
   }
 
-  updateProject(
+  async updateProject(
     pluginId: string,
     appId: string,
     projectId: string,
     update: PluginProjectUpdate,
-  ): PluginAppState {
-    const context = this.options.resolveApp(pluginId, appId);
-    const timestamp = this.now().toISOString();
-    const current = this.store.get(pluginId, context.definition, projectId, timestamp);
-    const name = update.name?.trim();
-    return this.store.save({
-      ...current,
-      ...(name ? { name } : {}),
-      ...(name && current.document ? { document: { ...current.document, title: name } } : {}),
-      ...(update.knowledge !== undefined ? { knowledge: update.knowledge } : {}),
-      ...(update.data ? { data: { ...current.data, ...update.data } } : {}),
-      updatedAt: timestamp,
+  ): Promise<PluginAppState> {
+    return this.operations.run(async () => {
+      const context = await this.options.resolveApp(pluginId, appId);
+      const timestamp = this.now().toISOString();
+      const current = await this.store.get(pluginId, context.definition, projectId, timestamp);
+      const name = update.name?.trim();
+      return await this.store.save({
+        ...current,
+        ...(name ? { name } : {}),
+        ...(name && current.document ? { document: { ...current.document, title: name } } : {}),
+        ...(update.knowledge !== undefined ? { knowledge: update.knowledge } : {}),
+        ...(update.data ? { data: { ...current.data, ...update.data } } : {}),
+        updatedAt: timestamp,
+      });
     });
   }
 
-  listProjects(pluginId: string, appId: string): PluginAppState[] {
-    const context = this.options.resolveApp(pluginId, appId);
-    return this.store.list(pluginId, context.definition);
+  async listProjects(pluginId: string, appId: string): Promise<PluginAppState[]> {
+    const context = await this.options.resolveApp(pluginId, appId);
+    return await this.store.list(pluginId, context.definition);
   }
 
-  getHtmlPreview(
+  async getHtmlPreview(
     pluginId: string,
     appId: string,
     projectId: string,
-  ): { html: string; htmlPath: string } | null {
-    const context = this.options.resolveApp(pluginId, appId);
-    return this.store.getHtmlPreview(pluginId, context.definition, projectId);
+  ): Promise<{ html: string; htmlPath: string } | null> {
+    const context = await this.options.resolveApp(pluginId, appId);
+    return await this.store.getHtmlPreview(pluginId, context.definition, projectId);
   }
 
-  copyProject(input: PluginAppProjectCopyInput): PluginAppState {
-    const context = this.options.resolveApp(input.pluginId, input.appId);
-    if (input.sourceProjectId === input.targetProjectId) {
-      throw new Error("复制目标 Project 不能与源 Project 相同");
-    }
-    const projects = this.store.list(input.pluginId, context.definition);
-    const source = projects.find((state) => state.projectId === input.sourceProjectId);
-    if (!source) throw new Error("源插件项目不存在");
-    if (projects.some((state) => state.projectId === input.targetProjectId)) {
-      throw new Error("目标 Project 已存在该插件项目");
-    }
-    return this.store.save(
-      buildCopiedPluginAppState({
-        source,
-        targetProjectId: input.targetProjectId,
-        timestamp: this.now().toISOString(),
-      }),
-    );
+  async copyProject(input: PluginAppProjectCopyInput): Promise<PluginAppState> {
+    return this.operations.run(async () => {
+      const context = await this.options.resolveApp(input.pluginId, input.appId);
+      if (input.sourceProjectId === input.targetProjectId) {
+        throw new Error("复制目标 Project 不能与源 Project 相同");
+      }
+      const projects = await this.store.list(input.pluginId, context.definition);
+      const source = projects.find((state) => state.projectId === input.sourceProjectId);
+      if (!source) throw new Error("源插件项目不存在");
+      if (projects.some((state) => state.projectId === input.targetProjectId)) {
+        throw new Error("目标 Project 已存在该插件项目");
+      }
+      return await this.store.save(
+        buildCopiedPluginAppState({
+          source,
+          targetProjectId: input.targetProjectId,
+          timestamp: this.now().toISOString(),
+        }),
+      );
+    });
   }
 
-  deleteProject(pluginId: string, appId: string, projectId: string): boolean {
-    this.options.resolveApp(pluginId, appId);
-    return this.store.delete(pluginId, appId, projectId);
+  async deleteProject(pluginId: string, appId: string, projectId: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      await this.options.resolveApp(pluginId, appId);
+      return await this.store.delete(pluginId, appId, projectId);
+    });
   }
 
   async generate(input: PluginAppGenerateInput): Promise<PluginAppState> {
-    const context = this.options.resolveApp(input.pluginId, input.appId);
-    const current = this.store.get(
-      input.pluginId,
-      context.definition,
-      input.projectId,
-      this.now().toISOString(),
-    );
-    if (!current.defaultAgent) {
-      throw new Error("Configure the plugin project's default provider and model first");
-    }
-    const generated = this.generateOverride
-      ? await this.generateOverride({
-          prompt: input.prompt,
-          current,
-          context,
-          httpTargets: this.options.listHttpTargets(),
-        })
-      : await this.generateWithAgent({
-          prompt: input.prompt,
-          current,
-          context,
-          httpTargets: this.options.listHttpTargets(),
-        });
-    const timestamp = this.now().toISOString();
-    return this.store.save({
-      ...current,
-      document: generated.document,
-      conversation: [
-        ...current.conversation,
-        {
-          id: randomUUID(),
-          role: "user" as const,
-          content: input.prompt,
-          createdAt: timestamp,
-        },
-        {
-          id: randomUUID(),
-          role: "assistant" as const,
-          content: generated.message,
-          createdAt: timestamp,
-        },
-      ].slice(-50),
-      updatedAt: timestamp,
+    return this.operations.run(async () => {
+      const context = await this.options.resolveApp(input.pluginId, input.appId);
+      const current = await this.store.get(
+        input.pluginId,
+        context.definition,
+        input.projectId,
+        this.now().toISOString(),
+      );
+      if (!current.defaultAgent) {
+        throw new Error("Configure the plugin project's default provider and model first");
+      }
+      const generated = this.generateOverride
+        ? await this.generateOverride({
+            prompt: input.prompt,
+            current,
+            context,
+            httpTargets: await this.options.listHttpTargets(),
+          })
+        : await this.generateWithAgent({
+            prompt: input.prompt,
+            current,
+            context,
+            httpTargets: await this.options.listHttpTargets(),
+          });
+      const timestamp = this.now().toISOString();
+      return await this.store.save({
+        ...current,
+        document: generated.document,
+        conversation: [
+          ...current.conversation,
+          {
+            id: randomUUID(),
+            role: "user" as const,
+            content: input.prompt,
+            createdAt: timestamp,
+          },
+          {
+            id: randomUUID(),
+            role: "assistant" as const,
+            content: generated.message,
+            createdAt: timestamp,
+          },
+        ].slice(-50),
+        updatedAt: timestamp,
+      });
     });
   }
 
   async submit(input: PluginAppSubmitInput): Promise<PluginHttpJob> {
-    const context = this.options.resolveApp(input.pluginId, input.appId);
-    const state = this.get(input.pluginId, input.appId, input.projectId);
+    const context = await this.options.resolveApp(input.pluginId, input.appId);
+    const state = await this.get(input.pluginId, input.appId, input.projectId);
     if (!state.document) throw new Error("Generate the plugin app interface before running it");
     const form = projectScopedForm(input, context, state);
     validateRequiredFields(state.document, form);
@@ -354,28 +372,32 @@ export class PluginAppService implements PluginAppRuntime {
     const resolvedActionInput =
       button.action.input === undefined ? form : resolveTemplate(button.action.input, form);
     const actionInput = projectScopedActionInput(form, resolvedActionInput);
-    return this.options.httpRuntime.submit(targetPluginId, button.action.serviceName, actionInput);
+    return await this.options.httpRuntime.submit(
+      targetPluginId,
+      button.action.serviceName,
+      actionInput,
+    );
   }
 
-  getJob(processId: string): PluginHttpJob | null {
-    return this.options.httpRuntime.getJob(processId);
+  async getJob(processId: string): Promise<PluginHttpJob | null> {
+    return await this.options.httpRuntime.getJob(processId);
   }
 
-  listJobs(options: {
+  async listJobs(options: {
     pluginId?: string;
     serviceName?: string;
     projectId?: string;
     limit?: number;
-  }): PluginHttpJob[] {
-    return this.options.httpRuntime.listJobs(options);
+  }): Promise<PluginHttpJob[]> {
+    return await this.options.httpRuntime.listJobs(options);
   }
 
-  updateJob(processId: string, input: unknown): Promise<PluginHttpJob | null> {
-    return this.options.httpRuntime.updateJob(processId, input);
+  async updateJob(processId: string, input: unknown): Promise<PluginHttpJob | null> {
+    return await this.options.httpRuntime.updateJob(processId, input);
   }
 
-  deleteJob(processId: string): Promise<boolean> {
-    return this.options.httpRuntime.deleteJob(processId);
+  async deleteJob(processId: string): Promise<boolean> {
+    return await this.options.httpRuntime.deleteJob(processId);
   }
 
   private async generateWithAgent(input: GenerateAppInput): Promise<PluginAppGeneration> {

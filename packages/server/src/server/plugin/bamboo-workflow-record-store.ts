@@ -1,5 +1,7 @@
+import { AsyncQueue } from "./async-io.js";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { readFile, readdir } from "node:fs/promises";
+import { writePrivateFileAtomic } from "../private-files.js";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -72,8 +74,8 @@ function localRequest(record: AlertTroubleshooterRecord): boolean {
     record.recordId.startsWith("bamboo-request:") || record.recordId.startsWith("bamboo-directory:")
   );
 }
-function jsonObject(file: string): Record<string, unknown> {
-  return z.record(z.string(), z.unknown()).parse(JSON.parse(readFileSync(file, "utf8")));
+async function jsonObject(file: string): Promise<Record<string, unknown>> {
+  return z.record(z.string(), z.unknown()).parse(JSON.parse(await readFile(file, "utf8")));
 }
 function legacyPending(recordId: string, cause?: unknown): never {
   throw new AlertTroubleshooterPendingError(
@@ -83,13 +85,13 @@ function legacyPending(recordId: string, cause?: unknown): never {
   );
 }
 
-function legacyWorkflowInDirectory(
+async function legacyWorkflowInDirectory(
   record: AlertTroubleshooterRecord,
   config: AlertTroubleshooterConfig,
   workspace: z.infer<typeof WorkspaceReferencesSchema>[number],
   directory: string,
-): Record<string, unknown> | undefined {
-  const original = jsonObject(path.join(directory, "run-input.json"));
+): Promise<Record<string, unknown> | undefined> {
+  const original = await jsonObject(path.join(directory, "run-input.json"));
   const originalRecord = z.record(z.string(), z.unknown()).parse(original.record);
   if (originalRecord.recordId !== record.recordId) return undefined;
   if (
@@ -101,12 +103,12 @@ function legacyWorkflowInDirectory(
   )
     legacyPending(record.recordId);
   const prepareFile = path.join(directory, "prepared", "prepare-result.json");
-  const prepared = jsonObject(prepareFile);
-  const workItem = jsonObject(path.join(directory, `work-item-${record.resultId}.json`));
+  const prepared = await jsonObject(prepareFile);
+  const workItem = await jsonObject(path.join(directory, `work-item-${record.resultId}.json`));
   const workItemsFile = path.join(directory, "work-items.json");
-  const workItems: unknown = JSON.parse(readFileSync(workItemsFile, "utf8"));
+  const workItems: unknown = JSON.parse(await readFile(workItemsFile, "utf8"));
   const singleWorkItems: unknown = JSON.parse(
-    readFileSync(path.join(directory, `work-items-${record.resultId}.json`), "utf8"),
+    await readFile(path.join(directory, `work-items-${record.resultId}.json`), "utf8"),
   );
   if (
     prepared.result_id !== record.resultId ||
@@ -136,6 +138,8 @@ function legacyWorkflowInDirectory(
  * storing execution references. Runner exclusively owns business claims/outcomes.
  */
 export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore {
+  private readonly operations = new AsyncQueue();
+
   private readonly file: string;
   constructor(
     private readonly paseoHome: string,
@@ -143,7 +147,9 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
     private readonly now: () => Date = () => new Date(),
     private readonly listTasks: (
       projectId: string,
-    ) => readonly AlertTroubleshooterTask[] = () => [],
+    ) =>
+      | readonly AlertTroubleshooterTask[]
+      | Promise<readonly AlertTroubleshooterTask[]> = () => [],
   ) {
     this.file = path.join(
       paseoHome,
@@ -152,41 +158,40 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
       "workflow-requests.json",
     );
   }
-  private readState(): FileState {
+  private async readState(): Promise<FileState> {
     try {
-      return FileSchema.parse(JSON.parse(readFileSync(this.file, "utf8")));
+      return FileSchema.parse(JSON.parse(await readFile(this.file, "utf8")));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT")
         return { version: 1, entries: [], legacyReferences: [], nativeReferences: [] };
       throw error;
     }
   }
-  private read(): Entry[] {
-    return this.readState().entries;
+  private async read(): Promise<Entry[]> {
+    return (await this.readState()).entries;
   }
-  private writeState(state: FileState): void {
-    mkdirSync(path.dirname(this.file), { recursive: true });
-    const temporary = `${this.file}.tmp`;
-    writeFileSync(temporary, JSON.stringify(state, null, 2), { mode: 0o600 });
-    renameSync(temporary, this.file);
+  private async writeState(state: FileState): Promise<void> {
+    await writePrivateFileAtomic(this.file, JSON.stringify(FileSchema.parse(state), null, 2));
   }
-  private save(entry: Entry): AlertTroubleshooterRecord {
-    const state = this.readState();
+  private async save(entry: Entry): Promise<AlertTroubleshooterRecord> {
+    const state = await this.readState();
     state.entries = state.entries.filter((item) => item.record.recordId !== entry.record.recordId);
     state.entries.push(entry);
-    this.writeState(state);
+    await this.writeState(state);
     return structuredClone(entry.record) as AlertTroubleshooterRecord;
   }
-  private recoverLegacy(
+  private async recoverLegacy(
     record: AlertTroubleshooterRecord,
     config: AlertTroubleshooterConfig,
     projectId?: string,
-  ): AlertTroubleshooterRecord {
+  ): Promise<AlertTroubleshooterRecord> {
     try {
       if (!projectId || !record.resultId || !/^[1-9]\d*$/u.test(record.resultId))
         legacyPending(record.recordId);
       const workspaces = WorkspaceReferencesSchema.parse(
-        JSON.parse(readFileSync(path.join(this.paseoHome, "projects", "workspaces.json"), "utf8")),
+        JSON.parse(
+          await readFile(path.join(this.paseoHome, "projects", "workspaces.json"), "utf8"),
+        ),
       ).filter((workspace) => workspace.projectId === projectId);
       const matches: Record<string, unknown>[] = [];
       for (const workspace of workspaces) {
@@ -195,7 +200,7 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
         const root = path.join(workspace.cwd, ".tmp", "bamboo-agent-runs", record.resultId);
         let attempts;
         try {
-          attempts = readdirSync(root, { withFileTypes: true });
+          attempts = await readdir(root, { withFileTypes: true });
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
           throw error;
@@ -203,13 +208,13 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
         for (const attempt of attempts) {
           if (!attempt.isDirectory()) legacyPending(record.recordId);
           const directory = path.join(root, attempt.name);
-          const workflow = legacyWorkflowInDirectory(record, config, workspace, directory);
+          const workflow = await legacyWorkflowInDirectory(record, config, workspace, directory);
           if (workflow) matches.push(workflow);
         }
       }
       if (matches.length !== 1) legacyPending(record.recordId);
       const workflow = matches[0]!;
-      const state = this.readState();
+      const state = await this.readState();
       const reference = {
         projectId,
         target: target(config),
@@ -227,7 +232,7 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
         state.legacyReferences.push(reference);
         // Drop snapshots made by the old binder; retain only references to the real Base record.
         state.entries = state.entries.filter((entry) => entry.record.recordId !== record.recordId);
-        this.writeState(state);
+        await this.writeState(state);
       }
       return { ...record, extra: { ...record.extra, paseoWorkflow: structuredClone(workflow) } };
     } catch (error) {
@@ -235,17 +240,17 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
       legacyPending(record.recordId, error);
     }
   }
-  private single(input: {
+  private async single(input: {
     config: AlertTroubleshooterConfig;
     projectId: string;
     resultId: string;
     trigger: AlertTroubleshooterQueueTrigger;
     record?: Partial<AlertTroubleshooterRecord>;
-  }): AlertTroubleshooterRecord {
+  }): Promise<AlertTroubleshooterRecord> {
     const id = `bamboo-request:${hash(`${input.projectId}:${target(input.config)}:${input.resultId}`)}`;
-    const existing = this.read().find((entry) => entry.record.recordId === id);
+    const existing = (await this.read()).find((entry) => entry.record.recordId === id);
     if (existing) return structuredClone(existing.record) as AlertTroubleshooterRecord;
-    return this.save({
+    return await this.save({
       projectId: input.projectId,
       target: target(input.config),
       record: {
@@ -267,30 +272,34 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
     });
   }
   async upsertMessage(input: Parameters<AlertTroubleshooterRecordStore["upsertMessage"]>[0]) {
-    const record = await this.collection.upsertMessage(input);
-    return this.registerNative(record, input.config, input.projectId);
+    return this.operations.run(async () => {
+      const record = await this.collection.upsertMessage(input);
+      return await this.registerNative(record, input.config, input.projectId);
+    });
   }
   async resolveExecutionContext(
     input: Parameters<NonNullable<AlertTroubleshooterRecordStore["resolveExecutionContext"]>>[0],
   ) {
-    if (
-      !this.readState().nativeReferences.some(
-        (ref) =>
-          ref.target === target(input.config) &&
-          ref.tableDate === input.tableDate &&
-          ref.projectId === input.projectId &&
-          ref.recordId === input.recordId,
+    return this.operations.run(async () => {
+      if (
+        !(await this.readState()).nativeReferences.some(
+          (ref) =>
+            ref.target === target(input.config) &&
+            ref.tableDate === input.tableDate &&
+            ref.projectId === input.projectId &&
+            ref.recordId === input.recordId,
+        )
       )
-    )
-      return undefined;
-    return this.collection.resolveExecutionContext?.(input);
+        return undefined;
+      return this.collection.resolveExecutionContext?.(input);
+    });
   }
-  private nativeReference(
+  private async nativeReference(
     record: AlertTroubleshooterRecord,
     config: AlertTroubleshooterConfig,
     projectId?: string,
   ) {
-    return this.readState().nativeReferences.find(
+    return (await this.readState()).nativeReferences.find(
       (ref) =>
         ref.recordId === record.recordId &&
         ref.target === target(config) &&
@@ -300,17 +309,17 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
         ref.tableDate === record.tableDate,
     );
   }
-  private registerNative(
+  private async registerNative(
     record: AlertTroubleshooterRecord,
     config: AlertTroubleshooterConfig,
     projectId: string,
-  ): AlertTroubleshooterRecord {
+  ): Promise<AlertTroubleshooterRecord> {
     if (!record.resultId || !/^[1-9]\d*$/u.test(record.resultId))
       throw new Error("Bamboo 归因记录缺少有效 result_id");
-    const state = this.readState();
-    const batchOwner = this.originalBatchOwner(record, config, projectId, state.entries);
+    const state = await this.readState();
+    const batchOwner = await this.originalBatchOwner(record, config, projectId, state.entries);
     if (batchOwner) return batchOwner;
-    const original = this.nativeReference(record, config, projectId);
+    const original = await this.nativeReference(record, config, projectId);
     if (original)
       return { ...record, extra: { ...record.extra, paseoWorkflow: original.workflow } };
     // An existing queue owner predates native ingestion: recover its original claim.
@@ -324,12 +333,12 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
       state.legacyReferences.some(
         (ref) => ref.recordId === record.recordId && ref.projectId === projectId,
       ) ||
-      this.hasLegacyAttempts(record, projectId) ||
-      this.listTasks(projectId).some(
+      (await this.hasLegacyAttempts(record, projectId)) ||
+      (await this.listTasks(projectId)).some(
         (task) => task.recordId === record.recordId || task.resultId === record.resultId,
       )
     ) {
-      return this.recoverLegacy(record, config, projectId);
+      return await this.recoverLegacy(record, config, projectId);
     }
     const workflow = { mode: "single", resultDirectory: "" };
     state.nativeReferences.push({
@@ -341,15 +350,15 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
       tableDate: record.tableDate,
       workflow,
     });
-    this.writeState(state);
+    await this.writeState(state);
     return { ...record, extra: { ...record.extra, paseoWorkflow: workflow } };
   }
-  private originalBatchOwner(
+  private async originalBatchOwner(
     record: AlertTroubleshooterRecord,
     config: AlertTroubleshooterConfig,
     projectId: string,
     entries: Entry[],
-  ): AlertTroubleshooterRecord | undefined {
+  ): Promise<AlertTroubleshooterRecord | undefined> {
     const owners: AlertTroubleshooterRecord[] = [];
     const scopedEntries = entries.filter(
       (entry) => entry.projectId === projectId && entry.target === target(config),
@@ -367,7 +376,7 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
       try {
         items = z
           .array(z.record(z.string(), z.unknown()))
-          .parse(JSON.parse(readFileSync(file, "utf8")));
+          .parse(JSON.parse(await readFile(file, "utf8")));
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         legacyPending(record.recordId, error);
@@ -388,11 +397,16 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
     if (owners.length > 1) legacyPending(record.recordId);
     return owners[0] ? structuredClone(owners[0]) : undefined;
   }
-  private hasLegacyAttempts(record: AlertTroubleshooterRecord, projectId: string): boolean {
+  private async hasLegacyAttempts(
+    record: AlertTroubleshooterRecord,
+    projectId: string,
+  ): Promise<boolean> {
     let workspaces: z.infer<typeof WorkspaceReferencesSchema>;
     try {
       workspaces = WorkspaceReferencesSchema.parse(
-        JSON.parse(readFileSync(path.join(this.paseoHome, "projects", "workspaces.json"), "utf8")),
+        JSON.parse(
+          await readFile(path.join(this.paseoHome, "projects", "workspaces.json"), "utf8"),
+        ),
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -402,7 +416,7 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
       if (!path.isAbsolute(workspace.cwd)) legacyPending(record.recordId);
       try {
         if (
-          readdirSync(path.join(workspace.cwd, ".tmp", "bamboo-agent-runs", record.resultId!))
+          (await readdir(path.join(workspace.cwd, ".tmp", "bamboo-agent-runs", record.resultId!)))
             .length
         )
           return true;
@@ -413,24 +427,26 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
     }
     return false;
   }
-  private executionReference(
+  private async executionReference(
     record: AlertTroubleshooterRecord,
     config: AlertTroubleshooterConfig,
     projectId?: string,
-  ): AlertTroubleshooterRecord {
-    const ref = this.nativeReference(record, config, projectId);
+  ): Promise<AlertTroubleshooterRecord> {
+    const ref = await this.nativeReference(record, config, projectId);
     return ref
       ? { ...record, extra: { ...record.extra, paseoWorkflow: structuredClone(ref.workflow) } }
-      : this.recoverLegacy(record, config, projectId);
+      : await this.recoverLegacy(record, config, projectId);
   }
   async upsertManualResult(
     input: NonNullable<
       Parameters<NonNullable<AlertTroubleshooterRecordStore["upsertManualResult"]>>[0]
     >,
   ) {
-    return this.single({ ...input, trigger: "manual" });
+    return this.operations.run(async () => {
+      return await this.single({ ...input, trigger: "manual" });
+    });
   }
-  createBatchRequest(input: {
+  async createBatchRequest(input: {
     config: AlertTroubleshooterConfig;
     projectId: string;
     trigger: AlertTroubleshooterQueueTrigger;
@@ -439,161 +455,178 @@ export class BambooWorkflowRecordStore implements AlertTroubleshooterRecordStore
     resultDirectory?: string;
     scanOutputFile?: string;
     window?: AlertScanWindow;
-  }): AlertTroubleshooterRecord {
-    const scope = input.window
-      ? `${input.window.start.toISOString()}:${input.window.end.toISOString()}`
-      : this.now().toISOString();
-    const uniqueId = `bamboo-directory:${hash(`${input.projectId}:${target(input.config)}:${scope}`)}`;
-    const existing = this.read().find((entry) => entry.record.recordId === uniqueId);
-    if (existing) return structuredClone(existing.record) as AlertTroubleshooterRecord;
-    return this.save({
-      projectId: input.projectId,
-      target: target(input.config),
-      record: {
-        recordId: uniqueId,
-        uniqueId,
-        resultId: null,
-        tableDate: this.now().toISOString().slice(0, 10).replaceAll("-", ""),
-        messageId: null,
-        chatId: null,
-        chatName: null,
-        messageTime: null,
-        messageText: input.window ? "Bamboo 群扫描闭环" : "Bamboo 日报目录排查",
-        trigger: input.trigger,
-        extra: {
-          paseoWorkflow: {
-            mode: "batch",
-            resultDirectory: input.resultDirectory ?? "",
-            dateKeys: bambooDateKeys(input.config.dateLookbackDays, this.now()),
-            scanInputs: {
-              groupIds: input.config.chats.map((chat) => chat.chatId),
-              scanDirUrl: input.config.attributionRecordRoot,
-              troubleshootingSopDoc: input.config.troubleshootingSopDoc,
+  }): Promise<AlertTroubleshooterRecord> {
+    return this.operations.run(async () => {
+      const scope = input.window
+        ? `${input.window.start.toISOString()}:${input.window.end.toISOString()}`
+        : this.now().toISOString();
+      const uniqueId = `bamboo-directory:${hash(`${input.projectId}:${target(input.config)}:${scope}`)}`;
+      const existing = (await this.read()).find((entry) => entry.record.recordId === uniqueId);
+      if (existing) return structuredClone(existing.record) as AlertTroubleshooterRecord;
+      return await this.save({
+        projectId: input.projectId,
+        target: target(input.config),
+        record: {
+          recordId: uniqueId,
+          uniqueId,
+          resultId: null,
+          tableDate: this.now().toISOString().slice(0, 10).replaceAll("-", ""),
+          messageId: null,
+          chatId: null,
+          chatName: null,
+          messageTime: null,
+          messageText: input.window ? "Bamboo 群扫描闭环" : "Bamboo 日报目录排查",
+          trigger: input.trigger,
+          extra: {
+            paseoWorkflow: {
+              mode: "batch",
+              resultDirectory: input.resultDirectory ?? "",
+              dateKeys: bambooDateKeys(input.config.dateLookbackDays, this.now()),
+              scanInputs: {
+                groupIds: input.config.chats.map((chat) => chat.chatId),
+                scanDirUrl: input.config.attributionRecordRoot,
+                troubleshootingSopDoc: input.config.troubleshootingSopDoc,
+              },
+              ...(input.cwd ? { cwd: input.cwd } : {}),
+              ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+              ...(input.scanOutputFile ? { scanOutputFile: input.scanOutputFile } : {}),
+              ...(input.window
+                ? {
+                    scanWindow: {
+                      start: input.window.start.toISOString(),
+                      end: input.window.end.toISOString(),
+                    },
+                  }
+                : {}),
             },
-            ...(input.cwd ? { cwd: input.cwd } : {}),
-            ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-            ...(input.scanOutputFile ? { scanOutputFile: input.scanOutputFile } : {}),
-            ...(input.window
-              ? {
-                  scanWindow: {
-                    start: input.window.start.toISOString(),
-                    end: input.window.end.toISOString(),
-                  },
-                }
-              : {}),
           },
         },
-      },
+      });
     });
   }
   async listUnclaimed(input: Parameters<AlertTroubleshooterRecordStore["listUnclaimed"]>[0]) {
-    if (!input.config.troubleshootingEnabled) return [];
-    const original = findUnfinishedBambooDirectoryRequest({
-      projectId: input.projectId,
-      target: target(input.config),
-      dateKeys: bambooDateKeys(input.config.dateLookbackDays, this.now()),
-      requests: this.read(),
-      tasks: this.listTasks(input.projectId),
-    });
-    const records = await this.collection.listUnclaimed(input);
-    const queued = [
-      ...(original ? [original] : []),
-      ...records.map((record) => {
+    return this.operations.run(async () => {
+      if (!input.config.troubleshootingEnabled) return [];
+      const original = await findUnfinishedBambooDirectoryRequest({
+        projectId: input.projectId,
+        target: target(input.config),
+        dateKeys: bambooDateKeys(input.config.dateLookbackDays, this.now()),
+        requests: await this.read(),
+        tasks: await this.listTasks(input.projectId),
+      });
+      const records = await this.collection.listUnclaimed(input);
+      const queued = original ? [original] : [];
+      for (const record of records) {
         try {
-          return this.registerNative(record, input.config, input.projectId);
+          queued.push(await this.registerNative(record, input.config, input.projectId));
         } catch (error) {
           if (!(error instanceof AlertTroubleshooterPendingError)) throw error;
-          // Keep this real record in the queue: execution records its recovery
-          // blocker as pending, while unrelated records still advance.
-          return record;
+          // Retain blocked original claims while unrelated records still advance.
+          queued.push(record);
         }
-      }),
-    ];
-    return [...new Map(queued.map((record) => [record.recordId, record])).values()];
+      }
+      return [...new Map(queued.map((record) => [record.recordId, record])).values()];
+    });
   }
   async getRecord(
     input: Parameters<AlertTroubleshooterRecordStore["getRecord"]>[0] & { projectId?: string },
   ) {
-    const entry = this.read().find((candidate) => candidate.record.recordId === input.recordId);
-    if (entry && localRequest(entry.record as AlertTroubleshooterRecord)) {
-      if (
-        entry.target !== target(input.config) ||
-        (input.projectId && entry.projectId !== input.projectId)
-      )
-        return null;
-      return structuredClone(entry.record) as AlertTroubleshooterRecord;
-    }
-    const record = await this.collection.getRecord(input);
-    return record ? this.executionReference(record, input.config, input.projectId) : null;
+    return this.operations.run(async () => {
+      const entry = (await this.read()).find(
+        (candidate) => candidate.record.recordId === input.recordId,
+      );
+      if (entry && localRequest(entry.record as AlertTroubleshooterRecord)) {
+        if (
+          entry.target !== target(input.config) ||
+          (input.projectId && entry.projectId !== input.projectId)
+        )
+          return null;
+        return structuredClone(entry.record) as AlertTroubleshooterRecord;
+      }
+      const record = await this.collection.getRecord(input);
+      return record ? await this.executionReference(record, input.config, input.projectId) : null;
+    });
   }
   async getRecordByUniqueId(
     input: Parameters<AlertTroubleshooterRecordStore["getRecordByUniqueId"]>[0] & {
       projectId?: string;
     },
   ) {
-    const entry = this.read().find(
-      (candidate) =>
-        candidate.record.uniqueId === input.uniqueId &&
-        candidate.target === target(input.config) &&
-        (!input.projectId || candidate.projectId === input.projectId),
-    );
-    if (entry && localRequest(entry.record as AlertTroubleshooterRecord))
-      return structuredClone(entry.record) as AlertTroubleshooterRecord;
-    const record = await this.collection.getRecordByUniqueId(input);
-    return record ? this.executionReference(record, input.config, input.projectId) : null;
+    return this.operations.run(async () => {
+      const entry = (await this.read()).find(
+        (candidate) =>
+          candidate.record.uniqueId === input.uniqueId &&
+          candidate.target === target(input.config) &&
+          (!input.projectId || candidate.projectId === input.projectId),
+      );
+      if (entry && localRequest(entry.record as AlertTroubleshooterRecord))
+        return structuredClone(entry.record) as AlertTroubleshooterRecord;
+      const record = await this.collection.getRecordByUniqueId(input);
+      return record ? await this.executionReference(record, input.config, input.projectId) : null;
+    });
   }
-  bindExecutionWorkspace(
+  async bindExecutionWorkspace(
     record: AlertTroubleshooterRecord,
     cwd: string,
     context?: { config: AlertTroubleshooterConfig; projectId: string; workspaceId?: string },
-  ): AlertTroubleshooterRecord {
-    const entry = this.read().find((candidate) => candidate.record.recordId === record.recordId);
-    const workflow = record.extra?.paseoWorkflow as Record<string, unknown> | undefined;
-    const native = context && this.nativeReference(record, context.config, context.projectId);
-    if (native) {
-      if (native.workflow.resultDirectory)
-        return { ...record, extra: { ...record.extra, paseoWorkflow: native.workflow } };
-      const boundWorkflow = {
-        mode: "single",
-        cwd,
-        ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}),
-        resultDirectory: path.join(cwd, ".tmp", "bamboo-public-closed-loop", hash(record.recordId)),
-      };
-      const state = this.readState();
-      state.nativeReferences = state.nativeReferences.map((ref) =>
-        isDeepStrictEqual(ref, native) ? { ...ref, workflow: boundWorkflow } : ref,
+  ): Promise<AlertTroubleshooterRecord> {
+    return this.operations.run(async () => {
+      const entry = (await this.read()).find(
+        (candidate) => candidate.record.recordId === record.recordId,
       );
-      this.writeState(state);
-      return { ...record, extra: { ...record.extra, paseoWorkflow: boundWorkflow } };
-    }
-    if (!localRequest(record) && workflow?.legacyRecovery !== true) {
-      if (context) return this.recoverLegacy(record, context.config, context.projectId);
-      legacyPending(record.recordId);
-    }
-    if (workflow?.resultDirectory) return record;
-    if (!entry || !localRequest(record) || !workflow) {
-      if (context) return this.recoverLegacy(record, context.config, context.projectId);
-      legacyPending(record.recordId);
-    }
-    const bound: AlertTroubleshooterRecord = {
-      ...record,
-      extra: {
-        ...record.extra,
-        paseoWorkflow: {
-          mode: workflow?.mode ?? "single",
-          ...workflow,
+      const workflow = record.extra?.paseoWorkflow as Record<string, unknown> | undefined;
+      const native =
+        context && (await this.nativeReference(record, context.config, context.projectId));
+      if (native) {
+        if (native.workflow.resultDirectory)
+          return { ...record, extra: { ...record.extra, paseoWorkflow: native.workflow } };
+        const boundWorkflow = {
+          mode: "single",
           cwd,
-          ...(context?.workspaceId ? { workspaceId: context.workspaceId } : {}),
+          ...(context.workspaceId ? { workspaceId: context.workspaceId } : {}),
           resultDirectory: path.join(
             cwd,
             ".tmp",
             "bamboo-public-closed-loop",
             hash(record.recordId),
           ),
+        };
+        const state = await this.readState();
+        state.nativeReferences = state.nativeReferences.map((ref) =>
+          isDeepStrictEqual(ref, native) ? { ...ref, workflow: boundWorkflow } : ref,
+        );
+        await this.writeState(state);
+        return { ...record, extra: { ...record.extra, paseoWorkflow: boundWorkflow } };
+      }
+      if (!localRequest(record) && workflow?.legacyRecovery !== true) {
+        if (context) return await this.recoverLegacy(record, context.config, context.projectId);
+        legacyPending(record.recordId);
+      }
+      if (workflow?.resultDirectory) return record;
+      if (!entry || !localRequest(record) || !workflow) {
+        if (context) return await this.recoverLegacy(record, context.config, context.projectId);
+        legacyPending(record.recordId);
+      }
+      const bound: AlertTroubleshooterRecord = {
+        ...record,
+        extra: {
+          ...record.extra,
+          paseoWorkflow: {
+            mode: workflow?.mode ?? "single",
+            ...workflow,
+            cwd,
+            ...(context?.workspaceId ? { workspaceId: context.workspaceId } : {}),
+            resultDirectory: path.join(
+              cwd,
+              ".tmp",
+              "bamboo-public-closed-loop",
+              hash(record.recordId),
+            ),
+          },
         },
-      },
-    };
-    return this.save({ ...entry, record: { ...bound } });
+      };
+      return await this.save({ ...entry, record: { ...bound } });
+    });
   }
   resolveWorkspace(
     record: AlertTroubleshooterRecord,

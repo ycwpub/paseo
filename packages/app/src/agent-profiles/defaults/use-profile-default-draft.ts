@@ -26,7 +26,8 @@ function useDraftDefaultEntry(draft: AgentInputDraft, selectionKey: string) {
   if (entry.current.key !== selectionKey)
     entry.current = { key: selectionKey, fresh: null, overridden: false };
   if (entry.current.fresh === null && draft.isHydrated)
-    entry.current.fresh = draft.textSource.getSnapshot().length === 0 && draft.attachments.length === 0;
+    entry.current.fresh =
+      draft.textSource.getSnapshot().length === 0 && draft.attachments.length === 0;
   const [, changedSelection] = useState(0);
   const markUserSelection = useCallback(() => {
     entry.current.overridden = true;
@@ -89,7 +90,8 @@ export function useProfileDefaultAgentInputDraft(
   const waiting =
     open &&
     (entry.fresh === null ||
-      (visible && (seeded.isLoading || (providerOptions !== undefined && values !== appliedValues))));
+      (visible &&
+        (seeded.isLoading || (providerOptions !== undefined && values !== appliedValues))));
   return useMemo(() => {
     if (!draft.composerState) return { ...draft, isProfileDefaultLoading: false };
     const state = draft.composerState;

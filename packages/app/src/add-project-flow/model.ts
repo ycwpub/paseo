@@ -20,7 +20,12 @@ export interface GithubRepositoryChoice {
 }
 
 /** The three ways to add a project, in the order the segmented control and Mod+1/2/3 walk them. */
-export const ADD_PROJECT_TABS = ["existing", "clone", "new-folder", "directoryless-project"] as const;
+export const ADD_PROJECT_TABS = [
+  "existing",
+  "clone",
+  "new-folder",
+  "directoryless-project",
+] as const;
 export type AddProjectTab = (typeof ADD_PROJECT_TABS)[number];
 
 interface ListDraft {

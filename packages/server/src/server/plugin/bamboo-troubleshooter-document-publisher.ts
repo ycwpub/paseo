@@ -49,7 +49,7 @@ export interface BambooTroubleshooterPublisherDependencies {
 }
 
 export async function resolveBambooAlertRunnerPath(): Promise<string> {
-  return resolveCompatibleBambooRunnerPath();
+  return await resolveCompatibleBambooRunnerPath();
 }
 
 async function findMarkdownFile(cwd: string, resultId: string): Promise<string> {

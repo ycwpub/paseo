@@ -10,18 +10,28 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { McpStore } from "../mcp/mcp-store.js";
 import { SkillMaterializer } from "../skill/skill-materializer.js";
 import { SkillStore } from "../skill/skill-store.js";
 import { PluginService } from "./plugin-service.js";
+import * as pluginMarketplace from "./plugin-marketplace.js";
 import type { PluginAppState } from "@getpaseo/protocol/messages";
 import type { PluginAppRuntime } from "./plugin-app-runtime-types.js";
 import type {
   PluginHttpServiceBinding,
   PluginHttpServiceRuntime,
 } from "./plugin-http-runtime-types.js";
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
 
 function writePlugin(pluginRoot: string, version = "1.0.0"): void {
   mkdirSync(path.join(pluginRoot, ".codex-plugin"), { recursive: true });
@@ -65,7 +75,10 @@ function writePlugin(pluginRoot: string, version = "1.0.0"): void {
   writeFileSync(path.join(pluginRoot, "server.js"), "console.log('ok')\n", "utf8");
 }
 
-function createService(tempRoot: string, options: { bundledMarketplacePaths?: string[] } = {}) {
+async function createService(
+  tempRoot: string,
+  options: { bundledMarketplacePaths?: string[] } = {},
+) {
   const paseoHome = path.join(tempRoot, "paseo-home");
   const logger = createTestLogger();
   const skillStore = new SkillStore({ paseoHome, logger });
@@ -77,7 +90,7 @@ function createService(tempRoot: string, options: { bundledMarketplacePaths?: st
     mcpStore,
     bundledMarketplacePaths: options.bundledMarketplacePaths,
   });
-  service.initialize();
+  await service.initialize();
   return { paseoHome, service, skillStore, mcpStore, logger };
 }
 
@@ -143,12 +156,12 @@ function createPluginAppRuntime(): PluginAppRuntime {
     updatedAt: "2026-08-29T00:00:00.000Z",
   });
   return {
-    get: (pluginId, appId, projectId) => {
+    get: async (pluginId, appId, projectId) => {
       const state = states.get(key(pluginId, appId, projectId));
       if (!state) throw new Error("插件项目不存在");
       return state;
     },
-    configure: ({ pluginId, appId, projectId, defaultAgent }) => {
+    configure: async ({ pluginId, appId, projectId, defaultAgent }) => {
       const state =
         states.get(key(pluginId, appId, projectId)) ??
         createState(pluginId, appId, projectId, defaultAgent);
@@ -156,7 +169,7 @@ function createPluginAppRuntime(): PluginAppRuntime {
       states.set(key(pluginId, appId, projectId), updated);
       return updated;
     },
-    updateProject: (pluginId, appId, projectId, update) => {
+    updateProject: async (pluginId, appId, projectId, update) => {
       const current = states.get(key(pluginId, appId, projectId));
       if (!current) throw new Error("插件项目不存在");
       const updated = {
@@ -169,21 +182,22 @@ function createPluginAppRuntime(): PluginAppRuntime {
       states.set(key(pluginId, appId, projectId), updated);
       return updated;
     },
-    listProjects: (pluginId, appId) =>
+    listProjects: async (pluginId, appId) =>
       [...states.values()].filter((state) => state.pluginId === pluginId && state.appId === appId),
-    getHtmlPreview: () => null,
-    copyProject: () => {
+    getHtmlPreview: async () => null,
+    copyProject: async () => {
       throw new Error("unused");
     },
-    deleteProject: (pluginId, appId, projectId) => states.delete(key(pluginId, appId, projectId)),
+    deleteProject: async (pluginId, appId, projectId) =>
+      states.delete(key(pluginId, appId, projectId)),
     generate: async () => {
       throw new Error("unused");
     },
     submit: async () => {
       throw new Error("unused");
     },
-    getJob: () => null,
-    listJobs: () => [],
+    getJob: async () => null,
+    listJobs: async () => [],
     updateJob: async () => null,
     deleteJob: async () => false,
   };
@@ -201,15 +215,15 @@ describe("PluginService", () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-service-"));
     const pluginRoot = path.join(tempRoot, "plugin");
     writePlugin(pluginRoot);
-    const { paseoHome, service, skillStore, mcpStore, logger } = createService(tempRoot);
+    const { paseoHome, service, skillStore, mcpStore, logger } = await createService(tempRoot);
 
     const installed = await service.install({ type: "local", path: pluginRoot });
 
     expect(installed.plugin.installed).toBe(true);
     expect(installed.plugin.skills).toEqual(["review"]);
     expect(installed.plugin.mcpServers).toEqual(["docs"]);
-    const skill = skillStore.list()[0]!;
-    const mcpServer = mcpStore.list()[0]!;
+    const skill = (await skillStore.list())[0]!;
+    const mcpServer = (await mcpStore.list())[0]!;
     expect(skill.pluginId).toBe("demo-plugin");
     expect(mcpServer.pluginId).toBe("demo-plugin");
     expect(mcpServer.transport).toMatchObject({
@@ -230,7 +244,7 @@ describe("PluginService", () => {
       logger,
       targetDirs: [targetDir],
     });
-    materializer.sync(skillStore.list());
+    await materializer.sync(await skillStore.list());
     const materializedTarget = path.resolve(
       targetDir,
       readlinkSync(path.join(targetDir, "review")),
@@ -240,17 +254,17 @@ describe("PluginService", () => {
     );
 
     await service.setEnabled("demo-plugin", false);
-    expect(skillStore.list()[0]?.enabled).toBe(false);
-    expect(mcpStore.list()[0]?.enabled).toBe(false);
+    expect((await skillStore.list())[0]?.enabled).toBe(false);
+    expect((await mcpStore.list())[0]?.enabled).toBe(false);
     await service.setEnabled("demo-plugin", true);
-    expect(skillStore.list()[0]?.enabled).toBe(true);
-    expect(mcpStore.list()[0]?.enabled).toBe(true);
+    expect((await skillStore.list())[0]?.enabled).toBe(true);
+    expect((await mcpStore.list())[0]?.enabled).toBe(true);
 
     const cachePath = path.dirname(path.dirname(skill.path!));
     expect(existsSync(cachePath)).toBe(true);
     expect((await service.uninstall("demo-plugin")).ok).toBe(true);
-    expect(skillStore.list()).toEqual([]);
-    expect(mcpStore.list()).toEqual([]);
+    expect(await skillStore.list()).toEqual([]);
+    expect(await mcpStore.list()).toEqual([]);
     expect(existsSync(cachePath)).toBe(false);
     expect(existsSync(path.join(paseoHome, "plugins", "data", "demo-plugin"))).toBe(true);
   });
@@ -277,9 +291,9 @@ describe("PluginService", () => {
       }),
       "utf8",
     );
-    const { service } = createService(tempRoot);
+    const { service } = await createService(tempRoot);
 
-    const added = service.addMarketplace(marketplaceRoot);
+    const added = await service.addMarketplace(marketplaceRoot);
     const available = added.state.plugins.find(
       (plugin) => plugin.marketplaceId === added.marketplace.id,
     );
@@ -302,6 +316,62 @@ describe("PluginService", () => {
     });
   });
 
+  it("serializes a delayed refresh before marketplace removal without restoring stale catalog", async () => {
+    tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-refresh-race-"));
+    const marketplaceRoot = path.join(tempRoot, "marketplace");
+    writeMarketplace(marketplaceRoot);
+    writePlugin(path.join(marketplaceRoot, "plugins", "demo-plugin"));
+    const { paseoHome, service } = await createService(tempRoot);
+    const added = await service.addMarketplace(marketplaceRoot);
+    const reached = deferred();
+    const release = deferred();
+    const loadMarketplace = pluginMarketplace.loadPluginMarketplace;
+    let delayed = false;
+    const loader = vi
+      .spyOn(pluginMarketplace, "loadPluginMarketplace")
+      .mockImplementation(async (candidate) => {
+        const loaded = await loadMarketplace(candidate);
+        if (loaded.id === added.marketplace.id && !delayed) {
+          delayed = true;
+          reached.resolve();
+          await release.promise;
+        }
+        return loaded;
+      });
+    const order: string[] = [];
+    const refreshing = service.refresh().then((state) => {
+      order.push("refresh");
+      return state;
+    });
+    await reached.promise;
+    const removing = service.removeMarketplace(added.marketplace.id).then((result) => {
+      order.push("remove");
+      return result;
+    });
+    try {
+      // Broken refresh completes after removal; a queued refresh must be released first.
+      await Promise.race([removing, delay(100)]);
+    } finally {
+      release.resolve();
+      await refreshing;
+      await removing;
+      loader.mockRestore();
+    }
+    const removed = await removing;
+    const state = await service.getState();
+    expect(removed.ok).toBe(true);
+    expect(removed.state.marketplaces.some((entry) => entry.id === added.marketplace.id)).toBe(
+      false,
+    );
+    expect(state.marketplaces.some((entry) => entry.id === added.marketplace.id)).toBe(false);
+    expect(state.plugins.some((entry) => entry.marketplaceId === added.marketplace.id)).toBe(false);
+    const catalog = JSON.parse(
+      readFileSync(path.join(paseoHome, "plugins", "catalog.json"), "utf8"),
+    ) as { marketplaces: Array<{ id: string }> };
+    expect(catalog.marketplaces.some((entry) => entry.id === added.marketplace.id)).toBe(false);
+    expect(order).toEqual(["refresh", "remove"]);
+  });
+
   it("synchronizes an installed bundled plugin when the packaged version changes", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-bundled-update-"));
     const marketplaceRoot = path.join(tempRoot, "marketplace");
@@ -310,8 +380,8 @@ describe("PluginService", () => {
     writePlugin(pluginRoot, "1.0.0");
     writeFileSync(path.join(pluginRoot, "version.txt"), "old", "utf8");
 
-    const first = createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
-    const marketplaceId = first.service.getState().marketplaces[0]!.id;
+    const first = await createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
+    const marketplaceId = (await first.service.getState()).marketplaces[0]!.id;
     await first.service.install({
       type: "marketplace",
       marketplaceId,
@@ -321,10 +391,10 @@ describe("PluginService", () => {
     writePlugin(pluginRoot, "1.0.1");
     writeFileSync(path.join(pluginRoot, "version.txt"), "new", "utf8");
 
-    const second = createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
-    const installed = second.service
-      .getState()
-      .plugins.find((plugin) => plugin.pluginId === "demo-plugin");
+    const second = await createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
+    const installed = (await second.service.getState()).plugins.find(
+      (plugin) => plugin.pluginId === "demo-plugin",
+    );
 
     expect(installed).toMatchObject({
       installed: true,
@@ -332,9 +402,9 @@ describe("PluginService", () => {
       updateAvailable: false,
     });
     expect(installed?.sourcePath).toBe(realpathSync(pluginRoot));
-    const installedSkill = second.skillStore
-      .list()
-      .find((skill) => skill.pluginId === "demo-plugin");
+    const installedSkill = (await second.skillStore.list()).find(
+      (skill) => skill.pluginId === "demo-plugin",
+    );
     expect(installedSkill?.path).toBeDefined();
     const cacheRoot = path.dirname(path.dirname(path.dirname(installedSkill!.path!)));
     expect(readFileSync(path.join(cacheRoot, "version.txt"), "utf8")).toBe("new");
@@ -347,22 +417,22 @@ describe("PluginService", () => {
     const marketplaceFile = writeMarketplace(marketplaceRoot);
     writePlugin(pluginRoot, "1.0.0");
 
-    const first = createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
-    const marketplaceId = first.service.getState().marketplaces[0]!.id;
+    const first = await createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
+    const marketplaceId = (await first.service.getState()).marketplaces[0]!.id;
     await first.service.install({
       type: "marketplace",
       marketplaceId,
       pluginName: "demo-plugin",
     });
-    expect(() => first.service.resolveAppContext("demo-plugin", "service-console")).toThrow(
+    await expect(first.service.resolveAppContext("demo-plugin", "service-console")).rejects.toThrow(
       "Plugin app is not declared",
     );
 
     declarePluginApp(pluginRoot);
-    const second = createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
+    const second = await createService(tempRoot, { bundledMarketplacePaths: [marketplaceFile] });
 
     expect(
-      second.service.resolveAppContext("demo-plugin", "service-console").definition,
+      (await second.service.resolveAppContext("demo-plugin", "service-console")).definition,
     ).toMatchObject({
       id: "service-console",
       category: "Infrastructure",
@@ -390,7 +460,7 @@ describe("PluginService", () => {
       }),
       "utf8",
     );
-    const { service } = createService(tempRoot);
+    const { service } = await createService(tempRoot);
     let activeBindings: PluginHttpServiceBinding[] = [];
     const runtime: PluginHttpServiceRuntime = {
       reconcile: async (bindings) => {
@@ -417,8 +487,8 @@ describe("PluginService", () => {
       submit: async () => {
         throw new Error("unused");
       },
-      getJob: () => null,
-      listJobs: () => [],
+      getJob: async () => null,
+      listJobs: async () => [],
       updateJob: async () => null,
       deleteJob: async () => false,
       stop: async () => undefined,
@@ -440,29 +510,29 @@ describe("PluginService", () => {
 
   it("binds exactly one plugin project and exposes it to Project agents", async () => {
     tempRoot = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-project-service-"));
-    const { service } = createService(tempRoot);
-    service.attachAppRuntime(createPluginAppRuntime());
+    const { service } = await createService(tempRoot);
+    await service.attachAppRuntime(createPluginAppRuntime());
 
-    service.configureApp("web-app", "main", "prj_1", {
+    await service.configureApp("web-app", "main", "prj_1", {
       provider: "codex",
       model: "gpt-5.6",
     });
 
-    expect(() =>
+    await expect(
       service.configureApp("byte-reconciliation", "main", "prj_1", {
         provider: "codex",
         model: "gpt-5.6",
       }),
-    ).toThrow("一个 Project 只能绑定一个插件项目");
+    ).rejects.toThrow("一个 Project 只能绑定一个插件项目");
 
-    expect(service.getPluginProjectForProject("prj_1")).toMatchObject({
+    expect(await service.getPluginProjectForProject("prj_1")).toMatchObject({
       projectId: "prj_1",
       pluginId: "web-app",
       name: "web-app-main",
       knowledge: "",
       data: {},
     });
-    expect(service.buildProjectAgentContext("prj_1")).toContain("get_plugin_project");
+    expect(await service.buildProjectAgentContext("prj_1")).toContain("get_plugin_project");
 
     await expect(
       service.updatePluginProjectForProject("prj_1", {
@@ -476,12 +546,12 @@ describe("PluginService", () => {
       data: { owner: "settlement" },
     });
 
-    expect(service.deleteAppProject("web-app", "main", "prj_1")).toBe(true);
-    expect(() =>
+    expect(await service.deleteAppProject("web-app", "main", "prj_1")).toBe(true);
+    await expect(
       service.configureApp("byte-reconciliation", "main", "prj_1", {
         provider: "codex",
         model: "gpt-5.6",
       }),
-    ).not.toThrow();
+    ).resolves.toMatchObject({ projectId: "prj_1" });
   });
 });

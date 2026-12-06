@@ -16,7 +16,7 @@ describe("current prompt visibility during timeline bootstrap", () => {
     const currentReasoning: StreamItem = {
       kind: "thought",
       id: "current-reasoning",
-      timelineCursor: { epoch: "epoch-1", seq: 102 , anchorSeq: 102},
+      timelineCursor: { epoch: "epoch-1", seq: 102, anchorSeq: 102 },
       text: "正在分析",
       status: "loading",
       timestamp: new Date("2026-09-06T12:05:09.000Z"),
@@ -84,7 +84,7 @@ describe("current prompt visibility during timeline bootstrap", () => {
       clientMessageId: "current-prompt-client",
       messageId: "current-prompt-provider",
       turnId: "current-turn",
-      timelineCursor: { epoch: "epoch-1", seq: 101 , anchorSeq: 101},
+      timelineCursor: { epoch: "epoch-1", seq: 101, anchorSeq: 101 },
       text: "当前发送的问题",
       timestamp: new Date("2026-09-06T12:05:08.248Z"),
     });
@@ -92,7 +92,7 @@ describe("current prompt visibility during timeline bootstrap", () => {
       kind: "thought",
       id: "current-reasoning",
       turnId: "current-turn",
-      timelineCursor: { epoch: "epoch-1", seq: 102 , anchorSeq: 102},
+      timelineCursor: { epoch: "epoch-1", seq: 102, anchorSeq: 102 },
       text: "正在分析",
       status: "loading",
       timestamp: new Date("2026-09-06T12:05:09.000Z"),

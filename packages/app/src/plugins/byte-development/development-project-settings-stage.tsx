@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { DEVELOPMENT_PROJECT_SETTINGS_STAGE } from "./development-project-settings-stage-model";
 
@@ -24,7 +25,8 @@ export function DevelopmentProjectSettingsStage({
   );
 
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityLabel="打开 Project 设置"
       accessibilityHint={DEVELOPMENT_PROJECT_SETTINGS_STAGE.description}
@@ -41,11 +43,12 @@ export function DevelopmentProjectSettingsStage({
           {disabled ? "当前流程未关联 Project" : DEVELOPMENT_PROJECT_SETTINGS_STAGE.description}
         </Text>
       </View>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   stageItem: {
     minWidth: 130,
     flexGrow: 1,

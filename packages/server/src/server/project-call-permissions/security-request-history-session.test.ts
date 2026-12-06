@@ -253,9 +253,9 @@ describe("SecurityRequestHistorySession", () => {
       },
     });
     expect(
-      historyStore
-        .list({ scope: "global", kind: "tool_audit" })
-        .records.map((record) => record.projectId),
+      (await historyStore.list({ scope: "global", kind: "tool_audit" })).records.map(
+        (record) => record.projectId,
+      ),
     ).toEqual(["prj_2"]);
   });
 });

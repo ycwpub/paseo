@@ -11,7 +11,7 @@ describe("LarkChannelStore", () => {
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-lark-channel-"));
-    store = new LarkChannelStore({ paseoHome, logger: pino({ level: "silent" }) });
+    store = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
   });
 
   afterEach(async () => {
@@ -19,7 +19,7 @@ describe("LarkChannelStore", () => {
   });
 
   test("persists secrets but returns only redacted status", async () => {
-    store.configure({
+    await store.configure({
       appId: "cli_test",
       appSecret: "secret",
       encryptKey: "encrypt",
@@ -75,17 +75,17 @@ describe("LarkChannelStore", () => {
     expect(raw).toContain("ou_alice");
   });
 
-  test("omitted secret fields preserve existing values", () => {
-    store.configure({ appId: "cli_test", appSecret: "secret" });
-    store.configure({ appId: "cli_next" });
+  test("omitted secret fields preserve existing values", async () => {
+    await store.configure({ appId: "cli_test", appSecret: "secret" });
+    await store.configure({ appId: "cli_next" });
 
     const payload = store.getPayload();
     expect(payload.bots[0]?.config.appId).toBe("cli_next");
     expect(payload.bots[0]?.config.appSecret).toBe("secret");
   });
 
-  test("requires an Open ID when substitute mode is enabled", () => {
-    expect(() =>
+  test("requires an Open ID when substitute mode is enabled", async () => {
+    await expect(
       store.configure({
         substitute: {
           enabled: true,
@@ -93,11 +93,11 @@ describe("LarkChannelStore", () => {
           name: "Alice",
         },
       }),
-    ).toThrow("Substitute Open ID is required");
+    ).rejects.toThrow("Substitute Open ID is required");
   });
 
-  test("persists a team target", () => {
-    store.configure({
+  test("persists a team target", async () => {
+    await store.configure({
       target: {
         kind: "team",
         teamId: "team-delivery",
@@ -122,9 +122,9 @@ describe("LarkChannelStore", () => {
     });
   });
 
-  test("approves and revokes pending pairings", () => {
-    const bot = store.configure({ name: "Support bot" });
-    const pairing = store.upsertPendingPairing(bot.id, {
+  test("approves and revokes pending pairings", async () => {
+    const bot = await store.configure({ name: "Support bot" });
+    const pairing = await store.upsertPendingPairing(bot.id, {
       openId: "ou_1",
       unionId: null,
       chatId: "oc_1",
@@ -133,18 +133,18 @@ describe("LarkChannelStore", () => {
       expiresAt: "2026-01-01T00:15:00.000Z",
     });
 
-    const user = store.approvePairing(bot.id, pairing.code, "2026-01-01T00:01:00.000Z");
+    const user = await store.approvePairing(bot.id, pairing.code, "2026-01-01T00:01:00.000Z");
     expect(user?.displayName).toBe("Alice");
     expect(store.getStatus().pendingPairings).toEqual([]);
     expect(store.getStatus().authorizedUsers).toHaveLength(1);
 
-    expect(store.revokeUser(bot.id, user!.id)).toBe(true);
+    expect(await store.revokeUser(bot.id, user!.id)).toBe(true);
     expect(store.getStatus().authorizedUsers).toEqual([]);
   });
 
-  test("finds the authorized human for a bot turn in the same chat", () => {
-    const bot = store.configure({ name: "Support bot" });
-    const pairing = store.upsertPendingPairing(bot.id, {
+  test("finds the authorized human for a bot turn in the same chat", async () => {
+    const bot = await store.configure({ name: "Support bot" });
+    const pairing = await store.upsertPendingPairing(bot.id, {
       openId: "ou_alice",
       unionId: "on_alice",
       chatId: "oc_team",
@@ -152,15 +152,15 @@ describe("LarkChannelStore", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
       expiresAt: "2026-01-01T00:15:00.000Z",
     });
-    const user = store.approvePairing(bot.id, pairing.code, "2026-01-01T00:01:00.000Z");
+    const user = await store.approvePairing(bot.id, pairing.code, "2026-01-01T00:01:00.000Z");
 
     expect(store.findAuthorizedUserByChat(bot.id, "oc_team")).toEqual(user);
     expect(store.findAuthorizedUserByChat(bot.id, "oc_other")).toBeNull();
   });
 
-  test("records conversations by Lark thread", () => {
-    const bot = store.configure({ name: "Support bot" });
-    store.recordThreadConversation(bot.id, {
+  test("records conversations by Lark thread", async () => {
+    const bot = await store.configure({ name: "Support bot" });
+    await store.recordThreadConversation(bot.id, {
       chatId: "oc_1",
       threadId: "om_thread_1",
       rootMessageId: "om_root_1",
@@ -176,7 +176,7 @@ describe("LarkChannelStore", () => {
       lastOutboundAt: null,
     });
 
-    store.markConversationOutbound(
+    await store.markConversationOutbound(
       bot.id,
       "agent-1",
       "oc_1",
@@ -189,28 +189,34 @@ describe("LarkChannelStore", () => {
     );
   });
 
-  test("persists claimed incoming events across store restarts", () => {
-    const bot = store.configure({ name: "Support bot" });
+  test("persists claimed incoming events across store restarts", async () => {
+    const bot = await store.configure({ name: "Support bot" });
 
-    expect(store.claimIncomingEvent(bot.id, "om_message_1", "2026-01-01T00:00:00.000Z")).toBe(true);
+    expect(await store.claimIncomingEvent(bot.id, "om_message_1", "2026-01-01T00:00:00.000Z")).toBe(
+      true,
+    );
 
-    const restartedStore = new LarkChannelStore({
+    const restartedStore = await LarkChannelStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
     expect(
-      restartedStore.claimIncomingEvent(bot.id, "om_message_1", "2026-01-01T00:01:00.000Z"),
+      await restartedStore.claimIncomingEvent(bot.id, "om_message_1", "2026-01-01T00:01:00.000Z"),
     ).toBe(false);
     expect(
-      restartedStore.claimIncomingEvent(bot.id, "om_message_2", "2026-01-01T00:01:00.000Z"),
+      await restartedStore.claimIncomingEvent(bot.id, "om_message_2", "2026-01-01T00:01:00.000Z"),
     ).toBe(true);
   });
 
-  test("allows a claimed incoming event again after retention expires", () => {
-    const bot = store.configure({ name: "Support bot" });
+  test("allows a claimed incoming event again after retention expires", async () => {
+    const bot = await store.configure({ name: "Support bot" });
 
-    expect(store.claimIncomingEvent(bot.id, "om_message_1", "2026-01-01T00:00:00.000Z")).toBe(true);
-    expect(store.claimIncomingEvent(bot.id, "om_message_1", "2026-01-09T00:00:00.000Z")).toBe(true);
+    expect(await store.claimIncomingEvent(bot.id, "om_message_1", "2026-01-01T00:00:00.000Z")).toBe(
+      true,
+    );
+    expect(await store.claimIncomingEvent(bot.id, "om_message_1", "2026-01-09T00:00:00.000Z")).toBe(
+      true,
+    );
   });
 
   test("migrates version 3 stores with an empty processed event history", async () => {
@@ -248,7 +254,7 @@ describe("LarkChannelStore", () => {
       }),
     );
 
-    const migratedStore = new LarkChannelStore({
+    const migratedStore = await LarkChannelStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
@@ -270,7 +276,7 @@ describe("LarkChannelStore", () => {
       ],
     });
     expect(
-      migratedStore.claimIncomingEvent("bot-1", "om_message_1", "2026-01-01T00:00:00.000Z"),
+      await migratedStore.claimIncomingEvent("bot-1", "om_message_1", "2026-01-01T00:00:00.000Z"),
     ).toBe(true);
   });
 
@@ -315,7 +321,7 @@ describe("LarkChannelStore", () => {
       }),
     );
 
-    const migratedStore = new LarkChannelStore({
+    const migratedStore = await LarkChannelStore.open({
       paseoHome,
       logger: pino({ level: "silent" }),
     });
@@ -341,14 +347,14 @@ describe("LarkChannelStore", () => {
     });
   });
 
-  test("stores multiple bot configurations independently", () => {
-    const first = store.configure({
+  test("stores multiple bot configurations independently", async () => {
+    const first = await store.configure({
       createNew: true,
       name: "Settlement bot",
       appId: "cli_settle",
       appSecret: "secret-1",
     });
-    const second = store.configure({
+    const second = await store.configure({
       createNew: true,
       name: "Ops bot",
       appId: "cli_ops",
@@ -359,7 +365,7 @@ describe("LarkChannelStore", () => {
     expect(store.getStatus().activeBotId).toBe(second.id);
     expect(store.getStatus().bots.map((bot) => bot.appId)).toEqual(["cli_settle", "cli_ops"]);
 
-    store.configure({ botId: first.id, name: "Settlement bot v2", appId: "cli_settle_v2" });
+    await store.configure({ botId: first.id, name: "Settlement bot v2", appId: "cli_settle_v2" });
     const status = store.getStatus();
     expect(status.activeBotId).toBe(first.id);
     expect(status.bots.find((bot) => bot.id === first.id)).toMatchObject({
@@ -372,7 +378,7 @@ describe("LarkChannelStore", () => {
       appId: "cli_ops",
     });
 
-    expect(store.deleteBot(first.id)).toBe(true);
+    expect(await store.deleteBot(first.id)).toBe(true);
     expect(store.getStatus().bots.map((bot) => bot.id)).toEqual([second.id]);
   });
 });

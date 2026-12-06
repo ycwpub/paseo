@@ -4,8 +4,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 
-function createStore() {
-  return new LarkSubstituteTaskStore(mkdtempSync(path.join(os.tmpdir(), "paseo-sub-task-")));
+async function createStore() {
+  return await LarkSubstituteTaskStore.open(mkdtempSync(path.join(os.tmpdir(), "paseo-sub-task-")));
 }
 
 const input = {
@@ -23,41 +23,46 @@ const input = {
 };
 
 describe("LarkSubstituteTaskStore", () => {
-  it("persists original message JSON across reload and replaces it when pending messages coalesce", () => {
+  it("persists original message JSON across reload and replaces it when pending messages coalesce", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-raw-"));
-    const store = new LarkSubstituteTaskStore(home);
+    const store = await LarkSubstituteTaskStore.open(home);
     const rawMessage = {
       message_id: "om_1",
       content: '{"elements":[{"value":{"result_id":123}}]}',
     };
-    const task = store.enqueue({ ...input, rawMessage }, "2026-09-07T06:00:00.000Z");
-    expect(new LarkSubstituteTaskStore(home).get(task.id)?.rawMessage).toEqual(rawMessage);
+    const task = await store.enqueue({ ...input, rawMessage }, "2026-09-07T06:00:00.000Z");
+    expect((await LarkSubstituteTaskStore.open(home)).get(task.id)?.rawMessage).toEqual(rawMessage);
     const nextRaw = { message_id: "om_2", content: '{"text":"next"}' };
     expect(
-      store.enqueue(
-        { ...input, messageId: "om_2", rawMessage: nextRaw },
-        "2026-09-07T06:01:00.000Z",
+      (
+        await store.enqueue(
+          { ...input, messageId: "om_2", rawMessage: nextRaw },
+          "2026-09-07T06:01:00.000Z",
+        )
       ).rawMessage,
     ).toEqual(nextRaw);
-    const withoutRaw = store.enqueue({ ...input, messageId: "om_3" }, "2026-09-07T06:02:00.000Z");
+    const withoutRaw = await store.enqueue(
+      { ...input, messageId: "om_3" },
+      "2026-09-07T06:02:00.000Z",
+    );
     expect(withoutRaw.id).toBe(task.id);
     expect(withoutRaw.rawMessage).toBeNull();
-    expect(new LarkSubstituteTaskStore(home).get(task.id)?.rawMessage).toBeNull();
+    expect((await LarkSubstituteTaskStore.open(home)).get(task.id)?.rawMessage).toBeNull();
   });
 
-  it("retains same-message failure JSON but clears it when another failure replaces the message", () => {
-    const store = createStore();
+  it("retains same-message failure JSON but clears it when another failure replaces the message", async () => {
+    const store = await createStore();
     const rawMessage = { message_id: "om_1", content: '{"text":"first"}' };
     const failureInput = { ...input, stage: "processing" as const, error: "failed" };
-    const failure = store.recordOperationalFailure(
+    const failure = await store.recordOperationalFailure(
       { ...failureInput, rawMessage },
       "2026-09-07T06:00:00.000Z",
     );
     expect(failure.rawMessage).toEqual(rawMessage);
     expect(
-      store.recordOperationalFailure(failureInput, "2026-09-07T06:01:00.000Z").rawMessage,
+      (await store.recordOperationalFailure(failureInput, "2026-09-07T06:01:00.000Z")).rawMessage,
     ).toEqual(rawMessage);
-    const replacement = store.recordOperationalFailure(
+    const replacement = await store.recordOperationalFailure(
       { ...failureInput, messageId: "om_2" },
       "2026-09-07T06:02:00.000Z",
     );
@@ -65,47 +70,47 @@ describe("LarkSubstituteTaskStore", () => {
     expect(replacement.rawMessage).toBeNull();
   });
 
-  it("persists delivery identity with the task and removes it when the task is deleted", () => {
+  it("persists delivery identity with the task and removes it when the task is deleted", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-authority-"));
-    const store = new LarkSubstituteTaskStore(home);
-    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    store.bindDeliveryAuthority(task.id, task.messageId, { appId: "app-a", openId: "ou-a" });
-    const restarted = new LarkSubstituteTaskStore(home);
+    const store = await LarkSubstituteTaskStore.open(home);
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.bindDeliveryAuthority(task.id, task.messageId, { appId: "app-a", openId: "ou-a" });
+    const restarted = await LarkSubstituteTaskStore.open(home);
     expect(restarted.getDeliveryAuthority(task.id)).toEqual({ appId: "app-a", openId: "ou-a" });
-    restarted.deleteMany([task.id]);
+    await restarted.deleteMany([task.id]);
     expect(restarted.getDeliveryAuthority(task.id)).toBeNull();
-    expect(new LarkSubstituteTaskStore(home).getDeliveryAuthority(task.id)).toBeNull();
+    expect((await LarkSubstituteTaskStore.open(home)).getDeliveryAuthority(task.id)).toBeNull();
   });
 
-  it("never applies an earlier message's delivery identity to a coalesced replacement", () => {
-    const store = createStore();
-    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    store.bindDeliveryAuthority(task.id, task.messageId, { appId: "app-a", openId: "ou-a" });
-    store.enqueue({ ...input, messageId: "om_2" }, "2026-09-07T06:01:00.000Z");
+  it("never applies an earlier message's delivery identity to a coalesced replacement", async () => {
+    const store = await createStore();
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.bindDeliveryAuthority(task.id, task.messageId, { appId: "app-a", openId: "ou-a" });
+    await store.enqueue({ ...input, messageId: "om_2" }, "2026-09-07T06:01:00.000Z");
     expect(store.getDeliveryAuthority(task.id)).toBeNull();
-    expect(() =>
+    await expect(
       store.bindDeliveryAuthority(task.id, "om_1", { appId: "app-a", openId: "ou-a" }),
-    ).toThrow();
-    store.bindDeliveryAuthority(task.id, "om_2", { appId: "app-a", openId: "ou-b" });
+    ).rejects.toThrow();
+    await store.bindDeliveryAuthority(task.id, "om_2", { appId: "app-a", openId: "ou-b" });
     expect(store.getDeliveryAuthority(task.id)?.openId).toBe("ou-b");
   });
 
-  it("keeps the existing restart failure behavior for delayed live private tasks", () => {
+  it("keeps the existing restart failure behavior for delayed live private tasks", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-private-restart-"));
-    const store = new LarkSubstituteTaskStore(home);
-    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    store.bindDeliveryAuthority(task.id, task.messageId, {
+    const store = await LarkSubstituteTaskStore.open(home);
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.bindDeliveryAuthority(task.id, task.messageId, {
       appId: "app-a",
       openId: "ou-a",
       chatType: "p2p",
     });
-    expect(new LarkSubstituteTaskStore(home).get(task.id)?.status).toBe("failed");
+    expect((await LarkSubstituteTaskStore.open(home)).get(task.id)?.status).toBe("failed");
   });
-  it("retains delayed group listener tasks across restart without resetting the deadline", () => {
+  it("retains delayed group listener tasks across restart without resetting the deadline", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-pending-restart-"));
-    const store = new LarkSubstituteTaskStore(home);
-    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    const restarted = new LarkSubstituteTaskStore(home);
+    const store = await LarkSubstituteTaskStore.open(home);
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const restarted = await LarkSubstituteTaskStore.open(home);
     expect(restarted.get(task.id)).toMatchObject({
       status: "pending",
       scheduledAt: input.scheduledAt,
@@ -116,10 +121,10 @@ describe("LarkSubstituteTaskStore", () => {
     );
     expect(persisted.tasks[0].status).toBe("pending");
   });
-  it("updates the pending task when a newer matched message arrives in the same group", () => {
-    const store = createStore();
-    const first = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    const updated = store.enqueue(
+  it("updates the pending task when a newer matched message arrives in the same group", async () => {
+    const store = await createStore();
+    const first = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const updated = await store.enqueue(
       { ...input, messageId: "om_2", content: "最新问题" },
       "2026-09-07T06:01:00.000Z",
     );
@@ -129,53 +134,57 @@ describe("LarkSubstituteTaskStore", () => {
     expect(updated).toMatchObject({ messageId: "om_2", content: "最新问题" });
   });
 
-  it("pauses only pending tasks and deletes selected tasks in one operation", () => {
-    const store = createStore();
-    const pending = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    const running = store.enqueue(
+  it("pauses only pending tasks and deletes selected tasks in one operation", async () => {
+    const store = await createStore();
+    const pending = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const running = await store.enqueue(
       { ...input, chatId: "oc_other", messageId: "om_2" },
       "2026-09-07T06:01:00.000Z",
     );
-    store.markRunning(running.id, "2026-09-07T06:02:00.000Z");
+    await store.markRunning(running.id, "2026-09-07T06:02:00.000Z");
 
-    expect(store.pause([pending.id, running.id], "2026-09-07T06:03:00.000Z")).toEqual([pending.id]);
+    expect(await store.pause([pending.id, running.id], "2026-09-07T06:03:00.000Z")).toEqual([
+      pending.id,
+    ]);
     expect(store.get(pending.id)?.status).toBe("paused");
     expect(store.get(running.id)?.status).toBe("running");
-    expect(store.deleteMany([pending.id, running.id])).toEqual([pending.id, running.id]);
+    expect(await store.deleteMany([pending.id, running.id])).toEqual([pending.id, running.id]);
     expect(store.list()).toEqual([]);
   });
 
-  it("pauses pending tasks when their substitute mode is updated or disabled", () => {
-    const store = createStore();
-    const first = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    const second = store.enqueue(
+  it("pauses pending tasks when their substitute mode is updated or disabled", async () => {
+    const store = await createStore();
+    const first = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const second = await store.enqueue(
       { ...input, modeId: "mode_2", chatId: "oc_other", messageId: "om_2" },
       "2026-09-07T06:01:00.000Z",
     );
 
-    expect(store.pausePendingForMode("mode_1", "2026-09-07T06:02:00.000Z")).toEqual([first.id]);
+    expect(await store.pausePendingForMode("mode_1", "2026-09-07T06:02:00.000Z")).toEqual([
+      first.id,
+    ]);
     expect(store.get(first.id)?.status).toBe("paused");
     expect(store.get(second.id)?.status).toBe("pending");
   });
 
-  it("resets only failed tasks for manual retry", () => {
-    const store = createStore();
-    const failed = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    store.markCompleted(
+  it("resets only failed tasks for manual retry", async () => {
+    const store = await createStore();
+    const failed = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.markCompleted(
       failed.id,
       "failed",
       "2026-09-07T06:01:00.000Z",
       "读取群消息失败",
       "group_scan",
     );
-    const completed = store.enqueue(
+    const completed = await store.enqueue(
       { ...input, chatId: "oc_other", messageId: "om_2" },
       "2026-09-07T06:02:00.000Z",
     );
-    store.markCompleted(completed.id, "completed", "2026-09-07T06:03:00.000Z");
+    await store.markCompleted(completed.id, "completed", "2026-09-07T06:03:00.000Z");
 
     expect(
-      store.resetFailedForRetry([failed.id, completed.id], "2026-09-07T06:04:00.000Z"),
+      await store.resetFailedForRetry([failed.id, completed.id], "2026-09-07T06:04:00.000Z"),
     ).toEqual([failed.id]);
     expect(store.get(failed.id)).toMatchObject({
       status: "pending",
@@ -190,9 +199,9 @@ describe("LarkSubstituteTaskStore", () => {
     expect(store.get(completed.id)?.status).toBe("completed");
   });
 
-  it("records private-message scan failures as failed tasks", () => {
-    const store = createStore();
-    const task = store.recordPrivateScanFailure(
+  it("records private-message scan failures as failed tasks", async () => {
+    const store = await createStore();
+    const task = await store.recordPrivateScanFailure(
       { modeId: "mode_1", modeName: "测试替身", botId: "bot_1" },
       "2026-09-07T06:05:00.000Z",
       "飞书用户 OAuth 缺少 im:message:readonly 权限",
@@ -207,7 +216,7 @@ describe("LarkSubstituteTaskStore", () => {
       error: "飞书用户 OAuth 缺少 im:message:readonly 权限",
     });
 
-    const updated = store.recordPrivateScanFailure(
+    const updated = await store.recordPrivateScanFailure(
       { modeId: "mode_1", modeName: "测试替身", botId: "bot_1" },
       "2026-09-07T06:35:00.000Z",
       "用户授权已过期，请重新授权",
@@ -220,9 +229,9 @@ describe("LarkSubstituteTaskStore", () => {
     });
   });
 
-  it("records and deduplicates operational failures while preserving message tasks", () => {
-    const store = createStore();
-    const task = store.recordOperationalFailure(
+  it("records and deduplicates operational failures while preserving message tasks", async () => {
+    const store = await createStore();
+    const task = await store.recordOperationalFailure(
       {
         modeId: "mode_1",
         modeName: "测试替身",
@@ -235,7 +244,7 @@ describe("LarkSubstituteTaskStore", () => {
       },
       "2026-09-07T06:05:00.000Z",
     );
-    const updated = store.recordOperationalFailure(
+    const updated = await store.recordOperationalFailure(
       {
         modeId: "mode_1",
         modeName: "测试替身",
@@ -257,8 +266,8 @@ describe("LarkSubstituteTaskStore", () => {
     });
     expect(store.list()).toHaveLength(1);
 
-    const messageTask = store.enqueue(input, "2026-09-07T07:00:00.000Z");
-    const failedMessageTask = store.recordOperationalFailure(
+    const messageTask = await store.enqueue(input, "2026-09-07T07:00:00.000Z");
+    const failedMessageTask = await store.recordOperationalFailure(
       {
         ...input,
         stage: "listener",
@@ -274,13 +283,13 @@ describe("LarkSubstituteTaskStore", () => {
     });
   });
 
-  it("marks unfinished tasks failed after a daemon restart", () => {
+  it("marks unfinished tasks failed after a daemon restart", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-task-restart-"));
-    const store = new LarkSubstituteTaskStore(home);
-    const task = store.enqueue(input, "2026-09-07T06:00:00.000Z");
-    store.markRunning(task.id, "2026-09-07T06:01:00.000Z");
+    const store = await LarkSubstituteTaskStore.open(home);
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.markRunning(task.id, "2026-09-07T06:01:00.000Z");
 
-    const restarted = new LarkSubstituteTaskStore(home);
+    const restarted = await LarkSubstituteTaskStore.open(home);
     expect(restarted.get(task.id)).toMatchObject({
       status: "failed",
       failureStage: "processing",

@@ -31,7 +31,7 @@ import {
 } from "./session-stream-reducers";
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
 import { restoreCachedTimelineFirst } from "./cache-first-timeline-restore";
-import { flushHeadToTail, replaceWithCanonicalStream } from "@/types/stream";
+import { flushHeadToTail } from "@/types/stream";
 import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {

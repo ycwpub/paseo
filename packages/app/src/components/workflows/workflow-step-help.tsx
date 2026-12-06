@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type ReactElement } from "react";
-import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
-import type { PressableStateCallbackType } from "react-native";
+import { ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { useTranslation } from "react-i18next";
 import { CircleHelp, X } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -47,13 +48,7 @@ export function WorkflowStepHelp({ step, typeLabel }: WorkflowStepHelpProps): Re
       ? "workflows.nodes.help.agent.controlOutput"
       : copy.output;
   const closeHelp = useCallback(() => setIsOpen(false), []);
-  const closeButtonStyle = useCallback(
-    ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
-      styles.closeButton,
-      (hovered || pressed) && styles.closeButtonActive,
-    ],
-    [],
-  );
+  const triggerStyle = useIconButtonChromeStyle({ size: "small", active: isOpen });
   const popoverHeight = useMemo(() => Math.max(240, viewportHeight - 24), [viewportHeight]);
   const scrollHeight = useMemo(() => Math.max(176, popoverHeight - 52), [popoverHeight]);
 
@@ -68,16 +63,14 @@ export function WorkflowStepHelp({ step, typeLabel }: WorkflowStepHelpProps): Re
       openOnPress
       dismissOnTriggerPressOnly
     >
-      <TooltipTrigger asChild>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("workflows.nodes.help.show", { type: typeLabel })}
-          hitSlop={8}
-          style={styles.trigger}
-          testID={`workflow-step-${step.id}-help`}
-        >
-          <CircleHelp size={16} color={styles.triggerIcon.color} />
-        </Pressable>
+      <TooltipTrigger
+        accessibilityRole="button"
+        accessibilityLabel={t("workflows.nodes.help.show", { type: typeLabel })}
+        style={triggerStyle}
+        hitSlop={8}
+        testID={`workflow-step-${step.id}-help`}
+      >
+        <CircleHelp size={16} color={styles.triggerIcon.color} />
       </TooltipTrigger>
       <TooltipContent
         side="bottom"
@@ -91,16 +84,14 @@ export function WorkflowStepHelp({ step, typeLabel }: WorkflowStepHelpProps): Re
         <View style={styles.content}>
           <View style={styles.header}>
             <Text style={styles.title}>{t("workflows.nodes.help.title", { type: typeLabel })}</Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("common.actions.close")}
+            <ToolbarButton
+              label={t("common.actions.close")}
               hitSlop={8}
               onPress={closeHelp}
-              style={closeButtonStyle}
               testID={`workflow-step-${step.id}-help-close`}
             >
               <X size={16} color={styles.closeIcon.color} />
-            </Pressable>
+            </ToolbarButton>
           </View>
           <ScrollView
             style={[styles.scroll, { maxHeight: scrollHeight }]}
@@ -162,13 +153,6 @@ function HelpSection({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  trigger: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.full,
-  },
   triggerIcon: {
     color: theme.colors.foregroundMuted,
   },
@@ -195,16 +179,6 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.semibold,
-  },
-  closeButton: {
-    width: 28,
-    height: 28,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: theme.borderRadius.md,
-  },
-  closeButtonActive: {
-    backgroundColor: theme.colors.surface2,
   },
   closeIcon: {
     color: theme.colors.foregroundMuted,

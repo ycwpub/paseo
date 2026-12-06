@@ -11,8 +11,6 @@ import type {
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
-
 import { settingsStyles } from "@/styles/settings";
 import {
   buildMemoryTransferSelectionOptions,
@@ -130,13 +128,15 @@ export function MemoryTransferCard({
         </View>
         {exportError ? <Text style={styles.error}>{exportError}</Text> : null}
         <View style={styles.textAreaCard}>
-          <TextInput
+          <FormTextInput
+            appearance="flush"
             accessibilityLabel="记忆导出 JSON"
             multiline
             editable={false}
             selectTextOnFocus
             value={exportJson}
-            style={styles.transferInput}
+            frameStyle={styles.transferInput}
+            inputStyle={styles.transferInputText}
           />
         </View>
       </View>
@@ -156,7 +156,8 @@ export function MemoryTransferCard({
             value={importJson}
             onChangeText={setImportJson}
             placeholder="粘贴 Paseo 记忆导出内容"
-            inputStyle={styles.transferInput}
+            frameStyle={styles.transferInput}
+            inputStyle={styles.transferInputText}
           />
         </View>
         <View style={styles.importActions}>
@@ -200,10 +201,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   transferInput: {
     minHeight: 160,
+    padding: theme.spacing[3],
+  },
+  transferInputText: {
     fontFamily: "monospace",
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
-    padding: theme.spacing[3],
     textAlignVertical: "top",
   },
   importActions: {

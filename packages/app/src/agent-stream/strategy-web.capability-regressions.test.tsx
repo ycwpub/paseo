@@ -52,20 +52,31 @@ function createRenderers(onRowRender: () => void): StreamSegmentRenderers {
   };
 }
 function mockHistoryLayout(scrollContainer: HTMLElement): void {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const rows = Array.from(
-      scrollContainer.querySelectorAll<HTMLElement>("[data-history-row-id]"),
-    );
-    const index = rows.indexOf(this);
-    const isRowsHost = rows[0]?.parentElement === this;
-    const height =
-      this === scrollContainer ? scrollContainer.clientHeight : index >= 0 ? 60 : isRowsHost ? rows.length * 60 : 0;
-    const top = index >= 0 ? 24 + index * 60 - scrollContainer.scrollTop : 0;
-    return {
-      x: 0, y: top, top, bottom: top + height, left: 0, right: 600, width: 600, height,
-      toJSON: () => ({}),
-    };
-  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const rows = Array.from(
+        scrollContainer.querySelectorAll<HTMLElement>("[data-history-row-id]"),
+      );
+      const index = rows.indexOf(this);
+      const isRowsHost = rows[0]?.parentElement === this;
+      let height = 0;
+      if (this === scrollContainer) height = scrollContainer.clientHeight;
+      else if (index >= 0) height = 60;
+      else if (isRowsHost) height = rows.length * 60;
+      const top = index >= 0 ? 24 + index * 60 - scrollContainer.scrollTop : 0;
+      return {
+        x: 0,
+        y: top,
+        top,
+        bottom: top + height,
+        left: 0,
+        right: 600,
+        width: 600,
+        height,
+        toJSON: () => ({}),
+      };
+    },
+  );
 }
 async function settleHistoryFrames(): Promise<void> {
   for (let frame = 0; frame < 4; frame++) {
@@ -143,7 +154,8 @@ describe("createWebStreamStrategy", () => {
         <div data-stream-viewport-anchor-id="turn-1">{item.id}</div>
       ),
     };
-    const renderInput: Omit<StreamRenderInput, "segments" | "boundary"> = {contentMaxWidth: 800,
+    const renderInput: Omit<StreamRenderInput, "segments" | "boundary"> = {
+      contentMaxWidth: 800,
       agentId: "agent",
       renderers,
       listEmptyComponent: null,
@@ -273,7 +285,8 @@ describe("createWebStreamStrategy", () => {
     const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
     const viewportRef = React.createRef<StreamViewportHandle>();
     const onNearHistoryStart = vi.fn().mockReturnValue(true);
-    const renderInput = {contentMaxWidth: 800,
+    const renderInput = {
+      contentMaxWidth: 800,
       agentId: "agent",
       boundary: {
         hasVirtualizedHistory: false,
@@ -336,7 +349,8 @@ describe("createWebStreamStrategy", () => {
     root = createRoot(container);
     act(() => {
       root?.render(
-        strategy.render({contentMaxWidth: 800,
+        strategy.render({
+          contentMaxWidth: 800,
           agentId: "agent",
           segments: {
             historyVirtualized: [],
@@ -376,32 +390,33 @@ describe("createWebStreamStrategy", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
-    const renderInput = {contentMaxWidth: 800,
-          agentId: "agent",
-          segments: {
-            historyVirtualized: [],
-            historyMounted: [userMessage(1), userMessage(2)],
-            liveHead: [],
-          },
-          boundary: {
-            hasVirtualizedHistory: false,
-            hasMountedHistory: true,
-            hasLiveHead: false,
-          },
-          renderers: createRenderers(vi.fn()),
-          listEmptyComponent: null,
-          viewportRef,
-          routeBottomAnchorRequest: null,
-          isAuthoritativeHistoryReady: true,
-          onNearBottomChange: vi.fn(),
-          onNearHistoryStart,
-          isLoadingOlderHistory: false,
-          hasOlderHistory: true,
-          olderHistoryProgressKey: "epoch-1:20",
-          scrollEnabled: true,
-          listStyle: null,
-          baseListContentContainerStyle: null,
-          forwardListContentContainerStyle: null,
+    const renderInput = {
+      contentMaxWidth: 800,
+      agentId: "agent",
+      segments: {
+        historyVirtualized: [],
+        historyMounted: [userMessage(1), userMessage(2)],
+        liveHead: [],
+      },
+      boundary: {
+        hasVirtualizedHistory: false,
+        hasMountedHistory: true,
+        hasLiveHead: false,
+      },
+      renderers: createRenderers(vi.fn()),
+      listEmptyComponent: null,
+      viewportRef,
+      routeBottomAnchorRequest: null,
+      isAuthoritativeHistoryReady: true,
+      onNearBottomChange: vi.fn(),
+      onNearHistoryStart,
+      isLoadingOlderHistory: false,
+      hasOlderHistory: true,
+      olderHistoryProgressKey: "epoch-1:20",
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
     } satisfies StreamRenderInput;
     act(() => root?.render(strategy.render(renderInput)));
     const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
@@ -429,17 +444,19 @@ describe("createWebStreamStrategy", () => {
     expect(container.querySelector('[data-testid="load-older-history-spinner"]')).not.toBeNull();
     // A resolved request is not applied history until its new rows/progress key commit.
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 2400 });
-    act(() => root?.render(strategy.render({
-      ...renderInput,
-      segments: {
-        ...renderInput.segments,
-        historyMounted: [
-          ...Array.from({ length: 20 }, (_, index) => userMessage(index + 20)),
-          ...renderInput.segments.historyMounted,
-        ],
-      },
-      olderHistoryProgressKey: "epoch-1:0",
-    })));
+    const olderMessages = Array.from({ length: 20 }, (_, index) => userMessage(index + 20));
+    act(() =>
+      root?.render(
+        strategy.render({
+          ...renderInput,
+          segments: {
+            ...renderInput.segments,
+            historyMounted: [...olderMessages, ...renderInput.segments.historyMounted],
+          },
+          olderHistoryProgressKey: "epoch-1:0",
+        }),
+      ),
+    );
     await settleHistoryFrames();
     expect(container.querySelector('[data-testid="load-older-history-spinner"]')).toBeNull();
   });
@@ -460,7 +477,8 @@ describe("createWebStreamStrategy", () => {
     const viewportRef = React.createRef<StreamViewportHandle>();
     const onNearHistoryStart = vi.fn().mockResolvedValue(true);
     const initialHistory = Array.from({ length: 20 }, (_, index) => userMessage(index + 20));
-    const renderInput = {contentMaxWidth: 800,
+    const renderInput = {
+      contentMaxWidth: 800,
       agentId: "agent",
       boundary: {
         hasVirtualizedHistory: false,
@@ -503,12 +521,20 @@ describe("createWebStreamStrategy", () => {
     }
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 400 });
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1200 });
-    Object.defineProperty(scrollContainer, "scrollTop", { configurable: true, writable: true, value: 64 });
+    Object.defineProperty(scrollContainer, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 64,
+    });
     mockHistoryLayout(scrollContainer);
     await act(async () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
     });
-    Object.defineProperty(scrollContainer, "scrollTop", { configurable: true, writable: true, value: 64 });
+    Object.defineProperty(scrollContainer, "scrollTop", {
+      configurable: true,
+      writable: true,
+      value: 64,
+    });
     scrollTo.mockClear();
     act(() => {
       scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));

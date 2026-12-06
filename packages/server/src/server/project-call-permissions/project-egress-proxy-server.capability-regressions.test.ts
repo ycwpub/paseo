@@ -357,7 +357,7 @@ describe("ProjectEgressProxyServer", async () => {
       "403 Forbidden",
     );
     expect(received).toHaveLength(5);
-    const page = new SecurityRequestHistoryStore({ directory }).list({
+    const page = await new SecurityRequestHistoryStore({ directory }).list({
       scope: "global",
       kind: "external_proxy",
     });
@@ -402,7 +402,7 @@ describe("ProjectEgressProxyServer", async () => {
     );
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(
-      new SecurityRequestHistoryStore({ directory }).list({
+      await new SecurityRequestHistoryStore({ directory }).list({
         scope: "global",
         kind: "external_proxy",
       }),

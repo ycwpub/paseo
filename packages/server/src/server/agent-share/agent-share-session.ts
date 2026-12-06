@@ -35,7 +35,7 @@ export class AgentShareSession {
 
   public async handleDelete(request: DeleteRequest): Promise<void> {
     try {
-      const deleted = this.options.service.delete(request.shareId);
+      const deleted = await this.options.service.delete(request.shareId);
       this.options.emit({
         type: "agent.share.delete.response",
         payload: {

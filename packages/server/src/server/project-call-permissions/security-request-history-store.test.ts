@@ -56,7 +56,7 @@ describe("SecurityRequestHistoryStore", () => {
         durationMs: 1,
       });
     }
-    const records = store.list({ scope: "global", kind: "external_proxy" }).records;
+    const records = (await store.list({ scope: "global", kind: "external_proxy" })).records;
     expect(records).toHaveLength(2);
     expect(records[0]?.httpRequestContent).toEqual(content);
     expect(records[1]?.httpRequestContent).toBeUndefined();
@@ -65,23 +65,25 @@ describe("SecurityRequestHistoryStore", () => {
       maxContentBytes: 0,
       now: () => new Date("2026-10-16T12:00:00.000Z"),
     });
-    expect(reopened.list({ scope: "global", kind: "external_proxy" }).records).toEqual(
+    expect((await reopened.list({ scope: "global", kind: "external_proxy" })).records).toEqual(
       records.map(({ httpRequestContent: _content, ...record }) => record),
     );
     expect(readFileSync(file, "utf8")).not.toContain("httpRequestContent");
     expect(readFileSync(file, "utf8")).toContain(JSON.stringify(rpc));
     expect(
-      reopened.delete({
+      await reopened.delete({
         scope: "global",
         kind: "external_proxy",
         recordIds: [records[1]!.id],
       }),
     ).toEqual({ deletedCount: 1 });
     expect(
-      new SecurityRequestHistoryStore({
-        directory,
-        now: () => new Date("2026-10-16T12:00:00.000Z"),
-      }).list({ scope: "global", kind: "external_proxy" }).records,
+      (
+        await new SecurityRequestHistoryStore({
+          directory,
+          now: () => new Date("2026-10-16T12:00:00.000Z"),
+        }).list({ scope: "global", kind: "external_proxy" })
+      ).records,
     ).toEqual([{ ...records[0], httpRequestContent: undefined }]);
     expect(readFileSync(file, "utf8")).toContain(JSON.stringify(rpc));
   });
@@ -116,7 +118,7 @@ describe("SecurityRequestHistoryStore", () => {
       directory,
       now: () => new Date("2026-10-16T12:00:00.000Z"),
     });
-    const page = reopened.list({ scope: "global", kind: "external_proxy" });
+    const page = await reopened.list({ scope: "global", kind: "external_proxy" });
     expect(page.records.map((record) => record.httpRequestContent)).toEqual([
       httpRequestContent,
       httpRequestContent,
@@ -125,7 +127,7 @@ describe("SecurityRequestHistoryStore", () => {
     expect(JSON.stringify(page.summaries)).not.toContain("httpRequestContent");
     expect(JSON.stringify(page.summaries)).not.toContain("page=1");
     expect(
-      reopened.delete({
+      await reopened.delete({
         scope: "project",
         projectId: "prj_1",
         kind: "external_proxy",
@@ -133,10 +135,12 @@ describe("SecurityRequestHistoryStore", () => {
       }),
     ).toEqual({ deletedCount: 1 });
     expect(
-      new SecurityRequestHistoryStore({
-        directory,
-        now: () => new Date("2026-10-16T12:00:00.000Z"),
-      }).list({ scope: "global", kind: "external_proxy" }).records,
+      (
+        await new SecurityRequestHistoryStore({
+          directory,
+          now: () => new Date("2026-10-16T12:00:00.000Z"),
+        }).list({ scope: "global", kind: "external_proxy" })
+      ).records,
     ).toMatchObject([{ projectId: "prj_2", httpRequestContent }]);
   });
 
@@ -160,7 +164,9 @@ describe("SecurityRequestHistoryStore", () => {
       file,
       JSON.stringify({ ...record, httpRequestContent: { body: "invalid-private" } }) + "\n",
     );
-    expect(store.list({ scope: "global", kind: "external_proxy" }).records).toEqual([record]);
+    expect((await store.list({ scope: "global", kind: "external_proxy" })).records).toEqual([
+      record,
+    ]);
     expect(readFileSync(file, "utf8")).not.toContain("invalid-private");
   });
 
@@ -191,16 +197,16 @@ describe("SecurityRequestHistoryStore", () => {
       directory,
       now: () => new Date("2026-10-16T12:00:00.000Z"),
     });
-    expect(persisted.list({ scope: "global", kind: "tool_audit" }).records).toHaveLength(5);
+    expect((await persisted.list({ scope: "global", kind: "tool_audit" })).records).toHaveLength(5);
     expect(
-      persisted
-        .list({ scope: "global", kind: "tool_audit", projectId: "prj_1" })
-        .records.map((r) => r.id),
+      (
+        await persisted.list({ scope: "global", kind: "tool_audit", projectId: "prj_1" })
+      ).records.map((r) => r.id),
     ).toEqual(["history-4", "history-3", "history-1"]);
     expect(
-      persisted
-        .list({ scope: "global", kind: "tool_audit", workspaceId: "ws_2" })
-        .records.map((r) => r.id),
+      (
+        await persisted.list({ scope: "global", kind: "tool_audit", workspaceId: "ws_2" })
+      ).records.map((r) => r.id),
     ).toEqual(["history-2"]);
     const query = {
       scope: "global" as const,
@@ -212,17 +218,21 @@ describe("SecurityRequestHistoryStore", () => {
       toTimestamp: "2026-10-17T00:00:00.000Z",
       limit: 1,
     };
-    const first = persisted.list(query);
+    const first = await persisted.list(query);
     expect(first.records.map((r) => r.id)).toEqual(["history-4"]);
     expect(first.summaries[0]?.count).toBe(2);
     expect(first.nextCursor).toBe("history-4");
-    const second = persisted.list({ ...query, cursor: first.nextCursor! });
+    const second = await persisted.list({ ...query, cursor: first.nextCursor! });
     expect(second.records.map((r) => r.id)).toEqual(["history-1"]);
     expect(second.nextCursor).toBeNull();
-    expect(persisted.list({ ...query, view: "types" }).summaries[0]?.count).toBe(2);
-    expect(persisted.list({ ...query, scope: "project", workspaceId: "ws_2" }).records).toEqual([]);
-    expect(persisted.list({ ...query, projectId: "deleted-project" }).records).toEqual([]);
-    expect(persisted.list({ ...query, workspaceId: "deleted-workspace" }).records).toEqual([]);
+    expect((await persisted.list({ ...query, view: "types" })).summaries[0]?.count).toBe(2);
+    expect(
+      (await persisted.list({ ...query, scope: "project", workspaceId: "ws_2" })).records,
+    ).toEqual([]);
+    expect((await persisted.list({ ...query, projectId: "deleted-project" })).records).toEqual([]);
+    expect((await persisted.list({ ...query, workspaceId: "deleted-workspace" })).records).toEqual(
+      [],
+    );
   });
 
   it("normalizes HTTP requests without persisting credentials, query, or hash", async () => {
@@ -241,7 +251,7 @@ describe("SecurityRequestHistoryStore", () => {
       durationMs: 2.4,
     });
 
-    expect(store.list({ scope: "global", kind: "external_proxy" }).records).toEqual([
+    expect((await store.list({ scope: "global", kind: "external_proxy" })).records).toEqual([
       {
         id: "history-1",
         timestamp: "2026-10-16T12:00:00.000Z",
@@ -298,7 +308,7 @@ describe("SecurityRequestHistoryStore", () => {
       durationMs: 3,
     });
 
-    const page = store.list({ scope: "global", kind: "tool_audit" });
+    const page = await store.list({ scope: "global", kind: "tool_audit" });
     expect(page.records).toHaveLength(2);
     expect(page.summaries).toEqual([
       {
@@ -370,11 +380,9 @@ describe("SecurityRequestHistoryStore", () => {
     });
 
     expect(
-      store
-        .list({ scope: "global", kind: "tool_audit" })
-        .records.map((record) =>
-          record.requestType.kind === "tool" ? record.requestType.toolName : "",
-        ),
+      (await store.list({ scope: "global", kind: "tool_audit" })).records.map((record) =>
+        record.requestType.kind === "tool" ? record.requestType.toolName : "",
+      ),
     ).toEqual(["third", "second"]);
     expect(readFileSync(path.join(directory, "project-tool-audit.jsonl"), "utf8")).not.toContain(
       "agent-old",
@@ -402,7 +410,7 @@ describe("SecurityRequestHistoryStore", () => {
       });
     }
 
-    const first = store.list({
+    const first = await store.list({
       scope: "project",
       projectId: "prj_1",
       kind: "external_proxy",
@@ -411,7 +419,7 @@ describe("SecurityRequestHistoryStore", () => {
     expect(first.records[0]?.requestType).toMatchObject({ path: "/three" });
     expect(first.nextCursor).toBe("history-3");
 
-    const second = store.list({
+    const second = await store.list({
       scope: "project",
       projectId: "prj_1",
       kind: "external_proxy",
@@ -422,7 +430,7 @@ describe("SecurityRequestHistoryStore", () => {
     expect(second.nextCursor).toBeNull();
   });
 
-  it("filters the history view by time range and visible request type text", () => {
+  it("filters the history view by time range and visible request type text", async () => {
     const { directory, store } = createStore();
     writeFileSync(
       path.join(directory, "project-tool-audit.jsonl"),
@@ -485,7 +493,7 @@ describe("SecurityRequestHistoryStore", () => {
         .join("\n"),
     );
 
-    const page = store.list({
+    const page = await store.list({
       scope: "project",
       projectId: "prj_1",
       kind: "tool_audit",
@@ -501,7 +509,7 @@ describe("SecurityRequestHistoryStore", () => {
     expect(page.nextCursor).toBeNull();
   });
 
-  it("filters and paginates request-type summaries independently from history", () => {
+  it("filters and paginates request-type summaries independently from history", async () => {
     const { directory, store } = createStore();
     writeFileSync(
       path.join(directory, "project-tool-audit.jsonl"),
@@ -582,7 +590,7 @@ describe("SecurityRequestHistoryStore", () => {
         .join("\n"),
     );
 
-    const first = store.list({
+    const first = await store.list({
       scope: "project",
       projectId: "prj_1",
       kind: "tool_audit",
@@ -608,7 +616,7 @@ describe("SecurityRequestHistoryStore", () => {
     ]);
     expect(first.nextCursor).not.toBeNull();
 
-    const second = store.list({
+    const second = await store.list({
       scope: "project",
       projectId: "prj_1",
       kind: "tool_audit",
@@ -644,7 +652,7 @@ describe("SecurityRequestHistoryStore", () => {
     }
 
     expect(
-      store.delete({
+      await store.delete({
         scope: "project",
         projectId: "prj_1",
         kind: "tool_audit",
@@ -652,11 +660,13 @@ describe("SecurityRequestHistoryStore", () => {
       }),
     ).toEqual({ deletedCount: 1 });
     expect(
-      store.list({ scope: "global", kind: "tool_audit" }).records.map((record) => record.projectId),
+      (await store.list({ scope: "global", kind: "tool_audit" })).records.map(
+        (record) => record.projectId,
+      ),
     ).toEqual(["prj_2"]);
   });
 
-  it("drops malformed external-proxy rows while preserving legacy RPC audit rows", () => {
+  it("drops malformed external-proxy rows while preserving legacy RPC audit rows", async () => {
     const { directory, store } = createStore();
     const filePath = path.join(directory, "project-call-audit.jsonl");
     writeFileSync(
@@ -678,7 +688,7 @@ describe("SecurityRequestHistoryStore", () => {
       ].join("\n"),
     );
 
-    expect(store.list({ scope: "global", kind: "external_proxy" }).records).toEqual([]);
+    expect((await store.list({ scope: "global", kind: "external_proxy" })).records).toEqual([]);
     const persisted = readFileSync(filePath, "utf8");
     expect(persisted).not.toContain("drop-me");
     expect(persisted).toContain("mcp:paseo/list_agents");

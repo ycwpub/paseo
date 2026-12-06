@@ -26,8 +26,8 @@ import { SecurityRequestHistoryStore } from "./security-request-history-store.js
 describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人)", () => {
   it("forwards HTTPS to a verified TLS origin and returns 3xx for the client's next request", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "paseo-mitm-origin-"));
-    const proxyCa = loadOrCreateMitmCa(home);
-    const originCa = generateMitmCertificateAuthority();
+    const proxyCa = await loadOrCreateMitmCa(home);
+    const originCa = await generateMitmCertificateAuthority();
     const originLeaf = signMitmLeafCertificate(originCa, "example.test", false);
     const previousRoots = tls.getCACertificates("default");
     const observed: string[] = [];
@@ -132,14 +132,14 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-mitm-"));
     const auditStore = new ProjectCallAuditStore({ directory: paseoHome });
     const history = new SecurityRequestHistoryStore({ directory: paseoHome });
-    const collectedPaths = () =>
-      history
-        .list({ scope: "global", kind: "external_proxy", view: "history" })
-        .records.flatMap((row) =>
-          row.requestType.kind === "http" && row.requestType.method !== "CONNECT"
-            ? [{ path: row.requestType.path, allowed: row.allowed }]
-            : [],
-        );
+    const collectedPaths = async () =>
+      (
+        await history.list({ scope: "global", kind: "external_proxy", view: "history" })
+      ).records.flatMap((row) =>
+        row.requestType.kind === "http" && row.requestType.method !== "CONNECT"
+          ? [{ path: row.requestType.path, allowed: row.allowed }]
+          : [],
+      );
     const authorizer = new ProjectCallAuthorizer({
       paseoHome,
       workspaceRegistry: { get: async () => ({ projectId: "project-a" }) },
@@ -157,10 +157,10 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
       return originalAuthorize(input);
     };
 
-    const trust = loadOrCreateMitmCa(paseoHome);
+    const trust = await loadOrCreateMitmCa(paseoHome);
     const { ca, certPath: caPath } = trust;
 
-    const upstreamCa = generateMitmCertificateAuthority();
+    const upstreamCa = await generateMitmCertificateAuthority();
     const upstreamCaPath = path.join(paseoHome, "upstream-ca.pem");
     writeFileSync(upstreamCaPath, upstreamCa.certPem);
     const upstreamLeaf = signMitmLeafCertificate(upstreamCa, "example.test", false);
@@ -232,7 +232,7 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
       // 关闭时，客户端只需信任上游证书，黑名单命中的路径仍可访问。
       expect((await request("/private", upstreamCaPath)).stdout).toBe("upstream:/private\n200");
       expect(seenUrls).not.toContain("https://example.test/private");
-      expect(collectedPaths()).toEqual([]);
+      expect(await collectedPaths()).toEqual([]);
 
       capture = true;
       // Processes launched before capture was enabled do not trust the proxy CA.
@@ -246,7 +246,7 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
       expect(env.NODE_EXTRA_CA_CERTS).toBe(trust.bundlePath);
       expect(env.SSL_CERT_FILE).toBe(trust.bundlePath);
       expect((await request("/private", env.SSL_CERT_FILE, env)).stdout).toBe("mitm-proxied\n200");
-      expect(collectedPaths()).toEqual([{ path: "/private", allowed: true }]);
+      expect(await collectedPaths()).toEqual([{ path: "/private", allowed: true }]);
 
       enabled = true;
       const connectionsBeforeFailedHandshake = passthroughConnections;
@@ -266,7 +266,7 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
         ]);
       expect(passthroughConnections).toBe(connectionsBeforeFailedHandshake);
       expect(seenUrls).not.toContain("https://example.test/must-not-forward");
-      expect(collectedPaths()).toEqual([{ path: "/private", allowed: true }]);
+      expect(await collectedPaths()).toEqual([{ path: "/private", allowed: true }]);
       // A URL-specific allow cannot opt in to forwarding an opaque tunnel.
       await expect(request("/private", upstreamCaPath)).rejects.toMatchObject({
         stderr: expect.stringContaining("403"),
@@ -301,15 +301,16 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
         stdout: expect.stringMatching(/\n000$/u),
       });
       expect(passthroughConnections).toBe(connectionsBeforeFailedHandshake + 2);
-      const failures = () =>
-        history
-          .list({
+      const failures = async () =>
+        (
+          await history.list({
             scope: "project",
             projectId: "project-a",
             kind: "external_proxy",
             view: "history",
           })
-          .records.filter((record) => record.reason.startsWith("https_decryption_failed:"))
+        ).records
+          .filter((record) => record.reason.startsWith("https_decryption_failed:"))
           .map(({ allowed, reason, requestType }) => ({
             allowed,
             mode: reason.split(":")[1],
@@ -333,13 +334,13 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
       expect((await request("/private", caPath)).stdout).toMatch(/\n403$/u);
       expect(seenUrls).toContain("https://example.test/allowed");
       expect(seenUrls).toContain("https://example.test/private");
-      expect(collectedPaths()).toEqual([
+      expect(await collectedPaths()).toEqual([
         { path: "/private", allowed: false },
         { path: "/allowed", allowed: true },
         { path: "/private", allowed: false },
         { path: "/private", allowed: true },
       ]);
-      const types = history.list({ scope: "global", kind: "external_proxy", view: "types" });
+      const types = await history.list({ scope: "global", kind: "external_proxy", view: "types" });
       expect(types.summaries).toContainEqual(
         expect.objectContaining({
           requestType: expect.objectContaining({ method: "GET", path: "/private" }),
@@ -350,10 +351,10 @@ describe.skipIf(process.platform === "win32")("Project proxy MITM (TLS 中间人
       capture = false;
       expect((await request("/uncaptured", caPath)).stdout).toBe("mitm-proxied\n200");
       expect((await request("/private", caPath)).stdout).toMatch(/\n403$/u);
-      expect(collectedPaths()).toHaveLength(4);
-      const summary = history
-        .list({ scope: "global", kind: "external_proxy", view: "history" })
-        .records.find((row) => row.reason.startsWith("https_request_denied:"));
+      expect(await collectedPaths()).toHaveLength(4);
+      const summary = (
+        await history.list({ scope: "global", kind: "external_proxy", view: "history" })
+      ).records.find((row) => row.reason.startsWith("https_request_denied:"));
       expect(summary).toMatchObject({
         requestType: { kind: "http", method: "CONNECT", host: "example.test", path: "/" },
         allowed: false,

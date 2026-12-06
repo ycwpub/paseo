@@ -168,7 +168,7 @@ describe("Project proxy recorder", async () => {
       expect(
         (await request(`http://127.0.0.1:${targetPort}/tunnel`, ["--proxytunnel"])).stdout,
       ).toBe("observed\n200");
-      const observed = history.list({ scope: "global", kind: "external_proxy" });
+      const observed = await history.list({ scope: "global", kind: "external_proxy" });
       expect(observed.records).toHaveLength(2);
       expect(observed.summaries).toHaveLength(2);
       expect(observed.records.every((r) => r.allowed && r.reason === "policy_disabled")).toBe(true);
@@ -181,9 +181,9 @@ describe("Project proxy recorder", async () => {
       );
       enabled = true;
       expect((await request(`http://127.0.0.1:${targetPort}/after`)).stdout).toMatch(/\n403$/u);
-      expect(history.list({ scope: "global", kind: "external_proxy" }).records[0]?.allowed).toBe(
-        false,
-      );
+      expect(
+        (await history.list({ scope: "global", kind: "external_proxy" })).records[0]?.allowed,
+      ).toBe(false);
     } finally {
       await proxy.stop();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));

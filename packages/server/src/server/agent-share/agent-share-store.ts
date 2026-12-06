@@ -1,14 +1,9 @@
 import { randomBytes } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { writePrivateFileAtomic } from "../private-files.js";
+import { AsyncQueue } from "../plugin/async-io.js";
 
 export const AGENT_SHARE_ID_PATTERN = /^shr_[A-Za-z0-9_-]{32,64}$/u;
 
@@ -47,6 +42,7 @@ function createShareId(): string {
 }
 
 export class AgentShareStore {
+  private readonly operations = new AsyncQueue();
   private readonly directory: string;
   private readonly idFactory: () => string;
   private readonly now: () => Date;
@@ -55,43 +51,48 @@ export class AgentShareStore {
     this.directory = options.directory;
     this.idFactory = options.idFactory ?? createShareId;
     this.now = options.now ?? (() => new Date());
-    mkdirSync(this.directory, { recursive: true });
   }
 
-  public create(input: CreateAgentShareInput): AgentShareSnapshot {
-    const snapshot = AgentShareSnapshotSchema.parse({
-      version: 1,
-      id: this.idFactory(),
-      agentId: input.agentId,
-      title: input.title,
-      createdAt: this.now().toISOString(),
-      messages: input.messages,
+  public create(input: CreateAgentShareInput): Promise<AgentShareSnapshot> {
+    return this.operations.run(async () => {
+      const snapshot = AgentShareSnapshotSchema.parse({
+        version: 1,
+        id: this.idFactory(),
+        agentId: input.agentId,
+        title: input.title,
+        createdAt: this.now().toISOString(),
+        messages: input.messages,
+      });
+      const filePath = this.filePath(snapshot.id);
+      await writePrivateFileAtomic(filePath, `${JSON.stringify(snapshot, null, 2)}\n`);
+      return snapshot;
     });
-    const filePath = this.filePath(snapshot.id);
-    const temporaryPath = `${filePath}.tmp`;
-    writeFileSync(temporaryPath, `${JSON.stringify(snapshot, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
+  }
+
+  public get(shareId: string): Promise<AgentShareSnapshot | null> {
+    return this.operations.run(async () => {
+      const filePath = this.filePathOrNull(shareId);
+      if (!filePath) return null;
+      try {
+        return AgentShareSnapshotSchema.parse(JSON.parse(await readFile(filePath, "utf8")));
+      } catch {
+        return null;
+      }
     });
-    renameSync(temporaryPath, filePath);
-    return snapshot;
   }
 
-  public get(shareId: string): AgentShareSnapshot | null {
-    const filePath = this.filePathOrNull(shareId);
-    if (!filePath || !existsSync(filePath)) return null;
-    try {
-      return AgentShareSnapshotSchema.parse(JSON.parse(readFileSync(filePath, "utf8")));
-    } catch {
-      return null;
-    }
-  }
-
-  public delete(shareId: string): boolean {
-    const filePath = this.filePathOrNull(shareId);
-    if (!filePath || !existsSync(filePath)) return false;
-    unlinkSync(filePath);
-    return true;
+  public delete(shareId: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      const filePath = this.filePathOrNull(shareId);
+      if (!filePath) return false;
+      try {
+        await unlink(filePath);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw error;
+      }
+    });
   }
 
   private filePath(shareId: string): string {

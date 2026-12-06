@@ -33,7 +33,7 @@ describe("Assistant memory file ownership", () => {
     await mkdir(path.dirname(learnedPath), { recursive: true });
     await writeFile(learnedPath, "learned memory");
 
-    materializeAssistantMemoryFiles({
+    await materializeAssistantMemoryFiles({
       paseoHome,
       assistantId,
       memoryEnabled: true,
@@ -41,10 +41,10 @@ describe("Assistant memory file ownership", () => {
     });
     expect(existsSync(learnedPath)).toBe(true);
 
-    removeAssistantMemorySourceFiles(paseoHome, assistantId);
+    await removeAssistantMemorySourceFiles(paseoHome, assistantId);
     expect(existsSync(learnedPath)).toBe(true);
 
-    removeAssistantMemoryFiles(paseoHome, assistantId);
+    await removeAssistantMemoryFiles(paseoHome, assistantId);
     expect(existsSync(learnedPath)).toBe(false);
   });
 });

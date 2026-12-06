@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -173,11 +174,12 @@ function ScheduleRunCard({
   }, [onToggleRun, run.id]);
   return (
     <SurfaceCard tone="surface1" style={styles.runCard} testID={`schedule-run-${run.id}`}>
-      <Pressable
+      <PressHighlight
         accessibilityRole="button"
         accessibilityLabel={`View run ${run.id}`}
         onPress={handleToggle}
         style={styles.runSummary}
+        highlightStyle={styles.highlight}
       >
         <View style={styles.runHeader}>
           <View style={styles.runTitleGroup}>
@@ -198,7 +200,7 @@ function ScheduleRunCard({
             {run.agentId ? `Agent ${run.agentId.slice(0, 8)}` : "无 Agent"}
           </Text>
         </View>
-      </Pressable>
+      </PressHighlight>
       {expanded ? <ScheduleRunDetails run={run} snapshot={snapshot} /> : null}
     </SurfaceCard>
   );
@@ -351,6 +353,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   runSummary: {
     gap: theme.spacing[3],
+  },
+  highlight: {
+    backgroundColor: theme.colors.interactionHighlight,
   },
   runDetails: {
     gap: theme.spacing[4],

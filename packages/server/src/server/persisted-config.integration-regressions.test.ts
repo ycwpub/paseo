@@ -50,7 +50,9 @@ describe("integrated daemon configuration", () => {
       expect(await loadPersistedConfigAsync(home)).toEqual(config);
       editPersistedConfig(home, "agents.metadataGeneration.instructions", { value: "Summarize" });
       const edited = readPersistedConfig(home);
-      expect(getPersistedConfigValue(edited, "agents.metadataGeneration.instructions")).toBe("Summarize");
+      expect(getPersistedConfigValue(edited, "agents.metadataGeneration.instructions")).toBe(
+        "Summarize",
+      );
       expect(edited.daemon).toEqual(config.daemon);
       expect(edited.agents?.providers).toEqual(config.agents?.providers);
       expect(edited.features).toEqual(config.features);

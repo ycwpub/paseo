@@ -13,11 +13,11 @@ afterEach(() => {
 });
 
 describe("LarkUserOAuthStore", () => {
-  it("persists OAuth credentials in a private file", () => {
+  it("persists OAuth credentials in a private file", async () => {
     const paseoHome = mkdtempSync(path.join(os.tmpdir(), "paseo-lark-oauth-store-"));
     roots.push(paseoHome);
-    const store = new LarkUserOAuthStore({ paseoHome });
-    store.set({
+    const store = await LarkUserOAuthStore.open({ paseoHome });
+    await store.set({
       appId: "cli_test",
       userAccessToken: "u-token",
       refreshToken: "r-token",
@@ -35,7 +35,7 @@ describe("LarkUserOAuthStore", () => {
     expect(statSync(filePath).mode & 0o777).toBe(0o600);
     expect(readFileSync(filePath, "utf8")).not.toContain("undefined");
 
-    const reloaded = new LarkUserOAuthStore({ paseoHome });
+    const reloaded = await LarkUserOAuthStore.open({ paseoHome });
     expect(reloaded.get("cli_test")).toMatchObject({
       userAccessToken: "u-token",
       refreshToken: "r-token",

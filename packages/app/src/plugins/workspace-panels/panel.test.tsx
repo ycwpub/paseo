@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import "fake-indexeddb/auto";
+import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -18,6 +18,8 @@ import { pluginPanelRegistration } from "./panel";
 const SERVER_ID = "server-panel-test";
 const WORKSPACE_ID = "workspace-panel-test";
 const WORKSPACE_KEY = `${SERVER_ID}:${WORKSPACE_ID}`;
+
+Object.assign(globalThis, { indexedDB, IDBKeyRange });
 
 function createWorkspaceDescriptor(): WorkspaceDescriptor {
   return {

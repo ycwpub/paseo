@@ -206,7 +206,7 @@ describe("Project tool audit bridge", () => {
       matchedRuleId: "global-deny-shell",
     });
 
-    const history = new SecurityRequestHistoryStore({
+    const history = await new SecurityRequestHistoryStore({
       directory: path.join(paseoHome, "audit"),
     }).list({
       scope: "global",
@@ -253,7 +253,7 @@ describe("Project tool audit bridge", () => {
       hookStatus: "not_run",
     });
 
-    const history = new SecurityRequestHistoryStore({
+    const history = await new SecurityRequestHistoryStore({
       directory: path.join(paseoHome, "audit"),
     }).list({ scope: "global", kind: "tool_audit" });
     expect(history.records).toHaveLength(1);

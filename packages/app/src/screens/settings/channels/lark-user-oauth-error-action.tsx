@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { Button } from "@/components/ui/button";
 import { StyleSheet } from "react-native-unistyles";
 import { DEFAULT_LARK_USER_OAUTH_REDIRECT_URI } from "@getpaseo/protocol/messages";
 import { settingsStyles } from "@/styles/settings";
@@ -62,15 +63,18 @@ export function LarkUserOAuthErrorAction({
 
   return (
     <View style={styles.container}>
-      <Pressable
+      <Button
+        variant="ghost"
+        size="sm"
         accessibilityRole="link"
         accessibilityLabel="立即授权飞书用户身份"
         disabled={oauth.isMutating}
         onPress={startAuthorization}
         style={styles.link}
+        textStyle={styles.linkText}
       >
-        <Text style={styles.linkText}>{linkLabel}</Text>
-      </Pressable>
+        {linkLabel}
+      </Button>
       {authorizationState ? (
         <Text style={settingsStyles.rowHint}>已打开飞书授权页面，完成后将自动刷新。</Text>
       ) : null}

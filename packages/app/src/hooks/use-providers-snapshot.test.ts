@@ -5,7 +5,10 @@ import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
 import { draftAgentCommandsQueryKey } from "@/hooks/agent-commands-query";
 import { applyProvidersSnapshotUpdate, type ProvidersSnapshotUpdate } from "@/data/push-router";
-import { fetchProvidersSnapshot, refreshAndApplyProvidersSnapshot } from "@/data/provider-catalog-queries";
+import {
+  fetchProvidersSnapshot,
+  refreshAndApplyProvidersSnapshot,
+} from "@/data/provider-catalog-queries";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import {
   codexEntry,
@@ -311,7 +314,13 @@ describe("applyProvidersSnapshotUpdate", () => {
     message.payload.snapshotHash = "push-hash";
     observe("/repo-a");
 
-    await applyProvidersSnapshotUpdate({ serverId, queryClient, client: createClient(), message, cache });
+    await applyProvidersSnapshotUpdate({
+      serverId,
+      queryClient,
+      client: createClient(),
+      message,
+      cache,
+    });
 
     expect(cache.writes).toEqual([
       expect.objectContaining({
@@ -381,7 +390,9 @@ describe("applyProvidersSnapshotUpdate", () => {
       cache,
       message: updateMessage([codexEntry("ready")], "/unopened"),
     });
-    expect(queryClient.getQueryData(providersSnapshotQueryKey(serverId, "/unopened"))).toBeUndefined();
+    expect(
+      queryClient.getQueryData(providersSnapshotQueryKey(serverId, "/unopened")),
+    ).toBeUndefined();
     expect(client.getCalls).toEqual([]);
     expect(cache.writes).toEqual([]);
   });
@@ -434,19 +445,25 @@ describe("applyProvidersSnapshotUpdate", () => {
     const entries = [codexEntry("ready", [readyCodexModel])];
     const compactSnapshot = compactProviderSnapshot(entries);
     const client = createClient({
-      snapshots: [{
-        ...providersSnapshot([]),
-        cwd: "/repo-a",
-        compactSnapshot,
-        snapshotHash: "missing-hash",
-      }],
+      snapshots: [
+        {
+          ...providersSnapshot([]),
+          cwd: "/repo-a",
+          compactSnapshot,
+          snapshotHash: "missing-hash",
+        },
+      ],
     });
     const message = updateMessage([], "/repo-a");
     message.payload.snapshotHash = "missing-hash";
     observe("/repo-a");
 
     await applyProvidersSnapshotUpdate({
-      serverId, queryClient, client, message, cache: createCache(),
+      serverId,
+      queryClient,
+      client,
+      message,
+      cache: createCache(),
     });
 
     expect(client.getCalls).toEqual([{ cwd: "/repo-a" }]);

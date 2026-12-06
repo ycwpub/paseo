@@ -2,11 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentTurnChangesSnapshot } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import type { TimelineItemTransform } from "@/plugins/timeline";
-import {
-  applyStreamEvent,
-  reduceStreamUpdate,
-  type StreamItem,
-} from "./stream";
+import { applyStreamEvent, reduceStreamUpdate, type StreamItem } from "./stream";
 
 const turnChanges: AgentTurnChangesSnapshot = {
   repositories: [
@@ -57,10 +53,7 @@ describe("feature and canonical stream integration", () => {
       timestamp: new Date(2),
     });
     expect(completed.head).toEqual([]);
-    expect(completed.tail.map((item) => item.turnId)).toEqual([
-      "turn-1",
-      "turn-1",
-    ]);
+    expect(completed.tail.map((item) => item.turnId)).toEqual(["turn-1", "turn-1"]);
     expect(completed.tail).toEqual([
       expect.objectContaining({ text: "First.", turnChanges, blockIndex: 0 }),
       expect.objectContaining({
@@ -144,7 +137,7 @@ describe("feature and canonical stream integration", () => {
         turnId: "turn-1",
         item: { type: "reasoning", text: "Working", source: "thinking" },
       },
-      new Date(1)
+      new Date(1),
     );
     const interrupted = reduceStreamUpdate(
       started,
@@ -154,7 +147,7 @@ describe("feature and canonical stream integration", () => {
         turnId: "turn-1",
         reason: "user",
       },
-      new Date(4)
+      new Date(4),
     );
     expect(interrupted).toEqual([
       expect.objectContaining({
@@ -206,7 +199,7 @@ describe("feature and canonical stream integration", () => {
         phase: "streaming",
         sourceId: "epoch-1:2",
         item: expect.objectContaining({ type: "assistant_message" }),
-      })
+      }),
     );
     expect(result.tail).toEqual([
       expect.objectContaining({

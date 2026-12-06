@@ -199,7 +199,7 @@ export class LarkChannelSession {
             type: "channel.lark.get_status.response",
             payload: {
               requestId: message.requestId,
-              status: this.service.getStatus(),
+              status: await this.service.getStatus(),
               error: null,
             },
           });
@@ -286,7 +286,7 @@ export class LarkChannelSession {
             type: "channel.lark.approve_pairing.response",
             payload: {
               requestId: message.requestId,
-              status: this.service.approvePairing(message.code, message.botId),
+              status: await this.service.approvePairing(message.code, message.botId),
               error: null,
             },
           });
@@ -296,7 +296,7 @@ export class LarkChannelSession {
             type: "channel.lark.reject_pairing.response",
             payload: {
               requestId: message.requestId,
-              status: this.service.rejectPairing(message.code, message.botId),
+              status: await this.service.rejectPairing(message.code, message.botId),
               error: null,
             },
           });
@@ -306,7 +306,7 @@ export class LarkChannelSession {
             type: "channel.lark.revoke_user.response",
             payload: {
               requestId: message.requestId,
-              status: this.service.revokeUser(message.userId, message.botId),
+              status: await this.service.revokeUser(message.userId, message.botId),
               error: null,
             },
           });
@@ -322,7 +322,7 @@ export class LarkChannelSession {
           });
           return;
         case "channel.lark.reminder.create.request": {
-          const reminder = this.service.createReminder({
+          const reminder = await this.service.createReminder({
             name: message.name,
             botId: message.botId,
             chatId: message.chatId,
@@ -344,7 +344,7 @@ export class LarkChannelSession {
           return;
         }
         case "channel.lark.reminder.update.request": {
-          const reminder = this.service.updateReminder(message.reminderId, {
+          const reminder = await this.service.updateReminder(message.reminderId, {
             name: message.name,
             botId: message.botId,
             chatId: message.chatId,
@@ -365,7 +365,10 @@ export class LarkChannelSession {
           return;
         }
         case "channel.lark.reminder.set_enabled.request": {
-          const reminder = this.service.setReminderEnabled(message.reminderId, message.enabled);
+          const reminder = await this.service.setReminderEnabled(
+            message.reminderId,
+            message.enabled,
+          );
           this.emitResponse({
             type: "channel.lark.reminder.set_enabled.response",
             payload: {
@@ -378,7 +381,7 @@ export class LarkChannelSession {
           return;
         }
         case "channel.lark.reminder.delete.request": {
-          const ok = this.service.deleteReminder(message.reminderId);
+          const ok = await this.service.deleteReminder(message.reminderId);
           this.emitResponse({
             type: "channel.lark.reminder.delete.response",
             payload: {
@@ -394,7 +397,7 @@ export class LarkChannelSession {
       }
     } catch (error) {
       this.logger.warn({ err: error, requestType: message.type }, "Lark channel RPC failed");
-      this.emitErrorResponse(message, getErrorMessage(error));
+      await this.emitErrorResponse(message, getErrorMessage(error));
     }
   }
 
@@ -407,7 +410,7 @@ export class LarkChannelSession {
           payload: {
             requestId: message.requestId,
             user,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
@@ -420,7 +423,7 @@ export class LarkChannelSession {
           payload: {
             requestId: message.requestId,
             users,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
@@ -433,14 +436,14 @@ export class LarkChannelSession {
           payload: {
             requestId: message.requestId,
             chats,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
         return;
       }
       case "channel.lark.directory.update_user.request": {
-        const user = this.service.updateDirectoryUser(message.appId, message.openId, {
+        const user = await this.service.updateDirectoryUser(message.appId, message.openId, {
           displayName: message.displayName,
           email: message.email,
         });
@@ -449,14 +452,14 @@ export class LarkChannelSession {
           payload: {
             requestId: message.requestId,
             user,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
         return;
       }
       case "channel.lark.directory.create_user.request": {
-        const user = this.service.createDirectoryUser(message.appId, message.openId, {
+        const user = await this.service.createDirectoryUser(message.appId, message.openId, {
           displayName: message.displayName,
           email: message.email,
         });
@@ -465,33 +468,36 @@ export class LarkChannelSession {
           payload: {
             requestId: message.requestId,
             user,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
         return;
       }
       case "channel.lark.directory.delete_users.request": {
-        const deletedOpenIds = this.service.deleteDirectoryUsers(message.appId, message.openIds);
+        const deletedOpenIds = await this.service.deleteDirectoryUsers(
+          message.appId,
+          message.openIds,
+        );
         this.emitResponse({
           type: "channel.lark.directory.delete_users.response",
           payload: {
             requestId: message.requestId,
             deletedOpenIds,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
         return;
       }
       case "channel.lark.directory.clear_first_messages.request": {
-        const clearedCount = this.service.clearDirectoryFirstMessageContents(message.appId);
+        const clearedCount = await this.service.clearDirectoryFirstMessageContents(message.appId);
         this.emitResponse({
           type: "channel.lark.directory.clear_first_messages.response",
           payload: {
             requestId: message.requestId,
             clearedCount,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
@@ -525,7 +531,7 @@ export class LarkChannelSession {
           payload: {
             requestId: message.requestId,
             user,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
@@ -544,7 +550,7 @@ export class LarkChannelSession {
             users: result.users,
             candidates: result.candidates,
             scannedMessageCount: result.scannedMessageCount,
-            status: this.service.getStatus(),
+            status: await this.service.getStatus(),
             error: null,
           },
         });
@@ -571,7 +577,7 @@ export class LarkChannelSession {
         });
         return;
       case "channel.lark.user_oauth.start.request": {
-        const authorization = this.service.startUserOAuth(message.appId, message.redirectUri);
+        const authorization = await this.service.startUserOAuth(message.appId, message.redirectUri);
         this.emitResponse({
           type: "channel.lark.user_oauth.start.response",
           payload: {
@@ -602,7 +608,7 @@ export class LarkChannelSession {
           type: "channel.lark.user_oauth.disconnect.response",
           payload: {
             requestId: message.requestId,
-            status: this.service.disconnectUserOAuth(message.appId),
+            status: await this.service.disconnectUserOAuth(message.appId),
             error: null,
           },
         });
@@ -614,17 +620,20 @@ export class LarkChannelSession {
     this.host.emit(message);
   }
 
-  private emitErrorResponse(message: LarkChannelSessionRequest, error: string): void {
+  private async emitErrorResponse(
+    message: LarkChannelSessionRequest,
+    error: string,
+  ): Promise<void> {
     if (isUserOAuthRequest(message)) {
       this.emitUserOAuthErrorResponse(message, error);
       return;
     }
     if (isDirectoryRequest(message)) {
-      this.emitDirectoryErrorResponse(message, error);
+      await this.emitDirectoryErrorResponse(message, error);
       return;
     }
     if (
-      emitLarkSubstituteSessionRequestError(
+      await emitLarkSubstituteSessionRequestError(
         message,
         this.service,
         (response) => this.emitResponse(response),
@@ -644,7 +653,7 @@ export class LarkChannelSession {
     }
     const payload = {
       requestId: message.requestId,
-      status: this.service.getStatus(),
+      status: await this.service.getStatus(),
       error,
     };
     switch (message.type) {
@@ -738,8 +747,11 @@ export class LarkChannelSession {
     }
   }
 
-  private emitDirectoryErrorResponse(message: LarkDirectoryRequest, error: string): void {
-    const status = this.service.getStatus();
+  private async emitDirectoryErrorResponse(
+    message: LarkDirectoryRequest,
+    error: string,
+  ): Promise<void> {
+    const status = await this.service.getStatus();
     switch (message.type) {
       case "channel.lark.directory.resolve_user.request":
         this.emitResponse({

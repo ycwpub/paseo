@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -112,12 +112,12 @@ export function patchAidenCodexConfigToml(source: string): string {
   return `${patchedSource.slice(0, bodyStart)}requires_openai_auth = false${newline}${sectionBody}${patchedSource.slice(sectionEnd)}`;
 }
 
-export function ensureAidenCodexHomeConfig(codexHome: string): void {
-  fs.mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+export async function ensureAidenCodexHomeConfig(codexHome: string): Promise<void> {
+  await fs.mkdir(codexHome, { recursive: true, mode: 0o700 });
   const configPath = path.join(codexHome, "config.toml");
   let source = "";
   try {
-    source = fs.readFileSync(configPath, "utf8");
+    source = await fs.readFile(configPath, "utf8");
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
       throw error;
@@ -125,12 +125,12 @@ export function ensureAidenCodexHomeConfig(codexHome: string): void {
   }
   const patched = patchAidenCodexConfigToml(source);
   if (patched !== source) {
-    fs.writeFileSync(configPath, patched, {
+    await fs.writeFile(configPath, patched, {
       encoding: "utf8",
       mode: 0o600,
     });
   } else {
-    fs.accessSync(configPath, fs.constants.R_OK | fs.constants.W_OK);
+    await fs.access(configPath, fs.constants.R_OK | fs.constants.W_OK);
   }
 }
 
@@ -141,7 +141,9 @@ export function resolveAidenCodexHome(
   return codexHomeCandidates(baseEnv, homeDir)[0]!;
 }
 
-export function prepareAidenCodexHome(options: PrepareAidenCodexHomeOptions = {}): string {
+export async function prepareAidenCodexHome(
+  options: PrepareAidenCodexHomeOptions = {},
+): Promise<string> {
   const homeDir = options.homeDir ?? os.homedir();
   const candidates = codexHomeCandidates(options.baseEnv, homeDir);
   const configuredHome = candidates[0]!;
@@ -149,7 +151,7 @@ export function prepareAidenCodexHome(options: PrepareAidenCodexHomeOptions = {}
 
   for (const candidate of candidates) {
     try {
-      ensureAidenCodexHomeConfig(candidate);
+      await ensureAidenCodexHomeConfig(candidate);
       if (candidate !== configuredHome) {
         const firstFailure = failures[0];
         options.onFallback?.({

@@ -13,20 +13,20 @@ describe("PluginProjectBindingStore", () => {
     }
   });
 
-  function createStore(): {
+  async function createStore(): Promise<{
     root: string;
     store: PluginProjectBindingStore;
-  } {
+  }> {
     const root = mkdtempSync(path.join(os.tmpdir(), "paseo-plugin-project-binding-"));
     roots.push(root);
     const store = new PluginProjectBindingStore(path.join(root, "bindings"));
-    store.initialize();
+    await store.initialize();
     return { root, store };
   }
 
-  it("persists one plugin project binding per Project", () => {
-    const { root, store } = createStore();
-    const first = store.claim(
+  it("persists one plugin project binding per Project", async () => {
+    const { root, store } = await createStore();
+    const first = await store.claim(
       {
         projectId: "prj_1",
         pluginProjectId: "app:demo:main:prj_1",
@@ -38,19 +38,19 @@ describe("PluginProjectBindingStore", () => {
     );
 
     expect(first.created).toBe(true);
-    expect(store.get("prj_1")).toMatchObject({
+    expect(await store.get("prj_1")).toMatchObject({
       pluginProjectId: "app:demo:main:prj_1",
       kind: "app",
     });
 
     const reloaded = new PluginProjectBindingStore(path.join(root, "bindings"));
-    reloaded.initialize();
-    expect(reloaded.get("prj_1")).toEqual(store.get("prj_1"));
+    await reloaded.initialize();
+    expect(await reloaded.get("prj_1")).toEqual(await store.get("prj_1"));
   });
 
-  it("rejects a second plugin project until the original binding is released", () => {
-    const { store } = createStore();
-    store.claim(
+  it("rejects a second plugin project until the original binding is released", async () => {
+    const { store } = await createStore();
+    await store.claim(
       {
         projectId: "prj_1",
         pluginProjectId: "job_1",
@@ -61,7 +61,7 @@ describe("PluginProjectBindingStore", () => {
       "2026-08-29T00:00:00.000Z",
     );
 
-    expect(() =>
+    await expect(
       store.claim(
         {
           projectId: "prj_1",
@@ -72,10 +72,10 @@ describe("PluginProjectBindingStore", () => {
         },
         "2026-08-29T00:01:00.000Z",
       ),
-    ).toThrow("一个 Project 只能绑定一个插件项目");
+    ).rejects.toThrow("一个 Project 只能绑定一个插件项目");
 
-    expect(store.release("prj_1", "job_1")).toBe(true);
-    expect(() =>
+    expect(await store.release("prj_1", "job_1")).toBe(true);
+    await expect(
       store.claim(
         {
           projectId: "prj_1",
@@ -86,6 +86,28 @@ describe("PluginProjectBindingStore", () => {
         },
         "2026-08-29T00:02:00.000Z",
       ),
-    ).not.toThrow();
+    ).resolves.toMatchObject({ created: true });
+  });
+
+  it("loads persisted bindings before reads and serializes competing claims", async () => {
+    const { root, store } = await createStore();
+    const results = await Promise.allSettled(
+      ["first", "second"].map(
+        async (pluginProjectId) =>
+          await store.claim(
+            {
+              projectId: "shared",
+              pluginProjectId,
+              pluginId: "demo",
+              kind: "job",
+              serviceName: "processor",
+            },
+            "2026-12-06T00:00:00.000Z",
+          ),
+      ),
+    );
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+    const restored = new PluginProjectBindingStore(path.join(root, "bindings"));
+    expect((await restored.get("shared"))?.pluginProjectId).toBe("first");
   });
 });

@@ -20,14 +20,14 @@ export interface SkillSessionHost {
 export interface SkillSessionOptions {
   host: SkillSessionHost;
   store: SkillStore;
-  refreshSharedResources?: () => void;
+  refreshSharedResources?: () => Promise<void>;
   logger: pino.Logger;
 }
 
 export class SkillSession {
   private readonly host: SkillSessionHost;
   private readonly store: SkillStore;
-  private readonly refreshSharedResources: (() => void) | null;
+  private readonly refreshSharedResources: (() => Promise<void>) | null;
   private readonly logger: pino.Logger;
 
   constructor(options: SkillSessionOptions) {
@@ -42,20 +42,20 @@ export class SkillSession {
       switch (message.type) {
         case "skill.list.request":
           if (message.refresh) {
-            this.refreshSharedResources?.();
+            await this.refreshSharedResources?.();
           }
           this.host.emit({
             type: "skill.list.response",
             payload: {
               requestId: message.requestId,
-              skills: this.store.list(),
+              skills: await this.store.list(),
               error: null,
             },
           });
           return;
         case "skill.create.request": {
-          const skill = this.store.create(message.skill);
-          this.emitChanged();
+          const skill = await this.store.create(message.skill);
+          await this.emitChanged();
           this.host.emit({
             type: "skill.create.response",
             payload: { requestId: message.requestId, skill, error: null },
@@ -63,7 +63,7 @@ export class SkillSession {
           return;
         }
         case "skill.update.request": {
-          const skill = this.store.update(message.skill);
+          const skill = await this.store.update(message.skill);
           if (!skill) {
             this.host.emit({
               type: "skill.update.response",
@@ -71,7 +71,7 @@ export class SkillSession {
             });
             return;
           }
-          this.emitChanged();
+          await this.emitChanged();
           this.host.emit({
             type: "skill.update.response",
             payload: { requestId: message.requestId, skill, error: null },
@@ -79,8 +79,8 @@ export class SkillSession {
           return;
         }
         case "skill.delete.request": {
-          const ok = this.store.delete(message.id);
-          if (ok) this.emitChanged();
+          const ok = await this.store.delete(message.id);
+          if (ok) await this.emitChanged();
           this.host.emit({
             type: "skill.delete.response",
             payload: {
@@ -95,23 +95,23 @@ export class SkillSession {
       }
     } catch (error) {
       this.logger.warn({ err: error, requestType: message.type }, "Skill RPC failed");
-      this.emitErrorResponse(message, error instanceof Error ? error.message : String(error));
+      await this.emitErrorResponse(message, error instanceof Error ? error.message : String(error));
     }
   }
 
-  private emitChanged(): void {
+  private async emitChanged(): Promise<void> {
     this.host.emit({
       type: "skill.changed",
-      payload: { skills: this.store.list() },
+      payload: { skills: await this.store.list() },
     });
   }
 
-  private emitErrorResponse(message: SkillSessionRequest, error: string): void {
+  private async emitErrorResponse(message: SkillSessionRequest, error: string): Promise<void> {
     switch (message.type) {
       case "skill.list.request":
         this.host.emit({
           type: "skill.list.response",
-          payload: { requestId: message.requestId, skills: this.store.list(), error },
+          payload: { requestId: message.requestId, skills: [], error },
         });
         return;
       case "skill.create.request":

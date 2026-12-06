@@ -14,22 +14,6 @@ function thought(text: string, status: "loading" | "ready" = "loading"): StreamI
 }
 
 describe("plugin timeline projection", () => {
-  it("keeps host activity logs out of canonical timeline transformers", () => {
-    const source: StreamItem = {
-      kind: "activity_log",
-      id: "turn-canceled-1",
-      turnId: "turn-1",
-      timestamp: new Date(0),
-      activityType: "error",
-      message: "Turn interrupted",
-      metadata: { reason: "user_request" },
-    };
-    const transform: TimelineItemTransform = vi.fn(() => []);
-
-    expect(projectPluginTimelineItems([source], transform)).toEqual([source]);
-    expect(transform).not.toHaveBeenCalled();
-  });
-
   it.each(["message", "finished", "errored", "permission-required", "closed"] as const)(
     "preserves immutable agent-message provenance for %s cards",
     (event) => {

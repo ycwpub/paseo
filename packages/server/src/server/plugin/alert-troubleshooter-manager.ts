@@ -294,10 +294,10 @@ export class ProjectAlertTroubleshooterManager {
     );
   }
 
-  start(): void {
+  async start(): Promise<void> {
     if (this.timer) return;
-    this.requestTick();
-    this.timer = setInterval(() => this.requestTick(), SCHEDULER_TICK_MS);
+    await this.requestTick();
+    this.timer = setInterval(async () => await this.requestTick(), SCHEDULER_TICK_MS);
     this.timer.unref?.();
   }
 
@@ -311,7 +311,7 @@ export class ProjectAlertTroubleshooterManager {
 
   async observeIncomingMessage(botId: string, event: NormalizedLarkMessageEvent): Promise<void> {
     const matched = this.options.definition.matchesAlert(event);
-    for (const state of this.listConfiguredProjects()) {
+    for (const state of await this.listConfiguredProjects()) {
       const config = this.readConfig(state);
       if (
         !config?.enabled ||
@@ -336,12 +336,12 @@ export class ProjectAlertTroubleshooterManager {
         lastListenerMatchedAt: this.now().toISOString(),
       });
       await this.ingestMessage(state, config, "message", event);
-      this.queueProjectProcessing(state, config);
+      await this.queueProjectProcessing(state, config);
     }
   }
 
   async enqueueRecord(projectId: string, uniqueId: string): Promise<boolean> {
-    const state = this.listConfiguredProjects().find(
+    const state = (await this.listConfiguredProjects()).find(
       (candidate) => candidate.projectId === projectId,
     );
     if (!state) throw new Error(`Project ${projectId} 未配置该自动排查插件`);
@@ -354,12 +354,12 @@ export class ProjectAlertTroubleshooterManager {
       uniqueId: normalizedUniqueId,
     });
     if (explicitLocalStage && explicitLocalStage !== "message_ingest") {
-      this.enqueueLocalStageRetry(projectId, normalizedUniqueId);
+      await this.enqueueLocalStageRetry(projectId, normalizedUniqueId);
       await this.updateRuntime(state, {
-        queuedCount: this.queueStore.countQueued(projectId),
+        queuedCount: await this.queueStore.countQueued(projectId),
         lastError: null,
       });
-      this.queueProjectProcessing(state, config, true);
+      await this.queueProjectProcessing(state, config, true);
       return true;
     }
     const record = this.options.recordStore.getRecordByUniqueId
@@ -377,16 +377,16 @@ export class ProjectAlertTroubleshooterManager {
           tableDate: this.now().toISOString().slice(0, 10).replaceAll("-", ""),
         });
     if (!record && normalizedUniqueId.startsWith("message_id:")) {
-      this.enqueueLocalStageRetry(projectId, normalizedUniqueId);
+      await this.enqueueLocalStageRetry(projectId, normalizedUniqueId);
       await this.updateRuntime(state, {
-        queuedCount: this.queueStore.countQueued(projectId),
+        queuedCount: await this.queueStore.countQueued(projectId),
         lastError: null,
       });
-      this.queueProjectProcessing(state, config, true);
+      await this.queueProjectProcessing(state, config, true);
       return true;
     }
     if (!record) throw new Error(`今天和昨天的归因记录中未找到 unique_id：${normalizedUniqueId}`);
-    this.queueStore.enqueue(projectId, {
+    await this.queueStore.enqueue(projectId, {
       recordId: record.recordId,
       uniqueId: record.uniqueId ?? `record_id:${record.recordId}`,
       resultId: record.resultId,
@@ -397,10 +397,10 @@ export class ProjectAlertTroubleshooterManager {
       resumeExisting: this.options.definition.resumeExistingTasks,
     });
     await this.updateRuntime(state, {
-      queuedCount: this.queueStore.countQueued(projectId),
+      queuedCount: await this.queueStore.countQueued(projectId),
       lastError: null,
     });
-    this.queueProjectProcessing(state, config, true);
+    await this.queueProjectProcessing(state, config, true);
     return true;
   }
 
@@ -422,7 +422,7 @@ export class ProjectAlertTroubleshooterManager {
     ) {
       throw new Error("排除最近必须是非负整数，并且小于扫描范围");
     }
-    const state = this.listConfiguredProjects().find(
+    const state = (await this.listConfiguredProjects()).find(
       (candidate) => candidate.projectId === projectId,
     );
     if (!state) throw new Error(`Project ${projectId} 未配置该自动排查插件`);
@@ -438,12 +438,12 @@ export class ProjectAlertTroubleshooterManager {
       },
       allowTablePollWhenDisabled: allowWhenDisabled,
     });
-    this.queueProjectProcessing(state, config, allowWhenDisabled);
+    await this.queueProjectProcessing(state, config, allowWhenDisabled);
     return summary;
   }
 
   async enqueueResultId(projectId: string, resultId: string): Promise<boolean> {
-    const state = this.listConfiguredProjects().find(
+    const state = (await this.listConfiguredProjects()).find(
       (candidate) => candidate.projectId === projectId,
     );
     if (!state) throw new Error(`Project ${projectId} 未配置该自动排查插件`);
@@ -460,7 +460,7 @@ export class ProjectAlertTroubleshooterManager {
       pluginId: this.options.definition.pluginId,
       resultId: normalizedResultId,
     });
-    this.queueStore.enqueue(projectId, {
+    await this.queueStore.enqueue(projectId, {
       recordId: record.recordId,
       uniqueId: record.uniqueId,
       resultId: normalizedResultId,
@@ -471,25 +471,25 @@ export class ProjectAlertTroubleshooterManager {
       resumeExisting: this.options.definition.resumeExistingTasks,
     });
     await this.updateRuntime(state, {
-      queuedCount: this.queueStore.countQueued(projectId),
+      queuedCount: await this.queueStore.countQueued(projectId),
       lastError: null,
     });
-    this.queueProjectProcessing(state, config, true);
+    await this.queueProjectProcessing(state, config, true);
     return true;
   }
 
-  listTasks(projectId: string): AlertTroubleshooterTask[] {
-    return this.queueStore.list(projectId);
+  async listTasks(projectId: string): Promise<AlertTroubleshooterTask[]> {
+    return await this.queueStore.list(projectId);
   }
 
   async pauseTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
-    const paused = this.queueStore.pause(projectId, taskIds);
+    const paused = await this.queueStore.pause(projectId, taskIds);
     await Promise.allSettled(
       paused.flatMap((task) =>
         task.agentId && this.options.cancelAgent ? [this.options.cancelAgent(task.agentId)] : [],
       ),
     );
-    const state = this.listConfiguredProjects().find(
+    const state = (await this.listConfiguredProjects()).find(
       (candidate) => candidate.projectId === projectId,
     );
     const config = state ? this.readConfig(state) : null;
@@ -511,15 +511,15 @@ export class ProjectAlertTroubleshooterManager {
   }
 
   async deleteTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
-    const tasks = this.queueStore
-      .list(projectId)
-      .filter((task) => taskIds.includes(task.id) && task.status === "running");
+    const tasks = (await this.queueStore.list(projectId)).filter(
+      (task) => taskIds.includes(task.id) && task.status === "running",
+    );
     await Promise.allSettled(
       tasks.flatMap((task) =>
         task.agentId && this.options.cancelAgent ? [this.options.cancelAgent(task.agentId)] : [],
       ),
     );
-    return this.queueStore.deleteMany(projectId, taskIds).map((task) => task.id);
+    return (await this.queueStore.deleteMany(projectId, taskIds)).map((task) => task.id);
   }
 
   private now(): Date {
@@ -530,9 +530,9 @@ export class ProjectAlertTroubleshooterManager {
     return this.options.definition.parseConfig(state.data[this.options.definition.configDataKey]);
   }
 
-  private listConfiguredProjects(): PluginAppState[] {
+  private async listConfiguredProjects(): Promise<PluginAppState[]> {
     try {
-      return this.options.pluginService.listAppProjects(
+      return await this.options.pluginService.listAppProjects(
         this.options.definition.pluginId,
         this.options.definition.appId,
       );
@@ -541,7 +541,7 @@ export class ProjectAlertTroubleshooterManager {
     }
   }
 
-  private requestTick(): void {
+  private async requestTick(): Promise<void> {
     if (this.tickInFlight) return;
     const tick = this.tick().finally(() => {
       if (this.tickInFlight === tick) this.tickInFlight = null;
@@ -551,11 +551,11 @@ export class ProjectAlertTroubleshooterManager {
 
   private async tick(): Promise<void> {
     const now = this.now();
-    for (const state of this.listConfiguredProjects()) {
+    for (const state of await this.listConfiguredProjects()) {
       const config = this.readConfig(state);
       if (!config?.enabled || !state.projectId) continue;
       try {
-        this.queueStore.promoteDueRetries(state.projectId, {
+        await this.queueStore.promoteDueRetries(state.projectId, {
           intervalMinutes: config.queuePollIntervalMinutes,
           maxAutomaticRetries: this.options.definition.maxAutomaticRetries ?? 0,
         });
@@ -565,12 +565,12 @@ export class ProjectAlertTroubleshooterManager {
         }
         if (
           config.troubleshootingEnabled &&
-          this.queueStore.countQueued(state.projectId) === 0 &&
+          (await this.queueStore.countQueued(state.projectId)) === 0 &&
           this.isTablePollDue(state, config, now)
         ) {
           await this.pollUnclaimedRecords(state, config);
         }
-        this.queueProjectProcessing(state, config);
+        await this.queueProjectProcessing(state, config);
       } catch (error) {
         this.logger.warn(
           { err: error, projectId: state.projectId },
@@ -616,7 +616,7 @@ export class ProjectAlertTroubleshooterManager {
     options: AlertScanExecutionOptions = {},
   ): Promise<AlertManualScanSummary> {
     if (!this.options.definition.serializeScansWithExecution || !state.projectId) {
-      return this.scanProjectUnlocked(state, config, now, options);
+      return await this.scanProjectUnlocked(state, config, now, options);
     }
     const projectId = state.projectId;
     if (this.activeScans.has(projectId))
@@ -626,7 +626,7 @@ export class ProjectAlertTroubleshooterManager {
     // requests but cannot start a competing claim while this scan prepares.
     const scan = Promise.resolve().then(async () => {
       await run;
-      return this.scanProjectUnlocked(state, config, now, options);
+      return await this.scanProjectUnlocked(state, config, now, options);
     });
     this.activeScans.set(projectId, scan);
     try {
@@ -662,8 +662,8 @@ export class ProjectAlertTroubleshooterManager {
         window,
         cwd: source.path,
         trigger,
-        enqueueRecord: (record) => {
-          this.queueStore.enqueue(state.projectId!, {
+        enqueueRecord: async (record) => {
+          await this.queueStore.enqueue(state.projectId!, {
             recordId: record.recordId,
             uniqueId: record.uniqueId,
             resultId: record.resultId,
@@ -678,7 +678,7 @@ export class ProjectAlertTroubleshooterManager {
     } catch (error) {
       const failure = operationError("扫描飞书群消息", error);
       if (options.persistStageFailures !== false) {
-        this.queueStore.recordFailure(state.projectId, {
+        await this.queueStore.recordFailure(state.projectId, {
           uniqueId: `scan:${now.toISOString()}`,
           trigger,
           error: failure.message,
@@ -686,7 +686,7 @@ export class ProjectAlertTroubleshooterManager {
       }
       throw failure;
     }
-    const partialFailures = this.recordScanFailures(state, scanResult, trigger, now, options);
+    const partialFailures = await this.recordScanFailures(state, scanResult, trigger, now, options);
     const matchedEvents = scanResult.events.filter((event) =>
       this.options.definition.matchesAlert(event),
     );
@@ -708,7 +708,7 @@ export class ProjectAlertTroubleshooterManager {
         );
       }
     }
-    this.enqueueScanRecords(state, scanResult, trigger);
+    await this.enqueueScanRecords(state, scanResult, trigger);
     if (!scanResult.skipTablePoll) {
       await this.pollUnclaimedRecords(state, config, {
         persistStageFailures: options.persistStageFailures,
@@ -720,7 +720,7 @@ export class ProjectAlertTroubleshooterManager {
       lastScanFinishedAt: this.now().toISOString(),
       lastScanAuditFile: scanResult.auditFile ?? null,
       nextScanAt: this.nextScanAt(config),
-      queuedCount: this.queueStore.countQueued(state.projectId),
+      queuedCount: await this.queueStore.countQueued(state.projectId),
       lastError: null,
     });
     if (options.throwOnPartialFailure && partialFailures.length > 0) {
@@ -733,19 +733,19 @@ export class ProjectAlertTroubleshooterManager {
     };
   }
 
-  private recordScanFailures(
+  private async recordScanFailures(
     state: PluginAppState,
     scanResult: AlertScanResult,
     trigger: AlertTroubleshooterQueueTrigger,
     now: Date,
     options: AlertScanExecutionOptions,
-  ): string[] {
+  ): Promise<string[]> {
     const partialFailures: string[] = [];
     for (const failure of scanResult.failures) {
       const message = `扫描飞书群 ${failure.chatName ?? failure.chatId} 失败：${failure.error}`;
       partialFailures.push(message);
       if (options.persistStageFailures !== false && !scanResult.failuresHandled) {
-        this.queueStore.recordFailure(state.projectId!, {
+        await this.queueStore.recordFailure(state.projectId!, {
           uniqueId: `scan:${failure.chatId}:${now.toISOString()}`,
           trigger,
           error: message,
@@ -755,13 +755,13 @@ export class ProjectAlertTroubleshooterManager {
     return partialFailures;
   }
 
-  private enqueueScanRecords(
+  private async enqueueScanRecords(
     state: PluginAppState,
     scanResult: AlertScanResult,
     trigger: AlertTroubleshooterQueueTrigger,
-  ): void {
+  ): Promise<void> {
     for (const record of scanResult.records ?? []) {
-      this.queueStore.enqueue(state.projectId!, {
+      await this.queueStore.enqueue(state.projectId!, {
         recordId: record.recordId,
         uniqueId: record.uniqueId,
         resultId: record.resultId,
@@ -795,7 +795,7 @@ export class ProjectAlertTroubleshooterManager {
     } catch (error) {
       const failure = operationError("写入日报多维表格", error);
       if (persistStageFailure) {
-        this.queueStore.recordFailure(state.projectId, {
+        await this.queueStore.recordFailure(state.projectId, {
           uniqueId: `message_id:${event.messageId}`,
           messageId: event.messageId,
           trigger,
@@ -805,7 +805,7 @@ export class ProjectAlertTroubleshooterManager {
       }
       throw failure;
     }
-    this.queueStore.enqueue(state.projectId, {
+    await this.queueStore.enqueue(state.projectId, {
       recordId: record.recordId,
       uniqueId: record.uniqueId ?? `record_id:${record.recordId}`,
       resultId: record.resultId,
@@ -816,7 +816,7 @@ export class ProjectAlertTroubleshooterManager {
     });
     await this.updateRuntime(state, {
       status: "idle",
-      queuedCount: this.queueStore.countQueued(state.projectId),
+      queuedCount: await this.queueStore.countQueued(state.projectId),
     });
     return record;
   }
@@ -849,7 +849,7 @@ export class ProjectAlertTroubleshooterManager {
       const failedAt = this.now();
       const failure = operationError("读取或创建日报多维表格", error);
       if (options.persistStageFailures !== false) {
-        this.queueStore.recordFailure(state.projectId, {
+        await this.queueStore.recordFailure(state.projectId, {
           uniqueId: `table_poll:${failedAt.toISOString()}`,
           trigger: "table",
           error: failure.message,
@@ -858,7 +858,7 @@ export class ProjectAlertTroubleshooterManager {
       throw failure;
     }
     for (const record of records) {
-      this.queueStore.enqueue(state.projectId, {
+      await this.queueStore.enqueue(state.projectId, {
         recordId: record.recordId,
         uniqueId: record.uniqueId ?? `record_id:${record.recordId}`,
         resultId: record.resultId,
@@ -870,15 +870,15 @@ export class ProjectAlertTroubleshooterManager {
     await this.updateRuntime(state, {
       status: "idle",
       lastQueuePollAt: this.now().toISOString(),
-      queuedCount: this.queueStore.countQueued(state.projectId),
+      queuedCount: await this.queueStore.countQueued(state.projectId),
     });
   }
 
-  private queueProjectProcessing(
+  private async queueProjectProcessing(
     state: PluginAppState,
     config: AlertTroubleshooterConfig,
     allowManualWhenDisabled = false,
-  ): void {
+  ): Promise<void> {
     if (
       !state.projectId ||
       (!config.troubleshootingEnabled && !allowManualWhenDisabled) ||
@@ -913,7 +913,7 @@ export class ProjectAlertTroubleshooterManager {
       : ["manual", "manual_scan"];
     const maxAutomaticRetries = this.options.definition.maxAutomaticRetries ?? 0;
     let currentConfig = config;
-    let item = this.queueStore.claimNext(
+    let item = await this.queueStore.claimNext(
       state.projectId,
       manualOnly
         ? {
@@ -929,7 +929,7 @@ export class ProjectAlertTroubleshooterManager {
         item.trigger === "manual_scan")
     ) {
       await this.processQueueItem(state, currentConfig, item);
-      const latest = this.listConfiguredProjects().find(
+      const latest = (await this.listConfiguredProjects()).find(
         (candidate) => candidate.projectId === state.projectId,
       );
       const latestConfig = latest ? this.readConfig(latest) : null;
@@ -941,7 +941,7 @@ export class ProjectAlertTroubleshooterManager {
         // settling the old attempt. Drain manual work without restarting it.
         manualOnly = true;
       }
-      item = this.queueStore.claimNext(
+      item = await this.queueStore.claimNext(
         state.projectId,
         manualOnly
           ? {
@@ -953,7 +953,7 @@ export class ProjectAlertTroubleshooterManager {
     }
     await this.updateRuntime(state, {
       status: "idle",
-      queuedCount: this.queueStore.countQueued(state.projectId),
+      queuedCount: await this.queueStore.countQueued(state.projectId),
       activeRecordId: null,
     });
   }
@@ -982,11 +982,11 @@ export class ProjectAlertTroubleshooterManager {
       }
       if (!state.defaultAgent) throw new Error("自动排查项目未配置 Provider 和模型");
       const project = await this.options.projectRegistry.get(state.projectId);
-      this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.assertQueueItemRunning(state.projectId, activeItem);
       if (!project || project.archivedAt) throw new Error(`Project ${state.projectId} 不存在`);
       const resolved = await this.resolveQueueRecord(state.projectId, config, activeItem);
       activeItem = resolved.item;
-      this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.assertQueueItemRunning(state.projectId, activeItem);
       const record = resolved.record;
       this.options.definition.validateRecord?.(record);
       await this.options.recordStore.markRunning({
@@ -996,21 +996,21 @@ export class ProjectAlertTroubleshooterManager {
         tableDate: activeItem.tableDate,
         claimId: `${this.options.definition.pluginId}:${state.projectId}`,
       });
-      this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.assertQueueItemRunning(state.projectId, activeItem);
       await this.updateRuntime(state, {
         status: "troubleshooting",
         activeRecordId: activeItem.recordId,
         lastTrigger: activeItem.trigger,
         lastError: null,
       });
-      this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.assertQueueItemRunning(state.projectId, activeItem);
       const workspace =
         this.options.definition.resolveWorkspace?.(record) ??
         (await this.options.createProjectWorkspace(
           project,
           `${this.options.definition.agentTitle} · ${this.now().toLocaleString("zh-CN")}`,
         ));
-      this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.assertQueueItemRunning(state.projectId, activeItem);
       const executionContext = await this.options.recordStore.resolveExecutionContext?.({
         projectId: state.projectId,
         recordId: record.recordId,
@@ -1018,7 +1018,7 @@ export class ProjectAlertTroubleshooterManager {
         pluginId: this.options.definition.pluginId,
         tableDate: activeItem.tableDate,
       });
-      this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.assertQueueItemRunning(state.projectId, activeItem);
       const wikiTarget =
         executionContext?.wikiTarget ??
         (await this.options.recordStore.resolveWikiTarget?.({
@@ -1026,7 +1026,7 @@ export class ProjectAlertTroubleshooterManager {
           pluginId: this.options.definition.pluginId,
           tableDate: activeItem.tableDate,
         }));
-      this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.assertQueueItemRunning(state.projectId, activeItem);
       const prompt = await this.buildPrompt(
         config,
         state,
@@ -1035,9 +1035,9 @@ export class ProjectAlertTroubleshooterManager {
         activeItem.trigger,
         wikiTarget,
       );
-      this.assertQueueItemRunning(state.projectId, activeItem);
-      const launchAgent = (stage: AlertTroubleshooterAgentStageInput) =>
-        this.launchAgentStage({
+      await this.assertQueueItemRunning(state.projectId, activeItem);
+      const launchAgent = async (stage: AlertTroubleshooterAgentStageInput) =>
+        await this.launchAgentStage({
           config,
           state,
           item: activeItem,
@@ -1045,11 +1045,11 @@ export class ProjectAlertTroubleshooterManager {
           stage,
           onAgentCreated: (agentId) => createdAgentIds.add(agentId),
         });
-      const continueAgent = (
+      const continueAgent = async (
         agentId: string,
         continuation: AlertTroubleshooterAgentContinuationInput,
       ) =>
-        this.continueAgentStage({
+        await this.continueAgentStage({
           state,
           item: activeItem,
           agentId,
@@ -1068,13 +1068,13 @@ export class ProjectAlertTroubleshooterManager {
         launchAgent,
         continueAgent,
       });
-      if (!this.isQueueItemRunning(state.projectId, activeItem)) return;
+      if (!(await this.isQueueItemRunning(state.projectId, activeItem))) return;
       const { agentId, completion } = execution;
       if (!execution.persistenceHandled) {
         await this.persistCompletion({ config, item: activeItem, agentId, completion });
       }
-      this.assertQueueItemRunning(state.projectId, activeItem);
-      this.queueStore.complete(
+      await this.assertQueueItemRunning(state.projectId, activeItem);
+      await this.queueStore.complete(
         state.projectId,
         activeItem.id,
         agentId,
@@ -1086,7 +1086,7 @@ export class ProjectAlertTroubleshooterManager {
         status: "idle",
         lastScanFinishedAt: this.now().toISOString(),
         nextScanAt: this.nextScanAt(config),
-        queuedCount: this.queueStore.countQueued(state.projectId),
+        queuedCount: await this.queueStore.countQueued(state.projectId),
         activeRecordId: null,
         activeAgentId: agentId,
         lastError: null,
@@ -1103,15 +1103,21 @@ export class ProjectAlertTroubleshooterManager {
     }
   }
 
-  private isQueueItemRunning(projectId: string, item: AlertTroubleshooterQueueItem): boolean {
-    const task = this.queueStore.get(projectId, item.id);
+  private async isQueueItemRunning(
+    projectId: string,
+    item: AlertTroubleshooterQueueItem,
+  ): Promise<boolean> {
+    const task = await this.queueStore.get(projectId, item.id);
     // Resume reuses the task ID; queued status invalidates the old attempt before
     // claimNext increments attempts for the retry.
     return task?.status === "running" && task.attempts === item.attempts;
   }
 
-  private assertQueueItemRunning(projectId: string, item: AlertTroubleshooterQueueItem): void {
-    if (!this.isQueueItemRunning(projectId, item)) {
+  private async assertQueueItemRunning(
+    projectId: string,
+    item: AlertTroubleshooterQueueItem,
+  ): Promise<void> {
+    if (!(await this.isQueueItemRunning(projectId, item))) {
       throw new Error(`自动排查任务已停止：${item.id}`);
     }
   }
@@ -1123,7 +1129,7 @@ export class ProjectAlertTroubleshooterManager {
     agentIds: ReadonlySet<string>;
   }): Promise<void> {
     if (!input.state.projectId) return;
-    const task = this.queueStore.get(input.state.projectId, input.item.id);
+    const task = await this.queueStore.get(input.state.projectId, input.item.id);
     if (task?.attempts !== input.item.attempts) return;
     await archiveAlertTroubleshooterAgents({
       enabled:
@@ -1162,7 +1168,7 @@ export class ProjectAlertTroubleshooterManager {
       });
     } else {
       const project = await this.options.projectRegistry.get(state.projectId);
-      this.assertQueueItemRunning(state.projectId, item);
+      await this.assertQueueItemRunning(state.projectId, item);
       if (!project || project.archivedAt) throw new Error(`Project ${state.projectId} 不存在`);
       const source = resolveProjectSourceDirectory({ paseoHome: this.options.paseoHome, project });
       const messageId = item.messageId ?? item.uniqueId.replace(/^message_id:/u, "");
@@ -1173,7 +1179,7 @@ export class ProjectAlertTroubleshooterManager {
             messageId,
           })
         : null;
-      this.assertQueueItemRunning(state.projectId, item);
+      await this.assertQueueItemRunning(state.projectId, item);
       let record: AlertTroubleshooterRecord | null = null;
       if (recoveredEvent) {
         record = await this.ingestMessage(
@@ -1201,27 +1207,27 @@ export class ProjectAlertTroubleshooterManager {
           uniqueId: item.uniqueId,
         });
       }
-      this.assertQueueItemRunning(state.projectId, item);
+      await this.assertQueueItemRunning(state.projectId, item);
       if (!record) {
         throw new Error(
           `重试写入日报多维表格后仍无法按 unique_id ${item.uniqueId} 读回记录，任务未完成`,
         );
       }
       return (
-        this.queueStore.replaceRecordReference(state.projectId, item.id, {
+        (await this.queueStore.replaceRecordReference(state.projectId, item.id, {
           recordId: record.recordId,
           uniqueId: record.uniqueId,
           resultId: record.resultId,
           tableDate: record.tableDate,
           messageId: record.messageId,
-        }) ?? item
+        })) ?? item
       );
     }
-    this.assertQueueItemRunning(state.projectId, item);
-    this.queueStore.complete(state.projectId, item.id, null);
+    await this.assertQueueItemRunning(state.projectId, item);
+    await this.queueStore.complete(state.projectId, item.id, null);
     await this.updateRuntime(state, {
       status: "idle",
-      queuedCount: this.queueStore.countQueued(state.projectId),
+      queuedCount: await this.queueStore.countQueued(state.projectId),
       activeRecordId: null,
       activeAgentId: null,
       lastError: null,
@@ -1246,7 +1252,7 @@ export class ProjectAlertTroubleshooterManager {
     } catch (error) {
       if (!isMissingAlertTroubleshooterRecordError(error)) throw error;
     }
-    this.assertQueueItemRunning(projectId, item);
+    await this.assertQueueItemRunning(projectId, item);
     if (directRecord) return { item, record: directRecord };
 
     let relocated: AlertTroubleshooterRecord | null = null;
@@ -1267,7 +1273,7 @@ export class ProjectAlertTroubleshooterManager {
     } catch (error) {
       if (!isMissingAlertTroubleshooterRecordError(error)) throw error;
     }
-    this.assertQueueItemRunning(projectId, item);
+    await this.assertQueueItemRunning(projectId, item);
     if (!relocated) {
       throw new AlertTroubleshooterPendingError(
         `日报记录已迁移或删除，无法按 unique_id ${item.uniqueId} 重新定位；请刷新日报后重新创建任务`,
@@ -1275,13 +1281,13 @@ export class ProjectAlertTroubleshooterManager {
       );
     }
     const updatedItem =
-      this.queueStore.replaceRecordReference(projectId, item.id, {
+      (await this.queueStore.replaceRecordReference(projectId, item.id, {
         recordId: relocated.recordId,
         uniqueId: relocated.uniqueId,
         resultId: relocated.resultId,
         tableDate: relocated.tableDate,
         messageId: relocated.messageId,
-      }) ?? item;
+      })) ?? item;
     return { item: updatedItem, record: relocated };
   }
 
@@ -1294,19 +1300,19 @@ export class ProjectAlertTroubleshooterManager {
     const projectId = input.state.projectId;
     if (!projectId) return;
     const message = errorMessage(input.error);
-    const stoppedTask = this.queueStore.get(projectId, input.item.id);
+    const stoppedTask = await this.queueStore.get(projectId, input.item.id);
     if (!stoppedTask || stoppedTask.status === "paused") {
       await this.updateRuntime(input.state, {
         status: "idle",
-        queuedCount: this.queueStore.countQueued(projectId),
+        queuedCount: await this.queueStore.countQueued(projectId),
         activeRecordId: null,
         activeAgentId: null,
         lastError: null,
       });
       return;
     }
-    if (!this.isQueueItemRunning(projectId, input.item)) return;
-    const failedTask = this.queueStore.fail(projectId, input.item.id, message, {
+    if (!(await this.isQueueItemRunning(projectId, input.item))) return;
+    const failedTask = await this.queueStore.fail(projectId, input.item.id, message, {
       intervalMinutes: input.config.queuePollIntervalMinutes,
       maxAutomaticRetries: this.options.definition.maxAutomaticRetries ?? 0,
     });
@@ -1327,7 +1333,7 @@ export class ProjectAlertTroubleshooterManager {
       disposition: failure.disposition,
       reason: failure.reason,
     });
-    const latestTask = this.queueStore.get(projectId, input.item.id);
+    const latestTask = await this.queueStore.get(projectId, input.item.id);
     if (
       latestTask?.attempts !== input.item.attempts ||
       (latestTask.status !== "failed" && latestTask.status !== "pending")
@@ -1336,7 +1342,7 @@ export class ProjectAlertTroubleshooterManager {
     }
     await this.updateRuntime(input.state, {
       status: "error",
-      queuedCount: this.queueStore.countQueued(projectId),
+      queuedCount: await this.queueStore.countQueued(projectId),
       activeRecordId: null,
       activeAgentId: null,
       lastError: message,
@@ -1354,7 +1360,7 @@ export class ProjectAlertTroubleshooterManager {
   }): Promise<void> {
     if (alertTroubleshooterLocalStage(input.item)) {
       if (input.disposition === "pending") {
-        this.queueStore.complete(
+        await this.queueStore.complete(
           input.projectId,
           input.item.id,
           input.task.agentId,
@@ -1376,7 +1382,7 @@ export class ProjectAlertTroubleshooterManager {
       return;
     }
     if (input.disposition === "pending") {
-      this.queueStore.complete(
+      await this.queueStore.complete(
         input.projectId,
         input.item.id,
         input.task.agentId,
@@ -1392,12 +1398,12 @@ export class ProjectAlertTroubleshooterManager {
       await this.options.recordStore.markPending?.(recordInput).catch(() => undefined);
       return;
     }
-    this.queueStore.stopRetry(input.projectId, input.item.id, input.reason);
+    await this.queueStore.stopRetry(input.projectId, input.item.id, input.reason);
     await this.options.recordStore.markFailed(recordInput).catch(() => undefined);
   }
 
-  private enqueueLocalStageRetry(projectId: string, uniqueId: string): void {
-    this.queueStore.enqueue(projectId, {
+  private async enqueueLocalStageRetry(projectId: string, uniqueId: string): Promise<void> {
+    await this.queueStore.enqueue(projectId, {
       recordId: localAlertTroubleshooterRecordId(uniqueId),
       uniqueId,
       trigger: "manual",
@@ -1405,11 +1411,11 @@ export class ProjectAlertTroubleshooterManager {
     });
   }
 
-  private executeRecord(
+  private async executeRecord(
     input: AlertTroubleshooterRecordExecutionInput,
   ): Promise<AlertTroubleshooterRecordExecutionResult> {
     const executeRecord = this.options.definition.executeRecord;
-    return executeRecord ? executeRecord(input) : this.executeSingleAgentRecord(input);
+    return executeRecord ? executeRecord(input) : await this.executeSingleAgentRecord(input);
   }
 
   private async executeSingleAgentRecord(
@@ -1451,7 +1457,7 @@ export class ProjectAlertTroubleshooterManager {
     if (!input.state.projectId || !input.state.defaultAgent) {
       throw new Error("自动排查项目未配置 Provider 和模型");
     }
-    this.assertQueueItemRunning(input.state.projectId, input.item);
+    await this.assertQueueItemRunning(input.state.projectId, input.item);
     const identity = this.resolveIdentity(input.config, input.state, input.stage.prompt);
     const created = await this.options.createAgent({
       kind: "mcp",
@@ -1480,13 +1486,13 @@ export class ProjectAlertTroubleshooterManager {
     });
     const agentId = created.snapshot.id;
     input.onAgentCreated?.(agentId);
-    this.assertQueueItemRunning(input.state.projectId, input.item);
+    await this.assertQueueItemRunning(input.state.projectId, input.item);
     if (created.initialPromptError) throw created.initialPromptError;
-    this.queueStore.attachAgent(input.state.projectId, input.item.id, agentId);
+    await this.queueStore.attachAgent(input.state.projectId, input.item.id, agentId);
     await this.updateRuntime(input.state, { activeAgentId: agentId });
-    this.assertQueueItemRunning(input.state.projectId, input.item);
+    await this.assertQueueItemRunning(input.state.projectId, input.item);
     const completionResult = await this.options.waitForAgentCompletion?.(agentId);
-    this.assertQueueItemRunning(input.state.projectId, input.item);
+    await this.assertQueueItemRunning(input.state.projectId, input.item);
     return { agentId, lastMessage: completionResult?.lastMessage ?? null };
   }
 
@@ -1502,10 +1508,10 @@ export class ProjectAlertTroubleshooterManager {
     if (!this.options.continueAgent) {
       throw new Error("当前运行时不支持继续原排查 Agent");
     }
-    this.assertQueueItemRunning(input.state.projectId, input.item);
-    this.queueStore.attachAgent(input.state.projectId, input.item.id, input.agentId);
+    await this.assertQueueItemRunning(input.state.projectId, input.item);
+    await this.queueStore.attachAgent(input.state.projectId, input.item.id, input.agentId);
     await this.updateRuntime(input.state, { activeAgentId: input.agentId });
-    this.assertQueueItemRunning(input.state.projectId, input.item);
+    await this.assertQueueItemRunning(input.state.projectId, input.item);
     const args: Parameters<NonNullable<typeof this.options.continueAgent>> = [
       input.agentId,
       input.continuation.prompt,
@@ -1513,7 +1519,7 @@ export class ProjectAlertTroubleshooterManager {
     ];
     if (input.continuation.env !== undefined) args.push(input.continuation.env);
     const completion = await this.options.continueAgent(...args);
-    this.assertQueueItemRunning(input.state.projectId, input.item);
+    await this.assertQueueItemRunning(input.state.projectId, input.item);
     return { agentId: input.agentId, lastMessage: completion?.lastMessage ?? null };
   }
 
@@ -1658,11 +1664,11 @@ export class ProjectAlertTroubleshooterManager {
   ): Promise<void> {
     if (!state.projectId || !state.defaultAgent) return;
     const definition = this.options.definition;
-    const latest = this.options.pluginService
-      .listAppProjects(definition.pluginId, definition.appId)
-      .find((candidate) => candidate.projectId === state.projectId);
+    const latest = (
+      await this.options.pluginService.listAppProjects(definition.pluginId, definition.appId)
+    ).find((candidate) => candidate.projectId === state.projectId);
     const current = latest ?? state;
-    this.options.pluginService.configureApp(
+    await this.options.pluginService.configureApp(
       definition.pluginId,
       definition.appId,
       state.projectId,

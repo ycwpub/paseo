@@ -17,7 +17,7 @@ const SNAPSHOT: PluginProjectSnapshot = {
 };
 
 function createCatalog(isManagedEgressEnabled?: () => boolean) {
-  const getPluginProjectForProject = vi.fn(() => SNAPSHOT);
+  const getPluginProjectForProject = vi.fn(async () => SNAPSHOT);
   const updatePluginProjectForProject = vi.fn(
     async (_projectId: string, update: Record<string, unknown>) => ({
       ...SNAPSHOT,

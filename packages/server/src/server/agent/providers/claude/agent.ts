@@ -4255,7 +4255,7 @@ class ClaudeAgentSession implements AgentSession {
       // A fresh Claude process has no turn of its own in flight.
       this.mainTurnInFlight = false;
       this.resultMeter.queryStarted();
-      query = claudeQuery(
+      query = await claudeQuery(
         { prompt: input.iterable, options },
         {
           runtimeSettings: this.runtimeSettings,
@@ -4271,6 +4271,10 @@ class ClaudeAgentSession implements AgentSession {
           },
         },
       );
+      if (this.closed) {
+        query.close();
+        throw new Error("Claude session is closed");
+      }
       this.query = query;
     } finally {
       // Clear on every exit path, including a throwing queryFactory or rejected options,

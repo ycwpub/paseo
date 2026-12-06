@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { drainTasks } from "../async-storage.js";
 import {
   getLarkSubstituteMessageContext,
   type LarkDirectory,
@@ -164,12 +165,23 @@ function formatPrivateScanFailure(error: unknown): string {
 }
 
 export class LarkSubstitutePrivatePoller {
+  static async open(
+    options: LarkSubstitutePrivatePollerOptions,
+  ): Promise<LarkSubstitutePrivatePoller> {
+    const service = new LarkSubstitutePrivatePoller(options);
+    await service.initialize();
+    return service;
+  }
+  async initialize(): Promise<void> {
+    await this.store.initialize();
+  }
+
   private readonly store: LarkSubstitutePrivateRelayStore;
   private readonly timers = new Map<
     string,
     { timer: ReturnType<typeof setInterval>; fingerprint: string }
   >();
-  private readonly running = new Set<string>();
+  private readonly running = new Map<string, Promise<void>>();
   private readonly now: () => Date;
   private readonly eligibilityScheduler: LarkSubstitutePrivateScanScheduler;
 
@@ -210,38 +222,56 @@ export class LarkSubstitutePrivatePoller {
       if (this.timers.has(mode.id)) continue;
       const fingerprint = JSON.stringify(mode.privateScan);
       const timer = setInterval(
-        () => void this.runMode(mode),
+        () => this.launch(mode),
         mode.privateScan.intervalMinutes * 60 * 1_000,
       );
       this.timers.set(mode.id, { timer, fingerprint });
-      void this.runMode(mode);
+      this.launch(mode);
     }
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     for (const scheduled of this.timers.values()) clearInterval(scheduled.timer);
     this.timers.clear();
     this.eligibilityScheduler.clear();
+    await drainTasks(this.running.values());
+    this.eligibilityScheduler.clear();
   }
 
-  deleteMode(modeId: string): void {
+  async deleteMode(modeId: string): Promise<void> {
     const scheduled = this.timers.get(modeId);
     if (scheduled) clearInterval(scheduled.timer);
     this.timers.delete(modeId);
     this.eligibilityScheduler.cancel(modeId);
-    this.store.deleteMode(modeId);
+    await this.store.deleteMode(modeId);
   }
 
-  async runMode(mode: LarkSubstituteMode, scanRange?: LarkSubstituteTaskScanRange): Promise<void> {
+  private launch(mode: LarkSubstituteMode): void {
+    void this.runMode(mode).catch((error) => {
+      this.options.logger.error({ err: error, modeId: mode.id }, "Private scan task failed");
+    });
+  }
+
+  runMode(mode: LarkSubstituteMode, scanRange?: LarkSubstituteTaskScanRange): Promise<void> {
+    if (this.running.has(mode.id)) return Promise.resolve();
+    const task = this.runModeInternal(mode, scanRange);
+    this.running.set(mode.id, task);
+    const cleanup = () => this.running.delete(mode.id);
+    void task.then(cleanup, cleanup);
+    return task;
+  }
+
+  private async runModeInternal(
+    mode: LarkSubstituteMode,
+    scanRange?: LarkSubstituteTaskScanRange,
+  ): Promise<void> {
     if (
-      this.running.has(mode.id) ||
       !mode.enabled ||
       !mode.privateScan.enabled ||
       !hasPrivateSubstituteAudienceAllowlist(mode)
     ) {
       return;
     }
-    this.running.add(mode.id);
     try {
       const bot = this.options.channelStore.getBot(mode.botId);
       if (!bot?.config.enabled || !bot.config.appId) return;
@@ -300,8 +330,6 @@ export class LarkSubstitutePrivatePoller {
         "Failed to scan Lark private messages for substitute mode",
       );
       await this.reportScanFailure(mode, failure);
-    } finally {
-      this.running.delete(mode.id);
     }
   }
 
@@ -333,7 +361,7 @@ export class LarkSubstitutePrivatePoller {
       createTime: Date.parse(task.createdAt),
       mentions: [],
     };
-    const matched = matchLarkSubstituteMode({
+    const matched = await matchLarkSubstituteMode({
       modes: [mode],
       botId: mode.botId,
       appId: bot.config.appId,
@@ -386,7 +414,7 @@ export class LarkSubstitutePrivatePoller {
     for (const candidate of getLatestUnansweredMessages(events, authorizedUser.openId)) {
       const candidateTime = candidate.latest.createTime ?? 0;
       if (this.store.hasProcessed(candidate.latest.messageId) || !candidate.latest.openId) continue;
-      const matched = matchLarkSubstituteMode({
+      const matched = await matchLarkSubstituteMode({
         modes: [mode],
         botId: mode.botId,
         appId: config.appId,
@@ -413,7 +441,7 @@ export class LarkSubstitutePrivatePoller {
           candidate.latest,
           candidate.context,
         );
-        this.store.markProcessed(candidate.latest.messageId);
+        await this.store.markProcessed(candidate.latest.messageId);
       } catch (error) {
         const failure = formatPrivateScanFailure(error);
         this.options.logger.warn(
@@ -488,7 +516,7 @@ export class LarkSubstitutePrivatePoller {
       const name = buildLarkSubstituteRelayChatName(authorizedName, source.displayName);
       let relay = this.store.get(mode.id, source.openId);
       if (relay && (relay.authorizedUserOpenId !== authorizedUserOpenId || relay.name !== name)) {
-        this.store.remove(mode.id, source.openId);
+        await this.store.remove(mode.id, source.openId);
         relay = null;
       }
       if (!relay) {
@@ -512,7 +540,7 @@ export class LarkSubstitutePrivatePoller {
           buildLarkSubstitutePrivateRelayMessage(source),
         );
       } catch {
-        this.store.remove(mode.id, source.openId);
+        await this.store.remove(mode.id, source.openId);
         relay = await this.createRelay(
           config,
           mode,
@@ -574,7 +602,7 @@ export class LarkSubstitutePrivatePoller {
       createdAt: now,
       updatedAt: now,
     };
-    this.store.upsert(relay);
+    await this.store.upsert(relay);
     return relay;
   }
 }

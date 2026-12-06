@@ -12,15 +12,15 @@ describe("memory quality evaluation", () => {
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-memory-eval-"));
-    store = new PaseoMemoryStore({ paseoHome, logger: pino({ level: "silent" }) });
+    store = await PaseoMemoryStore.open({ paseoHome, logger: pino({ level: "silent" }) });
   });
 
   afterEach(async () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
-  test("retrieves the right scoped preference without leaking another project", () => {
-    store.upsertExtractedMemory({
+  test("retrieves the right scoped preference without leaking another project", async () => {
+    await store.upsertExtractedMemory({
       title: "Response language",
       category: "preference",
       content: "Use concise Chinese answers.",
@@ -30,7 +30,7 @@ describe("memory quality evaluation", () => {
       origin: "explicit",
       scope: { type: "global" },
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Release command",
       category: "procedure",
       content: "Run npm run release:a.",
@@ -39,7 +39,7 @@ describe("memory quality evaluation", () => {
       sourceAgentId: "agent-a",
       scope: { type: "project", id: "project-a" },
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Release command",
       category: "procedure",
       content: "Run npm run release:b.",
@@ -51,7 +51,7 @@ describe("memory quality evaluation", () => {
 
     const matches = retrieveRelevantMemoryDetails(
       "Please explain the release command in concise Chinese.",
-      store.getState().details,
+      (await store.getState()).details,
       {
         limit: 4,
         scopes: [
@@ -67,8 +67,8 @@ describe("memory quality evaluation", () => {
     ]);
   });
 
-  test("uses the latest active revision and rejects disputed knowledge", () => {
-    const old = store.upsertExtractedMemory({
+  test("uses the latest active revision and rejects disputed knowledge", async () => {
+    const old = await store.upsertExtractedMemory({
       title: "Default daemon port",
       category: "fact",
       content: "The daemon uses port 6767.",
@@ -76,7 +76,7 @@ describe("memory quality evaluation", () => {
       confidence: 0.9,
       sourceAgentId: "agent-1",
     });
-    const latest = store.upsertExtractedMemory({
+    const latest = await store.upsertExtractedMemory({
       title: "Default daemon port",
       category: "fact",
       content: "The daemon uses port 6769 in this environment.",
@@ -84,22 +84,22 @@ describe("memory quality evaluation", () => {
       confidence: 0.95,
       sourceAgentId: "agent-2",
     });
-    store.update({ feedback: [{ id: latest.id, value: "incorrect" }] });
+    await store.update({ feedback: [{ id: latest.id, value: "incorrect" }] });
 
     const matches = retrieveRelevantMemoryDetails(
       "What port does the daemon use?",
-      store.getState().details,
+      (await store.getState()).details,
       { limit: 4 },
     );
 
-    expect(store.getState().details.find((detail) => detail.id === old.id)?.status).toBe(
+    expect((await store.getState()).details.find((detail) => detail.id === old.id)?.status).toBe(
       "superseded",
     );
     expect(matches).toEqual([]);
   });
 
-  test("keeps explicit corrections stable against automatic pollution", () => {
-    const explicit = store.upsertExtractedMemory({
+  test("keeps explicit corrections stable against automatic pollution", async () => {
+    const explicit = await store.upsertExtractedMemory({
       title: "Preferred branch",
       category: "fact",
       content: "Use feature_paseo for Paseo feature work.",
@@ -108,7 +108,7 @@ describe("memory quality evaluation", () => {
       sourceAgentId: "user",
       origin: "explicit",
     });
-    store.upsertExtractedMemory({
+    await store.upsertExtractedMemory({
       title: "Preferred branch",
       category: "fact",
       content: "Use main for Paseo feature work.",
@@ -118,7 +118,7 @@ describe("memory quality evaluation", () => {
       origin: "automatic",
     });
 
-    expect(store.getState().details).toEqual([
+    expect((await store.getState()).details).toEqual([
       expect.objectContaining({
         id: explicit.id,
         origin: "explicit",

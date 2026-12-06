@@ -6,10 +6,7 @@ import {
   isSameDaemonInstance,
   DaemonInstanceError,
 } from "@getpaseo/server/daemon-control";
-import {
-  readPersistedConfig,
-  resolveConfigFromPersisted,
-} from "@getpaseo/server";
+import { readPersistedConfig, resolveConfigFromPersisted } from "@getpaseo/server";
 import {
   connectToDaemon,
   defaultConnectTimeout,
@@ -36,8 +33,18 @@ export function daemonStatusCommand(): Command {
 }
 
 export function selectRelayStatus(input: {
-  persisted: { enabled: boolean; endpoint?: string | null; publicEndpoint?: string | null; publicUseTls?: boolean };
-  live?: { enabled: boolean; endpoint?: string | null; publicEndpoint?: string | null; publicUseTls?: boolean };
+  persisted: {
+    enabled: boolean;
+    endpoint?: string | null;
+    publicEndpoint?: string | null;
+    publicUseTls?: boolean;
+  };
+  live?: {
+    enabled: boolean;
+    endpoint?: string | null;
+    publicEndpoint?: string | null;
+    publicUseTls?: boolean;
+  };
 }): string {
   const relay = input.live ?? input.persisted;
   if (!relay.enabled) return "disabled";
@@ -48,12 +55,14 @@ export function selectRelayStatus(input: {
 export async function runStatusCommand(options: CommandOptions, _command: Command) {
   const target = options.daemonTarget;
   const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
-  const local = target.kind === "instance"
-    ? localStatus(target.home, instance)
-    : { host: describeDaemonTarget(target) };
-  const observed = target.kind === "endpoint" || instance?.listen
-    ? await probeDaemonStatus(target, instance, local)
-    : { connectedDaemon: "not_probed" };
+  const local =
+    target.kind === "instance"
+      ? localStatus(target.home, instance)
+      : { host: describeDaemonTarget(target) };
+  const observed =
+    target.kind === "endpoint" || instance?.listen
+      ? await probeDaemonStatus(target, instance, local)
+      : { connectedDaemon: "not_probed" };
   const data: Record<string, unknown> = { ...local, ...observed };
   return {
     type: "single" as const,
@@ -61,10 +70,14 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
     schema: {
       idField: () => "daemon",
       columns: [],
-      renderHuman: () => Object.entries(data)
-        .filter(([, value]) => value !== undefined)
-        .map(([key, value]) => `${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`)
-        .join("\n"),
+      renderHuman: () =>
+        Object.entries(data)
+          .filter(([, value]) => value !== undefined)
+          .map(
+            ([key, value]) =>
+              `${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`,
+          )
+          .join("\n"),
     },
   };
 }
@@ -97,15 +110,22 @@ async function probeDaemonStatus(
     });
     const current = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
     if (instance && (!current || !isSameDaemonInstance(instance, current)))
-      throw new DaemonInstanceError("DAEMON_REPLACED", "Supervisor exited or was replaced during status observation.");
+      throw new DaemonInstanceError(
+        "DAEMON_REPLACED",
+        "Supervisor exited or was replaced during status observation.",
+      );
     const info = client.getLastServerInfoMessage();
     live = { serverId: info?.serverId, daemonVersion: info?.version };
     connectedDaemon = client.isConnected ? "reachable" : "unreachable";
     if (!status) {
       const failure = toCommandError(requestError);
       note = `Status details unavailable (${failure.code}): ${failure.message}`;
-      if (target.kind === "endpoint" || !client.isConnected ||
-        !(requestError instanceof DaemonConnectionError) || requestError.code !== "DAEMON_REQUEST_TIMEOUT")
+      if (
+        target.kind === "endpoint" ||
+        !client.isConnected ||
+        !(requestError instanceof DaemonConnectionError) ||
+        requestError.code !== "DAEMON_REQUEST_TIMEOUT"
+      )
         throw { ...failure, message: note, details: { ...local, ...live, connectedDaemon } };
     } else {
       live = {
@@ -128,7 +148,11 @@ async function probeDaemonStatus(
 }
 
 function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemonInstance>>) {
-  const config = resolveConfigFromPersisted(home, readPersistedConfig(home, { defaultsIfMissing: true }), { env: {} });
+  const config = resolveConfigFromPersisted(
+    home,
+    readPersistedConfig(home, { defaultsIfMissing: true }),
+    { env: {} },
+  );
   return {
     home,
     pid: instance?.pid ?? null,
@@ -137,8 +161,13 @@ function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemo
     serverId: instance?.serverId ?? undefined,
     hostname: instance?.hostname ?? null,
     configuredListen: getMainListenAddress(config.listen),
-    localDaemon: instance ? instance.listen ? "running" : "not_ready" : "stopped",
+    localDaemon: resolveLocalDaemonState(instance),
     desktopManaged: instance?.desktopManaged === true,
     logPath: daemonLogPath(home),
   };
+}
+
+function resolveLocalDaemonState(instance: Awaited<ReturnType<typeof readDaemonInstance>>) {
+  if (!instance) return "stopped";
+  return instance.listen ? "running" : "not_ready";
 }

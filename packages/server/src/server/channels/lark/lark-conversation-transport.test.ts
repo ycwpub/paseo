@@ -32,7 +32,7 @@ const request: AgentPermissionRequest = {
   kind: "tool",
   name: "Run",
 };
-function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunOptions) {
+async function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunOptions) {
   const dir = mkdtempSync(path.join(tmpdir(), "lark-facade-"));
   directories.push(dir);
   let cardHandlers: LarkCardEventHandlers | undefined;
@@ -76,7 +76,7 @@ function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunO
   };
   const logger = pino({ level: "silent" });
   const resolveBindings = vi.fn(() => [{ ...binding, config }]);
-  const transport = new LarkConversationTransport({
+  const transport = await LarkConversationTransport.open({
     adapter: api,
     agentManager: manager,
     logger,
@@ -101,7 +101,7 @@ function harness(runOptions?: import("../../agent/agent-sdk-types.js").AgentRunO
 
 describe("Lark runnable conversation facade", () => {
   it("ignores closed agents after the manager has removed their runtime", async () => {
-    const h = harness();
+    const h = await harness();
     h.manager.getPendingPermissions.mockImplementation(() => {
       throw new Error("Unknown agent");
     });
@@ -120,7 +120,7 @@ describe("Lark runnable conversation facade", () => {
   });
 
   it("does not query permissions for agents without an authorized Lark binding", async () => {
-    const h = harness();
+    const h = await harness();
     h.resolveBindings.mockReturnValue([]);
     await h.transport.publishPending("unrelated-agent");
     expect(h.manager.getPendingPermissions).not.toHaveBeenCalled();
@@ -129,7 +129,7 @@ describe("Lark runnable conversation facade", () => {
   });
 
   it("reports safe request diagnostics when an active permission card fails", async () => {
-    const h = harness();
+    const h = await harness();
     const warn = vi.spyOn(h.logger, "warn");
     h.api.sendMessage.mockRejectedValue({
       response: { data: { code: 99991679, msg: "SECRET", log_id: "log-123" } },
@@ -162,7 +162,7 @@ describe("Lark runnable conversation facade", () => {
         messageId: "source",
       },
     };
-    const h = harness(options);
+    const h = await harness(options);
     h.manager.respondToPermission.mockResolvedValue({ followUpPrompt: "continue" });
     await h.transport.startBotEvents("bot", config, async () => {});
     await h.transport.publishPending("agent");
@@ -180,7 +180,7 @@ describe("Lark runnable conversation facade", () => {
     await h.transport.close();
   });
   it("acknowledges the permission callback without awaiting a long provider follow-up", async () => {
-    const h = harness();
+    const h = await harness();
     let release!: () => void;
     h.stream.mockImplementation(async function* () {
       await new Promise<void>((resolve) => {
@@ -216,25 +216,25 @@ describe("Lark runnable conversation facade", () => {
     await h.transport.close();
   });
   it("releases terminal streams and bounds active stream capacity", async () => {
-    const h = harness();
+    const h = await harness();
     const target = { botId: "bot", appId: "app", chatId: "chat", deliveryId: "one" };
     const stream = await h.transport.startStream(target, config);
     await stream.finish("done");
     expect((h.transport as unknown as { streams: Map<string, unknown> }).streams.size).toBe(0);
-    h.transport.close();
+    await h.transport.close();
   });
   it("calls the channel recall handler alongside owned receipt revocation", async () => {
-    const h = harness();
+    const h = await harness();
     const deleted = vi.fn(async () => {});
     await h.transport.startBotEvents("bot", config, async () => {}, deleted);
     const event = { appId: "app", chatId: "chat", messageId: "om-source" };
     await h.cards().onMessageDeleted!(event);
     expect(deleted).toHaveBeenCalledExactlyOnceWith(event);
-    h.transport.close();
+    await h.transport.close();
   });
 
   it("does not forward wrong-app or stale-connection recalls to channel cancellation", async () => {
-    const h = harness();
+    const h = await harness();
     const deleted = vi.fn(async (_event: LarkMessageDeletedEvent) => {});
     const subscription = await h.transport.startBotEvents("bot", config, async () => {}, deleted);
     const cards = h.cards();
@@ -243,11 +243,11 @@ describe("Lark runnable conversation facade", () => {
     subscription.close();
     await cards.onMessageDeleted!({ appId: "app", chatId: "chat", messageId: "om-source" });
     expect(deleted).not.toHaveBeenCalled();
-    h.transport.close();
+    await h.transport.close();
   });
 
   it("subscribes to manager events, sends pending request card, and forwards callback to existing permission API", async () => {
-    const h = harness();
+    const h = await harness();
     await h.transport.startBotEvents("bot", config, async () => {});
     h.emit({
       type: "agent_stream",
@@ -272,12 +272,12 @@ describe("Lark runnable conversation facade", () => {
       behavior: "allow",
       selectedActionId: "allow",
     });
-    h.transport.close();
+    await h.transport.close();
     expect(h.unsubscribe).toHaveBeenCalledTimes(1);
   });
 
   it("uses the existing permission helper's follow-up stream when a provider returns a prompt", async () => {
-    const h = harness();
+    const h = await harness();
     h.manager.respondToPermission.mockResolvedValue({ followUpPrompt: "continue" });
     await h.transport.startBotEvents("bot", config, async () => {});
     await h.transport.handleAgentEvent({
@@ -296,30 +296,30 @@ describe("Lark runnable conversation facade", () => {
       formValue: {},
     });
     expect(h.stream).toHaveBeenCalledWith("agent", "continue", undefined);
-    h.transport.close();
+    await h.transport.close();
   });
 
   it("runs native stream writes and persisted receipt revocation through the actual adapter interface", async () => {
-    const h = harness();
+    const h = await harness();
     const target = { botId: "bot", appId: "app", chatId: "chat", deliveryId: "agent:turn:0" };
     const stream = await h.transport.startStream(target, config, "om-root");
-    stream.setText("answer");
+    await stream.setText("answer");
     await stream.finish("answer");
     expect(h.api.createCard).toHaveBeenCalledTimes(1);
     expect(h.api.streamCardContent).toHaveBeenCalled();
     expect(h.api.finalizeCard).toHaveBeenCalledTimes(1);
-    const receipt = h.transport.getReceipt(target);
+    const receipt = await h.transport.getReceipt(target);
     expect(receipt).toMatchObject({ messageId: "om-card", status: "sent" });
     await h.transport.revoke(target, config);
     expect(h.api.deleteMessage).toHaveBeenCalledExactlyOnceWith(config, "om-card");
     await expect(h.transport.revoke(target, { ...config, appId: "other" })).rejects.toThrow(
       "owner",
     );
-    h.transport.close();
+    await h.transport.close();
   });
 
   it("reuses persisted CardKit reference and send UUID when retrying stream creation after an unknown send outcome", async () => {
-    const h = harness();
+    const h = await harness();
     h.api.sendMessage.mockRejectedValueOnce(new Error("unknown outcome"));
     const target = { botId: "bot", appId: "app", chatId: "chat", deliveryId: "agent:turn:0" };
     await expect(h.transport.startStream(target, config)).rejects.toThrow("unknown outcome");
@@ -327,11 +327,11 @@ describe("Lark runnable conversation facade", () => {
     await second.finish("answer");
     expect(h.api.createCard).toHaveBeenCalledTimes(1);
     expect(h.api.sendMessage.mock.calls[0]![1].uuid).toBe(h.api.sendMessage.mock.calls[1]![1].uuid);
-    h.transport.close();
+    await h.transport.close();
   });
 
   it("routes WS recall into persisted source revoke intent while a send is in flight", async () => {
-    const h = harness();
+    const h = await harness();
     await h.transport.startBotEvents("bot", config, async () => {});
     let release!: (result: { messageId: string; threadId: null }) => void;
     h.api.sendMessage.mockImplementationOnce(
@@ -357,12 +357,12 @@ describe("Lark runnable conversation facade", () => {
     release({ messageId: "om-reply", threadId: null });
     await Promise.all([sending, recalling]);
     expect(h.api.deleteMessage).toHaveBeenCalledExactlyOnceWith(config, "om-reply");
-    expect(h.transport.getReceipt(target)?.status).toBe("revoked");
-    h.transport.close();
+    expect((await h.transport.getReceipt(target))?.status).toBe("revoked");
+    await h.transport.close();
   });
 
   it("persists source recall before any send and refuses a late reply without affecting another chat", async () => {
-    const h = harness();
+    const h = await harness();
     await h.transport.startBotEvents("bot", config, async () => {});
     await h.cards().onMessageDeleted!({ appId: "app", chatId: "chat", messageId: "om-source" });
     const target = {
@@ -376,6 +376,6 @@ describe("Lark runnable conversation facade", () => {
     expect(h.api.sendMessage).not.toHaveBeenCalled();
     await h.transport.sendText({ ...target, chatId: "chat-other" }, config, "allowed");
     expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
-    h.transport.close();
+    await h.transport.close();
   });
 });

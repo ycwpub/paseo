@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { drainTasks } from "../async-storage.js";
 import {
   LarkReminderCreateInputSchema,
   LarkReminderUpdateInputSchema,
@@ -109,6 +110,15 @@ export interface LarkReminderServiceOptions {
 }
 
 export class LarkReminderService {
+  static async open(options: LarkReminderServiceOptions): Promise<LarkReminderService> {
+    const service = new LarkReminderService(options);
+    await service.initialize();
+    return service;
+  }
+  async initialize(): Promise<void> {
+    await this.store.initialize();
+  }
+
   private readonly store: LarkReminderStore;
   private readonly channelStore: LarkChannelStore;
   private readonly adapter: LarkReminderAdapter;
@@ -116,7 +126,7 @@ export class LarkReminderService {
   private readonly emitChanged: (reminders: LarkReminder[]) => void;
   private readonly now: () => Date;
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly running = new Set<string>();
+  private readonly running = new Map<string, Promise<void>>();
   private started = false;
 
   constructor(options: LarkReminderServiceOptions) {
@@ -140,29 +150,30 @@ export class LarkReminderService {
     }
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.started = false;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    await drainTasks(this.running.values());
   }
 
-  create(input: LarkReminderCreateInput): LarkReminder {
+  async create(input: LarkReminderCreateInput): Promise<LarkReminder> {
     const parsed = LarkReminderCreateInputSchema.parse(input);
     this.requireBotConfig(parsed.botId);
-    const reminder = this.store.create(parsed, this.now().toISOString());
+    const reminder = await this.store.create(parsed, this.now().toISOString());
     if (reminder.status === "active") this.schedule(reminder);
     this.emit();
     return reminder;
   }
 
-  update(id: string, input: LarkReminderUpdateInput): LarkReminder {
+  async update(id: string, input: LarkReminderUpdateInput): Promise<LarkReminder> {
     const current = this.store.get(id);
     if (!current) throw new Error("Lark reminder not found");
     const parsed = LarkReminderUpdateInputSchema.parse(input);
     this.requireBotConfig(parsed.botId);
     this.cancelTimer(id);
     const now = this.now().toISOString();
-    const updated = this.store.update(id, (reminder) => ({
+    const updated = await this.store.update(id, (reminder) => ({
       ...reminder,
       name: parsed.name?.trim() || parsed.message.slice(0, 80),
       botId: parsed.botId,
@@ -181,7 +192,7 @@ export class LarkReminderService {
     return updated;
   }
 
-  setEnabled(id: string, enabled: boolean): LarkReminder {
+  async setEnabled(id: string, enabled: boolean): Promise<LarkReminder> {
     const current = this.store.get(id);
     if (!current) throw new Error("Lark reminder not found");
     if (enabled) {
@@ -189,7 +200,7 @@ export class LarkReminderService {
     }
     this.cancelTimer(id);
     const now = this.now().toISOString();
-    const updated = this.store.update(id, (reminder) => ({
+    const updated = await this.store.update(id, (reminder) => ({
       ...reminder,
       status: enabled ? "active" : "paused",
       updatedAt: now,
@@ -207,20 +218,20 @@ export class LarkReminderService {
     return updated;
   }
 
-  delete(id: string): boolean {
+  async delete(id: string): Promise<boolean> {
     this.cancelTimer(id);
-    const deleted = this.store.delete(id);
+    const deleted = await this.store.delete(id);
     if (deleted) this.emit();
     return deleted;
   }
 
-  handleBotDeleted(botId: string): void {
+  async handleBotDeleted(botId: string): Promise<void> {
     let changed = false;
     const now = this.now().toISOString();
     for (const reminder of this.store.list()) {
       if (reminder.botId !== botId || reminder.status !== "active") continue;
       this.cancelTimer(reminder.id);
-      this.store.update(reminder.id, (current) => ({
+      await this.store.update(reminder.id, (current) => ({
         ...current,
         status: "error",
         nextRunAt: null,
@@ -232,7 +243,7 @@ export class LarkReminderService {
     if (changed) this.emit();
   }
 
-  handleIncomingEvent(botId: string, event: NormalizedLarkMessageEvent): void {
+  async handleIncomingEvent(botId: string, event: NormalizedLarkMessageEvent): Promise<void> {
     if (!event.openId || !isHumanSender(event.senderType) || !event.text.trim()) return;
     const timestamp = event.createTime ?? this.now().getTime();
     for (const reminder of this.store.list()) {
@@ -245,7 +256,7 @@ export class LarkReminderService {
       ) {
         continue;
       }
-      this.completeFromReply(reminder, {
+      await this.completeFromReply(reminder, {
         messageId: event.messageId,
         openId: event.openId,
         displayName: event.displayName,
@@ -262,20 +273,30 @@ export class LarkReminderService {
     const delay = Math.max(0, Math.min(target - this.now().getTime(), MAX_TIMER_DELAY_MS));
     const timer = setTimeout(() => {
       this.timers.delete(reminder.id);
-      void this.run(reminder.id);
+      void this.run(reminder.id).catch((error) => {
+        this.logger.error({ err: error, reminderId: reminder.id }, "Reminder task failed");
+      });
     }, delay);
     this.timers.set(reminder.id, timer);
   }
 
-  private async run(id: string): Promise<void> {
-    if (this.running.has(id)) return;
-    this.running.add(id);
+  private run(id: string): Promise<void> {
+    const running = this.running.get(id);
+    if (running) return running;
+    const task = this.runInternal(id);
+    this.running.set(id, task);
+    const cleanup = () => this.running.delete(id);
+    void task.then(cleanup, cleanup);
+    return task;
+  }
+
+  private async runInternal(id: string): Promise<void> {
     try {
       const reminder = this.store.get(id);
       if (!reminder || reminder.status !== "active") return;
       const remoteReply = await this.findRemoteReply(reminder);
       if (remoteReply) {
-        this.completeFromReply(reminder, remoteReply);
+        await this.completeFromReply(reminder, remoteReply);
         return;
       }
       // The task may have been completed, paused, or deleted while the remote
@@ -288,14 +309,14 @@ export class LarkReminderService {
       const nextRunAt = new Date(
         now.getTime() + activeReminder.frequencySeconds * 1000,
       ).toISOString();
-      this.store.update(id, (stored) => ({
+      await this.store.update(id, (stored) => ({
         ...stored,
         nextRunAt,
         updatedAt: now.toISOString(),
         lastError: null,
       }));
       await this.send(config, activeReminder);
-      const updated = this.store.update(id, (stored) => ({
+      const updated = await this.store.update(id, (stored) => ({
         ...stored,
         lastSentAt: now.toISOString(),
         sendCount: stored.sendCount + 1,
@@ -306,7 +327,7 @@ export class LarkReminderService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const now = this.now();
-      const updated = this.store.update(id, (current) => {
+      const updated = await this.store.update(id, (current) => {
         const fatal = message.includes("not found") || message.includes("disabled");
         return {
           ...current,
@@ -321,8 +342,6 @@ export class LarkReminderService {
       if (updated?.status === "active") this.schedule(updated);
       this.logger.warn({ err: error, reminderId: id }, "Lark reminder run failed");
       this.emit();
-    } finally {
-      this.running.delete(id);
     }
   }
 
@@ -362,10 +381,10 @@ export class LarkReminderService {
     await this.adapter.sendText(config, reminder.chatId, text);
   }
 
-  private completeFromReply(reminder: LarkReminder, reply: LarkReminderReply): void {
+  private async completeFromReply(reminder: LarkReminder, reply: LarkReminderReply): Promise<void> {
     this.cancelTimer(reminder.id);
     const now = this.now().toISOString();
-    this.store.update(reminder.id, (current) => ({
+    await this.store.update(reminder.id, (current) => ({
       ...current,
       status: "completed",
       completedAt: reply.repliedAt,

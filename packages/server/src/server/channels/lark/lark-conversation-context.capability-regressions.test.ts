@@ -143,8 +143,8 @@ test.each(["available", "failed"] as const)(
   async (availability) => {
     vi.useFakeTimers();
     const logger = pino({ level: "silent" });
-    const store = new LarkChannelStore({ paseoHome: home, logger });
-    const bot = store.configure({
+    const store = await LarkChannelStore.open({ paseoHome: home, logger });
+    const bot = await store.configure({
       appId: "cli_receiving",
       appSecret: "never-in-prompt",
       target: {
@@ -158,8 +158,8 @@ test.each(["available", "failed"] as const)(
       },
       substitute: { enabled: true, openId: "ou_target", name: "Target" },
     });
-    store.setEnabled(bot.id, true);
-    const pairing = store.upsertPendingPairing(bot.id, {
+    await store.setEnabled(bot.id, true);
+    const pairing = await store.upsertPendingPairing(bot.id, {
       openId: "ou_user",
       unionId: null,
       chatId: event.chatId,
@@ -167,7 +167,7 @@ test.each(["available", "failed"] as const)(
       createdAt: new Date().toISOString(),
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     });
-    store.approvePairing(bot.id, pairing.code, new Date().toISOString());
+    await store.approvePairing(bot.id, pairing.code, new Date().toISOString());
     async function* acceptedStream() {}
     const streamAgent = vi.fn((_id: string, _prompt: string) => acceptedStream());
     const listChatMessages = vi.fn(async () => {
@@ -191,7 +191,7 @@ test.each(["available", "failed"] as const)(
       replyToMessageInThread: vi.fn(),
       replyInThread: vi.fn(),
     } as unknown as LarkChannelClientAdapter;
-    const service = new LarkChannelService({
+    const service = await LarkChannelService.open({
       agentMessages: createAgentMessageDeliveryStub(),
       store,
       adapter,
@@ -210,8 +210,8 @@ test.each(["available", "failed"] as const)(
       createAgent: vi.fn(async () => ({
         snapshot: { id: "agent-root-only" },
       })) as unknown as BoundCreateAgentCommand,
-      assistantStore: { get: () => null } as unknown as AssistantStore,
-      teamStore: { get: () => null } as unknown as TeamStore,
+      assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
+      teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
       userOAuthService: {
         getStatus: () => ({ authorized: true, appId: "cli_receiving", openId: "ou_target" }),
         getValidUserAccessToken: async () => "user-token",
@@ -259,8 +259,8 @@ test.each(["available", "failed"] as const)(
 
 test("public incoming-message entry injects invocation identity and reports history/quote failures", async () => {
   const logger = pino({ level: "silent" });
-  const store = new LarkChannelStore({ paseoHome: home, logger });
-  const bot = store.configure({
+  const store = await LarkChannelStore.open({ paseoHome: home, logger });
+  const bot = await store.configure({
     appId: "cli_receiving",
     appSecret: "never-in-prompt",
     target: {
@@ -273,8 +273,8 @@ test("public incoming-message entry injects invocation identity and reports hist
       workspaceId: null,
     },
   });
-  store.setEnabled(bot.id, true);
-  const pairing = store.upsertPendingPairing(bot.id, {
+  await store.setEnabled(bot.id, true);
+  const pairing = await store.upsertPendingPairing(bot.id, {
     openId: "ou_user",
     unionId: null,
     chatId: "oc_chat",
@@ -282,7 +282,7 @@ test("public incoming-message entry injects invocation identity and reports hist
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
-  store.approvePairing(bot.id, pairing.code, new Date().toISOString());
+  await store.approvePairing(bot.id, pairing.code, new Date().toISOString());
   async function* acceptedStream() {}
   const streamAgent = vi.fn((_agentId: string, _prompt: string, _options?: unknown) =>
     acceptedStream(),
@@ -298,7 +298,7 @@ test("public incoming-message entry injects invocation identity and reports hist
     }),
     replyInThread: vi.fn(async () => ({ threadId: "omt_topic", messageId: "om_ack" })),
   } as unknown as LarkChannelClientAdapter;
-  const service = new LarkChannelService({
+  const service = await LarkChannelService.open({
     agentMessages: createAgentMessageDeliveryStub(),
     store,
     adapter,
@@ -317,8 +317,8 @@ test("public incoming-message entry injects invocation identity and reports hist
     createAgent: vi.fn(async () => ({
       snapshot: { id: "agent-one" },
     })) as unknown as BoundCreateAgentCommand,
-    assistantStore: { get: () => null } as unknown as AssistantStore,
-    teamStore: { get: () => null } as unknown as TeamStore,
+    assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
+    teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
   });
   await service.handleIncomingEvent(bot.id, event);
   const prompt = streamAgent.mock.calls[0]?.[1] as string | undefined;
@@ -361,11 +361,13 @@ test("public incoming-message entry injects invocation identity and reports hist
     invocationAttribution: { invocationId: nextContext.invocationId, messageId: "om_next" },
   });
   expect(
-    readLarkInvocationContext({
-      paseoHome: home,
-      invocationId: firstContext.invocationId,
-      agentId: "agent-one",
-      agentIdentityCredential: issueAgentLocalIdentityCredential(home, "agent-one"),
-    }).messageId,
+    (
+      await readLarkInvocationContext({
+        paseoHome: home,
+        invocationId: firstContext.invocationId,
+        agentId: "agent-one",
+        agentIdentityCredential: await issueAgentLocalIdentityCredential(home, "agent-one"),
+      })
+    ).messageId,
   ).toBe("om_current");
 });

@@ -65,7 +65,7 @@ export class ArgosTroubleshooterManager {
         chatId: string,
         window: AlertScanWindow,
       ) => Promise<NormalizedLarkMessageEvent[]>;
-      resolveCommandEnvironment?: (config: AlertTroubleshooterConfig) => NodeJS.ProcessEnv;
+      resolveCommandEnvironment?: (config: AlertTroubleshooterConfig) => Promise<NodeJS.ProcessEnv>;
       projectNetworkEnforcer?: Pick<ProjectNetworkEnforcer, "prepareExecutionEnvironment">;
     },
   ) {
@@ -87,10 +87,10 @@ export class ArgosTroubleshooterManager {
           return parsed.success ? parsed.data : null;
         },
         matchesAlert: (event) => parseArgosAlertRecord(event) !== null,
-        scanMessages: ({ config, window, cwd }) =>
-          collectScheduledAlerts(options.listChatMessages, config, window, cwd),
-        recoverScannedMessage: ({ cwd, messageId }) =>
-          recoverArgosMessageFromScanAudit({ cwd, messageId }),
+        scanMessages: async ({ config, window, cwd }) =>
+          await collectScheduledAlerts(options.listChatMessages, config, window, cwd),
+        recoverScannedMessage: async ({ cwd, messageId }) =>
+          await recoverArgosMessageFromScanAudit({ cwd, messageId }),
         validateRecord: (record) => {
           if (!record.resultId?.trim() || !record.ruleId?.trim()) {
             throw new Error(
@@ -106,7 +106,7 @@ export class ArgosTroubleshooterManager {
             {
               ...input,
               commandEnvironment: {
-                ...options.resolveCommandEnvironment?.(input.config),
+                ...(await options.resolveCommandEnvironment?.(input.config)),
                 ...(await options.projectNetworkEnforcer?.prepareExecutionEnvironment(
                   input.workspace.workspaceId,
                   "plugin_process",
@@ -119,39 +119,39 @@ export class ArgosTroubleshooterManager {
     });
   }
 
-  start(): void {
-    this.manager.start();
+  async start(): Promise<void> {
+    await this.manager.start();
   }
 
-  stop(): Promise<void> {
-    return this.manager.stop();
+  async stop(): Promise<void> {
+    return await this.manager.stop();
   }
 
-  observeIncomingMessage(botId: string, event: NormalizedLarkMessageEvent): Promise<void> {
-    return this.manager.observeIncomingMessage(botId, event);
+  async observeIncomingMessage(botId: string, event: NormalizedLarkMessageEvent): Promise<void> {
+    return await this.manager.observeIncomingMessage(botId, event);
   }
 
-  enqueueRecord(projectId: string, uniqueId: string): Promise<boolean> {
-    return this.manager.enqueueRecord(projectId, uniqueId);
+  async enqueueRecord(projectId: string, uniqueId: string): Promise<boolean> {
+    return await this.manager.enqueueRecord(projectId, uniqueId);
   }
 
-  scanNow(
+  async scanNow(
     projectId: string,
     range: { lookbackMinutes: number; excludeRecentMinutes: number },
   ): Promise<AlertManualScanSummary> {
-    return this.manager.scanNow(projectId, range);
+    return await this.manager.scanNow(projectId, range);
   }
 
-  listTasks(projectId: string) {
-    return this.manager.listTasks(projectId);
+  async listTasks(projectId: string) {
+    return await this.manager.listTasks(projectId);
   }
 
-  pauseTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
-    return this.manager.pauseTasks(projectId, taskIds);
+  async pauseTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
+    return await this.manager.pauseTasks(projectId, taskIds);
   }
 
-  deleteTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
-    return this.manager.deleteTasks(projectId, taskIds);
+  async deleteTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {
+    return await this.manager.deleteTasks(projectId, taskIds);
   }
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import {
   CheckCircle2,
   Copy,
@@ -82,7 +83,8 @@ function DevelopmentStageButton({
     [completed, current, selected],
   );
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       onPress={handlePress}
@@ -96,7 +98,7 @@ function DevelopmentStageButton({
         <Text style={styles.stageLabel}>{stage.label}</Text>
         <Text style={styles.stageState}>{stageStatusLabel(status)}</Text>
       </View>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -513,6 +515,7 @@ export function DevelopmentFlowDetail({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   detail: {
     gap: theme.spacing[4],
   },

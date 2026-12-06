@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import {
   Alert,
-  Pressable,
   ScrollView,
   Text,
   View,
@@ -10,7 +9,8 @@ import {
   type NativeSyntheticEvent,
   type PressableStateCallbackType,
 } from "react-native";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { FormTextInput } from "@/components/ui/form-field";
 import { useRouter } from "expo-router";
 import { useFocusEffect } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -97,7 +97,6 @@ import { PairDeviceSection } from "@/components/pair-device-section";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
 import { EditorSection } from "@/screens/settings/editor-section";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -173,7 +172,7 @@ import { buildSettingsHostSectionRoute, type HostSectionSlug } from "@/utils/hos
 import { useLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { returnFromSettings, type SettingsView } from "@/navigation/settings-feature-navigation";
 import { returnFromSettings as returnFromCoreSettings } from "@/navigation/settings-navigation";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
 
 // ---------------------------------------------------------------------------
 // View model
@@ -639,7 +638,7 @@ function GeneralSection({
               {t("settings.general.terminalScrollback.description")}
             </Text>
           </View>
-          <TextInput
+          <FormTextInput
             initialValue={terminalScrollbackValue}
             onChangeText={handleTerminalScrollbackChangeText}
             onBlur={commitTerminalScrollback}
@@ -647,7 +646,8 @@ function GeneralSection({
             keyboardType="number-pad"
             inputMode="numeric"
             selectTextOnFocus
-            style={styles.terminalScrollbackInput}
+            frameStyle={styles.terminalScrollbackInput}
+            inputStyle={styles.terminalScrollbackInputText}
             accessibilityLabel={t("settings.general.terminalScrollback.accessibilityLabel")}
           />
         </View>
@@ -1008,7 +1008,8 @@ function SidebarSectionButton({
     [isSelected, theme.colors.foreground],
   );
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       onPress={handlePress}
@@ -1021,7 +1022,7 @@ function SidebarSectionButton({
       <Text style={labelStyle} numberOfLines={1}>
         {label}
       </Text>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -1050,7 +1051,8 @@ function SidebarHostSectionButton({
     [isSelected, theme.colors.foreground],
   );
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       onPress={handlePress}
@@ -1064,7 +1066,7 @@ function SidebarHostSectionButton({
       <Text style={labelStyle} numberOfLines={1}>
         {label}
       </Text>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -1297,7 +1299,8 @@ function SettingsSidebar({
         </View>
       ) : (
         <View style={sidebarStyles.list}>
-          <Pressable
+          <PressHighlight
+            highlightStyle={styles.pressHighlight}
             accessibilityRole="button"
             accessibilityLabel={t("settings.addHost")}
             onPress={onAddHost}
@@ -1308,9 +1311,10 @@ function SettingsSidebar({
             <Text style={sidebarStyles.label} numberOfLines={1}>
               {t("settings.addHost")}
             </Text>
-          </Pressable>
+          </PressHighlight>
           {enableBuiltInDaemonOption.visible ? (
-            <Pressable
+            <PressHighlight
+              highlightStyle={styles.pressHighlight}
               accessibilityRole="button"
               accessibilityLabel={t("settings.enableBuiltInDaemon")}
               onPress={enableBuiltInDaemonOption.onPress}
@@ -1321,7 +1325,7 @@ function SettingsSidebar({
               <Text style={sidebarStyles.label} numberOfLines={1}>
                 {t("settings.enableBuiltInDaemon")}
               </Text>
-            </Pressable>
+            </PressHighlight>
           ) : null}
         </View>
       )}
@@ -1413,7 +1417,11 @@ function resolveSettingsDetailHeader(input: {
     return { title: t("settings.sections.hosts"), Icon: Laptop, onBack: callbacks.backFromDetail };
   }
   if (view.kind === "provider") {
-    return { title: t("settings.hostSections.providers"), Icon: Boxes, onBack: callbacks.backFromDetail };
+    return {
+      title: t("settings.hostSections.providers"),
+      Icon: Boxes,
+      onBack: callbacks.backFromDetail,
+    };
   }
   if (view.kind === "project") {
     return { title: "项目设置", Icon: FolderGit2, onBack: callbacks.backFromDetail };
@@ -1435,6 +1443,34 @@ function resolveSettingsDetailHeader(input: {
     };
   }
   return getResourceDetailHeader(view, callbacks.backFromDetail);
+}
+
+function renderDesktopOnlySettingsContent(
+  section: SettingsSectionSlug,
+  isDesktopApp: boolean,
+): ReactNode | undefined {
+  switch (section) {
+    case "shortcuts":
+      return isDesktopApp ? <KeyboardShortcutsSection /> : null;
+    case "integrations":
+      return isDesktopApp ? <IntegrationsSection /> : null;
+    case "notifications":
+      return isDesktopApp ? (
+        <>
+          <DesktopNotificationsSection />
+          <DesktopNotificationPreferencesSection />
+        </>
+      ) : null;
+    case "permissions":
+      return isDesktopApp ? (
+        <>
+          <DesktopPermissionsSection />
+          <DesktopAttentionSettingsSection />
+        </>
+      ) : null;
+    default:
+      return undefined;
+  }
 }
 
 function navigateBackWithHistory(input: {
@@ -1785,6 +1821,8 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
       const nestedContent = renderNestedSettingsContent(view, handleBackFromDetail);
       if (nestedContent !== undefined) return nestedContent;
       if (view.kind === "section") {
+        const desktopOnlyContent = renderDesktopOnlySettingsContent(view.section, isDesktopApp);
+        if (desktopOnlyContent !== undefined) return desktopOnlyContent;
         switch (view.section) {
           case "general":
             return (
@@ -1825,24 +1863,6 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
             );
           case "editor":
             return isWeb ? <EditorSection /> : null;
-          case "shortcuts":
-            return isDesktopApp ? <KeyboardShortcutsSection /> : null;
-          case "integrations":
-            return isDesktopApp ? <IntegrationsSection /> : null;
-          case "notifications":
-            return isDesktopApp ? (
-              <>
-                <DesktopNotificationsSection />
-                <DesktopNotificationPreferencesSection />
-              </>
-            ) : null;
-          case "permissions":
-            return isDesktopApp ? (
-              <>
-                <DesktopPermissionsSection />
-                <DesktopAttentionSettingsSection />
-              </>
-            ) : null;
           case "diagnostics":
             return (
               <DiagnosticsSection
@@ -1958,6 +1978,7 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
 // ---------------------------------------------------------------------------
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   loadingContainer: {
     flex: 1,
     backgroundColor: theme.colors.surface0,
@@ -2028,6 +2049,8 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
+  },
+  terminalScrollbackInputText: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     textAlign: "right",

@@ -58,7 +58,7 @@ export async function handleLarkSubstituteTaskSessionRequest(
       return;
     }
     case "channel.lark.substitute_task.pause.request": {
-      const pausedTaskIds = service.pauseSubstituteTasks(message.taskIds, message.modeId);
+      const pausedTaskIds = await service.pauseSubstituteTasks(message.taskIds, message.modeId);
       emitResponse({
         type: "channel.lark.substitute_task.pause.response",
         payload: {
@@ -71,7 +71,7 @@ export async function handleLarkSubstituteTaskSessionRequest(
       return;
     }
     case "channel.lark.substitute_task.retry.request": {
-      const retriedTaskIds = service.retrySubstituteTasks(message.taskIds, message.modeId);
+      const retriedTaskIds = await service.retrySubstituteTasks(message.taskIds, message.modeId);
       emitResponse({
         type: "channel.lark.substitute_task.retry.response",
         payload: {
@@ -84,7 +84,7 @@ export async function handleLarkSubstituteTaskSessionRequest(
       return;
     }
     case "channel.lark.substitute_task.delete.request": {
-      const deletedTaskIds = service.deleteSubstituteTasks(message.taskIds, message.modeId);
+      const deletedTaskIds = await service.deleteSubstituteTasks(message.taskIds, message.modeId);
       emitResponse({
         type: "channel.lark.substitute_task.delete.response",
         payload: {

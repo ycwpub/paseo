@@ -1,14 +1,14 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { Plus, X } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { resolveGitRepositoryManagedPath } from "@getpaseo/protocol/project-git-resource";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { settingsStyles } from "@/styles/settings";
 import {
   projectDirectoryPathForDisplay,
   type ProjectDirectoryDraft,
@@ -64,14 +64,9 @@ export function ProjectDirectoryListSection({
       title={title}
       flush={flush}
       trailing={
-        <Pressable
-          onPress={add}
-          disabled={!canAdd}
-          hitSlop={8}
-          style={[settingsStyles.sectionHeaderLink, !canAdd && styles.disabledControl]}
-        >
+        <ToolbarButton label={title} onPress={add} disabled={!canAdd} hitSlop={8}>
           <Plus size={ICON_SIZE} color={styles.iconColor.color} />
-        </Pressable>
+        </ToolbarButton>
       }
     >
       <Text style={styles.sectionHint}>{hint}</Text>
@@ -178,7 +173,7 @@ function ProjectDirectoryRow({
           </View>
         ) : null}
         {value.type === "local-directory" || !supportsGit ? (
-          <TextInput
+          <FormTextInput
             value={
               projectDirectoryPath
                 ? projectDirectoryPathForDisplay(value.path, projectDirectoryPath)
@@ -187,46 +182,49 @@ function ProjectDirectoryRow({
             onChangeText={(next) => patch({ path: next })}
             placeholder="./path"
             placeholderTextColor={styles.placeholderColor.color}
-            style={styles.flexInput}
+            frameStyle={styles.flexInput}
+            inputStyle={styles.flexInputText}
           />
         ) : null}
-        <Pressable
-          accessibilityLabel={t("settings.project.resources.removeDirectory", { title })}
+        <ToolbarButton
+          label={t("settings.project.resources.removeDirectory", { title })}
           onPress={remove}
-          style={styles.removeIconButton}
         >
           <X size={ICON_SIZE} color={styles.iconColor.color} />
-        </Pressable>
+        </ToolbarButton>
       </View>
       {supportsGit && value.type === "git-repository" ? (
         <>
           <View style={styles.gitDirectoryFields}>
-            <TextInput
+            <FormTextInput
               value={value.repository ?? ""}
               onChangeText={(repository) => patch({ repository })}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="Git 仓库地址，例如 git@host:team/repo.git"
               placeholderTextColor={styles.placeholderColor.color}
-              style={styles.flexInput}
+              frameStyle={styles.flexInput}
+              inputStyle={styles.flexInputText}
             />
-            <TextInput
+            <FormTextInput
               value={value.branch ?? ""}
               onChangeText={(branch) => patch({ branch })}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="分支（留空使用默认分支）"
               placeholderTextColor={styles.placeholderColor.color}
-              style={styles.gitBranchInput}
+              frameStyle={styles.gitBranchInput}
+              inputStyle={styles.gitBranchInputText}
             />
-            <TextInput
+            <FormTextInput
               value={value.directory ?? ""}
               onChangeText={(directory) => patch({ directory })}
               autoCapitalize="none"
               autoCorrect={false}
               placeholder="repos 下的目录名（可选）"
               placeholderTextColor={styles.placeholderColor.color}
-              style={styles.gitDirectoryInput}
+              frameStyle={styles.gitDirectoryInput}
+              inputStyle={styles.gitDirectoryInputText}
             />
           </View>
           <Text selectable style={styles.gitPath}>
@@ -284,36 +282,38 @@ const styles = StyleSheet.create((theme) => ({
   flexInput: {
     flex: 1,
     minWidth: 0,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
+  },
+  flexInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
   },
   gitBranchInput: {
     width: {
       xs: "100%",
       lg: 180,
     },
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
     borderWidth: 1,
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
+  },
+  gitBranchInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
   },
   gitDirectoryInput: {
     width: {
       xs: "100%",
       lg: 220,
     },
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
     paddingVertical: theme.spacing[2],
     paddingHorizontal: theme.spacing[3],
     borderRadius: theme.borderRadius.md,
@@ -321,15 +321,15 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     backgroundColor: theme.colors.surface2,
   },
+  gitDirectoryInputText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+  },
   gitPath: {
     color: theme.colors.foregroundExtraMuted,
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.sm,
     paddingLeft: 52,
-  },
-  removeIconButton: {
-    padding: theme.spacing[2],
-    alignSelf: "center",
   },
   emptyText: {
     color: theme.colors.foregroundMuted,

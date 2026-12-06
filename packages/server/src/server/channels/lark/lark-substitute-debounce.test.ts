@@ -61,6 +61,27 @@ afterEach(() => {
 });
 
 describe("LarkSubstituteDebouncer", () => {
+  test("waits for an executing delayed handler before clearing", async () => {
+    vi.useFakeTimers();
+    const debouncer = new LarkSubstituteDebouncer();
+    let release!: () => void;
+    const processing = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    debouncer.schedule(mode(), event("om_1", "问题"), "task-1", () => processing);
+    await vi.advanceTimersByTimeAsync(2_000);
+    let cleared = false;
+    const stopping = Promise.resolve(debouncer.clear()).then(() => {
+      cleared = true;
+      return undefined;
+    });
+    await Promise.resolve();
+    expect(cleared).toBe(false);
+    release();
+    await stopping;
+    expect(cleared).toBe(true);
+  });
+
   test("keeps only the latest message received during the configured delay", async () => {
     vi.useFakeTimers();
     const debouncer = new LarkSubstituteDebouncer();

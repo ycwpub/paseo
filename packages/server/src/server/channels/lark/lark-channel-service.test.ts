@@ -5,7 +5,9 @@ import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
+import { AgentRunState, type ForegroundPromptStart } from "../../agent/agent-run-state.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
+import { asInternals } from "../../test-utils/class-mocks.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
@@ -32,6 +34,7 @@ import {
 import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
 import type { LarkChannelTransport } from "./lark-channel-transport.js";
 import { LARK_SUBSTITUTE_SKIP_ANSWER } from "./lark-private-substitute-answer.js";
+import type { LarkSubstituteDebouncer } from "./lark-substitute-debounce.js";
 
 function makeAgent(
   id: string,
@@ -50,8 +53,12 @@ function makeAgent(
   } as ManagedAgent;
 }
 
-async function* emptyAgentStream() {
+async function* emptyAgentStream(agentId: string, promptStart?: ForegroundPromptStart) {
   // Startup is accepted here; lifecycle transitions are driven explicitly below.
+  const runs = new AgentRunState();
+  const run = runs.createPendingRun(agentId);
+  promptStart?.bind(run);
+  runs.settleForegroundStart(run, { status: "started", turnId: "fixture-turn" });
   yield { type: "turn_started", provider: "claude", turnId: "fixture-turn" } as const;
 }
 
@@ -80,7 +87,14 @@ describe("LarkChannelService", () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
-  function createHarness(
+  async function advanceSubstituteDelay(service: LarkChannelService) {
+    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await asInternals<{ substituteDebouncer: LarkSubstituteDebouncer }>(
+      service,
+    ).substituteDebouncer.settled();
+  }
+
+  async function createHarness(
     options: {
       withDirectory?: boolean;
       withPrivatePoller?: boolean;
@@ -90,8 +104,8 @@ describe("LarkChannelService", () => {
     } = {},
   ) {
     const logger = pino({ level: "silent" });
-    const store = new LarkChannelStore({ paseoHome, logger });
-    const bot = store.configure({
+    const store = await LarkChannelStore.open({ paseoHome, logger });
+    const bot = await store.configure({
       name: "Support bot",
       appId: "cli_test",
       appSecret: "secret",
@@ -105,8 +119,8 @@ describe("LarkChannelService", () => {
         workspaceId: null,
       },
     });
-    store.setEnabled(bot.id, true);
-    const pairing = store.upsertPendingPairing(bot.id, {
+    await store.setEnabled(bot.id, true);
+    const pairing = await store.upsertPendingPairing(bot.id, {
       openId: "ou_1",
       unionId: null,
       chatId: "oc_1",
@@ -114,7 +128,7 @@ describe("LarkChannelService", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
       expiresAt: "2026-01-01T00:15:00.000Z",
     });
-    store.approvePairing(bot.id, pairing.code, "2026-01-01T00:01:00.000Z");
+    await store.approvePairing(bot.id, pairing.code, "2026-01-01T00:01:00.000Z");
 
     const lastMessages = new Map<string, string | null>();
     const agents = new Map<string, ManagedAgent>();
@@ -128,6 +142,7 @@ describe("LarkChannelService", () => {
       getAgent: vi.fn((agentId: string) => agents.get(agentId) ?? makeAgent(agentId, "idle")),
       tryRunOutOfBand: vi.fn(() => false),
       hasInFlightRun: vi.fn(() => false),
+      reloadAgentSession: vi.fn(async () => undefined),
       reloadStalePluginSession: vi.fn(async () => undefined),
       clearAgentAttention: vi.fn(async () => undefined),
       archiveAgentForClient: vi.fn(async (agentId: string) => {
@@ -135,9 +150,15 @@ describe("LarkChannelService", () => {
         archivedAtByAgent.set(agentId, archivedAt);
         return { archivedAt };
       }),
-      replaceAgentRun: vi.fn(() => emptyAgentStream()),
+      replaceAgentRun: vi.fn(
+        (...[agentId, _prompt, _options, start]: Parameters<AgentManager["replaceAgentRun"]>) =>
+          emptyAgentStream(agentId, start),
+      ),
       steerOrReplaceActiveTurn: vi.fn(),
-      streamAgent: vi.fn(() => emptyAgentStream()),
+      streamAgent: vi.fn(
+        (...[agentId, _prompt, _options, start]: Parameters<AgentManager["streamAgent"]>) =>
+          emptyAgentStream(agentId, start),
+      ),
     } as unknown as AgentManager;
     const agentStorage = {
       get: vi.fn(async (agentId: string) => {
@@ -201,7 +222,7 @@ describe("LarkChannelService", () => {
         ? { searchGroupMentionsAsUser: vi.fn(async () => []) }
         : {}),
     };
-    const directoryStore = new LarkDirectoryStore({ paseoHome, logger });
+    const directoryStore = await LarkDirectoryStore.open({ paseoHome, logger });
     const directoryService = options.withDirectory
       ? new LarkDirectoryService(store, directoryStore, adapter, {
           getValidUserAccessToken: vi.fn(async () => "u-token"),
@@ -237,12 +258,14 @@ describe("LarkChannelService", () => {
       };
     }) as unknown as BoundCreateAgentCommand;
     const assistantStore = {
+      initialize: vi.fn(async () => {}),
       get: vi.fn(() => null),
     } as unknown as AssistantStore;
     const teamStore = {
+      initialize: vi.fn(async () => {}),
       get: vi.fn(() => null),
     } as unknown as TeamStore;
-    const service = new LarkChannelService({
+    const service = await LarkChannelService.open({
       agentMessages: createAgentMessageDeliveryStub(),
       ...(options.withPrivatePoller || options.withUserMentionSource ? { paseoHome } : {}),
       store,
@@ -257,7 +280,7 @@ describe("LarkChannelService", () => {
       directoryService,
       userOAuthService,
     });
-    const emitAgentState = (agentId: string, lifecycle: ManagedAgent["lifecycle"]) =>
+    const emitAgentState = async (agentId: string, lifecycle: ManagedAgent["lifecycle"]) =>
       (
         service as unknown as {
           handleAgentManagerEvent(event: AgentManagerEvent): Promise<void>;
@@ -266,7 +289,7 @@ describe("LarkChannelService", () => {
         type: "agent_state",
         agent: makeAgent(agentId, lifecycle),
       });
-    const emitAgentEvent = (event: AgentManagerEvent) =>
+    const emitAgentEvent = async (event: AgentManagerEvent) =>
       (
         service as unknown as {
           handleAgentManagerEvent(event: AgentManagerEvent): Promise<void>;
@@ -380,7 +403,7 @@ describe("LarkChannelService", () => {
     };
   }
   function userMentionMode(
-    h: ReturnType<typeof createHarness>,
+    h: Awaited<ReturnType<typeof createHarness>>,
     delaySeconds = 0,
     groupCategory = false,
   ) {
@@ -424,7 +447,7 @@ describe("LarkChannelService", () => {
   }
   test("discovers a mention in an unknown group with both backfills disabled", async () => {
     vi.useFakeTimers();
-    const h = createHarness({ withUserMentionSource: true });
+    const h = await createHarness({ withUserMentionSource: true });
     vi.mocked(h.adapter.searchGroupMentionsAsUser!).mockResolvedValue([
       {
         message_id: "om_discovered",
@@ -436,8 +459,8 @@ describe("LarkChannelService", () => {
         mentions: [{ key: "@_user_1", name: "张三", id: { open_id: "ou_substitute" } }],
       },
     ]);
-    userMentionMode(h, 600);
-    await vi.advanceTimersByTimeAsync(0);
+    await userMentionMode(h, 600);
+    await vi.waitFor(() => expect(h.service.listSubstituteTasks()).toHaveLength(1));
     expect(h.adapter.searchGroupMentionsAsUser).toHaveBeenCalledWith(
       expect.objectContaining({ appId: "cli_test" }),
       expect.anything(),
@@ -456,8 +479,8 @@ describe("LarkChannelService", () => {
   });
   test("does not keep extending delay when overlapping discovery repeats buffered mentions", async () => {
     vi.useFakeTimers();
-    const h = createHarness();
-    userMentionMode(h, 60);
+    const h = await createHarness();
+    await userMentionMode(h, 60);
     const first = userMentionEvent("om_first");
     const second = userMentionEvent("om_second");
     await h.service.handleIncomingEvent(h.botId, first);
@@ -466,14 +489,15 @@ describe("LarkChannelService", () => {
     await h.service.handleIncomingEvent(h.botId, first);
     await h.service.handleIncomingEvent(h.botId, second);
     await vi.advanceTimersByTimeAsync(30000);
+    await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledTimes(1));
     expect(h.createAgent).toHaveBeenCalledTimes(1);
     expect(h.service.listSubstituteTasks()[0]?.messageId).toBe("om_second");
     await h.service.stop();
   });
   test("never invites or replies when a group substitute answer rejects the question", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
-    userMentionMode(h);
+    await userMentionMode(h);
     await h.service.handleIncomingEvent(h.botId, userMentionEvent());
     h.lastMessages.set("agent-created", "<paseo-no-substitute-answer />");
     await h.emitAgentState("agent-created", "running");
@@ -485,11 +509,11 @@ describe("LarkChannelService", () => {
     await h.service.stop();
   });
   test("does not invite after the mode is disabled while an answer is being prepared", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
-    const mode = userMentionMode(h);
+    const mode = await userMentionMode(h);
     await h.service.handleIncomingEvent(h.botId, userMentionEvent());
-    h.service.setSubstituteModeEnabled(mode.id, false);
+    await h.service.setSubstituteModeEnabled(mode.id, false);
     h.lastMessages.set("agent-created", "已定位原因。");
     await h.emitAgentState("agent-created", "running");
     await h.emitAgentState("agent-created", "idle");
@@ -499,8 +523,8 @@ describe("LarkChannelService", () => {
   });
 
   test("uses OAuth mention authority for an unpaired sender without publishing pairing or errors", async () => {
-    const h = createHarness();
-    userMentionMode(h);
+    const h = await createHarness();
+    await userMentionMode(h);
     await h.service.handleIncomingEvent(h.botId, {
       ...userMentionEvent(),
       openId: "ou_unpaired",
@@ -513,8 +537,8 @@ describe("LarkChannelService", () => {
   });
 
   test("does not publish preparation errors for a group substitute", async () => {
-    const h = createHarness();
-    userMentionMode(h);
+    const h = await createHarness();
+    await userMentionMode(h);
     vi.mocked(h.createAgent).mockRejectedValueOnce(new Error("provider unavailable"));
     await h.service.handleIncomingEvent(h.botId, userMentionEvent());
     expect(h.service.listSubstituteTasks()[0]).toMatchObject({
@@ -527,8 +551,8 @@ describe("LarkChannelService", () => {
   });
 
   test("does not invite using a changed OAuth user while an answer is running", async () => {
-    const h = createHarness();
-    userMentionMode(h);
+    const h = await createHarness();
+    await userMentionMode(h);
     await h.service.handleIncomingEvent(h.botId, userMentionEvent());
     vi.mocked(h.userOAuthService.getStatus).mockReturnValue({
       ...h.userOAuthService.getStatus("cli_test"),
@@ -544,11 +568,11 @@ describe("LarkChannelService", () => {
   });
 
   test("rechecks mode authority after awaiting group membership before invitation", async () => {
-    const h = createHarness();
-    const mode = userMentionMode(h);
+    const h = await createHarness();
+    const mode = await userMentionMode(h);
     await h.service.handleIncomingEvent(h.botId, userMentionEvent());
     vi.mocked(h.adapter.listChatBots).mockImplementationOnce(async () => {
-      h.service.setSubstituteModeEnabled(mode.id, false);
+      await h.service.setSubstituteModeEnabled(mode.id, false);
       return [];
     });
     h.lastMessages.set("agent-created", "accepted answer");
@@ -561,13 +585,13 @@ describe("LarkChannelService", () => {
 
   test("starts and stops user discovery when a configured bot is enabled and disabled", async () => {
     vi.useFakeTimers();
-    const h = createHarness({ withUserMentionSource: true });
+    const h = await createHarness({ withUserMentionSource: true });
     await h.service.setEnabled(false, h.botId);
-    userMentionMode(h, 600);
+    await userMentionMode(h, 600);
     await vi.advanceTimersByTimeAsync(0);
     expect(h.adapter.searchGroupMentionsAsUser).not.toHaveBeenCalled();
     await h.service.setEnabled(true, h.botId);
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(h.adapter.searchGroupMentionsAsUser).toHaveBeenCalledTimes(1));
     expect(h.adapter.searchGroupMentionsAsUser).toHaveBeenCalledTimes(1);
     await h.service.setEnabled(false, h.botId);
     await vi.advanceTimersByTimeAsync(30000);
@@ -576,9 +600,9 @@ describe("LarkChannelService", () => {
   });
 
   test("blocks explicit reply tools until the initial substitute decision finishes", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
-    userMentionMode(h);
+    await userMentionMode(h);
     await h.service.handleIncomingEvent(h.botId, {
       ...userMentionEvent(),
       threadId: "omt_1",
@@ -598,8 +622,8 @@ describe("LarkChannelService", () => {
   });
 
   test("includes the earliest work-order card through user OAuth only as group classification evidence", async () => {
-    const h = createHarness();
-    userMentionMode(h, 0, true);
+    const h = await createHarness();
+    await userMentionMode(h, 0, true);
     const event = {
       ...userMentionEvent(),
       threadId: "omt_current",
@@ -640,8 +664,8 @@ describe("LarkChannelService", () => {
 
   test("restores a persisted delayed mention at startup and preserves its reconnect exemption", async () => {
     vi.useFakeTimers();
-    const h = createHarness();
-    userMentionMode(h, 1200);
+    const h = await createHarness();
+    await userMentionMode(h, 1200);
     const event = userMentionEvent();
     await h.service.handleIncomingEvent(h.botId, event);
     const task = h.service.listSubstituteTasks()[0]!;
@@ -656,10 +680,10 @@ describe("LarkChannelService", () => {
       sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
       mentions: [{ key: "@_user_1", id: { open_id: "ou_substitute" } }],
     });
-    const service = new LarkChannelService({
+    const service = await LarkChannelService.open({
       agentMessages: createAgentMessageDeliveryStub(),
       paseoHome,
-      store: new LarkChannelStore({ paseoHome, logger: pino({ level: "silent" }) }),
+      store: await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) }),
       adapter: h.adapter,
       agentManager: h.agentManager,
       agentStorage: h.agentStorage,
@@ -679,15 +703,15 @@ describe("LarkChannelService", () => {
     await vi.advanceTimersByTimeAsync(599999);
     expect(h.createAgent).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledTimes(1));
     expect(service.listSubstituteTasks()[0]?.status).toBe("running");
     await service.stop();
   });
 
   test("retries a failed invitation with user credentials while the bot remains outside the group", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     enableTransport(h);
-    userMentionMode(h);
+    await userMentionMode(h);
     const event = { ...userMentionEvent(), threadId: "omt_1", rootMessageId: "om_root" };
     await h.service.handleIncomingEvent(h.botId, event);
     vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
@@ -711,7 +735,7 @@ describe("LarkChannelService", () => {
       sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
       mentions: [{ key: "@_user_1", id: { open_id: "ou_substitute" } }],
     });
-    expect(h.service.retrySubstituteTasks([task.id])).toEqual([task.id]);
+    expect(await h.service.retrySubstituteTasks([task.id])).toEqual([task.id]);
     await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(2));
     expect(h.adapter.getMessageAsUser).toHaveBeenCalledWith(
       expect.objectContaining({ appId: "cli_test" }),
@@ -730,9 +754,9 @@ describe("LarkChannelService", () => {
   });
 
   test("refuses redelivery under a replacement OAuth identity after invitation failed", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
-    userMentionMode(h);
+    await userMentionMode(h);
     await h.service.handleIncomingEvent(h.botId, {
       ...userMentionEvent(),
       threadId: "omt_1",
@@ -757,10 +781,10 @@ describe("LarkChannelService", () => {
   });
 
   test("delivers a live private substitute answer without group invitation", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
-    const mode = userMentionMode(h);
-    h.service.updateSubstituteMode(mode.id, {
+    const mode = await userMentionMode(h);
+    await h.service.updateSubstituteMode(mode.id, {
       ...mode,
       audienceAllowlist: [],
       audienceAllowRuleGroups: [
@@ -797,7 +821,7 @@ describe("LarkChannelService", () => {
     await h.service.stop();
   });
 
-  function enableTransport(h: ReturnType<typeof createHarness>) {
+  function enableTransport(h: Awaited<ReturnType<typeof createHarness>>) {
     const sent: LarkSendMessageInput[] = [];
     let cards!: LarkCardEventHandlers;
     h.adapter.sendMessage = vi.fn(async (_config, input) => {
@@ -816,7 +840,7 @@ describe("LarkChannelService", () => {
     return { sent, cards: () => cards };
   }
 
-  function createCheckpointProcessor(h: ReturnType<typeof createHarness>) {
+  function createCheckpointProcessor(h: Awaited<ReturnType<typeof createHarness>>) {
     return h.service.createGroupMessageProcessor({
       name: "Checkpoint processor",
       enabled: true,
@@ -845,9 +869,9 @@ describe("LarkChannelService", () => {
   ] as const)(
     "retains the %s group relay across two %s checkpoints and callback idles",
     async (relayType, kind) => {
-      const h = createHarness();
+      const h = await createHarness();
       const transport = enableTransport(h);
-      const processor = relayType === "processor" ? createCheckpointProcessor(h) : null;
+      const processor = relayType === "processor" ? await createCheckpointProcessor(h) : null;
       await h.service.start();
       await h.service.handleIncomingEvent(h.botId, {
         ...transportIncoming(),
@@ -945,9 +969,9 @@ describe("LarkChannelService", () => {
   test.each(["normal", "processor"] as const)(
     "keeps the replacement %s relay stream and receipt after a delayed policy skip",
     async (relayType) => {
-      const h = createHarness();
+      const h = await createHarness();
       const transport = enableTransport(h);
-      const processor = relayType === "processor" ? createCheckpointProcessor(h) : null;
+      const processor = relayType === "processor" ? await createCheckpointProcessor(h) : null;
       const source = {
         ...transportIncoming(),
         senderType: "user",
@@ -1000,12 +1024,12 @@ describe("LarkChannelService", () => {
         sourceMessageId: "om-replacement",
         deliveryId: `agent-created:${context.invocationId}:card`,
       };
-      const receipt = bridge.conversation.getReceipt(target);
+      const receipt = await bridge.conversation.getReceipt(target);
       expect(receipt).toMatchObject({ status: "sent", messageId: "om-card-1" });
       finishLookup("<paseo-no-substitute-answer />");
       await oldCompletion;
       expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
-      expect(bridge.conversation.getReceipt(target)).toEqual(receipt);
+      expect(await bridge.conversation.getReceipt(target)).toEqual(receipt);
       h.lastMessages.set("agent-created", "Replacement answer");
       await h.emitAgentState("agent-created", "idle");
       expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
@@ -1022,7 +1046,7 @@ describe("LarkChannelService", () => {
   );
 
   test("wires pending permission cards to the current paired user and same request", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     const request = { id: "req", provider: "claude" as const, kind: "tool" as const, name: "Run" };
     vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
@@ -1059,7 +1083,7 @@ describe("LarkChannelService", () => {
   });
 
   test("streams the actual turn and finalizes the same card with existing user mention routing", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1097,7 +1121,7 @@ describe("LarkChannelService", () => {
   });
 
   test("retains a plan checkpoint binding through turn completion and idle for its original callback", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     const request = {
       id: "plan-checkpoint",
@@ -1158,7 +1182,7 @@ describe("LarkChannelService", () => {
   });
 
   test("suppresses a partial answer after terminal turn cancellation and idle", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1193,7 +1217,7 @@ describe("LarkChannelService", () => {
   });
 
   test("keeps a fresh invocation and pending relay through an old turn cancellation before its start", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1229,7 +1253,7 @@ describe("LarkChannelService", () => {
   });
 
   test("source recall cancels only its active turn and suppresses late completion", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1257,7 +1281,7 @@ describe("LarkChannelService", () => {
   });
 
   test("source recall during final message lookup cannot fall through to a legacy send", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1284,7 +1308,7 @@ describe("LarkChannelService", () => {
   });
 
   test("terminal cancellation during final lookup cannot fall through to legacy delivery", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1311,7 +1335,7 @@ describe("LarkChannelService", () => {
   });
 
   test("recalled late completion cannot use legacy delivery after a replacement is released", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1357,7 +1381,7 @@ describe("LarkChannelService", () => {
   });
 
   test("source recall never cancels a newer foreground turn", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     await h.service.handleIncomingEvent(h.botId, transportIncoming());
@@ -1377,7 +1401,7 @@ describe("LarkChannelService", () => {
   });
 
   test("source recall while an Agent is being created prevents starting the prompt", async () => {
-    const h = createHarness();
+    const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
     let release!: () => void;
@@ -1405,9 +1429,9 @@ describe("LarkChannelService", () => {
   });
 
   test("redelivers the completed answer when a substitute task Agent asks to resend to Lark", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     const transport = enableTransport(harness);
-    const mode = harness.service.createSubstituteMode({
+    const mode = await harness.service.createSubstituteMode({
       name: "工作替身",
       enabled: false,
       botId: harness.botId,
@@ -1446,7 +1470,7 @@ describe("LarkChannelService", () => {
     const taskStore = (
       harness.service as unknown as { substituteTaskStore: LarkSubstituteTaskStore }
     ).substituteTaskStore;
-    const task = taskStore.enqueue(
+    const task = await taskStore.enqueue(
       {
         modeId: mode.id,
         modeName: mode.name,
@@ -1462,9 +1486,9 @@ describe("LarkChannelService", () => {
       },
       "2026-09-10T00:00:00.000Z",
     );
-    taskStore.attachAgent(task.id, "agent-substitute", "2026-09-10T00:00:01.000Z");
-    taskStore.markCompleted(task.id, "completed", "2026-09-10T00:00:02.000Z");
-    harness.store.recordThreadConversation(harness.botId, {
+    await taskStore.attachAgent(task.id, "agent-substitute", "2026-09-10T00:00:01.000Z");
+    await taskStore.markCompleted(task.id, "completed", "2026-09-10T00:00:02.000Z");
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_original",
       rootMessageId: "om_original",
@@ -1473,7 +1497,7 @@ describe("LarkChannelService", () => {
       title: "原问题",
       now: "2026-09-10T00:00:00.000Z",
     });
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_other",
       threadId: "omt_other",
       rootMessageId: "om_other",
@@ -1548,8 +1572,8 @@ describe("LarkChannelService", () => {
   });
 
   test("uses a thread root message as the reply anchor for existing Lark topics", async () => {
-    const harness = createHarness();
-    harness.store.recordThreadConversation(harness.botId, {
+    const harness = await createHarness();
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_topic",
       rootMessageId: "om_root",
@@ -1601,12 +1625,12 @@ describe("LarkChannelService", () => {
   ])(
     "creates one group-processor task for a human message and replies in its topic ($outcome, archive $autoArchiveAgent)",
     async ({ autoArchiveAgent, outcome }) => {
-      const harness = createHarness();
+      const harness = await createHarness();
       const rawMessage = {
         message_id: "om_group_processor",
         content: '{"text":"请问发布失败如何排查？"}',
       };
-      const processor = harness.service.createGroupMessageProcessor({
+      const processor = await harness.service.createGroupMessageProcessor({
         name: "研发群自动答疑",
         enabled: true,
         botId: harness.botId,
@@ -1668,6 +1692,7 @@ describe("LarkChannelService", () => {
         mentions: [],
       } satisfies NormalizedLarkMessageEvent);
 
+      await vi.waitFor(() => expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1));
       const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
       expect(tasks).toHaveLength(1);
       const task = tasks[0]!;
@@ -1718,8 +1743,8 @@ describe("LarkChannelService", () => {
   );
 
   test("does not create group-processor tasks for bot-authored messages", async () => {
-    const harness = createHarness();
-    const processor = harness.service.createGroupMessageProcessor({
+    const harness = await createHarness();
+    const processor = await harness.service.createGroupMessageProcessor({
       name: "研发群自动答疑",
       enabled: true,
       botId: harness.botId,
@@ -1762,17 +1787,27 @@ describe("LarkChannelService", () => {
 
   // Focused group-processor alignment integration coverage.
   describe("group-processor alignment", () => {
-    let harness: ReturnType<typeof createHarness>;
+    let harness: Awaited<ReturnType<typeof createHarness>>;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-12-04T12:00:00.000Z"));
-      harness = createHarness();
+      harness = await createHarness();
     });
 
     afterEach(async () => {
       await harness.service.stop();
     });
+
+    async function advanceProcessorTimers(milliseconds: number, waitForScans = true) {
+      await vi.advanceTimersByTimeAsync(milliseconds);
+      const service = asInternals<{
+        groupMessageProcessorScans: Map<string, Promise<void>>;
+        groupMessageProcessorExecutions: Map<string, Promise<void>>;
+      }>(harness.service);
+      if (waitForScans) await Promise.all(service.groupMessageProcessorScans.values());
+      await Promise.all(service.groupMessageProcessorExecutions.values());
+    }
 
     function createProcessor(overrides: Partial<LarkGroupMessageProcessorCreateInput> = {}) {
       return harness.service.createGroupMessageProcessor({
@@ -1840,8 +1875,9 @@ describe("LarkChannelService", () => {
     async function startScanning(processorIds: string[]) {
       harness.adapter.listBotChats = vi.fn(async () => []);
       await harness.service.start();
-      for (const id of processorIds) harness.service.setGroupMessageProcessorEnabled(id, true);
-      await vi.advanceTimersByTimeAsync(0);
+      for (const id of processorIds)
+        await harness.service.setGroupMessageProcessorEnabled(id, true);
+      await advanceProcessorTimers(0);
       vi.mocked(harness.adapter.listBotChats).mockClear();
     }
 
@@ -1857,8 +1893,44 @@ describe("LarkChannelService", () => {
       return { promise, release };
     }
 
+    async function verifyProcessorShutdown() {
+      const processor = await createProcessor();
+      const createAgent = vi.mocked(harness.createAgent).getMockImplementation()!;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.mocked(harness.createAgent).mockImplementationOnce(async (...args) => {
+        await gate;
+        return createAgent(...args);
+      });
+      await harness.service.handleIncomingEvent(harness.botId, incoming());
+      await vi.waitFor(() => expect(harness.createAgent).toHaveBeenCalledTimes(1));
+      let stopped = false;
+      const stopping = harness.service.stop().then(() => {
+        stopped = true;
+        return undefined;
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stopped).toBe(false);
+      } finally {
+        release();
+        await stopping;
+      }
+      expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({ status: "running", agentId: "agent-created" }),
+      ]);
+    }
+
+    test(
+      "waits for admitted processor setup before shutdown and preserves its task",
+      verifyProcessorShutdown,
+    );
+
     test("limits explicitly matched ordinary bot messages before creating agents and resets for a new human", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         maxBotDialogueRounds: 2,
         audienceAllowRuleGroups: [
           {
@@ -1880,7 +1952,7 @@ describe("LarkChannelService", () => {
             createTime: Date.now() + index,
           }),
         );
-        await vi.advanceTimersByTimeAsync(0);
+        await advanceProcessorTimers(0);
       }
       expect(harness.createAgent).toHaveBeenCalledTimes(2);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual(
@@ -1892,7 +1964,7 @@ describe("LarkChannelService", () => {
         harness.botId,
         incoming({ eventId: "new-human", messageId: "new-human", createTime: Date.now() + 10 }),
       );
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       await harness.service.handleIncomingEvent(
         harness.botId,
         incoming({
@@ -1904,12 +1976,12 @@ describe("LarkChannelService", () => {
           createTime: Date.now() + 11,
         }),
       );
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       expect(harness.createAgent).toHaveBeenCalledTimes(4);
     });
 
     test("scans whitelisted bots with a human blacklist and applies the same round limit", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         enabled: false,
         maxBotDialogueRounds: 2,
         scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
@@ -1935,20 +2007,20 @@ describe("LarkChannelService", () => {
       }
       vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue(messages);
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       expect(harness.createAgent).toHaveBeenCalledTimes(2);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual(
         expect.arrayContaining([expect.objectContaining({ status: "skipped" })]),
       );
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       expect(harness.createAgent).toHaveBeenCalledTimes(2);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
     });
 
     test("does not enqueue the current bot even with an all-bots whitelist", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         audienceAllowRuleGroups: [
           {
             id: "allow",
@@ -1961,7 +2033,7 @@ describe("LarkChannelService", () => {
         harness.botId,
         incoming({ senderType: "bot", senderAppId: "cli_test", openId: "ou_bot" }),
       );
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
       expect(harness.createAgent).not.toHaveBeenCalled();
     });
@@ -1973,7 +2045,7 @@ describe("LarkChannelService", () => {
         extra: { preserved: ["{{unknown_in_payload}}", 42] },
       };
       const text = "What about {{chat_id}} and {{unknown_in_text}}?";
-      const processor = createProcessor({
+      const processor = await createProcessor({
         replyPrompt: "REPLY-RAW={{message}}\nREPLY-TEXT={{message_text}}\nREPLY-CHAT={{chat_id}}",
         messageAllowlist: [
           { id: "allow-release", type: "ai", description: "Release diagnosis questions" },
@@ -1984,7 +2056,7 @@ describe("LarkChannelService", () => {
       });
 
       await harness.service.handleIncomingEvent(harness.botId, incoming({ rawMessage, text }));
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
 
       expect(harness.createAgent).toHaveBeenCalledTimes(1);
       expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
@@ -2004,10 +2076,12 @@ describe("LarkChannelService", () => {
     });
 
     test("fails an unknown reply-prompt variable before creating an agent", async () => {
-      const processor = createProcessor({ replyPrompt: "Check {{unknown_alignment_variable}}" });
+      const processor = await createProcessor({
+        replyPrompt: "Check {{unknown_alignment_variable}}",
+      });
 
       await harness.service.handleIncomingEvent(harness.botId, incoming());
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
 
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
         expect.objectContaining({
@@ -2022,7 +2096,7 @@ describe("LarkChannelService", () => {
     });
 
     test("scans only the requested processor and allowed candidate chats", async () => {
-      const first = createProcessor({
+      const first = await createProcessor({
         name: "First processor",
         replyPrompt: "SCAN-RAW={{message}}",
         enabled: false,
@@ -2051,7 +2125,7 @@ describe("LarkChannelService", () => {
           ...allowChat("oc_denied"),
         ],
       });
-      const second = createProcessor({
+      const second = await createProcessor({
         name: "Second processor",
         enabled: false,
         scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
@@ -2071,7 +2145,7 @@ describe("LarkChannelService", () => {
       await expect(harness.service.scanGroupMessageProcessorTasksNow(first.id)).resolves.toEqual({
         scannedProcessorCount: 1,
       });
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
 
       expect(scannedChatIds()).toEqual(["oc_support"]);
       expect(harness.service.listGroupMessageProcessorTasks(first.id)).toEqual([
@@ -2089,7 +2163,7 @@ describe("LarkChannelService", () => {
       );
 
       await harness.service.scanGroupMessageProcessorTasksNow(second.id);
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
 
       expect(harness.service.listGroupMessageProcessorTasks(second.id)).toEqual(
         expect.arrayContaining([
@@ -2103,13 +2177,13 @@ describe("LarkChannelService", () => {
     });
 
     test("retries the same failed task using API raw payload and the original chat fallback", async () => {
-      const processor = createProcessor({ replyPrompt: "{{unknown_retry_variable}}" });
+      const processor = await createProcessor({ replyPrompt: "{{unknown_retry_variable}}" });
       await harness.service.handleIncomingEvent(harness.botId, incoming());
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       const failed = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
       expect(failed.status).toBe("failed");
       expect(harness.createAgent).not.toHaveBeenCalled();
-      harness.service.updateGroupMessageProcessor(processor.id, {
+      await harness.service.updateGroupMessageProcessor(processor.id, {
         ...processor,
         replyPrompt: "RETRY-RAW={{message}}\nRETRY-TEXT={{message_text}}\nRETRY-CHAT={{chat_id}}",
       });
@@ -2123,10 +2197,10 @@ describe("LarkChannelService", () => {
       };
       vi.mocked(harness.adapter.getMessage!).mockResolvedValue(rawMessage);
 
-      expect(harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id])).toEqual([
-        failed.id,
-      ]);
-      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        await harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id]),
+      ).toEqual([failed.id]);
+      await advanceProcessorTimers(0);
 
       expect(harness.adapter.getMessage).toHaveBeenCalledWith(expect.anything(), failed.messageId);
       expect(harness.createAgent).toHaveBeenCalledTimes(1);
@@ -2144,7 +2218,7 @@ describe("LarkChannelService", () => {
     });
 
     test("skips a failed bot task after rebinding the processor to the source bot", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         replyPrompt: "{{unknown_variable}}",
         audienceAllowRuleGroups: [
           {
@@ -2154,22 +2228,22 @@ describe("LarkChannelService", () => {
           },
         ],
       });
-      const peer = harness.store.configure({
+      const peer = await harness.store.configure({
         createNew: true,
         name: "Peer",
         appId: "cli_peer",
         appSecret: "peer-secret",
         target: processor.target,
       });
-      harness.store.setEnabled(peer.id, true);
+      await harness.store.setEnabled(peer.id, true);
       await harness.service.handleIncomingEvent(
         harness.botId,
         incoming({ senderType: "bot", senderAppId: "cli_peer", openId: "ou_peer" }),
       );
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       const failed = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
       expect(failed.status).toBe("failed");
-      harness.service.updateGroupMessageProcessor(processor.id, {
+      await harness.service.updateGroupMessageProcessor(processor.id, {
         ...processor,
         botId: peer.id,
         replyPrompt: "回答问题",
@@ -2182,8 +2256,8 @@ describe("LarkChannelService", () => {
         sender: { id: "cli_peer", id_type: "app_id", sender_type: "app", name: "Peer" },
         body: { content: '{"text":"请回答问题"}' },
       });
-      harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id]);
-      await vi.advanceTimersByTimeAsync(0);
+      await harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id]);
+      await advanceProcessorTimers(0);
       expect(harness.createAgent).not.toHaveBeenCalled();
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe(
         "skipped",
@@ -2191,7 +2265,7 @@ describe("LarkChannelService", () => {
     });
 
     test("loads edited audience and prompts on the next scan timer tick", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         enabled: false,
         scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
         audienceAllowRuleGroups: allowChat("oc_old"),
@@ -2202,18 +2276,18 @@ describe("LarkChannelService", () => {
         { groupId: "old", chatId: "oc_old", name: "Old group" },
         { groupId: "new", chatId: "oc_new", name: "New group" },
       ]);
-      harness.service.updateGroupMessageProcessor(processor.id, {
+      await harness.service.updateGroupMessageProcessor(processor.id, {
         ...processor,
         enabled: true,
         audienceAllowRuleGroups: allowChat("oc_new"),
         replyPrompt: "NEW-TIMER-PROMPT {{chat_id}}",
       });
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       vi.mocked(harness.adapter.listChatMessages!).mockClear();
       const rawMessage = apiMessage("om_timer", "oc_new");
       vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue([rawMessage]);
 
-      await vi.advanceTimersByTimeAsync(60 * 1_000);
+      await advanceProcessorTimers(60 * 1_000);
 
       expect(scannedChatIds()).toEqual(["oc_new"]);
       expect(harness.createAgent).toHaveBeenCalledTimes(1);
@@ -2232,7 +2306,7 @@ describe("LarkChannelService", () => {
     });
 
     test("does not overlap manual and timer scans and releases the scan guard", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         enabled: false,
         scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
         audienceAllowRuleGroups: allowChat("oc_1"),
@@ -2244,18 +2318,18 @@ describe("LarkChannelService", () => {
       const history = holdHistory();
       vi.mocked(harness.adapter.listChatMessages!).mockReturnValueOnce(history.promise);
       const firstScan = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0, false);
       expect(harness.adapter.listChatMessages).toHaveBeenCalledTimes(1);
 
       const secondScan = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
-      await vi.advanceTimersByTimeAsync(60 * 1_000);
+      await advanceProcessorTimers(60 * 1_000, false);
 
       expect(harness.adapter.listBotChats).toHaveBeenCalledTimes(1);
       expect(harness.adapter.listChatMessages).toHaveBeenCalledTimes(1);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
       history.release([]);
       await Promise.all([firstScan, secondScan]);
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
 
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       expect(harness.adapter.listBotChats).toHaveBeenCalledTimes(2);
@@ -2264,7 +2338,7 @@ describe("LarkChannelService", () => {
     });
 
     test("shares a handled scan failure with concurrent callers and permits the next scan", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         enabled: false,
         scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       });
@@ -2277,7 +2351,7 @@ describe("LarkChannelService", () => {
       );
       const first = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       const second = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
-      await vi.advanceTimersByTimeAsync(60 * 1_000);
+      await advanceProcessorTimers(60 * 1_000, false);
       expect(harness.adapter.listBotChats).toHaveBeenCalledTimes(1);
       reject(new Error("读取群列表失败"));
       await expect(Promise.all([first, second])).resolves.toEqual([
@@ -2296,7 +2370,7 @@ describe("LarkChannelService", () => {
     });
 
     test("discards stale scan results and scans again with the edited window", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         enabled: false,
         scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       });
@@ -2307,15 +2381,15 @@ describe("LarkChannelService", () => {
       const history = holdHistory();
       vi.mocked(harness.adapter.listChatMessages!).mockReturnValueOnce(history.promise);
       const scanning = harness.service.scanGroupMessageProcessorTasksNow(processor.id);
-      await vi.advanceTimersByTimeAsync(0);
-      harness.service.updateGroupMessageProcessor(processor.id, {
+      await advanceProcessorTimers(0, false);
+      await harness.service.updateGroupMessageProcessor(processor.id, {
         ...processor,
         enabled: true,
         scan: { enabled: true, intervalMinutes: 1, lookbackMinutes: 15, excludeRecentMinutes: 10 },
       });
       history.release([apiMessage("om_stale_window")]);
       await scanning;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceProcessorTimers(0);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
       expect(harness.createAgent).not.toHaveBeenCalled();
       expect(harness.adapter.listChatMessages).toHaveBeenCalledTimes(2);
@@ -2324,7 +2398,7 @@ describe("LarkChannelService", () => {
     });
 
     test("preserves pause-on-edit behavior for delayed listener tasks", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         realtime: { enabled: true, delaySeconds: 30 },
         replyPrompt: "OLD-DELAYED-PROMPT",
       });
@@ -2333,12 +2407,12 @@ describe("LarkChannelService", () => {
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe(
         "pending",
       );
-      harness.service.updateGroupMessageProcessor(processor.id, {
+      await harness.service.updateGroupMessageProcessor(processor.id, {
         ...processor,
         replyPrompt: "NEW-DELAYED-PROMPT {{message}}",
       });
 
-      await vi.advanceTimersByTimeAsync(30 * 1_000);
+      await advanceProcessorTimers(30 * 1_000);
 
       expect(harness.createAgent).not.toHaveBeenCalled();
       expect(harness.agentManager.streamAgent).not.toHaveBeenCalled();
@@ -2361,13 +2435,13 @@ describe("LarkChannelService", () => {
     ] satisfies Array<[string, Partial<LarkGroupMessageProcessorCreateInput>]>)(
       "pauses a delayed task after an edit changes %s",
       async (_rule, edit) => {
-        const processor = createProcessor({ realtime: { enabled: true, delaySeconds: 30 } });
+        const processor = await createProcessor({ realtime: { enabled: true, delaySeconds: 30 } });
         await harness.service.handleIncomingEvent(harness.botId, incoming());
         const pending = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
         expect(pending.status).toBe("pending");
 
-        harness.service.updateGroupMessageProcessor(processor.id, { ...processor, ...edit });
-        await vi.advanceTimersByTimeAsync(30 * 1_000);
+        await harness.service.updateGroupMessageProcessor(processor.id, { ...processor, ...edit });
+        await advanceProcessorTimers(30 * 1_000);
 
         expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
           expect.objectContaining({ id: pending.id, status: "paused", agentId: null }),
@@ -2378,7 +2452,7 @@ describe("LarkChannelService", () => {
     );
 
     test("rechecks active time at delayed execution instead of message receipt", async () => {
-      const processor = createProcessor({
+      const processor = await createProcessor({
         realtime: { enabled: true, delaySeconds: 120 },
         activeTimeRanges: [
           { id: "closing", weekdays: [5], startTime: "12:00", endTime: "12:01", timezone: "UTC" },
@@ -2388,7 +2462,7 @@ describe("LarkChannelService", () => {
       const pending = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
       expect(pending.status).toBe("pending");
 
-      await vi.advanceTimersByTimeAsync(120 * 1_000);
+      await advanceProcessorTimers(120 * 1_000);
 
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
         expect.objectContaining({ id: pending.id, status: "skipped", agentId: null }),
@@ -2399,8 +2473,8 @@ describe("LarkChannelService", () => {
   });
 
   test("routes an explicit bot handoff without also mentioning the human user", async () => {
-    const harness = createHarness();
-    harness.store.recordThreadConversation(harness.botId, {
+    const harness = await createHarness();
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_handoff",
       rootMessageId: "om_handoff_root",
@@ -2450,12 +2524,12 @@ describe("LarkChannelService", () => {
   });
 
   test("injects per-bot task ownership for a message addressed to multiple bots", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     vi.mocked(harness.adapter.listChatBots).mockResolvedValue([
       { openId: "ou_bot", name: "Paseo" },
       { openId: "bot_reviewer_from_list", name: "Reviewer" },
     ]);
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_multi_bot_assignment",
       rootMessageId: "om_multi_bot_root",
@@ -2533,8 +2607,8 @@ describe("LarkChannelService", () => {
   });
 
   test("does not mention the human for an intermediate answer without a user directive", async () => {
-    const harness = createHarness();
-    harness.store.recordThreadConversation(harness.botId, {
+    const harness = await createHarness();
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_progress",
       rootMessageId: "om_progress_root",
@@ -2572,8 +2646,8 @@ describe("LarkChannelService", () => {
   });
 
   test("accepts an explicitly addressed bot turn in an authorized chat", async () => {
-    const harness = createHarness();
-    harness.store.recordThreadConversation(harness.botId, {
+    const harness = await createHarness();
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_bot_turn",
       rootMessageId: "om_bot_turn_root",
@@ -2621,13 +2695,13 @@ describe("LarkChannelService", () => {
   });
 
   test("routes a bot-triggered turn to another bot without mentioning the human", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     vi.mocked(harness.adapter.listChatBots).mockResolvedValue([
       { openId: "ou_bot", name: "Paseo" },
       { openId: "ou_reviewer", name: "Reviewer" },
       { openId: "ou_writer", name: "Writer" },
     ]);
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_bot_handoff",
       rootMessageId: "om_bot_handoff_root",
@@ -2674,11 +2748,11 @@ describe("LarkChannelService", () => {
   });
 
   test("continues normal processing when chat bot discovery fails", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     vi.mocked(harness.adapter.listChatBots).mockRejectedValue(
       new Error("missing im:chat.members:read"),
     );
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_discovery_failure",
       rootMessageId: "om_discovery_failure_root",
@@ -2716,8 +2790,8 @@ describe("LarkChannelService", () => {
   });
 
   test("recovers an explicitly mentioned configured peer when chat bot discovery fails", async () => {
-    const harness = createHarness();
-    const reviewer = harness.store.configure({
+    const harness = await createHarness();
+    const reviewer = await harness.store.configure({
       createNew: true,
       name: "Reviewer bot",
       appId: "cli_reviewer",
@@ -2732,7 +2806,7 @@ describe("LarkChannelService", () => {
         workspaceId: null,
       },
     });
-    harness.store.setEnabled(reviewer.id, true);
+    await harness.store.setEnabled(reviewer.id, true);
     vi.mocked(harness.adapter.testConnection).mockImplementation(async (config) =>
       config.appId === "cli_reviewer"
         ? {
@@ -2749,7 +2823,7 @@ describe("LarkChannelService", () => {
     vi.mocked(harness.adapter.listChatBots).mockRejectedValue(
       new Error("missing im:chat.members:read"),
     );
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_configured_peer_fallback",
       rootMessageId: "om_configured_peer_fallback_root",
@@ -2813,8 +2887,8 @@ describe("LarkChannelService", () => {
   });
 
   test("uses the ACK message as the reply anchor after creating a new Lark topic", async () => {
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       target: {
         kind: "workspace",
@@ -2885,7 +2959,7 @@ describe("LarkChannelService", () => {
   });
 
   test("does not process the same Lark message again after a service restart", async () => {
-    const firstHarness = createHarness();
+    const firstHarness = await createHarness();
     const originalEvent = {
       eventId: "evt_before_restart",
       messageId: "om_persisted_dedupe",
@@ -2906,7 +2980,7 @@ describe("LarkChannelService", () => {
     expect(firstHarness.adapter.replyToMessageInThread).toHaveBeenCalled();
     expect(firstHarness.createAgent).toHaveBeenCalled();
 
-    const restartedHarness = createHarness();
+    const restartedHarness = await createHarness();
     expect(restartedHarness.botId).toBe(firstHarness.botId);
     await restartedHarness.service.handleIncomingEvent(restartedHarness.botId, {
       ...originalEvent,
@@ -2928,7 +3002,7 @@ describe("LarkChannelService", () => {
   });
 
   test("ignores stale Lark messages replayed when the subscription reconnects", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     let eventHandler: ((event: NormalizedLarkMessageEvent) => Promise<void>) | null = null;
     vi.mocked(harness.adapter.startEvents).mockImplementation(async (_config, handler) => {
       eventHandler = handler;
@@ -2959,7 +3033,7 @@ describe("LarkChannelService", () => {
   });
 
   test("seeds the authorized OAuth user as the substitute identity on startup", async () => {
-    const harness = createHarness({ withDirectory: true });
+    const harness = await createHarness({ withDirectory: true });
 
     await harness.service.start();
 
@@ -2971,7 +3045,7 @@ describe("LarkChannelService", () => {
   });
 
   test("adds private-message scan participants to the contact directory", async () => {
-    const harness = createHarness({ withDirectory: true, withPrivatePoller: true });
+    const harness = await createHarness({ withDirectory: true, withPrivatePoller: true });
     const createTime = Date.now() - 5 * 60 * 1_000;
     harness.adapter.searchPrivateMessagesAsUser = vi.fn(async () => [
       {
@@ -2992,7 +3066,7 @@ describe("LarkChannelService", () => {
       displayName: "扫描联系人",
       email: "scanned@example.com",
     }));
-    const storedMode = harness.service.createSubstituteMode({
+    const storedMode = await harness.service.createSubstituteMode({
       name: "通讯录扫描测试",
       enabled: false,
       botId: harness.botId,
@@ -3052,7 +3126,7 @@ describe("LarkChannelService", () => {
   });
 
   test("generates a private substitute answer before forwarding and replying in the relay group", async () => {
-    const harness = createHarness({ withPrivatePoller: true });
+    const harness = await createHarness({ withPrivatePoller: true });
     const createTime = Date.now() - 20 * 60 * 1_000;
     let privateMessages = [
       {
@@ -3074,7 +3148,7 @@ describe("LarkChannelService", () => {
       threadId: null,
       messageId: "om_forwarded_private_question",
     }));
-    const storedMode = harness.service.createSubstituteMode({
+    const storedMode = await harness.service.createSubstituteMode({
       name: "私聊替身测试",
       enabled: false,
       botId: harness.botId,
@@ -3211,9 +3285,9 @@ describe("LarkChannelService", () => {
   test.each(["plan", "question"] as const)(
     "retains a private %s checkpoint callback until the actual answer is ready",
     async (kind) => {
-      const h = createHarness({ withPrivatePoller: true });
+      const h = await createHarness({ withPrivatePoller: true });
       const transport = enableTransport(h);
-      const mode = h.service.createSubstituteMode({
+      const mode = await h.service.createSubstituteMode({
         name: "Private checkpoint",
         enabled: false,
         botId: h.botId,
@@ -3366,7 +3440,7 @@ describe("LarkChannelService", () => {
   );
 
   test("does not forward a private message when the agent rejects it by question policy", async () => {
-    const harness = createHarness({ withPrivatePoller: true });
+    const harness = await createHarness({ withPrivatePoller: true });
     const createTime = Date.now() - 20 * 60 * 1_000;
     harness.adapter.searchPrivateMessagesAsUser = vi.fn(async () => [
       {
@@ -3387,7 +3461,7 @@ describe("LarkChannelService", () => {
       threadId: null,
       messageId: "om_forwarded_private_question",
     }));
-    const storedMode = harness.service.createSubstituteMode({
+    const storedMode = await harness.service.createSubstituteMode({
       name: "私聊替身测试",
       enabled: false,
       botId: harness.botId,
@@ -3458,7 +3532,7 @@ describe("LarkChannelService", () => {
   });
 
   test("combines OAuth identity fields with the cached directory identity", async () => {
-    const harness = createHarness({
+    const harness = await createHarness({
       withDirectory: true,
       userOAuthStatus: {
         appId: "cli_test",
@@ -3473,7 +3547,7 @@ describe("LarkChannelService", () => {
           "offline_access im:chat:read im:chat.members:write_only im:message.group_msg:get_as_user",
       },
     });
-    harness.directoryStore.observeUser(
+    await harness.directoryStore.observeUser(
       "cli_test",
       {
         openId: "ou_1",
@@ -3495,8 +3569,8 @@ describe("LarkChannelService", () => {
   });
 
   test("shares a known user identity across bot App IDs through union ID", async () => {
-    const harness = createHarness({ withDirectory: true });
-    const sourcePairing = harness.store.upsertPendingPairing(harness.botId, {
+    const harness = await createHarness({ withDirectory: true });
+    const sourcePairing = await harness.store.upsertPendingPairing(harness.botId, {
       openId: "ou_source",
       unionId: "on_shared",
       chatId: "oc_source",
@@ -3504,8 +3578,12 @@ describe("LarkChannelService", () => {
       createdAt: "2026-08-30T00:00:00.000Z",
       expiresAt: "2026-08-30T00:15:00.000Z",
     });
-    harness.store.approvePairing(harness.botId, sourcePairing.code, "2026-08-30T00:01:00.000Z");
-    const targetBot = harness.store.configure({
+    await harness.store.approvePairing(
+      harness.botId,
+      sourcePairing.code,
+      "2026-08-30T00:01:00.000Z",
+    );
+    const targetBot = await harness.store.configure({
       createNew: true,
       appId: "cli_target",
       appSecret: "target-secret",
@@ -3515,7 +3593,7 @@ describe("LarkChannelService", () => {
         name: "Lark user",
       },
     });
-    const targetPairing = harness.store.upsertPendingPairing(targetBot.id, {
+    const targetPairing = await harness.store.upsertPendingPairing(targetBot.id, {
       openId: "ou_target",
       unionId: "on_shared",
       chatId: "oc_target",
@@ -3523,8 +3601,12 @@ describe("LarkChannelService", () => {
       createdAt: "2026-08-30T00:00:00.000Z",
       expiresAt: "2026-08-30T00:15:00.000Z",
     });
-    harness.store.approvePairing(targetBot.id, targetPairing.code, "2026-08-30T00:01:00.000Z");
-    harness.directoryStore.observeUser(
+    await harness.store.approvePairing(
+      targetBot.id,
+      targetPairing.code,
+      "2026-08-30T00:01:00.000Z",
+    );
+    await harness.directoryStore.observeUser(
       "cli_test",
       {
         openId: "ou_source",
@@ -3543,8 +3625,8 @@ describe("LarkChannelService", () => {
   });
 
   test("creates a Lark topic with the selected team leader context", async () => {
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       target: {
         kind: "team",
@@ -3646,7 +3728,7 @@ describe("LarkChannelService", () => {
   });
 
   test("acks the first mention in an existing Lark topic before creating the agent", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     vi.mocked(harness.adapter.replyToMessageInThread).mockResolvedValue({
       threadId: "omt_topic",
       messageId: "om_ack_existing_topic",
@@ -3693,8 +3775,8 @@ describe("LarkChannelService", () => {
   });
 
   test("does not mention the sender when the Lark request explicitly asks not to", async () => {
-    const harness = createHarness();
-    harness.store.recordThreadConversation(harness.botId, {
+    const harness = await createHarness();
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_topic",
       rootMessageId: "om_root",
@@ -3732,9 +3814,9 @@ describe("LarkChannelService", () => {
   });
 
   test("injects Lark topic history since the previous mention into existing agents", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     const previousMentionAt = new Date(1767225600000).toISOString();
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_topic",
       rootMessageId: "om_root",
@@ -3800,8 +3882,8 @@ describe("LarkChannelService", () => {
   });
 
   test("fetches and injects a quoted interactive message with user card content", async () => {
-    const harness = createHarness();
-    harness.store.recordThreadConversation(harness.botId, {
+    const harness = await createHarness();
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_topic",
       rootMessageId: "om_root",
@@ -3878,7 +3960,7 @@ describe("LarkChannelService", () => {
   });
 
   test("fetches topic history with the resolved thread id when the Lark event omits thread_id", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     vi.mocked(harness.adapter.replyToMessageInThread).mockResolvedValue({
       threadId: "omt_resolved",
       messageId: "om_ack",
@@ -3937,7 +4019,7 @@ describe("LarkChannelService", () => {
   });
 
   test("enriches omitted thread metadata with message.get before fetching topic history", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     vi.mocked(harness.adapter.replyToMessageInThread).mockResolvedValue({
       threadId: "omt_from_get",
       messageId: "om_ack_from_get",
@@ -4004,7 +4086,7 @@ describe("LarkChannelService", () => {
   });
 
   test("ignores unmentioned group messages instead of replying to every group message", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
 
     await harness.service.handleIncomingEvent(harness.botId, {
       eventId: "evt_group_without_mention",
@@ -4031,8 +4113,8 @@ describe("LarkChannelService", () => {
 
   test("handles a group message that mentions the configured substitute target", async () => {
     vi.useFakeTimers();
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -4065,7 +4147,7 @@ describe("LarkChannelService", () => {
         },
       ],
     } satisfies NormalizedLarkMessageEvent);
-    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await advanceSubstituteDelay(harness.service);
 
     expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
     expect(harness.adapter.replyInThread).not.toHaveBeenCalled();
@@ -4095,8 +4177,8 @@ describe("LarkChannelService", () => {
 
   test("creates the topic with the final substitute answer instead of a processing ACK", async () => {
     vi.useFakeTimers();
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -4129,7 +4211,7 @@ describe("LarkChannelService", () => {
         },
       ],
     } satisfies NormalizedLarkMessageEvent);
-    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await advanceSubstituteDelay(harness.service);
 
     expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
     expect(harness.adapter.replyInThread).not.toHaveBeenCalled();
@@ -4155,8 +4237,8 @@ describe("LarkChannelService", () => {
 
   test("reuses one Agent session for later substitute replies in the same group", async () => {
     vi.useFakeTimers();
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -4199,7 +4281,7 @@ describe("LarkChannelService", () => {
           },
         ],
       } satisfies NormalizedLarkMessageEvent);
-      await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1_000);
+      await advanceSubstituteDelay(harness.service);
     };
 
     await sendSubstituteQuestion("om_first", "@张三 第一个问题");
@@ -4241,7 +4323,7 @@ describe("LarkChannelService", () => {
   test.each([true, false])(
     "uses an independent substitute mode target and question policies (archive %s)",
     async (autoArchiveAgent) => {
-      const harness = createHarness();
+      const harness = await createHarness();
       const rawMessage = {
         message_id: "om_independent_substitute",
         content: '{"text":"@张三 如何发布？"}',
@@ -4249,7 +4331,7 @@ describe("LarkChannelService", () => {
       vi.mocked(harness.adapter.listChatBots).mockResolvedValue([
         { openId: "ou_reviewer", name: "Reviewer" },
       ]);
-      harness.service.createSubstituteMode({
+      await harness.service.createSubstituteMode({
         name: "研发替身",
         enabled: true,
         botId: harness.botId,
@@ -4381,8 +4463,8 @@ describe("LarkChannelService", () => {
   );
 
   test("records realtime substitute listener failures in the task list", async () => {
-    const harness = createHarness();
-    harness.service.createSubstituteMode({
+    const harness = await createHarness();
+    await harness.service.createSubstituteMode({
       name: "监听失败替身",
       enabled: true,
       botId: harness.botId,
@@ -4457,9 +4539,9 @@ describe("LarkChannelService", () => {
   });
 
   test("isolates task listing, scanning, pausing and deletion by substitute mode", async () => {
-    const harness = createHarness();
-    const createMode = (name: string, chatId: string) =>
-      harness.service.createSubstituteMode({
+    const harness = await createHarness();
+    const createMode = async (name: string, chatId: string) =>
+      await harness.service.createSubstituteMode({
         name,
         enabled: true,
         botId: harness.botId,
@@ -4491,12 +4573,12 @@ describe("LarkChannelService", () => {
           workspaceId: null,
         },
       });
-    const firstMode = createMode("研发替身", "oc_first");
-    const secondMode = createMode("运营替身", "oc_second");
+    const firstMode = await createMode("研发替身", "oc_first");
+    const secondMode = await createMode("运营替身", "oc_second");
     const taskStore = (
       harness.service as unknown as { substituteTaskStore: LarkSubstituteTaskStore }
     ).substituteTaskStore;
-    const firstTask = taskStore.enqueue(
+    const firstTask = await taskStore.enqueue(
       {
         modeId: firstMode.id,
         modeName: firstMode.name,
@@ -4512,7 +4594,7 @@ describe("LarkChannelService", () => {
       },
       "2026-09-07T10:00:00.000Z",
     );
-    const secondTask = taskStore.enqueue(
+    const secondTask = await taskStore.enqueue(
       {
         modeId: secondMode.id,
         modeName: secondMode.name,
@@ -4533,11 +4615,11 @@ describe("LarkChannelService", () => {
       firstTask.id,
     ]);
     expect(
-      harness.service.pauseSubstituteTasks([firstTask.id, secondTask.id], firstMode.id),
+      await harness.service.pauseSubstituteTasks([firstTask.id, secondTask.id], firstMode.id),
     ).toEqual([firstTask.id]);
     expect(taskStore.get(secondTask.id)?.status).toBe("pending");
     expect(
-      harness.service.deleteSubstituteTasks([firstTask.id, secondTask.id], firstMode.id),
+      await harness.service.deleteSubstituteTasks([firstTask.id, secondTask.id], firstMode.id),
     ).toEqual([firstTask.id]);
     expect(taskStore.get(secondTask.id)).not.toBeNull();
 
@@ -4560,8 +4642,8 @@ describe("LarkChannelService", () => {
   });
 
   test("manually retries a failed substitute scan task and updates the same record", async () => {
-    const harness = createHarness();
-    const mode = harness.service.createSubstituteMode({
+    const harness = await createHarness();
+    const mode = await harness.service.createSubstituteMode({
       name: "可重试替身",
       enabled: true,
       botId: harness.botId,
@@ -4596,7 +4678,7 @@ describe("LarkChannelService", () => {
     const taskStore = (
       harness.service as unknown as { substituteTaskStore: LarkSubstituteTaskStore }
     ).substituteTaskStore;
-    const failed = taskStore.recordOperationalFailure(
+    const failed = await taskStore.recordOperationalFailure(
       {
         modeId: mode.id,
         modeName: mode.name,
@@ -4612,7 +4694,7 @@ describe("LarkChannelService", () => {
     ).substituteGroupPoller;
     const runMode = vi.spyOn(groupPoller, "runMode").mockResolvedValue();
 
-    expect(harness.service.retrySubstituteTasks([failed.id], mode.id)).toEqual([failed.id]);
+    expect(await harness.service.retrySubstituteTasks([failed.id], mode.id)).toEqual([failed.id]);
     await vi.waitFor(() => {
       expect(taskStore.get(failed.id)).toMatchObject({
         status: "completed",
@@ -4628,8 +4710,8 @@ describe("LarkChannelService", () => {
     ).toHaveLength(1);
   });
 
-  test("requires OAuth authorization before an enabled substitute mode can be saved", () => {
-    const harness = createHarness({
+  test("requires OAuth authorization before an enabled substitute mode can be saved", async () => {
+    const harness = await createHarness({
       userOAuthStatus: {
         appId: "cli_test",
         authorized: false,
@@ -4643,7 +4725,7 @@ describe("LarkChannelService", () => {
       },
     });
 
-    expect(() =>
+    await expect(
       harness.service.createSubstituteMode({
         name: "未授权替身",
         enabled: true,
@@ -4668,12 +4750,12 @@ describe("LarkChannelService", () => {
           workspaceId: null,
         },
       }),
-    ).toThrow("完成当前用户 OAuth 授权");
+    ).rejects.toThrow("完成当前用户 OAuth 授权");
   });
 
   test("treats a current-bot mention as a normal request instead of substitute mode", async () => {
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -4705,7 +4787,7 @@ describe("LarkChannelService", () => {
 
   test("lets the OAuth-authorized substitute user receive a question sent by another bot", async () => {
     vi.useFakeTimers();
-    const harness = createHarness({
+    const harness = await createHarness({
       userOAuthStatus: {
         appId: "cli_test",
         authorized: true,
@@ -4719,7 +4801,7 @@ describe("LarkChannelService", () => {
           "offline_access im:chat:read im:chat.members:write_only im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user im:message:readonly search:message",
       },
     });
-    harness.store.configure({
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -4754,7 +4836,7 @@ describe("LarkChannelService", () => {
         },
       ],
     } satisfies NormalizedLarkMessageEvent);
-    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await advanceSubstituteDelay(harness.service);
 
     expect(harness.createAgent).toHaveBeenCalled();
     const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls.at(-1)?.[1] ?? "";
@@ -4774,8 +4856,8 @@ describe("LarkChannelService", () => {
 
   test("does not trigger a substitute reply from a message sent by the current bot", async () => {
     vi.useFakeTimers();
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -4810,7 +4892,7 @@ describe("LarkChannelService", () => {
         },
       ],
     } satisfies NormalizedLarkMessageEvent);
-    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await advanceSubstituteDelay(harness.service);
 
     expect(harness.createAgent).not.toHaveBeenCalled();
     expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
@@ -4820,8 +4902,8 @@ describe("LarkChannelService", () => {
     "limits substitute replies between bots with configured cap %s",
     async (maxBotDialogueRounds) => {
       vi.useFakeTimers();
-      const harness = createHarness();
-      harness.store.configure({
+      const harness = await createHarness();
+      await harness.store.configure({
         botId: harness.botId,
         substitute: {
           enabled: true,
@@ -4831,8 +4913,8 @@ describe("LarkChannelService", () => {
       });
 
       if (maxBotDialogueRounds !== undefined) {
-        const mode = harness.service.listSubstituteModes()[0]!;
-        harness.service.updateSubstituteMode(mode.id, { ...mode, maxBotDialogueRounds });
+        const mode = (await harness.service.listSubstituteModes())[0]!;
+        await harness.service.updateSubstituteMode(mode.id, { ...mode, maxBotDialogueRounds });
       }
       const limit = maxBotDialogueRounds ?? 10;
       for (let index = 1; index <= limit + 1; index += 1) {
@@ -4862,7 +4944,7 @@ describe("LarkChannelService", () => {
             },
           ],
         } satisfies NormalizedLarkMessageEvent);
-        await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+        await advanceSubstituteDelay(harness.service);
       }
 
       expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(limit);
@@ -4875,7 +4957,7 @@ describe("LarkChannelService", () => {
   );
 
   test("does not answer a bot-authored substitute result that mentions the current bot", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
 
     await harness.service.handleIncomingEvent(harness.botId, {
       eventId: "evt_substitute_result",
@@ -4900,7 +4982,7 @@ describe("LarkChannelService", () => {
 
   test("relays a local bot question to the bot configured as that user's substitute", async () => {
     vi.useFakeTimers();
-    const harness = createHarness({
+    const harness = await createHarness({
       userOAuthStatuses: {
         cli_substitute: {
           appId: "cli_substitute",
@@ -4916,7 +4998,7 @@ describe("LarkChannelService", () => {
         },
       },
     });
-    const sourcePairing = harness.store.upsertPendingPairing(harness.botId, {
+    const sourcePairing = await harness.store.upsertPendingPairing(harness.botId, {
       openId: "ou_yuan_as_seen_by_source",
       unionId: "on_yuan",
       chatId: "oc_1",
@@ -4924,8 +5006,12 @@ describe("LarkChannelService", () => {
       createdAt: "2026-01-01T00:02:00.000Z",
       expiresAt: "2026-01-01T00:17:00.000Z",
     });
-    harness.store.approvePairing(harness.botId, sourcePairing.code, "2026-01-01T00:03:00.000Z");
-    const substituteBot = harness.store.configure({
+    await harness.store.approvePairing(
+      harness.botId,
+      sourcePairing.code,
+      "2026-01-01T00:03:00.000Z",
+    );
+    const substituteBot = await harness.store.configure({
       createNew: true,
       name: "袁昌旺的paseo开发机3",
       appId: "cli_substitute",
@@ -4945,8 +5031,8 @@ describe("LarkChannelService", () => {
         name: "袁昌旺",
       },
     });
-    harness.store.setEnabled(substituteBot.id, true);
-    const targetPairing = harness.store.upsertPendingPairing(substituteBot.id, {
+    await harness.store.setEnabled(substituteBot.id, true);
+    const targetPairing = await harness.store.upsertPendingPairing(substituteBot.id, {
       openId: "ou_yuan_as_seen_by_substitute",
       unionId: "on_yuan",
       chatId: "oc_target_p2p",
@@ -4954,7 +5040,11 @@ describe("LarkChannelService", () => {
       createdAt: "2026-01-01T00:02:00.000Z",
       expiresAt: "2026-01-01T00:17:00.000Z",
     });
-    harness.store.approvePairing(substituteBot.id, targetPairing.code, "2026-01-01T00:03:00.000Z");
+    await harness.store.approvePairing(
+      substituteBot.id,
+      targetPairing.code,
+      "2026-01-01T00:03:00.000Z",
+    );
     vi.mocked(harness.adapter.listThreadMessages).mockResolvedValue([
       {
         message_id: "om_old_instruction",
@@ -4969,7 +5059,7 @@ describe("LarkChannelService", () => {
         },
       },
     ]);
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_local_substitute",
       rootMessageId: "om_local_substitute_root",
@@ -5001,7 +5091,7 @@ describe("LarkChannelService", () => {
     );
     await harness.emitAgentState("agent-local-question", "running");
     await harness.emitAgentState("agent-local-question", "idle");
-    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await advanceSubstituteDelay(harness.service);
 
     expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
       expect.anything(),
@@ -5046,8 +5136,8 @@ describe("LarkChannelService", () => {
 
   test("preserves substitute disclosure when relaying through an existing topic agent", async () => {
     vi.useFakeTimers();
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -5055,7 +5145,7 @@ describe("LarkChannelService", () => {
         name: "袁昌旺",
       },
     });
-    harness.store.recordThreadConversation(harness.botId, {
+    await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
       threadId: "omt_existing_substitute",
       rootMessageId: "om_existing_root",
@@ -5089,7 +5179,7 @@ describe("LarkChannelService", () => {
         },
       ],
     } satisfies NormalizedLarkMessageEvent);
-    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await advanceSubstituteDelay(harness.service);
 
     harness.lastMessages.set(
       "agent-existing-substitute",
@@ -5107,8 +5197,8 @@ describe("LarkChannelService", () => {
 
   test("processes an unpaired sender only through the OAuth-authorized substitute", async () => {
     vi.useFakeTimers();
-    const harness = createHarness();
-    harness.store.configure({
+    const harness = await createHarness();
+    await harness.store.configure({
       botId: harness.botId,
       substitute: {
         enabled: true,
@@ -5141,7 +5231,7 @@ describe("LarkChannelService", () => {
         },
       ],
     } satisfies NormalizedLarkMessageEvent);
-    await vi.advanceTimersByTimeAsync(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS * 1000);
+    await advanceSubstituteDelay(harness.service);
 
     expect(harness.createAgent).toHaveBeenCalledTimes(1);
     expect(harness.adapter.sendText).not.toHaveBeenCalled();
@@ -5149,7 +5239,7 @@ describe("LarkChannelService", () => {
   });
 
   test("ignores group messages that mention a different bot", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
 
     await harness.service.handleIncomingEvent(harness.botId, {
       eventId: "evt_group_other_bot",
@@ -5174,7 +5264,7 @@ describe("LarkChannelService", () => {
   });
 
   test("does not use rendered @ text as a group mention fallback", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
 
     await harness.service.handleIncomingEvent(harness.botId, {
       eventId: "evt_group_text_only_at",
@@ -5197,7 +5287,7 @@ describe("LarkChannelService", () => {
   });
 
   test("continues to accept p2p messages without a mention", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
 
     await harness.service.handleIncomingEvent(harness.botId, {
       eventId: "evt_p2p_without_mention",

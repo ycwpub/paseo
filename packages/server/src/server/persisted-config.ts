@@ -137,33 +137,41 @@ const OpenAiConnectionFields = {
 };
 
 export const SpeechSttConfigSchema = z.discriminatedUnion("provider", [
-  z.object({
-    provider: z.literal("local"),
-    model: SpeechModelSchema,
-    language: z.string().trim().min(1).optional(),
-  }).strict(),
-  z.object({
-    provider: z.literal("openai"),
-    ...OpenAiConnectionFields,
-    model: SpeechModelSchema,
-    language: z.string().trim().min(1).optional(),
-    confidenceThreshold: z.number().optional(),
-  }).strict(),
+  z
+    .object({
+      provider: z.literal("local"),
+      model: SpeechModelSchema,
+      language: z.string().trim().min(1).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      provider: z.literal("openai"),
+      ...OpenAiConnectionFields,
+      model: SpeechModelSchema,
+      language: z.string().trim().min(1).optional(),
+      confidenceThreshold: z.number().optional(),
+    })
+    .strict(),
 ]);
 
 export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
-  z.object({
-    provider: z.literal("local"),
-    model: SpeechModelSchema,
-    speakerId: z.number().int().optional(),
-    speed: z.number().optional(),
-  }).strict(),
-  z.object({
-    provider: z.literal("openai"),
-    ...OpenAiConnectionFields,
-    model: SpeechModelSchema,
-    voice: z.string().trim().min(1).optional(),
-  }).strict(),
+  z
+    .object({
+      provider: z.literal("local"),
+      model: SpeechModelSchema,
+      speakerId: z.number().int().optional(),
+      speed: z.number().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      provider: z.literal("openai"),
+      ...OpenAiConnectionFields,
+      model: SpeechModelSchema,
+      voice: z.string().trim().min(1).optional(),
+    })
+    .strict(),
 ]);
 
 const FeatureDictationSchema = z
@@ -310,15 +318,21 @@ export const PersistedConfigSchema = z
           })
           .passthrough()
           .optional(),
-        tools: z.object({
-          enabled: z.boolean().optional(),
-          groups: z.object({
-            orchestration: z.boolean().optional(),
-            schedules: z.boolean().optional(),
-            changeRequests: z.boolean().optional(),
-            browser: z.boolean().optional(),
-          }).strict().optional(),
-        }).strict().optional(),
+        tools: z
+          .object({
+            enabled: z.boolean().optional(),
+            groups: z
+              .object({
+                orchestration: z.boolean().optional(),
+                schedules: z.boolean().optional(),
+                changeRequests: z.boolean().optional(),
+                browser: z.boolean().optional(),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict()
+          .optional(),
         usage: z.object({ enabled: z.boolean().optional() }).strict().optional(),
         externalProxy: z
           .object({
@@ -452,7 +466,10 @@ export const PersistedConfigSchema = z
         resumePrompt: z.string().optional(),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
-        skills: z.object({ selection: ConfigAgentSkillSelectionSchema.optional() }).strict().optional(),
+        skills: z
+          .object({ selection: ConfigAgentSkillSelectionSchema.optional() })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -518,7 +535,41 @@ function stripRemovedConfigFields(parsed: unknown, logger?: LoggerLike): unknown
   const root = structuredClone(parsed as Record<string, unknown>);
   const providersRecord = configRecord(root.providers);
   const legacy = configRecord(providersRecord?.openai);
-  const features = configRecord(root.features);
+  const foldedKeys = foldLegacySpeechCredentials(configRecord(root.features), legacy);
+  if (legacy) warnDroppedSpeechCredentials(legacy, foldedKeys, logger);
+  const providers = root.providers;
+  if (!isConfigRecord(providers)) return root;
+
+  const normalizedProviders = { ...providers };
+  const local = normalizedProviders.local;
+  if (isConfigRecord(local)) {
+    const localRecord = { ...local };
+    delete localRecord.autoDownload;
+    normalizedProviders.local = localRecord;
+  }
+  delete normalizedProviders.openai;
+  root.providers = normalizedProviders;
+  return root;
+}
+
+function normalizeSpeechSite(site: Record<string, unknown>, kind: "stt" | "tts"): void {
+  site.provider =
+    typeof site.provider === "string"
+      ? site.provider.trim().toLowerCase()
+      : (site.provider ?? "local");
+  if (kind === "stt" && site.provider === "local") delete site.confidenceThreshold;
+  if (kind !== "tts") return;
+  if (site.provider === "local") delete site.voice;
+  if (site.provider === "openai") {
+    delete site.speakerId;
+    delete site.speed;
+  }
+}
+
+function foldLegacySpeechCredentials(
+  features: Record<string, unknown> | undefined,
+  legacy: Record<string, unknown> | undefined,
+): Set<string> {
   const foldedKeys = new Set<string>();
   for (const [feature, kind] of [
     ["dictation", "stt"],
@@ -527,18 +578,7 @@ function stripRemovedConfigFields(parsed: unknown, logger?: LoggerLike): unknown
   ] as const) {
     const site = configRecord(configRecord(features?.[feature])?.[kind]);
     if (!site) continue;
-    site.provider =
-      typeof site.provider === "string"
-        ? site.provider.trim().toLowerCase()
-        : (site.provider ?? "local");
-    if (kind === "stt" && site.provider === "local") delete site.confidenceThreshold;
-    if (kind === "tts") {
-      if (site.provider === "local") delete site.voice;
-      if (site.provider === "openai") {
-        delete site.speakerId;
-        delete site.speed;
-      }
-    }
+    normalizeSpeechSite(site, kind);
     if (site.provider !== "openai" || !legacy) continue;
     const endpoint = configRecord(legacy[kind]);
     for (const field of ["apiKey", "baseUrl"]) {
@@ -552,37 +592,25 @@ function stripRemovedConfigFields(parsed: unknown, logger?: LoggerLike): unknown
       }
     }
   }
-  if (legacy) {
-    for (const [keyPath, key] of [
-      ["providers.openai.apiKey", legacy.apiKey],
-      ["providers.openai.stt.apiKey", configRecord(legacy.stt)?.apiKey],
-      ["providers.openai.tts.apiKey", configRecord(legacy.tts)?.apiKey],
-    ]) {
-      if (key && typeof keyPath === "string" && !foldedKeys.has(keyPath)) {
-        const message = `Dropped ${keyPath}: no use site in config.json selects OpenAI; re-enter it when selecting OpenAI.`;
-        if (logger?.warn) logger.warn(message);
-        else console.warn(message);
-      }
+  return foldedKeys;
+}
+
+function warnDroppedSpeechCredentials(
+  legacy: Record<string, unknown>,
+  foldedKeys: Set<string>,
+  logger: LoggerLike | undefined,
+): void {
+  for (const [keyPath, key] of [
+    ["providers.openai.apiKey", legacy.apiKey],
+    ["providers.openai.stt.apiKey", configRecord(legacy.stt)?.apiKey],
+    ["providers.openai.tts.apiKey", configRecord(legacy.tts)?.apiKey],
+  ]) {
+    if (key && typeof keyPath === "string" && !foldedKeys.has(keyPath)) {
+      const message = `Dropped ${keyPath}: no use site in config.json selects OpenAI; re-enter it when selecting OpenAI.`;
+      if (logger?.warn) logger.warn(message);
+      else console.warn(message);
     }
   }
-  const providers = root.providers;
-  if (!providers || typeof providers !== "object" || Array.isArray(providers)) {
-    return root;
-  }
-
-  const normalizedProviders = { ...(providers as Record<string, unknown>) };
-
-  const local = normalizedProviders.local;
-  if (local && typeof local === "object" && !Array.isArray(local)) {
-    const localRecord = { ...(local as Record<string, unknown>) };
-    delete localRecord.autoDownload;
-    normalizedProviders.local = localRecord;
-  }
-
-  delete normalizedProviders.openai;
-
-  root.providers = normalizedProviders;
-  return root;
 }
 
 function isConfigRecord(value: unknown): value is Record<string, unknown> {
@@ -661,14 +689,20 @@ export async function loadPersistedConfigAsync(
     raw = await readFile(configPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      throw new Error(`[Config] Failed to read ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new Error(
+        `[Config] Failed to read ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
     }
     try {
       raw = JSON.stringify(DEFAULT_PERSISTED_CONFIG, null, 2) + "\n";
       await writePrivateFileAtomic(configPath, raw);
       log?.info(`Initialized config file at ${configPath}`);
-    } catch (error) {
-      throw new Error(`[Config] Failed to initialize ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    } catch (initializationError) {
+      throw new Error(
+        `[Config] Failed to initialize ${configPath}: ${initializationError instanceof Error ? initializationError.message : String(initializationError)}`,
+        { cause: initializationError },
+      );
     }
   }
   const config = parseConfigFile(configPath, raw, log);
@@ -715,7 +749,9 @@ function configPathParts(field: string): string[] {
       if (variant instanceof z.ZodObject) schema = variant;
     }
     if (!(schema instanceof z.ZodObject) || !Object.hasOwn(schema.shape, part)) {
-      throw new Error(`Unknown configuration path: ${field}. Replace its containing object with JSON for dynamic keys.`);
+      throw new Error(
+        `Unknown configuration path: ${field}. Replace its containing object with JSON for dynamic keys.`,
+      );
     }
     schema = schema.shape[part];
   }
@@ -724,7 +760,7 @@ function configPathParts(field: string): string[] {
 
 export function getPersistedConfigValue(config: PersistedConfig, field: string): unknown {
   return configPathParts(field).reduce<unknown>(
-    (value, part) => isConfigRecord(value) ? value[part] : undefined,
+    (value, part) => (isConfigRecord(value) ? value[part] : undefined),
     config,
   );
 }
@@ -803,6 +839,9 @@ export async function savePersistedConfigAsync(
     await writePrivateFileAtomic(configPath, data);
     getLogger(logger)?.info(`Saved to ${configPath}`);
   } catch (error) {
-    throw new Error(`[Config] Failed to write ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    throw new Error(
+      `[Config] Failed to write ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
   }
 }

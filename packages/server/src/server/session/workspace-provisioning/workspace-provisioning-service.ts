@@ -320,26 +320,16 @@ export function createWorkspaceProvisioningService(deps: {
       project = await findOrCreateProjectForDirectory(normalizedCwd);
     }
     const create = async () => {
-      const baseMetadata =
-        checkout.isGit && checkout.isPaseoOwnedWorktree
-          ? await readPaseoWorktreeMetadata(checkout.worktreeRoot ?? normalizedCwd)
-          : null;
-      const checkoutRoot = checkout.worktreeRoot ?? normalizedCwd;
-      const { untrustedSource: inheritedUntrustedSource } = await resolveCheckoutUntrustedSource(
-        checkoutRoot,
-        baseMetadata?.untrustedSource,
-      );
+      const checkoutMetadata = await directoryCheckoutMetadata(checkout, normalizedCwd);
       const timestamp = new Date().toISOString();
       const workspace = createPersistedWorkspaceRecord({
         workspaceId: context?.workspaceId ?? generateWorkspaceId(),
         projectId: project.projectId,
         ...initialWorkspacePlacement({ source: "checkout", cwd: normalizedCwd, checkout }),
-        baseBranch: baseMetadata?.baseRef ?? baseMetadata?.baseRefName ?? null,
-        worktreeManagerPluginId: baseMetadata?.worktreeManagerPluginId ?? null,
+        ...checkoutMetadata,
         title: title?.trim() || null,
         firstPrompt: firstPrompt?.trim() || null,
         metadata: context?.metadata,
-        ...(inheritedUntrustedSource ? { untrustedSource: inheritedUntrustedSource } : {}),
         createdAt: timestamp,
         updatedAt: timestamp,
         ...(await resolveCreationMetadata(context)),
@@ -353,6 +343,28 @@ export function createWorkspaceProvisioningService(deps: {
     return deps.withCheckoutLock && checkout.isGit && checkout.isPaseoOwnedWorktree
       ? deps.withCheckoutLock(checkout.worktreeRoot ?? normalizedCwd, create)
       : create();
+  }
+
+  async function directoryCheckoutMetadata(
+    checkout: ProjectCheckoutLitePayload,
+    cwd: string,
+  ): Promise<
+    Pick<PersistedWorkspaceRecord, "baseBranch" | "worktreeManagerPluginId" | "untrustedSource">
+  > {
+    const checkoutRoot = checkout.worktreeRoot ?? cwd;
+    const baseMetadata =
+      checkout.isGit && checkout.isPaseoOwnedWorktree
+        ? await readPaseoWorktreeMetadata(checkoutRoot)
+        : null;
+    const { untrustedSource } = await resolveCheckoutUntrustedSource(
+      checkoutRoot,
+      baseMetadata?.untrustedSource,
+    );
+    return {
+      baseBranch: baseMetadata?.baseRef ?? baseMetadata?.baseRefName ?? null,
+      worktreeManagerPluginId: baseMetadata?.worktreeManagerPluginId,
+      ...(untrustedSource ? { untrustedSource } : {}),
+    };
   }
 
   async function createWorkspaceForWorktree(
@@ -634,9 +646,10 @@ export function createWorkspaceProvisioningService(deps: {
     }
     if (project.rootPath !== null && (project.archivedAt || workspace.archivedAt)) {
       const projectRootPath = project.rootPath ?? workspace.cwd;
-      const projectCheckout = checkout && areEquivalentPaths(projectRootPath, workspace.cwd)
-        ? checkout
-        : await workspaceGitService.getCheckout(projectRootPath);
+      const projectCheckout =
+        checkout && areEquivalentPaths(projectRootPath, workspace.cwd)
+          ? checkout
+          : await workspaceGitService.getCheckout(projectRootPath);
       const kind = projectCheckout.isGit ? "git" : "non_git";
       const projectKey = deriveProjectKey({
         rootPath: projectRootPath,

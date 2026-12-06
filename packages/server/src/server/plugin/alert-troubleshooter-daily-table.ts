@@ -144,7 +144,7 @@ async function createDailyNode(
   pluginId: string,
 ): Promise<DailyNode> {
   if (pluginId.includes("bamboo")) {
-    return createBambooDailyBase({
+    return await createBambooDailyBase({
       api,
       spaceId: root.spaceId,
       parentNodeToken: root.nodeToken,
@@ -152,7 +152,7 @@ async function createDailyNode(
     });
   }
   if (isArgosPlugin(pluginId)) {
-    return createArgosDailyBase({
+    return await createArgosDailyBase({
       api,
       spaceId: root.spaceId,
       parentNodeToken: root.nodeToken,
@@ -197,14 +197,14 @@ async function resolveDefaultTableId(
   return tableId;
 }
 
-function resolveTableId(
+async function resolveTableId(
   api: LarkAlertTroubleshooterApi,
   appToken: string,
   pluginId: string,
 ): Promise<string> {
-  if (pluginId.includes("bamboo")) return ensureBambooAttributionTable(api, appToken);
-  if (isArgosPlugin(pluginId)) return ensureArgosAttributionTable(api, appToken);
-  return resolveDefaultTableId(api, appToken);
+  if (pluginId.includes("bamboo")) return await ensureBambooAttributionTable(api, appToken);
+  if (isArgosPlugin(pluginId)) return await ensureArgosAttributionTable(api, appToken);
+  return await resolveDefaultTableId(api, appToken);
 }
 
 export async function resolveDailyAlertTable(input: {

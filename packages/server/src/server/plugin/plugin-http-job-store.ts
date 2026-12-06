@@ -1,16 +1,13 @@
+import { AsyncQueue, pathExists, ensurePrivateDirectoryAsync } from "./async-io.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import {
   PluginHttpJobSchema,
   type PluginHttpJob,
   type PluginHttpJobStatus,
 } from "@getpaseo/protocol/messages";
-import {
-  ensurePrivateDirectory,
-  ensurePrivateFile,
-  writePrivateFileAtomicSync,
-} from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
 
 type PluginHttpJobUpdater = (job: PluginHttpJob) => PluginHttpJob;
 
@@ -59,24 +56,30 @@ function matchesJobListOptions(
 }
 
 export class PluginHttpJobStore {
-  private readonly mutations = new Map<string, Promise<unknown>>();
+  private readonly operations = new AsyncQueue();
+  private loaded = false;
   private readonly jobs = new Map<string, PluginHttpJob>();
 
   constructor(private readonly directory: string) {}
 
-  initialize(now = new Date().toISOString()): void {
-    ensurePrivateDirectory(this.directory);
-    for (const entry of readdirSync(this.directory, { withFileTypes: true })) {
+  initialize(now = new Date().toISOString()): Promise<void> {
+    return this.operations.run(async () => await this.ensureLoaded(now));
+  }
+
+  private async ensureLoaded(now = new Date().toISOString()): Promise<void> {
+    if (this.loaded) return;
+    await ensurePrivateDirectoryAsync(this.directory);
+    for (const entry of await readdir(this.directory, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       const id = entry.name.slice(0, -".json".length);
       let job: PluginHttpJob | null = null;
       try {
-        job = this.get(id);
+        job = await this.readJob(id);
       } catch {
         continue;
       }
       if (!job || (job.status !== "queued" && job.status !== "running")) continue;
-      this.write({
+      await this.write({
         ...job,
         status: "failed",
         error: "Daemon restarted before the HTTP processing job completed",
@@ -84,6 +87,7 @@ export class PluginHttpJobStore {
         endedAt: now,
       });
     }
+    this.loaded = true;
   }
 
   async create(input: {
@@ -113,25 +117,29 @@ export class PluginHttpJobStore {
       startedAt: null,
       endedAt: null,
     });
-    await this.serialize(job.id, () => {
-      this.write(job);
+    await this.serialize(async () => {
+      await this.write(job);
       return Promise.resolve();
     });
     return job;
   }
 
-  get(id: string): PluginHttpJob | null {
+  async get(id: string): Promise<PluginHttpJob | null> {
+    return await this.serialize(async () => await this.readJob(id));
+  }
+
+  private async readJob(id: string): Promise<PluginHttpJob | null> {
     const cached = this.jobs.get(id);
     if (cached) return cached;
     const filePath = this.filePath(id);
-    if (!filePath || !existsSync(filePath)) return null;
-    ensurePrivateFile(filePath);
-    const job = PluginHttpJobSchema.parse(JSON.parse(readFileSync(filePath, "utf8")) as unknown);
+    if (!filePath || !(await pathExists(filePath))) return null;
+    await ensurePrivateFileAsync(filePath);
+    const job = PluginHttpJobSchema.parse(JSON.parse(await readFile(filePath, "utf8")) as unknown);
     this.jobs.set(job.id, job);
     return job;
   }
 
-  list(options: {
+  async list(options: {
     pluginId?: string;
     serviceName?: string;
     projectId?: string;
@@ -141,37 +149,38 @@ export class PluginHttpJobStore {
     routeId?: string;
     createdBefore?: string;
     createdAfter?: string;
-  }): PluginHttpJob[] {
-    ensurePrivateDirectory(this.directory);
-    const jobs: PluginHttpJob[] = [];
-    for (const job of this.jobs.values()) {
-      if (!matchesJobListOptions(job, options)) continue;
-      jobs.push(job);
-    }
-    jobs.sort((left, right) => activityTimestamp(right).localeCompare(activityTimestamp(left)));
-    return jobs.slice(0, options.limit ?? 100);
+  }): Promise<PluginHttpJob[]> {
+    return await this.serialize(async () => {
+      const jobs: PluginHttpJob[] = [];
+      for (const job of this.jobs.values()) {
+        if (!matchesJobListOptions(job, options)) continue;
+        jobs.push(job);
+      }
+      jobs.sort((left, right) => activityTimestamp(right).localeCompare(activityTimestamp(left)));
+      return jobs.slice(0, options.limit ?? 100);
+    });
   }
 
   async update(id: string, updater: PluginHttpJobUpdater): Promise<PluginHttpJob | null> {
-    return this.serialize(id, () => {
-      const current = this.get(id);
+    return await this.serialize(async () => {
+      const current = await this.readJob(id);
       if (!current) return Promise.resolve(null);
-      const updated = PluginHttpJobSchema.parse(updater(current));
+      const updated = PluginHttpJobSchema.parse(updater(PluginHttpJobSchema.parse(current)));
       if (updated.id !== id) {
         throw new Error(`Plugin HTTP job update cannot change id: ${id}`);
       }
-      this.write(updated);
+      await this.write(updated);
       return Promise.resolve(updated);
     });
   }
 
   async delete(id: string): Promise<boolean> {
-    return this.serialize(id, () => {
+    return await this.serialize(async () => {
       const filePath = this.filePath(id);
-      if (!filePath || (!this.jobs.has(id) && !existsSync(filePath))) {
+      if (!filePath || (!this.jobs.has(id) && !(await pathExists(filePath)))) {
         return Promise.resolve(false);
       }
-      rmSync(filePath, { force: true });
+      await rm(filePath, { force: true });
       this.jobs.delete(id);
       return Promise.resolve(true);
     });
@@ -189,24 +198,18 @@ export class PluginHttpJobStore {
     return JOB_ID_PATTERN.test(id) ? path.join(this.directory, `${id}.json`) : null;
   }
 
-  private write(job: PluginHttpJob): void {
-    ensurePrivateDirectory(this.directory);
+  private async write(job: PluginHttpJob): Promise<void> {
+    await ensurePrivateDirectoryAsync(this.directory);
     const filePath = this.filePath(job.id);
     if (!filePath) throw new Error(`Invalid Plugin HTTP job ID: ${job.id}`);
-    writePrivateFileAtomicSync(filePath, JSON.stringify(job, null, 2));
+    await writePrivateFileAtomic(filePath, JSON.stringify(job, null, 2));
     this.jobs.set(job.id, job);
   }
 
-  private async serialize<T>(id: string, mutation: () => Promise<T>): Promise<T> {
-    const previous = this.mutations.get(id) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(mutation);
-    this.mutations.set(id, next);
-    try {
-      return await next;
-    } finally {
-      if (this.mutations.get(id) === next) {
-        this.mutations.delete(id);
-      }
-    }
+  private serialize<T>(mutation: () => Promise<T>): Promise<T> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      return mutation();
+    });
   }
 }

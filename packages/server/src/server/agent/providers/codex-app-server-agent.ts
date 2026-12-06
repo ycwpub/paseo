@@ -1021,11 +1021,11 @@ interface CodexMcpServerConfig {
   tool_timeout_sec?: number;
 }
 
-function toCodexMcpConfig(config: McpServerConfig): CodexMcpServerConfig {
+async function toCodexMcpConfig(config: McpServerConfig): Promise<CodexMcpServerConfig> {
   switch (config.type) {
     case "stdio":
       return {
-        command: resolveBackgroundMcpCommand(config.command),
+        command: await resolveBackgroundMcpCommand(config.command),
         args: config.args,
         env: config.env,
       };
@@ -4931,7 +4931,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (developerInstructions) {
       params.developerInstructions = developerInstructions;
     }
-    const codexConfig = this.buildCodexInnerConfig();
+    const codexConfig = await this.buildCodexInnerConfig();
     if (codexConfig) {
       params.config = codexConfig;
     }
@@ -5125,7 +5125,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           )
         : undefined;
     if (developerInstructions) params.developerInstructions = developerInstructions;
-    const codexConfig = this.buildCodexInnerConfig();
+    const codexConfig = await this.buildCodexInnerConfig();
     if (codexConfig) {
       params.config = codexConfig;
     }
@@ -6015,7 +6015,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         cwd: this.config.cwd ?? null,
         model: this.config.model ?? null,
         serviceTier: this.serviceTier,
-        config: this.buildCodexInnerConfig(),
+        config: await this.buildCodexInnerConfig(),
         developerInstructions: this.threadDeveloperInstructions(),
         userMessageTurns: this.codexUserMessageTurns(),
         threadRollbackAvailable: this.threadRollbackAvailable,
@@ -6639,7 +6639,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     const model = await this.applyDefaultModelAndThinking();
 
-    const { params, approvalPolicy, sandbox } = this.buildThreadStartRequest(model);
+    const { params, approvalPolicy, sandbox } = await this.buildThreadStartRequest(model);
     const rawResponse = await this.client.request("thread/start", params);
     this.rememberResolvedSandboxPolicy(rawResponse);
     const response = toObjectRecord(rawResponse);
@@ -6664,11 +6664,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.instructionSnapshot.recordNewThread(threadId);
   }
 
-  private buildThreadStartRequest(model: string): {
+  private async buildThreadStartRequest(model: string): Promise<{
     params: Record<string, unknown>;
     approvalPolicy?: string;
     sandbox?: string;
-  } {
+  }> {
     const preset = MODE_PRESETS[this.currentMode] ?? MODE_PRESETS[DEFAULT_CODEX_MODE_ID];
     const approvalPolicy = this.hasWorkflowModeOverride ? preset.approvalPolicy : undefined;
     let sandbox: string | undefined;
@@ -6677,7 +6677,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     } else if (this.hasWorkflowModeOverride) {
       sandbox = preset.sandbox;
     }
-    const innerConfig = this.buildCodexInnerConfig();
+    const innerConfig = await this.buildCodexInnerConfig();
     const developerInstructions = this.threadDeveloperInstructions();
     const params: Record<string, unknown> = {
       model,
@@ -6700,7 +6700,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     return { params, approvalPolicy, sandbox };
   }
 
-  private buildCodexInnerConfig(): Record<string, unknown> | null {
+  private async buildCodexInnerConfig(): Promise<Record<string, unknown> | null> {
     // Leave compact_prompt unset by default so Codex uses the same context
     // reconstruction strategy as its first-party app. Explicit user overrides
     // in customCodexConfig/providerOptions are still forwarded.
@@ -6732,12 +6732,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (hasDottedServerName) {
         const mcpServers: Record<string, CodexMcpServerConfig> = {};
         for (const [name, serverConfig] of mcpEntries) {
-          mcpServers[name] = toCodexMcpConfig(serverConfig);
+          mcpServers[name] = await toCodexMcpConfig(serverConfig);
         }
         innerConfig.mcp_servers = mcpServers;
       } else {
         for (const [name, serverConfig] of mcpEntries) {
-          innerConfig[`mcp_servers.${name}`] = toCodexMcpConfig(serverConfig);
+          innerConfig[`mcp_servers.${name}`] = await toCodexMcpConfig(serverConfig);
         }
       }
     }
@@ -9564,7 +9564,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     if (options.goalsEnabled) {
       args.push("--enable", "goals");
     }
-    const aidenRuntimeEnv = createAidenRuntimeEnvOverlay({
+    const aidenRuntimeEnv = await createAidenRuntimeEnvOverlay({
       providerId: this.deps.customProvider?.id,
       target: "codex",
       baseEnv: options.environment,

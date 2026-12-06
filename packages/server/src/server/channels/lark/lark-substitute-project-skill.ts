@@ -1,16 +1,9 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readlinkSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-} from "node:fs";
+import { pathExists } from "../async-storage.js";
+import { lstat, mkdir, readlink, rm, stat, symlink } from "node:fs/promises";
 import path from "node:path";
 import type pino from "pino";
 import type { LarkSubstituteMode } from "@getpaseo/protocol/messages";
-import { writePrivateFileAtomicSync } from "../../private-files.js";
+import { writePrivateFileAtomic } from "../../private-files.js";
 import { resolveLarkTargetProjectId } from "./lark-project-target.js";
 
 const SKILL_NAME = "lark-substitute-reply";
@@ -48,15 +41,16 @@ export function buildLarkSubstituteReplySkill(): string {
   ].join("\n");
 }
 
-function resolveLinkTarget(linkPath: string): string {
-  return path.resolve(path.dirname(linkPath), readlinkSync(linkPath));
+async function resolveLinkTarget(linkPath: string): Promise<string> {
+  return path.resolve(path.dirname(linkPath), await readlink(linkPath));
 }
 
-function isUsableProjectCwd(cwd: string): boolean {
+async function isUsableProjectCwd(cwd: string): Promise<boolean> {
   try {
-    return statSync(cwd).isDirectory();
-  } catch {
-    return false;
+    return (await stat(cwd)).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -71,46 +65,56 @@ export class LarkSubstituteProjectSkillSync {
     this.sourceDirectory = path.join(this.paseoHome, "channels", "generated-skills", SKILL_NAME);
   }
 
-  sync(modes: readonly LarkSubstituteMode[], additionalCwds: readonly string[] = []): void {
+  async sync(
+    modes: readonly LarkSubstituteMode[],
+    additionalCwds: readonly string[] = [],
+  ): Promise<void> {
     const desiredCwds = new Set(
-      modes.flatMap((mode) => {
-        const cwd = mode.target.cwd?.trim();
-        const projectId = resolveLarkTargetProjectId(mode.target, this.paseoHome);
-        return cwd && projectId && isUsableProjectCwd(cwd) ? [path.resolve(cwd)] : [];
-      }),
+      (
+        await Promise.all(
+          modes.map(async (mode) => {
+            const cwd = mode.target.cwd?.trim();
+            const projectId = resolveLarkTargetProjectId(mode.target, this.paseoHome);
+            return cwd && projectId && (await isUsableProjectCwd(cwd)) ? [path.resolve(cwd)] : [];
+          }),
+        )
+      ).flat(),
     );
     if (desiredCwds.size > 0) {
-      writePrivateFileAtomicSync(
+      await writePrivateFileAtomic(
         path.join(this.sourceDirectory, "SKILL.md"),
         buildLarkSubstituteReplySkill(),
       );
     }
 
     for (const cwd of desiredCwds) {
-      this.ensureProjectLinks(cwd);
+      await this.ensureProjectLinks(cwd);
     }
     for (const cwd of additionalCwds) {
       const resolved = path.resolve(cwd);
       if (!desiredCwds.has(resolved)) {
-        this.removeProjectLinks(resolved);
+        await this.removeProjectLinks(resolved);
       }
     }
   }
 
-  private ensureProjectLinks(cwd: string): void {
+  private async ensureProjectLinks(cwd: string): Promise<void> {
     for (const providerRoot of PROVIDER_SKILL_ROOTS) {
       const skillRoot = path.join(cwd, providerRoot, "skills");
       const linkPath = path.join(skillRoot, SKILL_NAME);
-      mkdirSync(skillRoot, { recursive: true });
-      if (existsSync(linkPath)) {
-        const existing = lstatSync(linkPath);
-        if (existing.isSymbolicLink() && resolveLinkTarget(linkPath) === this.sourceDirectory) {
+      await mkdir(skillRoot, { recursive: true });
+      if (await pathExists(linkPath)) {
+        const existing = await lstat(linkPath);
+        if (
+          existing.isSymbolicLink() &&
+          (await resolveLinkTarget(linkPath)) === this.sourceDirectory
+        ) {
           continue;
         }
         this.logger.warn({ cwd, linkPath }, "未覆盖 Project 中已有的同名替身回复 Skill");
         continue;
       }
-      symlinkSync(
+      await symlink(
         this.sourceDirectory,
         linkPath,
         process.platform === "win32" ? "junction" : "dir",
@@ -118,16 +122,17 @@ export class LarkSubstituteProjectSkillSync {
     }
   }
 
-  private removeProjectLinks(cwd: string): void {
+  private async removeProjectLinks(cwd: string): Promise<void> {
     for (const providerRoot of PROVIDER_SKILL_ROOTS) {
       const linkPath = path.join(cwd, providerRoot, "skills", SKILL_NAME);
       try {
-        if (!lstatSync(linkPath).isSymbolicLink()) continue;
-        if (resolveLinkTarget(linkPath) !== this.sourceDirectory) continue;
-        rmSync(linkPath, { force: true });
+        if (!(await lstat(linkPath)).isSymbolicLink()) continue;
+        if ((await resolveLinkTarget(linkPath)) !== this.sourceDirectory) continue;
+        await rm(linkPath, { force: true });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
           this.logger.warn({ err: error, linkPath }, "清理替身回复 Skill 链接失败");
+          throw error;
         }
       }
     }

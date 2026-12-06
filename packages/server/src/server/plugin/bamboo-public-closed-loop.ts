@@ -694,7 +694,7 @@ export async function executeBambooPublicClosedLoop(
       reportFile,
     );
   }
-  return completionFromArtifacts({
+  return await completionFromArtifacts({
     workflow,
     resultId,
     resultDirectory,

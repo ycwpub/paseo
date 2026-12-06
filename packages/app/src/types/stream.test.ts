@@ -16,10 +16,7 @@ import {
   upsertUserMessage,
   upsertUserMessageAcrossStream,
 } from "./stream";
-import type {
-  AgentProvider,
-  ToolCallDetail,
-} from "@getpaseo/protocol/agent-types";
+import type { AgentProvider, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
@@ -53,7 +50,7 @@ it("updates a resolved Claude plan at its proposal position across a follow-up",
         messageId: "question",
       },
     },
-    new Date(2)
+    new Date(2),
   );
   const resolved = reduceStreamUpdate(
     steered,
@@ -66,12 +63,9 @@ it("updates a resolved Claude plan at its proposal position across a follow-up",
         metadata: { approved: false },
       },
     },
-    new Date(3)
+    new Date(3),
   );
-  expect(resolved.map((item) => item.kind)).toEqual([
-    "tool_call",
-    "user_message",
-  ]);
+  expect(resolved.map((item) => item.kind)).toEqual(["tool_call", "user_message"]);
   expect(resolved[0]?.id).toBe(pending[0]?.id);
   expect(resolved[0]).toMatchObject({
     payload: { data: { name: "plan_approval", metadata: { approved: false } } },
@@ -108,7 +102,7 @@ describe("plugin timeline rows", () => {
     } satisfies StreamItem;
 
     expect(streamTimelineItemIdentity(tool)).toBe(
-      timelineItemIdentity({ type: "tool_call", ...tool.payload.data })
+      timelineItemIdentity({ type: "tool_call", ...tool.payload.data }),
     );
     expect(streamTimelineItemIdentity(plugin)).toBe(
       timelineItemIdentity({
@@ -118,7 +112,7 @@ describe("plugin timeline rows", () => {
         kind: plugin.itemKind,
         version: plugin.version,
         data: plugin.data,
-      })
+      }),
     );
   });
 
@@ -137,7 +131,7 @@ describe("plugin timeline rows", () => {
           data: { status: "running" },
         },
       },
-      new Date(1)
+      new Date(1),
     );
     const second = reduceStreamUpdate(
       first,
@@ -153,7 +147,7 @@ describe("plugin timeline rows", () => {
           data: { status: "complete" },
         },
       },
-      new Date(2)
+      new Date(2),
     );
 
     expect(second).toHaveLength(1);
@@ -200,7 +194,7 @@ describe("user message identity", () => {
         clientMessageId: "hello-client",
         messageId: "provider-hello",
         turnId: "turn-b",
-      })
+      }),
     );
   });
 
@@ -234,7 +228,7 @@ describe("user message identity", () => {
         kind: "user_message",
         clientMessageId: "hello-client",
         messageId: "provider-hello",
-      })
+      }),
     );
     expect(result.tail[0]).not.toHaveProperty("turnId");
   });
@@ -254,9 +248,7 @@ describe("user message identity", () => {
           createdAt: timestamp.getTime(),
         },
       ],
-      attachments: [
-        { type: "text", mimeType: "text/plain", text: "attachment" },
-      ],
+      attachments: [{ type: "text", mimeType: "text/plain", text: "attachment" }],
     });
     const canonical = createUserMessage({
       id: "provider-1",
@@ -295,9 +287,7 @@ describe("user message identity", () => {
           createdAt: timestamp.getTime(),
         },
       ],
-      attachments: [
-        { type: "text", mimeType: "text/plain", text: "local attachment" },
-      ],
+      attachments: [{ type: "text", mimeType: "text/plain", text: "local attachment" }],
     });
     const canonicalWithoutProviderIdentity = createUserMessage({
       id: "canonical-page-row",
@@ -326,9 +316,7 @@ describe("user message identity", () => {
       clientMessageId: "client-1",
       text: "review this",
       timestamp: new Date("2026-07-27T11:00:01.000Z"),
-      attachments: [
-        { type: "text", mimeType: "text/plain", text: "attachment" },
-      ],
+      attachments: [{ type: "text", mimeType: "text/plain", text: "attachment" }],
     });
 
     const result = handoffCreatedAgentUserMessageToStream({
@@ -382,14 +370,11 @@ describe("user message identity", () => {
           timelineCursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 },
         },
       ],
-      { source: "canonical" }
+      { source: "canonical" },
     );
 
     expect(hydrated).toHaveLength(2);
-    expect(hydrated.map((item) => item.id)).toEqual([
-      "client-queued-1",
-      "client-direct-2",
-    ]);
+    expect(hydrated.map((item) => item.id)).toEqual(["client-queued-1", "client-direct-2"]);
     expect(hydrated).toMatchObject([
       {
         kind: "user_message",
@@ -451,7 +436,7 @@ describe("user message identity", () => {
 function assistantTimeline(
   text: string,
   provider: AgentProvider = "claude",
-  messageId?: string
+  messageId?: string,
 ): AgentStreamEventPayload {
   return {
     type: "timeline",
@@ -466,7 +451,7 @@ function assistantTimeline(
 
 function reasoningTimeline(
   text: string,
-  provider: AgentProvider = "claude"
+  provider: AgentProvider = "claude",
 ): AgentStreamEventPayload {
   return {
     type: "timeline",
@@ -530,7 +515,7 @@ function todoTimeline(
     status?: "pending" | "in_progress" | "completed";
     activeForm?: string;
   }>,
-  provider: AgentProvider = "codex"
+  provider: AgentProvider = "codex",
 ): AgentStreamEventPayload {
   return {
     type: "timeline",
@@ -544,7 +529,7 @@ function todoTimeline(
 
 function compactionTimeline(
   status: "loading" | "completed",
-  trigger?: "auto" | "manual"
+  trigger?: "auto" | "manual",
 ): AgentStreamEventPayload {
   return {
     type: "timeline",
@@ -557,13 +542,10 @@ function compactionTimeline(
   };
 }
 
-function findToolByCallId(
-  state: StreamItem[],
-  callId: string
-): AgentToolCallItem | undefined {
+function findToolByCallId(state: StreamItem[], callId: string): AgentToolCallItem | undefined {
   return state.find(
     (item): item is AgentToolCallItem =>
-      isAgentToolCallItem(item) && item.payload.data.callId === callId
+      isAgentToolCallItem(item) && item.payload.data.callId === callId,
   );
 }
 
@@ -621,7 +603,7 @@ describe("stream reducer tool call idempotency", () => {
           paneId: "%1",
         },
       }),
-      new Date("2025-01-01T12:00:00Z")
+      new Date("2025-01-01T12:00:00Z"),
     );
 
     const nextState = reduceStreamUpdate(
@@ -640,7 +622,7 @@ describe("stream reducer tool call idempotency", () => {
           paneId: "%1",
         },
       }),
-      new Date("2025-01-01T12:00:01Z")
+      new Date("2025-01-01T12:00:01Z"),
     );
 
     assert.strictEqual(nextState, initialState);
@@ -660,7 +642,7 @@ describe("stream reducer tool call idempotency", () => {
           command: "npm test",
         },
       }),
-      new Date("2025-01-01T12:10:00Z")
+      new Date("2025-01-01T12:10:00Z"),
     );
 
     const nextState = reduceStreamUpdate(
@@ -675,7 +657,7 @@ describe("stream reducer tool call idempotency", () => {
           command: "npm test",
         },
       }),
-      new Date("2025-01-01T12:10:01Z")
+      new Date("2025-01-01T12:10:01Z"),
     );
 
     assert.notStrictEqual(nextState, initialState);
@@ -695,7 +677,7 @@ describe("stream reducer tool call idempotency", () => {
           command: "npm test",
         },
       }),
-      new Date("2025-01-01T12:20:00Z")
+      new Date("2025-01-01T12:20:00Z"),
     );
 
     const nextState = reduceStreamUpdate(
@@ -710,7 +692,7 @@ describe("stream reducer tool call idempotency", () => {
           command: "npm run typecheck",
         },
       }),
-      new Date("2025-01-01T12:20:01Z")
+      new Date("2025-01-01T12:20:01Z"),
     );
 
     assert.notStrictEqual(nextState, initialState);
@@ -731,7 +713,7 @@ describe("stream reducer tool call idempotency", () => {
           command: "npm test",
         },
       }),
-      new Date("2025-01-01T12:30:00Z")
+      new Date("2025-01-01T12:30:00Z"),
     );
 
     const nextState = reduceStreamUpdate(
@@ -747,7 +729,7 @@ describe("stream reducer tool call idempotency", () => {
           command: "npm test",
         },
       }),
-      new Date("2025-01-01T12:30:01Z")
+      new Date("2025-01-01T12:30:01Z"),
     );
 
     assert.notStrictEqual(nextState, initialState);
@@ -784,12 +766,10 @@ describe("stream reducer canonical tool calls", () => {
       },
     ]);
 
-    expect(findToolByCallId(state, base.callId)?.payload.data.metadata).toEqual(
-      {
-        intent: "Inspect",
-        exitReason: "done",
-      }
-    );
+    expect(findToolByCallId(state, base.callId)?.payload.data.metadata).toEqual({
+      intent: "Inspect",
+      exitReason: "done",
+    });
   });
 
   it("keeps repeated call ids in different turns as distinct timeline rows", () => {
@@ -818,10 +798,7 @@ describe("stream reducer canonical tool calls", () => {
     ]);
 
     const tools = state.filter(isAgentToolCallItem);
-    expect(tools.map((tool) => tool.turnId)).toEqual([
-      "autonomous-turn-1",
-      "autonomous-turn-2",
-    ]);
+    expect(tools.map((tool) => tool.turnId)).toEqual(["autonomous-turn-1", "autonomous-turn-2"]);
     expect(new Set(tools.map((tool) => tool.id)).size).toBe(2);
   });
 
@@ -860,7 +837,7 @@ describe("stream reducer canonical tool calls", () => {
             ...item,
           }),
           new Date(index * 1000),
-          { source }
+          { source },
         );
       }
       expect(
@@ -868,7 +845,7 @@ describe("stream reducer canonical tool calls", () => {
           id: item.id,
           turnId: item.turnId,
           status: item.payload.data.status,
-        }))
+        })),
       ).toEqual([
         {
           id: "agent_tool_turn:codex-turn-17/background",
@@ -881,7 +858,7 @@ describe("stream reducer canonical tool calls", () => {
           status: "completed",
         },
       ]);
-    }
+    },
   );
 
   it("does not move reasoning into an older turn when a late tool update finalizes it", () => {
@@ -901,7 +878,7 @@ describe("stream reducer canonical tool calls", () => {
         turnId: "current",
         item: { type: "reasoning", text: "Working on the current request" },
       },
-      new Date(1)
+      new Date(1),
     );
     state = reduceStreamUpdate(
       state,
@@ -912,7 +889,7 @@ describe("stream reducer canonical tool calls", () => {
         turnId: "old",
         status: "completed",
       }),
-      new Date(2)
+      new Date(2),
     );
     expect(state.at(-1)).toMatchObject({
       kind: "thought",
@@ -1011,9 +988,7 @@ describe("stream reducer canonical tool calls", () => {
     const second = hydrateStreamState(updates);
 
     expect(first).toEqual(second);
-    const assistantMessage = first.find(
-      (item) => item.kind === "assistant_message"
-    );
+    const assistantMessage = first.find((item) => item.kind === "assistant_message");
     assert.strictEqual(assistantMessage?.text, "Hello world");
   });
 
@@ -1035,14 +1010,8 @@ describe("stream reducer canonical tool calls", () => {
     const second = messages[1];
     invariant(first?.kind === "assistant_message");
     invariant(second?.kind === "assistant_message");
-    assert.deepStrictEqual(
-      [first.text, second.text],
-      ["First answer.", "Second answer."]
-    );
-    assert.deepStrictEqual(
-      [first.messageId, second.messageId],
-      ["msg-first", "msg-second"]
-    );
+    assert.deepStrictEqual([first.text, second.text], ["First answer.", "Second answer."]);
+    assert.deepStrictEqual([first.messageId, second.messageId], ["msg-first", "msg-second"]);
   });
 
   it("merges adjacent assistant deltas when message ids match", () => {
@@ -1090,16 +1059,13 @@ describe("stream reducer canonical tool calls", () => {
 
     const messages = state.filter(
       (item): item is Extract<StreamItem, { kind: "assistant_message" }> =>
-        item.kind === "assistant_message"
+        item.kind === "assistant_message",
     );
     expect(messages.map((message) => message.text)).toEqual([
       "Before the tool.",
       "After the tool.",
     ]);
-    expect(messages.map((message) => message.messageId)).toEqual([
-      messageId,
-      messageId,
-    ]);
+    expect(messages.map((message) => message.messageId)).toEqual([messageId, messageId]);
     expect(new Set(messages.map((message) => message.id)).size).toBe(2);
   });
 
@@ -1143,17 +1109,14 @@ describe("stream reducer canonical tool calls", () => {
 
     const messages = tail.filter(
       (item): item is Extract<StreamItem, { kind: "assistant_message" }> =>
-        item.kind === "assistant_message"
+        item.kind === "assistant_message",
     );
     expect(head).toEqual([]);
     expect(messages.map((message) => message.text)).toEqual([
       "Before the tool.",
       "After the tool.",
     ]);
-    expect(messages.map((message) => message.messageId)).toEqual([
-      messageId,
-      messageId,
-    ]);
+    expect(messages.map((message) => message.messageId)).toEqual([messageId, messageId]);
     expect(new Set(messages.map((message) => message.id)).size).toBe(2);
   });
 
@@ -1164,11 +1127,7 @@ describe("stream reducer canonical tool calls", () => {
 
     for (const update of [
       {
-        event: assistantTimeline(
-          "Before one.\n\nBefore two.",
-          "codex",
-          messageId
-        ),
+        event: assistantTimeline("Before one.\n\nBefore two.", "codex", messageId),
         timestamp: new Date("2025-01-01T10:02:00Z"),
       },
       {
@@ -1181,11 +1140,7 @@ describe("stream reducer canonical tool calls", () => {
         timestamp: new Date("2025-01-01T10:02:01Z"),
       },
       {
-        event: assistantTimeline(
-          "After one.\n\nAfter two.",
-          "codex",
-          messageId
-        ),
+        event: assistantTimeline("After one.\n\nAfter two.", "codex", messageId),
         timestamp: new Date("2025-01-01T10:02:02Z"),
       },
       {
@@ -1205,7 +1160,7 @@ describe("stream reducer canonical tool calls", () => {
 
     const messages = tail.filter(
       (item): item is Extract<StreamItem, { kind: "assistant_message" }> =>
-        item.kind === "assistant_message"
+        item.kind === "assistant_message",
     );
     expect(messages.map((message) => message.text)).toEqual([
       "Before one.",
@@ -1213,12 +1168,8 @@ describe("stream reducer canonical tool calls", () => {
       "After one.",
       "After two.",
     ]);
-    expect(new Set(messages.map((message) => message.id)).size).toBe(
-      messages.length
-    );
-    expect(messages.map((message) => message.messageId)).toEqual(
-      Array(4).fill(messageId)
-    );
+    expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length);
+    expect(messages.map((message) => message.messageId)).toEqual(Array(4).fill(messageId));
     expect(messages[0]?.blockGroupId).toBe(messages[1]?.blockGroupId);
     expect(messages[2]?.blockGroupId).toBe(messages[3]?.blockGroupId);
     expect(messages[0]?.blockGroupId).not.toBe(messages[2]?.blockGroupId);
@@ -1237,18 +1188,14 @@ describe("stream reducer canonical tool calls", () => {
     const result = applyStreamEvent({
       tail: [],
       head: [],
-      event: assistantTimeline(
-        "First paragraph.\n\nSecond paragraph.",
-        undefined,
-        "message-1"
-      ),
+      event: assistantTimeline("First paragraph.\n\nSecond paragraph.", undefined, "message-1"),
       timestamp: new Date("2025-01-01T10:02:00Z"),
       timelineCursor,
     });
 
     const messages = [...result.tail, ...result.head].filter(
       (item): item is Extract<StreamItem, { kind: "assistant_message" }> =>
-        item.kind === "assistant_message"
+        item.kind === "assistant_message",
     );
     expect(messages.map((message) => message.text)).toEqual([
       "First paragraph.",
@@ -1585,8 +1532,7 @@ describe("stream reducer canonical tool calls", () => {
     ]);
 
     const todos = state.find(
-      (item): item is Extract<StreamItem, { kind: "todo_list" }> =>
-        item.kind === "todo_list"
+      (item): item is Extract<StreamItem, { kind: "todo_list" }> => item.kind === "todo_list",
     );
 
     assert.ok(todos);
@@ -1652,11 +1598,7 @@ describe("stream reducer canonical tool calls", () => {
       },
     ]);
 
-    expect(
-      state.flatMap((item) =>
-        item.kind === "todo_list" ? [item.activity] : []
-      )
-    ).toEqual([
+    expect(state.flatMap((item) => (item.kind === "todo_list" ? [item.activity] : []))).toEqual([
       { type: "created", count: 2 },
       { type: "started", task: "Inspect provider" },
       { type: "completed", task: "Inspect provider" },
@@ -1703,11 +1645,7 @@ describe("stream reducer canonical tool calls", () => {
       },
     ]);
 
-    expect(
-      state.flatMap((item) =>
-        item.kind === "todo_list" ? [item.activity] : []
-      )
-    ).toEqual([
+    expect(state.flatMap((item) => (item.kind === "todo_list" ? [item.activity] : []))).toEqual([
       { type: "created", count: 2 },
       { type: "started", task: "Investigate unrelated bug" },
     ]);
@@ -1725,7 +1663,7 @@ describe("stream reducer canonical tool calls", () => {
               status: "pending",
             },
           ],
-          "claude"
+          "claude",
         ),
         timestamp: new Date("2025-01-01T10:50:00Z"),
       },
@@ -1740,7 +1678,7 @@ describe("stream reducer canonical tool calls", () => {
             },
             { id: "b", text: "Ship fix", completed: false, status: "pending" },
           ],
-          "claude"
+          "claude",
         ),
         timestamp: new Date("2025-01-01T10:50:01Z"),
       },
@@ -1774,18 +1712,15 @@ describe("stream reducer canonical tool calls", () => {
     ]);
 
     const compactions = state.filter(
-      (item): item is Extract<StreamItem, { kind: "compaction" }> =>
-        item.kind === "compaction"
+      (item): item is Extract<StreamItem, { kind: "compaction" }> => item.kind === "compaction",
     );
 
     assert.strictEqual(compactions.length, 1);
     assert.strictEqual(compactions[0].status, "completed");
     assert.strictEqual(compactions[0].trigger, "auto");
     assert.strictEqual(
-      state.some(
-        (item) => item.kind === "compaction" && item.status === "loading"
-      ),
-      false
+      state.some((item) => item.kind === "compaction" && item.status === "loading"),
+      false,
     );
   });
 
@@ -1810,8 +1745,7 @@ describe("stream reducer canonical tool calls", () => {
 
     const tools = state.filter(isAgentToolCallItem);
     const todos = state.find(
-      (item): item is Extract<StreamItem, { kind: "todo_list" }> =>
-        item.kind === "todo_list"
+      (item): item is Extract<StreamItem, { kind: "todo_list" }> => item.kind === "todo_list",
     );
 
     assert.strictEqual(tools.length, 0);
@@ -1836,7 +1770,7 @@ describe("stream reducer canonical tool calls", () => {
       ]);
 
       expect(state.filter(isAgentToolCallItem)).toEqual([]);
-    }
+    },
   );
 
   it("preserves submitted user message images when authoritative user message arrives", () => {
@@ -1872,21 +1806,14 @@ describe("stream reducer canonical tool calls", () => {
     };
     const authoritativeTimestamp = new Date("2025-01-01T11:10:01Z");
 
-    const state = reduceStreamUpdate(
-      initialState,
-      event,
-      authoritativeTimestamp
-    );
+    const state = reduceStreamUpdate(initialState, event, authoritativeTimestamp);
     const message = state.find((item) => item.kind === "user_message");
 
     assert.ok(message);
     assert.strictEqual(message.id, messageId);
     assert.deepStrictEqual(message.images, submittedImages);
     assert.strictEqual(message.text, "Analyze this image");
-    assert.strictEqual(
-      message.timestamp.getTime(),
-      submittedTimestamp.getTime()
-    );
+    assert.strictEqual(message.timestamp.getTime(), submittedTimestamp.getTime());
   });
 
   it("keeps canonical assistant/user/assistant order during replay", () => {
@@ -1914,26 +1841,21 @@ describe("stream reducer canonical tool calls", () => {
       },
     };
 
-    const next = reduceStreamUpdate(
-      state,
-      event,
-      new Date("2025-01-01T11:20:02Z"),
-      {
-        source: "canonical",
-      }
-    );
+    const next = reduceStreamUpdate(state, event, new Date("2025-01-01T11:20:02Z"), {
+      source: "canonical",
+    });
 
     assert.deepStrictEqual(
       next.map((item) => item.kind),
-      ["assistant_message", "user_message", "assistant_message"]
+      ["assistant_message", "user_message", "assistant_message"],
     );
     assert.strictEqual(
       next[0]?.kind === "assistant_message" ? next[0].text : null,
-      "Saved that preference. "
+      "Saved that preference. ",
     );
     assert.strictEqual(
       next[2]?.kind === "assistant_message" ? next[2].text : null,
-      "Right. And it probably isn't."
+      "Right. And it probably isn't.",
     );
   });
 
@@ -1962,22 +1884,17 @@ describe("stream reducer canonical tool calls", () => {
       },
     };
 
-    const next = reduceStreamUpdate(
-      state,
-      event,
-      new Date("2025-01-01T11:21:02Z"),
-      {
-        source: "live",
-      }
-    );
+    const next = reduceStreamUpdate(state, event, new Date("2025-01-01T11:21:02Z"), {
+      source: "live",
+    });
 
     assert.deepStrictEqual(
       next.map((item) => item.kind),
-      ["assistant_message", "user_message"]
+      ["assistant_message", "user_message"],
     );
     assert.strictEqual(
       next[0]?.kind === "assistant_message" ? next[0].text : null,
-      "Saved that preference. Right. And it probably isn't."
+      "Saved that preference. Right. And it probably isn't.",
     );
   });
 });
@@ -1987,11 +1904,7 @@ describe("turn lifecycle events", () => {
     const startedAt = new Date("2025-01-01T12:00:00Z");
     const completedAt = new Date("2025-01-01T12:00:05Z");
 
-    let state = reduceStreamUpdate(
-      [],
-      { type: "turn_started", provider: "claude" },
-      startedAt
-    );
+    let state = reduceStreamUpdate([], { type: "turn_started", provider: "claude" }, startedAt);
     state = reduceStreamUpdate(
       state,
       {
@@ -1999,17 +1912,13 @@ describe("turn lifecycle events", () => {
         provider: "claude",
         item: { type: "assistant_message", text: "ok" },
       },
-      new Date("2025-01-01T12:00:02Z")
+      new Date("2025-01-01T12:00:02Z"),
     );
-    state = reduceStreamUpdate(
-      state,
-      { type: "turn_completed", provider: "claude" },
-      completedAt
-    );
+    state = reduceStreamUpdate(state, { type: "turn_completed", provider: "claude" }, completedAt);
 
     assert.deepStrictEqual(
       state.map((item) => item.kind),
-      ["assistant_message"]
+      ["assistant_message"],
     );
   });
 
@@ -2035,7 +1944,7 @@ describe("turn lifecycle events", () => {
 
     assert.deepStrictEqual(
       state.map((item) => item.kind),
-      ["user_message", "assistant_message", "assistant_message"]
+      ["user_message", "assistant_message", "assistant_message"],
     );
   });
 
@@ -2062,7 +1971,7 @@ describe("turn lifecycle events", () => {
 
     assert.deepStrictEqual(
       state.map((item) => item.kind),
-      ["user_message", "assistant_message"]
+      ["user_message", "assistant_message"],
     );
   });
 
@@ -2088,7 +1997,7 @@ describe("turn lifecycle events", () => {
 
     assert.deepStrictEqual(
       state.map((item) => item.kind),
-      ["user_message", "user_message"]
+      ["user_message", "user_message"],
     );
   });
 
@@ -2135,7 +2044,7 @@ describe("turn lifecycle events", () => {
           },
         },
         serverTimestamp,
-        { source: "live" }
+        { source: "live" },
       );
 
       const userMessages = state.filter((item) => item.kind === "user_message");
@@ -2145,13 +2054,10 @@ describe("turn lifecycle events", () => {
       assert.strictEqual(userMessage.id, "msg_submitted");
       assert.strictEqual(userMessage.messageId, "provider-owned-id");
       assert.strictEqual(userMessage.text, submitted.text);
-      assert.strictEqual(
-        userMessage.timestamp.getTime(),
-        submitted.timestamp.getTime()
-      );
+      assert.strictEqual(userMessage.timestamp.getTime(), submitted.timestamp.getTime());
       assert.deepStrictEqual(userMessage.images, submitted.images);
       assert.deepStrictEqual(userMessage.attachments, submitted.attachments);
-    }
+    },
   );
 
   it("replaces one submitted plain-text user message with the next live server user message", () => {
@@ -2177,7 +2083,7 @@ describe("turn lifecycle events", () => {
         },
       },
       serverTimestamp,
-      { source: "live" }
+      { source: "live" },
     );
 
     const userMessages = state.filter((item) => item.kind === "user_message");
@@ -2187,10 +2093,7 @@ describe("turn lifecycle events", () => {
     assert.strictEqual(userMessage.id, "msg_submitted");
     assert.strictEqual(userMessage.messageId, "msg_opencode_provider_owned");
     assert.strictEqual(userMessage.text, "typed plain text");
-    assert.strictEqual(
-      userMessage.timestamp.getTime(),
-      submittedTimestamp.getTime()
-    );
+    assert.strictEqual(userMessage.timestamp.getTime(), submittedTimestamp.getTime());
   });
 
   it("replaces a submitted image user message with the next canonical server user message", () => {
@@ -2232,7 +2135,7 @@ describe("turn lifecycle events", () => {
       {
         source: "canonical",
         timelineCursor: { epoch: "epoch-1", seq: 42, anchorSeq: 42 },
-      }
+      },
     );
 
     const userMessages = state.filter((item) => item.kind === "user_message");
@@ -2242,10 +2145,7 @@ describe("turn lifecycle events", () => {
     assert.strictEqual(userMessage.id, "msg_submitted_canonical");
     assert.strictEqual(userMessage.messageId, "provider-owned-canonical");
     assert.strictEqual(userMessage.text, "Analyze this");
-    assert.strictEqual(
-      userMessage.timestamp.getTime(),
-      submittedTimestamp.getTime()
-    );
+    assert.strictEqual(userMessage.timestamp.getTime(), submittedTimestamp.getTime());
     assert.deepStrictEqual(userMessage.timelineCursor, {
       epoch: "epoch-1",
       seq: 42,
@@ -2368,13 +2268,11 @@ describe("turn lifecycle events", () => {
           messageId: "provider-next-user",
         },
       },
-      new Date("2025-01-01T15:04:00Z")
+      new Date("2025-01-01T15:04:00Z"),
     );
     assert.deepStrictEqual(
-      afterNextUser
-        .filter((item) => item.kind === "user_message")
-        .map((item) => item.id),
-      ["provider-system-user", "client-user", "provider-next-user"]
+      afterNextUser.filter((item) => item.kind === "user_message").map((item) => item.id),
+      ["provider-system-user", "client-user", "provider-next-user"],
     );
   });
 
@@ -2404,9 +2302,7 @@ describe("turn lifecycle events", () => {
     });
 
     assert.deepStrictEqual(result.head, []);
-    const userMessages = result.tail.filter(
-      (item) => item.kind === "user_message"
-    );
+    const userMessages = result.tail.filter((item) => item.kind === "user_message");
     assert.strictEqual(userMessages.length, 1);
     assert.strictEqual(userMessages[0]?.id, "msg_head_submitted");
     assert.strictEqual(userMessages[0]?.messageId, "provider-owned-head");
@@ -2493,7 +2389,7 @@ describe("turn lifecycle events", () => {
         },
       },
       serverTimestamp,
-      { source: "live" }
+      { source: "live" },
     );
     const state = reduceStreamUpdate(
       afterFirstEcho,
@@ -2508,7 +2404,7 @@ describe("turn lifecycle events", () => {
         },
       },
       new Date("2025-01-01T15:04:02Z"),
-      { source: "live" }
+      { source: "live" },
     );
 
     const userMessages = state.filter((item) => item.kind === "user_message");
@@ -2518,7 +2414,7 @@ describe("turn lifecycle events", () => {
       [
         ["msg_submitted_1", "first typed text", "provider-owned-first"],
         ["msg_submitted_2", "second typed text", "provider-owned-second"],
-      ]
+      ],
     );
   });
 
@@ -2553,7 +2449,7 @@ describe("turn lifecycle events", () => {
         },
       },
       new Date("2025-01-01T15:04:02Z"),
-      { source: "live" }
+      { source: "live" },
     );
 
     assert.deepStrictEqual(state, [
@@ -2582,7 +2478,7 @@ describe("turn lifecycle events", () => {
         },
       },
       new Date("2025-01-01T15:04:03Z"),
-      { source: "live" }
+      { source: "live" },
     );
 
     const userMessages = state.filter((item) => item.kind === "user_message");
@@ -2603,7 +2499,7 @@ describe("turn lifecycle events", () => {
         },
       },
       new Date("2025-01-01T15:04:05Z"),
-      { source: "live" }
+      { source: "live" },
     );
 
     const userMessages = state.filter((item) => item.kind === "user_message");
@@ -2640,14 +2536,14 @@ describe("turn lifecycle events", () => {
           timestamp: new Date("2025-01-01T15:03:01Z"),
         },
       ],
-      { source: "canonical" }
+      { source: "canonical" },
     );
 
     const userMessages = state.filter((item) => item.kind === "user_message");
     assert.strictEqual(userMessages.length, 2);
     assert.deepStrictEqual(
       userMessages.map((item) => item.id),
-      ["native-1", "native-2"]
+      ["native-1", "native-2"],
     );
   });
 });
@@ -2706,15 +2602,15 @@ describe("notification timeline items", () => {
           timestamp,
         },
       ],
-      { source: "canonical" }
+      { source: "canonical" },
     );
 
     expect(
       state.map((item) =>
         item.kind === "notification"
           ? { kind: item.kind, level: item.level, message: item.message }
-          : { kind: item.kind }
-      )
+          : { kind: item.kind },
+      ),
     ).toEqual([
       { kind: "notification", level: "info", message: "Search finished" },
       { kind: "notification", level: "warning", message: "Command blocked" },
@@ -2752,15 +2648,15 @@ describe("notification timeline items", () => {
           timestamp,
         },
       ],
-      { source: "canonical" }
+      { source: "canonical" },
     );
 
     expect(
       state.map((item) =>
         item.kind === "notification"
           ? { kind: item.kind, level: item.level, message: item.message }
-          : { kind: item.kind }
-      )
+          : { kind: item.kind },
+      ),
     ).toEqual([
       { kind: "notification", level: "warning", message: "Command blocked" },
       { kind: "notification", level: "error", message: "Command blocked" },

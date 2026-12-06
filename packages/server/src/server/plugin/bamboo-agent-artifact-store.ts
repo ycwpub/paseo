@@ -218,18 +218,20 @@ async function readFinalJson<T>(
   return parsed.data;
 }
 
-export function readBambooInvestigationResult(
+export async function readBambooInvestigationResult(
   filePath: string,
 ): Promise<BambooInvestigationResult> {
-  return readFinalJson(filePath, InvestigationResultSchema, "排查结果");
+  return await readFinalJson(filePath, InvestigationResultSchema, "排查结果");
 }
 
-export function readBambooSopSummaryResult(filePath: string): Promise<BambooSopSummaryResult> {
-  return readFinalJson(filePath, SopSummaryResultSchema, "SOP 汇总结果");
+export async function readBambooSopSummaryResult(
+  filePath: string,
+): Promise<BambooSopSummaryResult> {
+  return await readFinalJson(filePath, SopSummaryResultSchema, "SOP 汇总结果");
 }
 
-export function readBambooReviewResult(filePath: string): Promise<BambooReviewResult> {
-  return readFinalJson(filePath, BambooReviewResultSchema, "审核结果");
+export async function readBambooReviewResult(filePath: string): Promise<BambooReviewResult> {
+  return await readFinalJson(filePath, BambooReviewResultSchema, "审核结果");
 }
 
 export async function readRequiredBambooMarkdown(

@@ -7,9 +7,7 @@ import {
   selectExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
-import {
-  openExplorerSidebarView,
-} from "@/workspace-tabs/explorer-sidebar";
+import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 
 export interface OpenProjectPullRequestInput {
   isCompact: boolean;

@@ -3225,7 +3225,7 @@ export class AgentManager {
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
-    options?.recovery?.assertActive();
+    this.assertReloadRecoveryActive(options?.recovery);
     if (options?.expectedSession && existing.session !== options.expectedSession) {
       return { agent: existing, rewind: "none" };
     }
@@ -3291,7 +3291,7 @@ export class AgentManager {
       closedExisting = await this.prepareAgentForClosure(existing, "agent reloaded");
       await this.persistSnapshot(closedExisting);
       this.assertAcceptingAgentRegistrations();
-      options?.recovery?.assertActive();
+      this.assertReloadRecoveryActive(options?.recovery);
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
@@ -3302,7 +3302,7 @@ export class AgentManager {
       this.assertVoiceSpeakSupportIfRequired(session, providerLaunchConfig, launchContext, options);
       this.assertAcceptingAgentRegistrations();
       this.assertLaunchEgressEpoch(launchContext);
-      options?.recovery?.assertActive();
+      this.assertReloadRecoveryActive(options?.recovery);
 
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
@@ -3343,6 +3343,10 @@ export class AgentManager {
         }
       }
     }
+  }
+
+  private assertReloadRecoveryActive(recovery: PromptAdmission | undefined): void {
+    recovery?.assertActive();
   }
 
   private reportReloadFailure(
@@ -8576,11 +8580,11 @@ export class AgentManager {
       purpose: options.purpose,
       resolveDefaultModel: options.resolveDefaultModel,
     });
-    this.syncSharedSkills({ ensureNativeDirs: true });
+    await this.syncSharedSkills({ ensureNativeDirs: true });
     const rejectsInjection = this.clients.get(config.provider)?.rejectsPaseoMcpInjection === true;
     const sharedConfig = rejectsInjection
       ? storedConfig
-      : this.withSharedMcpServers(storedConfig, agentId);
+      : await this.withSharedMcpServers(storedConfig, agentId);
     const voiceActive = this.hasActiveVoiceTools(agentId);
     const paseoToolPolicy = this.paseoToolsEnabled
       ? this.resolvePaseoToolPolicy(storedConfig.provider)
@@ -8718,7 +8722,10 @@ export class AgentManager {
     context.env.PASEO_AGENT_CWD = cwd;
     if (this.paseoHome) {
       const { issueAgentLocalIdentityCredential } = await import("./agent-local-identity.js");
-      context.env.PASEO_AGENT_IDENTITY = issueAgentLocalIdentityCredential(this.paseoHome, agentId);
+      context.env.PASEO_AGENT_IDENTITY = await issueAgentLocalIdentityCredential(
+        this.paseoHome,
+        agentId,
+      );
     }
   }
 
@@ -9061,7 +9068,7 @@ export class AgentManager {
 
   async listCommandsForAgent(agentId: string): Promise<AgentSlashCommand[]> {
     const agent = this.requireSessionAgent(agentId);
-    this.syncSharedSkills({ ensureNativeDirs: true });
+    await this.syncSharedSkills({ ensureNativeDirs: true });
     if (!agent.session.listCommands) {
       return this.mergeSharedSkillCommands([], this.selectedSkillIdsByAgent.get(agentId));
     }
@@ -9071,42 +9078,58 @@ export class AgentManager {
     );
   }
 
-  async applySessionResourceSelection(
+  applySessionResourceSelection(
+    agentId: string,
+    selection: { selectedMcpServerIds?: readonly string[]; selectedSkillIds?: readonly string[] },
+  ): Promise<void> {
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(agentId, () =>
+        this.applySessionResourceSelectionInternal(agentId, selection),
+      ),
+    );
+  }
+
+  private async applySessionResourceSelectionInternal(
     agentId: string,
     selection: { selectedMcpServerIds?: readonly string[]; selectedSkillIds?: readonly string[] },
   ): Promise<void> {
     let reloadRequired = false;
+    const selectedMcpServerIds = normalizeSelectionIds(selection.selectedMcpServerIds);
+    const selectedSkillIds = normalizeSelectionIds(selection.selectedSkillIds);
+    const defaultMcpIds = selectedMcpServerIds
+      ? await this.defaultEnabledMcpServerIds()
+      : undefined;
+    const defaultSkillIds = selectedSkillIds ? await this.defaultEnabledSkillIds() : undefined;
     let agent = this.requireSessionAgent(agentId);
 
-    const selectedMcpServerIds = normalizeSelectionIds(selection.selectedMcpServerIds);
     if (selectedMcpServerIds) {
       const previous = this.selectedMcpServerIdsByAgent.get(agentId);
       this.selectedMcpServerIdsByAgent.set(agentId, selectedMcpServerIds);
       if (!sameSelection(previous, selectedMcpServerIds)) {
-        const defaultIds = this.defaultEnabledMcpServerIds();
         reloadRequired = !(
-          previous === undefined && sameSelection(defaultIds, selectedMcpServerIds)
+          previous === undefined && sameSelection(defaultMcpIds, selectedMcpServerIds)
         );
       }
     }
 
-    const selectedSkillIds = normalizeSelectionIds(selection.selectedSkillIds);
     if (selectedSkillIds) {
       const previous = this.selectedSkillIdsByAgent.get(agentId);
       this.selectedSkillIdsByAgent.set(agentId, selectedSkillIds);
-      this.syncSelectedSkillsForAgent(agent, selectedSkillIds);
+      await this.syncSelectedSkillsForAgent(agent, selectedSkillIds);
       if (!sameSelection(previous, selectedSkillIds)) {
-        const defaultIds = this.defaultEnabledSkillIds();
-        reloadRequired ||= !(previous === undefined && sameSelection(defaultIds, selectedSkillIds));
+        reloadRequired ||= !(
+          previous === undefined && sameSelection(defaultSkillIds, selectedSkillIds)
+        );
       }
     }
 
     if (reloadRequired) {
-      await this.reloadAgentSession(agentId);
+      await this.reconcilePendingProviderSwitchUnlocked(agentId);
+      await this.reloadSession(agentId);
       agent = this.requireSessionAgent(agentId);
       const currentSelectedSkillIds = this.selectedSkillIdsByAgent.get(agentId);
       if (currentSelectedSkillIds) {
-        this.syncSelectedSkillsForAgent(agent, currentSelectedSkillIds);
+        await this.syncSelectedSkillsForAgent(agent, currentSelectedSkillIds);
       }
     }
   }
@@ -9388,12 +9411,15 @@ export class AgentManager {
     }
   }
 
-  private withSharedMcpServers(config: AgentSessionConfig, agentId?: string): AgentSessionConfig {
+  private async withSharedMcpServers(
+    config: AgentSessionConfig,
+    agentId?: string,
+  ): Promise<AgentSessionConfig> {
     if (!this.mcpStore) return config;
     try {
       return withSharedMcpServers(
         config,
-        this.mcpStore.list(),
+        await this.mcpStore.list(),
         agentId ? this.selectedMcpServerIdsByAgent.get(agentId) : undefined,
       );
     } catch (error) {
@@ -9402,37 +9428,37 @@ export class AgentManager {
     }
   }
 
-  private mergeSharedSkillCommands(
+  private async mergeSharedSkillCommands(
     commands: readonly AgentSlashCommand[],
     selectedSkillIds?: readonly string[],
-  ): AgentSlashCommand[] {
+  ): Promise<AgentSlashCommand[]> {
     if (!this.skillStore) return [...commands].sort((a, b) => a.name.localeCompare(b.name));
     try {
-      return mergeSharedSkillCommands(commands, this.skillStore.list(), selectedSkillIds);
+      return mergeSharedSkillCommands(commands, await this.skillStore.list(), selectedSkillIds);
     } catch (error) {
       this.logger.warn({ err: error }, "Failed to load shared skills for command listing");
       return [...commands].sort((a, b) => a.name.localeCompare(b.name));
     }
   }
 
-  private syncSharedSkills(options?: { ensureNativeDirs?: boolean }): void {
+  private async syncSharedSkills(options?: { ensureNativeDirs?: boolean }): Promise<void> {
     if (!this.skillStore || !this.skillMaterializer) return;
     try {
-      this.skillMaterializer.sync(this.skillStore.list(), options);
+      await this.skillMaterializer.sync(await this.skillStore.list(), options);
     } catch (error) {
       this.logger.warn({ err: error }, "Failed to sync shared skill symlinks");
     }
   }
 
-  private syncSelectedSkillsForAgent(
+  private async syncSelectedSkillsForAgent(
     agent: LiveManagedAgent,
     selectedSkillIds: readonly string[],
-  ): void {
+  ): Promise<void> {
     if (!this.skillStore || !this.skillMaterializer) return;
     try {
-      this.skillMaterializer.syncForWorkspace(
+      await this.skillMaterializer.syncForWorkspace(
         agent.config.cwd,
-        this.skillStore.list(),
+        await this.skillStore.list(),
         selectedSkillIds,
         {
           ensureNativeDirs: true,
@@ -9443,14 +9469,11 @@ export class AgentManager {
     }
   }
 
-  private defaultEnabledMcpServerIds(): readonly string[] | undefined {
+  private async defaultEnabledMcpServerIds(): Promise<readonly string[] | undefined> {
     if (!this.mcpStore) return undefined;
     try {
       return normalizeSelectionIds(
-        this.mcpStore
-          .list()
-          .filter((server) => server.enabled)
-          .map((server) => server.id),
+        (await this.mcpStore.list()).filter((server) => server.enabled).map((server) => server.id),
       );
     } catch (error) {
       this.logger.warn({ err: error }, "Failed to load shared MCP defaults");
@@ -9458,12 +9481,11 @@ export class AgentManager {
     }
   }
 
-  private defaultEnabledSkillIds(): readonly string[] | undefined {
+  private async defaultEnabledSkillIds(): Promise<readonly string[] | undefined> {
     if (!this.skillStore) return undefined;
     try {
       return normalizeSelectionIds(
-        this.skillStore
-          .list()
+        (await this.skillStore.list())
           .filter((skill) => skill.enabled && Boolean(skill.content?.trim()))
           .map((skill) => skill.id),
       );
@@ -9479,7 +9501,7 @@ export class AgentManager {
   ): Promise<AgentPromptInput> {
     if (!this.skillStore || typeof prompt !== "string") return prompt;
     if (!parseSlashInvocation(prompt)) return prompt;
-    this.syncSharedSkills({ ensureNativeDirs: true });
+    await this.syncSharedSkills({ ensureNativeDirs: true });
 
     let providerCommands: AgentSlashCommand[] = [];
     if (agent.session.listCommands) {
@@ -9496,7 +9518,7 @@ export class AgentManager {
     try {
       return resolveSharedSkillInvocation(
         prompt,
-        this.skillStore.list(),
+        await this.skillStore.list(),
         providerCommands,
         this.selectedSkillIdsByAgent.get(agent.id),
       );

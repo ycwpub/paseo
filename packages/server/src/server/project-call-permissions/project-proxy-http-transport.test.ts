@@ -7,7 +7,7 @@ import { generateMitmCertificateAuthority, signMitmLeafCertificate } from "./pro
 import { requestPinnedAddress } from "./project-proxy-http-transport.js";
 
 it("uses bracketed IPv6 Host, omits IP SNI and verifies the canonical IP certificate", async () => {
-  const ca = generateMitmCertificateAuthority();
+  const ca = await generateMitmCertificateAuthority();
   const leaf = signMitmLeafCertificate(ca, "2001:db8::1", true);
   const roots = tls.getCACertificates("default");
   const observed: Array<{ host?: string; sni: string | false; path?: string }> = [];

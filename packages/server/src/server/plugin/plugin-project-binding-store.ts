@@ -1,12 +1,9 @@
+import { AsyncQueue, ensurePrivateDirectoryAsync } from "./async-io.js";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, rmSync } from "node:fs";
+import { readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import {
-  ensurePrivateDirectory,
-  ensurePrivateFile,
-  writePrivateFileAtomicSync,
-} from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
 
 const PluginProjectBindingSchema = z.object({
   projectId: z.string().trim().min(1),
@@ -49,79 +46,109 @@ function bindingIdentity(
 }
 
 export class PluginProjectBindingStore {
+  private loaded = false;
+
+  private readonly operations = new AsyncQueue();
+
   private readonly bindings = new Map<string, PluginProjectBinding>();
 
   constructor(private readonly directory: string) {}
 
-  initialize(): void {
-    ensurePrivateDirectory(this.directory);
-    for (const entry of readdirSync(this.directory, { withFileTypes: true })) {
+  initialize(): Promise<void> {
+    return this.operations.run(async () => await this.ensureLoaded());
+  }
+  private async ensureLoaded(): Promise<void> {
+    if (this.loaded) return;
+
+    await ensurePrivateDirectoryAsync(this.directory);
+    for (const entry of await readdir(this.directory, { withFileTypes: true })) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
       const filePath = path.join(this.directory, entry.name);
       try {
-        ensurePrivateFile(filePath);
+        await ensurePrivateFileAsync(filePath);
         const binding = PluginProjectBindingSchema.parse(
-          JSON.parse(readFileSync(filePath, "utf8")) as unknown,
+          JSON.parse(await readFile(filePath, "utf8")) as unknown,
         );
         this.bindings.set(binding.projectId, binding);
       } catch {
         // Ignore invalid legacy entries. A later save replaces them atomically.
       }
     }
+
+    this.loaded = true;
   }
 
-  get(projectId: string): PluginProjectBinding | null {
-    return this.bindings.get(projectId.trim()) ?? null;
+  get(projectId: string): Promise<PluginProjectBinding | null> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+
+      return this.bindings.get(projectId.trim()) ?? null;
+    });
   }
 
-  list(): PluginProjectBinding[] {
-    return [...this.bindings.values()].toSorted((left, right) =>
-      right.updatedAt.localeCompare(left.updatedAt),
-    );
+  list(): Promise<PluginProjectBinding[]> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+
+      return [...this.bindings.values()].toSorted((left, right) =>
+        right.updatedAt.localeCompare(left.updatedAt),
+      );
+    });
   }
 
-  claim(
+  async claim(
     input: Omit<PluginProjectBinding, "createdAt" | "updatedAt">,
     now: string,
-  ): {
+  ): Promise<{
     binding: PluginProjectBinding;
     created: boolean;
-  } {
-    const parsedInput = PluginProjectBindingSchema.omit({
-      createdAt: true,
-      updatedAt: true,
-    }).parse(input);
-    const current = this.bindings.get(parsedInput.projectId);
-    if (current && bindingIdentity(current) !== bindingIdentity(parsedInput)) {
-      throw new Error(
-        `Project ${parsedInput.projectId} 已绑定插件项目 ${current.pluginId}/${current.pluginProjectId}，一个 Project 只能绑定一个插件项目`,
-      );
-    }
-    const binding = PluginProjectBindingSchema.parse({
-      ...current,
-      ...parsedInput,
-      createdAt: current?.createdAt ?? now,
-      updatedAt: now,
+  }> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+
+      const parsedInput = PluginProjectBindingSchema.omit({
+        createdAt: true,
+        updatedAt: true,
+      }).parse(input);
+      const current = this.bindings.get(parsedInput.projectId);
+      if (current && bindingIdentity(current) !== bindingIdentity(parsedInput)) {
+        throw new Error(
+          `Project ${parsedInput.projectId} 已绑定插件项目 ${current.pluginId}/${current.pluginProjectId}，一个 Project 只能绑定一个插件项目`,
+        );
+      }
+      const binding = PluginProjectBindingSchema.parse({
+        ...current,
+        ...parsedInput,
+        createdAt: current?.createdAt ?? now,
+        updatedAt: now,
+      });
+      await this.write(binding);
+      return { binding, created: current === undefined };
     });
-    this.write(binding);
-    return { binding, created: current === undefined };
   }
 
-  release(projectId: string, expectedPluginProjectId?: string): boolean {
-    const normalizedProjectId = projectId.trim();
-    const current = this.bindings.get(normalizedProjectId);
-    if (!current) return false;
-    if (expectedPluginProjectId && current.pluginProjectId !== expectedPluginProjectId) {
-      return false;
-    }
-    rmSync(this.filePath(normalizedProjectId), { force: true });
-    this.bindings.delete(normalizedProjectId);
-    return true;
+  async release(projectId: string, expectedPluginProjectId?: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+
+      const normalizedProjectId = projectId.trim();
+      const current = this.bindings.get(normalizedProjectId);
+      if (!current) return false;
+      if (expectedPluginProjectId && current.pluginProjectId !== expectedPluginProjectId) {
+        return false;
+      }
+      await rm(this.filePath(normalizedProjectId), { force: true });
+      this.bindings.delete(normalizedProjectId);
+      return true;
+    });
   }
 
-  private write(binding: PluginProjectBinding): void {
-    ensurePrivateDirectory(this.directory);
-    writePrivateFileAtomicSync(this.filePath(binding.projectId), JSON.stringify(binding, null, 2));
+  private async write(binding: PluginProjectBinding): Promise<void> {
+    await ensurePrivateDirectoryAsync(this.directory);
+    await writePrivateFileAtomic(
+      this.filePath(binding.projectId),
+      JSON.stringify(binding, null, 2),
+    );
     this.bindings.set(binding.projectId, binding);
   }
 

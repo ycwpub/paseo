@@ -156,8 +156,7 @@ type ResponseType<K> = K extends `${infer Prefix}.request`
     : never;
 
 type FeatureResponses = {
-  [K in keyof typeof FEATURE_INBOUND_PERMISSION as ResponseType<K>]:
-    (typeof FEATURE_INBOUND_PERMISSION)[K];
+  [K in keyof typeof FEATURE_INBOUND_PERMISSION as ResponseType<K>]: (typeof FEATURE_INBOUND_PERMISSION)[K];
 };
 
 export const FEATURE_OUTBOUND_PERMISSION = Object.fromEntries(

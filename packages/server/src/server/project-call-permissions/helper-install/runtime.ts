@@ -6,8 +6,8 @@ import { HelperInstallService } from "./service.js";
 
 export function createHelperInstallService(): HelperInstallService {
   return new HelperInstallService({
-    supported: () =>
-      detectDebianExternalProxyCapability().available &&
+    supported: async () =>
+      (await detectDebianExternalProxyCapability()).available &&
       (process.arch === "x64" || process.arch === "arm64") &&
       process.getuid?.() !== 0,
     inspect: () => inspectLinuxHelper(),

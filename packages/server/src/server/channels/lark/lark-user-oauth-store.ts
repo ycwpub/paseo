@@ -1,7 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import { StoreOperations, readOptionalFile } from "../async-storage.js";
 
 const LARK_USER_OAUTH_STORE_VERSION = 1;
 
@@ -45,6 +45,14 @@ export type StoredLarkPendingAuthorization = z.infer<typeof StoredLarkPendingAut
 export type StoredLarkAuthorizationCallback = z.infer<typeof StoredLarkAuthorizationCallbackSchema>;
 
 export class LarkUserOAuthStore {
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (!this.loaded) await this.load();
+    });
+  }
+
+  private readonly operations = new StoreOperations();
+  private loaded = false;
   private readonly filePath: string;
   private credentials = new Map<string, StoredLarkUserOAuthCredential>();
   private pendingAuthorizations = new Map<string, StoredLarkPendingAuthorization>();
@@ -52,72 +60,175 @@ export class LarkUserOAuthStore {
 
   constructor(options: { paseoHome: string }) {
     this.filePath = path.join(options.paseoHome, "channels", "lark-user-oauth.json");
-    this.load();
+  }
+
+  static async open(options: { paseoHome: string }): Promise<LarkUserOAuthStore> {
+    const store = new LarkUserOAuthStore(options);
+    await store.initialize();
+    return store;
   }
 
   get(appId: string): StoredLarkUserOAuthCredential | null {
+    this.ensureLoaded();
     return this.credentials.get(appId.trim()) ?? null;
   }
 
-  set(credential: StoredLarkUserOAuthCredential): void {
-    const parsed = StoredLarkUserOAuthCredentialSchema.parse(credential);
-    this.credentials.set(parsed.appId, parsed);
-    this.persist();
+  async set(credential: StoredLarkUserOAuthCredential): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const credentials = new Map(this.credentials);
+      const pendingAuthorizations = new Map(this.pendingAuthorizations);
+      const authorizationCallbacks = new Map(this.authorizationCallbacks);
+      try {
+        const parsed = StoredLarkUserOAuthCredentialSchema.parse(credential);
+        this.credentials.set(parsed.appId, parsed);
+        await this.persist();
+      } catch (error) {
+        this.credentials = credentials;
+        this.pendingAuthorizations = pendingAuthorizations;
+        this.authorizationCallbacks = authorizationCallbacks;
+        throw error;
+      }
+    });
   }
 
-  delete(appId: string): void {
-    if (!this.credentials.delete(appId.trim())) return;
-    this.persist();
+  async delete(appId: string): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const credentials = new Map(this.credentials);
+      const pendingAuthorizations = new Map(this.pendingAuthorizations);
+      const authorizationCallbacks = new Map(this.authorizationCallbacks);
+      try {
+        if (!this.credentials.delete(appId.trim())) return;
+        await this.persist();
+      } catch (error) {
+        this.credentials = credentials;
+        this.pendingAuthorizations = pendingAuthorizations;
+        this.authorizationCallbacks = authorizationCallbacks;
+        throw error;
+      }
+    });
   }
 
   listPendingAuthorizations(): StoredLarkPendingAuthorization[] {
+    this.ensureLoaded();
     return [...this.pendingAuthorizations.values()];
   }
 
-  setPendingAuthorization(authorization: StoredLarkPendingAuthorization): void {
-    const parsed = StoredLarkPendingAuthorizationSchema.parse(authorization);
-    this.pendingAuthorizations.set(parsed.state, parsed);
-    this.persist();
+  async setPendingAuthorization(authorization: StoredLarkPendingAuthorization): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const credentials = new Map(this.credentials);
+      const pendingAuthorizations = new Map(this.pendingAuthorizations);
+      const authorizationCallbacks = new Map(this.authorizationCallbacks);
+      try {
+        const parsed = StoredLarkPendingAuthorizationSchema.parse(authorization);
+        this.pendingAuthorizations.set(parsed.state, parsed);
+        await this.persist();
+      } catch (error) {
+        this.credentials = credentials;
+        this.pendingAuthorizations = pendingAuthorizations;
+        this.authorizationCallbacks = authorizationCallbacks;
+        throw error;
+      }
+    });
   }
 
-  deletePendingAuthorization(state: string): void {
-    if (!this.pendingAuthorizations.delete(state.trim())) return;
-    this.persist();
+  async deletePendingAuthorization(state: string): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const credentials = new Map(this.credentials);
+      const pendingAuthorizations = new Map(this.pendingAuthorizations);
+      const authorizationCallbacks = new Map(this.authorizationCallbacks);
+      try {
+        if (!this.pendingAuthorizations.delete(state.trim())) return;
+        await this.persist();
+      } catch (error) {
+        this.credentials = credentials;
+        this.pendingAuthorizations = pendingAuthorizations;
+        this.authorizationCallbacks = authorizationCallbacks;
+        throw error;
+      }
+    });
   }
 
-  deletePendingAuthorizationsForApp(appId: string): void {
-    const normalizedAppId = appId.trim();
-    let changed = false;
-    for (const [state, authorization] of this.pendingAuthorizations) {
-      if (authorization.appId !== normalizedAppId) continue;
-      this.pendingAuthorizations.delete(state);
-      changed = true;
-    }
-    if (changed) this.persist();
+  async deletePendingAuthorizationsForApp(appId: string): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const credentials = new Map(this.credentials);
+      const pendingAuthorizations = new Map(this.pendingAuthorizations);
+      const authorizationCallbacks = new Map(this.authorizationCallbacks);
+      try {
+        const normalizedAppId = appId.trim();
+        let changed = false;
+        for (const [state, authorization] of this.pendingAuthorizations) {
+          if (authorization.appId !== normalizedAppId) continue;
+          this.pendingAuthorizations.delete(state);
+          changed = true;
+        }
+        if (changed) await this.persist();
+      } catch (error) {
+        this.credentials = credentials;
+        this.pendingAuthorizations = pendingAuthorizations;
+        this.authorizationCallbacks = authorizationCallbacks;
+        throw error;
+      }
+    });
   }
 
-  setAuthorizationCallback(callback: StoredLarkAuthorizationCallback): void {
-    const parsed = StoredLarkAuthorizationCallbackSchema.parse(callback);
-    this.authorizationCallbacks.set(parsed.state, parsed);
-    this.persist();
+  async setAuthorizationCallback(callback: StoredLarkAuthorizationCallback): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const credentials = new Map(this.credentials);
+      const pendingAuthorizations = new Map(this.pendingAuthorizations);
+      const authorizationCallbacks = new Map(this.authorizationCallbacks);
+      try {
+        const parsed = StoredLarkAuthorizationCallbackSchema.parse(callback);
+        this.authorizationCallbacks.set(parsed.state, parsed);
+        await this.persist();
+      } catch (error) {
+        this.credentials = credentials;
+        this.pendingAuthorizations = pendingAuthorizations;
+        this.authorizationCallbacks = authorizationCallbacks;
+        throw error;
+      }
+    });
   }
 
-  consumeAuthorizationCallback(state: string): StoredLarkAuthorizationCallback | null {
-    const normalizedState = state.trim();
-    const callback = this.authorizationCallbacks.get(normalizedState) ?? null;
-    if (!callback) return null;
-    this.authorizationCallbacks.delete(normalizedState);
-    this.persist();
-    return callback;
+  async consumeAuthorizationCallback(
+    state: string,
+  ): Promise<StoredLarkAuthorizationCallback | null> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const credentials = new Map(this.credentials);
+      const pendingAuthorizations = new Map(this.pendingAuthorizations);
+      const authorizationCallbacks = new Map(this.authorizationCallbacks);
+      try {
+        const normalizedState = state.trim();
+        const callback = this.authorizationCallbacks.get(normalizedState) ?? null;
+        if (!callback) return null;
+        this.authorizationCallbacks.delete(normalizedState);
+        await this.persist();
+        return callback;
+      } catch (error) {
+        this.credentials = credentials;
+        this.pendingAuthorizations = pendingAuthorizations;
+        this.authorizationCallbacks = authorizationCallbacks;
+        throw error;
+      }
+    });
   }
 
-  private load(): void {
-    if (!existsSync(this.filePath)) return;
-    ensurePrivateFile(this.filePath);
-    try {
-      const parsed = LarkUserOAuthStorePayloadSchema.parse(
-        JSON.parse(readFileSync(this.filePath, "utf8")) as unknown,
-      );
+  private ensureLoaded(): void {
+    this.operations.assertAvailable();
+    if (!this.loaded) throw new Error("OAuth store is not loaded; await LarkUserOAuthStore.open()");
+  }
+
+  private async load(): Promise<void> {
+    const raw = await readOptionalFile(this.filePath);
+    if (raw !== null) {
+      await ensurePrivateFileAsync(this.filePath);
+      const parsed = LarkUserOAuthStorePayloadSchema.parse(JSON.parse(raw) as unknown);
       this.credentials = new Map(parsed.credentials.map((entry) => [entry.appId, entry]));
       this.pendingAuthorizations = new Map(
         parsed.pendingAuthorizations.map((entry) => [entry.state, entry]),
@@ -125,20 +236,17 @@ export class LarkUserOAuthStore {
       this.authorizationCallbacks = new Map(
         parsed.authorizationCallbacks.map((entry) => [entry.state, entry]),
       );
-    } catch {
-      this.credentials.clear();
-      this.pendingAuthorizations.clear();
-      this.authorizationCallbacks.clear();
     }
+    this.loaded = true;
   }
 
-  private persist(): void {
+  private async persist(): Promise<void> {
     const payload = LarkUserOAuthStorePayloadSchema.parse({
       version: LARK_USER_OAUTH_STORE_VERSION,
       credentials: [...this.credentials.values()],
       pendingAuthorizations: [...this.pendingAuthorizations.values()],
       authorizationCallbacks: [...this.authorizationCallbacks.values()],
     });
-    writePrivateFileAtomicSync(this.filePath, `${JSON.stringify(payload, null, 2)}\n`);
+    await writePrivateFileAtomic(this.filePath, `${JSON.stringify(payload, null, 2)}\n`);
   }
 }

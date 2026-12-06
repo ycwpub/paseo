@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { StoreOperations, pathExists } from "../channels/async-storage.js";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
@@ -12,7 +13,7 @@ import {
   type TeamMemberSettings,
   type TeamUpdateInput,
 } from "@getpaseo/protocol/messages";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
 import type { AssistantStore } from "../assistants/assistant-store.js";
 
 const TEAM_STORE_VERSION = 1;
@@ -45,6 +46,23 @@ function requireTrimmed(value: string, label: string): string {
 }
 
 export class TeamStore {
+  async initialize(): Promise<void> {
+    return await this.operations.run(async () => {
+      if (!this.loaded) await this.load();
+    });
+  }
+
+  private readonly operations = new StoreOperations();
+  static async open(options: {
+    paseoHome: string;
+    logger: pino.Logger;
+    assistantStore: Pick<AssistantStore, "get">;
+  }): Promise<TeamStore> {
+    const store = new TeamStore(options);
+    await store.initialize();
+    return store;
+  }
+
   private readonly filePath: string;
   private readonly logger: pino.Logger;
   private readonly assistantStore: Pick<AssistantStore, "get">;
@@ -71,73 +89,79 @@ export class TeamStore {
     return this.payload.teams.find((team) => team.id === id) ?? null;
   }
 
-  create(input: TeamCreateInput): Team {
-    this.ensureLoaded();
-    const parsed = TeamCreateInputSchema.parse(input);
-    if (!parsed.leaderAssistantId || !parsed.assistantIds) {
-      throw new Error("Team leader and assistants are required");
-    }
-    const leaderAssistantId = requireTrimmed(parsed.leaderAssistantId, "Team leader");
-    const assistantIds = this.validateMembership(parsed.assistantIds, leaderAssistantId);
-    const memberSettings = this.validateMemberSettings(parsed.memberSettings ?? {}, assistantIds);
-    const timestamp = nowMs();
-    const team = TeamSchema.parse({
-      id: randomUUID(),
-      userId: "local",
-      name: requireTrimmed(parsed.name, "Team name"),
-      workspace: parsed.workspace?.trim() ?? "",
-      workspaceMode: parsed.workspaceMode ?? "shared",
-      leaderAssistantId,
-      assistantIds,
-      assistants: this.buildAssistantSlots(assistantIds, leaderAssistantId, memberSettings),
-      createdAt: timestamp,
-      updatedAt: timestamp,
+  async create(input: TeamCreateInput): Promise<Team> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const parsed = TeamCreateInputSchema.parse(input);
+      if (!parsed.leaderAssistantId || !parsed.assistantIds) {
+        throw new Error("Team leader and assistants are required");
+      }
+      const leaderAssistantId = requireTrimmed(parsed.leaderAssistantId, "Team leader");
+      const assistantIds = this.validateMembership(parsed.assistantIds, leaderAssistantId);
+      const memberSettings = this.validateMemberSettings(parsed.memberSettings ?? {}, assistantIds);
+      const timestamp = nowMs();
+      const team = TeamSchema.parse({
+        id: randomUUID(),
+        userId: "local",
+        name: requireTrimmed(parsed.name, "Team name"),
+        workspace: parsed.workspace?.trim() ?? "",
+        workspaceMode: parsed.workspaceMode ?? "shared",
+        leaderAssistantId,
+        assistantIds,
+        assistants: this.buildAssistantSlots(assistantIds, leaderAssistantId, memberSettings),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      await this.replaceAndPersist({ ...this.payload, teams: [...this.payload.teams, team] });
+      return team;
     });
-    this.replaceAndPersist({ ...this.payload, teams: [...this.payload.teams, team] });
-    return team;
   }
 
-  update(input: TeamUpdateInput): Team | null {
-    this.ensureLoaded();
-    const parsed = TeamUpdateInputSchema.parse(input);
-    const index = this.payload.teams.findIndex((team) => team.id === parsed.id);
-    if (index < 0) return null;
-    const current = this.payload.teams[index]!;
-    const leaderAssistantId = requireTrimmed(
-      parsed.leaderAssistantId ?? current.leaderAssistantId,
-      "Team leader",
-    );
-    const assistantIds = this.validateMembership(
-      parsed.assistantIds ?? resolveTeamAssistantIds(current),
-      leaderAssistantId,
-    );
-    const memberSettings = this.validateMemberSettings(
-      parsed.memberSettings ?? this.resolveStoredMemberSettings(current),
-      assistantIds,
-    );
-    const team = TeamSchema.parse({
-      ...current,
-      ...(parsed.name !== undefined ? { name: requireTrimmed(parsed.name, "Team name") } : {}),
-      ...(parsed.workspace !== undefined ? { workspace: parsed.workspace } : {}),
-      ...(parsed.workspaceMode !== undefined ? { workspaceMode: parsed.workspaceMode } : {}),
-      leaderAssistantId,
-      assistantIds,
-      assistants: this.buildAssistantSlots(assistantIds, leaderAssistantId, memberSettings),
-      ...(parsed.sessionMode !== undefined ? { sessionMode: parsed.sessionMode } : {}),
-      updatedAt: nowMs(),
+  async update(input: TeamUpdateInput): Promise<Team | null> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const parsed = TeamUpdateInputSchema.parse(input);
+      const index = this.payload.teams.findIndex((team) => team.id === parsed.id);
+      if (index < 0) return null;
+      const current = this.payload.teams[index]!;
+      const leaderAssistantId = requireTrimmed(
+        parsed.leaderAssistantId ?? current.leaderAssistantId,
+        "Team leader",
+      );
+      const assistantIds = this.validateMembership(
+        parsed.assistantIds ?? resolveTeamAssistantIds(current),
+        leaderAssistantId,
+      );
+      const memberSettings = this.validateMemberSettings(
+        parsed.memberSettings ?? this.resolveStoredMemberSettings(current),
+        assistantIds,
+      );
+      const team = TeamSchema.parse({
+        ...current,
+        ...(parsed.name !== undefined ? { name: requireTrimmed(parsed.name, "Team name") } : {}),
+        ...(parsed.workspace !== undefined ? { workspace: parsed.workspace } : {}),
+        ...(parsed.workspaceMode !== undefined ? { workspaceMode: parsed.workspaceMode } : {}),
+        leaderAssistantId,
+        assistantIds,
+        assistants: this.buildAssistantSlots(assistantIds, leaderAssistantId, memberSettings),
+        ...(parsed.sessionMode !== undefined ? { sessionMode: parsed.sessionMode } : {}),
+        updatedAt: nowMs(),
+      });
+      const teams = [...this.payload.teams];
+      teams[index] = team;
+      await this.replaceAndPersist({ ...this.payload, teams });
+      return team;
     });
-    const teams = [...this.payload.teams];
-    teams[index] = team;
-    this.replaceAndPersist({ ...this.payload, teams });
-    return team;
   }
 
-  delete(id: string): boolean {
-    this.ensureLoaded();
-    const teams = this.payload.teams.filter((team) => team.id !== id);
-    if (teams.length === this.payload.teams.length) return false;
-    this.replaceAndPersist({ ...this.payload, teams });
-    return true;
+  async delete(id: string): Promise<boolean> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const teams = this.payload.teams.filter((team) => team.id !== id);
+      if (teams.length === this.payload.teams.length) return false;
+      await this.replaceAndPersist({ ...this.payload, teams });
+      return true;
+    });
   }
 
   isAssistantInUse(assistantId: string): boolean {
@@ -244,14 +268,17 @@ export class TeamStore {
   }
 
   private ensureLoaded(): void {
-    if (this.loaded) return;
-    if (!existsSync(this.filePath)) {
+    this.operations.assertAvailable();
+    if (!this.loaded) throw new Error("TeamStore is not loaded; await TeamStore.open()");
+  }
+  private async load(): Promise<void> {
+    if (!(await pathExists(this.filePath))) {
       this.payload = createDefaultPayload();
       this.loaded = true;
       return;
     }
-    ensurePrivateFile(this.filePath);
-    const raw = readFileSync(this.filePath, "utf8");
+    await ensurePrivateFileAsync(this.filePath);
+    const raw = await readFile(this.filePath, "utf8");
     try {
       this.payload = TeamStorePayloadSchema.parse(JSON.parse(raw));
     } catch (error) {
@@ -261,9 +288,9 @@ export class TeamStore {
     this.loaded = true;
   }
 
-  private replaceAndPersist(payload: TeamStorePayload): void {
+  private async replaceAndPersist(payload: TeamStorePayload): Promise<void> {
     const parsed = TeamStorePayloadSchema.parse(payload);
-    writePrivateFileAtomicSync(this.filePath, JSON.stringify(parsed, null, 2));
+    await writePrivateFileAtomic(this.filePath, JSON.stringify(parsed, null, 2));
     this.payload = parsed;
     this.loaded = true;
   }

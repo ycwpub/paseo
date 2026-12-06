@@ -91,7 +91,7 @@ async function runnerFromCliExecutable(
 ): Promise<string | null> {
   const executable = await realpath(await resolvePublicBambooCliExecutable(options));
   const packageRoot = path.dirname(path.dirname(executable));
-  return existingFile([
+  return await existingFile([
     path.join(packageRoot, "skills", "bamboo", "scripts", "bamboo-alert-runner.mjs"),
     path.join(packageRoot, "scripts", "bamboo", "bamboo-alert-runner.mjs"),
   ]);

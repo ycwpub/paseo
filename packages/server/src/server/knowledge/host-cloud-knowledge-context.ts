@@ -36,7 +36,7 @@ export async function buildHostKnowledgePromptWithCloudCache(input: {
     resolution.documents.map((document) => [document.source, document]),
   );
   return buildHostKnowledgePrompt(
-    resolveHostKnowledge({
+    await resolveHostKnowledge({
       paseoHome: input.paseoHome,
       knowledge: input.knowledge,
       resolveCloudDocument: (source) => cloudDocuments.get(source)!,

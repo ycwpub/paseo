@@ -153,26 +153,3 @@ it("shows the target agent title as context for Paseo agent tools", () => {
   expect(presentation.displayName).toBe("Kill agent");
   expect(presentation.summary).toBe("Reviewer");
 });
-
-it.each([
-  { status: "executing" as const, approved: undefined, expected: "pending" },
-  { status: "running" as const, approved: undefined, expected: "pending" },
-  { status: "completed" as const, approved: true, expected: "approved" },
-  { status: "completed" as const, approved: false, expected: "rejected" },
-  { status: "canceled" as const, approved: true, expected: "canceled" },
-  { status: "completed" as const, approved: undefined, expected: undefined },
-])(
-  "preserves a plan's outcome for $status with approval $approved",
-  ({ status, approved, expected }) => {
-    const presentation = buildToolCallPresentation({
-      toolName: "ExitPlanMode",
-      status,
-      error: null,
-      detail: { type: "plan", text: "Run the regression tests" },
-      metadata: { approved },
-      resolveIcon: fakeResolveIcon,
-    });
-    expect(presentation.planOutcome).toBe(expected);
-    expect(presentation.detail).toEqual({ type: "plan", text: "Run the regression tests" });
-  },
-);

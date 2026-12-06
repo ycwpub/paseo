@@ -1,6 +1,7 @@
 import { memo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, type PressableStateCallbackType } from "react-native";
+import { Text } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
 import { DiffStat } from "@/components/diff-stat";
 import type { ParsedDiffFile } from "@/git/use-diff-query";
@@ -25,27 +26,20 @@ export const TurnChangeRow = memo(function TurnChangeRow({
 }: TurnChangeRowProps) {
   const { t } = useTranslation();
   const review = useCallback(() => onReview(cwd, file.path), [cwd, file.path, onReview]);
-  const rowStyle = useCallback(
-    ({ pressed }: PressableStateCallbackType) => [
-      styles.fileRow,
-      pressed ? styles.fileRowPressed : null,
-    ],
-    [],
-  );
-
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole="button"
       accessibilityLabel={t("agentStream.changes.reviewFile", { fileName: file.path })}
       onPress={review}
-      style={rowStyle}
+      style={styles.fileRow}
+      highlightStyle={styles.fileRowPressed}
       testID={`turn-change-row-${file.path}`}
     >
       <Text numberOfLines={2} style={styles.path}>
         {file.path}
       </Text>
       <DiffStat additions={file.additions} deletions={file.deletions} />
-    </Pressable>
+    </PressHighlight>
   );
 });
 

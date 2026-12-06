@@ -1604,8 +1604,8 @@ export class Session {
       : null;
     const refreshSharedResources =
       mcpStore && skillStore
-        ? () => {
-            importProviderResources({
+        ? async () => {
+            await importProviderResources({
               paseoHome: this.paseoHome,
               mcpStore,
               skillStore,
@@ -1878,14 +1878,17 @@ export class Session {
       ) {
         const host = BrowserAutomationHostCapabilitySchema.safeParse(capabilities?.browser_host);
         if (host.success && this.browserToolsBroker) {
-          const request: Extract<SessionInboundMessage, { type: "browser.host.register.request" }> = {
-            type: "browser.host.register.request" as const,
-            requestId: uuidv4(),
-            hostKind: host.data.hostKind,
-            ...(typeof host.data.label === "string" ? { label: host.data.label } : {}),
-            ...(typeof host.data.instanceId === "string" ? { instanceId: host.data.instanceId } : {}),
-            supportedCommands: host.data.supportedCommands,
-          };
+          const request: Extract<SessionInboundMessage, { type: "browser.host.register.request" }> =
+            {
+              type: "browser.host.register.request" as const,
+              requestId: uuidv4(),
+              hostKind: host.data.hostKind,
+              ...(typeof host.data.label === "string" ? { label: host.data.label } : {}),
+              ...(typeof host.data.instanceId === "string"
+                ? { instanceId: host.data.instanceId }
+                : {}),
+              supportedCommands: host.data.supportedCommands,
+            };
           void this.delivery
             .request(source, request, () => this.registerBrowserHost(request, false))
             .catch((error) =>
@@ -3674,7 +3677,15 @@ export class Session {
     const catalog = pluginRuntime.subscribe((pluginId) => {
       this.emit({ type: "status", payload: { status: "plugin_catalog_changed", pluginId } });
       if (this.pluginService) {
-        this.emit({ type: "plugin.changed", payload: this.pluginService.getState() });
+        void this.pluginService
+          .getState()
+          .then((state) => {
+            this.emit({ type: "plugin.changed", payload: state });
+            return undefined;
+          })
+          .catch((err) => {
+            this.sessionLogger.warn({ err, pluginId }, "Failed to publish plugin catalog change");
+          });
       }
     });
     const settings = pluginRuntime.subscribeSettings?.((pluginId, settingsId) => {
@@ -5162,11 +5173,13 @@ export class Session {
       for (const subscription of this.workspaceUpdatesSubscriptions.values()) {
         const lastEmitted = subscription.lastEmittedByWorkspaceId.get(workspaceId);
         if (this.shouldSkipWorkspaceRemoval(lastEmitted, undefined)) continue;
-        this.enqueueOutboundWorkspacePayloads(subscription, [{
-          kind: "remove",
-          id: workspaceId,
-          ...(emptyProject ? { emptyProject } : {}),
-        }]);
+        this.enqueueOutboundWorkspacePayloads(subscription, [
+          {
+            kind: "remove",
+            id: workspaceId,
+            ...(emptyProject ? { emptyProject } : {}),
+          },
+        ]);
       }
 
       this.emit({
@@ -7334,11 +7347,12 @@ export class Session {
       this.agentsPager.compare(left.agent, right.agent, sort),
     );
     const limit = page?.limit ?? 200;
-    const entries = ranked.slice(0, limit).map((result) => ({
-      ...result.candidate,
-      searchScore: result.searchScore,
-      searchMatches: describeAgentHistoryMatches(search, result.candidate),
-    }));
+    const entries = ranked.slice(0, limit).map((result) =>
+      Object.assign({}, result.candidate, {
+        searchScore: result.searchScore,
+        searchMatches: describeAgentHistoryMatches(search, result.candidate),
+      }),
+    );
     return {
       entries,
       pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
@@ -7392,7 +7406,7 @@ export class Session {
     const resolvedProjectRecord =
       projectRecord ?? (await this.projectRegistry.get(workspace.projectId));
     if (resolvedProjectRecord) {
-      ensureManagedWorkspacePath(
+      await ensureManagedWorkspacePath(
         this.paseoHome,
         resolvedProjectRecord.projectId,
         workspace.workspaceId,
@@ -7514,7 +7528,7 @@ export class Session {
   ): Promise<WorkspaceDescriptorPayload> {
     const projectRecord = await this.projectRegistry.get(result.workspace.projectId);
     if (projectRecord) {
-      ensureManagedWorkspacePath(
+      await ensureManagedWorkspacePath(
         this.paseoHome,
         projectRecord.projectId,
         result.workspace.workspaceId,
@@ -7814,7 +7828,7 @@ export class Session {
   private async buildProjectDescriptor(
     project: PersistedProjectRecord,
   ): Promise<WorkspaceProjectDescriptorPayload> {
-    ensureManagedProjectStorageRoot(this.paseoHome, project.projectId);
+    await ensureManagedProjectStorageRoot(this.paseoHome, project.projectId);
     const projectPath = resolveProjectPath({ paseoHome: this.paseoHome, project });
     const sourceDirectory = resolveProjectSourceDirectory({
       paseoHome: this.paseoHome,

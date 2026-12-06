@@ -122,7 +122,9 @@ function foldLegacyRecordFields(record: RawStoredAgentRecord): StoredAgentRecord
   const { features, config, controls, ...rest } = record;
   return {
     ...rest,
-    ...(config ? { config: { ...foldFeatureValues(config), featureValues: config.featureValues } } : { config }),
+    ...(config
+      ? { config: { ...foldFeatureValues(config), featureValues: config.featureValues } }
+      : { config }),
     ...(features ? { features } : {}),
     ...((controls ?? features) ? { controls: controls ?? controlsFromFeatures(features) } : {}),
   };
@@ -501,13 +503,14 @@ export class AgentStorage {
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
     await this.queueRecordMutation(agent.id, (existing) =>
-      options?.shouldPersist && !options.shouldPersist() ? null :
-      mergeStoredAgentSnapshot(agent, existing, {
-        hasTitleOverride,
-        hasInternalOverride,
-        hasPreviousSessionsOverride,
-        options,
-      }),
+      options?.shouldPersist && !options.shouldPersist()
+        ? null
+        : mergeStoredAgentSnapshot(agent, existing, {
+            hasTitleOverride,
+            hasInternalOverride,
+            hasPreviousSessionsOverride,
+            options,
+          }),
     );
   }
 

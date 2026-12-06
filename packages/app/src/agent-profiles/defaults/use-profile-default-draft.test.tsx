@@ -62,7 +62,14 @@ describe("Profile defaults through existing draft application", () => {
     expect(hook.result.current.composerState?.isModelLoading).toBe(true);
     expect(state.apply).not.toHaveBeenCalled();
     state.profiles = [
-      { id: "p", name: "P", provider: "codex", model: "chosen", options: { web: true }, systemPrompt: "Profile instructions" },
+      {
+        id: "p",
+        name: "P",
+        provider: "codex",
+        model: "chosen",
+        options: { web: true },
+        systemPrompt: "Profile instructions",
+      },
     ];
     hook.rerender();
     expect(state.apply).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { resolveManagedProjectStorageRoot } from "./project-storage-paths.js";
@@ -38,25 +38,35 @@ export function resolveProjectLarkContextDirectory(paseoHome: string, projectId:
   );
 }
 
-export function readProjectLarkContextSnapshots(
+export async function readProjectLarkContextSnapshots(
   paseoHome: string,
   projectId: string,
-): ProjectLarkContextSnapshot[] {
+): Promise<ProjectLarkContextSnapshot[]> {
   const directory = resolveProjectLarkContextDirectory(paseoHome, projectId);
-  if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-    .flatMap((entry) => {
-      try {
-        const parsed = JSON.parse(
-          readFileSync(path.join(directory, entry.name), "utf8"),
-        ) as unknown;
-        const snapshot = ProjectLarkContextSnapshotSchema.safeParse(parsed);
-        return snapshot.success && snapshot.data.projectId === projectId ? [snapshot.data] : [];
-      } catch {
-        return [];
-      }
-    })
+  const entries = await readdir(directory, { withFileTypes: true }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    },
+  );
+  return (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+        .map(async (entry) => {
+          try {
+            const parsed = JSON.parse(
+              await readFile(path.join(directory, entry.name), "utf8"),
+            ) as unknown;
+            const snapshot = ProjectLarkContextSnapshotSchema.safeParse(parsed);
+            return snapshot.success && snapshot.data.projectId === projectId ? [snapshot.data] : [];
+          } catch {
+            return [];
+          }
+        }),
+    )
+  )
+    .flat()
     .sort((left, right) => left.bindingId.localeCompare(right.bindingId));
 }
 

@@ -44,7 +44,7 @@ function getGroupContext(
   return { chatId: event.chatId, name: chat?.name?.trim() || null };
 }
 
-export function matchLarkSubstituteMode(input: {
+export async function matchLarkSubstituteMode(input: {
   modes: readonly LarkSubstituteMode[];
   botId: string;
   appId: string | null;
@@ -53,7 +53,7 @@ export function matchLarkSubstituteMode(input: {
   authorizedUser: MatchedLarkSubstituteMode["substituteUser"] | null;
   now?: Date;
   python?: LarkPythonPredicate;
-}): MatchedLarkSubstituteMode | null {
+}): Promise<MatchedLarkSubstituteMode | null> {
   if (!input.authorizedUser?.openId) return null;
   const now = input.now ?? new Date();
   const triggered = modeIsTriggered(input.authorizedUser.openId, input.event);
@@ -67,7 +67,7 @@ export function matchLarkSubstituteMode(input: {
     )
       continue;
     const ruleLists = getLarkSubstituteRuleLists(mode);
-    const audience = evaluateLarkMessageAudienceRules(
+    const audience = await evaluateLarkMessageAudienceRules(
       ruleLists,
       input.event,
       input.directory,
@@ -76,7 +76,7 @@ export function matchLarkSubstituteMode(input: {
     );
     if (!audience.passes) continue;
     const message = resolveLarkMessageRuleDecision(
-      evaluateLarkMessageRules(
+      await evaluateLarkMessageRules(
         ruleLists.messageAllowlist,
         ruleLists.messageDenylist,
         input.event.text,

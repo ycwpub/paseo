@@ -8,8 +8,8 @@ const marketplacePath = fileURLToPath(
 );
 
 describe("bundled plugin packages", () => {
-  it("exposes the generic HTTP service and Agent web app plugins", () => {
-    const marketplace = loadPluginMarketplace(marketplacePath);
+  it("exposes the generic HTTP service and Agent web app plugins", async () => {
+    const marketplace = await loadPluginMarketplace(marketplacePath);
     const entries = new Map(marketplace.plugins.map((entry) => [entry.name, entry]));
 
     expect([...entries.keys()]).toEqual([
@@ -23,7 +23,7 @@ describe("bundled plugin packages", () => {
 
     const httpEntry = entries.get("workflow-http-service");
     expect(httpEntry?.sourcePath).toBeDefined();
-    const httpPlugin = loadPluginPackage(httpEntry!.sourcePath!);
+    const httpPlugin = await loadPluginPackage(httpEntry!.sourcePath!);
     expect(httpPlugin.httpServices).toEqual([
       expect.objectContaining({
         name: "processor",
@@ -41,7 +41,7 @@ describe("bundled plugin packages", () => {
 
     const appEntry = entries.get("agent-web-app");
     expect(appEntry?.sourcePath).toBeDefined();
-    const appPlugin = loadPluginPackage(appEntry!.sourcePath!);
+    const appPlugin = await loadPluginPackage(appEntry!.sourcePath!);
     expect(appPlugin.apps).toEqual([
       expect.objectContaining({
         id: "web-app-builder",
@@ -52,7 +52,7 @@ describe("bundled plugin packages", () => {
 
     const bambooEntry = entries.get("bamboo-reconciliation-troubleshooter");
     expect(bambooEntry?.sourcePath).toBeDefined();
-    const bambooPlugin = loadPluginPackage(bambooEntry!.sourcePath!);
+    const bambooPlugin = await loadPluginPackage(bambooEntry!.sourcePath!);
     expect(bambooPlugin.apps).toEqual([
       expect.objectContaining({
         id: "bamboo-troubleshooter-console",
@@ -63,7 +63,7 @@ describe("bundled plugin packages", () => {
 
     const argosEntry = entries.get("argos-alert-troubleshooter");
     expect(argosEntry?.sourcePath).toBeDefined();
-    const argosPlugin = loadPluginPackage(argosEntry!.sourcePath!);
+    const argosPlugin = await loadPluginPackage(argosEntry!.sourcePath!);
     expect(argosPlugin.apps).toEqual([
       expect.objectContaining({
         id: "argos-troubleshooter-console",

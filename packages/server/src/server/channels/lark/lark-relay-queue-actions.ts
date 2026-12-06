@@ -200,11 +200,11 @@ export class LarkRelayQueueActions<T extends QueuedRelay> {
     return JSON.stringify([agentId, target.botId, target.messageId]);
   }
 
-  drain(agentId: string): Promise<void> {
-    return this.options.serialize(agentId, () => this.drainLocked(agentId));
+  async drain(agentId: string): Promise<void> {
+    return this.options.serialize(agentId, async () => this.drainLocked(agentId));
   }
 
-  resumeAfterCompletedTurn(agentId: string): Promise<void> {
+  async resumeAfterCompletedTurn(agentId: string): Promise<void> {
     // Rollback replay may observe completion before dispatch records its failure.
     // Clear that failure and resume only after the owning mutation has settled.
     return this.options.serialize(agentId, async () => {

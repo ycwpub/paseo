@@ -18,27 +18,27 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-function harness() {
-  const store = new LarkChannelStore({ paseoHome: home, logger: pino({ level: "silent" }) });
-  const original = store.configure({
+async function harness() {
+  const store = await LarkChannelStore.open({ paseoHome: home, logger: pino({ level: "silent" }) });
+  const original = await store.configure({
     createNew: true,
     appId: "cli_original",
     appSecret: "original-secret",
   });
-  const receiving = store.configure({
+  const receiving = await store.configure({
     createNew: true,
     appId: "cli_receiving",
     appSecret: "receiving-secret",
   });
-  const unrelated = store.configure({
+  const unrelated = await store.configure({
     createNew: true,
     appId: "cli_default",
     appSecret: "default-secret",
   });
-  for (const bot of [original, receiving, unrelated]) store.setEnabled(bot.id, true);
-  const invocations = new LarkInvocationContextStore(home);
-  const context = invocations.bind(
-    invocations.create({
+  for (const bot of [original, receiving, unrelated]) await store.setEnabled(bot.id, true);
+  const invocations = await LarkInvocationContextStore.open(home);
+  const context = await invocations.bind(
+    await invocations.create({
       receivingBotId: receiving.id,
       receivingAppId: "cli_receiving",
       historyBotId: original.id,
@@ -66,12 +66,12 @@ function harness() {
     resource: async () => Readable.from([Buffer.from("pdf-bytes")]),
   };
   const factory = vi.fn(() => api);
-  const agentIdentityCredential = issueAgentLocalIdentityCredential(home, "agent-one");
+  const agentIdentityCredential = await issueAgentLocalIdentityCredential(home, "agent-one");
   return { store, original, receiving, unrelated, context, factory, agentIdentityCredential };
 }
 
 test("local CLI service reads only original bot for a relay, never active/default bot, with no credentials in output", async () => {
-  const { context, factory, agentIdentityCredential } = harness();
+  const { context, factory, agentIdentityCredential } = await harness();
   const result = await runLocalLarkHistory(
     {
       paseoHome: home,
@@ -90,8 +90,8 @@ test("local CLI service reads only original bot for a relay, never active/defaul
 });
 
 test("deleted or reconfigured invocation bot fails closed before a network read", async () => {
-  const { store, original, context, factory, agentIdentityCredential } = harness();
-  store.configure({ botId: original.id, appId: "cli_replacement" });
+  const { store, original, context, factory, agentIdentityCredential } = await harness();
+  await store.configure({ botId: original.id, appId: "cli_replacement" });
   await expect(
     runLocalLarkHistory(
       {
@@ -108,7 +108,7 @@ test("deleted or reconfigured invocation bot fails closed before a network read"
 });
 
 test("scoped attachment is materialized as a local private file, not sent to Lark", async () => {
-  const { context, factory, agentIdentityCredential } = harness();
+  const { context, factory, agentIdentityCredential } = await harness();
   const result = await runLocalLarkHistory(
     {
       paseoHome: home,
@@ -127,7 +127,7 @@ test("scoped attachment is materialized as a local private file, not sent to Lar
 });
 
 test("generated Skill is discoverable by all supported providers and has no credentials", async () => {
-  const { agentIdentityCredential } = harness();
+  const { agentIdentityCredential } = await harness();
   for (const root of [".agents", ".claude", ".codex", ".trae"]) {
     const skill = await readFile(
       path.join(home, root, "skills", "lark-conversation-history", "SKILL.md"),
@@ -143,10 +143,10 @@ test("generated Skill is discoverable by all supported providers and has no cred
 });
 
 test("changing the routing ID to a different context's owner cannot reuse another agent's credential", async () => {
-  const { context, factory, agentIdentityCredential } = harness();
-  const invocations = new LarkInvocationContextStore(home);
-  const other = invocations.bind(
-    invocations.create({ ...context, messageId: "om_other" }),
+  const { context, factory, agentIdentityCredential } = await harness();
+  const invocations = await LarkInvocationContextStore.open(home);
+  const other = await invocations.bind(
+    await invocations.create({ ...context, messageId: "om_other" }),
     "agent-two",
     home,
   );
@@ -168,7 +168,7 @@ test("changing the routing ID to a different context's owner cannot reuse anothe
       paseoHome: home,
       invocationId: other.invocationId,
       agentId: "agent-two",
-      agentIdentityCredential: issueAgentLocalIdentityCredential(home, "agent-two"),
+      agentIdentityCredential: await issueAgentLocalIdentityCredential(home, "agent-two"),
       operation: "index",
     },
     factory,
@@ -177,7 +177,7 @@ test("changing the routing ID to a different context's owner cannot reuse anothe
 });
 
 test("environment ID alone cannot authorize the local history service", async () => {
-  const { context, factory } = harness();
+  const { context, factory } = await harness();
   await expect(
     runLocalLarkHistory(
       {

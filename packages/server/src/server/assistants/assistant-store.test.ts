@@ -12,15 +12,15 @@ describe("AssistantStore", () => {
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-assistant-store-"));
-    store = new AssistantStore({ paseoHome, logger: pino({ level: "silent" }) });
+    store = await AssistantStore.open({ paseoHome, logger: pino({ level: "silent" }) });
   });
 
   afterEach(async () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
-  test("creates, updates, and deletes assistants", () => {
-    const assistant = store.create({
+  test("creates, updates, and deletes assistants", async () => {
+    const assistant = await store.create({
       name: "Reviewer",
       description: "Reviews pull requests",
       prompt: "Review code carefully.",
@@ -46,17 +46,17 @@ describe("AssistantStore", () => {
     expect(readFileSync(detailPath!, "utf8")).toContain("Prefer concise feedback.");
     expect(assistant.memoryFiles.detailFiles[0]?.content).toContain("Prefer concise feedback.");
 
-    const updated = store.update({ id: assistant.id, name: "Code Reviewer" });
+    const updated = await store.update({ id: assistant.id, name: "Code Reviewer" });
     expect(updated).toMatchObject({ name: "Code Reviewer" });
     expect(store.get(assistant.id)?.name).toBe("Code Reviewer");
 
-    expect(store.delete(assistant.id)).toBe(true);
+    expect(await store.delete(assistant.id)).toBe(true);
     expect(store.list()).toEqual([]);
     expect(existsSync(detailPath!)).toBe(false);
   });
 
-  test("persists custom assistant MCP and skill selection", () => {
-    const assistant = store.create({
+  test("persists custom assistant MCP and skill selection", async () => {
+    const assistant = await store.create({
       name: "Custom resources",
       prompt: "Use only selected resources.",
       resourceSelection: {
@@ -72,7 +72,7 @@ describe("AssistantStore", () => {
       selectedSkillIds: ["skill-a", "skill-b"],
     });
 
-    const updated = store.update({
+    const updated = await store.update({
       id: assistant.id,
       resourceSelection: {
         mode: "custom",
@@ -87,12 +87,12 @@ describe("AssistantStore", () => {
       selectedSkillIds: [],
     });
 
-    const reloaded = new AssistantStore({ paseoHome, logger: pino({ level: "silent" }) });
+    const reloaded = await AssistantStore.open({ paseoHome, logger: pino({ level: "silent" }) });
     expect(reloaded.get(assistant.id)?.resourceSelection).toEqual(updated?.resourceSelection);
   });
 
-  test("persists Assistant knowledge", () => {
-    const assistant = store.create({
+  test("persists Assistant knowledge", async () => {
+    const assistant = await store.create({
       name: "Knowledge assistant",
       prompt: "Use the configured knowledge.",
       knowledge: {
@@ -108,7 +108,7 @@ describe("AssistantStore", () => {
     });
 
     expect(assistant.knowledge?.general).toHaveLength(1);
-    const updated = store.update({
+    const updated = await store.update({
       id: assistant.id,
       knowledge: {
         general: [{ type: "local-document", source: "overview.md", enabled: true }],
@@ -120,11 +120,11 @@ describe("AssistantStore", () => {
       standards: [],
     });
 
-    const reloaded = new AssistantStore({ paseoHome, logger: pino({ level: "silent" }) });
+    const reloaded = await AssistantStore.open({ paseoHome, logger: pino({ level: "silent" }) });
     expect(reloaded.get(assistant.id)?.knowledge).toEqual(updated?.knowledge);
   });
 
-  test("materializes summary and detail files for legacy stored memory", () => {
+  test("materializes summary and detail files for legacy stored memory", async () => {
     const legacyPayload = {
       version: 1,
       assistants: [
@@ -143,7 +143,7 @@ describe("AssistantStore", () => {
     };
     writeFileSync(path.join(paseoHome, "assistants.json"), JSON.stringify(legacyPayload));
 
-    const loaded = new AssistantStore({ paseoHome, logger: pino({ level: "silent" }) });
+    const loaded = await AssistantStore.open({ paseoHome, logger: pino({ level: "silent" }) });
     const [assistant] = loaded.list();
 
     expect(assistant?.resourceSelection).toEqual({
@@ -164,15 +164,15 @@ describe("AssistantStore", () => {
     expect(assistant?.memory.match(/Keep changelogs short/g)).toHaveLength(1);
   });
 
-  test("appends assistant memory without overwriting existing memory and keeps heading types separate", () => {
-    const assistant = store.create({
+  test("appends assistant memory without overwriting existing memory and keeps heading types separate", async () => {
+    const assistant = await store.create({
       name: "Reviewer",
       prompt: "Review code carefully.",
       memoryEnabled: true,
       memory: "# Existing\nPrefer concise feedback.",
     });
 
-    const appended = store.update({
+    const appended = await store.update({
       id: assistant.id,
       memoryEnabled: true,
       memoryAppend: "# New\nMention risky migrations.",
@@ -188,7 +188,7 @@ describe("AssistantStore", () => {
     expect(appended?.memoryFiles.detailFiles[1]?.title).toBe("New");
     expect(appended?.memoryFiles.detailFiles[1]?.content).toContain("Mention risky migrations.");
 
-    const unchanged = store.update({
+    const unchanged = await store.update({
       id: assistant.id,
       memoryEnabled: true,
       memoryAppend: "   ",
@@ -196,15 +196,15 @@ describe("AssistantStore", () => {
     expect(unchanged?.memory).toBe(appended?.memory);
   });
 
-  test("merges repeated memory headings into one detail file and keeps summary headings unique", () => {
-    const assistant = store.create({
+  test("merges repeated memory headings into one detail file and keeps summary headings unique", async () => {
+    const assistant = await store.create({
       name: "Reviewer",
       prompt: "Review code carefully.",
       memoryEnabled: true,
       memory: "# Preferences\nPrefer concise feedback.",
     });
 
-    const appended = store.update({
+    const appended = await store.update({
       id: assistant.id,
       memoryAppend: "# Preferences\nPrefer tests before refactors.",
     });
@@ -221,9 +221,9 @@ describe("AssistantStore", () => {
     expect(appended?.memorySummary.match(/- Preferences/g)).toHaveLength(1);
   });
 
-  test("deduplicates repeated memory detail list entries", () => {
+  test("deduplicates repeated memory detail list entries", async () => {
     const duplicatedLine = "1. 生活服务结算包括计费、分账、退分账领域";
-    const assistant = store.create({
+    const assistant = await store.create({
       name: "结算助手",
       prompt: "回答结算问题。",
       memoryEnabled: true,
@@ -246,8 +246,8 @@ describe("AssistantStore", () => {
     );
   });
 
-  test("deduplicates similar troubleshooting steps and renumbers ordered memory lists", () => {
-    const assistant = store.create({
+  test("deduplicates similar troubleshooting steps and renumbers ordered memory lists", async () => {
+    const assistant = await store.create({
       name: "结算助手",
       prompt: "回答结算问题。",
       memoryEnabled: true,
@@ -285,15 +285,15 @@ describe("AssistantStore", () => {
     expect(detailContent).not.toContain("1. 先确定问题领域");
   });
 
-  test("does not append generated memory summary sections back into source memory", () => {
-    const assistant = store.create({
+  test("does not append generated memory summary sections back into source memory", async () => {
+    const assistant = await store.create({
       name: "Reviewer",
       prompt: "Review code carefully.",
       memoryEnabled: true,
       memory: "# Existing\nPrefer concise feedback.",
     });
 
-    const appended = store.update({
+    const appended = await store.update({
       id: assistant.id,
       memoryAppend: `${assistant.memorySummary}\n\n# Repository\nThe API package owns shared wire types.`,
     });
@@ -309,8 +309,8 @@ describe("AssistantStore", () => {
     expect(appended?.memorySummary).not.toContain("- Memory headings");
   });
 
-  test("edits materialized summary and detail files without overwriting source memory", () => {
-    const assistant = store.create({
+  test("edits materialized summary and detail files without overwriting source memory", async () => {
+    const assistant = await store.create({
       name: "Reviewer",
       prompt: "Review code carefully.",
       memoryEnabled: true,
@@ -319,7 +319,7 @@ describe("AssistantStore", () => {
     const detailFile = assistant.memoryFiles.detailFiles[0]!;
     const originalMemory = assistant.memory;
 
-    const edited = store.update({
+    const edited = await store.update({
       id: assistant.id,
       memorySummary: "# Edited summary\n\nUse edited summary only.",
       memoryDetailFileEdits: [
@@ -346,7 +346,7 @@ describe("AssistantStore", () => {
       "# Edited detail\n\nPrefer actionable comments.",
     );
 
-    const renamed = store.update({ id: assistant.id, name: "Renamed Reviewer" });
+    const renamed = await store.update({ id: assistant.id, name: "Renamed Reviewer" });
     expect(renamed?.memorySummary).toBe("# Edited summary\n\nUse edited summary only.");
     expect(renamed?.memoryFiles.detailFiles[0]?.content).toBe(
       "# Edited detail\n\nPrefer actionable comments.",

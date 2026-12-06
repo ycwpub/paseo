@@ -1,27 +1,16 @@
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-  type PressableStateCallbackType,
-} from "react-native";
-import {
-  EditingTextInput as TextInput,
-  type EditingTextInputHandle,
-} from "@/components/ui/text-input";
+import { Modal, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { SearchField } from "@/components/ui/search-field";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { router } from "expo-router";
 import { Server } from "lucide-react-native";
 import { create } from "zustand";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { HostStatusDotSlot } from "@/components/hosts/host-picker";
 import { isWeb } from "@/constants/platform";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import {
-  OverlayLayerProvider,
-  useGlobalOverlayLayer,
-} from "@/lib/overlay-root";
+import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { useHosts } from "@/runtime/host-runtime";
 import { orderHostsLocalFirst, type HostProfile } from "@/types/host-connection";
@@ -110,21 +99,21 @@ function HostChooserRow({
   active: boolean;
   onChooseHost: (serverId: string) => void;
 }) {
-  const { theme } = useUnistyles();
   const handlePress = useCallback(() => onChooseHost(host.serverId), [host.serverId, onChooseHost]);
   const rowStyle = useCallback(
-    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+    ({ hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.row,
-      (active || hovered || pressed) && styles.rowActive,
+      (active || hovered) && styles.rowActive,
     ],
     [active],
   );
 
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole="button"
       onPress={handlePress}
       style={rowStyle}
+      highlightStyle={styles.rowActive}
       testID={`host-chooser-row-${host.serverId}`}
     >
       <View style={styles.rowIconSlot}>
@@ -138,13 +127,12 @@ function HostChooserRow({
           {host.serverId}
         </Text>
       </View>
-      <Server size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-    </Pressable>
+      <Server size={styles.rowIcon.width} color={styles.rowIcon.color} />
+    </PressHighlight>
   );
 }
 
 export function HostChooserModal() {
-  const { theme } = useUnistyles();
   const hosts = useHosts();
   const request = useHostChooserStore((state) => state.request);
   const close = useHostChooserStore((state) => state.close);
@@ -242,19 +230,17 @@ export function HostChooserModal() {
   const modal = (
     <Modal visible transparent animationType="fade" onRequestClose={close} testID="host-chooser">
       <View style={styles.overlay}>
-        <Pressable style={styles.backdrop} onPress={close} />
+        <PressHighlight style={styles.backdrop} onPress={close} />
         <View ref={setWebOverlayScope} style={styles.panel}>
           <View style={styles.header}>
             <Text style={styles.title}>{request.title}</Text>
-            <TextInput
+            <SearchField
               ref={inputRef}
-              initialValue={query}
+              value={query}
               onChangeText={handleQueryChange}
               placeholder="搜索主机..."
-              placeholderTextColor={theme.colors.foregroundMuted}
-              style={styles.input}
-              autoCapitalize="none"
-              autoCorrect={false}
+              clearAccessibilityLabel="清空搜索"
+              fullWidth
               testID="host-chooser-search"
             />
           </View>
@@ -318,12 +304,10 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
   },
-  input: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    padding: 0,
-    outlineStyle: "none",
-  } as object,
+  rowIcon: {
+    width: theme.iconSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   results: {
     maxHeight: 420,
   },

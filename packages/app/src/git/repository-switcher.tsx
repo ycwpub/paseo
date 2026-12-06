@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { GitBranch } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ProjectGitRepository } from "@/git/use-project-git-repositories";
@@ -53,12 +54,13 @@ function RepositoryTab({
       ? repository.status.currentBranch
       : null;
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole="tab"
       accessibilityLabel={`${repository.label} ${repository.pathLabel}`}
       accessibilityState={accessibilityState}
       onPress={handlePress}
       style={[styles.tab, selected && styles.tabSelected]}
+      highlightStyle={styles.highlight}
       testID={`git-repository-group-${repository.root}`}
     >
       <View style={styles.titleRow}>
@@ -75,7 +77,7 @@ function RepositoryTab({
       <Text numberOfLines={1} style={styles.path}>
         {repository.pathLabel}
       </Text>
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -115,6 +117,9 @@ const styles = StyleSheet.create((theme) => ({
   tabSelected: {
     borderColor: theme.colors.accent,
     backgroundColor: theme.colors.surfaceSidebarHover,
+  },
+  highlight: {
+    backgroundColor: theme.colors.interactionHighlight,
   },
   titleRow: {
     flexDirection: "row",

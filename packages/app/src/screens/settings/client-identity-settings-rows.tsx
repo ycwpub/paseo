@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { Pencil } from "lucide-react-native";
@@ -57,7 +58,8 @@ export function ClientIdentitySettingsRows() {
             {t("settings.general.clientIdentity.hostnameDescription")}
           </Text>
         </View>
-        <Pressable
+        <PressHighlight
+          highlightStyle={styles.pressHighlight}
           onPress={openClientHostnameEditor}
           hitSlop={8}
           style={styles.clientHostnameButton}
@@ -69,7 +71,7 @@ export function ClientIdentitySettingsRows() {
             {clientHostname || t("settings.general.clientIdentity.unavailable")}
           </Text>
           <Pencil size={14} color={styles.iconColor.color} />
-        </Pressable>
+        </PressHighlight>
       </View>
       <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
         <View style={settingsStyles.rowContent}>
@@ -100,6 +102,7 @@ export function ClientIdentitySettingsRows() {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   iconColor: {
     color: theme.colors.foregroundMuted,
   },

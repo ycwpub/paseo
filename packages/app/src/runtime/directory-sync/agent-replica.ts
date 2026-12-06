@@ -104,7 +104,9 @@ export class AgentDirectoryReplica {
 
   applyDelta(delta: AgentDirectoryDelta): void {
     const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
-    const previous = this.storeProjection.get(delta.kind === "remove" ? delta.agentId : delta.agent.id);
+    const previous = this.storeProjection.get(
+      delta.kind === "remove" ? delta.agentId : delta.agent.id,
+    );
     const result = this.storeProjection.applyDelta(delta);
     if (delta.kind !== "remove") applyReplicaWaitStates(this.serverId, [delta.agent]);
     if (delta.kind === "remove") {
@@ -153,7 +155,10 @@ export class AgentDirectoryReplica {
     this.pendingCacheReads.clear();
     for (const agentId of nextIds) this.members.add(agentId);
     this.storeProjection.replaceFetched(reconciled);
-    applyReplicaWaitStates(this.serverId, reconciled.map((entry) => entry.agent));
+    applyReplicaWaitStates(
+      this.serverId,
+      reconciled.map((entry) => entry.agent),
+    );
     const agents = this.storeProjection.snapshot();
     if (persist) {
       this.persist([

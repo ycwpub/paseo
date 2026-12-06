@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AlertTroubleshooterTask } from "@getpaseo/protocol/messages";
 import type { AlertTroubleshooterRecord } from "./alert-troubleshooter-record-store.js";
@@ -9,7 +9,7 @@ interface DirectoryRequest {
   record: AlertTroubleshooterRecord;
 }
 
-function hasOriginalClaim(record: AlertTroubleshooterRecord): boolean {
+async function hasOriginalClaim(record: AlertTroubleshooterRecord): Promise<boolean> {
   const workflow = record.extra?.paseoWorkflow as
     | { cwd?: string; resultDirectory?: string; workItemsFile?: string }
     | undefined;
@@ -19,7 +19,7 @@ function hasOriginalClaim(record: AlertTroubleshooterRecord): boolean {
     ? path.resolve(workflow.cwd ?? directory, workflow.workItemsFile)
     : path.join(directory, "work-items.json");
   try {
-    const items: unknown = JSON.parse(readFileSync(file, "utf8"));
+    const items: unknown = JSON.parse(await readFile(file, "utf8"));
     return Array.isArray(items) && items.length > 0;
   } catch {
     // Missing or unreadable artifacts still require recovery; they do not permit a new claim.
@@ -27,13 +27,13 @@ function hasOriginalClaim(record: AlertTroubleshooterRecord): boolean {
   }
 }
 
-export function findUnfinishedBambooDirectoryRequest(input: {
+export async function findUnfinishedBambooDirectoryRequest(input: {
   projectId: string;
   target: string;
   dateKeys: string[];
   requests: readonly DirectoryRequest[];
   tasks: readonly AlertTroubleshooterTask[];
-}): AlertTroubleshooterRecord | undefined {
+}): Promise<AlertTroubleshooterRecord | undefined> {
   const dates = [...input.dateKeys].sort();
   const requests = new Map(
     input.requests
@@ -57,6 +57,12 @@ export function findUnfinishedBambooDirectoryRequest(input: {
     .map((task) => requests.get(task.recordId))
     .filter((record): record is AlertTroubleshooterRecord => Boolean(record));
   // The claim owner may be pending while later scans were blocked with empty work items.
-  const original = candidates.find(hasOriginalClaim) ?? candidates[0];
+  let original = candidates[0];
+  for (const candidate of candidates) {
+    if (await hasOriginalClaim(candidate)) {
+      original = candidate;
+      break;
+    }
+  }
   return original ? structuredClone(original) : undefined;
 }

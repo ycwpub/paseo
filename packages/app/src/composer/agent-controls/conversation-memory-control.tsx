@@ -1,10 +1,9 @@
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import { BrainCircuit } from "lucide-react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { useHostFeature } from "@/runtime/host-features";
 import { MemoryPolicyEditor } from "@/memory/policy-editor";
 import type { Theme } from "@/styles/theme";
@@ -42,35 +41,18 @@ export function ConversationMemoryControl({
     }),
     [t],
   );
-  const triggerStyle = useCallback(
-    ({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
-      styles.trigger,
-      hovered && styles.triggerHovered,
-      pressed && styles.triggerPressed,
-    ],
-    [],
-  );
-
   if (!isSupported) return null;
 
   return (
     <>
-      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild>
-          <Pressable
-            onPress={open}
-            accessibilityRole="button"
-            accessibilityLabel={t("agentControls.memory.open")}
-            testID="conversation-memory-control"
-            style={triggerStyle}
-          >
-            <ThemedBrainCircuit size={16} uniProps={brainIconMapping} />
-          </Pressable>
-        </TooltipTrigger>
-        <TooltipContent side="top" align="center" offset={8}>
-          <Text style={styles.tooltipText}>{t("agentControls.memory.open")}</Text>
-        </TooltipContent>
-      </Tooltip>
+      <ToolbarButton
+        onPress={open}
+        label={t("agentControls.memory.open")}
+        tooltipSide="top"
+        testID="conversation-memory-control"
+      >
+        <ThemedBrainCircuit size={16} uniProps={brainIconMapping} />
+      </ToolbarButton>
       <AdaptiveModalSheet
         header={header}
         visible={visible}
@@ -87,23 +69,3 @@ export function ConversationMemoryControl({
     </>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  trigger: {
-    width: 30,
-    height: 30,
-    borderRadius: theme.borderRadius.md,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  triggerHovered: {
-    backgroundColor: theme.colors.surface2,
-  },
-  triggerPressed: {
-    backgroundColor: theme.colors.surface3,
-  },
-  tooltipText: {
-    color: theme.colors.popoverForeground,
-    fontSize: theme.fontSize.sm,
-  },
-}));

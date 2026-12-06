@@ -2220,10 +2220,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.connection = spawned.connection;
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
 
+      const mcpServers = await this.acpMcpServers();
       const response = await this.runACPRequest(() =>
         this.connection!.newSession({
           cwd: this.config.cwd,
-          mcpServers: this.acpMcpServers(),
+          mcpServers,
         }),
       );
       this.sessionId = response.sessionId;
@@ -2260,13 +2261,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.bootstrapThreadEventPending = true;
 
       const sessionCapabilities = this.agentCapabilities?.sessionCapabilities;
+      const mcpServers = await this.acpMcpServers();
       if (this.agentCapabilities?.loadSession) {
         this.replayingHistory = true;
         const response = await this.runACPRequest(() =>
           this.connection!.loadSession({
             sessionId: handle.sessionId,
             cwd: this.config.cwd,
-            mcpServers: this.acpMcpServers(),
+            mcpServers,
           }),
         );
         this.deliverTranslatedEvents(this.flushPendingUserMessage());
@@ -2278,7 +2280,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           this.connection!.unstable_resumeSession({
             sessionId: handle.sessionId,
             cwd: this.config.cwd,
-            mcpServers: this.acpMcpServers(),
+            mcpServers,
           }),
         );
         this.applySessionState(response);
@@ -3681,11 +3683,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
   }
 
-  private acpMcpServers(): McpServer[] {
+  private async acpMcpServers(): Promise<McpServer[]> {
     if (!this.baseCapabilities.supportsMcpServers) {
       return [];
     }
-    const servers = normalizeMcpServers(
+    const servers = await normalizeMcpServers(
       this.config.mcpServers,
       this.backgroundAppBundleMcpProcesses,
     );
@@ -4453,32 +4455,44 @@ function deriveCurrentConfigValue(
   return option?.currentValue ?? null;
 }
 
-function normalizeMcpServers(
+async function normalizeMcpServers(
   servers: Record<string, McpServerConfig> | undefined,
   backgroundAppBundleProcesses: boolean,
-): McpServer[] {
+): Promise<McpServer[]> {
   if (!servers) {
     return [];
   }
 
-  return Object.entries(servers).map(([name, config]) => {
-    if (config.type === "stdio") {
-      return {
-        name,
-        command: backgroundAppBundleProcesses
-          ? resolveBackgroundMcpCommand(config.command)
-          : config.command,
-        args: config.args ?? [],
-        env: Object.entries(config.env ?? {}).map(([envName, value]) => ({
-          name: envName,
-          value,
-        })),
-      } satisfies McpServer;
-    }
+  return Promise.all(
+    Object.entries(servers).map(async ([name, config]) => {
+      if (config.type === "stdio") {
+        return {
+          name,
+          command: backgroundAppBundleProcesses
+            ? await resolveBackgroundMcpCommand(config.command)
+            : config.command,
+          args: config.args ?? [],
+          env: Object.entries(config.env ?? {}).map(([envName, value]) => ({
+            name: envName,
+            value,
+          })),
+        } satisfies McpServer;
+      }
 
-    if (config.type === "http") {
+      if (config.type === "http") {
+        return {
+          type: "http",
+          name,
+          url: config.url,
+          headers: Object.entries(config.headers ?? {}).map(([headerName, value]) => ({
+            name: headerName,
+            value,
+          })),
+        } satisfies McpServer;
+      }
+
       return {
-        type: "http",
+        type: "sse",
         name,
         url: config.url,
         headers: Object.entries(config.headers ?? {}).map(([headerName, value]) => ({
@@ -4486,18 +4500,8 @@ function normalizeMcpServers(
           value,
         })),
       } satisfies McpServer;
-    }
-
-    return {
-      type: "sse",
-      name,
-      url: config.url,
-      headers: Object.entries(config.headers ?? {}).map(([headerName, value]) => ({
-        name: headerName,
-        value,
-      })),
-    } satisfies McpServer;
-  });
+    }),
+  );
 }
 
 function toACPContentBlocks(prompt: AgentPromptInput): ContentBlock[] {

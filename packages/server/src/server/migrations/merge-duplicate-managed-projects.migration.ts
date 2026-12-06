@@ -1,12 +1,13 @@
 // COMPAT(duplicateManagedProjects): builds before 2026-09-08 could register a
 // directoryless Project's host-managed source directory as a second Project.
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync } from "node:fs";
+import { lstat, mkdir, readdir, rename, rmdir } from "node:fs/promises";
 import path from "node:path";
 
 import type { Logger } from "pino";
 
 import { getManagedProjectIdForSourceDirectory } from "../project/managed-project-source-identity.js";
 import { resolveManagedProjectStorageRoot } from "../project/project-storage-paths.js";
+import { projectPathExists } from "../project/project-filesystem.js";
 import type {
   PersistedProjectRecord,
   ProjectRegistry,
@@ -19,22 +20,22 @@ export interface MergeDuplicateManagedProjectsResult {
   workspacesUpdated: number;
 }
 
-function mergeStorageWithoutOverwrite(source: string, destination: string): void {
-  if (!existsSync(source)) return;
-  mkdirSync(path.dirname(destination), { recursive: true });
-  if (!existsSync(destination)) {
-    renameSync(source, destination);
+async function mergeStorageWithoutOverwrite(source: string, destination: string): Promise<void> {
+  if (!(await projectPathExists(source))) return;
+  await mkdir(path.dirname(destination), { recursive: true });
+  if (!(await projectPathExists(destination))) {
+    await rename(source, destination);
     return;
   }
-  if (!lstatSync(source).isDirectory() || !lstatSync(destination).isDirectory()) {
+  if (!(await lstat(source)).isDirectory() || !(await lstat(destination)).isDirectory()) {
     return;
   }
 
-  for (const entry of readdirSync(source)) {
-    mergeStorageWithoutOverwrite(path.join(source, entry), path.join(destination, entry));
+  for (const entry of await readdir(source)) {
+    await mergeStorageWithoutOverwrite(path.join(source, entry), path.join(destination, entry));
   }
   try {
-    rmdirSync(source);
+    await rmdir(source);
   } catch {
     // Preserve conflicting files in the old location rather than overwriting data.
   }
@@ -98,7 +99,7 @@ export async function mergeDuplicateManagedProjects(options: {
 
     const ownerStorage = resolveManagedProjectStorageRoot(options.paseoHome, ownerId);
     for (const duplicate of duplicates) {
-      mergeStorageWithoutOverwrite(
+      await mergeStorageWithoutOverwrite(
         resolveManagedProjectStorageRoot(options.paseoHome, duplicate.projectId),
         ownerStorage,
       );

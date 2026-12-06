@@ -30,7 +30,7 @@ describe("createMemoryWorkspaceProjectIndex", () => {
     let listener: ((mutation: WorkspaceMutation) => void | Promise<void>) | null = null;
     let disposed = false;
     const registry = {
-      list: async () => [workspace("workspace-1", "project-1")],
+      listAll: async () => [workspace("workspace-1", "project-1")],
       subscribeToMutations: (nextListener) => {
         listener = nextListener;
         return () => {

@@ -25,8 +25,8 @@ afterEach(async () => {
 
 test("a follow-up relay queues instead of interrupting an in-flight answer", async () => {
   const logger = pino({ level: "silent" });
-  const store = new LarkChannelStore({ paseoHome: home, logger });
-  const bot = store.configure({
+  const store = await LarkChannelStore.open({ paseoHome: home, logger });
+  const bot = await store.configure({
     appId: "cli_source",
     appSecret: "source-secret",
     target: {
@@ -39,8 +39,8 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
       workspaceId: null,
     },
   });
-  store.setEnabled(bot.id, true);
-  const pairing = store.upsertPendingPairing(bot.id, {
+  await store.setEnabled(bot.id, true);
+  const pairing = await store.upsertPendingPairing(bot.id, {
     openId: "ou_user",
     unionId: null,
     chatId: "oc_chat",
@@ -48,7 +48,7 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   });
-  const user = store.approvePairing(bot.id, pairing.code, new Date().toISOString())!;
+  const user = (await store.approvePairing(bot.id, pairing.code, new Date().toISOString()))!;
   const event = (turn: string): NormalizedLarkMessageEvent => ({
     eventId: `evt_${turn}`,
     messageId: `om_${turn}`,
@@ -75,7 +75,7 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
       },
     ],
   });
-  store.recordThreadConversation(bot.id, {
+  await store.recordThreadConversation(bot.id, {
     chatId: "oc_chat",
     threadId: "omt_shared",
     rootMessageId: "om_root_shared",
@@ -128,7 +128,7 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
   } as unknown as LarkChannelClientAdapter;
 
   const emitStatusChanged = vi.fn();
-  const service = new LarkChannelService({
+  const service = await LarkChannelService.open({
     agentMessages: createAgentMessageDeliveryStub(),
     store,
     adapter,
@@ -150,8 +150,8 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
       get: async () => null,
     } as unknown as AgentStorage,
     createAgent: vi.fn() as unknown as BoundCreateAgentCommand,
-    assistantStore: { get: () => null } as unknown as AssistantStore,
-    teamStore: { get: () => null } as unknown as TeamStore,
+    assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
+    teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
   });
 
   // Resolve the subscription through the captured callback so the relay
@@ -178,22 +178,22 @@ test("a follow-up relay queues instead of interrupting an in-flight answer", asy
     text: "Question b",
     createdAt: new Date(event("b").createTime!).toISOString(),
   };
-  expect(service.getStatus().queuedMessages).toEqual([queuedMessage]);
+  expect((await service.getStatus()).queuedMessages).toEqual([queuedMessage]);
   expect(emitStatusChanged).toHaveBeenLastCalledWith(
     expect.objectContaining({ queuedMessages: [queuedMessage] }),
   );
-  expect(JSON.stringify(service.getStatus().queuedMessages)).not.toContain("source-secret");
-  expect(service.getStatus().queuedMessages?.[0]).not.toHaveProperty("config");
+  expect(JSON.stringify((await service.getStatus()).queuedMessages)).not.toContain("source-secret");
+  expect((await service.getStatus()).queuedMessages?.[0]).not.toHaveProperty("config");
 
   // A finishes: its idle transition must drain B and dispatch it.
   await emitAgentState("running");
   await emitAgentState("idle");
-  await vi.waitFor(() => {
+  await vi.waitFor(async () => {
     expect(streamAgent).toHaveBeenCalledTimes(2);
-    expect(service.getStatus().queuedMessages).toEqual([]);
+    expect((await service.getStatus()).queuedMessages).toEqual([]);
   });
   expect(dispatched.map((prompt) => prompt.includes("Question b"))).toEqual([false, true]);
-  expect(service.getStatus().queuedMessages).toEqual([]);
+  expect((await service.getStatus()).queuedMessages).toEqual([]);
   expect(emitStatusChanged).toHaveBeenLastCalledWith(
     expect.objectContaining({ queuedMessages: [] }),
   );

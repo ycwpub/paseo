@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { AsyncQueue, pathExists } from "./async-io.js";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { ensurePrivateFile, writePrivateFileAtomicSync } from "../private-files.js";
+import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
 
 const BambooBotCredentialSchema = z.object({
   credentialId: z.string().min(1),
@@ -17,6 +18,8 @@ const BambooBotCredentialStoreSchema = z.object({
 export type BambooBotCredential = z.infer<typeof BambooBotCredentialSchema>;
 
 export class BambooBotCredentialStore {
+  private readonly operations = new AsyncQueue();
+
   private readonly filePath: string;
   private loaded = false;
   private credentials = new Map<string, BambooBotCredential>();
@@ -25,57 +28,69 @@ export class BambooBotCredentialStore {
     this.filePath = path.join(paseoHome, "plugins", "bamboo-troubleshooter-credentials.json");
   }
 
-  get(credentialId: string): BambooBotCredential | null {
-    this.ensureLoaded();
-    const credential = this.credentials.get(credentialId);
-    return credential ? { ...credential } : null;
+  async get(credentialId: string): Promise<BambooBotCredential | null> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const credential = this.credentials.get(credentialId);
+      return credential ? { ...credential } : null;
+    });
   }
 
-  configure(input: {
+  async configure(input: {
     credentialId: string;
     appId: string;
     appSecret?: string;
-  }): BambooBotCredential {
-    this.ensureLoaded();
-    const credentialId = input.credentialId.trim();
-    const appId = input.appId.trim();
-    const previous = this.credentials.get(credentialId);
-    const appSecret =
-      input.appSecret?.trim() || (previous?.appId === appId ? previous.appSecret : "");
-    if (!credentialId || !appId || !appSecret) {
-      throw new Error("自定义 Bamboo 飞书机器人需要填写 App ID 和 App Secret");
-    }
-    const credential = BambooBotCredentialSchema.parse({ credentialId, appId, appSecret });
-    this.credentials.set(credentialId, credential);
-    this.persist();
-    return { ...credential };
+  }): Promise<BambooBotCredential> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const credentialId = input.credentialId.trim();
+      const appId = input.appId.trim();
+      const previous = this.credentials.get(credentialId);
+      const appSecret =
+        input.appSecret?.trim() || (previous?.appId === appId ? previous.appSecret : "");
+      if (!credentialId || !appId || !appSecret) {
+        throw new Error("自定义 Bamboo 飞书机器人需要填写 App ID 和 App Secret");
+      }
+      const credential = BambooBotCredentialSchema.parse({ credentialId, appId, appSecret });
+      const next = new Map(this.credentials);
+      next.set(credentialId, credential);
+      await this.persist(next);
+      return { ...credential };
+    });
   }
 
-  delete(credentialId: string): boolean {
-    this.ensureLoaded();
-    const deleted = this.credentials.delete(credentialId);
-    if (deleted) this.persist();
-    return deleted;
+  async delete(credentialId: string): Promise<boolean> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const next = new Map(this.credentials);
+      const deleted = next.delete(credentialId);
+      if (deleted) await this.persist(next);
+      return deleted;
+    });
   }
 
-  private ensureLoaded(): void {
+  private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
-    this.loaded = true;
-    if (!existsSync(this.filePath)) return;
-    ensurePrivateFile(this.filePath);
+    if (!(await pathExists(this.filePath))) {
+      this.loaded = true;
+      return;
+    }
+    await ensurePrivateFileAsync(this.filePath);
     const parsed = BambooBotCredentialStoreSchema.parse(
-      JSON.parse(readFileSync(this.filePath, "utf8")),
+      JSON.parse(await readFile(this.filePath, "utf8")),
     );
     this.credentials = new Map(
       parsed.credentials.map((credential) => [credential.credentialId, credential]),
     );
+    this.loaded = true;
   }
 
-  private persist(): void {
+  private async persist(credentials: Map<string, BambooBotCredential>): Promise<void> {
     const payload = BambooBotCredentialStoreSchema.parse({
       version: 1,
-      credentials: [...this.credentials.values()],
+      credentials: [...credentials.values()],
     });
-    writePrivateFileAtomicSync(this.filePath, `${JSON.stringify(payload, null, 2)}\n`);
+    await writePrivateFileAtomic(this.filePath, `${JSON.stringify(payload, null, 2)}\n`);
+    this.credentials = credentials;
   }
 }

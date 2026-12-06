@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
@@ -14,7 +14,9 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
-import { createStub } from "./test-utils/class-mocks.js";
+import { asInternals, createStub } from "./test-utils/class-mocks.js";
+import { ClientAccessStore } from "./client-access-store.js";
+import * as privateFiles from "./private-files.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
@@ -50,10 +52,11 @@ class TestSocket extends EventEmitter {
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
 });
 
-async function createHarness() {
+async function createHarness(options: { requireApproval?: boolean } = {}) {
   const home = await mkdtemp(join(tmpdir(), "paseo-ws-admission-"));
   const httpServer = createServer();
   const server = new VoiceAssistantWebSocketServer(
@@ -77,7 +80,7 @@ async function createHarness() {
     createStub<DaemonConfigStore>({
       onApply: () => () => {},
       onChange: () => () => {},
-      get: () => ({ clientAccess: { requireApproval: false } }),
+      get: () => ({ clientAccess: { requireApproval: options.requireApproval ?? false } }),
     }),
     null,
     { allowedOrigins: new Set(["*"]) },
@@ -248,10 +251,12 @@ test.each(["legacy", "session-v1"] as const)(
       },
     });
     server.updatePrincipalPermissions("hub-exact-grant", OWNER_PERMISSIONS);
-    expect(session.allowsInbound({
-      type: "hub.management.daemon.get_status.request",
-      requestId: "still-denied",
-    })).toBe(false);
+    expect(
+      session.allowsInbound({
+        type: "hub.management.daemon.get_status.request",
+        requestId: "still-denied",
+      }),
+    ).toBe(false);
   },
 );
 
@@ -312,10 +317,14 @@ test("tool host operations use the daemon-owned host directory", async () => {
 test("negotiates a newer hello protocol down to the supported version", async () => {
   const server = await createHarness();
   const socket = new TestSocket();
-  await server.attachExternalSocket(socket, { transport: "relay" }, {
-    principalId: "newer-protocol",
-    permissions: OWNER_PERMISSIONS,
-  });
+  await server.attachExternalSocket(
+    socket,
+    { transport: "relay" },
+    {
+      principalId: "newer-protocol",
+      permissions: OWNER_PERMISSIONS,
+    },
+  );
   socket.receive({
     type: "hello",
     clientId: "newer-client",
@@ -380,4 +389,222 @@ test("negotiates chunk transport after the plain hello response", async () => {
   ).toBe(true);
   expect(JSON.parse(String(delivered[0])).message.payload.message).toBe(content);
   receiver.close();
+});
+
+interface ClientAccessInternals {
+  clientAccessStore: ClientAccessStore;
+  clientAccessOperations: Promise<unknown>;
+  approveClientAccess(clientId: string): Promise<unknown>;
+  setClientAccessPaused(clientId: string, paused: boolean): Promise<unknown>;
+  deleteClientAccess(clientId: string): Promise<boolean>;
+  listClientAccessEntries(): Promise<unknown[]>;
+}
+
+function accessInternals(server: VoiceAssistantWebSocketServer) {
+  return asInternals<ClientAccessInternals>(server);
+}
+
+function accessGate() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  cleanups.push(async () => {
+    release();
+  });
+  return { promise, release };
+}
+
+async function receiveExternalHello(server: VoiceAssistantWebSocketServer, clientId: string) {
+  const socket = new TestSocket();
+  await server.attachExternalSocket(socket, { transport: "relay" });
+  socket.receive({ type: "hello", clientId, clientType: "browser", protocolVersion: 1 });
+  return socket;
+}
+
+const accessRecord = {
+  clientId: "async-approval-client",
+  clientName: "Async browser",
+  clientType: "browser" as const,
+  appVersion: null,
+  remoteAddress: null,
+  remotePort: null,
+  transport: "relay" as const,
+  peer: "external" as const,
+  requestedAt: new Date().toISOString(),
+};
+
+test("does not admit a socket closed while its access read is pending", async () => {
+  const server = await createHarness();
+  const internals = accessInternals(server);
+  const store = internals.clientAccessStore;
+  const gate = accessGate();
+  const get = store.get.bind(store);
+  const read = vi.spyOn(store, "get").mockImplementationOnce(async (clientId) => {
+    await gate.promise;
+    return get(clientId);
+  });
+  const socket = await receiveExternalHello(server, accessRecord.clientId);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  socket.close();
+  gate.release();
+  await internals.clientAccessOperations;
+  expect(socket.messages("status")).toEqual([]);
+  expect(server.listSessions()).toEqual([]);
+  expect(await store.listHistory()).toEqual([]);
+  expect(await internals.listClientAccessEntries()).toEqual([]);
+});
+
+test("does not admit a socket closed while its approval write is pending", async () => {
+  const server = await createHarness({ requireApproval: true });
+  const internals = accessInternals(server);
+  const socket = await receiveExternalHello(server, accessRecord.clientId);
+  await vi.waitFor(() =>
+    expect(
+      socket.sent.some(
+        (frame) =>
+          typeof frame === "string" && JSON.parse(frame).type === "connection.approval_required",
+      ),
+    ).toBe(true),
+  );
+  const gate = accessGate();
+  const write = privateFiles.writePrivateFileAtomic;
+  const writes = vi
+    .spyOn(privateFiles, "writePrivateFileAtomic")
+    .mockImplementationOnce(async (...args) => {
+      await gate.promise;
+      await write(...args);
+    });
+  const approval = internals.approveClientAccess(accessRecord.clientId);
+  await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce());
+  socket.close();
+  gate.release();
+  await approval;
+  expect(socket.messages("status")).toEqual([]);
+  expect(server.listSessions()).toEqual([]);
+  expect(await internals.clientAccessStore.listHistory()).toEqual([]);
+});
+
+test("finalizes durable history when a socket closes during its history write", async () => {
+  const server = await createHarness();
+  const internals = accessInternals(server);
+  const gate = accessGate();
+  const write = privateFiles.writePrivateFileAtomic;
+  let filePath = "";
+  const writes = vi
+    .spyOn(privateFiles, "writePrivateFileAtomic")
+    .mockImplementationOnce(async (...args) => {
+      filePath = args[0];
+      await gate.promise;
+      await write(...args);
+    });
+  const socket = await receiveExternalHello(server, accessRecord.clientId);
+  await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce());
+  socket.close();
+  gate.release();
+  await internals.clientAccessOperations;
+  expect(server.listSessions()).toEqual([]);
+  const history = await internals.clientAccessStore.listHistory();
+  expect(history).toHaveLength(1);
+  expect(history[0]?.disconnectedAt).toEqual(expect.any(String));
+  expect(JSON.parse(await readFile(filePath, "utf8")).history[0].disconnectedAt).toEqual(
+    expect.any(String),
+  );
+});
+
+test("serializes approval, pause and revoke while persistence is blocked", async () => {
+  const server = await createHarness({ requireApproval: true });
+  const internals = accessInternals(server);
+  const socket = await receiveExternalHello(server, accessRecord.clientId);
+  await vi.waitFor(async () => expect(await internals.listClientAccessEntries()).toHaveLength(1));
+  const gate = accessGate();
+  const write = privateFiles.writePrivateFileAtomic;
+  const writes = vi
+    .spyOn(privateFiles, "writePrivateFileAtomic")
+    .mockImplementationOnce(async (...args) => {
+      await gate.promise;
+      await write(...args);
+    });
+  const approval = internals.approveClientAccess(accessRecord.clientId);
+  const pause = internals.setClientAccessPaused(accessRecord.clientId, true);
+  const revoke = internals.deleteClientAccess(accessRecord.clientId);
+  await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce());
+  expect(socket.messages("status")).toEqual([]);
+  gate.release();
+  await Promise.all([approval, pause, revoke]);
+  expect(socket.readyState).toBe(3);
+  expect(await internals.clientAccessStore.get(accessRecord.clientId)).toBeNull();
+  expect(await internals.listClientAccessEntries()).toEqual([]);
+  expect(server.listSessions()).toEqual([]);
+});
+
+test("persists implicit-client pause before reconnecting with approval disabled", async () => {
+  const server = await createHarness();
+  const internals = accessInternals(server);
+  const writes = vi.spyOn(privateFiles, "writePrivateFileAtomic");
+  const socket = await receiveExternalHello(server, accessRecord.clientId);
+  await vi.waitFor(() => expect(socket.messages("status")).toHaveLength(1));
+  await internals.setClientAccessPaused(accessRecord.clientId, true);
+  expect(socket.readyState).toBe(3);
+  expect(await internals.clientAccessStore.isPaused(accessRecord.clientId)).toBe(true);
+  const filePath = writes.mock.calls.at(-1)![0];
+  expect(JSON.parse(await readFile(filePath, "utf8")).approvedClients).toContainEqual(
+    expect.objectContaining({ clientId: accessRecord.clientId, paused: true }),
+  );
+  const logger = { child: () => logger, info: vi.fn(), warn: vi.fn() };
+  const reloaded = new ClientAccessStore(logger as never, filePath);
+  expect(await reloaded.isPaused(accessRecord.clientId)).toBe(true);
+  await reloaded.close();
+  const reconnect = await receiveExternalHello(server, accessRecord.clientId);
+  await vi.waitFor(() => expect(reconnect.sent).toHaveLength(1));
+  expect(JSON.parse(String(reconnect.sent[0])).type).toBe("connection.approval_required");
+  expect(reconnect.messages("status")).toEqual([]);
+  expect(server.listSessions()).toEqual([]);
+});
+
+test("sends approval success only after the approval is persisted", async () => {
+  const server = await createHarness({ requireApproval: true });
+  const owner = new TestSocket();
+  await server.attachExternalSocket(
+    owner,
+    { transport: "relay" },
+    {
+      principalId: "access-owner",
+      permissions: OWNER_PERMISSIONS,
+      authMethod: "hub",
+    },
+  );
+  owner.receive({ type: "hello", clientId: "owner", clientType: "cli", protocolVersion: 1 });
+  await vi.waitFor(() => expect(owner.messages("status")).toHaveLength(1));
+  const internals = accessInternals(server);
+  await receiveExternalHello(server, accessRecord.clientId);
+  await vi.waitFor(async () => expect(await internals.listClientAccessEntries()).toHaveLength(2));
+  const gate = accessGate();
+  const write = privateFiles.writePrivateFileAtomic;
+  let filePath = "";
+  const writes = vi
+    .spyOn(privateFiles, "writePrivateFileAtomic")
+    .mockImplementationOnce(async (...args) => {
+      filePath = args[0];
+      await gate.promise;
+      await write(...args);
+    });
+  owner.receive({
+    type: "session",
+    message: {
+      type: "daemon.client_access.approve.request",
+      clientId: accessRecord.clientId,
+      requestId: "durable-approve",
+    },
+  });
+  await vi.waitFor(() => expect(writes).toHaveBeenCalledOnce());
+  expect(owner.messages("daemon.client_access.approve.response")).toEqual([]);
+  gate.release();
+  await vi.waitFor(() =>
+    expect(owner.messages("daemon.client_access.approve.response")).toHaveLength(1),
+  );
+  expect(owner.messages("daemon.client_access.approve.response")[0]?.payload.success).toBe(true);
+  expect(JSON.parse(await readFile(filePath, "utf8")).approvedClients).toContainEqual(
+    expect.objectContaining({ clientId: accessRecord.clientId, paused: false }),
+  );
 });

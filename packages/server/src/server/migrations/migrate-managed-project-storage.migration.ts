@@ -129,11 +129,19 @@ export async function migrateManagedProjectStorage(options: {
   logger: Logger;
 }): Promise<ManagedProjectStorageMigrationResult> {
   const projects = await options.projectRegistry.list();
-  const moves = projects.map((project) => {
-    const legacyRoot = resolveLegacyManagedProjectStorageRoot(options.paseoHome, project.projectId);
-    const managedRoot = ensureManagedProjectStorageRoot(options.paseoHome, project.projectId);
-    return { projectId: project.projectId, legacyRoot, managedRoot };
-  });
+  const moves = await Promise.all(
+    projects.map(async (project) => {
+      const legacyRoot = resolveLegacyManagedProjectStorageRoot(
+        options.paseoHome,
+        project.projectId,
+      );
+      const managedRoot = await ensureManagedProjectStorageRoot(
+        options.paseoHome,
+        project.projectId,
+      );
+      return { projectId: project.projectId, legacyRoot, managedRoot };
+    }),
+  );
   const movesByProjectId = new Map(moves.map((move) => [move.projectId, move]));
 
   let projectsUpdated = 0;

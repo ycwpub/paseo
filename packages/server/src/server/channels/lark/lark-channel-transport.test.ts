@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -14,7 +15,7 @@ import type { LarkSendMessageInput } from "./lark-transport-types.js";
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-function harness() {
+async function harness() {
   const home = mkdtempSync(path.join(tmpdir(), "lark-bridge-"));
   dirs.push(home);
   let current: LarkInvocationContext = Object.freeze({
@@ -57,7 +58,7 @@ function harness() {
   };
   const onCancelled = vi.fn();
   const logger = pino({ level: "silent" });
-  const bridge = new LarkChannelTransport({
+  const bridge = await LarkChannelTransport.open({
     paseoHome: home,
     adapter: adapter as unknown as LarkChannelClientAdapter,
     agentManager: manager as unknown as AgentManager,
@@ -67,7 +68,7 @@ function harness() {
     authorizedOpenId: () => "ou-user",
     onCancelled,
   });
-  const timeline = (text: string, turnId = "turn") =>
+  const timeline = async (text: string, turnId = "turn") =>
     bridge.handleAgentEvent({
       type: "agent_stream",
       agentId: "agent",
@@ -79,6 +80,7 @@ function harness() {
       },
     });
   return {
+    home,
     bridge,
     adapter,
     manager,
@@ -94,8 +96,44 @@ function harness() {
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it.each(["turn", "source"] as const)(
+    "awaits failed cancellation persistence and still cleans up %s",
+    async (kind) => {
+      const h = await harness();
+      const warn = vi.spyOn(h.logger, "warn");
+      const failure = vi.fn(async () => {
+        await writeFile(h.home, "cannot replace a directory");
+      });
+      h.onCancelled.mockImplementation(failure);
+      h.bridge.register(h.context(), "root", "sender", (text) => text);
+      await h.timeline("partial");
+      if (kind === "turn") {
+        await h.bridge.handleAgentEvent({
+          type: "agent_stream",
+          agentId: "agent",
+          event: { type: "turn_canceled", provider: "claude", turnId: "turn", reason: "user" },
+        });
+        expect(h.adapter.deleteMessage).toHaveBeenCalled();
+      } else {
+        await h.bridge.handleMessageDeleted("bot", {
+          appId: "app",
+          chatId: "chat",
+          messageId: "source",
+        });
+        const sends = h.adapter.sendMessage.mock.calls.length;
+        await h.timeline("must not send");
+        expect(h.adapter.sendMessage).toHaveBeenCalledTimes(sends);
+      }
+      expect(failure).toHaveBeenCalledExactlyOnceWith("agent");
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "agent" }),
+        "Lark cancellation persistence failed",
+      );
+      await h.bridge.close();
+    },
+  );
   it("retains safe agent and API context when a permission delivery fails", async () => {
-    const h = harness();
+    const h = await harness();
     await h.bridge.stage(h.context(), "root", "oauth")!.commit({ acceptSameTurn: false });
     const warn = vi.spyOn(h.logger, "warn");
     h.adapter.sendMessage.mockRejectedValue({
@@ -127,7 +165,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("holds drafts and permissions until a substitute answer is accepted for delivery", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "oauth", (text) => text, true);
     h.manager.getPendingPermissions.mockReturnValue([
       { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
@@ -147,7 +185,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("discards a rejected substitute without delivering its draft or permissions", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "oauth", (text) => text, true);
     await h.timeline("partial answer");
     await h.bridge.discard("agent", false, "source");
@@ -159,7 +197,7 @@ describe("Lark channel transport lifecycle", () => {
   it.each(["commit", "rollback"] as const)(
     "defers permission state until staged binding %s",
     async (outcome) => {
-      const h = harness();
+      const h = await harness();
       h.bridge.register(h.context(), "root", "sender");
       const previous = h.context();
       const candidate = {
@@ -191,7 +229,7 @@ describe("Lark channel transport lifecycle", () => {
     },
   );
   it("does not discard a replacement stream for an older source", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     const source = h.context().messageId;
     h.replaceContext();
@@ -205,11 +243,11 @@ describe("Lark channel transport lifecycle", () => {
       sourceMessageId: "new-source",
       deliveryId: "agent:new:card",
     };
-    const receipt = h.bridge.conversation.getReceipt(target);
+    const receipt = await h.bridge.conversation.getReceipt(target);
     expect(receipt).toMatchObject({ status: "sent", messageId: "owned" });
     await h.bridge.discard("agent", false, source);
     expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
-    expect(h.bridge.conversation.getReceipt(target)).toEqual(receipt);
+    expect(await h.bridge.conversation.getReceipt(target)).toEqual(receipt);
     expect(await h.bridge.complete("agent", "replacement final", "new-source")).toMatchObject({
       messageId: "owned",
     });
@@ -218,7 +256,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("suppresses in-flight finalization and preserves a replacement registered during discard", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     let finishSend!: (result: { messageId: string; threadId: string }) => void;
     h.adapter.sendMessage.mockImplementationOnce(
@@ -249,7 +287,7 @@ describe("Lark channel transport lifecycle", () => {
   it.each([false, true])(
     "ignores an old cancellation before the replacement turn starts (released: %s)",
     async (released) => {
-      const h = harness();
+      const h = await harness();
       h.bridge.register(h.context(), "root", "sender");
       await h.bridge.handleAgentEvent({
         type: "agent_stream",
@@ -281,7 +319,7 @@ describe("Lark channel transport lifecycle", () => {
   );
 
   it("retains a replacement binding when old source recall finishes cancellation late", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "sender");
     await h.bridge.handleAgentEvent({
       type: "agent_stream",
@@ -301,9 +339,11 @@ describe("Lark channel transport lifecycle", () => {
       chatId: "chat",
       messageId: "source",
     });
-    expect(h.manager.cancelAgentRun).toHaveBeenCalledExactlyOnceWith("agent", {
-      expectedTurnId: "turn",
-    });
+    await vi.waitFor(() =>
+      expect(h.manager.cancelAgentRun).toHaveBeenCalledExactlyOnceWith("agent", {
+        expectedTurnId: "turn",
+      }),
+    );
     h.replaceContext();
     h.bridge.register(h.context(), "new-root", "sender", (text) => text);
     finishCancel();
@@ -325,7 +365,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("halts an unfinished card when releasing a disabled delivery", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("draft");
     h.config.enabled = false;
@@ -339,7 +379,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("does not release a newer invocation when an older completion finishes late", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     h.replaceContext();
     h.bridge.register(h.context(), "new-root", "sender", (text) => text);
@@ -351,7 +391,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("uses legacy patch fallback on CardKit create failure without a second send", async () => {
-    const h = harness();
+    const h = await harness();
     h.adapter.createCard.mockRejectedValue(new Error("scope"));
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("draft");
@@ -362,7 +402,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("withholds split internal markers and never publishes a policy skip answer", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "oauth", (text) => text);
     await h.timeline("<paseo-no-substitute-");
     await h.timeline("answer />");
@@ -372,7 +412,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("revokes an overflowing partial card and sends the complete chunked final answer", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("draft");
     const text = "a".repeat(40_000);
@@ -384,7 +424,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("delivers a private answer in the relay chat while retaining its source recall ownership", async () => {
-    const h = harness();
+    const h = await harness();
     h.bridge.register(h.context(), "root", "oauth");
     await h.bridge.complete("agent", "answer", "source", {
       chatId: "relay",
@@ -406,7 +446,7 @@ describe("Lark channel transport lifecycle", () => {
   it.each(["turn", "replacement"])(
     "recalling response chunk two stops multipart delivery with a %s turn guard",
     async (activeTurn) => {
-      const h = harness();
+      const h = await harness();
       h.bridge.register(h.context(), "root", "sender");
       await h.bridge.handleAgentEvent({
         type: "agent_stream",
@@ -450,7 +490,7 @@ describe("Lark channel transport lifecycle", () => {
   );
 
   it("recovers the original stream UUID after an ambiguous send before revoking and splitting a 40k final", async () => {
-    const h = harness();
+    const h = await harness();
     const uuids: string[] = [];
     h.adapter.sendMessage.mockImplementation(async (_config, input) => {
       uuids.push(input.uuid);
@@ -474,7 +514,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it("revokes an ambiguously sent partial card on cancellation without finalizing its text", async () => {
-    const h = harness();
+    const h = await harness();
     const uuids: string[] = [];
     h.adapter.sendMessage.mockImplementation(async (_config, input) => {
       uuids.push(input.uuid);

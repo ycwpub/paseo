@@ -53,7 +53,8 @@ export async function launchLocalDaemon(options: {
       timeoutMs: options.timeoutMs,
       signal: abort.signal,
       onReady: options.foreground
-        ? (instance) => process.stdout.write(`Listening on ${instance.listen} (PID ${instance.pid})\n`)
+        ? (instance) =>
+            process.stdout.write(`Listening on ${instance.listen} (PID ${instance.pid})\n`)
         : undefined,
     });
   } finally {

@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
-import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
+import { Text, View, type PressableStateCallbackType } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { ExternalLink, RefreshCw } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { PluginAppState } from "@getpaseo/protocol/messages";
@@ -199,7 +200,8 @@ function LinkedPluginProjectRow({
     [bordered],
   );
   return (
-    <Pressable
+    <PressHighlight
+      highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityLabel={`打开插件项目：${project.title}`}
       onPress={handlePress}
@@ -215,11 +217,12 @@ function LinkedPluginProjectRow({
         <Text style={styles.time}>更新于 {formatTimeAgo(new Date(project.updatedAt))}</Text>
       </View>
       <ExternalLink size={16} color={styles.iconColor.color} />
-    </Pressable>
+    </PressHighlight>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pressHighlight: { backgroundColor: theme.colors.interactionHighlight },
   card: {
     overflow: "hidden",
     borderWidth: theme.borderWidth[1],

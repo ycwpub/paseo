@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
-import { Pressable, Text } from "react-native";
+import { Text } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
@@ -23,11 +24,12 @@ export function PinnedSectionHeader({
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
   const Chevron = collapsed ? ThemedChevronRight : ThemedChevronDown;
   return (
-    <Pressable
+    <PressHighlight
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       onPress={onToggle}
       style={styles.header}
+      highlightStyle={styles.highlight}
       testID="sidebar-pinned-section-header"
     >
       {({ hovered }) => (
@@ -38,7 +40,7 @@ export function PinnedSectionHeader({
           ) : null}
         </>
       )}
-    </Pressable>
+    </PressHighlight>
   );
 }
 
@@ -57,5 +59,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
+  },
+  highlight: {
+    backgroundColor: theme.colors.interactionHighlight,
   },
 }));

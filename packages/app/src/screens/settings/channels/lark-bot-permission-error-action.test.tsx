@@ -16,19 +16,6 @@ const { client, openExternalUrl } = vi.hoisted(() => ({
   openExternalUrl: vi.fn(),
 }));
 
-vi.mock("react-native-unistyles", () => ({
-  StyleSheet: {
-    create: (factory: unknown) =>
-      typeof factory === "function"
-        ? factory({
-            spacing: { 1: 4 },
-            fontSize: { sm: 13 },
-            colors: { accent: "#4f46e5" },
-          })
-        : factory,
-  },
-}));
-
 vi.mock("@/styles/settings", () => ({
   settingsStyles: {
     rowError: {},

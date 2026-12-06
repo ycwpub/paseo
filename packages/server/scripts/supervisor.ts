@@ -249,9 +249,10 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       return;
     }
     exiting = true;
-    const cleanup = exitOptions.keepTerminals === true
-      ? Promise.resolve()
-      : runTerminalCleanup("supervisor_exit");
+    const cleanup =
+      exitOptions.keepTerminals === true
+        ? Promise.resolve()
+        : runTerminalCleanup("supervisor_exit");
     cleanup
       .then(() => options.onSupervisorExit?.())
       .catch((error) => {
@@ -282,11 +283,14 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       if (child !== currentChild) {
         return;
       }
-      writeLifecycleLog("Worker did not exit after graceful shutdown request; forcing process tree kill", {
-        reason,
-        supervisorPid: process.pid,
-        workerPid: currentChild.pid ?? null,
-      });
+      writeLifecycleLog(
+        "Worker did not exit after graceful shutdown request; forcing process tree kill",
+        {
+          reason,
+          supervisorPid: process.pid,
+          workerPid: currentChild.pid ?? null,
+        },
+      );
       void signalProcessTree(currentChild, "SIGKILL").catch((error) => {
         writeLifecycleLog("Failed to force-kill worker process tree", {
           error: error instanceof Error ? error.message : String(error),
@@ -374,10 +378,12 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
         reachedReady = true;
         writeLifecycleLog("Worker ready", { listen: lifecycleMessage.listen });
         publication = publication
-          .then(() => options.onWorkerReady?.({
-            listen: lifecycleMessage.listen,
-            serverId: lifecycleMessage.serverId,
-          }))
+          .then(() =>
+            options.onWorkerReady?.({
+              listen: lifecycleMessage.listen,
+              serverId: lifecycleMessage.serverId,
+            }),
+          )
           .catch((error) => {
             lifecycleFailed = true;
             const message = error instanceof Error ? error.message : String(error);
@@ -389,13 +395,19 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
       if (lifecycleMessage.type === "paseo:shutdown") {
         const reason = lifecycleMessage.reason ?? "worker_requested_shutdown";
-        writeLifecycleLog("Worker requested shutdown", { reason, keepTerminals: lifecycleMessage.keepTerminals });
+        writeLifecycleLog("Worker requested shutdown", {
+          reason,
+          keepTerminals: lifecycleMessage.keepTerminals,
+        });
         requestShutdown(reason, { keepTerminals: lifecycleMessage.keepTerminals });
         return;
       }
 
       const reason = lifecycleMessage.reason ?? "worker_requested_restart";
-      writeLifecycleLog("Worker requested restart", { reason, keepTerminals: lifecycleMessage.keepTerminals });
+      writeLifecycleLog("Worker requested restart", {
+        reason,
+        keepTerminals: lifecycleMessage.keepTerminals,
+      });
       requestRestart(reason, lifecycleMessage.keepTerminals);
     });
 
@@ -431,28 +443,33 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
           return;
         }
 
-        const crashed = restartOnCrash &&
+        const crashed =
+          restartOnCrash &&
           ((code !== 0 && code !== null) || (signal !== null && signal !== "SIGTERM"));
 
         if (restarting || crashed) {
           const closeTerminals = restarting && !pendingKeepTerminals;
           restarting = false;
           pendingKeepTerminals = false;
-          log(crashed && !closeTerminals
-            ? `Worker crashed (${exitDescriptor}). Restarting worker...`
-            : `Worker exited (${exitDescriptor}). Restarting worker...`);
+          log(
+            crashed && !closeTerminals
+              ? `Worker crashed (${exitDescriptor}). Restarting worker...`
+              : `Worker exited (${exitDescriptor}). Restarting worker...`,
+          );
           if (!closeTerminals) {
             spawnWorker();
             return;
           }
           void runTerminalCleanup("before_respawn").then(() => {
             if (!shuttingDown) spawnWorker();
+            return undefined;
           });
           return;
         }
 
         log(`Worker exited (${exitDescriptor}). Supervisor exiting.`);
         exitSupervisor(typeof code === "number" ? code : 1);
+        return undefined;
       });
     });
   };
@@ -475,15 +492,20 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     });
     if (!currentChild.connected) {
       writeLifecycleLog("Graceful worker shutdown IPC unavailable", {
-        reason, supervisorPid: process.pid, workerPid: currentChild.pid ?? null,
+        reason,
+        supervisorPid: process.pid,
+        workerPid: currentChild.pid ?? null,
       });
       return;
     }
     currentChild.send?.(message, (error) => {
-      if (error) writeLifecycleLog("Graceful worker shutdown IPC send failed", {
-        error: error instanceof Error ? error.message : String(error),
-        reason, supervisorPid: process.pid, workerPid: currentChild.pid ?? null,
-      });
+      if (error)
+        writeLifecycleLog("Graceful worker shutdown IPC send failed", {
+          error: error instanceof Error ? error.message : String(error),
+          reason,
+          supervisorPid: process.pid,
+          workerPid: currentChild.pid ?? null,
+        });
     });
   };
 
@@ -506,11 +528,15 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     shuttingDown = true;
     restarting = false;
     pendingKeepTerminals = shutdownOptions.keepTerminals === true;
-    writeLifecycleLog("Supervisor shutdown requested", { reason, keepTerminals: pendingKeepTerminals });
+    writeLifecycleLog("Supervisor shutdown requested", {
+      reason,
+      keepTerminals: pendingKeepTerminals,
+    });
     log(`${reason}. Stopping worker...`);
     if (!child) {
       void publication.then(() => {
         exitSupervisor(lifecycleFailed ? 1 : 0, { keepTerminals: pendingKeepTerminals });
+        return undefined;
       });
       return;
     }

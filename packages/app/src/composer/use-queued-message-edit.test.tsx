@@ -76,12 +76,8 @@ describe("useQueuedMessageEdit", () => {
 
     const { result } = renderHook(() => {
       const [text, setText] = useState("current draft");
-      const [attachments, setAttachments] = useState<UserComposerAttachment[]>(
-        []
-      );
-      const [selectedMcpServerIds, setSelectedMcpServerIds] = useState([
-        "draft-mcp",
-      ]);
+      const [attachments, setAttachments] = useState<UserComposerAttachment[]>([]);
+      const [selectedMcpServerIds, setSelectedMcpServerIds] = useState(["draft-mcp"]);
       const [selectedSkillIds, setSelectedSkillIds] = useState(["draft-skill"]);
       const editor = useQueuedMessageEdit({
         serverId: "server",
@@ -119,9 +115,10 @@ describe("useQueuedMessageEdit", () => {
     expect(result.current.text).toBe("queued text");
     expect(result.current.selectedMcpServerIds).toEqual(["queued-mcp"]);
     expect(result.current.selectedSkillIds).toEqual(["queued-skill"]);
-    expect(
-      result.current.editor.visibleMessages.map((item) => item.id)
-    ).toEqual(["first", "third"]);
+    expect(result.current.editor.visibleMessages.map((item) => item.id)).toEqual([
+      "first",
+      "third",
+    ]);
     expect(clearError).toHaveBeenCalledOnce();
     expect(focusInput).toHaveBeenCalledOnce();
 
@@ -132,9 +129,7 @@ describe("useQueuedMessageEdit", () => {
       result.current.editor.submit({ text: result.current.text });
     });
 
-    expect(
-      queue.state.get("agent")?.map((item) => [item.id, item.text])
-    ).toEqual([
+    expect(queue.state.get("agent")?.map((item) => [item.id, item.text])).toEqual([
       ["first", "first"],
       ["second", "edited text"],
       ["third", "third"],
@@ -146,10 +141,7 @@ describe("useQueuedMessageEdit", () => {
   });
 
   it("restores the queued message and previous draft when editing is cancelled", () => {
-    const queue = createQueue([
-      message("first", "first"),
-      message("second", "second"),
-    ]);
+    const queue = createQueue([message("first", "first"), message("second", "second")]);
     const resumeQueue = vi.fn();
     const suppressWorkspaceAttachments = vi.fn();
     const resetWorkspaceAttachmentSuppression = vi.fn();
@@ -158,12 +150,8 @@ describe("useQueuedMessageEdit", () => {
 
     const { result } = renderHook(() => {
       const [text, setText] = useState("current draft");
-      const [attachments, setAttachments] = useState<UserComposerAttachment[]>(
-        []
-      );
-      const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<
-        string[]
-      >([]);
+      const [attachments, setAttachments] = useState<UserComposerAttachment[]>([]);
+      const [selectedMcpServerIds, setSelectedMcpServerIds] = useState<string[]>([]);
       const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
       const editor = useQueuedMessageEdit({
         serverId: "server",
@@ -220,9 +208,7 @@ describe("useQueuedMessageEdit", () => {
 
     const { result } = renderHook(() => {
       const [text, setText] = useState("current draft");
-      const [attachments, setAttachments] = useState<UserComposerAttachment[]>(
-        []
-      );
+      const [attachments, setAttachments] = useState<UserComposerAttachment[]>([]);
       const editor = useQueuedMessageEdit({
         serverId: "server",
         agentId: "agent",

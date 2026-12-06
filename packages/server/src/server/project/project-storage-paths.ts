@@ -1,17 +1,8 @@
 import { createHash } from "node:crypto";
-import {
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  renameSync,
-  rmdirSync,
-  rmSync,
-} from "node:fs";
-import { rm, rmdir } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, rename, rm, rmdir } from "node:fs/promises";
 import path from "node:path";
 import type { PersistedProjectRecord } from "../workspace-registry.js";
+import { projectPathExists, runProjectStorageOperation } from "./project-filesystem.js";
 
 const SAFE_STORAGE_ID = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/u;
 const RESERVED_PROJECT_STORAGE_NAMES = new Set([
@@ -146,17 +137,23 @@ function resolveLegacyProjectWorkspacePath(
   );
 }
 
-export function ensureManagedProjectPath(paseoHome: string, projectId: string): string {
+export function ensureManagedProjectPath(paseoHome: string, projectId: string): Promise<string> {
+  return runProjectStorageOperation(resolveManagedProjectPath(paseoHome, projectId), () =>
+    ensureProjectPath(paseoHome, projectId),
+  );
+}
+
+async function ensureProjectPath(paseoHome: string, projectId: string): Promise<string> {
   const projectPath = resolveManagedProjectPath(paseoHome, projectId);
   const legacyPath = resolveLegacyManagedProjectPath(paseoHome, projectId);
-  mkdirSync(path.dirname(projectPath), { recursive: true });
+  await mkdir(path.dirname(projectPath), { recursive: true });
 
-  if (existsSync(legacyPath) && !existsSync(projectPath)) {
-    renameSync(legacyPath, projectPath);
+  if ((await projectPathExists(legacyPath)) && !(await projectPathExists(projectPath))) {
+    await rename(legacyPath, projectPath);
   } else {
-    mkdirSync(projectPath, { recursive: true });
-    if (existsSync(legacyPath)) {
-      cpSync(legacyPath, projectPath, {
+    await mkdir(projectPath, { recursive: true });
+    if (await projectPathExists(legacyPath)) {
+      await cp(legacyPath, projectPath, {
         recursive: true,
         force: false,
         errorOnExist: false,
@@ -166,41 +163,59 @@ export function ensureManagedProjectPath(paseoHome: string, projectId: string): 
   return projectPath;
 }
 
-function mergeManagedStorageWithoutOverwrite(source: string, destination: string): void {
-  if (!existsSync(destination)) {
-    renameSync(source, destination);
+async function mergeManagedStorageWithoutOverwrite(
+  source: string,
+  destination: string,
+): Promise<void> {
+  if (!(await projectPathExists(destination))) {
+    await rename(source, destination);
     return;
   }
-  if (!lstatSync(source).isDirectory() || !lstatSync(destination).isDirectory()) {
+  if (!(await lstat(source)).isDirectory() || !(await lstat(destination)).isDirectory()) {
     return;
   }
-  for (const entry of readdirSync(source)) {
-    mergeManagedStorageWithoutOverwrite(path.join(source, entry), path.join(destination, entry));
+  for (const entry of await readdir(source)) {
+    await mergeManagedStorageWithoutOverwrite(
+      path.join(source, entry),
+      path.join(destination, entry),
+    );
   }
   try {
-    rmdirSync(source);
+    await rmdir(source);
   } catch {
     // Keep unresolved conflicts in the legacy location rather than deleting data.
   }
 }
 
-export function ensureManagedProjectStorageRoot(paseoHome: string, projectId: string): string {
-  const projectStorageRoot = ensureManagedProjectPath(paseoHome, projectId);
+export function ensureManagedProjectStorageRoot(
+  paseoHome: string,
+  projectId: string,
+): Promise<string> {
+  return runProjectStorageOperation(resolveManagedProjectPath(paseoHome, projectId), () =>
+    ensureProjectStorageRoot(paseoHome, projectId),
+  );
+}
+
+async function ensureProjectStorageRoot(paseoHome: string, projectId: string): Promise<string> {
+  const projectStorageRoot = await ensureProjectPath(paseoHome, projectId);
   const legacyProjectStorageRoot = resolveLegacyManagedProjectStorageRoot(paseoHome, projectId);
-  if (existsSync(legacyProjectStorageRoot)) {
-    mergeManagedStorageWithoutOverwrite(legacyProjectStorageRoot, projectStorageRoot);
+  if (await projectPathExists(legacyProjectStorageRoot)) {
+    await mergeManagedStorageWithoutOverwrite(legacyProjectStorageRoot, projectStorageRoot);
   }
 
   const legacyCodeReposPath = path.join(projectStorageRoot, "code_repos");
-  if (existsSync(legacyCodeReposPath) && lstatSync(legacyCodeReposPath).isDirectory()) {
-    for (const entry of readdirSync(legacyCodeReposPath)) {
-      mergeManagedStorageWithoutOverwrite(
+  if (
+    (await projectPathExists(legacyCodeReposPath)) &&
+    (await lstat(legacyCodeReposPath)).isDirectory()
+  ) {
+    for (const entry of await readdir(legacyCodeReposPath)) {
+      await mergeManagedStorageWithoutOverwrite(
         path.join(legacyCodeReposPath, entry),
         path.join(projectStorageRoot, entry),
       );
     }
     try {
-      rmdirSync(legacyCodeReposPath);
+      await rmdir(legacyCodeReposPath);
     } catch {
       // Keep unresolved conflicts in code_repos rather than deleting data.
     }
@@ -212,26 +227,28 @@ export function ensureManagedWorkspacePath(
   paseoHome: string,
   projectId: string,
   workspaceId: string,
-): string {
-  ensureManagedProjectStorageRoot(paseoHome, projectId);
-  const workspacePath = resolveManagedWorkspacePath(paseoHome, projectId, workspaceId);
-  const legacyPath = resolveLegacyManagedWorkspacePath(paseoHome, workspaceId);
-  mkdirSync(path.dirname(workspacePath), { recursive: true });
+): Promise<string> {
+  return runProjectStorageOperation(resolveManagedProjectPath(paseoHome, projectId), async () => {
+    await ensureProjectStorageRoot(paseoHome, projectId);
+    const workspacePath = resolveManagedWorkspacePath(paseoHome, projectId, workspaceId);
+    const legacyPath = resolveLegacyManagedWorkspacePath(paseoHome, workspaceId);
+    await mkdir(path.dirname(workspacePath), { recursive: true });
 
-  if (existsSync(legacyPath) && !existsSync(workspacePath)) {
-    renameSync(legacyPath, workspacePath);
-  } else {
-    mkdirSync(workspacePath, { recursive: true });
-    if (existsSync(legacyPath)) {
-      cpSync(legacyPath, workspacePath, {
-        recursive: true,
-        force: false,
-        errorOnExist: false,
-      });
-      rmSync(legacyPath, { recursive: true, force: true });
+    if ((await projectPathExists(legacyPath)) && !(await projectPathExists(workspacePath))) {
+      await rename(legacyPath, workspacePath);
+    } else {
+      await mkdir(workspacePath, { recursive: true });
+      if (await projectPathExists(legacyPath)) {
+        await cp(legacyPath, workspacePath, {
+          recursive: true,
+          force: false,
+          errorOnExist: false,
+        });
+        await rm(legacyPath, { recursive: true, force: true });
+      }
     }
-  }
-  return workspacePath;
+    return workspacePath;
+  });
 }
 
 export async function removeManagedProjectStorage(

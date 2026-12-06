@@ -89,13 +89,15 @@ export function onboardCommand(): Command {
     .addOption(new Option("--allowed-hosts <hosts>").hideHelp())
     .option("--timeout <seconds>", "Max time to wait for daemon readiness (default: 600)")
     .option("--voice <mode>", "Voice setup mode: ask, enable, disable", "ask")
-    .action(withGlobalOptions(async (options: RawOnboardOptions, command: Command) => {
-      await runOnboard({
-        ...options,
-        mcp: command.getOptionValueSource("mcp") === "cli" ? options.mcp : undefined,
-        hostnames: options.hostnames ?? options.allowedHosts,
-      });
-    }));
+    .action(
+      withGlobalOptions(async (options: RawOnboardOptions, command: Command) => {
+        await runOnboard({
+          ...options,
+          mcp: command.getOptionValueSource("mcp") === "cli" ? options.mcp : undefined,
+          hostnames: options.hostnames ?? options.allowedHosts,
+        });
+      }),
+    );
 }
 
 async function resolveAndPersistVoice(home: string, options: OnboardOptions): Promise<boolean> {
@@ -104,9 +106,10 @@ async function resolveAndPersistVoice(home: string, options: OnboardOptions): Pr
   const shouldPrompt = options.voice === "ask" || options.voice === undefined;
   let enabled: boolean;
   try {
-    enabled = shouldPrompt && typeof saved === "boolean"
-      ? saved
-      : await resolveVoiceSelection(options.voice);
+    enabled =
+      shouldPrompt && typeof saved === "boolean"
+        ? saved
+        : await resolveVoiceSelection(options.voice);
   } catch (error) {
     if (error instanceof OnboardCancelledError) {
       cancel("Onboarding cancelled.");
@@ -130,17 +133,30 @@ async function resolveAndPersistVoice(home: string, options: OnboardOptions): Pr
 function persistSetupChoices(home: string, options: OnboardOptions): void {
   const persisted: PersistedConfig = loadPersistedConfig(home, { defaultsIfMissing: true });
   if (options.listen || options.port)
-    persisted.daemon = { ...persisted.daemon, listen: options.listen ?? `127.0.0.1:${options.port}` };
+    persisted.daemon = {
+      ...persisted.daemon,
+      listen: options.listen ?? `127.0.0.1:${options.port}`,
+    };
   if (options.relay !== undefined)
-    persisted.daemon = { ...persisted.daemon, relay: { ...persisted.daemon?.relay, enabled: options.relay } };
+    persisted.daemon = {
+      ...persisted.daemon,
+      relay: { ...persisted.daemon?.relay, enabled: options.relay },
+    };
   if (options.mcp !== undefined)
-    persisted.daemon = { ...persisted.daemon, mcp: { ...persisted.daemon?.mcp, enabled: options.mcp } };
+    persisted.daemon = {
+      ...persisted.daemon,
+      mcp: { ...persisted.daemon?.mcp, enabled: options.mcp },
+    };
   if (options.hostnames)
     persisted.daemon = {
       ...persisted.daemon,
-      hostnames: options.hostnames.trim().toLowerCase() === "true"
-        ? true
-        : options.hostnames.split(",").map((host) => host.trim()).filter(Boolean),
+      hostnames:
+        options.hostnames.trim().toLowerCase() === "true"
+          ? true
+          : options.hostnames
+              .split(",")
+              .map((host) => host.trim())
+              .filter(Boolean),
     };
   savePersistedConfig(home, persisted);
 }
@@ -159,9 +175,11 @@ export async function runOnboard(options: OnboardOptions): Promise<void> {
   persistSetupChoices(home, options);
   if (richUi) renderNote(home, "Paseo home");
   const voice = await resolveAndPersistVoice(home, options);
-  log.message(voice
-    ? "Voice features enabled. Local speech models will be downloaded automatically if missing."
-    : "Voice features disabled. Local speech models will not be downloaded.");
+  log.message(
+    voice
+      ? "Voice features enabled. Local speech models will be downloaded automatically if missing."
+      : "Voice features disabled. Local speech models will not be downloaded.",
+  );
   if (running) {
     log.message(`Daemon already running (PID ${running.pid}); retaining its supervisor.`);
     const client = await connectToDaemon({ target: options.daemonTarget, timeout: timeoutMs });
@@ -181,7 +199,10 @@ export async function runOnboard(options: OnboardOptions): Promise<void> {
     if (richUi) outro("Paseo daemon is running.");
     return;
   }
-  let pairing = await resolveLocalPairingOffer({ paseoHome: home, enableRelay: options.relay === true });
+  let pairing = await resolveLocalPairingOffer({
+    paseoHome: home,
+    enableRelay: options.relay === true,
+  });
   if (!pairing.relayEnabled) {
     const enable = richUi ? await confirmRelayPairing() : false;
     if (!enable) {

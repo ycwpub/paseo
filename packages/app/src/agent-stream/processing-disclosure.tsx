@@ -1,6 +1,7 @@
 import { memo, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Pressable, Text, View } from "react-native";
+import { Text, View } from "react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { formatDuration } from "@/utils/time";
@@ -33,8 +34,9 @@ export const ProcessingDisclosure = memo(function ProcessingDisclosure({
 
   return (
     <View style={styles.container}>
-      <Pressable
+      <PressHighlight
         style={styles.trigger}
+        highlightStyle={styles.highlight}
         dataSet={anchorDataSet}
         onPress={handleToggle}
         accessibilityRole="button"
@@ -44,7 +46,7 @@ export const ProcessingDisclosure = memo(function ProcessingDisclosure({
       >
         <Text style={styles.label}>{label}</Text>
         <Icon size={16} color={styles.icon.color} />
-      </Pressable>
+      </PressHighlight>
       <View style={styles.divider} />
     </View>
   );
@@ -66,6 +68,9 @@ const styles = StyleSheet.create((theme) => ({
   label: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
+  },
+  highlight: {
+    backgroundColor: theme.colors.interactionHighlight,
   },
   icon: {
     color: theme.colors.foregroundMuted,

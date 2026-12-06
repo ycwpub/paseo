@@ -1076,7 +1076,10 @@ function restoreExplorerWorkingDiff(
   if (target.kind !== "working_diff" || !explorerPaneId) return result;
   const pane = findPaneById(result.layout.root, explorerPaneId);
   const tabs = collectAllTabs(result.layout.root);
-  if (!pane || tabs.some((tab) => pane.tabIds.includes(tab.tabId) && tab.target.kind === "working_diff"))
+  if (
+    !pane ||
+    tabs.some((tab) => pane.tabIds.includes(tab.tabId) && tab.target.kind === "working_diff")
+  )
     return result;
   const replacement = createTabInLayout({
     layout: result.layout,

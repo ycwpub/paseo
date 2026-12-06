@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
-import { EditingTextInput as TextInput } from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
 import type { ProjectToolAuditRuleDraft } from "@/projects/permissions/project-call-permissions-model";
 import { buildToolCommandPresets } from "./security-tool-rule-dialog-model";
 
@@ -61,7 +61,7 @@ export function SecurityToolRuleDialog(props: SecurityToolRuleDialogProps) {
         {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
         <View style={styles.field}>
           <Text style={styles.label}>规则 ID</Text>
-          <TextInput
+          <FormTextInput
             value={draft.id}
             onChangeText={(id) => setDraft({ ...draft, id })}
             accessibilityLabel="规则 ID"
@@ -70,7 +70,7 @@ export function SecurityToolRuleDialog(props: SecurityToolRuleDialogProps) {
         </View>
         <View style={styles.field}>
           <Text style={styles.label}>工具名称</Text>
-          <TextInput
+          <FormTextInput
             value={draft.tool.value}
             onChangeText={(value) => setDraft({ ...draft, tool: { type: "exact", value } })}
             accessibilityLabel="工具名称"
@@ -101,7 +101,7 @@ export function SecurityToolRuleDialog(props: SecurityToolRuleDialogProps) {
               ))}
             </View>
           ) : null}
-          <TextInput
+          <FormTextInput
             value={command}
             onChangeText={(value) =>
               setDraft({

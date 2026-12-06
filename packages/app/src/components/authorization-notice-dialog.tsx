@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
-import { Modal, Pressable, Text, View } from "react-native";
+import { Modal, Text, View } from "react-native";
+import { Button } from "@/components/ui/button";
 import { StyleSheet } from "react-native-unistyles";
 
 export interface AuthorizationNotice {
@@ -86,38 +87,36 @@ export function AuthorizationNoticeDialog({
           ) : null}
           {error ? <Text style={styles.error}>{error}</Text> : null}
           <View style={styles.actions}>
-            <Pressable accessibilityRole="button" onPress={onDismiss} style={styles.secondary}>
-              <Text style={styles.secondaryText}>稍后处理</Text>
-            </Pressable>
+            <Button variant="outline" onPress={onDismiss}>
+              稍后处理
+            </Button>
             {notice.setupAuthorization ? (
-              <Pressable
+              <Button
+                variant="outline"
                 accessibilityRole="button"
                 disabled={settingUp}
                 onPress={setupPressed}
-                style={styles.secondary}
               >
-                <Text style={styles.secondaryText}>
-                  {settingUp ? "正在打开…" : (notice.setupLabel ?? "打开设置")}
-                </Text>
-              </Pressable>
+                {settingUp ? "正在打开…" : (notice.setupLabel ?? "打开设置")}
+              </Button>
             ) : null}
-            <Pressable
+            <Button
+              variant="default"
               accessibilityRole="button"
               disabled={opening}
               onPress={authorizePressed}
-              style={styles.primary}
             >
-              <Text style={styles.primaryText}>{opening ? "正在打开…" : notice.actionLabel}</Text>
-            </Pressable>
+              {opening ? "正在打开…" : notice.actionLabel}
+            </Button>
             {notice.verifyAuthorization ? (
-              <Pressable
+              <Button
+                variant="secondary"
                 accessibilityRole="button"
                 disabled={verifying}
                 onPress={verifyPressed}
-                style={styles.primary}
               >
-                <Text style={styles.primaryText}>{verifying ? "正在校验…" : "已授权，校验"}</Text>
-              </Pressable>
+                {verifying ? "正在校验…" : "已授权，校验"}
+              </Button>
             ) : null}
           </View>
         </View>
@@ -153,19 +152,4 @@ const styles = StyleSheet.create((theme) => ({
   redirectUri: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
   actions: { flexDirection: "row", gap: theme.spacing[2], justifyContent: "flex-end" },
-  primary: {
-    backgroundColor: theme.colors.accent,
-    borderRadius: theme.borderRadius.md,
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-  },
-  primaryText: { color: theme.colors.accentForeground, fontSize: theme.fontSize.sm },
-  secondary: {
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-  },
-  secondaryText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
 }));

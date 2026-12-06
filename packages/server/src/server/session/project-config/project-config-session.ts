@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { resolve, sep } from "path";
 import type pino from "pino";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
@@ -52,7 +52,7 @@ export class ProjectConfigSession {
       return;
     }
 
-    const repoRoot = this.resolveProjectPath(project);
+    const repoRoot = await this.resolveProjectPath(project);
     const result = await readProjectConfigForProject({
       paseoHome: this.paseoHome,
       project,
@@ -104,7 +104,7 @@ export class ProjectConfigSession {
       return;
     }
 
-    const repoRoot = this.resolveProjectPath(project);
+    const repoRoot = await this.resolveProjectPath(project);
     this.logger.debug(
       {
         projectId: project.projectId,
@@ -147,7 +147,7 @@ export class ProjectConfigSession {
         this.emitProjectConfigWriteFailure(msg, { code: "project_not_found" }, repoRoot);
         return;
       }
-      responseRoot = this.resolveProjectPath(updatedProject);
+      responseRoot = await this.resolveProjectPath(updatedProject);
     }
 
     this.logger.debug(
@@ -187,8 +187,8 @@ export class ProjectConfigSession {
     });
   }
 
-  private resolveProjectPath(project: PersistedProjectRecord): string {
-    ensureManagedProjectStorageRoot(this.paseoHome, project.projectId);
+  private async resolveProjectPath(project: PersistedProjectRecord): Promise<string> {
+    await ensureManagedProjectStorageRoot(this.paseoHome, project.projectId);
     return resolveProjectPath({ paseoHome: this.paseoHome, project });
   }
 
@@ -218,17 +218,17 @@ export class ProjectConfigSession {
       return project && project.archivedAt === null ? project : null;
     }
 
-    const requestedRoot = canonicalizeConfigRoot(msg.repoRoot);
+    const requestedRoot = await canonicalizeConfigRoot(msg.repoRoot);
     const projects = await this.projectRegistry.list();
     for (const project of projects) {
       if (project.archivedAt !== null) {
         continue;
       }
-      const projectPath = canonicalizeConfigRoot(
+      const projectPath = await canonicalizeConfigRoot(
         resolveProjectPath({ paseoHome: this.paseoHome, project }),
       );
       const projectDirectory =
-        project.rootPath === null ? null : canonicalizeConfigRoot(project.rootPath);
+        project.rootPath === null ? null : await canonicalizeConfigRoot(project.rootPath);
       if (requestedRoot === projectPath || requestedRoot === projectDirectory) {
         return project;
       }
@@ -237,10 +237,10 @@ export class ProjectConfigSession {
   }
 }
 
-function canonicalizeConfigRoot(repoRoot: string): string {
+async function canonicalizeConfigRoot(repoRoot: string): Promise<string> {
   const resolved = resolve(repoRoot);
   try {
-    return stripTrailingPathSeparators(realpathSync(resolved));
+    return stripTrailingPathSeparators(await realpath(resolved));
   } catch {
     return stripTrailingPathSeparators(resolved);
   }

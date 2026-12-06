@@ -23,7 +23,9 @@ interface WaitEvent {
 }
 function passiveWaitReason(agent: WaitAgent): "provider" | "queue" | null {
   const pending = agent.pendingForegroundTurn;
-  const waitingForStart = Boolean(pending && pending.start.status === "pending" && !pending.settled);
+  const waitingForStart = Boolean(
+    pending && pending.start.status === "pending" && !pending.settled,
+  );
   switch (agent.lifecycle) {
     case "running":
       return waitingForStart || agent.activeTurnId ? "provider" : "queue";

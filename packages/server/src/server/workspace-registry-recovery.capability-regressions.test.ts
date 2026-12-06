@@ -86,7 +86,7 @@ describe("empty workspace registry recovery", () => {
         archivedAt: null,
       }),
     ]);
-    expect(await workspaceRegistry.list()).toEqual([
+    expect(await workspaceRegistry.listActive()).toEqual([
       expect.objectContaining({
         workspaceId: "wks_preserved",
         cwd,
@@ -141,6 +141,6 @@ describe("empty workspace registry recovery", () => {
     });
 
     expect(await projectRegistry.list()).toEqual([]);
-    expect(await workspaceRegistry.list()).toEqual([]);
+    expect(await workspaceRegistry.listActive()).toEqual([]);
   });
 });

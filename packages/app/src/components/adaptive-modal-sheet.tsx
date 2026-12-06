@@ -1,5 +1,5 @@
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -24,6 +24,7 @@ import {
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
 import { ScrollView } from "@/components/ui/scroll-view";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
@@ -693,7 +694,34 @@ function CompactSheetBody({
   );
 }
 
-export function AdaptiveModalSheet({
+export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
+  const panelActive = useRetainedPanelActive();
+  const { visible, onClose, onDismiss } = props;
+  const dismissalPending = useRef(false);
+
+  const finishDismissal = useCallback(() => {
+    if (!dismissalPending.current) return;
+    dismissalPending.current = false;
+    onDismiss?.();
+  }, [onDismiss]);
+
+  useLayoutEffect(() => {
+    if (!isWeb) return;
+    if (visible) dismissalPending.current = true;
+    if (panelActive) return;
+
+    // Complete dismissal in the commit that removes the portal, including a running exit.
+    if (visible) onClose();
+    finishDismissal();
+  }, [panelActive, visible, onClose, finishDismissal]);
+
+  // A portal escapes its hidden panel. Remove it before the retained chat freezes.
+  return !isWeb || panelActive ? (
+    <AdaptiveModalSheetPresentation {...props} onDismiss={isWeb ? finishDismissal : onDismiss} />
+  ) : null;
+}
+
+function AdaptiveModalSheetPresentation({
   header,
   showCloseButton = true,
   visible,

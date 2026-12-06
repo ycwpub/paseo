@@ -77,12 +77,16 @@ baseline `f8691c480fa52464e636fd61be9b5b6afc6bd5e7`.
 The overlay migration exposed 264 legacy conflict-bearing paths. On 2026-12-03, the repository
 owner explicitly authorized continuing at the existing 273-path debt and deferring consolidated
 cleanup. On 2026-12-05, after merging main (`f8691c480`) into `feature_paseo`, the owner authorized
-freezing the debt at 358 conflict-bearing paths and deferring consolidated cleanup. The checker
-therefore uses 358 as the temporary hard non-growth ceiling while continuing to report the
-100-file target. This exception admits only the existing debt; new upstream-owned paths must still
-be offset by extraction or restoration. Reduce the ceiling toward 273, then 100, as that debt is
-repaid. Remove the temporary ceiling once the branch reaches the 100-file target. All pre-commit
-checks remain enabled.
+freezing the debt at 358 conflict-bearing paths and deferring consolidated cleanup. On 2026-12-06,
+the owner authorized the two verified UI gap fixes and raised the frozen ceiling to 360.
+The added debt is `packages/app/src/components/adaptive-modal-sheet.tsx` (retained-panel portal
+dismissal) and `packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx` (wheel hook
+integration). Consolidated cleanup must repay those two shared-file additions.
+The checker uses 360 as the temporary hard non-growth ceiling while continuing to report the
+100-file target. This exception admits only the recorded debt; further upstream-owned paths must
+be offset by extraction or restoration. Reduce the ceiling toward 358, 273, then 100, as that debt
+is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
+All pre-commit checks remain enabled.
 
 - Put most business implementation, state, tests, and documentation for a branch feature in new
   feature-owned files.
@@ -127,6 +131,16 @@ node scripts/check-upstream-file-budget.mjs \
 ```
 
 ## Feature inventory
+
+### Workspace wheel scrolling and retained sheet dismissal
+
+Overflowing desktop workspace tabs accept ordinary vertical mouse-wheel panning on web.
+Horizontal gestures, Shift-wheel, Ctrl-wheel zoom, and native scrolling keep their platform
+behavior. A sheet owned by a retained web panel removes its portal when that panel becomes
+inactive, completes a pending dismissal once, and can reopen after returning from Settings.
+Integration points: `workspace-desktop-tabs-row.tsx`, the platform-specific
+`workspace-tabs-wheel-scroll` hook, and `adaptive-modal-sheet.tsx`. Regression coverage lives
+beside the wheel hook and in `adaptive-modal-sheet.capability-regressions.browser.test.tsx`.
 
 | Feature                       | Preserved behavior and ownership                                                                                                                                                                                                                                                                                                                                                                                                                        | Rebase verification                                                                                                                                                                                        |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

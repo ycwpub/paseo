@@ -106,9 +106,35 @@ the owner authorized the two verified UI gap fixes and raised the frozen ceiling
 The added debt is `packages/app/src/components/adaptive-modal-sheet.tsx` (retained-panel portal
 dismissal) and `packages/app/src/screens/workspace/workspace-desktop-tabs-row.tsx` (wheel hook
 integration). Consolidated cleanup must repay those two shared-file additions.
-The checker uses 360 as the temporary hard non-growth ceiling while continuing to report the
+Later on 2026-12-06, the owner explicitly authorized freezing the ceiling at 381 to retain the
+verified feature-matrix repairs. The additional 21 upstream-owned paths are recorded below and
+must be repaid through consolidated extraction or restoration:
+
+- `packages/app/src/add-project-flow/clone-tab.tsx`
+- `packages/app/src/add-project-flow/existing-tab.tsx`
+- `packages/app/src/add-project-flow/location-field.tsx`
+- `packages/app/src/add-project-flow/new-folder-tab.tsx`
+- `packages/app/src/add-project-flow/options.ts`
+- `packages/app/src/agent-controls/labels.test.ts`
+- `packages/app/src/agent-controls/labels.ts`
+- `packages/app/src/agent-profiles/internal/profile-form-model.ts`
+- `packages/app/src/agent-profiles/settings/agent-profile-form-fields.tsx`
+- `packages/app/src/agent-stream/chat-outline/geometry.ts`
+- `packages/app/src/components/ui/isolated-bottom-sheet-modal/visibility-tracker.test.ts`
+- `packages/app/src/components/ui/isolated-bottom-sheet-modal/visibility-tracker.ts`
+- `packages/app/src/composer/agent-controls/control-items.tsx`
+- `packages/app/src/composer/agent-controls/mode-control.tsx`
+- `packages/app/src/contexts/session-notifications.ts`
+- `packages/app/src/screens/workspace/workspace-route-state-views.tsx`
+- `packages/app/src/screens/workspace/workspace-route-state.test.ts`
+- `packages/app/src/sidebar-selection/internal/archive-selected.test.ts`
+- `packages/app/src/sidebar-selection/internal/archive-selected.ts`
+- `packages/protocol/package.json`
+- `packages/server/src/server/owned-subscriptions.e2e.test.ts`
+
+The checker uses 381 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
-be offset by extraction or restoration. Reduce the ceiling toward 358, 273, then 100, as that debt
+be offset by extraction or restoration. Reduce the ceiling toward 360, 358, 273, then 100, as that debt
 is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
 All pre-commit checks remain enabled.
 

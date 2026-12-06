@@ -204,14 +204,18 @@ test("configures extracted message values, switches matchers, and saves both lis
   await page.getByRole("button", { name: "取值方式 (消息正文)", exact: true }).click();
   await page.getByRole("button", { name: "原始消息字段", exact: true }).click();
   await expect.element(page.getByText("取值路径", { exact: true })).toBeVisible();
-  await expect.element(page.getByPlaceholder("例如：content.text")).toHaveValue("content");
+  await expect
+    .element(page.getByPlaceholder("例如：message.content、message_content.text 或 message_text"))
+    .toHaveValue("message_content");
   await expect.element(page.getByText(/字段缺失或不是字符串时不命中/u)).toBeVisible();
-  await page.getByPlaceholder("例如：content.text").fill(" body.content.text ");
+  await page
+    .getByPlaceholder("例如：message.content、message_content.text 或 message_text")
+    .fill(" message_content.title ");
   await page.getByRole("button", { name: "匹配方式 (正则表达式)", exact: true }).click();
   await page.getByRole("button", { name: "完全相等", exact: true }).click();
   await expect
-    .element(page.getByPlaceholder("例如：content.text"))
-    .toHaveValue(" body.content.text ");
+    .element(page.getByPlaceholder("例如：message.content、message_content.text 或 message_text"))
+    .toHaveValue(" message_content.title ");
   await page.getByPlaceholder("输入要匹配的文本").fill("目标字符串");
 
   await page.getByRole("button", { name: "添加规则", exact: true }).nth(1).click();
@@ -219,7 +223,11 @@ test("configures extracted message values, switches matchers, and saves both lis
   await page.getByRole("button", { name: "包含", exact: true }).click();
   await page.getByRole("button", { name: "取值方式 (消息正文)", exact: true }).click();
   await page.getByRole("button", { name: "原始消息字段", exact: true }).click();
-  await expect.element(page.getByPlaceholder("例如：content.text").nth(1)).toHaveValue("content");
+  await expect
+    .element(
+      page.getByPlaceholder("例如：message.content、message_content.text 或 message_text").nth(1),
+    )
+    .toHaveValue("message_content");
   await page.getByPlaceholder("输入要匹配的文本").nth(1).fill("blocked");
   await page.getByRole("button", { name: "Save Scope", exact: true }).click();
 
@@ -228,23 +236,23 @@ test("configures extracted message values, switches matchers, and saves both lis
       {
         type: "equals",
         value: "目标字符串",
-        input: { type: "raw_message", path: "body.content.text" },
+        input: { type: "raw_message", path: "message_content.title" },
       },
     ],
     messageDenylist: [
       {
         type: "contains",
         value: "blocked",
-        input: { type: "raw_message", path: "content" },
+        input: { type: "raw_message", path: "message_content" },
       },
     ],
   });
   expect(
     LarkGroupMessageProcessorCreateInputSchema.parse(savedPayload()).messageAllowlist?.[0],
   ).toMatchObject({
-    input: { type: "raw_message", path: "body.content.text" },
+    input: { type: "raw_message", path: "message_content.title" },
   });
-  await page.screenshot({ path: "/tmp/paseo-message-rule-input.png", fullPage: true });
+  await page.screenshot({ path: "/tmp/paseo-message-path-prefix-input.png", fullPage: true });
 });
 
 test("keeps legacy lists absent on save until the user explicitly enables a list", async () => {

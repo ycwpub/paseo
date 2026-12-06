@@ -2,6 +2,7 @@ import { z } from "zod";
 import { LarkMessageRuleInputSchema } from "./message-rule-input.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import { LarkChannelTargetSchema } from "./types.js";
+import { LarkPromptSettingsShape } from "./prompt-variables.js";
 
 const LarkSubstituteUserRuleSchema = z.object({
   id: z.string().min(1),
@@ -266,6 +267,7 @@ export const LarkSubstituteModeSchema = z.object({
   groupScan: LarkSubstituteGroupScanSchema.optional(),
   disclosure: LarkSubstituteDisclosureSchema,
   customPrompt: z.string().max(10_000).default(DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT),
+  ...LarkPromptSettingsShape,
   // Optional for older callers and persisted modes; runtime consumers fall back to ten rounds.
   maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),
   delaySeconds: z.number().int().min(0).max(3_600).default(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS),

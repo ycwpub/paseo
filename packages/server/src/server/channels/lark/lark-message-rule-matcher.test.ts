@@ -43,7 +43,7 @@ describe("evaluateLarkMessageRules", () => {
     const rule = {
       id: "python",
       type: "python" as const,
-      input: { type: "raw_message" as const, path: "content.text" },
+      input: { type: "raw_message" as const, path: "message.content.text" },
       script:
         "result = value == 'order=ots_123' and message_text == '线上支付失败排查' and message_content['text'] == value",
     };
@@ -57,7 +57,7 @@ describe("evaluateLarkMessageRules", () => {
   });
 
   const rawMessage = { content: JSON.stringify({ text: "order=ots_123" }) };
-  const input = { type: "raw_message" as const, path: "content.text" };
+  const input = { type: "raw_message" as const, path: "message.content.text" };
   const fieldRules: LarkSubstituteMessageRule[] = [
     { id: "regex", type: "regex", pattern: "^order=ots_\\d+$", input },
     { id: "equals", type: "equals", value: "order=ots_123", input },
@@ -79,6 +79,44 @@ describe("evaluateLarkMessageRules", () => {
       });
     }
   });
+
+  test.each(fieldRules)(
+    "matches $type using message_content.text for event and API messages",
+    async (rule) => {
+      for (const raw of [rawMessage, { body: { content: rawMessage.content } }]) {
+        expect(
+          (
+            await evaluateLarkMessageRules(
+              [{ ...rule, input: { type: "raw_message", path: "message_content.text" } }],
+              [],
+              text,
+              undefined,
+              raw,
+            )
+          ).staticAllow,
+        ).toBe(true);
+      }
+    },
+  );
+
+  test.each(["content.text", "body.content.text", "$.content.text"])(
+    "does not match unsupported root %s",
+    async (path) => {
+      for (const rule of fieldRules) {
+        expect(
+          (
+            await evaluateLarkMessageRules(
+              [{ ...rule, input: { type: "raw_message", path } }],
+              [],
+              text,
+              undefined,
+              { ...rawMessage, body: { content: rawMessage.content } },
+            )
+          ).staticAllow,
+        ).toBe(false);
+      }
+    },
+  );
 
   test("does not match missing or non-string fields, including Python", async () => {
     const python = vi.fn(() => true);

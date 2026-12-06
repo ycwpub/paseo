@@ -60,6 +60,8 @@ import { useLarkSubstituteModes } from "./use-lark-substitute-modes";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
+import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
+import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 
 const EMPTY_USERS: LarkDirectoryUser[] = [];
 const EMPTY_CHATS: LarkDirectoryChat[] = [];
@@ -145,6 +147,9 @@ function useSubstituteModeForm(
   bots: LarkChannelBotStatus[],
 ) {
   const [form, setForm] = useState(() => createSubstituteModeFormState(mode, bots));
+  const setPromptSettings = useCallback((settings: LarkPromptSettings) => {
+    setForm((current) => ({ ...current, ...settings }));
+  }, []);
   const updateField = useCallback(
     <K extends keyof LarkSubstituteModeFormState>(
       field: K,
@@ -294,6 +299,7 @@ function useSubstituteModeForm(
   const setCwd = useCallback((value: string) => updateField("cwd", value), [updateField]);
   return {
     form,
+    setPromptSettings,
     setName,
     setEnabled,
     setBotId,
@@ -669,6 +675,12 @@ export function LarkSubstituteModeEditor({
               multiline
             />
           </Field>
+          <LarkPromptSettingsFields
+            serverId={serverId}
+            settings={form}
+            onChange={controller.setPromptSettings}
+            disabled={isSaving || modes.isMutating}
+          />
           <Field
             label="机器人最大对话轮次"
             hint="本机器人每次自动回复计一轮，达到上限后停止；新真人消息可开启新对话。"
@@ -693,7 +705,7 @@ export function LarkSubstituteModeEditor({
           <View style={styles.inlineFields}>
             <Field
               label="私聊获取前文消息数"
-              hint="以等待窗口内最后一条消息为问题，补充读取此前消息。"
+              hint="仅用于显式 {{context}}，以等待窗口内最后一条消息为问题读取此前消息。"
             >
               <FormTextInput
                 value={form.privatePreviousMessageCount}

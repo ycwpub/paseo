@@ -124,10 +124,8 @@ import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
-import {
-  createWorkspaceScriptsService,
-  type WorkspaceScriptsService,
-} from "./session/workspace-scripts/workspace-scripts-service.js";
+import type { WorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
+import { createWorkspaceScriptsServiceWithActivity as createWorkspaceScriptsService } from "./workspace-script-activity.js";
 import type { BytedcliLarkAuthService } from "./bytedcli-lark-auth-service.js";
 import { toWireDaemonConfig, type DaemonConfigStore } from "./daemon-config-store.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
@@ -325,10 +323,8 @@ import {
   createGitMutationService,
   type GitMutationService,
 } from "./session/git-mutation/git-mutation-service.js";
-import {
-  createWorkspaceProvisioningService,
-  type WorkspaceProvisioningService,
-} from "./session/workspace-provisioning/workspace-provisioning-service.js";
+import { type WorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
+import { createWorkspaceProvisioningServiceWithActivity as createWorkspaceProvisioningService } from "./workspace-import-activity.js";
 import {
   createWorkspaceRecoveryService,
   type WorkspaceRecoveryService,
@@ -1288,6 +1284,8 @@ export class Session {
     });
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceProvisioning = createWorkspaceProvisioningService({
+      runWorkspaceActivity: (workspaceId, run) =>
+        this.agentManager.withWorkspaceActivity(workspaceId, run),
       unarchiveWorkspaceAgents: (request) =>
         unarchiveWorkspaceAgents({
           ...request,

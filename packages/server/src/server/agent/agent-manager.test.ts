@@ -14,6 +14,7 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
+import { WorkspaceActivityOperations } from "../workspace-activity-operations.js";
 import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 import { toAgentPayload } from "./agent-projections.js";
 import { projectTimelineRows } from "./timeline-projection.js";
@@ -7650,6 +7651,48 @@ test("unarchiveSnapshot unarchives native provider storage before clearing archi
   expect(stored?.archivedAt).toBeNull();
   expect(stored?.workspaceId).toBe("ws-restored");
   expect(stored?.labels).toEqual({ retained: "yes", source: "reimport" });
+});
+
+test("unarchiveSnapshot migration holds target workspace activity during native restore", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-restore-activity-"));
+  try {
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new NativeArchiveRecordingClient();
+    const activity = new WorkspaceActivityOperations();
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+      runWorkspaceActivity: activity.run.bind(activity),
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "old",
+    });
+    await manager.archiveAgent(agent.id);
+    const started = deferred<void>();
+    const release = deferred<void>();
+    client.readArchivedAtDuringUnarchive = async () => {
+      started.resolve();
+      await release.promise;
+      return (await storage.get(agent.id))?.archivedAt;
+    };
+    const restoring = manager.unarchiveSnapshot(agent.id, { workspaceId: "target" });
+    await started.promise;
+    let archived = false;
+    await activity.autoArchive(
+      "target",
+      async () => {
+        archived = true;
+      },
+      async () => {},
+    );
+    expect(archived).toBe(false);
+    release.resolve();
+    expect(await restoring).toBe(true);
+    expect(await storage.get(agent.id)).toMatchObject({ workspaceId: "target", archivedAt: null });
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("unarchiveSnapshotByHandle unarchives native provider storage for the matched snapshot", async () => {

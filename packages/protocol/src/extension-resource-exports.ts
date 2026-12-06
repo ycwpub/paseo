@@ -1,4 +1,10 @@
 export {
+  LARK_PROMPT_BUILTIN_NAMES,
+  LarkPromptVariableSchema,
+  LarkPromptVariablesSchema,
+  type LarkPromptVariable,
+} from "./channel/lark/prompt-variables.js";
+export {
   LarkMessageRuleInputSchema,
   resolveLarkMessageRuleInput,
   type LarkMessageRuleInput,

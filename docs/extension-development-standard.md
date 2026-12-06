@@ -422,6 +422,28 @@ left only in logs.
 Listener, scan, and retry Agents and newly created workspaces are foreground by default, so the
 selected Project shows them without background discovery. Existing workspace visibility and
 historical background Agent flags remain unchanged.
+On successful completion or policy skip, `autoArchiveAgent` also archives a directory workspace
+created by that task. Explicitly bound workspaces, pinned workspaces, workspaces with other live or
+stored Agents, terminals, running scripts/services, or browser proxy leases remain active.
+`lark-task-workspace-archive.ts` checks membership and delegates to the existing workspace archive
+entry; `lark-task-workspace-resources.ts` checks runtime resources. Bootstrap injects the existing
+registry, Agent storage, resource stores, and archive entry. `ProjectBrowserProxyLeases.hasWorkspace`
+includes both active leases and pending opens.
+`workspace-activity-operations.ts` makes automatic archive yield to pending user activity and
+recover the workspace before late activity proceeds. Terminal activity wraps network preparation
+and plugin hooks as well as launch. `workspace-import-activity.ts` protects the entire import
+placement/restore/load/rollback operation; Agent snapshot migration protects its target workspace
+before native restore. Stored membership is rechecked before teardown, including imported Agents
+which have not opened a live runtime. Preserve these integrations in bootstrap, session, Agent
+manager, workspace registry, script activity, and browser leases when rebasing. The activity and
+import helper tests plus native snapshot restore regressions cover those boundaries.
+`lark-group-task-result.ts` supplies a task-ID-bound final result contract and strips it before
+delivery. Preflight rejection, missing closure evidence, and missing/invalid results are processing
+failures even if a reply was sent; permission/question checkpoints remain running. Substitute
+session reuse and archival are unchanged. Rebase validation: the sibling helper tests,
+`lark-group-task-lifecycle.capability-regressions.test.ts`, the existing channel-service test, and
+`lark-task-workspace-archive.e2e.test.ts` (isolated daemon, persisted archive, active listing and
+archived transcript; Feishu delivery boundary replaced locally).
 Processors reuse the substitute audience rule groups, question allow/deny policies, and active
 time ranges. Group and user blacklists take precedence; configured audience whitelists must
 match both conversation and sender rules. New processors start with an explicit empty audience
@@ -434,6 +456,14 @@ original Feishu message object as JSON, and `{{message_text}}` contains normaliz
 chat, sender, context, processor-name, and Project variables are available; built-in values take
 precedence. Unknown variables fail visibly without creating an Agent. Listener, scan, and retry
 retain original message payloads, and retries retain the source chat when an API payload omits it.
+Substitute and group replies share optional current-message and invocation-context display switches,
+both enabled by default, and regex/Python string extraction variables. Internal invocation binding
+is always retained. Neither reply path automatically injects `lark_substitute_message_context`;
+surrounding context is available through explicit template references. Shared protocol
+`channel/lark/prompt-variables.ts`, server `lark-prompt-variables.ts`, and app
+`lark-prompt-settings-*` own the settings and extraction. `larkPromptSettings` gates only the new
+editor controls. The exact variable and failure contract is documented in
+[Lark group message processors](product-extensions/lark-group-message-processors.md).
 Python matching shares original `message` and decoded `message_content` dicts plus normalized
 `message_text` across message, user, and conversation rules; `value` retains each rule's target,
 including the existing `input` field extraction for message rules. The script contract is documented
@@ -588,7 +618,7 @@ for platform support, settings, and limits.
 
 | Lark group directory scan | The contact directory can scan one selected group for one to seven days, or an explicit local start/end time range, using only the configured bot identity. It expands every discovered `thread_id`, reads topic replies, deduplicates messages, and filters replies to the requested window before extracting human `ou_` senders, visible names, and each sender's latest message. Scanning returns candidates without mutating the local directory; the user selects which candidates to add. Existing contacts are marked and cannot be selected again. The flow never expands application contact visibility, requests new scopes, resolves users through Contact APIs, or sends messages. Reminder recipients are selected only from this local directory; the reminder form does not perform email lookup. | Optional protocol feature/RPC, bot chat-and-thread history directory service and pure sender collector, main Lark Session routing, client RPC, contact-directory candidate/selection form, local-only reminder picker, and focused security/regression tests. |
 | Lark private relay groups | 私聊替身群以双方真实姓名去除首尾空白后按 JavaScript 默认字典序排序，命名为“替身-用户A名-用户B名”，角色互换保持同名。群名最多 100 个完整 Unicode 字符，保留前缀及双方姓名；搜索关键词最多 64 个完整 Unicode 字符。保留带当前群名的本地映射复用；旧缓存或姓名变化重新搜索，精确核对同名且仅含双方真人用户，匹配后复用并确认机器人已入群，没有匹配群才新建。查询或入群失败不创建新群；同一域名及应用下同名同一对用户的并发请求合并，不同姓名或用户独立执行。 | `lark-substitute-relay-chat-name.ts`、`lark-substitute-private-poller.ts`、`lark-substitute-private-relay-store.ts`、`lark-substitute-relay-chat.ts` 和 Lark client adapter 接线；命名、private poller 与 adapter transport 回归。 |
-| Lark invocation history | Every delivered Lark prompt carries an immutable receiving-bot and source-history-bot binding. Local substitute relays retain their original bot, topic and root. Topic context includes bot answers and exposes failed or truncated reads. A generated Skill uses the local read-only `paseo lark history` entry for bounded index, full message, quote and attachment reads; no shared CLI bot default or credentials enter the prompt. Attribution travels in each send's run options, not stale Agent labels. | Owned `channels/lark/lark-invocation-context.ts`, `lark-event-history-prompt.ts`, `lark-invocation-history.ts`, `lark-history-command.ts`, `lark-history-transport.ts`, `lark-history-skill.ts`, and CLI `commands/lark/history.ts`. Shared wiring: `lark-channel-service.ts`, `lark-message-format.ts`, `extension-exports.ts`, CLI `cli.ts`, and the transport adapter's newest-first list option. Regressions: `lark-conversation-context.capability-regressions.test.ts`, `lark-history-command.test.ts`, `lark-invocation-history.test.ts`, CLI `history.capability-regressions.test.ts`, and existing channel/format tests. |
+| Lark invocation history | Every Lark delivery retains an immutable receiving-bot and source-history-bot binding on the server. Prompt display defaults on and is independently configurable for substitute and group-processor replies. Local substitute relays retain their original bot, topic and root. Topic context includes bot answers and exposes failed or truncated reads when automatic current-message content is enabled. A generated Skill uses the local read-only `paseo lark history` entry for bounded index, full message, quote and attachment reads; no shared CLI bot default or credentials enter the prompt. Attribution travels in each send's run options, not stale Agent labels. | Owned `channels/lark/lark-invocation-context.ts`, `lark-event-history-prompt.ts`, `lark-invocation-history.ts`, `lark-history-command.ts`, `lark-history-transport.ts`, `lark-history-skill.ts`, and CLI `commands/lark/history.ts`. Shared wiring: `lark-channel-service.ts`, `lark-message-format.ts`, `extension-exports.ts`, CLI `cli.ts`, and the transport adapter's newest-first list option. Regressions: `lark-conversation-context.capability-regressions.test.ts`, `lark-history-command.test.ts`, `lark-invocation-history.test.ts`, CLI `history.capability-regressions.test.ts`, and existing channel/format tests. |
 
 | Feature                                 | Preserved Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Owned Implementation and Critical Wiring                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -628,7 +658,10 @@ for platform support, settings, and limits.
 JSON 字符串解析在公共取值模块中实现；缺失字段或非字符串不命中，提取值保持原样。
 白名单与黑名单使用同一取值逻辑，切换非 AI 匹配方式保留路径。界面和保存入口通过
 `larkMessageRuleInput` 检测宿主能力，旧宿主须更新后才能使用原始字段取值。
-切换到“原始消息字段”时，取值路径默认填入 `content`；已有配置的自定义路径保持原值。
+切换到“原始消息字段”时，取值路径默认填入 `message_content`，读取完整原始
+content 字符串；支持的变量路径见
+[群消息自动处理](product-extensions/lark-group-message-processors.md)。界面示例、预设、
+表单校验与公共解析器使用同一变量前缀，不接受 `content.text` 等无前缀路径。
 
 接线点：协议 `channel/lark/message-rule-input.ts`、消息规则 schema 和公共导出、
 daemon 两条 matcher 调用链、app `lark-message-rule-input-field.tsx`、名单编辑器及

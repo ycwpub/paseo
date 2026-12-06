@@ -45,7 +45,7 @@ describe.each([
       id: "field",
       type: "equals",
       value: "研发",
-      input: { type: "raw_message", path: "content.text" },
+      input: { type: "raw_message", path: "message.content.text" },
     };
     const parsed = schema.parse({
       ...input,

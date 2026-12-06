@@ -50,6 +50,8 @@ import {
 } from "./lark-group-message-processor-rules-fields";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
+import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
+import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -162,6 +164,9 @@ export function LarkGroupMessageProcessorEditor({
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const { projects } = useProjects();
   const [form, setForm] = useState(() => formFromProcessor(processor, bots));
+  const updatePromptSettings = useCallback((settings: LarkPromptSettings) => {
+    setForm((current) => ({ ...current, ...settings }));
+  }, []);
   const [projectMode, setProjectMode] = useState<LarkProjectBindingMode>(
     processor ? "existing" : "create",
   );
@@ -467,6 +472,7 @@ export function LarkGroupMessageProcessorEditor({
         <View style={styles.inlineFields}>
           <ProcessorTextField
             label="前文消息数量"
+            hint="仅用于显式 {{context}}，不会自动附加周边历史消息。"
             field="previousMessageCount"
             value={form.previousMessageCount}
             update={updateText}
@@ -474,6 +480,7 @@ export function LarkGroupMessageProcessorEditor({
           />
           <ProcessorTextField
             label="后文消息数量"
+            hint="仅用于显式 {{context}}，不会自动附加周边历史消息。"
             field="followingMessageCount"
             value={form.followingMessageCount}
             update={updateText}
@@ -504,6 +511,12 @@ export function LarkGroupMessageProcessorEditor({
           value={form.maxBotDialogueRounds}
           update={updateText}
           keyboardType="number-pad"
+        />
+        <LarkPromptSettingsFields
+          serverId={serverId}
+          settings={form}
+          onChange={updatePromptSettings}
+          disabled={processors.isMutating}
         />
         <LarkGroupMessageProcessorPromptHelp />
         {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}

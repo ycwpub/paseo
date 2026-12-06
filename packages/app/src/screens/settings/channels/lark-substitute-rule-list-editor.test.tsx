@@ -197,7 +197,7 @@ describe("Lark substitute rule list editors", () => {
             id: "field",
             type: "regex",
             pattern: "ots",
-            input: { type: "raw_message", path: "content.text" },
+            input: { type: "raw_message", path: "message.content.text" },
           },
         ]}
         onChange={onChange}
@@ -207,25 +207,27 @@ describe("Lark substitute rule list editors", () => {
       "value",
       "raw_message",
     );
-    expect(screen.getByPlaceholderText("例如：content.text")).toHaveProperty(
-      "value",
-      "content.text",
-    );
+    expect(
+      screen.getByPlaceholderText("例如：message.content、message_content.text 或 message_text"),
+    ).toHaveProperty("value", "message.content.text");
     fireEvent.change(screen.getByRole("combobox", { name: "匹配方式" }), {
       target: { value: "equals" },
     });
     expect(onChange).toHaveBeenLastCalledWith([
       expect.objectContaining({
         type: "equals",
-        input: { type: "raw_message", path: "content.text" },
+        input: { type: "raw_message", path: "message.content.text" },
       }),
     ]);
-    fireEvent.change(screen.getByPlaceholderText("例如：content.text"), {
-      target: { value: "message_id" },
-    });
+    fireEvent.change(
+      screen.getByPlaceholderText("例如：message.content、message_content.text 或 message_text"),
+      {
+        target: { value: "message.message_id" },
+      },
+    );
     expect(onChange).toHaveBeenLastCalledWith([
       expect.objectContaining({
-        input: { type: "raw_message", path: "message_id" },
+        input: { type: "raw_message", path: "message.message_id" },
       }),
     ]);
     fireEvent.change(screen.getByRole("combobox", { name: "匹配方式" }), {
@@ -248,7 +250,9 @@ describe("Lark substitute rule list editors", () => {
       "value",
       "message_text",
     );
-    expect(screen.queryByPlaceholderText("例如：content.text")).toBeNull();
+    expect(
+      screen.queryByPlaceholderText("例如：message.content、message_content.text 或 message_text"),
+    ).toBeNull();
     fireEvent.change(screen.getByRole("combobox", { name: "取值方式" }), {
       target: { value: "raw_message" },
     });
@@ -257,7 +261,7 @@ describe("Lark substitute rule list editors", () => {
         id: "body",
         type: "contains",
         value: "支付",
-        input: { type: "raw_message", path: "content" },
+        input: { type: "raw_message", path: "message_content" },
       },
     ]);
   });

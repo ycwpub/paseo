@@ -22,6 +22,8 @@ test("a browser lease is assigned to the daemon-resolved workspace and revoked o
   expect(credentials.issue).not.toHaveBeenCalled();
 
   const lease = await leases.open(first, "active");
+  expect(leases.hasWorkspace("active")).toBe(true);
+  expect(leases.hasWorkspace("other")).toBe(false);
   expect(lease).toEqual({
     projectId: "project-1",
     port: 12345,
@@ -35,6 +37,7 @@ test("a browser lease is assigned to the daemon-resolved workspace and revoked o
   });
   expect(leases.release(other, lease.token)).toBe(false);
   leases.close(first);
+  expect(leases.hasWorkspace("active")).toBe(false);
   expect(credentials.revoke).toHaveBeenCalledWith(lease.token);
   expect(closeConnections).toHaveBeenCalledWith(lease.token);
   expect(leases.release(first, lease.token)).toBe(false);

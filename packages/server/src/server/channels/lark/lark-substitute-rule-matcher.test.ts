@@ -85,7 +85,7 @@ test("matches substitute rules against original fields and honors extracted deny
         id: "a",
         type: "equals",
         value: "om_allowed",
-        input: { type: "raw_message", path: "message_id" },
+        input: { type: "raw_message", path: "message.message_id" },
       },
     ],
   });
@@ -103,7 +103,7 @@ test("matches substitute rules against original fields and honors extracted deny
       id: "d",
       type: "contains",
       value: "allowed",
-      input: { type: "raw_message", path: "message_id" },
+      input: { type: "raw_message", path: "message.message_id" },
     },
   ];
   expect(await matchLarkSubstituteMode(input)).toBeNull();

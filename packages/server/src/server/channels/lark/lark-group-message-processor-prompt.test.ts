@@ -69,18 +69,66 @@ describe("group processor prompt variables", async () => {
       updatedAt: "",
     });
   }
+  test("controls automatic message content and never adds the substitute context block", async () => {
+    const value = processor();
+    value.replyPrompt = "回答";
+    value.includeCurrentMessage = false;
+    const input = {
+      processor: value,
+      event,
+      supplementalEvents: [{ ...event, messageId: "om_before", text: "前文秘密" }],
+      audience: { passes: true, groupAllowRules: [], groupDenyRules: [] },
+      chatName: null,
+      projectVariables: {},
+    };
+    const prompt = await formatLarkGroupMessageProcessorPrompt(input);
+    expect(prompt).not.toContain("原文");
+    expect(prompt).not.toContain("前文秘密");
+    expect(prompt).not.toContain("lark_substitute_message_context");
+    value.includeCurrentMessage = true;
+    const enabled = await formatLarkGroupMessageProcessorPrompt(input);
+    expect(enabled).toContain("原文");
+    expect(enabled).not.toContain("前文秘密");
+    expect(enabled).not.toContain("lark_substitute_message_context");
+  });
+  test("extracts regex fields and Python strings even when automatic current message is off", async () => {
+    const value = processor();
+    value.includeCurrentMessage = false;
+    value.replyPrompt = "{{selected}} / {{python_value}}";
+    value.promptVariables = [
+      {
+        name: "selected",
+        type: "regex",
+        pattern: "原始(.*)",
+        input: { type: "raw_message", path: "custom.key" },
+      },
+      { name: "python_value", type: "python", script: "result = message_content['text']" },
+    ];
+    expect(
+      await formatLarkGroupMessageProcessorPrompt({
+        processor: value,
+        event,
+        supplementalEvents: [],
+        audience: { passes: true, groupAllowRules: [], groupDenyRules: [] },
+        chatName: null,
+        projectVariables: {},
+      }),
+    ).toContain("值 / 原文 {{unknown}}");
+  });
   test("reads managed Project variables and supports exact names and existing snake-case aliases", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "lark-processor-prompt-"));
     homes.push(home);
     expect(
-      await writeProjectConfigForProject({
-        paseoHome: home,
-        project: { projectId: "prj_test", rootPath: null },
-        config: {
-          project: { variables: { "service.owner": "张三", message_text: "不能覆盖正文" } },
-        },
-        expectedRevision: null,
-      }).ok,
+      (
+        await writeProjectConfigForProject({
+          paseoHome: home,
+          project: { projectId: "prj_test", rootPath: null },
+          config: {
+            project: { variables: { "service.owner": "张三", message_text: "不能覆盖正文" } },
+          },
+          expectedRevision: null,
+        })
+      ).ok,
     ).toBe(true);
     const value = processor();
     const variables = await readLarkGroupMessageProcessorProjectVariables({
@@ -93,7 +141,7 @@ describe("group processor prompt variables", async () => {
       service_owner: "张三",
       message_text: "不能覆盖正文",
     });
-    const prompt = formatLarkGroupMessageProcessorPrompt({
+    const prompt = await formatLarkGroupMessageProcessorPrompt({
       processor: value,
       event: { ...event, createTime: 1_797_350_400 },
       supplementalEvents: [],
@@ -111,7 +159,7 @@ describe("group processor prompt variables", async () => {
     value.replyPrompt = "回答";
     value.messageAllowlist = [{ id: "q", type: "ai", description: "支付 <问题>" }];
     value.messageDenylist = [{ id: "d", type: "ai", description: "秘密 & 凭据" }];
-    const prompt = formatLarkGroupMessageProcessorPrompt({
+    const prompt = await formatLarkGroupMessageProcessorPrompt({
       processor: value,
       event,
       supplementalEvents: [],

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { LarkChannelTargetSchema } from "./types.js";
+import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import {
   LarkBotDialogueRoundsSchema,
@@ -117,6 +118,7 @@ export const LarkGroupMessageProcessorSchema = z.object({
   questionDenylist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
   activeTimeRanges: z.array(ProcessorTimeRangeSchema).max(32).optional(),
   replyPrompt: z.string().max(20_000).default(DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT),
+  ...LarkPromptSettingsShape,
   // Optional for older callers and persisted processors; runtime consumers fall back to ten rounds.
   maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),
   autoArchiveAgent: z.boolean().default(true),

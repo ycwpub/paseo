@@ -5150,6 +5150,8 @@ export const ServerInfoStatusPayloadSchema = z
         larkSubstituteModes: z.boolean().optional(),
         // COMPAT(larkMessageRuleInput): added in v0.7.0, remove gate after 2027-06-05.
         larkMessageRuleInput: z.boolean().optional(),
+        // COMPAT(larkPromptSettings): added in v0.19.2, remove gate after 2027-06-06.
+        larkPromptSettings: z.boolean().optional(),
         // COMPAT(larkSubstituteTasks): added in v0.7.0, remove gate after 2027-09-07.
         larkSubstituteTasks: z.boolean().optional(),
         // COMPAT(larkGroupMessageProcessors): added in v0.7.0, remove gate after 2027-10-13.

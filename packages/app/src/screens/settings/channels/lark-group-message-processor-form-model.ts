@@ -3,6 +3,7 @@ import type {
   LarkChannelTarget,
   LarkGroupMessageProcessor,
   LarkGroupMessageProcessorCreateInput,
+  LarkPromptVariable,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import {
@@ -10,6 +11,7 @@ import {
   DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
 } from "@getpaseo/protocol/messages";
 import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
+import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
 import {
   questionRulesToMessageRules,
   validateSubstituteRuleFormLists,
@@ -41,6 +43,9 @@ export interface ProcessorForm extends ProcessorRuleFields {
   previousMessageCount: string;
   followingMessageCount: string;
   replyPrompt: string;
+  includeCurrentMessage: boolean;
+  includeInvocationContext: boolean;
+  promptVariables: LarkPromptVariable[];
   maxBotDialogueRounds: string;
   autoArchiveAgent: boolean;
   cwd: string;
@@ -111,6 +116,9 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     previousMessageCount: "10",
     followingMessageCount: "10",
     replyPrompt: DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
+    includeCurrentMessage: true,
+    includeInvocationContext: true,
+    promptVariables: [],
     maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     autoArchiveAgent: true,
     ...targetFormValues(target),
@@ -139,6 +147,9 @@ function storedProcessorForm(
     previousMessageCount: String(processor.context.previousMessageCount),
     followingMessageCount: String(processor.context.followingMessageCount),
     replyPrompt: processor.replyPrompt,
+    includeCurrentMessage: processor.includeCurrentMessage ?? true,
+    includeInvocationContext: processor.includeInvocationContext ?? true,
+    promptVariables: (processor.promptVariables ?? []).slice(),
     maxBotDialogueRounds: String(
       processor.maxBotDialogueRounds ?? DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
     ),
@@ -208,6 +219,7 @@ export function validateProcessorForm(
     throw new Error("请选择已有 Project");
   }
   validateProcessorRuleFields(form);
+  validateLarkPromptVariables(form.promptVariables);
   toInteger(form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100);
   const scan = {
     enabled: form.scanEnabled,
@@ -245,6 +257,9 @@ export function buildProcessorInput(input: {
     scan: input.scan,
     context: input.context,
     replyPrompt: input.form.replyPrompt,
+    includeCurrentMessage: input.form.includeCurrentMessage,
+    includeInvocationContext: input.form.includeInvocationContext,
+    promptVariables: validateLarkPromptVariables(input.form.promptVariables),
     maxBotDialogueRounds: toInteger(input.form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100),
     autoArchiveAgent: input.form.autoArchiveAgent,
     ...validateProcessorRuleFields(input.form),

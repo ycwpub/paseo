@@ -119,7 +119,7 @@ describe("matchLarkGroupMessageProcessor", () => {
           value: "原始字符串",
           input: {
             type: "raw_message",
-            path: source === "realtime" ? "content.text" : "body.content.text",
+            path: source === "realtime" ? "message.content.text" : "message.body.content.text",
           },
         },
       ];
@@ -140,7 +140,7 @@ describe("matchLarkGroupMessageProcessor", () => {
         id: "a",
         type: "equals",
         value: "om_allowed",
-        input: { type: "raw_message", path: "message_id" },
+        input: { type: "raw_message", path: "message.message_id" },
       },
     ];
     const input = {
@@ -155,7 +155,7 @@ describe("matchLarkGroupMessageProcessor", () => {
         id: "d",
         type: "contains",
         value: "allowed",
-        input: { type: "raw_message", path: "message_id" },
+        input: { type: "raw_message", path: "message.message_id" },
       },
     ];
     expect(await matchLarkGroupMessageProcessor(input)).toBe(false);

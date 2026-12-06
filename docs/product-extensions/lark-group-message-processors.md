@@ -6,6 +6,21 @@
 
 “任务完成后自动归档 Agent”可开关：成功回答或判断无需回答后按开关归档，处理或发送回复失败时保留 Agent。新建替身默认关闭，新建群消息处理器默认开启；已有设置保持原值。
 
+群消息处理器开启此开关时，如果 Workspace 是本次任务新建的独立目录工作区，
+会在 Agent 归档后一起归档 Workspace。明确绑定既有 Workspace 时只归档本次 Agent。
+工作区中存在其他 Agent（包括已归档历史）、终端、运行中的服务、浏览器代理连接，
+或工作区已置顶时，保留 Workspace。资源检查失败时也保留；不删除原项目目录。
+该规则适用于之后执行的任务，不追溯清理已有工作区。替身复用会话继续沿用原归档规则。
+
+置顶、创建会话、终端、服务或浏览器连接与自动归档并发时，优先保留工作区。
+正在创建的资源也会阻止归档；归档中途的新操作会等取消归档和必要的恢复完成后再执行。
+已完成任务的 Agent 继续保留在归档历史中。
+
+群消息任务通过回答末尾与本次任务 ID 绑定的结构化结果判断完成，标记由 Paseo
+剥离后再发送正文。成功发送回复不代表业务闭环完成；预检拒绝、缺少闭环证据、
+仍需补充信息或结果标记缺失/不合法时，任务记为处理失败并保留 Agent 和 Workspace。
+运行时等待权限或问题回答时继续保持运行中。无需回答标记仍按原规则记为跳过。
+
 处理器为实时消息、扫描消息和失败重试新建的 Agent 默认显示在所选 Project 中，新建工作区无需打开“显示后台任务”。绑定既有工作区时保留该工作区的可见性设置。升级前创建的后台任务保留原标记，仍可按 Agent ID 打开；启用自动归档的任务完成后继续按归档规则展示。
 
 用户/群白名单的每个名单有两层：群范围与用户范围都命中才允许处理；多个名单之间满足任意一个即可。用户/群黑名单优先。新处理器的白名单为空时不会处理消息；旧配置未启用名单时继续使用原过滤规则。附加过滤规则保持排除优先、相同字段“或”、不同字段“且”的规则。
@@ -21,7 +36,16 @@ Python 匹配脚本在消息、用户和群范围中均可直接使用：
 | `message_text`    | 归一化后的消息正文，保留空白和换行                                                                                                                  |
 | `value`           | 消息规则为现有“取值方式”选定的字符串，默认正文；用户规则为发送人 `open_id`，群规则为 `chat_id`                                                      |
 
-例如：`result = (message.get("message_type") or message.get("msg_type")) == "interactive" and "结算" in message_text`，或通过 `message_content.get("elements", [])` 检查卡片按钮字段。脚本必须给 `result` 赋布尔值；错误、超时和非布尔结果按不匹配处理。替身与群消息处理器使用相同上下文。原始字段取值沿用现有 `input` 配置，字段缺失或不是字符串时不命中，不会回退到正文。
+例如：`result = (message.get("message_type") or message.get("msg_type")) == "interactive" and "结算" in message_text`，或通过 `message_content.get("elements", [])` 检查卡片按钮字段。脚本必须给 `result` 赋布尔值；错误、超时和非布尔结果按不匹配处理。替身与群消息处理器使用相同上下文。
+
+消息规则切换到“原始消息字段”时，“取值路径”默认填入 `message_content`。
+消息规则和正则提示词变量的路径支持 `message_content`、`message.content`（完整原始 content 字符串）、
+`message_content.text`（解析 content JSON 后的字段）及 `message_text`（归一化正文）。
+其他原始字段以 `message.` 开头，例如 `message.message_id`；嵌套 JSON 与数组下标
+可用于 `message_content.zh_cn.content[0][0].text`。`message_content.` 同时适用于
+实时消息与 API 扫描消息，顶层 content 缺失时读取 body.content。
+不支持 `content.text`、`body.content.text` 或 `$.content.text`；已有这些路径需改为
+相应的变量路径。字段缺失或不是字符串时不命中，不会回退到正文。
 
 替身与群消息处理均可设置“机器人最大对话轮次”，范围为 1–100，默认 10。每次接受机器人来源的自动回复任务计一轮，同一任务重试不重复计数；达到上限时任务标记为跳过。计数按群、消息链和双方机器人身份隔离；没有消息链标识的普通群消息按群和双方身份连续计数。两条入口共享计数，新真人消息可开启新对话，旧真人消息重放不会重置计数。计数保存在当前 daemon 内存中，持续机器人流量不会刷新额度，24 小时无活动后过期；daemon 重启后重新计数。外部机器人由自身宿主管理其计数，本机上限限制本机接受的自动回复任务。
 
@@ -31,17 +55,25 @@ Python 匹配脚本在消息、用户和群范围中均可直接使用：
 
 问题白名单、黑名单由 AI 根据描述进行语义判断，黑名单优先；空问题白名单表示不限制问题类型。生效时间段支持星期、时区和跨午夜；未配置表示全天。实时监听按等待秒数执行，定时扫描按间隔读取配置时间范围内的消息，并排除最近几分钟。各处理器分别扫描和去重，同一处理器不同时运行多次扫描。
 
-AI 过滤提示词与回答提示词都支持变量：
+替身用户提示词与群消息回答提示词均提供“携带当前消息”和“携带 lark_invocation_context”开关，默认开启，两者独立。关闭当前消息会停止自动附加正文、话题/引用历史及附件；模板仍可显式引用消息变量。调用绑定始终在服务端保留，关闭调用上下文展示不改变原群回复来源。
 
-| 变量                                    | 内容                                                                                                                       |
-| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `{{message}}`                           | 飞书原始 message 对象的 JSON；实时消息取事件的 message，扫描与重试取 API 返回的 message                                    |
-| `{{message_text}}`                      | 归一化后的消息正文                                                                                                         |
-| `{{message_id}}`、`{{message_time}}`    | 消息 ID、ISO 时间                                                                                                          |
-| `{{chat_id}}`、`{{chat_name}}`          | 群 ID、群名称                                                                                                              |
-| `{{sender_open_id}}`、`{{sender_name}}` | 发送人的标识、名称                                                                                                         |
-| `{{processor_name}}`、`{{context}}`     | 处理器名称、消息和前后文                                                                                                   |
-| Project 变量                            | Project 配置中的变量名；同时支持既有 snake_case 别名，例如 `service.owner` 可用 `{{service.owner}}` 或 `{{service_owner}}` |
+两条回复链路不再自动附加 `lark_substitute_message_context` 或前后文消息。前后文数量只用于显式引用 `{{context}}` 时的数据读取；群分类策略仍可读取其独立的分类证据。
+
+可新增自定义变量：填写变量名，选择正则匹配或 Python 匹配，并通过 `{{变量名}}` 引用。正则的取值原字段下拉支持 `message_text`、常用原始字段及自定义路径；取第一个捕获组，没有捕获组时取整个匹配。Python 可用上文的消息变量，须将字符串赋给 `result`。变量名不能重复或覆盖内置变量。缺字段、未匹配、非字符串、脚本错误或超时会使任务可见失败，不创建 Agent。正则在可终止的独立线程执行，两种提取的执行期限均为 2 秒；Python 输出上限为 64 KiB，超时后回收进程树。
+
+新版宿主通过 `larkPromptSettings` 声明支持这项增强；旧宿主的编辑页提示升级，保留既有配置编辑能力。
+
+提示词支持以下内置及 Project 变量：
+
+| 变量                                                 | 内容                                                                                                                       |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `{{message}}`                                        | 飞书原始 message 对象的 JSON；实时消息取事件的 message，扫描与重试取 API 返回的 message                                    |
+| `{{message_text}}`                                   | 归一化后的消息正文                                                                                                         |
+| `{{message_id}}`、`{{message_time}}`                 | 消息 ID、ISO 时间                                                                                                          |
+| `{{chat_id}}`、`{{chat_name}}`                       | 群 ID、群名称                                                                                                              |
+| `{{sender_open_id}}`、`{{sender_name}}`              | 发送人的标识、名称                                                                                                         |
+| `{{processor_name}}`、`{{mode_name}}`、`{{context}}` | 处理器/替身名称、显式请求的消息和前后文；不使用旧上下文标签                                                                |
+| Project 变量                                         | Project 配置中的变量名；同时支持既有 snake_case 别名，例如 `service.owner` 可用 `{{service.owner}}` 或 `{{service_owner}}` |
 
 例如：`按 {{service_owner}} 的排查指南回答。原始消息：{{message}}`。
 
@@ -59,4 +91,15 @@ npm exec --no -- vitest run --config vitest.lark-task-message.config.ts --bail=1
 npm exec --no -- vitest run --config vitest.lark-agent-settings.config.ts --bail=1
 ```
 
-上述测试使用独立的主题与 JSX 配置，位于 `e2e/browser/` 并由专用配置显式发现，默认测试配置保持不变。它们验证名单选择、时间设置、保存数据、可见错误、原消息展开和复制，以及两个真实编辑页的权限/智能等级选择、归档开关、保存回显和模型切换。Agent 设置测试隔离宿主查询和保存接口、页头及 OAuth 卡片；完整 app 布局、原生界面及真实飞书投递需要另行验收。
+上述测试使用独立的主题与 JSX 配置，位于 `e2e/browser/` 并由专用配置显式发现，默认测试配置保持不变。它们验证名单选择、时间设置、保存数据、可见错误、原消息展开和复制，以及两个真实编辑页的权限/智能等级选择、归档开关、提示词开关、自定义变量、保存回显和模型切换。Agent 设置测试隔离宿主查询和保存接口、页头及 OAuth 卡片；完整 app 布局、原生界面及真实飞书投递需要另行验收。
+
+任务归档验证使用 `lark-group-task-result.test.ts`、
+`lark-task-workspace-archive.test.ts`、`lark-task-workspace-resources.test.ts`
+及 `lark-group-task-lifecycle.capability-regressions.test.ts`。
+`lark-task-workspace-archive.e2e.test.ts` 启动临时 daemon，验证专属工作区归档、
+共享和失败工作区保留、磁盘归档时间、活动列表及归档后历史读取。
+同时验证并发置顶、创建 Agent、创建终端、尚未完成的 Agent 创建，以及归档已落盘后的置顶。
+`lark-task-workspace-archive-host.test.ts` 验证等待共享 checkout 锁时的新置顶、
+新 Agent、资源创建与手动归档；`workspace-activity-operations.test.ts` 和
+`workspace-script-activity.test.ts` 验证活动协调、恢复失败、过期异步上下文及服务启动前的预留。
+该验证只替换飞书发送边界和模型回答，不向真实群发送测试消息。

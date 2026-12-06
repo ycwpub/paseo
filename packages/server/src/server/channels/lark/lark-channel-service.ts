@@ -151,11 +151,25 @@ import { archiveAgentCommand } from "../../agent/lifecycle-command.js";
 import { LarkGroupMessageProcessorStore } from "./lark-group-message-processor-store.js";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 import {
+  larkGroupTaskResultPrompt,
+  readLarkGroupTaskResult,
+  resolveLarkGroupTaskCompletion,
+} from "./lark-group-task-result.js";
+import {
+  archiveLarkTaskWorkspace,
+  type LarkTaskWorkspaceArchiveHost,
+} from "./lark-task-workspace-archive.js";
+import {
   getLarkGroupMessageProcessorAudience,
   matchLarkGroupMessageProcessor,
   selectLarkGroupMessageProcessorScanChats,
 } from "./lark-group-message-processor-matcher.js";
 import { isLarkMessageActiveTime } from "./lark-message-rule-matcher.js";
+import {
+  buildLarkPromptVariables,
+  renderLarkPromptTemplate,
+  shouldCollectLarkPromptContext,
+} from "./lark-prompt-variables.js";
 import {
   formatLarkGroupMessageProcessorPrompt,
   readLarkGroupMessageProcessorProjectVariables,
@@ -289,6 +303,7 @@ interface PendingRelay {
 
 interface PendingGroupMessageProcessorRelay {
   taskId: string;
+  createdWorkspaceId: string | null;
   processorId: string;
   botId: string;
   chatId: string;
@@ -714,6 +729,7 @@ export class LarkChannelService {
   private initialization: Promise<void> | null = null;
   private readonly transport: LarkChannelTransport;
   private reconnectEventCutoff: number | null = null;
+  private readonly taskWorkspaceArchiveHost?: LarkTaskWorkspaceArchiveHost;
 
   constructor(options: {
     paseoHome?: string;
@@ -730,6 +746,7 @@ export class LarkChannelService {
     reminderService?: LarkReminderService | null;
     directoryService?: LarkDirectoryService | null;
     userOAuthService?: LarkUserOAuthService | null;
+    taskWorkspaceArchiveHost?: LarkTaskWorkspaceArchiveHost;
     incomingMessageObserver?: (
       botId: string,
       event: NormalizedLarkMessageEvent,
@@ -749,6 +766,7 @@ export class LarkChannelService {
     this.reminderService = options.reminderService ?? null;
     this.directoryService = options.directoryService ?? null;
     this.userOAuthService = options.userOAuthService ?? null;
+    this.taskWorkspaceArchiveHost = options.taskWorkspaceArchiveHost;
     this.substituteModeStore = new LarkSubstituteModeStore(this.paseoHome);
     this.substituteTaskStore = new LarkSubstituteTaskStore(
       options.paseoHome ?? path.dirname(path.dirname(options.store.getFilePath())),
@@ -2530,21 +2548,23 @@ export class LarkChannelService {
     await this.groupMessageProcessorTaskStore.markRunning(task.id, new Date().toISOString());
     let supplementalEvents: NormalizedLarkMessageEvent[] = [];
     try {
-      supplementalEvents =
-        processor.context.previousMessageCount === 0 &&
-        processor.context.followingMessageCount === 0
-          ? []
-          : await collectLarkSubstituteMessageContext({
-              latestEvent: event,
-              bufferedEvents: [],
-              limits: {
-                privatePreviousMessageCount: 0,
-                groupPreviousMessageCount: processor.context.previousMessageCount,
-                groupFollowingMessageCount: processor.context.followingMessageCount,
-              },
-              listChatMessages: async (window) =>
-                this.listChatMessages(processor.botId, event.chatId, window),
-            });
+      supplementalEvents = shouldCollectLarkPromptContext(
+        processor.replyPrompt,
+        processor.context.previousMessageCount,
+        processor.context.followingMessageCount,
+      )
+        ? await collectLarkSubstituteMessageContext({
+            latestEvent: event,
+            bufferedEvents: [],
+            limits: {
+              privatePreviousMessageCount: 0,
+              groupPreviousMessageCount: processor.context.previousMessageCount,
+              groupFollowingMessageCount: processor.context.followingMessageCount,
+            },
+            listChatMessages: async (window) =>
+              this.listChatMessages(processor.botId, event.chatId, window),
+          })
+        : [];
     } catch (error) {
       this.logger.warn(
         { err: error, processorId: processor.id, messageId: event.messageId },
@@ -2559,18 +2579,21 @@ export class LarkChannelService {
       );
       return;
     }
-    const formattedPrompt = formatLarkGroupMessageProcessorPrompt({
-      processor,
-      event,
-      supplementalEvents,
-      chatName,
-      audience: await getLarkGroupMessageProcessorAudience(ruleInput),
-      projectVariables: await readLarkGroupMessageProcessorProjectVariables({
+    const formattedPrompt =
+      (await formatLarkGroupMessageProcessorPrompt({
         processor,
-        paseoHome: this.paseoHome,
-        logger: this.logger,
-      }),
-    });
+        event,
+        supplementalEvents,
+        chatName,
+        audience: await getLarkGroupMessageProcessorAudience(ruleInput),
+        projectVariables: await readLarkGroupMessageProcessorProjectVariables({
+          processor,
+          paseoHome: this.paseoHome,
+          logger: this.logger,
+        }),
+      })) +
+      "\n" +
+      larkGroupTaskResultPrompt(task.id);
     const invocationContext = await this.invocationContexts.create({
       receivingBotId: processor.botId,
       receivingAppId: bot.config.appId ?? "",
@@ -2586,7 +2609,10 @@ export class LarkChannelService {
       quotedMessageId: event.quotedMessageId ?? null,
       beforeTime: event.createTime,
     });
-    const prompt = this.invocationContexts.appendPrompt(formattedPrompt, invocationContext);
+    const prompt =
+      processor.includeInvocationContext !== false
+        ? this.invocationContexts.appendPrompt(formattedPrompt, invocationContext)
+        : formattedPrompt;
     const targetConfig: StoredLarkChannelConfig = { ...bot.config, target: processor.target };
     const target = this.resolveTarget(targetConfig, event, prompt, {
       channel: "lark",
@@ -2633,6 +2659,7 @@ export class LarkChannelService {
     );
     this.pendingGroupMessageProcessorRelays.set(snapshot.id, {
       taskId: task.id,
+      createdWorkspaceId: target.workspaceId ? null : (snapshot.workspaceId ?? null),
       processorId: processor.id,
       botId: processor.botId,
       chatId: event.chatId,
@@ -4147,9 +4174,21 @@ export class LarkChannelService {
     return attachments;
   }
 
+  private resolveEventPromptSettings(trigger: LarkSubstituteTrigger | null) {
+    const mode = trigger?.modeId ? this.substituteModeStore.get(trigger.modeId) : null;
+    return {
+      mode,
+      includeCurrentMessage: !trigger || mode?.includeCurrentMessage !== false,
+      includeInvocationContext: !trigger || mode?.includeInvocationContext !== false,
+    };
+  }
+
   private async formatEventPromptWithHistory(
     input: LarkEventPromptInput,
   ): Promise<{ prompt: string; invocationContext: LarkInvocationContext }> {
+    const { includeCurrentMessage, includeInvocationContext } = this.resolveEventPromptSettings(
+      input.participants.substituteTrigger,
+    );
     const origin = input.event.localRelay;
     const historyBotId = origin?.sourceBotId ?? input.botId;
     const historyConfig = origin
@@ -4175,30 +4214,46 @@ export class LarkChannelService {
       beforeTime: historyEvent.createTime,
       ...(origin?.historyAnchor ? { historyAnchor: origin.historyAnchor } : {}),
     });
-    const historyPrompt = await buildLarkEventHistoryPrompt({
-      adapter: this.adapter,
-      config: historyConfig,
-      event: historyEvent,
-      threadId: historyEvent.threadId ?? "",
-      previousMentionAt: origin ? null : input.previousMentionAt,
-      logger: this.logger,
-    });
+    const historyPrompt = includeCurrentMessage
+      ? await buildLarkEventHistoryPrompt({
+          adapter: this.adapter,
+          config: historyConfig,
+          event: historyEvent,
+          threadId: historyEvent.threadId ?? "",
+          previousMentionAt: origin ? null : input.previousMentionAt,
+          logger: this.logger,
+        })
+      : "";
     const prompt = await this.buildSubstituteContextPrompt(
       input,
       historyEvent,
       invocationContext,
       historyPrompt,
     );
-    const attachmentsHint = formatLarkAttachmentsHint(
-      await this.downloadLarkEventAttachments(input.config, input.event),
-    );
+    const attachmentsHint = includeCurrentMessage
+      ? formatLarkAttachmentsHint(
+          await this.downloadLarkEventAttachments(input.config, input.event),
+        )
+      : "";
     const finalPrompt = [this.addCollaborationPrompt(prompt, input), attachmentsHint]
       .filter(Boolean)
       .join("\n\n");
     return {
       invocationContext,
-      prompt: this.invocationContexts.appendPrompt(finalPrompt, invocationContext),
+      prompt: includeInvocationContext
+        ? this.invocationContexts.appendPrompt(finalPrompt, invocationContext)
+        : finalPrompt,
     };
+  }
+
+  private hasSubstituteContextWindow(
+    limits: ReturnType<typeof getLarkSubstituteMessageContext> | null,
+    event: NormalizedLarkMessageEvent,
+  ): boolean {
+    if (!limits) return false;
+    return event.chatType?.toLowerCase() === "p2p"
+      ? limits.privatePreviousMessageCount > 0
+      : limits.groupPreviousMessageCount > 0 || limits.groupFollowingMessageCount > 0;
   }
 
   private async buildSubstituteContextPrompt(
@@ -4208,25 +4263,53 @@ export class LarkChannelService {
     historyPrompt: string,
   ): Promise<string> {
     let supplementalEvents = input.supplementalEvents;
-    let supplementalHistoryUnavailable = false;
     const modeId = input.participants.substituteTrigger?.modeId;
     const mode = modeId ? this.substituteModeStore.get(modeId) : null;
-    if (mode && !supplementalEvents.length && !input.event.localRelay) {
-      try {
+    const trigger = input.participants.substituteTrigger;
+    const limits = mode ? getLarkSubstituteMessageContext(mode) : null;
+    const hasContextWindow = this.hasSubstituteContextWindow(limits, input.event);
+    if (trigger) {
+      if (
+        mode &&
+        /\{\{\s*context\s*\}\}/u.test(trigger.customPrompt ?? "") &&
+        hasContextWindow &&
+        !supplementalEvents.length &&
+        !input.event.localRelay
+      ) {
         supplementalEvents = await collectLarkSubstituteMessageContext({
           latestEvent: input.event,
           bufferedEvents: [],
-          limits: getLarkSubstituteMessageContext(mode),
+          limits: limits!,
           listChatMessages: async (window) =>
             this.listChatMessages(input.botId, input.event.chatId, window),
         });
-      } catch {
-        // Keep the source question and disclose unavailable context.
-        supplementalEvents = [];
-        supplementalHistoryUnavailable = true;
       }
+      const variables = await buildLarkPromptVariables({
+        event: input.event,
+        supplementalEvents: filterLarkSupplementalHistory(
+          supplementalEvents,
+          historyEvent,
+          invocationContext.historyScope,
+        ),
+        chatName: trigger.groupContext?.name,
+        name: mode?.name ?? "",
+        promptVariables: mode?.promptVariables,
+        projectVariables: await readLarkGroupMessageProcessorProjectVariables({
+          processor: mode ?? { target: input.config.target },
+          paseoHome: this.paseoHome,
+          logger: this.logger,
+        }),
+      });
+      input.participants = {
+        ...input.participants,
+        substituteTrigger: {
+          ...trigger,
+          customPrompt: renderLarkPromptTemplate(trigger.customPrompt ?? "", variables),
+        },
+      };
+      return mode ? this.appendGroupCategoryContext(input, historyPrompt) : historyPrompt;
     }
-    const contextPrompt = appendLarkSubstituteMessageContext({
+    return appendLarkSubstituteMessageContext({
       prompt: historyPrompt,
       latestEvent: input.event,
       supplementalEvents: filterLarkSupplementalHistory(
@@ -4235,10 +4318,6 @@ export class LarkChannelService {
         invocationContext.historyScope,
       ),
     });
-    const prompt = supplementalHistoryUnavailable
-      ? `${contextPrompt}\n<lark_history_status>surrounding_history_unavailable</lark_history_status>\nDo not assume missing context is empty. If the decision depends on it, skip the substitute answer.`
-      : contextPrompt;
-    return mode ? this.appendGroupCategoryContext(input, prompt) : prompt;
   }
 
   private async appendGroupCategoryContext(
@@ -4549,7 +4628,11 @@ export class LarkChannelService {
         "skipped",
         new Date().toISOString(),
       );
-      await this.autoArchiveGroupMessageProcessorAgent(processor, agent.id);
+      await this.autoArchiveGroupMessageProcessorAgent(
+        processor,
+        agent.id,
+        relay.createdWorkspaceId,
+      );
       return;
     }
     const bot = this.store.getBot(relay.botId);
@@ -4563,27 +4646,41 @@ export class LarkChannelService {
       );
       return;
     }
-    const delivered = await this.transport.complete(agent.id, text, relay.sourceMessageId);
+    const result = readLarkGroupTaskResult(text, relay.taskId);
+    const delivered = await this.transport.complete(agent.id, result.text, relay.sourceMessageId);
     const sent =
       delivered === undefined
-        ? await this.sendThreadTextSafe(relay.botId, bot.config, relay.replyMessageId, text, {
-            createThreadOnFirstReply: relay.createThreadOnReply,
-          })
+        ? await this.sendThreadTextSafe(
+            relay.botId,
+            bot.config,
+            relay.replyMessageId,
+            result.text,
+            {
+              createThreadOnFirstReply: relay.createThreadOnReply,
+            },
+          )
         : delivered;
     await this.transport.release(agent.id, relay.sourceMessageId);
+    const completion = resolveLarkGroupTaskCompletion(result, Boolean(sent));
     await this.groupMessageProcessorTaskStore.markCompleted(
       relay.taskId,
-      sent ? "completed" : "failed",
+      completion.status,
       new Date().toISOString(),
-      sent ? null : "发送飞书回复失败",
-      sent ? null : "reply",
+      completion.error,
+      completion.failureStage,
     );
-    if (sent) await this.autoArchiveGroupMessageProcessorAgent(processor, agent.id);
+    if (completion.status === "completed")
+      await this.autoArchiveGroupMessageProcessorAgent(
+        processor,
+        agent.id,
+        relay.createdWorkspaceId,
+      );
   }
 
   private async autoArchiveGroupMessageProcessorAgent(
     processor: LarkGroupMessageProcessor | null,
     agentId: string,
+    createdWorkspaceId: string | null,
   ): Promise<void> {
     if (processor?.autoArchiveAgent !== true) return;
     try {
@@ -4595,6 +4692,12 @@ export class LarkChannelService {
         },
         agentId,
       );
+      await archiveLarkTaskWorkspace({
+        agentId,
+        createdWorkspaceId,
+        host: this.taskWorkspaceArchiveHost,
+        logger: this.logger,
+      });
     } catch (error) {
       this.logger.warn(
         { err: error, processorId: processor?.id, agentId },

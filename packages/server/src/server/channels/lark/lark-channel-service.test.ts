@@ -172,7 +172,7 @@ describe("LarkChannelService", () => {
             createdAt: "2026-09-09T00:00:00.000Z",
             updatedAt: "2026-09-09T00:00:01.000Z",
             archivedAt: null,
-            labels: {},
+            labels: activeAgent.labels ?? {},
             lastStatus: activeAgent.lifecycle,
             config: activeAgent.config,
           } as const;
@@ -246,8 +246,9 @@ describe("LarkChannelService", () => {
       getStatus: vi.fn((appId: string) => options.userOAuthStatuses?.[appId] ?? userOAuthStatus),
       getValidUserAccessToken: vi.fn(async () => "u-token"),
     } as unknown as LarkUserOAuthService;
-    const createAgent = vi.fn(async () => {
+    const createAgent = vi.fn(async (...[input]: Parameters<BoundCreateAgentCommand>) => {
       const snapshot = makeAgent("agent-created", "idle");
+      snapshot.labels = input.labels ?? {};
       agents.set(snapshot.id, snapshot);
       return {
         snapshot,
@@ -494,6 +495,49 @@ describe("LarkChannelService", () => {
     expect(h.service.listSubstituteTasks()[0]?.messageId).toBe("om_second");
     await h.service.stop();
   });
+  test.each(["delayed", "startup"] as const)(
+    "rejects a changed bot App ID before %s substitute message reads",
+    async (stage) => {
+      vi.useFakeTimers();
+      const h = await createHarness();
+      await userMentionMode(h, 60);
+      await h.service.handleIncomingEvent(h.botId, userMentionEvent("om_original_app"));
+      expect(h.service.listSubstituteTasks()[0]?.status).toBe("pending");
+      if (stage === "startup") {
+        await asInternals<{ substituteDebouncer: LarkSubstituteDebouncer }>(
+          h.service,
+        ).substituteDebouncer.clear();
+      }
+      const bot = h.store.getBot(h.botId)!;
+      await h.store.configure({
+        botId: h.botId,
+        name: bot.name,
+        appId: "cli_replacement",
+        appSecret: "replacement-secret",
+        target: bot.config.target,
+      });
+      vi.mocked(h.adapter.getMessageAsUser!).mockClear();
+      vi.mocked(h.adapter.listChatMessages!).mockClear();
+      if (stage === "startup") {
+        await asInternals<{ restoreScheduledGroupSubstituteTasks(): Promise<void> }>(
+          h.service,
+        ).restoreScheduledGroupSubstituteTasks();
+      } else {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await asInternals<{ substituteDebouncer: LarkSubstituteDebouncer }>(
+          h.service,
+        ).substituteDebouncer.settled();
+      }
+      expect(h.adapter.getMessageAsUser).not.toHaveBeenCalled();
+      expect(h.adapter.listChatMessages).not.toHaveBeenCalled();
+      expect(h.createAgent).not.toHaveBeenCalled();
+      expect(h.service.listSubstituteTasks()[0]).toMatchObject({
+        status: "failed",
+        error: "任务对应的飞书机器人 App ID 已变更，请使用当前配置创建新任务",
+      });
+      await h.service.stop();
+    },
+  );
   test("never invites or replies when a group substitute answer rejects the question", async () => {
     const h = await createHarness();
     vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
@@ -2346,7 +2390,7 @@ describe("LarkChannelService", () => {
       ]);
     });
 
-    test("skips a failed bot task after rebinding the processor to the source bot", async () => {
+    test("rejects a failed task after rebinding the processor before reading the original message", async () => {
       const processor = await createProcessor({
         replyPrompt: "{{unknown_variable}}",
         audienceAllowRuleGroups: [
@@ -2372,6 +2416,7 @@ describe("LarkChannelService", () => {
       await advanceProcessorTimers(0);
       const failed = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
       expect(failed.status).toBe("failed");
+      vi.mocked(harness.adapter.getMessage).mockClear();
       await harness.service.updateGroupMessageProcessor(processor.id, {
         ...processor,
         botId: peer.id,
@@ -2388,9 +2433,80 @@ describe("LarkChannelService", () => {
       await harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id]);
       await advanceProcessorTimers(0);
       expect(harness.createAgent).not.toHaveBeenCalled();
-      expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]!.status).toBe(
-        "skipped",
+      expect(harness.adapter.getMessage).not.toHaveBeenCalled();
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]).toMatchObject({
+        status: "failed",
+        error: "任务对应的飞书机器人已改绑，请使用当前配置创建新任务",
+      });
+    });
+
+    test("pins each processor task to its own bot and keeps credentials out of Agent creation", async () => {
+      const a = await createProcessor();
+      const peer = await harness.store.configure({
+        createNew: true,
+        name: "Peer",
+        appId: "cli_peer",
+        appSecret: "peer-secret",
+        target: a.target,
+      });
+      await harness.store.setEnabled(peer.id, true);
+      const b = await createProcessor({ botId: peer.id });
+      await harness.service.handleIncomingEvent(harness.botId, incoming({ messageId: "om_a" }));
+      await harness.service.handleIncomingEvent(peer.id, incoming({ messageId: "om_b" }));
+      await advanceProcessorTimers(0);
+      expect(harness.service.listGroupMessageProcessorTasks(a.id)[0]).toMatchObject({
+        botId: harness.botId,
+        botAppId: "cli_test",
+      });
+      expect(harness.service.listGroupMessageProcessorTasks(b.id)[0]).toMatchObject({
+        botId: peer.id,
+        botAppId: "cli_peer",
+      });
+      expect(harness.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          labels: expect.objectContaining({
+            "lark.botId": harness.botId,
+            "paseo.lark.botId": harness.botId,
+            "paseo.lark.appId": "cli_test",
+          }),
+        }),
       );
+      expect(harness.createAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          labels: expect.objectContaining({
+            "lark.botId": peer.id,
+            "paseo.lark.botId": peer.id,
+            "paseo.lark.appId": "cli_peer",
+          }),
+        }),
+      );
+      for (const [input] of vi.mocked(harness.createAgent).mock.calls) {
+        expect(input.env).toBeUndefined();
+        expect(JSON.stringify(input)).not.toContain("secret");
+      }
+    });
+
+    test("refuses retry when the original bot App ID has changed", async () => {
+      const processor = await createProcessor({ replyPrompt: "{{unknown_variable}}" });
+      await harness.service.handleIncomingEvent(harness.botId, incoming());
+      await advanceProcessorTimers(0);
+      const failed = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
+      vi.mocked(harness.adapter.getMessage).mockClear();
+      await harness.store.configure({
+        botId: harness.botId,
+        name: "Replacement",
+        appId: "cli_replacement",
+        appSecret: "replacement-secret",
+        target: processor.target,
+      });
+      await harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id]);
+      await advanceProcessorTimers(0);
+      expect(harness.adapter.getMessage).not.toHaveBeenCalled();
+      expect(harness.createAgent).not.toHaveBeenCalled();
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]).toMatchObject({
+        status: "failed",
+        error: "任务对应的飞书机器人 App ID 已变更，请使用当前配置创建新任务",
+      });
     });
 
     test("loads edited audience and prompts on the next scan timer tick", async () => {
@@ -4839,6 +4955,81 @@ describe("LarkChannelService", () => {
     ).toHaveLength(1);
   });
 
+  test.each([1, 2])(
+    "keeps the original App binding when a private retry changes bots during markRunning #%s",
+    async (changeOnCall) => {
+      const h = await createHarness({ withPrivatePoller: true });
+      const originalMode = await userMentionMode(h);
+      const mode = await h.service.updateSubstituteMode(originalMode.id, {
+        ...originalMode,
+        audienceAllowlist: [
+          { id: "peer", type: "user", openId: "ou_peer", name: "Peer", email: null },
+        ],
+      });
+      const taskStore = asInternals<{ substituteTaskStore: LarkSubstituteTaskStore }>(
+        h.service,
+      ).substituteTaskStore;
+      const task = await taskStore.enqueue(
+        {
+          modeId: mode.id,
+          modeName: mode.name,
+          botId: h.botId,
+          source: "private_scan",
+          chatId: "oc_private",
+          chatName: "Peer",
+          messageId: "om_private_retry",
+          senderOpenId: "ou_peer",
+          senderName: "Peer",
+          content: "帮忙排查",
+          scheduledAt: null,
+        },
+        new Date().toISOString(),
+      );
+      await taskStore.bindDeliveryAuthority(task.id, task.messageId, {
+        appId: "cli_test",
+        openId: "ou_substitute",
+        chatType: "p2p",
+      });
+      await taskStore.markCompleted(
+        task.id,
+        "failed",
+        new Date().toISOString(),
+        "retry",
+        "processing",
+      );
+      const markRunning = taskStore.markRunning.bind(taskStore);
+      let calls = 0;
+      vi.spyOn(taskStore, "markRunning").mockImplementation(async (...args) => {
+        const result = await markRunning(...args);
+        if (++calls === changeOnCall) {
+          await h.store.configure({
+            botId: h.botId,
+            appId: "cli_replacement",
+            appSecret: "replacement-secret",
+            target: mode.target,
+          });
+        }
+        return result;
+      });
+      try {
+        await h.service.retrySubstituteTasks([task.id], mode.id);
+        await vi.waitFor(() => {
+          expect(
+            vi.mocked(h.createAgent).mock.calls.length > 0 ||
+              taskStore.get(task.id)?.status === "failed",
+          ).toBe(true);
+        });
+        expect(h.createAgent).not.toHaveBeenCalled();
+        expect(taskStore.get(task.id)).toMatchObject({
+          status: "failed",
+          error: "任务对应的飞书机器人 App ID 已变更，请使用当前配置创建新任务",
+        });
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
+
   test("requires OAuth authorization before an enabled substitute mode can be saved", async () => {
     const harness = await createHarness({
       userOAuthStatus: {
@@ -5263,66 +5454,78 @@ describe("LarkChannelService", () => {
     );
   });
 
-  test("preserves substitute disclosure when relaying through an existing topic agent", async () => {
-    vi.useFakeTimers();
-    const harness = await createHarness();
-    await harness.store.configure({
-      botId: harness.botId,
-      substitute: {
-        enabled: true,
-        openId: "ou_substitute",
-        name: "袁昌旺",
-      },
-    });
-    await harness.store.recordThreadConversation(harness.botId, {
-      chatId: "oc_1",
-      threadId: "omt_existing_substitute",
-      rootMessageId: "om_existing_root",
-      userId: "user-1",
-      agentId: "agent-existing-substitute",
-      title: "Existing substitute topic",
-      now: "2026-01-01T00:02:00.000Z",
-    });
-
-    await harness.service.handleIncomingEvent(harness.botId, {
-      eventId: "evt_existing_substitute",
-      messageId: "om_existing_child",
-      chatId: "oc_1",
-      chatType: "group",
-      threadId: "omt_existing_substitute",
-      rootMessageId: "om_existing_root",
-      openId: "ou_1",
-      unionId: null,
-      displayName: "Alice",
-      topicName: "Existing substitute topic",
-      text: "@袁昌旺 1+1等于几",
-      createTime: 1767226200000,
-      mentions: [
-        {
-          key: "@_user_1",
-          name: "袁昌旺",
+  test.each(["matching", "legacy", "other-bot", "other-app"] as const)(
+    "preserves substitute disclosure and only reuses a %s topic binding",
+    async (binding) => {
+      vi.useFakeTimers();
+      const harness = await createHarness();
+      await harness.store.configure({
+        botId: harness.botId,
+        substitute: {
+          enabled: true,
           openId: "ou_substitute",
-          userId: null,
-          appId: null,
-          idType: "open_id",
+          name: "袁昌旺",
         },
-      ],
-    } satisfies NormalizedLarkMessageEvent);
-    await advanceSubstituteDelay(harness.service);
+      });
+      await harness.store.recordThreadConversation(harness.botId, {
+        chatId: "oc_1",
+        threadId: "omt_existing_substitute",
+        rootMessageId: "om_existing_root",
+        userId: "user-1",
+        agentId: "agent-existing-substitute",
+        title: "Existing substitute topic",
+        now: "2026-01-01T00:02:00.000Z",
+      });
+      const existingAgent = makeAgent("agent-existing-substitute", "idle");
+      existingAgent.labels =
+        binding === "legacy"
+          ? {}
+          : {
+              "lark.botId": binding === "other-bot" ? "other-bot" : harness.botId,
+              "paseo.lark.botId": binding === "other-bot" ? "other-bot" : harness.botId,
+              "paseo.lark.appId": binding === "other-app" ? "cli_other" : "cli_test",
+            };
+      harness.agents.set(existingAgent.id, existingAgent);
 
-    harness.lastMessages.set(
-      "agent-existing-substitute",
-      "<!-- paseo:lark-route=user -->\n1 + 1 = 2。",
-    );
-    await harness.emitAgentState("agent-existing-substitute", "running");
-    await harness.emitAgentState("agent-existing-substitute", "idle");
+      await harness.service.handleIncomingEvent(harness.botId, {
+        eventId: "evt_existing_substitute",
+        messageId: "om_existing_child",
+        chatId: "oc_1",
+        chatType: "group",
+        threadId: "omt_existing_substitute",
+        rootMessageId: "om_existing_root",
+        openId: "ou_1",
+        unionId: null,
+        displayName: "Alice",
+        topicName: "Existing substitute topic",
+        text: "@袁昌旺 1+1等于几",
+        createTime: 1767226200000,
+        mentions: [
+          {
+            key: "@_user_1",
+            name: "袁昌旺",
+            openId: "ou_substitute",
+            userId: null,
+            appId: null,
+            idType: "open_id",
+          },
+        ],
+      } satisfies NormalizedLarkMessageEvent);
+      await advanceSubstituteDelay(harness.service);
 
-    expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
-      expect.anything(),
-      "om_existing_root",
-      '<at user_id="ou_1"></at> 【代袁昌旺回复】1 + 1 = 2。',
-    );
-  });
+      const replyAgentId = binding === "matching" ? existingAgent.id : "agent-created";
+      expect(harness.createAgent).toHaveBeenCalledTimes(binding === "matching" ? 0 : 1);
+      harness.lastMessages.set(replyAgentId, "<!-- paseo:lark-route=user -->\n1 + 1 = 2。");
+      await harness.emitAgentState(replyAgentId, "running");
+      await harness.emitAgentState(replyAgentId, "idle");
+
+      expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
+        expect.anything(),
+        "om_existing_root",
+        '<at user_id="ou_1"></at> 【代袁昌旺回复】1 + 1 = 2。',
+      );
+    },
+  );
 
   test("processes an unpaired sender only through the OAuth-authorized substitute", async () => {
     vi.useFakeTimers();

@@ -344,6 +344,7 @@ import {
 } from "./hub/relationship-remote.js";
 import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { LarkChannelStore } from "./channels/lark/lark-channel-store.js";
+import { withLarkAgentBotSessions } from "./channels/lark/lark-agent-bot-binding.js";
 import { OfficialLarkChannelClientAdapter } from "./channels/lark/lark-client-adapter.js";
 import { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { hasLarkTaskWorkspaceResources } from "./channels/lark/lark-task-workspace-resources.js";
@@ -1647,10 +1648,16 @@ async function assemblePaseoDaemon({
   const invocationUsage = createAgentInvocationAccounting(config.paseoHome, logger);
   const hasActiveVoiceTools = (agentId: string): boolean =>
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
+  const larkChannelStore = new LarkChannelStore({ paseoHome: config.paseoHome, logger });
+  await larkChannelStore.initialize();
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
     pluginLifecycle: pluginRuntime,
-    pluginSessions: pluginRuntime,
+    pluginSessions: withLarkAgentBotSessions(
+      pluginRuntime,
+      (botId) => larkChannelStore.getBot(botId),
+      (err) => logger.warn({ err }, "Failed to clean up Lark task CLI credentials"),
+    ),
     paseoHome: config.paseoHome,
     invocationAccounting: invocationUsage.accounting,
     clients: initialAgentManagerState.clients,
@@ -2293,11 +2300,6 @@ async function assemblePaseoDaemon({
       }),
   });
 
-  const larkChannelStore = new LarkChannelStore({
-    paseoHome: config.paseoHome,
-    logger,
-  });
-  await larkChannelStore.initialize();
   const bambooBotCredentialStore = new BambooBotCredentialStore(config.paseoHome);
   const bambooBotCredentialResolver = new BambooBotCredentialResolver(
     larkChannelStore,

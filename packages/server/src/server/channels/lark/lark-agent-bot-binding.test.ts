@@ -1,0 +1,295 @@
+import { describe, expect, test, vi } from "vitest";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import pino from "pino";
+import { AgentManager } from "../../agent/agent-manager.js";
+import { AgentStorage } from "../../agent/agent-storage.js";
+import { attachAgentStoragePersistence } from "../../persistence-hooks.js";
+import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
+import type { PluginSessionsRuntime, SessionOpenWireRequest } from "../../plugins/agent-tools.js";
+import type { StoredLarkChannelBot } from "./lark-channel-store.js";
+import {
+  createLarkAgentBotLabels,
+  hasLarkAgentBotBinding,
+  withLarkAgentBotSessions,
+} from "./lark-agent-bot-binding.js";
+
+function bot(id = "bot-a", appId = "cli_a", appSecret = "secret-a") {
+  return {
+    id,
+    config: { enabled: true, appId, appSecret, domain: "feishu" },
+  } as StoredLarkChannelBot;
+}
+
+function request(labels: Record<string, string>): SessionOpenWireRequest {
+  return {
+    agentId: "agent-a",
+    provider: "codex",
+    cwd: "/repo",
+    workspaceId: null,
+    reason: "create",
+    purpose: "interactive",
+    title: null,
+    background: true,
+    labels,
+    metadata: {},
+    env: {
+      FEISHU_APP_ID: "default-app",
+      LARKSUITE_CLI_USER_ACCESS_TOKEN: "unrelated-user",
+      LARKSUITE_CLI_TENANT_ACCESS_TOKEN: "unrelated-bot",
+    },
+    tools: [],
+    mcpServers: {},
+  };
+}
+
+function runtime() {
+  const openSession = vi.fn(async (input: SessionOpenWireRequest) => ({
+    ...input,
+    env: { ...input.env, FEISHU_APP_SECRET: "plugin-default" },
+    tools: [],
+    mcpServerOwners: {},
+  }));
+  return {
+    openSession,
+    sessionLaunched: vi.fn(),
+    sessionLaunchFailed: vi.fn(),
+    refreshSession: vi.fn(async () => ({ stale: false })),
+    sessionTools: vi.fn(() => []),
+    closeSession: vi.fn(),
+    callTool: vi.fn(),
+  } satisfies PluginSessionsRuntime;
+}
+
+async function credentialProfile(env: Record<string, string> | undefined) {
+  if (!env?.LARKSUITE_CLI_CONFIG_DIR) throw new Error("Missing isolated CLI directory");
+  const dir = env.LARKSUITE_CLI_CONFIG_DIR;
+  const config = JSON.parse(await readFile(path.join(dir, "config.json"), "utf8"));
+  return {
+    dir,
+    config,
+    secret: await readFile(config.apps[0].appSecret.id, "utf8"),
+  };
+}
+
+describe("Lark Agent bot binding", () => {
+  test("AgentManager passes credentials on create and persisted resume without saving them", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-bot-agent-"));
+    const logger = pino({ level: "silent" });
+    const storage = new AgentStorage(path.join(home, "agents"), logger);
+    const client = createTestAgentClient("codex", { supportsMcpServers: true });
+    const create = vi.spyOn(client, "createSession");
+    const resume = vi.spyOn(client, "resumeSession");
+    let currentBot = bot();
+    const makeManager = () =>
+      new AgentManager({
+        clients: { codex: client },
+        registry: storage,
+        logger,
+        pluginSessions: withLarkAgentBotSessions(runtime(), () => currentBot),
+      });
+    const manager = makeManager();
+    const detach = attachAgentStoragePersistence(logger, manager, storage);
+    let resumedManager: AgentManager | undefined;
+    let detachResumed: (() => void) | undefined;
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: home }, undefined, {
+        labels: createLarkAgentBotLabels(currentBot),
+      });
+      const created = await credentialProfile(create.mock.calls[0]?.[1]?.env);
+      expect(created.config.apps[0].appId).toBe("cli_a");
+      expect(created.secret).toBe("secret-a");
+      await manager.flush();
+      await storage.flush();
+      const record = await storage.get(agent.id);
+      expect(record?.labels).toEqual(createLarkAgentBotLabels(currentBot));
+      expect(record?.launchEnv).toBeUndefined();
+      if (!record?.persistence) throw new Error("Provider persistence was not saved");
+      await manager.closeAgent(agent.id);
+      currentBot = bot("bot-a", "cli_a", "rotated-secret");
+      resumedManager = makeManager();
+      detachResumed = attachAgentStoragePersistence(logger, resumedManager, storage);
+      await resumedManager.resumeAgentFromPersistence(record.persistence, undefined, agent.id);
+      const resumed = await credentialProfile(resume.mock.calls[0]?.[2]?.env);
+      expect(resumed.config.apps[0].appId).toBe("cli_a");
+      expect(resumed.secret).toBe("rotated-secret");
+      await resumedManager.flush();
+      await storage.flush();
+      const files = await readdir(path.join(home, "agents"), { recursive: true });
+      const persisted = (
+        await Promise.all(
+          files
+            .filter((name) => name.endsWith(".json"))
+            .map((name) => readFile(path.join(home, "agents", name), "utf8")),
+        )
+      ).join("\n");
+      expect(persisted).not.toContain("secret-a");
+      expect(persisted).not.toContain("rotated-secret");
+      expect(persisted).not.toContain("FEISHU_APP_SECRET");
+    } finally {
+      for (const active of [manager, resumedManager]) {
+        if (active) {
+          for (const agent of active.listAgents()) await active.closeAgent(agent.id);
+          await active.flush();
+        }
+      }
+      detach();
+      detachResumed?.();
+      await storage.flush();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("overrides unrelated credentials after plugin hooks without exposing secrets to their records", async () => {
+    const plugins = runtime();
+    const input = request(createLarkAgentBotLabels(bot()));
+    const sessions = withLarkAgentBotSessions(plugins, () => bot());
+    const result = await sessions.openSession(input);
+    try {
+      const profile = await credentialProfile(result.env);
+      expect(profile.config.apps).toEqual([
+        {
+          appId: "cli_a",
+          appSecret: { source: "file", id: path.join(profile.dir, "app-secret") },
+          brand: "feishu",
+          defaultAs: "bot",
+          strictMode: "bot",
+          users: [],
+        },
+      ]);
+      expect(profile.secret).toBe("secret-a");
+      for (const file of [
+        profile.dir,
+        path.join(profile.dir, "config.json"),
+        path.join(profile.dir, "app-secret"),
+      ]) {
+        expect((await stat(file)).mode & 0o077).toBe(0);
+      }
+      expect(result.env).toMatchObject({
+        LARKSUITE_CLI_APP_ID: "",
+        LARKSUITE_CLI_APP_SECRET: "",
+        LARKSUITE_CLI_PROFILE: "cli_a",
+        LARKSUITE_CLI_USER_ACCESS_TOKEN: "",
+        LARKSUITE_CLI_TENANT_ACCESS_TOKEN: "",
+        LARKSUITE_CLI_TENANT_ACCESS_TOKEN_SOURCE: "",
+        LARKSUITE_CLI_AUTH_PROXY: "",
+      });
+      expect(JSON.stringify(result)).not.toContain("secret-a");
+      expect(JSON.stringify(input)).not.toContain("secret-a");
+      const pluginResult = await plugins.openSession.mock.results[0]!.value;
+      expect(JSON.stringify(pluginResult)).not.toContain("secret-a");
+      expect(JSON.stringify(pluginResult)).not.toContain(profile.dir);
+    } finally {
+      sessions.closeSession(input.agentId);
+    }
+  });
+
+  test("resolves each robot independently on concurrent opens and refreshes credentials on resume", async () => {
+    let first = bot();
+    const second = bot("bot-b", "cli_b", "secret-b");
+    const sessions = withLarkAgentBotSessions(runtime(), (id) =>
+      id === first.id ? first : second,
+    );
+    const input = request(createLarkAgentBotLabels(first));
+    try {
+      const [a, b] = await Promise.all([
+        sessions.openSession(input),
+        sessions.openSession({ ...request(createLarkAgentBotLabels(second)), agentId: "agent-b" }),
+      ]);
+      expect((await credentialProfile(a.env)).secret).toBe("secret-a");
+      expect((await credentialProfile(b.env)).secret).toBe("secret-b");
+      expect(a.env.LARKSUITE_CLI_CONFIG_DIR).not.toBe(b.env.LARKSUITE_CLI_CONFIG_DIR);
+      sessions.sessionLaunched(input.agentId);
+      sessions.sessionLaunched("agent-b");
+      first = bot("bot-a", "cli_a", "rotated-secret");
+      const resumed = await sessions.openSession({ ...input, reason: "resume" });
+      expect((await credentialProfile(resumed.env)).secret).toBe("rotated-secret");
+      sessions.sessionLaunchFailed(input.agentId);
+      await vi.waitFor(async () => {
+        await expect(stat(resumed.env.LARKSUITE_CLI_CONFIG_DIR!)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      });
+      expect((await credentialProfile(a.env)).secret).toBe("secret-a");
+      sessions.closeSession(input.agentId);
+      await vi.waitFor(async () => {
+        await expect(stat(a.env.LARKSUITE_CLI_CONFIG_DIR!)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      });
+    } finally {
+      sessions.closeSession(input.agentId);
+      sessions.closeSession("agent-b");
+    }
+  });
+
+  test.each(["deleted", "disabled", "app-changed", "missing-secret"] as const)(
+    "refuses %s bot bindings without consulting a default robot",
+    async (change) => {
+      const current = bot();
+      if (change === "disabled") current.config.enabled = false;
+      if (change === "app-changed") current.config.appId = "cli_b";
+      if (change === "missing-secret") current.config.appSecret = null;
+      const plugins = runtime();
+      const sessions = withLarkAgentBotSessions(plugins, () =>
+        change === "deleted" ? null : current,
+      );
+      await expect(
+        sessions.openSession(
+          request({
+            "lark.botId": "bot-a",
+            "paseo.lark.botId": "bot-a",
+            "paseo.lark.appId": "cli_a",
+          }),
+        ),
+      ).rejects.toThrow(/机器人/);
+      expect(plugins.openSession).not.toHaveBeenCalled();
+    },
+  );
+
+  test("leaves unrelated agent sessions and plugin methods intact", async () => {
+    const plugins = runtime();
+    const getBot = vi.fn(() => bot());
+    const sessions = withLarkAgentBotSessions(plugins, getBot);
+    const result = await sessions.openSession(request({}));
+    expect(result.env.FEISHU_APP_SECRET).toBe("plugin-default");
+    expect(getBot).not.toHaveBeenCalled();
+    sessions.sessionLaunched("agent-a");
+    expect(plugins.sessionLaunched).toHaveBeenCalledWith("agent-a");
+  });
+
+  test("rejects unprotected or incomplete legacy bindings before opening a provider", async () => {
+    const plugins = runtime();
+    const sessions = withLarkAgentBotSessions(plugins, () => bot());
+    for (const labels of [
+      { "lark.botId": "bot-a", "lark.appId": "cli_a" },
+      { "lark.botId": "bot-a" },
+    ]) {
+      await expect(sessions.openSession({ ...request(labels), reason: "resume" })).rejects.toThrow(
+        /绑定/,
+      );
+    }
+    expect(plugins.openSession).not.toHaveBeenCalled();
+  });
+
+  test("opens history without requiring live bot credentials", async () => {
+    const plugins = runtime();
+    const getBot = vi.fn(() => null);
+    const sessions = withLarkAgentBotSessions(plugins, getBot);
+    const result = await sessions.openSession({
+      ...request(createLarkAgentBotLabels(bot())),
+      purpose: "history",
+    });
+    expect(result.env.FEISHU_APP_SECRET).toBe("plugin-default");
+    expect(getBot).not.toHaveBeenCalled();
+  });
+
+  test("only reuses agents with the exact robot and application binding", () => {
+    const labels = createLarkAgentBotLabels(bot());
+    expect(hasLarkAgentBotBinding(labels, bot())).toBe(true);
+    expect(hasLarkAgentBotBinding({}, bot())).toBe(false);
+    expect(hasLarkAgentBotBinding(labels, bot("bot-b", "cli_a"))).toBe(false);
+    expect(hasLarkAgentBotBinding(labels, bot("bot-a", "cli_b"))).toBe(false);
+  });
+});

@@ -176,6 +176,7 @@ export const LarkGroupMessageProcessorTaskSchema = z.object({
   processorId: z.string().min(1),
   processorName: z.string().min(1),
   botId: z.string().min(1),
+  botAppId: z.string().min(1).optional(),
   source: LarkGroupMessageProcessorTaskSourceSchema,
   chatId: z.string().min(1),
   chatName: z.string().nullable(),

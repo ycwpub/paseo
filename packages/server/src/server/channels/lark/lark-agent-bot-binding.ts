@@ -1,0 +1,144 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { PluginSessionsRuntime } from "../../plugins/agent-tools.js";
+import type { StoredLarkChannelBot } from "./lark-channel-store.js";
+import { requireLarkTaskBotIdentity } from "./lark-task-bot-identity.js";
+
+const BOT_ID_LABEL = "paseo.lark.botId";
+const APP_ID_LABEL = "paseo.lark.appId";
+
+// The native CLI profile mints and renews its own bot tokens. Mask the env
+// credential provider, which otherwise takes precedence and does not mint TATs.
+export const LARK_TASK_CLI_ENV_KEYS = [
+  "LARKSUITE_CLI_CONFIG_DIR",
+  "LARKSUITE_CLI_PROFILE",
+  "LARKSUITE_CLI_APP_ID",
+  "LARKSUITE_CLI_APP_SECRET",
+  "LARKSUITE_CLI_BRAND",
+  "LARKSUITE_CLI_DEFAULT_AS",
+  "LARKSUITE_CLI_STRICT_MODE",
+  "LARKSUITE_CLI_USER_ACCESS_TOKEN",
+  "LARKSUITE_CLI_TENANT_ACCESS_TOKEN",
+  "LARKSUITE_CLI_TENANT_ACCESS_TOKEN_SOURCE",
+  "LARKSUITE_CLI_AUTH_PROXY",
+] as const;
+
+export function createLarkAgentBotLabels(
+  bot: Pick<StoredLarkChannelBot, "id" | "config">,
+): Record<string, string> {
+  requireLarkTaskBotIdentity({ task: { botId: bot.id }, configuredBotId: bot.id, bot });
+  return {
+    "lark.botId": bot.id,
+    [BOT_ID_LABEL]: bot.id,
+    [APP_ID_LABEL]: bot.config.appId!,
+  };
+}
+
+export function hasLarkAgentBotBinding(
+  labels: Readonly<Record<string, string>>,
+  bot: Pick<StoredLarkChannelBot, "id" | "config">,
+): boolean {
+  return labels[BOT_ID_LABEL] === bot.id && labels[APP_ID_LABEL] === bot.config.appId;
+}
+
+/**
+ * Resolve credentials after plugin callbacks so neither launchEnv nor the plugin
+ * runtime's saved open result contains them. Manager session opens resolve again.
+ */
+export function withLarkAgentBotSessions(
+  runtime: PluginSessionsRuntime,
+  getBot: (botId: string) => StoredLarkChannelBot | null,
+  onCleanupError: (error: unknown) => void = () => {},
+): PluginSessionsRuntime {
+  const pending = new Map<string, string>();
+  const running = new Map<string, string>();
+  const cleanup = (dir: string | undefined) => {
+    if (dir) void rm(dir, { recursive: true, force: true }).catch(onCleanupError);
+  };
+  return {
+    async openSession(request) {
+      if (request.purpose === "history") return runtime.openSession(request);
+      const appId = request.labels[APP_ID_LABEL];
+      const botId = request.labels[BOT_ID_LABEL];
+      if ((request.labels["lark.botId"] || botId || appId) && (!appId || !botId)) {
+        throw new Error("任务缺少受保护的飞书机器人绑定，请创建新任务");
+      }
+      const resolveBot = () =>
+        requireLarkTaskBotIdentity({
+          task: { botId: botId ?? "", botAppId: appId },
+          configuredBotId: botId ?? "",
+          bot: botId ? getBot(botId) : null,
+        });
+      if (appId) resolveBot();
+      const opened = await runtime.openSession(request);
+      if (!appId) return opened;
+      const bot = resolveBot();
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-lark-cli-"));
+      try {
+        const secretFile = path.join(dir, "app-secret");
+        await writeFile(secretFile, bot.config.appSecret!, { mode: 0o600 });
+        await writeFile(
+          path.join(dir, "config.json"),
+          JSON.stringify({
+            currentApp: appId,
+            apps: [
+              {
+                appId,
+                appSecret: { source: "file", id: secretFile },
+                brand: bot.config.domain,
+                defaultAs: "bot",
+                strictMode: "bot",
+                users: [],
+              },
+            ],
+          }),
+          { mode: 0o600 },
+        );
+        resolveBot();
+        cleanup(pending.get(request.agentId));
+        pending.set(request.agentId, dir);
+        return {
+          ...opened,
+          appendSystemPrompt: [
+            ...(opened.appendSystemPrompt ?? []),
+            "本飞书任务已绑定原始机器人。飞书操作使用当前会话原生 shell 中的 lark-cli；其独立 Profile 自动续期。paseo lark history 与 paseo substitute reply 保持受控入口。bytedcli、宿主终端、子 Agent 和独立 MCP 的认证不继承此绑定，不能用它们代替当前机器人的飞书操作。",
+          ],
+          env: {
+            ...opened.env,
+            ...Object.fromEntries(LARK_TASK_CLI_ENV_KEYS.map((key) => [key, ""])),
+            LARKSUITE_CLI_CONFIG_DIR: dir,
+            LARKSUITE_CLI_PROFILE: appId,
+          },
+        };
+      } catch (error) {
+        await rm(dir, { recursive: true, force: true });
+        throw error;
+      }
+    },
+    sessionLaunched(agentId) {
+      const dir = pending.get(agentId);
+      if (dir) {
+        cleanup(running.get(agentId));
+        running.set(agentId, dir);
+        pending.delete(agentId);
+      }
+      runtime.sessionLaunched(agentId);
+    },
+    sessionLaunchFailed(agentId) {
+      cleanup(pending.get(agentId));
+      pending.delete(agentId);
+      runtime.sessionLaunchFailed(agentId);
+    },
+    refreshSession: (agentId, options) => runtime.refreshSession(agentId, options),
+    sessionTools: (agentId) => runtime.sessionTools(agentId),
+    closeSession(agentId) {
+      cleanup(pending.get(agentId));
+      cleanup(running.get(agentId));
+      pending.delete(agentId);
+      running.delete(agentId);
+      runtime.closeSession(agentId);
+    },
+    callTool: (...args) => runtime.callTool(...args),
+  };
+}

@@ -242,14 +242,20 @@ never pretend to grant user consent. Deprecated or unsupported permissions (`im:
 `im:message.send_as_user`, `bitable:app`, `wiki:wiki`, and Base dashboard/workflow pseudo-scopes)
 must remain excluded.
 
-Cloud knowledge must start the non-blocking `lark-cli` device flow used by `bytedcli insearch`,
+Lark cloud knowledge reads `/docx/`, `/docs/`, and `/wiki/` documents through
+`lark-cli docs +fetch --doc-format markdown --as user`, using the same saved personal session as
+the non-blocking `lark-cli` device flow. Other internal URLs retain the `bytedcli insearch` reader.
+Cloud knowledge must start that device flow,
 return its verification URL in the permission card, complete the saved device code after user
 approval, and then retry the cache read. The Server owns device-flow initialization; it must not
 ask the user to run the initialization command. If initialization fails, the card shows the real
 failure and offers a Server-side retry. Permission-card explanatory text remains selectable without
-changing button interaction. Device-flow commands remove an inherited
-`LARKSUITE_CLI_USER_ACCESS_TOKEN` so host credential injection cannot force `lark-cli` into external
-credential mode. Do not substitute the separate `bytedcli feishu login` credential flow.
+changing button interaction. Host Lark document reads, device-flow commands, and the global
+authorization monitor share `lark-cli-auth-environment.ts`, which excludes inherited user tokens
+and application credentials (including the `LARKSUITE_CLI_*`, `LARK_CLI_*`, and `FEISHU_BOT_*`
+identity fields) without changing Project command environments. This prevents external identity
+mode from blocking OAuth or overriding the saved session after authorization. Do not substitute
+the separate `bytedcli feishu login` credential flow.
 
 Permission failures must not remain visible only inside a task or settings form. The App raises
 cloud-knowledge authorization requests and invalid Lark user OAuth status as a global actionable

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import type { BytedcliLarkAuthStatus } from "@getpaseo/protocol/messages";
 import { findExecutable } from "../executable-resolution/executable-resolution.js";
+import { createLarkCliAuthenticationEnvironment } from "./lark-cli-auth-environment.js";
 
 const STATUS_TIMEOUT_MS = 10_000;
 const LOGIN_TIMEOUT_MS = 30_000;
@@ -54,26 +55,6 @@ const defaultCommandRunner: BytedcliLarkAuthCommandRunner = (file, args, options
       },
     );
   });
-
-function createCommandEnvironment(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...source,
-    BYTEDCLI_NO_AUTO_UPGRADE: "1",
-  };
-  for (const key of [
-    "LARKSUITE_CLI_USER_ACCESS_TOKEN",
-    "LARKSUITE_CLI_APP_ID",
-    "LARKSUITE_CLI_BRAND",
-    "LARKSUITE_CLI_APP_SECRET",
-    "LARKSUITE_CLI_TENANT_ACCESS_TOKEN",
-    "LARK_CLI_APP_ID",
-    "LARK_CLI_APP_SECRET",
-    "FEISHU_BOT_APP_ID",
-    "FEISHU_BOT_APP_SECRET",
-  ])
-    delete env[key];
-  return env;
-}
 
 function parseJson(value: string): unknown {
   try {
@@ -150,7 +131,7 @@ export class BytedcliLarkAuthService {
   constructor(options: BytedcliLarkAuthServiceOptions = {}) {
     this.resolveExecutable = options.findExecutable ?? findExecutable;
     this.runCommand = options.runCommand ?? defaultCommandRunner;
-    this.env = createCommandEnvironment(options.env ?? process.env);
+    this.env = createLarkCliAuthenticationEnvironment(options.env ?? process.env);
   }
 
   async getStatus(): Promise<BytedcliLarkAuthStatus> {

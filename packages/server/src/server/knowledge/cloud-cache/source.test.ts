@@ -11,7 +11,7 @@ describe("DefaultCloudDocumentSourceReader", () => {
     vi.unstubAllEnvs();
   });
 
-  it("extracts markdown from bytedcli JSON output", async () => {
+  it("extracts markdown from the same CLI that owns the document authorization", async () => {
     const runCommand = vi.fn(async () => ({
       stdout: JSON.stringify({
         status: "success",
@@ -28,8 +28,17 @@ describe("DefaultCloudDocumentSourceReader", () => {
 
     expect(result.content).toBe("# Internal document");
     expect(runCommand).toHaveBeenCalledWith(
-      "bytedcli",
-      ["--json", "insearch", "get", "https://bytedance.larkoffice.com/wiki/example"],
+      "lark-cli",
+      [
+        "docs",
+        "+fetch",
+        "--doc",
+        "https://bytedance.larkoffice.com/wiki/example",
+        "--doc-format",
+        "markdown",
+        "--as",
+        "user",
+      ],
       expect.objectContaining({
         env: expect.objectContaining({ BYTEDCLI_NO_AUTO_UPGRADE: "1" }),
       }),

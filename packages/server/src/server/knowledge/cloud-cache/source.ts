@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createLarkCliAuthenticationEnvironment } from "../../lark-cli-auth-environment.js";
 import type { CloudDocumentAuthenticationIssue, CloudDocumentFetchResult } from "./types.js";
 
 const INTERNAL_HOST_SUFFIXES = [
@@ -21,10 +22,14 @@ const BYTEDCLI_ENV = { ...process.env, BYTEDCLI_NO_AUTO_UPGRADE: "1" };
 const LARK_LOGIN_COMMAND = "lark-cli auth login --domain docs,drive,wiki --recommend";
 const AUTHORIZATION_CHALLENGE_FAILURE_PREFIX = "Paseo 自动生成飞书授权链接失败";
 
-function createLarkDeviceAuthorizationEnvironment(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...BYTEDCLI_ENV };
-  delete env.LARKSUITE_CLI_USER_ACCESS_TOKEN;
-  return env;
+function isLarkDocumentSource(source: string): boolean {
+  const url = new URL(source);
+  const hostname = url.hostname.toLowerCase();
+  return (
+    [".feishu.cn", ".larkoffice.com"].some(
+      (suffix) => hostname === suffix.slice(1) || hostname.endsWith(suffix),
+    ) && /^\/(?:docx|docs|wiki)\//u.test(url.pathname)
+  );
 }
 
 export class CloudDocumentAuthenticationError extends Error {
@@ -250,6 +255,7 @@ async function createBytedcliAuthorizationChallenge(
   source: string,
   issue: CloudDocumentAuthenticationIssue,
   runCommand: CloudDocumentCommandRunner,
+  env: NodeJS.ProcessEnv,
 ): Promise<CloudDocumentAuthenticationIssue> {
   const resolveChallenge = (
     fields: ReturnType<typeof extractAuthorizationFields>,
@@ -279,7 +285,7 @@ async function createBytedcliAuthorizationChallenge(
       {
         timeoutMs: 30_000,
         maxBufferBytes: MAX_DOCUMENT_BYTES,
-        env: createLarkDeviceAuthorizationEnvironment(),
+        env: createLarkCliAuthenticationEnvironment(env),
       },
     );
     const fields = extractAuthorizationFields(source, [result.stdout, result.stderr]);
@@ -299,6 +305,7 @@ async function createBytedcliAuthorizationChallenge(
 export async function completeCloudDocumentAuthentication(
   issue: CloudDocumentAuthenticationIssue,
   runCommand: CloudDocumentCommandRunner = defaultCommandRunner,
+  env: NodeJS.ProcessEnv = BYTEDCLI_ENV,
 ): Promise<void> {
   if (!issue.completionToken) return;
   const result = await runCommand(
@@ -307,7 +314,7 @@ export async function completeCloudDocumentAuthentication(
     {
       timeoutMs: 60_000,
       maxBufferBytes: MAX_DOCUMENT_BYTES,
-      env: createLarkDeviceAuthorizationEnvironment(),
+      env: createLarkCliAuthenticationEnvironment(env),
     },
   );
   const parsed = parseJsonValues(result.stdout).at(-1);
@@ -323,16 +330,24 @@ export async function completeCloudDocumentAuthentication(
   }
 }
 
-async function fetchWithBytedcli(
+async function fetchWithInternalCli(
   source: string,
   runCommand: CloudDocumentCommandRunner,
+  env: NodeJS.ProcessEnv,
 ): Promise<CloudDocumentFetchResult> {
   try {
-    const result = await runCommand("bytedcli", ["--json", "insearch", "get", source], {
-      timeoutMs: 60_000,
-      maxBufferBytes: MAX_DOCUMENT_BYTES,
-      env: BYTEDCLI_ENV,
-    });
+    const larkDocument = isLarkDocumentSource(source);
+    const result = await runCommand(
+      larkDocument ? "lark-cli" : "bytedcli",
+      larkDocument
+        ? ["docs", "+fetch", "--doc", source, "--doc-format", "markdown", "--as", "user"]
+        : ["--json", "insearch", "get", source],
+      {
+        timeoutMs: 60_000,
+        maxBufferBytes: MAX_DOCUMENT_BYTES,
+        env: larkDocument ? createLarkCliAuthenticationEnvironment(env) : env,
+      },
+    );
     const parsed = parseJson(result.stdout);
     const content = extractDocumentContent(parsed);
     if (!content || looksLikeSsoLoginPage(content)) {
@@ -341,11 +356,11 @@ async function fetchWithBytedcli(
         new Error(
           looksLikeSsoLoginPage(content ?? "")
             ? "云文档返回了登录页面，需要重新登录。"
-            : "bytedcli 未返回可缓存的文档正文。",
+            : "文档 CLI 未返回可缓存的文档正文。",
         ),
       );
       if (issue) throw new CloudDocumentAuthenticationError(issue);
-      throw new Error("bytedcli 未返回可缓存的文档正文");
+      throw new Error("文档 CLI 未返回可缓存的文档正文");
     }
     return { content, etag: null, lastModified: null, notModified: false };
   } catch (error) {
@@ -355,7 +370,7 @@ async function fetchWithBytedcli(
       throw new CloudDocumentAuthenticationError(
         issue.loginUrl
           ? issue
-          : await createBytedcliAuthorizationChallenge(source, issue, runCommand),
+          : await createBytedcliAuthorizationChallenge(source, issue, runCommand, env),
       );
     }
     throw error;
@@ -414,7 +429,14 @@ async function fetchWithHttp(input: {
 }
 
 export class DefaultCloudDocumentSourceReader implements CloudDocumentSourceReader {
-  constructor(private readonly runCommand: CloudDocumentCommandRunner = defaultCommandRunner) {}
+  private readonly env: NodeJS.ProcessEnv;
+
+  constructor(
+    private readonly runCommand: CloudDocumentCommandRunner = defaultCommandRunner,
+    env: NodeJS.ProcessEnv = BYTEDCLI_ENV,
+  ) {
+    this.env = { ...env, BYTEDCLI_NO_AUTO_UPGRADE: "1" };
+  }
 
   async fetch(input: {
     source: string;
@@ -426,7 +448,7 @@ export class DefaultCloudDocumentSourceReader implements CloudDocumentSourceRead
       throw new Error("云文档仅支持 HTTP/HTTPS 链接");
     }
     return isInternalSource(input.source)
-      ? fetchWithBytedcli(input.source, this.runCommand)
+      ? fetchWithInternalCli(input.source, this.runCommand, this.env)
       : fetchWithHttp(input);
   }
 }

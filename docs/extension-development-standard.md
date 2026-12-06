@@ -7,6 +7,7 @@
 - 本地 Workflow 的 CLI `workflow dry-run`、`workflow run --dry-run` 与编辑器模拟面板
   复用 protocol 纯内存模拟器。显式 mock、变量、串行循环和轨迹可用；缺 mock、
   并行循环或预算耗尽阻塞，不创建真实运行或执行外部节点。
+  protocol 显式依赖 Ajv 8.20.0，锁文件记录独立安装位置，避免依赖 CLI 或 server 的副本。
 - 授权提示接入共享 modal overlay，避免与语言菜单互相重定向焦点。通用设置、
   Browser tools、模式、思考、插件日志、项目创建及错误包装补齐中英文翻译。
   设置跨窗口切换与响应式调整保留未保存草稿；完整中文与通知矩阵仍有未覆盖项。

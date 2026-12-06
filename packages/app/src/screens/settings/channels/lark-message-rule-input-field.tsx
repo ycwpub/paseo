@@ -22,7 +22,9 @@ export function LarkMessageRuleInputField({
   const changeType = useCallback(
     (nextType: LarkMessageRuleInput["type"]) => {
       onChange(
-        nextType === "raw_message" ? { type: nextType, path: "content" } : { type: nextType },
+        nextType === "raw_message"
+          ? { type: nextType, path: "message.content" }
+          : { type: nextType },
       );
     },
     [onChange],
@@ -47,12 +49,12 @@ export function LarkMessageRuleInputField({
       {input?.type === "raw_message" ? (
         <Field
           label="取值路径"
-          hint="从原始 message 对象取值；content.text 或 body.content.text 自动解析 JSON，message_id、chat_id 可直接取值，数组示例：content.zh_cn.content[0][0].text。字段缺失或不是字符串时不命中。"
+          hint="支持 message.xxx、message_content.xxx 和 message_text。message.content 读取完整原始 content；message_content.text 解析 content JSON 后取字段；message_text 读取消息正文。数组例如 message_content.zh_cn.content[0][0].text。字段缺失或不是字符串时不命中。"
         >
           <FormTextInput
             value={input.path}
             onChangeText={changePath}
-            placeholder="例如：content.text"
+            placeholder="例如：message.content、message_content.text 或 message_text"
             editable={!disabled}
           />
         </Field>

@@ -36,7 +36,15 @@ Python 匹配脚本在消息、用户和群范围中均可直接使用：
 | `message_text`    | 归一化后的消息正文，保留空白和换行                                                                                                                  |
 | `value`           | 消息规则为现有“取值方式”选定的字符串，默认正文；用户规则为发送人 `open_id`，群规则为 `chat_id`                                                      |
 
-例如：`result = (message.get("message_type") or message.get("msg_type")) == "interactive" and "结算" in message_text`，或通过 `message_content.get("elements", [])` 检查卡片按钮字段。脚本必须给 `result` 赋布尔值；错误、超时和非布尔结果按不匹配处理。替身与群消息处理器使用相同上下文。原始字段取值沿用现有 `input` 配置，字段缺失或不是字符串时不命中，不会回退到正文。
+例如：`result = (message.get("message_type") or message.get("msg_type")) == "interactive" and "结算" in message_text`，或通过 `message_content.get("elements", [])` 检查卡片按钮字段。脚本必须给 `result` 赋布尔值；错误、超时和非布尔结果按不匹配处理。替身与群消息处理器使用相同上下文。
+
+消息规则和正则提示词变量的“取值路径”支持 `message.content`（完整原始 content）、
+`message_content.text`（解析 content JSON 后的字段）及 `message_text`（归一化正文）。
+其他原始字段以 `message.` 开头，例如 `message.message_id`；嵌套 JSON 与数组下标
+可用于 `message_content.zh_cn.content[0][0].text`。`message_content.` 同时适用于
+实时消息与 API 扫描消息，顶层 content 缺失时读取 body.content。
+不支持 `content.text`、`body.content.text` 或 `$.content.text`；已有这些路径需改为
+相应的变量路径。字段缺失或不是字符串时不命中，不会回退到正文。
 
 替身与群消息处理均可设置“机器人最大对话轮次”，范围为 1–100，默认 10。每次接受机器人来源的自动回复任务计一轮，同一任务重试不重复计数；达到上限时任务标记为跳过。计数按群、消息链和双方机器人身份隔离；没有消息链标识的普通群消息按群和双方身份连续计数。两条入口共享计数，新真人消息可开启新对话，旧真人消息重放不会重置计数。计数保存在当前 daemon 内存中，持续机器人流量不会刷新额度，24 小时无活动后过期；daemon 重启后重新计数。外部机器人由自身宿主管理其计数，本机上限限制本机接受的自动回复任务。
 

@@ -16,15 +16,17 @@ const extractionOptions: SelectFieldOption<LarkPromptVariable["type"]>[] = [
 ];
 const regexInputOptions = [
   { id: "message_text", value: "message_text", label: "消息正文（message_text）" },
-  { id: "content", value: "content", label: "原始 content" },
-  { id: "message_id", value: "message_id", label: "原始 message_id" },
-  { id: "chat_id", value: "chat_id", label: "原始 chat_id" },
+  { id: "message.content", value: "message.content", label: "原始 message.content" },
+  { id: "message.message_id", value: "message.message_id", label: "原始 message.message_id" },
+  { id: "message.chat_id", value: "message.chat_id", label: "原始 message.chat_id" },
   { id: "other", value: "other", label: "其他路径" },
 ] satisfies SelectFieldOption<string>[];
 
 function regexInputChoice(input?: LarkMessageRuleInput): string {
   if (!input || input.type === "message_text") return "message_text";
-  const isRawPreset = ["content", "message_id", "chat_id"].includes(input.path);
+  const isRawPreset = ["message.content", "message.message_id", "message.chat_id"].includes(
+    input.path,
+  );
   return isRawPreset ? input.path : "other";
 }
 
@@ -72,12 +74,12 @@ function RegexInputField({
       {choice === "other" ? (
         <Field
           label={`字段路径 ${number}`}
-          hint="从原始 message 对象取值，嵌套 JSON 会自动解析，例如 content.text 或 body.content.text。"
+          hint="支持 message.xxx、message_content.xxx 和 message_text。message.content 读取完整原始 content；message_content.text 解析 content JSON 后取字段；message_text 读取消息正文。嵌套 JSON 会自动解析。"
         >
           <FormTextInput
             value={input?.type === "raw_message" ? input.path : ""}
             onChangeText={changePath}
-            placeholder="content.text"
+            placeholder="message.content、message_content.text 或 message_text"
             accessibilityLabel={`字段路径 ${number}`}
             editable={!disabled}
           />

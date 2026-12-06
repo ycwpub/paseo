@@ -25,6 +25,41 @@ function isProcessRunning(pid: number): boolean {
 }
 
 describe("Lark prompt extraction", () => {
+  test.each(["message.content", "message_content.text", "message_text"])(
+    "extracts regex from %s",
+    async (fieldPath) => {
+      expect(
+        await extractLarkPromptVariables(
+          [
+            {
+              name: "order",
+              type: "regex",
+              pattern: "ABC-\\d+",
+              input: { type: "raw_message", path: fieldPath },
+            },
+          ],
+          event,
+        ),
+      ).toEqual({ order: "ABC-123" });
+    },
+  );
+
+  test("extracts API content through message_content.text", async () => {
+    expect(
+      await extractLarkPromptVariables(
+        [
+          {
+            name: "order",
+            type: "regex",
+            pattern: "ABC-\\d+",
+            input: { type: "raw_message", path: "message_content.text" },
+          },
+        ],
+        { ...event, rawMessage: { body: { content: '{"text":"ABC-123"}' } } },
+      ),
+    ).toEqual({ order: "ABC-123" });
+  });
+
   test("terminates runaway regex extraction at the two-second boundary", async () => {
     const started = Date.now();
     await expect(
@@ -114,7 +149,7 @@ describe("Lark prompt extraction", () => {
             name: "raw",
             type: "regex",
             pattern: "(om_.*)",
-            input: { type: "raw_message", path: "message_id" },
+            input: { type: "raw_message", path: "message.message_id" },
           },
         ],
         event,
@@ -126,8 +161,8 @@ describe("Lark prompt extraction", () => {
   });
   test("fails missing fields, non-string fields, non-matches and missing captures without falling back", async () => {
     for (const input of [
-      { type: "raw_message" as const, path: "missing" },
-      { type: "raw_message" as const, path: "count" },
+      { type: "raw_message" as const, path: "message.missing" },
+      { type: "raw_message" as const, path: "message.count" },
     ]) {
       await expect(
         extractLarkPromptVariables([{ name: "field", type: "regex", pattern: "(.*)", input }], {

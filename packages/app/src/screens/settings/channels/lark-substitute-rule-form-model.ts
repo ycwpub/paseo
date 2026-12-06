@@ -394,7 +394,9 @@ function validateMessageRules(
     if (rule.input) {
       const parsed = LarkMessageRuleInputSchema.safeParse(rule.input);
       if (!parsed.success) {
-        throw new Error(`${location}请输入有效的取值路径，例如 content.text 或 body.content.text`);
+        throw new Error(
+          `${location}请输入有效的取值路径，例如 message.content、message_content.text 或 message_text`,
+        );
       }
       rule = { ...rule, input: parsed.data };
     }

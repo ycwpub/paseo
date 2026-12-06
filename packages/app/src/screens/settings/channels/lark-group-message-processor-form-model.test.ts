@@ -80,7 +80,7 @@ describe("group message processor form", () => {
           name: "order_id",
           type: "regex",
           pattern: "order=(\\w+)",
-          input: { type: "raw_message", path: "content.text" },
+          input: { type: "raw_message", path: "message.content.text" },
         },
         { name: "summary", type: "python", script: 'result = message_text + "!"' },
       ];

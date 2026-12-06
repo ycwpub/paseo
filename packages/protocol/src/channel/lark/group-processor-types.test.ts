@@ -96,7 +96,7 @@ describe.each([
       id: "field",
       type: "regex",
       pattern: "^ots",
-      input: { type: "raw_message", path: "body.content.text" },
+      input: { type: "raw_message", path: "message.body.content.text" },
     };
     const parsed = schema.parse(
       JSON.parse(

@@ -1,13 +1,22 @@
 import { z } from "zod";
 
 // A bounded field path, not an expression evaluator or recursive JSON query.
-const FIELD_PATH = /^(?:\$\.)?[A-Za-z_][\w$-]*(?:(?:\.[A-Za-z_][\w$-]*)|(?:\[\d+\]))*$/u;
+const FIELD_PATH =
+  /^(?:message_text|(?:message|message_content)\.[A-Za-z_][\w$-]*(?:(?:\.[A-Za-z_][\w$-]*)|(?:\[\d+\]))*)$/u;
 
 export const LarkMessageRuleInputSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message_text") }),
   z.object({
     type: z.literal("raw_message"),
-    path: z.string().trim().min(1).max(500).regex(FIELD_PATH),
+    path: z
+      .string()
+      .trim()
+      .min(1)
+      .max(500)
+      .regex(
+        FIELD_PATH,
+        "取值路径支持 message.content、message_content.text、message_text，不支持 content.text 等无变量前缀的路径",
+      ),
   }),
 ]);
 export type LarkMessageRuleInput = z.infer<typeof LarkMessageRuleInputSchema>;
@@ -24,8 +33,21 @@ export function resolveLarkMessageRuleInput({
   if (!input || input.type === "message_text") return text;
   const path = input.path.trim();
   if (path.length > 500 || !FIELD_PATH.test(path)) return null;
-  const keys = path.replace(/^\$\./u, "").match(/[A-Za-z_$][\w$-]*|\d+/gu) ?? [];
-  let value: unknown = rawMessage;
+  const keys = path.match(/[A-Za-z_$][\w$-]*|\d+/gu) ?? [];
+  let messageContent: unknown;
+  if (rawMessage && Object.hasOwn(rawMessage, "content")) {
+    messageContent = rawMessage.content;
+  } else if (rawMessage && Object.hasOwn(rawMessage, "body")) {
+    const body = rawMessage.body;
+    if (body && typeof body === "object" && Object.hasOwn(body, "content")) {
+      messageContent = (body as Record<string, unknown>).content;
+    }
+  }
+  let value: unknown = {
+    message: rawMessage,
+    message_content: messageContent,
+    message_text: text,
+  };
   for (const key of keys) {
     // Feishu content fields are JSON strings in both event and API messages.
     if (typeof value === "string") {

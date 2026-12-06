@@ -288,7 +288,7 @@ test.each(["group", "substitute"] as const)(
     await page.getByRole("textbox", { name: "变量名 1", exact: true }).fill("extracted");
     await page.getByRole("textbox", { name: "正则表达式 1", exact: true }).fill("(.*)");
     let selectedLabel = "消息正文（message_text）";
-    for (const path of ["content", "message_id", "chat_id"]) {
+    for (const path of ["message.content", "message.message_id", "message.chat_id"]) {
       await page
         .getByRole("button", { name: `正则取值原字段 1 (${selectedLabel})`, exact: true })
         .click();
@@ -346,7 +346,9 @@ test.each(["group", "substitute"] as const)(
       .getByRole("button", { name: "正则取值原字段 1 (消息正文（message_text）)", exact: true })
       .click();
     await page.getByRole("button", { name: "其他路径", exact: true }).click();
-    await page.getByRole("textbox", { name: "字段路径 1", exact: true }).fill("content.text");
+    await page
+      .getByRole("textbox", { name: "字段路径 1", exact: true })
+      .fill("message_content.title");
     await page.getByRole("button", { name: "添加提示词变量", exact: true }).click();
     await page.getByRole("textbox", { name: "变量名 2", exact: true }).fill("summary");
     await page.getByRole("button", { name: "提取方式 2 (正则)", exact: true }).click();
@@ -360,7 +362,7 @@ test.each(["group", "substitute"] as const)(
         name: "order_id",
         type: "regex",
         pattern: "order=(\\w+)",
-        input: { type: "raw_message", path: "content.text" },
+        input: { type: "raw_message", path: "message_content.title" },
       },
       { name: "summary", type: "python", script: 'result = message_text + "!"' },
     ];
@@ -371,7 +373,7 @@ test.each(["group", "substitute"] as const)(
       .toHaveValue("order_id");
     await expect
       .element(page.getByRole("textbox", { name: "字段路径 1", exact: true }))
-      .toHaveValue("content.text");
+      .toHaveValue("message_content.title");
     await expect
       .element(page.getByRole("textbox", { name: "Python 脚本 2", exact: true }))
       .toHaveValue('result = message_text + "!"');
@@ -384,7 +386,7 @@ test.each(["group", "substitute"] as const)(
       .toBeVisible();
     await page.viewport(1100, 1400);
     await page.getByTestId("lark-prompt-settings").screenshot({
-      path: `/Users/bytedance/paseo/artifacts/lark-prompt-controls-20261206/prompt-settings-${kind}.png`,
+      path: `/tmp/paseo-message-path-prompt-settings-${kind}.png`,
     });
     await page.viewport(1100, 1000);
     await page.getByRole("button", { name: "删除提示词变量 1", exact: true }).click();

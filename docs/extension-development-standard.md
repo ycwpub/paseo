@@ -167,9 +167,17 @@ must be repaid through consolidated extraction or restoration:
 - `packages/protocol/package.json`
 - `packages/server/src/server/owned-subscriptions.e2e.test.ts`
 
-The checker uses 381 as the temporary hard non-growth ceiling while continuing to report the
+After the rebase process branch value audit on 2026-12-06, the owner explicitly authorized freezing
+the ceiling at 384. The three added paths connect pairing cancellation and approval to the actual
+modal and scan lifecycle; consolidated cleanup must repay this debt:
+
+- `packages/app/src/hosts/add-host/internal/pair-link-modal.tsx`
+- `packages/app/src/hosts/add-host/internal/pair-scan-model.ts`
+- `packages/app/src/hosts/add-host/internal/scan.tsx`
+
+The checker uses 384 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
-be offset by extraction or restoration. Reduce the ceiling toward 360, 358, 273, then 100, as that debt
+be offset by extraction or restoration. Reduce the ceiling toward 381, 360, 358, 273, then 100, as that debt
 is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
 All pre-commit checks remain enabled.
 

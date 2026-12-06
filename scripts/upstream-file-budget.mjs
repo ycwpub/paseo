@@ -1,8 +1,8 @@
 export const UPSTREAM_BASELINE_SHA = "f8691c480fa52464e636fd61be9b5b6afc6bd5e7";
-// Owner-authorized on 2026-12-06: freeze debt at 381 after the verified matrix repairs.
-// Repay the 21 matrix paths and the two UI gap paths recorded in the development standard,
-// then reduce toward 360, 358, 273, and 100. All budget checks remain enabled.
-export const LEGACY_CONFLICT_FILE_CEILING = 381;
+// Owner-authorized on 2026-12-06: freeze debt at 384 after rebase process salvage.
+// Repay the three pairing paths, 21 matrix paths, and two UI gap paths recorded in the standard,
+// then reduce toward 381, 360, 358, 273, and 100. All budget checks remain enabled.
+export const LEGACY_CONFLICT_FILE_CEILING = 384;
 
 export function parseNameStatus(output) {
   const fields = output.split("\0");

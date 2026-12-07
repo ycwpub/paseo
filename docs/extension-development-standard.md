@@ -182,6 +182,12 @@ node scripts/check-upstream-file-budget.mjs \
 
 ## Feature inventory
 
+Authorization monitors use the shared Host connection generation and current client checks.
+Disconnected or replaced clients cannot publish late authorization results. Pending bytedcli
+authorization URLs and consumed Lark OAuth callbacks survive reconnects so the same flow can
+finish on the current connection. Ownership lives in `use-host-authorization-connection.ts`
+and the existing bytedcli/Lark authorization monitors, with focused reconnect regressions.
+
 ### Lark bot and task navigation
 
 The Channels bot list provides “后台管理” beside each bot's edit action. It opens that bot's

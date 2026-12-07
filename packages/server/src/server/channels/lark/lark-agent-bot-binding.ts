@@ -11,6 +11,12 @@ const APP_ID_LABEL = "paseo.lark.appId";
 // The native CLI profile mints and renews its own bot tokens. Mask the env
 // credential provider, which otherwise takes precedence and does not mint TATs.
 export const LARK_TASK_CLI_ENV_KEYS = [
+  "LARK_CLI_APP_ID",
+  "LARK_CLI_APP_SECRET",
+  "FEISHU_APP_ID",
+  "FEISHU_APP_SECRET",
+  "FEISHU_BOT_APP_ID",
+  "FEISHU_BOT_APP_SECRET",
   "LARKSUITE_CLI_CONFIG_DIR",
   "LARKSUITE_CLI_PROFILE",
   "LARKSUITE_CLI_APP_ID",
@@ -102,13 +108,15 @@ export function withLarkAgentBotSessions(
           ...opened,
           appendSystemPrompt: [
             ...(opened.appendSystemPrompt ?? []),
-            "本飞书任务已绑定原始机器人。飞书操作使用当前会话原生 shell 中的 lark-cli；其独立 Profile 自动续期。paseo lark history 与 paseo substitute reply 保持受控入口。bytedcli、宿主终端、子 Agent 和独立 MCP 的认证不继承此绑定，不能用它们代替当前机器人的飞书操作。",
+            "本飞书任务已绑定原始机器人。当前会话原生 shell 中的 lark-cli、继承同一 LARKSUITE_CLI_CONFIG_DIR / LARKSUITE_CLI_PROFILE 的 bytedcli lark 和 life-settle-ai-assistant 使用该独立 Profile；机器人令牌由原生 CLI 自动续期。飞书命令仅使用 bot，禁止切换 user、覆盖 Profile、重新 config init 或关闭严格模式。闭环工具须保留此绑定，不能另配认证；能力或权限不足时保留真实错误。paseo lark history 与 paseo substitute reply 保持受控入口。宿主终端、子 Agent 和独立 MCP 不自动继承绑定。",
           ],
           env: {
             ...opened.env,
             ...Object.fromEntries(LARK_TASK_CLI_ENV_KEYS.map((key) => [key, ""])),
             LARKSUITE_CLI_CONFIG_DIR: dir,
             LARKSUITE_CLI_PROFILE: appId,
+            LARKSUITE_CLI_DEFAULT_AS: "bot",
+            LARKSUITE_CLI_STRICT_MODE: "bot",
           },
         };
       } catch (error) {

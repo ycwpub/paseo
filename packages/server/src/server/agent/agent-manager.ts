@@ -2236,7 +2236,23 @@ export class AgentManager {
 
   async listProviderSubagents(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
     this.requirePublicParent(parentAgentId);
+    await this.refreshProviderSubagents(parentAgentId);
     return await this.providerSubagents.list(parentAgentId);
+  }
+
+  private async refreshProviderSubagents(parentAgentId: string): Promise<void> {
+    const agent = this.agents.get(parentAgentId);
+    if (!agent?.session?.refreshProviderSubagents) return;
+    const ids = (await this.providerSubagents.list(parentAgentId))
+      .filter((child) => child.status === "running")
+      .map((child) => child.id);
+    if (ids.length === 0) return;
+    try {
+      await agent.session.refreshProviderSubagents(ids);
+      await this.drainSessionEvents(parentAgentId);
+    } catch (error) {
+      this.logger.trace({ err: error, parentAgentId }, "Failed to refresh provider child status");
+    }
   }
 
   listAgentBackgroundWork(agentId: string): AgentBackgroundWorkItem[] {
@@ -7407,6 +7423,7 @@ export class AgentManager {
       this.emitState(managed, { persist: false });
       this.subscribeToSession(managed);
       await this.drainSessionEvents(managed.id);
+      await this.refreshProviderSubagents(managed.id);
       this.assertAgentRegistrationActive(managed);
       return { ...managed };
     } catch (error) {

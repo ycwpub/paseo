@@ -6,7 +6,7 @@ import { CodexAppServerResponseTooLargeError } from "./app-server-transport.js";
 const PAGE_SIZE = 100;
 
 export interface CodexThreadHistoryClient {
-  request(method: string, params?: unknown): Promise<unknown>;
+  request(method: string, params?: unknown, timeoutMs?: number): Promise<unknown>;
 }
 
 export type CodexThreadHistoryMode = "legacy" | "paginated";
@@ -94,9 +94,13 @@ export async function readCodexThreadHistoryMode(
   return (await readThreadMetadata(client, threadId)).historyMode ?? "legacy";
 }
 
-async function readThreadMetadata(client: CodexThreadHistoryClient, threadId: string) {
+async function readThreadMetadata(
+  client: CodexThreadHistoryClient,
+  threadId: string,
+  timeoutMs?: number,
+) {
   return CodexThreadMetadataSchema.parse(
-    await client.request("thread/read", { threadId, includeTurns: false }),
+    await client.request("thread/read", { threadId, includeTurns: false }, timeoutMs),
   ).thread;
 }
 
@@ -124,6 +128,17 @@ function readHistoryStatus(
     default:
       return null;
   }
+}
+
+/** A bounded runtime check; never reads or replaces the child's conversation. */
+export async function readCodexSubagentStatus(
+  client: CodexThreadHistoryClient,
+  threadId: string,
+): Promise<CodexHistoryStatus | null> {
+  const metadata = await readThreadMetadata(client, threadId, 5_000);
+  return (
+    readHistoryStatus(metadata.status) ?? (await readLatestTurnStatus(client, threadId, 5_000))
+  );
 }
 
 /**
@@ -164,14 +179,19 @@ export async function readCodexThreadHistory(
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,
+  timeoutMs?: number,
 ): Promise<CodexHistoryStatus | null> {
   try {
-    const response = await client.request("thread/turns/list", {
-      threadId,
-      limit: 1,
-      sortDirection: "desc",
-      itemsView: "notLoaded",
-    });
+    const response = await client.request(
+      "thread/turns/list",
+      {
+        threadId,
+        limit: 1,
+        sortDirection: "desc",
+        itemsView: "notLoaded",
+      },
+      timeoutMs,
+    );
     const page = CodexLatestTurnPageSchema.parse(response);
     return readHistoryStatus(undefined, page.data[0]?.status);
   } catch {

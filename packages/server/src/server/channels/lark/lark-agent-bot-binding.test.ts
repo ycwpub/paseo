@@ -154,7 +154,7 @@ describe("Lark Agent bot binding", () => {
           appSecret: { source: "file", id: path.join(profile.dir, "app-secret") },
           brand: "feishu",
           defaultAs: "bot",
-          strictMode: "bot",
+          strictMode: "off",
           users: [],
         },
       ]);
@@ -181,10 +181,14 @@ describe("Lark Agent bot binding", () => {
         FEISHU_BOT_APP_ID: "",
         FEISHU_BOT_APP_SECRET: "",
         LARKSUITE_CLI_DEFAULT_AS: "bot",
-        LARKSUITE_CLI_STRICT_MODE: "bot",
+        LARKSUITE_CLI_STRICT_MODE: "off",
       });
       expect(result.appendSystemPrompt?.join("\n")).toContain("bytedcli lark");
-      expect(result.appendSystemPrompt?.join("\n")).toContain("禁止切换 user");
+      expect(result.appendSystemPrompt?.join("\n")).toContain("同一应用");
+      expect(result.appendSystemPrompt?.join("\n")).toContain("用户身份");
+      expect(result.appendSystemPrompt?.join("\n")).toContain("CLI 或 Skill");
+      expect(result.appendSystemPrompt?.join("\n")).toContain("禁止使用其他机器人");
+      expect(result.appendSystemPrompt?.join("\n")).not.toContain("禁止切换 user");
       expect(JSON.stringify(result)).not.toContain("secret-a");
       expect(JSON.stringify(input)).not.toContain("secret-a");
       const pluginResult = await plugins.openSession.mock.results[0]!.value;

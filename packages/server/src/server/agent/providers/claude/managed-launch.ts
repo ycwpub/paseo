@@ -10,7 +10,10 @@ import {
 } from "../../../project-call-permissions/managed-model-gateway.js";
 import { PROJECT_NETWORK_ENV } from "../../../../utils/project-network-process.js";
 import { execCommand } from "../../../../utils/spawn.js";
-import { LARK_TASK_CLI_ENV_KEYS } from "../../../channels/lark/lark-agent-bot-binding.js";
+import {
+  LARK_TASK_CLI_ENV_KEYS,
+  LARK_TASK_CLI_IDENTITY_ENV,
+} from "../../../channels/lark/lark-agent-bot-binding.js";
 
 // Restricted mode changes between native releases. Opt in only the version
 // exercised with the SDK and Project isolation.
@@ -120,8 +123,7 @@ export async function managedClaudeEnvironment(input: {
           ...Object.fromEntries(LARK_TASK_CLI_ENV_KEYS.map((key) => [key, ""])),
           LARKSUITE_CLI_CONFIG_DIR: launchEnv.LARKSUITE_CLI_CONFIG_DIR,
           LARKSUITE_CLI_PROFILE: launchEnv.LARKSUITE_CLI_PROFILE,
-          LARKSUITE_CLI_DEFAULT_AS: "bot",
-          LARKSUITE_CLI_STRICT_MODE: "bot",
+          ...LARK_TASK_CLI_IDENTITY_ENV,
         }
       : {}),
   };

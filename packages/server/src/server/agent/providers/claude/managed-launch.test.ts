@@ -31,7 +31,7 @@ describe("managed Claude task credentials", () => {
     expect(env.FEISHU_APP_SECRET).toBe("");
     expect(env.LARK_CLI_APP_ID).toBe("");
     expect(env.LARKSUITE_CLI_DEFAULT_AS).toBe("bot");
-    expect(env.LARKSUITE_CLI_STRICT_MODE).toBe("bot");
+    expect(env.LARKSUITE_CLI_STRICT_MODE).toBe("off");
     expect(env.PATH).toBe("/usr/bin:/bin:/usr/sbin:/sbin");
   });
 });

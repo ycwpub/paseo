@@ -2,7 +2,7 @@
 
 **目标：** 群消息与替身任务的结算闭环沿用原机器人 Profile，消除提示词与执行环境的通道冲突。
 
-**设计：** 当前 bytedcli 通过原生 lark-cli 执行飞书命令并保留进程环境。Paseo 继续使用官方私有 Profile 和文件 SecretRef；清空旧凭证别名，显式固定 bot 默认身份及严格模式。允许同一原生 shell 内继承该 Profile 的 bytedcli lark / 结算 CLI，禁止换身份、改 Profile 和重新初始化飞书认证。结算仓库共用一个内部 Profile 环境处理器，两种 runner 在既有操作门禁中固定其绑定，保持非绑定调用行为。
+**设计：** 当前 bytedcli 通过原生 lark-cli 执行飞书命令并保留进程环境。Paseo 继续使用官方私有 Profile 和文件 SecretRef；清空旧凭证别名。2026-12-07 按用户授权调整为 default bot / strict off，允许同一原生 shell 内继承该 Profile 的 bytedcli lark / 结算 CLI 按 CLI、Skill 与实际能力选择同一应用的 bot/user，缺少用户授权时遵循原生 CLI 流程。禁止换用其他机器人、应用、Profile 或重新 config init。结算仓库共用一个内部 Profile 环境处理器，绑定识别不再依赖 strict bot；两种 runner 仍经过既有角色与对象操作门禁，旧 strict bot 任务保持原身份限制。
 
 - [x] 新增失败回归：旧凭证掩码、bot 模式、提示词、受管 Claude 环境传递。
 - [x] 修正 Paseo 会话绑定和运行边界文档。

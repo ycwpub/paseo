@@ -62,6 +62,7 @@ describe("evaluateLarkMessageRules", () => {
     { id: "regex", type: "regex", pattern: "^order=ots_\\d+$", input },
     { id: "equals", type: "equals", value: "order=ots_123", input },
     { id: "contains", type: "contains", value: "ots_123", input },
+    { id: "not-contains", type: "not_contains", value: "blocked", input },
     { id: "starts", type: "starts_with", value: "order=", input },
     { id: "ends", type: "ends_with", value: "_123", input },
     { id: "python", type: "python", script: "result = value == 'order=ots_123'", input },
@@ -172,6 +173,43 @@ describe("evaluateLarkMessageRules", () => {
       (await evaluateLarkMessageRules([{ id: "s", type: "starts_with", value: "支付" }], [], text))
         .staticAllow,
     ).toBe(false);
+  });
+
+  test.each([
+    { message: "线上支付失败排查", value: "支付", matches: false },
+    { message: "线上支付失败排查", value: "成功", matches: true },
+    { message: "Alert", value: "alert", matches: true },
+    { message: " Alert ", value: " Alert ", matches: false },
+    { message: "", value: "支付", matches: true },
+  ])(
+    "uses not_contains in both lists for $message / $value",
+    async ({ message, value, matches }) => {
+      const rule = { id: "not-contains", type: "not_contains" as const, value };
+      const allow = await evaluateLarkMessageRules([rule], [], message);
+      const deny = await evaluateLarkMessageRules([], [rule], message);
+      expect(allow.staticAllow).toBe(matches);
+      expect(deny.staticDeny).toBe(matches);
+      expect(resolveLarkMessageRuleDecision(allow).proceed).toBe(matches);
+      expect(resolveLarkMessageRuleDecision(deny).proceed).toBe(!matches);
+    },
+  );
+
+  test("keeps not_contains deny precedence with extracted values", async () => {
+    const deny = { id: "deny", type: "not_contains" as const, value: "approved", input };
+    const allow = { id: "allow", type: "contains" as const, value: "支付" };
+    for (const [raw, proceed] of [
+      [rawMessage, false],
+      [{ content: '{"text":"approved"}' }, true],
+      [{ content: '{"text":null}' }, true],
+      [{ content: '{"text":42}' }, true],
+      [{}, true],
+    ] as const) {
+      expect(
+        resolveLarkMessageRuleDecision(
+          await evaluateLarkMessageRules([allow], [deny], text, undefined, raw),
+        ).proceed,
+      ).toBe(proceed);
+    }
   });
 
   test("matches ends_with rules against the suffix", async () => {

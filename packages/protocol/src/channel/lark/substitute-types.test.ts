@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { LarkSubstituteMessageRuleSchema } from "./substitute-types.js";
 import * as substitute from "./substitute-types.js";
 import * as messages from "../../messages.js";
 
@@ -40,10 +41,10 @@ describe.each([
     { ...legacyInput, id: "mode", createdAt: "2026-12-04", updatedAt: "2026-12-04" },
   ],
 ])("substitute %s configuration", (_name, schema, input) => {
-  test("retains message input extraction in both lists", () => {
+  test.each(["equals", "not_contains"])("retains %s input extraction in both lists", (type) => {
     const rule = {
       id: "field",
-      type: "equals",
+      type,
       value: "研发",
       input: { type: "raw_message", path: "message.content.text" },
     };
@@ -82,5 +83,28 @@ describe.each([
 
   test.each(["", "自定义回答", "  保留格式\n"])("preserves custom prompt %j", (prompt) => {
     expect(schema.parse({ ...input, customPrompt: prompt }).customPrompt).toBe(prompt);
+  });
+});
+
+describe("LarkSubstituteMessageRuleSchema", () => {
+  test("parses not_contains rules and retains their extraction input", () => {
+    const rule = {
+      id: "not-contains",
+      type: "not_contains",
+      value: " blocked ",
+      input: { type: "raw_message", path: " message_content.text " },
+    };
+    expect(LarkSubstituteMessageRuleSchema.parse(rule)).toEqual({
+      ...rule,
+      value: "blocked",
+      input: { type: "raw_message", path: "message_content.text" },
+    });
+  });
+
+  test.each(["", " \n "])("rejects empty not_contains content %j", (value) => {
+    expect(
+      LarkSubstituteMessageRuleSchema.safeParse({ id: "rule", type: "not_contains", value })
+        .success,
+    ).toBe(false);
   });
 });

@@ -215,12 +215,41 @@ describe("Lark substitute rule form model", () => {
     expect(createMessageRule("python")).toMatchObject({ type: "python", script: "" });
     expect(createMessageRule("equals")).toMatchObject({ type: "equals", value: "" });
     expect(createMessageRule("contains")).toMatchObject({ type: "contains", value: "" });
+    expect(createMessageRule("not_contains")).toMatchObject({ type: "not_contains", value: "" });
     expect(createMessageRule("starts_with")).toMatchObject({ type: "starts_with", value: "" });
     expect(createMessageRule("ends_with")).toMatchObject({ type: "ends_with", value: "" });
     expect(createAudienceRuleGroup()).toMatchObject({
       conversationRules: [{ type: "group" }],
       userRules: [{ type: "all_users" }],
     });
+  });
+
+  test("retains not_contains through editing and validates both lists", () => {
+    const rule = {
+      id: "not-contains",
+      type: "not_contains" as const,
+      value: " blocked ",
+      input: { type: "raw_message" as const, path: " message_content.text " },
+    };
+    const lists = createSubstituteRuleFormLists(
+      mode({ messageAllowlist: [rule], messageDenylist: [rule] }),
+    );
+    expect(validateSubstituteRuleFormLists(lists)).toMatchObject({
+      messageAllowlist: [
+        { ...rule, value: "blocked", input: { type: "raw_message", path: "message_content.text" } },
+      ],
+      messageDenylist: [
+        { ...rule, value: "blocked", input: { type: "raw_message", path: "message_content.text" } },
+      ],
+    });
+    for (const field of ["messageAllowlist", "messageDenylist"] as const) {
+      expect(() =>
+        validateSubstituteRuleFormLists({
+          ...lists,
+          [field]: [{ ...rule, value: " \n " }],
+        }),
+      ).toThrow(/请输入匹配内容/u);
+    }
   });
 
   test("migrates saved email rules with an open_id to open_id rules", () => {

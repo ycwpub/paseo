@@ -242,6 +242,7 @@ export function createMessageRule(
       return { id, type, script: "" };
     case "equals":
     case "contains":
+    case "not_contains":
     case "starts_with":
     case "ends_with":
       return { id, type, value: "" };

@@ -48,6 +48,8 @@ async function testStaticMessageRule(
       return text === rule.value;
     case "contains":
       return text.includes(rule.value);
+    case "not_contains":
+      return !text.includes(rule.value);
     case "starts_with":
       return text.startsWith(rule.value);
     case "ends_with":

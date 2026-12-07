@@ -267,6 +267,55 @@ test("keeps legacy lists absent on save until the user explicitly enables a list
   await expect.poll(savedPayload).not.toHaveProperty("messageAllowlist");
 });
 
+test("selects not_contains for both lists and saves matching text and extraction input", async () => {
+  await page.viewport(1280, 1200);
+  mountHarness();
+  for (const index of [0, 1]) {
+    await page.getByRole("button", { name: "添加规则", exact: true }).nth(index).click();
+    await page.getByRole("button", { name: "匹配方式 (AI 语义)", exact: true }).click();
+    await expect.element(page.getByRole("button", { name: "包含", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "不包含", exact: true }).click();
+    await expect
+      .element(page.getByRole("button", { name: "匹配方式 (不包含)", exact: true }).nth(index))
+      .toBeVisible();
+    await page
+      .getByPlaceholder("输入要匹配的文本")
+      .nth(index)
+      .fill(index === 0 ? "debug" : "approved");
+    await page.getByRole("button", { name: "取值方式 (消息正文)", exact: true }).click();
+    await page.getByRole("button", { name: "原始消息字段", exact: true }).click();
+    await page
+      .getByPlaceholder("例如：message.content、message_content.text 或 message_text")
+      .nth(index)
+      .fill("message_content.text");
+  }
+  await page.getByRole("button", { name: "Save Scope", exact: true }).click();
+  await expect.poll(savedPayload).toMatchObject({
+    messageAllowlist: [
+      {
+        type: "not_contains",
+        value: "debug",
+        input: { type: "raw_message", path: "message_content.text" },
+      },
+    ],
+    messageDenylist: [
+      {
+        type: "not_contains",
+        value: "approved",
+        input: { type: "raw_message", path: "message_content.text" },
+      },
+    ],
+  });
+  expect(LarkGroupMessageProcessorCreateInputSchema.parse(savedPayload())).toMatchObject({
+    messageAllowlist: [{ type: "not_contains" }],
+    messageDenylist: [{ type: "not_contains" }],
+  });
+  await page.screenshot({
+    path: "/tmp/paseo-lark-not-contains.png",
+    fullPage: true,
+  });
+});
+
 test("shows invalid timezone feedback and allows saving after correction", async () => {
   mountHarness();
   await page.getByRole("button", { name: "添加时间段", exact: true }).click();

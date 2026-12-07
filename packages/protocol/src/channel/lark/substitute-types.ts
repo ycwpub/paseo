@@ -103,6 +103,13 @@ const LarkSubstituteMessageStartsWithRuleSchema = z.object({
   input: LarkMessageRuleInputSchema.optional(),
 });
 
+const LarkSubstituteMessageNotContainsRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("not_contains"),
+  value: z.string().trim().min(1),
+  input: LarkMessageRuleInputSchema.optional(),
+});
+
 const LarkSubstituteMessageEndsWithRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("ends_with"),
@@ -116,6 +123,7 @@ export const LarkSubstituteMessageRuleSchema = z.discriminatedUnion("type", [
   LarkSubstituteMessagePythonRuleSchema,
   LarkSubstituteMessageEqualsRuleSchema,
   LarkSubstituteMessageContainsRuleSchema,
+  LarkSubstituteMessageNotContainsRuleSchema,
   LarkSubstituteMessageStartsWithRuleSchema,
   LarkSubstituteMessageEndsWithRuleSchema,
 ]);

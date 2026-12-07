@@ -806,6 +806,7 @@ function isValueMessageRule(
   return (
     rule.type === "equals" ||
     rule.type === "contains" ||
+    rule.type === "not_contains" ||
     rule.type === "starts_with" ||
     rule.type === "ends_with"
   );

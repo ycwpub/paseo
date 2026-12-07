@@ -114,6 +114,12 @@ const MESSAGE_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteMessageRuleType>[] =
     description: "消息文本包含匹配内容",
   },
   {
+    id: "not_contains",
+    value: "not_contains",
+    label: "不包含",
+    description: "消息文本不包含匹配内容",
+  },
+  {
     id: "starts_with",
     value: "starts_with",
     label: "固定开头",

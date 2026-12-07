@@ -174,7 +174,17 @@ describe("Lark Agent bot binding", () => {
         LARKSUITE_CLI_TENANT_ACCESS_TOKEN: "",
         LARKSUITE_CLI_TENANT_ACCESS_TOKEN_SOURCE: "",
         LARKSUITE_CLI_AUTH_PROXY: "",
+        LARK_CLI_APP_ID: "",
+        LARK_CLI_APP_SECRET: "",
+        FEISHU_APP_ID: "",
+        FEISHU_APP_SECRET: "",
+        FEISHU_BOT_APP_ID: "",
+        FEISHU_BOT_APP_SECRET: "",
+        LARKSUITE_CLI_DEFAULT_AS: "bot",
+        LARKSUITE_CLI_STRICT_MODE: "bot",
       });
+      expect(result.appendSystemPrompt?.join("\n")).toContain("bytedcli lark");
+      expect(result.appendSystemPrompt?.join("\n")).toContain("禁止切换 user");
       expect(JSON.stringify(result)).not.toContain("secret-a");
       expect(JSON.stringify(input)).not.toContain("secret-a");
       const pluginResult = await plugins.openSession.mock.results[0]!.value;

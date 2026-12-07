@@ -4,7 +4,7 @@
 
 **设计：** `paseo.lark.botId` / `paseo.lark.appId` 使用既有受保护标签命名空间；普通 Agent 不能自行创建或改写。插件会话回调完成后，为 provider 配置独立的临时 lark-cli Profile，通过官方文件 SecretRef 读取私有凭证，原生 CLI 自行获取和续期机器人令牌。密钥不进入运行环境、launchEnv、提示词或插件会话记录。目录权限 0700，文件权限 0600；会话关闭、替换成功或启动失败时清理。进程异常退出时可能残留临时私有目录，仍受文件权限保护。复用替身 Agent 必须匹配两个受保护标识。群任务保存可选 App ID 快照；替身复用已有 delivery authority 的 App ID，重试、延迟执行与启动恢复在读消息前核对。旧群任务缺少快照时仍核对机器人 ID；没有受保护 Agent 绑定的旧会话拒绝执行，历史浏览可继续。
 
-**边界：** 绑定覆盖保留会话环境的 provider 原生 shell 中的 lark-cli，实测版本为 1.0.100。旧 bytedcli 0.120.0 不读取这些环境变量；宿主代执行终端、子 Agent、独立 MCP 和显式覆盖 Profile 的调用不继承绑定。运行时提示词明确指定可用入口，不声称任意工具均可强制绑定。受管 Claude 只传递 Profile 路径、选择器和空凭证掩码，不扩大 PATH、原生工具或 Project 网络权限；没有 shell 能力时不能使用 CLI。保持宿主个人 OAuth、自动回发和 `paseo lark history` / `paseo substitute reply` 的现有权限边界。用户后续授权提交并合入本地 `feature_paseo`，验证后删除来源 worktree 和分支；本次不安装、不重启主 daemon。
+**边界：** 绑定覆盖保留会话环境的 provider 原生 shell 中的 lark-cli，实测版本为 1.0.100。当前安装的 bytedcli 0.120.0 将进程环境传给原生 lark-cli，可继承同一 Profile；此前“不读取这些环境变量”的结论已撤回。结算 CLI 也必须保留 Profile 与 bot 严格模式，执行门禁禁止换身份和重置认证；修复记录见 [闭环通道计划](2026-12-06-lark-bound-cli.md)。宿主代执行终端、子 Agent、独立 MCP 和显式覆盖 Profile 的调用不自动继承绑定，不声称任意工具均可强制绑定。受管 Claude 传递 Profile 路径、选择器、bot 模式和空凭证掩码，不扩大 PATH、原生工具或 Project 网络权限；没有 shell 能力时不能使用 CLI。保持宿主个人 OAuth、自动回发和 `paseo lark history` / `paseo substitute reply` 的现有权限边界。
 
 - [x] 新增会话适配器测试：宿主凭证掩码、并发、恢复解析、机器人删除及 App ID 变更拒绝、密钥不传入插件记录、临时凭证清理、历史浏览。
 - [x] 实现 `lark-agent-bot-binding.ts`，bootstrap 接入会话适配器；任务创建写入受保护非敏感标签，替身复用校验绑定，验证普通 Agent 无法伪造。

@@ -120,6 +120,8 @@ export async function managedClaudeEnvironment(input: {
           ...Object.fromEntries(LARK_TASK_CLI_ENV_KEYS.map((key) => [key, ""])),
           LARKSUITE_CLI_CONFIG_DIR: launchEnv.LARKSUITE_CLI_CONFIG_DIR,
           LARKSUITE_CLI_PROFILE: launchEnv.LARKSUITE_CLI_PROFILE,
+          LARKSUITE_CLI_DEFAULT_AS: "bot",
+          LARKSUITE_CLI_STRICT_MODE: "bot",
         }
       : {}),
   };

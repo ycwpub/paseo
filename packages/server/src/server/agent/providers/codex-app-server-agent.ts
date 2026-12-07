@@ -130,6 +130,7 @@ import {
   type CodexHistoryStatus,
   CodexThreadHistoryTooLargeError,
   readCodexThreadHistory,
+  readCodexSubagentStatus,
 } from "./codex/thread-history.js";
 import {
   materializeProviderImage,
@@ -4215,6 +4216,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private subAgentCallsByCallId = new Map<string, CodexSubAgentCallState>();
   private subAgentCallIdByChildThreadId = new Map<string, string>();
   private pendingSubAgentNotificationsByThreadId = new Map<string, ParsedCodexNotification[]>();
+  private subAgentObservationRevision = 0;
   private warnedUnknownNotificationMethods = new Set<string>();
   private warnedInvalidNotificationPayloads = new Set<string>();
   private warnedIncompleteEditToolCallIds = new Set<string>();
@@ -4845,6 +4847,55 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async ensureHistoryIndexed(): Promise<void> {
     if (this.historyIndexed) return;
     await this.readThreadHistory(this.client);
+    await this.refreshProviderSubagents([...this.subAgentCallIdByChildThreadId.keys()]);
+  }
+
+  async refreshProviderSubagents(ids: readonly string[]): Promise<void> {
+    const client = this.client;
+    if (!client || this.connectionState !== "connected") return;
+    const stateFor = (id: string) => {
+      const callId = this.subAgentCallIdByChildThreadId.get(id);
+      return callId ? this.subAgentCallsByCallId.get(callId) : undefined;
+    };
+    for (const id of ids) {
+      const state = stateFor(id);
+      const recorded = state?.toolCall;
+      const observationRevision = this.subAgentObservationRevision;
+      try {
+        const status = await readCodexSubagentStatus(client, id);
+        if (this.client !== client || stateFor(id) !== state || state?.toolCall !== recorded)
+          continue;
+        // Before routes are indexed, live child notifications are buffered instead of
+        // mutating a call. Any newer child observation makes this snapshot uncertain.
+        if (!state && observationRevision !== this.subAgentObservationRevision) continue;
+        if (status === null || status === "running") continue;
+        if (recorded && isTerminalSubAgentStatus(recorded.status) && recorded.status !== status)
+          continue;
+        if (!state) {
+          this.emitEvent({
+            type: "provider_subagent",
+            provider: CODEX_PROVIDER,
+            event: { type: "upsert", id, status },
+          });
+          continue;
+        }
+        state.toolCall =
+          status === "failed"
+            ? { ...state.toolCall, status, error: { message: "Sub-agent failed" } }
+            : { ...state.toolCall, status, error: null };
+        this.emitProviderSubagentUpsert(id, state, status);
+        if (state.parentSubagentId) {
+          this.emitProviderSubagentTimeline(state.parentSubagentId, state.toolCall);
+        } else {
+          this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: state.toolCall });
+        }
+      } catch (error) {
+        this.logger.trace(
+          { err: error, childThreadId: id },
+          "Failed to refresh Codex child status",
+        );
+      }
+    }
   }
 
   private async loadPersistedSubAgentHistories(
@@ -7008,7 +7059,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     const parsed = CodexNotificationSchema.parse({ method, params });
     this.traceParsedNotification(method, params, parsed);
-    const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
+    const threadId = getCodexNotificationThreadId(parsed);
+    if (threadId && this.currentThreadId && threadId !== this.currentThreadId) {
+      this.subAgentObservationRevision += 1;
+    }
+    const route = this.resolveCodexThreadRoute(threadId);
     if (route.kind === "pending_sub_agent") {
       this.bufferPendingSubAgentNotification(route.threadId, parsed);
       return;

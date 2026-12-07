@@ -71,6 +71,7 @@ export class ArgosTroubleshooterManager {
   ) {
     this.manager = new ProjectAlertTroubleshooterManager({
       ...options,
+      resolveTaskCommandEnvironment: options.resolveCommandEnvironment,
       definition: {
         pluginId: ARGOS_TROUBLESHOOTER_PLUGIN_ID,
         appId: ARGOS_TROUBLESHOOTER_APP_ID,
@@ -80,6 +81,8 @@ export class ArgosTroubleshooterManager {
         agentTitle: "Argos 报警自动排查",
         labelKey: "argosTroubleshooter",
         maxAutomaticRetries: 3,
+        resumeExistingTasks: true,
+        resumeOriginalArtifacts: true,
         supportsAgentAutoArchive: true,
         classifyFailure: classifyArgosExecutionFailure,
         parseConfig: (value) => {
@@ -144,6 +147,10 @@ export class ArgosTroubleshooterManager {
 
   async listTasks(projectId: string) {
     return await this.manager.listTasks(projectId);
+  }
+
+  async inspectTask(projectId: string, taskId: string, validateResource = false) {
+    return this.manager.inspectTask(projectId, taskId, validateResource);
   }
 
   async pauseTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {

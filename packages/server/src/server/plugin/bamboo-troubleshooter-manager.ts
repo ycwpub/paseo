@@ -90,6 +90,7 @@ export class BambooTroubleshooterManager {
     );
     this.manager = new ProjectAlertTroubleshooterManager({
       ...options,
+      resolveTaskCommandEnvironment: options.resolveCommandEnvironment,
       recordStore: workflows,
       definition: {
         pluginId: BAMBOO_TROUBLESHOOTER_PLUGIN_ID,
@@ -130,13 +131,33 @@ export class BambooTroubleshooterManager {
           buildBambooPrompt(config, trigger, record, wikiTarget),
         buildPromptAppendix: ({ wikiTarget }) => buildBambooPromptAppendix(wikiTarget),
         executeRecord: async (input) => {
+          await input.beforeBusinessWrite?.();
+          const record = await workflows.bindExecutionWorkspace(input.record, input.workspace.cwd, {
+            config: input.config,
+            projectId: input.project.projectId,
+            workspaceId: input.workspace.workspaceId,
+          });
+          const workflow = record.extra?.paseoWorkflow as BambooPublicWorkflow | undefined;
+          await input.acceptOriginalResources?.({
+            ...(workflow?.cwd ? { workspaceCwd: workflow.cwd } : {}),
+            ...(workflow?.resultDirectory ? { resultDirectory: workflow.resultDirectory } : {}),
+            ...(workflow?.workItemsFile ? { workItemsFile: workflow.workItemsFile } : {}),
+            ...(workflow?.cwd && workflow.resultDirectory && workflow.workItemsFile
+              ? {
+                  workflow: {
+                    mode: workflow.mode,
+                    cwd: workflow.cwd,
+                    resultDirectory: workflow.resultDirectory,
+                    workItemsFile: workflow.workItemsFile,
+                    ...(workflow.prepareFile ? { prepareFile: workflow.prepareFile } : {}),
+                    ...(workflow.dateKeys ? { dateKeys: workflow.dateKeys } : {}),
+                  },
+                }
+              : {}),
+          });
           const execution = {
             ...input,
-            record: await workflows.bindExecutionWorkspace(input.record, input.workspace.cwd, {
-              config: input.config,
-              projectId: input.project.projectId,
-              workspaceId: input.workspace.workspaceId,
-            }),
+            record,
             commandEnvironment: {
               ...(await options.resolveCommandEnvironment?.(input.config)),
               ...(await options.projectNetworkEnforcer?.prepareExecutionEnvironment(
@@ -201,6 +222,10 @@ export class BambooTroubleshooterManager {
 
   async listTasks(projectId: string) {
     return await this.manager.listTasks(projectId);
+  }
+
+  async inspectTask(projectId: string, taskId: string, validateResource = false) {
+    return this.manager.inspectTask(projectId, taskId, validateResource);
   }
 
   async pauseTasks(projectId: string, taskIds: readonly string[]): Promise<string[]> {

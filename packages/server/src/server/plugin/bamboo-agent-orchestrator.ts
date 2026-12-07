@@ -347,6 +347,11 @@ async function runInvestigationStage(input: {
 }> {
   const agent = await input.execution.launchAgent({
     stage: "investigation",
+    onAgentAccepted: async (agentId) => {
+      await input.execution.acceptOriginalResources?.({
+        stageAgents: [{ stage: "investigation", round: 1, agentId }],
+      });
+    },
     title: `Bamboo 排查 · ${input.resultId}`,
     prompt: investigationPrompt({
       runInput: input.paths.runInput,
@@ -375,6 +380,7 @@ async function runSopSummaryStage(input: {
   paths: BambooAgentArtifactPaths;
   resultId: string;
   prepared: BambooPreparedAgentData;
+  round: number;
 }): Promise<{ result: BambooSopSummaryResult; markdown: string }> {
   await writeBambooAgentJsonAtomic(input.paths.sopSummaryInput, {
     version: 1,
@@ -392,6 +398,11 @@ async function runSopSummaryStage(input: {
   });
   await input.execution.launchAgent({
     stage: "sop_summary",
+    onAgentAccepted: async (agentId) => {
+      await input.execution.acceptOriginalResources?.({
+        stageAgents: [{ stage: "sop_summary", round: input.round, agentId }],
+      });
+    },
     title: `Bamboo SOP 汇总 · ${input.resultId}`,
     prompt: sopSummaryPrompt({
       preparedAudit: input.paths.preparedAudit,
@@ -610,6 +621,7 @@ async function runReviewedBambooInvestigation(input: {
       paths: input.paths,
       resultId: input.resultId,
       prepared: input.prepared,
+      round: reviewRound,
     });
     assertLocalArtifacts({
       resultId: input.resultId,
@@ -687,6 +699,14 @@ export async function executeBambooAgentPipeline(
     resultId,
     queueItemId: input.item.id,
     attempt: input.item.attempts,
+  });
+  await input.acceptOriginalResources?.({
+    workspaceId: input.workspace.workspaceId,
+    workspaceCwd: input.workspace.cwd,
+    resultDirectory: paths.runDirectory,
+    workItemsFile: paths.workItems,
+    originalArtifactAttempt: input.item.attempts,
+    ...(input.closeContext ? { recordWorkflowRefs: input.closeContext } : {}),
   });
   const pipeline = await preparePipelineArtifacts({
     execution: input,

@@ -41,6 +41,7 @@ const LegacyStoredLarkChannelConfigBaseSchema = z.object({
 
 const StoredLarkChannelConfigSchema = LegacyStoredLarkChannelConfigBaseSchema.extend({
   substitute: LarkChannelSubstituteSchema,
+  credentialRevision: z.string().uuid().optional(),
 });
 
 export type StoredLarkChannelConfig = z.infer<typeof StoredLarkChannelConfigSchema>;
@@ -512,6 +513,11 @@ export class LarkChannelStore {
       const next: LarkChannelStorePayload = clonePayload(this.payload);
       const index = this.resolveConfigureIndex(next, input);
       const bot = next.bots[index]!;
+      const previousCredential = {
+        appId: bot.config.appId,
+        appSecret: bot.config.appSecret,
+        domain: bot.config.domain,
+      };
 
       if (input.name !== undefined) {
         bot.name = trimToNull(input.name);
@@ -538,6 +544,13 @@ export class LarkChannelStore {
       }
       if (input.domain) {
         bot.config.domain = input.domain;
+      }
+      if (
+        previousCredential.appId !== bot.config.appId ||
+        previousCredential.appSecret !== bot.config.appSecret ||
+        previousCredential.domain !== bot.config.domain
+      ) {
+        bot.config.credentialRevision = randomUUID();
       }
       if (input.target) {
         bot.config.target = input.target;

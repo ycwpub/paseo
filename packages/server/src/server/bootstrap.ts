@@ -375,6 +375,7 @@ import { PluginAppService } from "./plugin/plugin-app-service.js";
 import { BambooTroubleshooterManager } from "./plugin/bamboo-troubleshooter-manager.js";
 import { ArgosTroubleshooterManager } from "./plugin/argos-troubleshooter-manager.js";
 import { LarkAlertTroubleshooterRecordStore } from "./plugin/alert-troubleshooter-record-store.js";
+import { originalAgentTaskBinding } from "./plugin/alert-task-original-binding.js";
 import { BambooBotCredentialStore } from "./plugin/bamboo-bot-credential-store.js";
 import { BambooBotCredentialResolver } from "./plugin/bamboo-bot-credential-resolver.js";
 import { BambooBotCredentialService } from "./plugin/bamboo-bot-credential-service.js";
@@ -2619,6 +2620,12 @@ async function assemblePaseoDaemon({
           ),
     resolveCommandEnvironment: (alertConfig) =>
       bambooBotCredentialResolver.commandEnvironment(alertConfig),
+    resolveTaskAuthBinding: (alertConfig) =>
+      bambooBotCredentialResolver.taskAuthBinding(alertConfig),
+    resolveTaskAuthProof: (alertConfig) => bambooBotCredentialResolver.taskAuthProof(alertConfig),
+    originalTaskAuthBinding: async (task) =>
+      originalAgentTaskBinding(task, task.agentId ? await agentStorage.get(task.agentId) : null),
+    taskDiagnostics: { resolver: bambooBotCredentialResolver, network: projectNetworkEnforcer },
     projectNetworkEnforcer,
     credentialResolver: bambooBotCredentialResolver,
     startBotEvents: (botConfig, handler) => larkChannelAdapter.startEvents(botConfig, handler),
@@ -2633,12 +2640,7 @@ async function assemblePaseoDaemon({
     recordStore: alertTroubleshooterRecordStore,
     createAgent,
     waitForAgentCompletion: waitForAlertTroubleshooterAgent,
-    continueAgent: async (agentId, prompt, outputSchema) => {
-      const result = await agentManager.runAgent(agentId, prompt, {
-        outputSchema,
-      });
-      return { lastMessage: result.finalText || null };
-    },
+    continueAgent: createBambooAgentContinuation({ agentManager, agentStorage, logger }),
     cancelAgent: async (agentId) => {
       await cancelAgentRunCommand({ agentManager, logger }, agentId);
     },
@@ -2668,10 +2670,26 @@ async function assemblePaseoDaemon({
           ),
     resolveCommandEnvironment: (alertConfig) =>
       bambooBotCredentialResolver.commandEnvironment(alertConfig),
+    resolveTaskAuthBinding: (alertConfig) =>
+      bambooBotCredentialResolver.taskAuthBinding(alertConfig),
+    resolveTaskAuthProof: (alertConfig) => bambooBotCredentialResolver.taskAuthProof(alertConfig),
+    originalTaskAuthBinding: async (task) =>
+      originalAgentTaskBinding(task, task.agentId ? await agentStorage.get(task.agentId) : null),
+    taskDiagnostics: { resolver: bambooBotCredentialResolver, network: projectNetworkEnforcer },
     projectNetworkEnforcer,
     logger,
   });
   pluginService.attachAlertTroubleshooterRuntime({
+    inspectTask: ({ pluginId, appId, projectId, taskId, validateResource }) => {
+      if (
+        pluginId === "bamboo-reconciliation-troubleshooter" &&
+        appId === "bamboo-troubleshooter-console"
+      )
+        return bambooTroubleshooterManager!.inspectTask(projectId, taskId, validateResource);
+      if (pluginId === "argos-alert-troubleshooter" && appId === "argos-troubleshooter-console")
+        return argosTroubleshooterManager!.inspectTask(projectId, taskId, validateResource);
+      throw new Error("不支持的任务授权诊断插件");
+    },
     enqueueRecord: ({ pluginId, appId, projectId, uniqueId, resultId }) => {
       if (
         pluginId === "bamboo-reconciliation-troubleshooter" &&

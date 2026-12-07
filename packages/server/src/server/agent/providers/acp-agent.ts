@@ -132,6 +132,7 @@ import {
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../provider-launch-config.js";
+import { finalizeAgentEnvironment } from "../agent-launch-environment.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
 import { resolveResumeProcessCwd } from "./resume-process-cwd.js";
@@ -543,6 +544,7 @@ interface ACPAgentSessionOptions {
   launchEnv?: Record<string, string>;
   /** Start the agent, and every terminal it asks for, as `[...wrap, command, ...args]`. */
   wrap?: AgentLaunchContext["wrap"];
+  finalizeEnv?: AgentLaunchContext["finalizeEnv"];
   waitForInitialCommands?: boolean;
   initialCommandsWaitTimeoutMs?: number;
   backgroundAppBundleMcpProcesses?: boolean;
@@ -1188,6 +1190,7 @@ export class ACPAgentClient implements AgentClient {
         configuredModelIds: options?.configuredModelIds,
         agentId: launchContext?.agentId,
         launchEnv: launchContext?.env,
+        finalizeEnv: launchContext?.finalizeEnv,
         wrap: launchContext?.wrap,
         extensionCommandsParser: this.extensionCommandsParser,
         waitForInitialCommands: this.waitForInitialCommands,
@@ -1253,6 +1256,7 @@ export class ACPAgentClient implements AgentClient {
       configuredModelIds: options?.configuredModelIds,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
+      finalizeEnv: launchContext?.finalizeEnv,
       wrap: launchContext?.wrap,
       extensionCommandsParser: this.extensionCommandsParser,
       waitForInitialCommands: this.waitForInitialCommands,
@@ -2087,6 +2091,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly usageProvider?: string;
   private readonly usageSessionKey = randomUUID();
   private readonly harnessEnvironment: Record<string, string>;
+  private readonly finalizeEnv?: AgentLaunchContext["finalizeEnv"];
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private pendingUserMessage: PendingUserMessage | null = null;
@@ -2173,10 +2178,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;
     this.usageProvider = options.usageProvider;
-    this.harnessEnvironment = createProviderEnv({
-      runtimeSettings: options.runtimeSettings,
-      overlays: [options.launchEnv],
-    });
+    this.finalizeEnv = options.finalizeEnv;
+    this.harnessEnvironment = finalizeAgentEnvironment(
+      options,
+      createProviderEnv({
+        runtimeSettings: options.runtimeSettings,
+        overlays: [options.launchEnv],
+      }),
+    );
     this.initialHandle = options.handle;
     this.resumePurpose = options.resumePurpose ?? "interactive";
     this.config = { ...config, provider: options.provider };
@@ -3574,13 +3583,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
     const command = prefix.command;
     const args = [...prefix.args, ...this.defaultCommand.slice(1)];
+    const cwd = await this.resolveProcessCwd();
+    const env = createProviderEnv({
+      runtimeSettings: this.runtimeSettings,
+      overlays: [this.launchEnv],
+    });
     const child = spawnProcess(command, args, {
       wrap: this.wrap,
-      cwd: await this.resolveProcessCwd(),
-      ...createProviderEnvSpec({
-        runtimeSettings: this.runtimeSettings,
-        overlays: [this.launchEnv],
-      }),
+      cwd,
+      baseEnv: finalizeAgentEnvironment({ finalizeEnv: this.finalizeEnv }, env),
       stdio: ["pipe", "pipe", "pipe"],
     });
     assertChildWithPipes(child);

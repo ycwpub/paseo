@@ -95,6 +95,7 @@ import {
   type ProviderRuntimeSettings,
   type ResolvedProviderLaunch,
 } from "../provider-launch-config.js";
+import { finalizeAgentEnvironment } from "../agent-launch-environment.js";
 import { CODEX_USAGE_SOURCE_ID, readCodexRateLimitUsage } from "./codex/rate-limit-usage.js";
 import {
   findExecutable,
@@ -9553,6 +9554,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     agentId?: string;
     model?: string | null;
     wrap?: AgentLaunchContext["wrap"];
+    finalizeEnv?: AgentLaunchContext["finalizeEnv"];
   }): Promise<() => ChildProcessWithoutNullStreams> {
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
     const launchPrefix = await processPort.resolvePrefix({ runtimeSettings: this.runtimeSettings });
@@ -9579,7 +9581,10 @@ export class CodexAppServerAgentClient implements AgentClient {
         );
       },
     });
-    const environment = { ...options.environment, ...aidenRuntimeEnv };
+    const environment = finalizeAgentEnvironment(options, {
+      ...options.environment,
+      ...aidenRuntimeEnv,
+    });
     return () => {
       this.logger.trace(
         {
@@ -9600,7 +9605,7 @@ export class CodexAppServerAgentClient implements AgentClient {
           wrap: options.wrap,
           detached: process.platform !== "win32",
           stdio: ["pipe", "pipe", "pipe"],
-          baseEnv: environment,
+          baseEnv: finalizeAgentEnvironment(options, environment),
         },
       });
       assertChildWithPipes(child);
@@ -9648,6 +9653,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       agentId: launchContext?.agentId,
       model: sessionConfig.model,
       wrap: launchContext?.wrap,
+      finalizeEnv: launchContext?.finalizeEnv,
     });
     const session = new CodexAppServerAgentSession(
       sessionConfig,
@@ -9687,6 +9693,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       agentId: launchContext?.agentId,
       model: merged.model,
       wrap: launchContext?.wrap,
+      finalizeEnv: launchContext?.finalizeEnv,
     });
     const session = new CodexAppServerAgentSession(
       merged,

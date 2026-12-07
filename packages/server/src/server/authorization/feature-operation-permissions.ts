@@ -133,6 +133,7 @@ export const FEATURE_INBOUND_PERMISSION = {
   "plugin.alert_troubleshooter.enqueue_record.request": "daemon.manage",
   "plugin.alert_troubleshooter.scan_now.request": "daemon.manage",
   "plugin.alert_troubleshooter.task.list.request": "daemon.read",
+  "plugin.alert_troubleshooter.task.inspect.request": "daemon.read",
   "plugin.alert_troubleshooter.task.pause.request": "daemon.manage",
   "plugin.alert_troubleshooter.task.delete.request": "daemon.manage",
   "plugin.http.submit.request": "daemon.manage",

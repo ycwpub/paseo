@@ -1,4 +1,5 @@
 import path from "node:path";
+import { access } from "node:fs/promises";
 import type { AlertTroubleshooterRecordExecutionInput } from "./alert-troubleshooter-agent-execution.js";
 import {
   readArgosReviewResult,
@@ -6,6 +7,13 @@ import {
   type ArgosAgentArtifactPaths,
 } from "./argos-agent-artifact-store.js";
 import type { ArgosResultDirectoryValidation } from "./argos-agent-runner.js";
+import { alertTaskAgentEnvironment } from "./alert-troubleshooter-agent-execution.js";
+import type { ArgosAgentResume } from "./argos-agent-resume.js";
+import {
+  argosPreReviewBlockers,
+  argosReviewFiles,
+  reviewCoverageBlockers,
+} from "./alert-task-review-contracts.js";
 
 const REVIEW_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -25,28 +33,15 @@ export interface ArgosAgentReviewDecision {
   auditFile: string;
 }
 
-function runnerBlockers(validation: ArgosResultDirectoryValidation, resultId: string): string[] {
-  const blockers = validation.per_result_close_readiness[resultId]?.blockers ?? [];
-  return blockers.filter((blocker) => blocker !== "missing_review_audit");
-}
-
 export async function reviewArgosAgentArtifacts(input: {
   execution: AlertTroubleshooterRecordExecutionInput;
   paths: ArgosAgentArtifactPaths;
   resultId: string;
   validation: ArgosResultDirectoryValidation;
   round: number;
+  resume?: ArgosAgentResume;
 }): Promise<ArgosAgentReviewDecision> {
-  const checkedFiles = [
-    input.paths.workItem,
-    input.paths.preparedAudit,
-    input.paths.investigationResult,
-    input.paths.investigationReport,
-    input.paths.publishDocumentAudit,
-    input.paths.publishTotalSopAudit,
-    input.paths.publishRuleSopAudit,
-    input.paths.preReviewValidationAudit,
-  ];
+  const checkedFiles = argosReviewFiles(input.paths);
   await writeArgosJsonAtomic(input.paths.reviewInput, {
     version: 1,
     result_id: input.resultId,
@@ -54,8 +49,9 @@ export async function reviewArgosAgentArtifacts(input: {
     checked_files: checkedFiles,
     output_file: input.paths.reviewResult,
   });
-  await input.execution.launchAgent({
+  const stage = {
     stage: "review",
+    env: alertTaskAgentEnvironment(input.execution.commandEnvironment),
     title: `Argos 审核 · ${input.resultId} · 第 ${input.round} 轮`,
     prompt: [
       "你是 Argos 排查独立审核 Agent。你拥有 fresh context，只进行只读审核。",
@@ -75,15 +71,35 @@ export async function reviewArgosAgentArtifacts(input: {
       argosResultId: input.resultId,
       argosReviewRound: String(input.round),
     },
-  });
+  };
+  if (input.resume) await input.resume.agent(stage, input.round);
+  else await input.execution.launchAgent(stage);
   const review = await readArgosReviewResult(input.paths.reviewResult);
   const auditFile = path.join(input.paths.runDirectory, "review", `round-${input.round}.json`);
   await writeArgosJsonAtomic(auditFile, review);
-  const unchecked = checkedFiles.filter((file) => !review.checked_files.includes(file));
+  return await readArgosAgentReviewDecision(input);
+}
+
+export async function readArgosAgentReviewDecision(input: {
+  paths: ArgosAgentArtifactPaths;
+  resultId: string;
+  validation: ArgosResultDirectoryValidation;
+  round: number;
+}): Promise<ArgosAgentReviewDecision> {
+  const checkedFiles = argosReviewFiles(input.paths);
+  const review = await readArgosReviewResult(input.paths.reviewResult);
+  let auditFile = path.join(input.paths.runDirectory, "review", `round-${input.round}.json`);
+  try {
+    await access(auditFile);
+  } catch (error) {
+    if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT"))
+      throw error;
+    auditFile = input.paths.reviewResult;
+  }
   const blockers = [
-    ...runnerBlockers(input.validation, input.resultId),
+    ...argosPreReviewBlockers(input.validation, input.resultId),
     ...review.blockers,
-    ...unchecked.map((file) => `review_did_not_check:${file}`),
+    ...reviewCoverageBlockers(checkedFiles, review.checked_files),
   ];
   return {
     passed: review.review_passed && blockers.length === 0,

@@ -35,6 +35,7 @@ export type PluginSessionRequest = Extract<
       | "plugin.alert_troubleshooter.enqueue_record.request"
       | "plugin.alert_troubleshooter.scan_now.request"
       | "plugin.alert_troubleshooter.task.list.request"
+      | "plugin.alert_troubleshooter.task.inspect.request"
       | "plugin.alert_troubleshooter.task.pause.request"
       | "plugin.alert_troubleshooter.task.delete.request"
       | "plugin.http.submit.request"
@@ -72,6 +73,7 @@ const PLUGIN_SESSION_REQUEST_TYPES = new Set<SessionInboundMessage["type"]>([
   "plugin.alert_troubleshooter.enqueue_record.request",
   "plugin.alert_troubleshooter.scan_now.request",
   "plugin.alert_troubleshooter.task.list.request",
+  "plugin.alert_troubleshooter.task.inspect.request",
   "plugin.alert_troubleshooter.task.pause.request",
   "plugin.alert_troubleshooter.task.delete.request",
   "plugin.http.config.get.request",
@@ -127,6 +129,7 @@ type PluginAppRequest = Extract<
       | "plugin.alert_troubleshooter.enqueue_record.request"
       | "plugin.alert_troubleshooter.scan_now.request"
       | "plugin.alert_troubleshooter.task.list.request"
+      | "plugin.alert_troubleshooter.task.inspect.request"
       | "plugin.alert_troubleshooter.task.pause.request"
       | "plugin.alert_troubleshooter.task.delete.request"
       | "plugin.http.submit.request"
@@ -183,6 +186,7 @@ function isPluginAppRequest(message: PluginSessionRequest): message is PluginApp
     message.type === "plugin.alert_troubleshooter.enqueue_record.request" ||
     message.type === "plugin.alert_troubleshooter.scan_now.request" ||
     message.type === "plugin.alert_troubleshooter.task.list.request" ||
+    message.type === "plugin.alert_troubleshooter.task.inspect.request" ||
     message.type === "plugin.alert_troubleshooter.task.pause.request" ||
     message.type === "plugin.alert_troubleshooter.task.delete.request" ||
     message.type === "plugin.http.submit.request" ||
@@ -239,6 +243,17 @@ export class PluginSession {
       }
       await this.handleHttpManagementRequest(message);
     } catch (error) {
+      if (message.type === "plugin.alert_troubleshooter.task.inspect.request") {
+        this.host.emit({
+          type: "plugin.alert_troubleshooter.task.inspect.response",
+          payload: {
+            requestId: message.requestId,
+            inspection: null,
+            error: "任务授权诊断暂不可用",
+          },
+        });
+        return;
+      }
       const messageText = error instanceof Error ? error.message : String(error);
       this.logger.warn({ err: error, requestType: message.type }, "Plugin RPC failed");
       await this.emitError(message, messageText);
@@ -425,6 +440,16 @@ export class PluginSession {
           payload: {
             requestId: message.requestId,
             tasks: await this.service.listAlertTroubleshooterTasks(message),
+            error: null,
+          },
+        });
+        return;
+      case "plugin.alert_troubleshooter.task.inspect.request":
+        this.host.emit({
+          type: "plugin.alert_troubleshooter.task.inspect.response",
+          payload: {
+            requestId: message.requestId,
+            inspection: await this.service.inspectAlertTroubleshooterTask(message),
             error: null,
           },
         });
@@ -750,6 +775,23 @@ export class PluginSession {
   }
 
   private emitPluginAppError(message: PluginAppRequest, error: string): void {
+    if (message.type === "plugin.alert_troubleshooter.task.inspect.request") {
+      this.host.emit({
+        type: "plugin.alert_troubleshooter.task.inspect.response",
+        payload: { requestId: message.requestId, inspection: null, error: "任务授权诊断暂不可用" },
+      });
+      return;
+    }
+    this.emitOtherPluginAppError(message, error);
+  }
+
+  private emitOtherPluginAppError(
+    message: Exclude<
+      PluginAppRequest,
+      { type: "plugin.alert_troubleshooter.task.inspect.request" }
+    >,
+    error: string,
+  ): void {
     switch (message.type) {
       case "plugin.app.get.request":
         this.host.emit({

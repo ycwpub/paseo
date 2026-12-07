@@ -181,6 +181,7 @@ import {
   type ToolCallDetail,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
+import { finalizeAgentEnvironment } from "../../agent-launch-environment.js";
 import {
   readProjectDirectoryAgentConfig,
   type ProjectAwareAgentSessionConfig,
@@ -558,6 +559,7 @@ interface ClaudeAgentSessionOptions {
   handle?: AgentPersistenceHandle;
   agentId?: string;
   launchEnv?: Record<string, string>;
+  finalizeEnv?: AgentLaunchContext["finalizeEnv"];
   wrap?: AgentLaunchContext["wrap"];
   managedModel?: AgentLaunchContext["managedModel"];
   managedPaseoTools?: AgentLaunchContext["paseoTools"];
@@ -1941,6 +1943,7 @@ export class ClaudeAgentClient implements AgentClient {
       runtimeSettings: this.runtimeSettings,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
+      finalizeEnv: launchContext?.finalizeEnv,
       wrap: launchContext?.wrap,
       managedModel,
       managedPaseoTools: managedModel ? launchContext?.paseoTools : undefined,
@@ -1981,6 +1984,7 @@ export class ClaudeAgentClient implements AgentClient {
       handle,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
+      finalizeEnv: launchContext?.finalizeEnv,
       wrap: launchContext?.wrap,
       managedModel,
       managedPaseoTools: managedModel ? launchContext?.paseoTools : undefined,
@@ -2752,6 +2756,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly backgroundStops = new Map<string, (outcome: string) => void>();
   private processingSdkMessages = 0;
   private readonly harnessEnvironment: Record<string, string>;
+  private readonly finalizeEnv?: AgentLaunchContext["finalizeEnv"];
   private readonly usageSessionKey = randomUUID();
   private childProcess: ChildProcess | null = null;
   private input: AsyncMessageInput<SDKUserMessage> | null = null;
@@ -2886,7 +2891,10 @@ class ClaudeAgentSession implements AgentSession {
     this.configuredAgentHooks = options.configuredAgentHooks;
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
-    this.harnessEnvironment = this.buildSdkEnv();
+    this.finalizeEnv = options.finalizeEnv;
+    this.harnessEnvironment = options.managedModel
+      ? this.buildSdkEnv()
+      : finalizeAgentEnvironment(options, this.buildSdkEnv());
     if (!this.managedModel) {
       this.availableModes = claudeModeCatalog(this.harnessEnvironment).modes;
     }
@@ -4293,6 +4301,7 @@ class ClaudeAgentSession implements AgentSession {
           aidenConfigDir: this.aidenConfigDir,
           launchEnv: this.launchEnv,
           wrap: this.wrap,
+          finalizeEnv: this.finalizeEnv,
           managed: Boolean(this.managedModel),
           queryFactory: this.queryFactory,
           onChildProcess: (child) => {

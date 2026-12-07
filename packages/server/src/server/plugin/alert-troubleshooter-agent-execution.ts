@@ -2,6 +2,7 @@ import type {
   AlertTroubleshooterConfig,
   AlertTroubleshooterRunReport,
   PluginAppState,
+  AlertTaskOriginalResources,
 } from "@getpaseo/protocol/messages";
 import type { PersistedProjectRecord } from "../workspace-registry.js";
 import type { AlertTroubleshooterQueueItem } from "./alert-troubleshooter-queue-store.js";
@@ -30,6 +31,17 @@ export interface AlertTroubleshooterAgentStageInput {
   notifyOnFinish?: boolean;
   env?: Record<string, string>;
   cwd?: string;
+  onAgentAccepted?(agentId: string): Promise<void>;
+}
+
+export function alertTaskAgentEnvironment(
+  env?: NodeJS.ProcessEnv,
+): Record<string, string> | undefined {
+  return env
+    ? Object.fromEntries(
+        Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+      )
+    : undefined;
 }
 
 export interface AlertTroubleshooterAgentStageResult {
@@ -59,6 +71,8 @@ export interface AlertTroubleshooterRecordExecutionInput {
     targetSpaceId: string;
   };
   commandEnvironment?: NodeJS.ProcessEnv;
+  acceptOriginalResources?(resources: AlertTaskOriginalResources): Promise<void>;
+  beforeBusinessWrite?(): Promise<NodeJS.ProcessEnv | undefined>;
   prompt: string;
   launchAgent(
     input: AlertTroubleshooterAgentStageInput,

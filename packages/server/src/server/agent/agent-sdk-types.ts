@@ -790,6 +790,8 @@ export interface AgentLaunchContext {
   mcpServerOwners?: Record<string, string>;
   agentId?: string;
   env?: Record<string, string>;
+  /** Internal launch boundary: call after inheritance, settings and wrapping, before every spawn. */
+  finalizeEnv?: import("./agent-launch-environment.js").FinalizeAgentEnvironment;
   /** No provider-discovered MCP, external browsers or delegated network tools. */
   managedDelegatedEgress?: true;
   managedModel?: {

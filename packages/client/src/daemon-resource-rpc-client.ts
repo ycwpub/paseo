@@ -587,6 +587,20 @@ export class DaemonResourceRpcClient {
     });
   }
 
+  async inspectAlertTroubleshooterTask(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    taskId: string;
+    validateResource?: boolean;
+  }) {
+    return this.request({
+      message: { type: "plugin.alert_troubleshooter.task.inspect.request", ...input },
+      responseType: "plugin.alert_troubleshooter.task.inspect.response",
+      timeout: 40_000,
+    });
+  }
+
   async pauseAlertTroubleshooterTasks(input: {
     pluginId: string;
     appId: string;

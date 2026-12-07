@@ -444,6 +444,15 @@ export class DoubaoAgentClient implements AgentClient {
     this.sessions.delete(session);
   }
 
+  private environment(context?: AgentLaunchContext) {
+    const env = createProviderEnv({
+      runtimeSettings: this.options.runtimeSettings,
+      overlays: [context?.env],
+    });
+    context?.finalizeEnv?.({ ...env });
+    return env;
+  }
+
   async invoke(input: Omit<DoubaoProcessOptions, "command" | "env">, context?: AgentLaunchContext) {
     const launch = await resolveProviderLaunch({
       defaultBinary: "doubao",
@@ -453,10 +462,7 @@ export class DoubaoAgentClient implements AgentClient {
       ...input,
       command: launch.command,
       args: [...launch.args, ...input.args],
-      env: createProviderEnv({
-        runtimeSettings: this.options.runtimeSettings,
-        overlays: [context?.env],
-      }),
+      env: this.environment(context),
     };
     const deadline = Date.now() + input.timeoutMs;
     let receivedLine = false;
@@ -486,6 +492,7 @@ export class DoubaoAgentClient implements AgentClient {
 
   async createSession(config: AgentSessionConfig, context?: AgentLaunchContext) {
     await validateConfig(config, context);
+    this.environment(context);
     const session = new DoubaoAgentSession(this, { ...config, provider: this.provider }, context);
     this.sessions.add(session);
     return session;
@@ -502,6 +509,7 @@ export class DoubaoAgentClient implements AgentClient {
     const cwd = overrides?.cwd ?? z.string().parse(metadata.cwd);
     const config: AgentSessionConfig = { ...metadata, ...overrides, provider: this.provider, cwd };
     await validateConfig(config, context);
+    this.environment(context);
     const session = new DoubaoAgentSession(this, config, context, id);
     this.sessions.add(session);
     return session;

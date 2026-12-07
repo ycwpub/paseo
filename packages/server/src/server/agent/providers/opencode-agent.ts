@@ -1554,6 +1554,7 @@ export class OpenCodeAgentClient implements AgentClient {
     const { client } = connection;
 
     try {
+      launchContext?.finalizeEnv?.(connection.environment);
       await this.applySessionPermissionRules(client, openCodeConfig, handle.sessionId);
       await this.populateModelContextWindowCache(client, openCodeConfig.cwd);
       const unbindBridge = this.bindBridgeSession(handle.sessionId, launchContext);
@@ -1624,14 +1625,24 @@ export class OpenCodeAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
   ): Promise<OpenCodeServerAcquisition> {
     if (launchContext?.wrap)
-      return this.acquireWrappedServer(launchContext.wrap, launchContext.env);
+      return this.serverManager.acquireDedicated({
+        env: launchContext.env ?? {},
+        wrap: launchContext.wrap,
+        finalizeEnv: launchContext.finalizeEnv,
+      });
     if (
       launchContext?.env &&
       (!this.bridge || requiresDedicatedOpenCodeServer(config, launchContext))
     ) {
-      return this.serverManager.acquireDedicated({ env: launchContext.env });
+      return this.serverManager.acquireDedicated({
+        env: launchContext.env,
+        finalizeEnv: launchContext.finalizeEnv,
+      });
     }
-    return this.serverManager.acquireCurrent();
+    return this.serverManager.acquireCurrent().then((acquisition) => {
+      launchContext?.finalizeEnv?.(acquisition.environment);
+      return acquisition;
+    });
   }
 
   /** A wrapped session gets its own server, so it never shares one that runs outside its wrap. */

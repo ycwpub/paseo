@@ -106,6 +106,15 @@ const RunReportSchema = z
   .passthrough();
 
 export type BambooPreparedAgentData = z.infer<typeof PreparedDataSchema>;
+export const bambooRunnerAuditSchemas = {
+  close: CloseReadySchema,
+  closeItem: CloseSummarySchema,
+  sop: SopPublicationSchema,
+  summary: RunSummarySchema,
+  report: RunReportSchema,
+  validation: ResultDirectoryValidationSchema,
+  modelValidation: ModelValidationSchema,
+};
 export type BambooSopPublication = z.infer<typeof SopPublicationSchema>;
 export type BambooModelValidation = z.infer<typeof ModelValidationSchema>;
 export type BambooResultDirectoryValidation = z.infer<typeof ResultDirectoryValidationSchema>;

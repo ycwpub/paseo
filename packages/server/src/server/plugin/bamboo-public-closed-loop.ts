@@ -647,6 +647,9 @@ export async function executeBambooPublicClosedLoop(
         env,
         labels: { bambooAgentRole: "parent_orchestration", bambooWorkflowMode: workflow.mode },
         notifyOnFinish: false,
+        onAgentAccepted: async (agentId) => {
+          await input.acceptOriginalResources?.({ workflowAgentId: agentId });
+        },
       });
   const commandOptions = { cwd, env };
   const scopeArgs = ["--work-items-file", workItemsFile, "--result-dir", resultDirectory];

@@ -11,6 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { BackHeader } from "@/components/headers/back-header";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostFeature } from "@/runtime/host-features";
+import { AlertTaskAuthCard } from "./alert-task-auth-card";
+import {
+  originalAuthorizationTarget,
+  type AlertTaskInspectionClient,
+} from "./alert-task-auth-card-model";
 import {
   isLarkUserOAuthRequiredError,
   LarkUserOAuthErrorAction,
@@ -96,13 +102,62 @@ function TaskRunReport({ report }: { report: NonNullable<AlertTroubleshooterTask
   );
 }
 
+function TaskAuthorizationActions({
+  task,
+  serverId,
+  onAuthorized,
+}: {
+  task: AlertTroubleshooterTask;
+  serverId: string;
+  onAuthorized: (task: AlertTroubleshooterTask) => Promise<void>;
+}) {
+  const authorization = originalAuthorizationTarget(task.originalAuth);
+  const authorized = useCallback(() => onAuthorized(task), [onAuthorized, task]);
+  const authorizeUser = useCallback(() => {
+    void authorized().catch(() => {});
+  }, [authorized]);
+  if (!task.error || !authorization) return null;
+  if (authorization.channel === "user" && isLarkUserOAuthRequiredError(task.error)) {
+    return (
+      <View style={styles.authorizationAction}>
+        <Text style={styles.meta}>权限链接：</Text>
+        <LarkUserOAuthErrorAction
+          serverId={serverId}
+          appId={authorization.appId}
+          errorMessage={task.error}
+          onAuthorized={authorizeUser}
+        />
+      </View>
+    );
+  }
+  if (
+    authorization.channel === "bot" &&
+    authorization.botId &&
+    isLarkBotPermissionRequiredError(task.error)
+  ) {
+    return (
+      <View style={styles.authorizationAction}>
+        <Text style={styles.meta}>权限链接：</Text>
+        <LarkBotPermissionErrorAction
+          serverId={serverId}
+          appId={authorization.appId}
+          botId={authorization.botId}
+          errorMessage={task.error}
+          onAuthorized={authorized}
+        />
+      </View>
+    );
+  }
+  return null;
+}
+
 function TaskRow({
   task,
   busy,
   pluginId,
   serverId,
-  larkAppId,
-  larkBotId,
+  inspectionSupported,
+  onInspect,
   onPause,
   onDelete,
   onRetry,
@@ -112,8 +167,8 @@ function TaskRow({
   busy: boolean;
   pluginId: string;
   serverId: string;
-  larkAppId: string;
-  larkBotId: string;
+  inspectionSupported: boolean;
+  onInspect: (taskId: string) => void;
   onPause: (taskId: string) => void;
   onDelete: (taskId: string) => void;
   onRetry: (task: AlertTroubleshooterTask) => Promise<void>;
@@ -162,36 +217,21 @@ function TaskRow({
               <Text selectable style={styles.error}>
                 {task.error}
               </Text>
-              {larkAppId && isLarkUserOAuthRequiredError(task.error) ? (
-                <View style={styles.authorizationAction}>
-                  <Text style={styles.meta}>权限链接：</Text>
-                  <LarkUserOAuthErrorAction
-                    serverId={serverId}
-                    appId={larkAppId}
-                    errorMessage={task.error}
-                    onAuthorized={() => {
-                      void onAuthorized(task).catch(() => {});
-                    }}
-                  />
-                </View>
-              ) : null}
-              {larkAppId && larkBotId && isLarkBotPermissionRequiredError(task.error) ? (
-                <View style={styles.authorizationAction}>
-                  <Text style={styles.meta}>权限链接：</Text>
-                  <LarkBotPermissionErrorAction
-                    serverId={serverId}
-                    appId={larkAppId}
-                    botId={larkBotId}
-                    errorMessage={task.error}
-                    onAuthorized={() => onAuthorized(task)}
-                  />
-                </View>
-              ) : null}
+              <TaskAuthorizationActions
+                task={task}
+                serverId={serverId}
+                onAuthorized={onAuthorized}
+              />
             </View>
           ) : null}
           {task.report ? <TaskRunReport report={task.report} /> : null}
         </View>
         <View style={styles.actions}>
+          {inspectionSupported ? (
+            <Button size="sm" variant="outline" onPress={() => onInspect(task.id)}>
+              查看任务接入
+            </Button>
+          ) : null}
           {canRetry ? (
             <Button
               size="sm"
@@ -230,6 +270,42 @@ function TaskRow({
   );
 }
 
+function SelectedTaskAuthCard({
+  active,
+  supported,
+  client,
+  taskId,
+  serverId,
+  pluginId,
+  appId,
+  projectId,
+  tasks,
+}: {
+  active: boolean;
+  supported: boolean;
+  client: AlertTaskInspectionClient | null;
+  taskId: string | null;
+  serverId: string;
+  pluginId: string;
+  appId: string;
+  projectId: string;
+  tasks: AlertTroubleshooterTask[];
+}) {
+  if (!active || !supported || !client || !taskId || !tasks.some((task) => task.id === taskId))
+    return null;
+  return (
+    <AlertTaskAuthCard
+      key={`${serverId}:${pluginId}:${appId}:${projectId}:${taskId}`}
+      client={client}
+      serverId={serverId}
+      pluginId={pluginId}
+      appId={appId}
+      projectId={projectId}
+      taskId={taskId}
+    />
+  );
+}
+
 export function AlertTroubleshooterTaskListPage({
   active,
   serverId,
@@ -258,6 +334,14 @@ export function AlertTroubleshooterTaskListPage({
   onBack: () => void;
 }) {
   const client = useHostRuntimeClient(serverId);
+  const inspectionSupported = useHostFeature(serverId, "alertTroubleshooterTaskInspection");
+  const inspectionScope = JSON.stringify([serverId, pluginId, appId, projectId]);
+  const [inspectionSelection, setInspectionSelection] = useState<{
+    scope: string;
+    taskId: string;
+  } | null>(null);
+  const inspectionTaskId =
+    inspectionSelection?.scope === inspectionScope ? inspectionSelection.taskId : null;
   const [tasks, setTasks] = useState<AlertTroubleshooterTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
@@ -271,7 +355,21 @@ export function AlertTroubleshooterTaskListPage({
     }),
   );
   const [error, setError] = useState<string | null>(null);
+  const [showCurrentConfigAuthorization, setShowCurrentConfigAuthorization] = useState(false);
   const request = useMemo(() => ({ pluginId, appId, projectId }), [appId, pluginId, projectId]);
+  useEffect(() => {
+    setInspectionSelection(null);
+  }, [serverId, pluginId, appId, projectId, active]);
+  const inspectTask = useCallback(
+    (taskId: string) => {
+      setInspectionSelection((current) =>
+        current?.scope === inspectionScope && current.taskId === taskId
+          ? null
+          : { scope: inspectionScope, taskId },
+      );
+    },
+    [inspectionScope],
+  );
 
   const refresh = useCallback(async () => {
     if (!client || !active) return;
@@ -282,6 +380,7 @@ export function AlertTroubleshooterTaskListPage({
       if (response.error) throw new Error(response.error);
       setTasks(response.tasks);
     } catch (loadError) {
+      setShowCurrentConfigAuthorization(true);
       setError(loadError instanceof Error ? loadError.message : String(loadError));
     } finally {
       setLoading(false);
@@ -334,6 +433,7 @@ export function AlertTroubleshooterTaskListPage({
         `扫描完成：匹配 ${response.matchedCount} 条，失败 ${response.failureCount} 条。${audit}`,
       );
     } catch (scanError) {
+      setShowCurrentConfigAuthorization(true);
       setError(scanError instanceof Error ? scanError.message : String(scanError));
     } finally {
       setScanning(false);
@@ -353,6 +453,7 @@ export function AlertTroubleshooterTaskListPage({
         if (response.error) throw new Error(response.error);
         setTasks(response.tasks);
       } catch (pauseError) {
+        setShowCurrentConfigAuthorization(false);
         setError(pauseError instanceof Error ? pauseError.message : String(pauseError));
       } finally {
         setBusyTaskId(null);
@@ -374,6 +475,7 @@ export function AlertTroubleshooterTaskListPage({
         if (response.error) throw new Error(response.error);
         setTasks(response.tasks);
       } catch (deleteError) {
+        setShowCurrentConfigAuthorization(false);
         setError(deleteError instanceof Error ? deleteError.message : String(deleteError));
       } finally {
         setBusyTaskId(null);
@@ -390,6 +492,7 @@ export function AlertTroubleshooterTaskListPage({
       try {
         setTasks(await retryAlertTroubleshooterTask(client, request, task));
       } catch (retryError) {
+        setShowCurrentConfigAuthorization(false);
         const message = retryError instanceof Error ? retryError.message : String(retryError);
         setError(message);
         throw retryError;
@@ -417,6 +520,7 @@ export function AlertTroubleshooterTaskListPage({
     } catch (deleteError) {
       const message = deleteError instanceof Error ? deleteError.message : String(deleteError);
       await refresh();
+      setShowCurrentConfigAuthorization(false);
       setError(message);
     } finally {
       setDeletingAll(false);
@@ -505,7 +609,7 @@ export function AlertTroubleshooterTaskListPage({
       {error ? (
         <View style={styles.failure}>
           <Text style={styles.error}>{error}</Text>
-          {larkAppId && isLarkUserOAuthRequiredError(error) ? (
+          {showCurrentConfigAuthorization && larkAppId && isLarkUserOAuthRequiredError(error) ? (
             <View style={styles.authorizationAction}>
               <Text style={styles.meta}>权限链接：</Text>
               <LarkUserOAuthErrorAction
@@ -516,7 +620,10 @@ export function AlertTroubleshooterTaskListPage({
               />
             </View>
           ) : null}
-          {larkAppId && larkBotId && isLarkBotPermissionRequiredError(error) ? (
+          {showCurrentConfigAuthorization &&
+          larkAppId &&
+          larkBotId &&
+          isLarkBotPermissionRequiredError(error) ? (
             <View style={styles.authorizationAction}>
               <Text style={styles.meta}>权限链接：</Text>
               <LarkBotPermissionErrorAction
@@ -536,6 +643,15 @@ export function AlertTroubleshooterTaskListPage({
           <Text style={styles.description}>监听或扫描到匹配消息后，任务会显示在这里。</Text>
         </View>
       ) : null}
+      <SelectedTaskAuthCard
+        active={active}
+        supported={inspectionSupported}
+        client={client}
+        taskId={inspectionTaskId}
+        serverId={serverId}
+        {...request}
+        tasks={tasks}
+      />
       {tasks.map((task) => (
         <TaskRow
           key={task.id}
@@ -543,8 +659,8 @@ export function AlertTroubleshooterTaskListPage({
           busy={deletingAll || busyTaskId === task.id}
           pluginId={pluginId}
           serverId={serverId}
-          larkAppId={larkAppId}
-          larkBotId={larkBotId}
+          inspectionSupported={inspectionSupported}
+          onInspect={inspectTask}
           onPause={pauseTask}
           onDelete={deleteTask}
           onRetry={retryTask}

@@ -3,7 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import { BambooReviewResultSchema, type BambooReviewResult } from "./bamboo-review-result.js";
 
-const InvestigationResultSchema = z
+export const InvestigationResultSchema = z
   .object({
     version: z.literal(1),
     result_id: z.string().trim().min(1),
@@ -52,7 +52,7 @@ const InvestigationResultSchema = z
     }
   });
 
-const SopSummaryResultSchema = z
+export const SopSummaryResultSchema = z
   .object({
     version: z.literal(1),
     result_id: z.string().trim().min(1),

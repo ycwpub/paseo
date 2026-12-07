@@ -4,6 +4,17 @@ import {
 } from "../usage/provider-start-failure-cleanup.js";
 import { syncAgentWaitState, updateAgentWaitEvent, clearCanceledAgentWait } from "./wait-state.js";
 import { awaitAdmission, PromptAdmission } from "./prompt-admission.js";
+import {
+  assertOriginalResumePersistence,
+  assertOriginalProviderSession,
+  assertResumeRecordUnchanged,
+  assertResumeLaunchEnvironment,
+  assertDurableResumeIdentity,
+  mergeAgentResumeEnvironment,
+  OriginalAgentRecoveryError,
+  isOriginalAgentRecovery,
+} from "./agent-resume-environment.js";
+import { buildProjectAwareConfigOverrides } from "./project-aware-persistence-config.js";
 import type { WorkspaceActivityRunner } from "../workspace-activity-operations.js";
 import { type AgentFeature } from "./agent-sdk-types.js";
 import { inferWritableProjectDirectoriesFromSystemPrompt } from "./project-directory-access.js";
@@ -106,6 +117,17 @@ import {
   RewindAppliedError,
   RewindNotAppliedError,
 } from "./agent-sdk-types.js";
+import {
+  captureAgentLaunchEnvironment,
+  withAgentLaunchEnvironment,
+  bindAgentLaunchEnvironment,
+} from "./agent-launch-environment.js";
+import {
+  extractAgentLaunchIdentity,
+  hasHistoricalLaunchIdentity,
+  launchIdentityEnvironment,
+  type AgentLaunchIdentity,
+} from "./agent-launch-identity.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
 import { toStoredAgentRecord } from "./agent-projections.js";
@@ -200,7 +222,7 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import { buildSessionConfig, extractAttention, extractTimestamps } from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
@@ -374,6 +396,9 @@ async function assertUsableWorkingDirectory(cwd: string): Promise<void> {
 }
 
 interface ResumeAgentOptions {
+  /** Temporary launch overrides. Never written to the durable launchEnv. */
+  env?: Record<string, string>;
+  expectedPersistence?: AgentPersistenceHandle;
   createdAt?: Date;
   updatedAt?: Date;
   lastUserMessageAt?: Date | null;
@@ -385,6 +410,25 @@ interface ResumeAgentOptions {
   attention?: AttentionState;
   internal?: boolean;
   approveProjectResources?: boolean;
+}
+
+interface ReloadAgentOptions {
+  rehydrateFromDisk?: boolean;
+  requireVoiceSpeak?: boolean;
+  env?: Record<string, string>;
+  expectedPersistence?: AgentPersistenceHandle;
+}
+
+interface ReopenAgentOptions extends ReloadAgentOptions {
+  skipRunCancellation?: boolean;
+  expectedSession?: AgentSession;
+  recovery?: PromptAdmission;
+  environmentReservationToken?: string;
+}
+
+interface EnvironmentRecoveryOptions {
+  env?: Record<string, string>;
+  expectedPersistence: AgentPersistenceHandle;
 }
 
 interface PluginToolCall {
@@ -685,6 +729,16 @@ export type ActiveTurnSteerDispatchResult =
 export interface AgentPromptSubmissionOptions extends AgentRunOptions {
   /** Daemon timeline metadata for uploaded image attachments; never forwarded to providers. */
   uploadedImages?: readonly UploadedImage[];
+  /** Internal recovery admission binding; never forwarded to providers or accounting. */
+  originalSession?: OriginalAgentRunBinding;
+}
+
+export interface OriginalAgentRunBinding {
+  session: AgentSession;
+  persistence: AgentPersistenceHandle;
+  record: StoredAgentRecord;
+  environment: Record<string, string>;
+  requestedEnvironment?: Record<string, string>;
 }
 
 export interface AgentPromptSteerOptions extends AgentSteerOptions {
@@ -704,7 +758,7 @@ function stripSteerOptions(
 
 function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunOptions | undefined {
   if (!options) return undefined;
-  const { uploadedImages: _, ...providerOptions } = options;
+  const { uploadedImages: _, originalSession: _originalSession, ...providerOptions } = options;
   return providerOptions;
 }
 
@@ -1069,6 +1123,57 @@ function resolveResumeWorkspaceId({
   return options?.workspaceId ?? record?.workspaceId;
 }
 
+function buildResumeConfig(
+  handle: AgentPersistenceHandle,
+  overrides: Partial<AgentSessionConfig> | undefined,
+): AgentSessionConfig {
+  const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+  return { ...metadata, ...overrides, provider: handle.provider } as AgentSessionConfig;
+}
+
+function resumeLaunchEntity(
+  record: StoredAgentRecord | null,
+  options: ResumeAgentOptions | undefined,
+  config: AgentSessionConfig,
+) {
+  const source = record ?? options;
+  return {
+    title: record?.title ?? config.title ?? null,
+    background: options?.background,
+    ...agentEntityData(source),
+    approveProjectResources: options?.approveProjectResources === true,
+    internal: source?.internal,
+  };
+}
+
+function storedResumeRegistration(record: StoredAgentRecord | null) {
+  if (!record) return {};
+  return {
+    metadata: record.metadata,
+    attention: extractAttention(record),
+    sessionMetrics: record.sessionMetrics,
+  };
+}
+
+function resumedPersistence(
+  session: AgentSession,
+  handle: AgentPersistenceHandle,
+  purpose: AgentResumePurpose,
+  options: ResumeAgentOptions | undefined,
+): AgentPersistenceHandle {
+  if (options?.env || options?.expectedPersistence) return handle;
+  if (purpose !== "interactive" || !session.persistenceUpdatedOnResume) return handle;
+  return session.describePersistence() ?? handle;
+}
+
+function reloadedPersistence(
+  handle: AgentPersistenceHandle | null,
+  options: ReopenAgentOptions | undefined,
+): AgentPersistenceHandle | undefined {
+  if (!options?.env) return undefined;
+  return options.expectedPersistence ?? handle ?? undefined;
+}
+
 function validateAgentId(agentId: string, source: string): string {
   const result = AgentIdSchema.safeParse(agentId);
   if (!result.success) {
@@ -1321,6 +1426,15 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
 }
 
 export class AgentManager {
+  private readonly resumeEnvironments = new WeakMap<AgentSession, Record<string, string>>();
+  private readonly temporaryResumeSessions = new WeakSet<AgentSession>();
+  private readonly invalidResumeSessions = new WeakSet<AgentSession>();
+  private readonly actualLaunchEnvironments = new WeakMap<AgentSession, Record<string, string>>();
+  private readonly trustedLaunchEnvironments = new WeakSet<AgentSession>();
+  private readonly newOriginalLaunchIdentities = new WeakMap<AgentSession, AgentLaunchIdentity>();
+  private readonly pendingReloadCloses = new WeakSet<AgentSession>();
+  private readonly originalRecoveryCandidates = new Map<string, AgentSession>();
+  private readonly pendingRuntimeCloses = new WeakSet<AgentSession>();
   private readonly pluginLifecycle: PluginLifecycle | undefined;
   private readonly retiredInternalAgents = new Map<
     string,
@@ -2341,7 +2455,20 @@ export class AgentManager {
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const createOptions = this.buildCreateSessionOptions(options);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
+    const finalEnvironment = captureAgentLaunchEnvironment(launchContext);
+    const session = bindAgentLaunchEnvironment(
+      await withAgentLaunchEnvironment(launchContext, () =>
+        client.createSession(providerLaunchConfig, launchContext, createOptions),
+      ),
+      launchContext,
+    );
+    const effectiveEnv = finalEnvironment.get();
+    finalEnvironment.observe((env) => {
+      this.actualLaunchEnvironments.set(session, env);
+      this.trustedLaunchEnvironments.add(session);
+      if (!this.newOriginalLaunchIdentities.has(session))
+        this.newOriginalLaunchIdentities.set(session, extractAgentLaunchIdentity(env));
+    });
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
@@ -2352,6 +2479,7 @@ export class AgentManager {
       owner: options.owner,
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
+      launchIdentity: effectiveEnv ? extractAgentLaunchIdentity(effectiveEnv) : undefined,
     });
     if (!agent.internal) {
       this.pluginLifecycle?.emit("agent.create.after", {
@@ -2419,26 +2547,33 @@ export class AgentManager {
       agentId ?? this.idFactory(),
       "resumeAgentFromPersistence",
     );
-    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const mergedConfig = {
-      ...metadata,
-      ...overrides,
-      provider: handle.provider,
-    } as AgentSessionConfig;
+    if (this.originalRecoveryCandidates.has(resolvedAgentId))
+      this.assertOriginalAgentRuntimeAvailable(resolvedAgentId);
+    const mergedConfig = buildResumeConfig(handle, overrides);
     // Decide residency from durable state inside the lifecycle lane. A loader may
     // have read the record before a queued archive or restore completed. Residency is
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
+    this.assertResumePersistence(resolvedAgentId, handle, record, options);
+    const live = this.agents.get(resolvedAgentId);
+    if (live?.session) {
+      assertOriginalProviderSession(handle, live.session);
+      return { ...live };
+    }
     const purpose = await resolveResumePurpose(record, resumeOptions?.purpose, mergedConfig.cwd);
     const currentResumeOptions = { purpose } satisfies AgentResumeSessionOptions;
 
     const launchEnv = record?.launchEnv;
+    const { originalEnv, runtimeEnv, validation } = this.prepareHistoricalResumeEnvironment(
+      record,
+      options,
+    );
     const workspaceId = resolveResumeWorkspaceId({ options, record });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
       resolvedAgentId,
-      { purpose, env: launchEnv },
+      { purpose, env: runtimeEnv },
     );
     const client = this.requireClient(handle.provider);
     const available = await client.isAvailable();
@@ -2453,51 +2588,125 @@ export class AgentManager {
       client,
       storedConfig.cwd,
       paseoToolPolicy,
-      launchEnv,
+      runtimeEnv,
       {
         reason: "resume",
         purpose,
         workspaceId,
-        title: record?.title ?? mergedConfig.title ?? null,
-        background: options?.background,
-        ...agentEntityData(record ?? options),
-        approveProjectResources: options?.approveProjectResources === true,
-        internal: (record ?? options)?.internal,
+        ...resumeLaunchEntity(record, options, mergedConfig),
       },
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
-    const session = await client.resumeSession(
-      handle,
-      providerLaunchConfig,
-      launchContext,
-      currentResumeOptions,
+    if (isOriginalAgentRecovery(options)) {
+      assertResumeRecordUnchanged(record!, await this.registry?.get(resolvedAgentId));
+    }
+    const finalEnvironment = captureAgentLaunchEnvironment(launchContext, validation);
+    const session = await withAgentLaunchEnvironment(launchContext, () =>
+      client.resumeSession(handle, providerLaunchConfig, launchContext, currentResumeOptions),
     );
-    if (purpose === "history") this.historySessions.add(session);
+    if (isOriginalAgentRecovery(options)) {
+      try {
+        finalEnvironment.require();
+        assertOriginalProviderSession(options?.expectedPersistence ?? handle, session);
+        assertResumeRecordUnchanged(record!, await this.registry?.get(resolvedAgentId));
+      } catch (error) {
+        await this.closeUnregisteredRecoverySession(
+          session,
+          resolvedAgentId,
+          options?.expectedPersistence ?? handle,
+        );
+        throw error;
+      }
+    }
+    bindAgentLaunchEnvironment(session, launchContext);
+    finalEnvironment.observe((env) => {
+      this.actualLaunchEnvironments.set(session, env);
+      if (originalEnv) this.trustedLaunchEnvironments.add(session);
+    });
+    this.retainHistorySession(session, purpose);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       ...options,
       // The caller read its metadata and attention before this turn in the lane; a setMetadata
       // or attention clear queued ahead of it has saved a newer record, the one the open hooks saw.
-      ...(record
-        ? {
-            metadata: record.metadata,
-            attention: extractAttention(record),
-            // Shown until the reopened session reports its own.
-            sessionMetrics: record.sessionMetrics,
-          }
-        : {}),
+      ...storedResumeRegistration(record),
       workspaceId,
       launchEnv,
-      persistence:
-        purpose === "interactive" && session.persistenceUpdatedOnResume
-          ? (session.describePersistence() ?? handle)
-          : handle,
+      persistence: resumedPersistence(session, handle, purpose, options),
       restoring: true,
       importMissingHistory: true,
+      recoveryRecord: isOriginalAgentRecovery(options) ? record! : undefined,
     });
+    this.retainResumeEnvironment(session, options, launchContext.env);
     return await this.settleStoredRewind(registered);
+  }
+
+  private assertResumePersistence(
+    agentId: string,
+    handle: AgentPersistenceHandle,
+    record: StoredAgentRecord | null,
+    options: ResumeAgentOptions | undefined,
+  ): void {
+    if (!options?.env && !options?.expectedPersistence) return;
+    assertOriginalResumePersistence({
+      agentId,
+      provider: handle.provider,
+      expected: options.expectedPersistence ?? handle,
+      actual: handle,
+      record,
+    });
+  }
+
+  private historicalLaunchEnvironment(
+    record: StoredAgentRecord | null | undefined,
+    env?: Record<string, string>,
+  ): Record<string, string> | undefined {
+    if (record?.launchIdentity) {
+      if (hasHistoricalLaunchIdentity(record))
+        return launchIdentityEnvironment(record.launchIdentity);
+      if (env)
+        throw new Error("Original parent historical provider launch identity binding is unknown");
+      return undefined;
+    }
+    // Legacy explicit records retain their known binding. Hook output on a historical
+    // load is today's runtime environment and cannot supply missing provenance.
+    if (record?.launchEnv && !this.pluginSessions) return record.launchEnv;
+    if (env) {
+      throw new Error("Original parent historical provider launch identity binding is unknown");
+    }
+    return undefined;
+  }
+
+  private retainHistorySession(session: AgentSession, purpose: AgentResumePurpose): void {
+    if (purpose === "history") this.historySessions.add(session);
+  }
+
+  private prepareHistoricalResumeEnvironment(
+    record: StoredAgentRecord | null,
+    options: ResumeAgentOptions | undefined,
+  ) {
+    const env = options?.env;
+    const originalEnv = this.historicalLaunchEnvironment(record, env);
+    if (env) mergeAgentResumeEnvironment(originalEnv, env);
+    const runtimeEnv = env ? { ...record?.launchEnv, ...env } : record?.launchEnv;
+    return {
+      originalEnv,
+      runtimeEnv,
+      validation: env ? { original: originalEnv, requested: env } : undefined,
+    };
+  }
+
+  private retainResumeEnvironment(
+    session: AgentSession,
+    options: ResumeAgentOptions | undefined,
+    runtimeEnv: Record<string, string> | undefined,
+  ): void {
+    if (options?.env && runtimeEnv) {
+      this.resumeEnvironments.set(session, runtimeEnv);
+      this.temporaryResumeSessions.add(session);
+    }
   }
 
   importProviderSession(input: {
@@ -2608,13 +2817,151 @@ export class AgentManager {
   reloadAgentSession(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
-    options?: { rehydrateFromDisk?: boolean; requireVoiceSpeak?: boolean },
+    options?: ReloadAgentOptions,
   ): Promise<ManagedAgent> {
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         await this.reconcilePendingProviderSwitchUnlocked(agentId);
+        if (options?.env) {
+          if (this.hasInFlightRun(agentId)) {
+            throw new AgentTurnBusyError(`Agent ${agentId} has unrelated active work`);
+          }
+          // The reservation survives removal of the old runtime during close/register.
+          const reservation = this.reserveProviderSwitch(agentId);
+          try {
+            return (
+              await this.reloadSession(agentId, overrides, {
+                ...options,
+                skipRunCancellation: true,
+                environmentReservationToken: reservation.token,
+              })
+            ).agent;
+          } finally {
+            reservation.release();
+          }
+        }
         return (await this.reloadSession(agentId, overrides, options)).agent;
       }),
+    );
+  }
+
+  assertOriginalAgentSession(
+    agentId: string,
+    expectedPersistence: AgentPersistenceHandle,
+  ): Promise<void> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const agent = this.requireSessionAgent(agentId);
+      assertOriginalResumePersistence({
+        agentId,
+        provider: expectedPersistence.provider,
+        expected: expectedPersistence,
+        actual: agent.persistence,
+        record: await this.registry?.get(agentId),
+      });
+      assertOriginalProviderSession(expectedPersistence, agent.session);
+    });
+  }
+
+  assertOriginalAgentRuntimeAvailable(agentId: string): void {
+    const session = this.agents.get(agentId)?.session;
+    if (session && this.invalidResumeSessions.has(session)) {
+      throw new OriginalAgentRecoveryError(
+        new Error("Original parent temporary runtime requires durable close/reopen"),
+      );
+    }
+    if (
+      this.inFlightAgentCloses.has(agentId) ||
+      this.originalRecoveryCandidates.has(agentId) ||
+      (session && (this.pendingRuntimeCloses.has(session) || this.pendingReloadCloses.has(session)))
+    ) {
+      throw new OriginalAgentRecoveryError(
+        new Error("Original parent runtime close is pending or unproved"),
+      );
+    }
+  }
+
+  async loadOriginalAgentSession(
+    agentId: string,
+    expectedPersistence: AgentPersistenceHandle,
+    env?: Record<string, string>,
+    expectedRun?: OriginalAgentRunBinding,
+  ): Promise<OriginalAgentRunBinding> {
+    this.assertOriginalAgentRuntimeAvailable(agentId);
+    await this.waitForAgentClose(agentId);
+    return this.trackAgentRegistrationOperation(
+      this.runLifecycleMutation(agentId, () =>
+        this.withResumeFailureInvalidation(
+          env ? (expectedRun?.session ?? this.agents.get(agentId)?.session) : undefined,
+          async () => {
+            this.assertOriginalAgentRuntimeAvailable(agentId);
+            await this.settleOriginalRecoveryState(agentId);
+            const record = await this.registry?.get(agentId);
+            if (expectedRun) {
+              this.assertOriginalRunRuntime(agentId, expectedRun);
+              assertResumeRecordUnchanged(expectedRun.record, record);
+            }
+            assertOriginalResumePersistence({
+              agentId,
+              provider: expectedPersistence.provider,
+              expected: expectedPersistence,
+              actual: record?.persistence as AgentPersistenceHandle | null,
+              record,
+            });
+            const agent = this.agents.get(agentId);
+            if (!agent?.session) {
+              await this.resumeAgentFromPersistenceInternal(
+                expectedPersistence,
+                buildProjectAwareConfigOverrides(record!),
+                agentId,
+                {
+                  ...extractTimestamps(record!),
+                  attention: extractAttention(record!),
+                  expectedPersistence,
+                  ...(env ? { env } : {}),
+                },
+                { purpose: "interactive" },
+              );
+            } else {
+              assertOriginalProviderSession(expectedPersistence, agent.session);
+              if (env || this.historySessions.has(agent.session)) {
+                await this.assertEnvironmentReloadReady(agent, { expectedPersistence, env });
+                const reservation = this.reserveProviderSwitch(agentId);
+                try {
+                  await this.reloadSession(agentId, undefined, {
+                    expectedPersistence,
+                    env,
+                    skipRunCancellation: true,
+                    environmentReservationToken: reservation.token,
+                  });
+                } finally {
+                  reservation.release();
+                }
+              }
+            }
+            const active = this.requireSessionAgent(agentId);
+            const latest = await this.registry?.get(agentId);
+            assertOriginalResumePersistence({
+              agentId,
+              provider: active.provider,
+              expected: expectedPersistence,
+              actual: active.persistence,
+              record: latest,
+            });
+            assertOriginalProviderSession(expectedPersistence, active.session);
+            const environment = this.actualLaunchEnvironments.get(active.session);
+            if (!environment)
+              throw new Error("Original parent actual provider launch binding is unknown");
+            if (env) assertDurableResumeIdentity(latest?.launchEnv, environment);
+            return {
+              session: active.session,
+              persistence: { ...expectedPersistence },
+              record: latest!,
+              environment: { ...environment },
+              requestedEnvironment: env ? { ...env } : undefined,
+            };
+          },
+        ),
+      ),
     );
   }
 
@@ -3194,18 +3541,30 @@ export class AgentManager {
     }
   }
 
-  private reloadSession(
+  private async reloadSession(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
-    options?: {
-      rehydrateFromDisk?: boolean;
-      requireVoiceSpeak?: boolean;
-      skipRunCancellation?: boolean;
-      expectedSession?: AgentSession;
-      recovery?: PromptAdmission;
-    },
+    options?: ReopenAgentOptions,
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
-    return this.launchAgent(agentId, () => this.reopenAgentSession(agentId, overrides, options));
+    return this.withResumeFailureInvalidation(this.agents.get(agentId)?.session, () =>
+      this.launchAgent(agentId, () => this.reopenAgentSession(agentId, overrides, options)),
+    );
+  }
+
+  private async withResumeFailureInvalidation<T>(
+    previous: AgentSession | undefined,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (previous) {
+        // Clearing the overlay cannot revoke credentials already held by the provider.
+        if (this.temporaryResumeSessions.has(previous)) this.invalidResumeSessions.add(previous);
+        this.resumeEnvironments.delete(previous);
+      }
+      throw error;
+    }
   }
 
   /**
@@ -3225,13 +3584,7 @@ export class AgentManager {
   private async reopenAgentSession(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
-    options?: {
-      rehydrateFromDisk?: boolean;
-      requireVoiceSpeak?: boolean;
-      skipRunCancellation?: boolean;
-      expectedSession?: AgentSession;
-      recovery?: PromptAdmission;
-    },
+    options?: ReopenAgentOptions,
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
@@ -3250,6 +3603,8 @@ export class AgentManager {
     const preservedLastError = existing.lastError;
     const preservedAttention = existing.attention;
     const handle = existing.persistence;
+    const { recoveryRecord, originalEnv, runtimeEnv, temporaryEnvironment } =
+      await this.prepareReloadEnvironment(existing, options);
     const provider = handle?.provider ?? existing.provider;
     const client = this.requireClient(provider);
     const refreshConfig = {
@@ -3260,7 +3615,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       refreshConfig,
       agentId,
-      { env: existing.launchEnv },
+      { env: runtimeEnv },
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -3269,7 +3624,7 @@ export class AgentManager {
       client,
       storedConfig.cwd,
       paseoToolPolicy,
-      existing.launchEnv,
+      runtimeEnv,
       {
         reason: "refresh",
         purpose: "interactive",
@@ -3288,31 +3643,60 @@ export class AgentManager {
       launchContext,
       options,
     );
+    const finalEnvironment = this.captureReloadLaunchEnvironment(
+      launchContext,
+      recoveryRecord,
+      originalEnv,
+      options,
+    );
 
     let session: AgentSession | undefined;
     let closedExisting: ManagedAgentClosed | undefined;
     let handedToRegistration = false;
     try {
+      await this.revalidateEnvironmentReloadBeforeClose(existing, options);
+      await this.assertReloadLaunchEnvironment(
+        existing,
+        recoveryRecord,
+        originalEnv,
+        launchContext,
+        options,
+      );
       // A persisted thread can have only one writer, even when its turn is idle.
       await this.closeReloadedSession(existing.session, agentId);
       await this.drainSessionEvents(agentId);
       await this.cancelRunningProviderSubagents(agentId);
       this.clearProviderBackgroundWork(agentId);
       closedExisting = await this.prepareAgentForClosure(existing, "agent reloaded");
-      await this.persistSnapshot(closedExisting);
+      if (!recoveryRecord) await this.persistSnapshot(closedExisting);
       this.assertAcceptingAgentRegistrations();
       this.assertReloadRecoveryActive(options?.recovery);
 
       this.paseoToolPolicies.set(agentId, paseoToolPolicy);
       const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
+      await this.assertReloadRecord(recoveryRecord);
       session = handle
-        ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
-        : await client.createSession(providerLaunchConfig, launchContext);
+        ? await withAgentLaunchEnvironment(launchContext, () =>
+            client.resumeSession(handle, providerLaunchConfig, launchContext),
+          )
+        : await withAgentLaunchEnvironment(launchContext, () =>
+            client.createSession(providerLaunchConfig, launchContext),
+          );
+      if (recoveryRecord) finalEnvironment.require();
+      this.assertReloadedProviderSession(options, handle, session);
+      bindAgentLaunchEnvironment(session, launchContext);
       await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
       this.assertVoiceSpeakSupportIfRequired(session, providerLaunchConfig, launchContext, options);
       this.assertAcceptingAgentRegistrations();
       this.assertLaunchEgressEpoch(launchContext);
       this.assertReloadRecoveryActive(options?.recovery);
+      await this.assertReloadRecord(recoveryRecord);
+      const launchedSession = session;
+      finalEnvironment.observe((env) => {
+        this.actualLaunchEnvironments.set(launchedSession, env);
+        if (this.trustedLaunchEnvironments.has(existing.session))
+          this.trustedLaunchEnvironments.add(launchedSession);
+      });
 
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
@@ -3331,13 +3715,19 @@ export class AgentManager {
         sessionMetrics: preservedSessionMetrics,
         lastError: preservedLastError,
         attention: preservedAttention,
+        persistence: reloadedPersistence(handle, options),
         restoring: true,
+        recoveryRecord,
       });
-      return settleRewind
-        ? registered.then((snapshot) => this.settleRewindAfterResume(snapshot))
-        : registered.then((agent) => ({ agent, rewind: "none" as const }));
+      return registered.then((agent) => {
+        if (runtimeEnv) this.resumeEnvironments.set(agent.session!, { ...launchContext.env });
+        if (temporaryEnvironment) this.temporaryResumeSessions.add(agent.session!);
+        return settleRewind
+          ? this.settleRewindAfterResume(agent)
+          : { agent, rewind: "none" as const };
+      });
     } catch (error) {
-      this.reportReloadFailure(agentId, existing, closedExisting, error);
+      this.reportReloadFailure(agentId, existing, closedExisting, error, !recoveryRecord);
       throw error;
     } finally {
       if (!handedToRegistration) {
@@ -3349,7 +3739,12 @@ export class AgentManager {
           previousPaseoToolPolicy,
         );
         if (session) {
-          await this.closeUnregisteredSession(session);
+          await this.closeUnregisteredRecoverySession(
+            session,
+            agentId,
+            handle,
+            isOriginalAgentRecovery(options),
+          );
         }
       }
     }
@@ -3359,11 +3754,144 @@ export class AgentManager {
     recovery?.assertActive();
   }
 
+  private async prepareReloadEnvironment(
+    agent: ActiveManagedAgent,
+    options: ReopenAgentOptions | undefined,
+  ) {
+    if (isOriginalAgentRecovery(options)) await this.settleOriginalRecoveryState(agent.id);
+    await this.assertEnvironmentReloadReady(agent, options);
+    const recoveryRecord = isOriginalAgentRecovery(options)
+      ? (await this.registry?.get(agent.id))!
+      : undefined;
+    const originalEnv = options?.env ? this.actualLaunchEnvironments.get(agent.session) : undefined;
+    if (options?.env && (!originalEnv || !this.trustedLaunchEnvironments.has(agent.session))) {
+      throw new Error("Original parent actual provider launch identity binding is unknown");
+    }
+    const runtimeEnv = mergeAgentResumeEnvironment(
+      originalEnv ?? this.resumeEnvironments.get(agent.session) ?? agent.launchEnv,
+      options?.env,
+    );
+    const temporaryEnvironment = Boolean(
+      options?.env ||
+      (this.temporaryResumeSessions.has(agent.session) &&
+        !this.invalidResumeSessions.has(agent.session)),
+    );
+    return { recoveryRecord, originalEnv, runtimeEnv, temporaryEnvironment };
+  }
+
+  private async settleOriginalRecoveryState(agentId: string): Promise<void> {
+    await this.drainSessionEvents(agentId);
+    await this.registry?.settled(agentId);
+  }
+
+  private async assertReloadLaunchEnvironment(
+    agent: ActiveManagedAgent,
+    record: StoredAgentRecord | undefined,
+    originalEnv: Record<string, string> | undefined,
+    context: AgentLaunchContext,
+    options: ReopenAgentOptions | undefined,
+  ): Promise<void> {
+    if (!record) return;
+    assertResumeLaunchEnvironment(originalEnv ?? agent.launchEnv, context.env, options?.env);
+    await this.assertReloadRecord(record);
+  }
+
+  private async assertReloadRecord(record: StoredAgentRecord | undefined): Promise<void> {
+    if (record) assertResumeRecordUnchanged(record, await this.requireRegistry().get(record.id));
+  }
+
+  private captureReloadLaunchEnvironment(
+    context: AgentLaunchContext,
+    record: StoredAgentRecord | undefined,
+    originalEnv: Record<string, string> | undefined,
+    options: ReopenAgentOptions | undefined,
+  ) {
+    if (!record) return captureAgentLaunchEnvironment(context);
+    return captureAgentLaunchEnvironment(context, {
+      original: originalEnv ?? this.historicalLaunchEnvironment(record, options?.env),
+      requested: options?.env,
+    });
+  }
+
+  private assertReloadedProviderSession(
+    options: ReopenAgentOptions | undefined,
+    handle: AgentPersistenceHandle | null,
+    session: AgentSession,
+  ): void {
+    if (isOriginalAgentRecovery(options)) {
+      assertOriginalProviderSession(options?.expectedPersistence ?? handle!, session);
+    }
+  }
+
+  private async assertEnvironmentReloadReady(
+    agent: ActiveManagedAgent,
+    options: ReopenAgentOptions | undefined,
+  ): Promise<void> {
+    if (!options?.env && !options?.expectedPersistence) return;
+    const expected = options.expectedPersistence ?? agent.persistence;
+    if (!expected) {
+      throw new Error("Original parent has no trustworthy unarchived provider persistence session");
+    }
+    const record = await this.registry?.get(agent.id);
+    assertOriginalResumePersistence({
+      agentId: agent.id,
+      provider: agent.provider,
+      expected,
+      actual: agent.persistence,
+      record,
+    });
+    assertOriginalProviderSession(expected, agent.session);
+    if (options?.env) {
+      if (!this.trustedLaunchEnvironments.has(agent.session))
+        throw new Error("Original parent historical provider launch identity binding is unknown");
+      const durableEnv = this.historicalLaunchEnvironment(record, options.env);
+      assertResumeLaunchEnvironment(
+        durableEnv,
+        this.actualLaunchEnvironments.get(agent.session),
+        undefined,
+      );
+      assertDurableResumeIdentity(
+        record?.launchEnv,
+        this.actualLaunchEnvironments.get(agent.session),
+      );
+    }
+    this.assertEnvironmentReloadIdle(agent, options.environmentReservationToken);
+  }
+
+  private async revalidateEnvironmentReloadBeforeClose(
+    agent: ActiveManagedAgent,
+    options: ReopenAgentOptions | undefined,
+  ): Promise<void> {
+    if (!options?.env) return;
+    if (!(await this.canStopPluginSession(agent.id, agent.session))) {
+      throw new Error("Original parent has unrelated active runtime work");
+    }
+    await this.assertEnvironmentReloadReady(agent, options);
+  }
+
+  private assertEnvironmentReloadIdle(
+    agent: ActiveManagedAgent,
+    reservationToken: string | undefined,
+  ): void {
+    if (
+      this.hasInFlightRun(agent.id, { ignoreSwitchReservationToken: reservationToken }) ||
+      agent.pendingPermissions.size > 0 ||
+      agent.inFlightPermissionResponses.size > 0 ||
+      agent.pendingReplacement ||
+      agent.session.hasPendingWakeup?.() ||
+      this.backgroundWork.list(agent.id).some((item) => !isDaemonBackgroundWorkItem(item)) ||
+      (this.runningProviderSubagents.get(agent.id)?.size ?? 0) > 0
+    ) {
+      throw new AgentTurnBusyError(`Agent ${agent.id} has unrelated active work`);
+    }
+  }
+
   private reportReloadFailure(
     agentId: string,
     existing: ActiveManagedAgent,
     closedExisting: ManagedAgentClosed | undefined,
     error: unknown,
+    persist = true,
   ): void {
     if (closedExisting) {
       this.emitClosedAgent(closedExisting, { persist: false });
@@ -3371,7 +3899,7 @@ export class AgentManager {
       existing.lifecycle = "error";
       existing.lastError = error instanceof Error ? error.message : String(error);
       this.raiseErrorAttention(existing);
-      this.emitState(existing);
+      this.emitState(existing, { persist });
     }
   }
 
@@ -3462,8 +3990,10 @@ export class AgentManager {
   }
 
   private async closeReloadedSession(session: AgentSession, agentId: string): Promise<void> {
+    this.resumeEnvironments.delete(session);
     let operation = this.reloadedSessionCloses.get(session);
     if (!operation) {
+      this.pendingReloadCloses.add(session);
       operation = session.close();
       this.reloadedSessionCloses.set(session, operation);
       // Keep pending closes across request timeouts; a retry must await the same release.
@@ -3472,11 +4002,8 @@ export class AgentManager {
     const result = await this.waitWithTimeout({
       operation,
       timeoutMs: this.rescueTimeouts.reloadSessionCloseMs,
-      onLateError: (error) => {
-        this.logger.warn(
-          { err: error, agentId },
-          "Previous session close failed after refresh timeout",
-        );
+      onLateError: () => {
+        this.logger.warn({ agentId }, "Previous session close failed after refresh timeout");
       },
     });
     if (result === "timed_out") {
@@ -3619,6 +4146,7 @@ export class AgentManager {
     }
 
     const close = this.runLifecycleMutation(agentId, async () => {
+      await this.closeOriginalRecoveryCandidate(agentId);
       // A preceding reload or archive may already have closed the durable agent.
       if (this.agents.has(agentId)) await this.closeAgentRuntime(agentId);
     });
@@ -3635,9 +4163,10 @@ export class AgentManager {
   private async closeAgentRuntime(
     agentId: string,
     canClose?: () => boolean,
-    options?: { emitState?: boolean },
+    options?: { emitState?: boolean; recoveryRecord?: StoredAgentRecord },
   ): Promise<ManagedAgentClosed | null> {
     const agent = this.requireAgent(agentId);
+    this.pendingRuntimeCloses.add(agent.session);
     this.logger.trace(
       {
         agentId,
@@ -3651,10 +4180,14 @@ export class AgentManager {
       "agent.manager.close.start",
     );
     await this.drainSessionEvents(agentId);
-    if (canClose && !canClose()) return null;
+    if (canClose && !canClose()) {
+      this.pendingRuntimeCloses.delete(agent.session);
+      return null;
+    }
     // Retain ownership until shutdown succeeds. A failed close may still own a
     // native writer, so publishing a resumable closed snapshot would orphan it.
     await agent.session.close();
+    this.resumeEnvironments.delete(agent.session);
     await this.drainSessionEvents(agentId);
     await this.cancelRunningProviderSubagents(agentId);
     // close() drops the session's subscribers before the provider could report an empty list.
@@ -3663,7 +4196,7 @@ export class AgentManager {
 
     let persistError: unknown;
     try {
-      await this.persistSnapshot(closedAgent);
+      if (!options?.recoveryRecord) await this.persistSnapshot(closedAgent);
     } catch (error) {
       persistError = error;
     }
@@ -4495,15 +5028,19 @@ export class AgentManager {
   async unarchiveSnapshot(
     agentId: string,
     updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    recovery?: EnvironmentRecoveryOptions,
   ): Promise<boolean> {
     const run = () =>
-      this.runLifecycleMutation(agentId, () => this.unarchiveSnapshotUnlocked(agentId, updates));
+      this.runLifecycleMutation(agentId, () =>
+        this.unarchiveSnapshotUnlocked(agentId, updates, recovery),
+      );
     return updates?.workspaceId ? this.withWorkspaceActivity(updates.workspaceId, run) : run();
   }
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
     updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    recovery?: EnvironmentRecoveryOptions,
   ): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -4515,8 +5052,15 @@ export class AgentManager {
     // No new history or interactive runtime can acquire the writer between them.
     // Defer state emission across the close so closing an archived history runtime
     // does not broadcast a spurious archived removal before the unarchived snapshot lands.
-    const closedAgent = this.agents.has(agentId)
-      ? await this.closeAgentRuntime(agentId, undefined, { emitState: false })
+    const liveAgent = this.agents.get(agentId);
+    if (recovery) {
+      await this.assertArchivedEnvironmentRecovery(agentId, record, liveAgent, recovery);
+    }
+    const closedAgent = liveAgent
+      ? await this.closeAgentRuntime(agentId, undefined, {
+          emitState: false,
+          recoveryRecord: recovery ? record : undefined,
+        })
       : null;
 
     let nextRecord: StoredAgentRecord;
@@ -4530,7 +5074,7 @@ export class AgentManager {
         archivedAt: null,
         updatedAt: new Date().toISOString(),
       };
-      await registry.upsert(nextRecord);
+      await registry.upsert(nextRecord, recovery ? { expectedRecord: record } : undefined);
     } catch (error) {
       if (closedAgent) {
         this.emitState(closedAgent, { persist: false });
@@ -4545,6 +5089,64 @@ export class AgentManager {
       this.dispatchStoredAgentState(nextRecord);
     }
     return true;
+  }
+
+  private async assertArchivedEnvironmentRecovery(
+    agentId: string,
+    record: StoredAgentRecord,
+    liveAgent: LiveManagedAgent | undefined,
+    recovery: EnvironmentRecoveryOptions,
+  ): Promise<void> {
+    assertOriginalResumePersistence({
+      agentId,
+      provider: recovery.expectedPersistence.provider,
+      expected: recovery.expectedPersistence,
+      actual: liveAgent ? liveAgent.persistence : recovery.expectedPersistence,
+      record,
+      allowArchived: true,
+    });
+    if (!(await this.requireClient(record.provider).isAvailable())) {
+      throw new Error(
+        `Provider '${record.provider}' is not available. Please ensure the CLI is installed.`,
+      );
+    }
+    assertResumeRecordUnchanged(record, await this.requireRegistry().get(agentId));
+    if (!liveAgent) {
+      mergeAgentResumeEnvironment(
+        this.historicalLaunchEnvironment(record, recovery.env),
+        recovery.env,
+      );
+      return;
+    }
+    assertOriginalProviderSession(recovery.expectedPersistence, liveAgent.session);
+    const originalEnv = this.actualLaunchEnvironments.get(liveAgent.session);
+    if (recovery.env && (!originalEnv || !this.trustedLaunchEnvironments.has(liveAgent.session))) {
+      throw new Error("Original parent actual provider launch identity binding is unknown");
+    }
+    if (recovery.env) {
+      assertDurableResumeIdentity(record.launchEnv, originalEnv);
+      assertResumeLaunchEnvironment(
+        this.historicalLaunchEnvironment(record, recovery.env),
+        originalEnv,
+        undefined,
+      );
+      mergeAgentResumeEnvironment(originalEnv, recovery.env);
+    }
+    this.assertEnvironmentReloadIdle(liveAgent, undefined);
+    if (!(await this.canStopPluginSession(agentId, liveAgent.session))) {
+      throw new Error("Original parent has unrelated active runtime work");
+    }
+    assertOriginalResumePersistence({
+      agentId,
+      provider: recovery.expectedPersistence.provider,
+      expected: recovery.expectedPersistence,
+      actual: liveAgent.persistence,
+      record: await this.registry?.get(agentId),
+      allowArchived: true,
+    });
+    assertOriginalProviderSession(recovery.expectedPersistence, liveAgent.session);
+    assertResumeRecordUnchanged(record, await this.registry?.get(agentId));
+    this.assertEnvironmentReloadIdle(liveAgent, undefined);
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
@@ -4639,7 +5241,22 @@ export class AgentManager {
         { agentId, err: error },
         "Provider session went stale during runAgent; reopening from persistence",
       );
-      await this.reloadAgentSession(agentId);
+      if (options?.originalSession) {
+        try {
+          await this.assertOriginalRunAdmission(agentId, options.originalSession);
+          const originalSession = await this.loadOriginalAgentSession(
+            agentId,
+            options.originalSession.persistence,
+            options.originalSession.requestedEnvironment,
+            options.originalSession,
+          );
+          options = { ...options, originalSession };
+        } catch (cause) {
+          throw new OriginalAgentRecoveryError(cause);
+        }
+      } else {
+        await this.reloadAgentSession(agentId);
+      }
       return await this.runAgentOnce(agentId, prompt, options);
     }
   }
@@ -4907,19 +5524,21 @@ export class AgentManager {
       );
       signal?.throwIfAborted();
       if (pendingRun.settled) throw new Error("Agent run was canceled before admission");
-      if (
-        this.delegatedEgressRevocation ||
-        this.agents.get(agentId) !== agent ||
-        this.quarantinedSessions.has(agent.session)
-      ) {
-        throw new Error("Agent runtime was revoked by Host network policy");
-      }
+      this.assertOriginalRunRuntime(agentId, options?.originalSession);
+      this.assertForegroundRuntimeActive(agent);
       await awaitAdmission(
-        Promise.resolve(this.invocationAccounting?.beforeStart(agent, pendingRun.token, options)),
+        Promise.resolve(
+          this.invocationAccounting?.beforeStart(
+            agent,
+            pendingRun.token,
+            toProviderRunOptions(options),
+          ),
+        ),
         signal,
       );
       signal?.throwIfAborted();
       if (pendingRun.settled) throw new Error("Agent run was canceled during admission");
+      await this.assertOriginalRunAdmission(agentId, options?.originalSession);
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
       invokedProvider = true;
       const result = await this.startProviderTurnWithStartupCancellation(
@@ -5010,6 +5629,11 @@ export class AgentManager {
     error: unknown,
   ): Promise<null> {
     const { agent, agentId, pendingRun } = params;
+    if (error instanceof OriginalAgentRecoveryError) {
+      this.runs.settleForegroundStart(pendingRun, { status: "failed", error: error.message });
+      this.runs.settleForegroundRun(agentId, pendingRun.token);
+      throw error;
+    }
     if (error instanceof AgentTurnStartCanceledError) {
       if (!pendingRun.settled) {
         await this.recordRejectedForegroundPrompt(params, effectivePrompt);
@@ -5145,15 +5769,100 @@ export class AgentManager {
     yield* this.streamAgent(agentId, prompt, options, promptStart);
   }
 
+  private assertForegroundRuntimeActive(agent: ActiveManagedAgent): void {
+    this.assertSessionNotClosing(agent);
+    if (
+      this.delegatedEgressRevocation ||
+      this.agents.get(agent.id) !== agent ||
+      this.quarantinedSessions.has(agent.session)
+    )
+      throw new Error("Agent runtime was revoked by Host network policy");
+  }
+
+  private assertOriginalRunRuntime(
+    agentId: string,
+    binding: OriginalAgentRunBinding | undefined,
+  ): void {
+    if (!binding) return;
+    try {
+      this.assertOriginalAgentRuntimeAvailable(agentId);
+      const agent = this.agents.get(agentId);
+      if (
+        !agent?.session ||
+        agent.session !== binding.session ||
+        this.collectingRuntimes.has(agentId) ||
+        this.pendingReloadCloses.has(agent.session) ||
+        this.historySessions.has(agent.session)
+      )
+        throw new Error("Original parent runtime changed before run admission");
+      assertOriginalProviderSession(binding.persistence, agent.session);
+    } catch (cause) {
+      throw new OriginalAgentRecoveryError(cause);
+    }
+  }
+
+  private async assertOriginalRunAdmission(
+    agentId: string,
+    binding: OriginalAgentRunBinding | undefined,
+  ): Promise<void> {
+    if (!binding) return;
+    try {
+      this.assertOriginalRunRuntime(agentId, binding);
+      const record = await this.registry?.get(agentId);
+      this.assertOriginalRunRuntime(agentId, binding);
+      const agent = this.requireSessionAgent(agentId);
+      assertOriginalResumePersistence({
+        agentId,
+        provider: agent.provider,
+        expected: binding.persistence,
+        actual: agent.persistence,
+        record,
+      });
+      assertResumeRecordUnchanged(binding.record, record);
+      assertDurableResumeIdentity(record?.launchEnv, binding.environment);
+      assertResumeLaunchEnvironment(
+        binding.environment,
+        this.actualLaunchEnvironments.get(agent.session),
+        binding.environment,
+      );
+    } catch (cause) {
+      throw cause instanceof OriginalAgentRecoveryError
+        ? cause
+        : new OriginalAgentRecoveryError(cause);
+    }
+  }
+
+  private assertSessionNotClosing(agent: ActiveManagedAgent): void {
+    if (this.invalidResumeSessions.has(agent.session)) {
+      throw new OriginalAgentRecoveryError(
+        new Error("Original parent temporary runtime requires durable close/reopen"),
+      );
+    }
+    if (this.pendingReloadCloses.has(agent.session)) {
+      throw new AgentTurnBusyError(`Agent ${agent.id} has a pending session close`);
+    }
+  }
+
+  private emitPendingRunState(
+    agent: ActiveManagedAgent,
+    options: AgentPromptSubmissionOptions | undefined,
+  ): void {
+    this.emitState(agent, { persist: !options?.originalSession });
+  }
+
   streamAgent(
     agentId: string,
     prompt: AgentPromptInput,
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
+    if (this.originalRecoveryCandidates.has(agentId))
+      this.assertOriginalAgentRuntimeAvailable(agentId);
+    this.assertOriginalRunRuntime(agentId, options?.originalSession);
     if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
     const existingAgent = this.requireSessionAgent(agentId);
+    this.assertSessionNotClosing(existingAgent);
     if (this.historySessions.has(existingAgent.session))
       return this.streamAfterHistoryLoad(agentId, prompt, options, promptStart);
     this.logger.trace(
@@ -5200,7 +5909,7 @@ export class AgentManager {
     });
     const composer = this.promptContextComposer;
     agent.pendingForegroundTurn = pendingRun;
-    this.emitState(agent);
+    this.emitPendingRunState(agent, options);
     void pendingRun.settledPromise
       .then(() => {
         if (agent.pendingForegroundTurn === pendingRun) agent.pendingForegroundTurn = undefined;
@@ -6599,6 +7308,8 @@ export class AgentManager {
       owner?: AgentOwner;
       background?: boolean;
       launchEnv?: Record<string, string>;
+      recoveryRecord?: StoredAgentRecord;
+      launchIdentity?: AgentLaunchIdentity;
     },
   ): Promise<ManagedAgent> {
     let registered = false;
@@ -6646,6 +7357,20 @@ export class AgentManager {
       });
 
       this.assertAcceptingAgentRegistrations();
+      if (options.recoveryRecord) {
+        await this.applyInitialRegisterTimeline(managed, session, timelineInit);
+        await this.refreshRuntimeInfo(managed, { emit: false, throwOnFailure: true });
+        await this.refreshSessionState(managed, { emit: false });
+        managed.lifecycle = "idle";
+        assertOriginalProviderSession(
+          options.recoveryRecord.persistence! as AgentPersistenceHandle,
+          session,
+        );
+        assertResumeRecordUnchanged(
+          options.recoveryRecord,
+          await this.requireRegistry().get(agentId),
+        );
+      }
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
       this.agents.set(resolvedAgentId, managed);
       registered = true;
@@ -6653,19 +7378,22 @@ export class AgentManager {
       this.pluginSessions?.sessionLaunched(resolvedAgentId);
       // Initialize previousStatus to track transitions
       this.previousStatuses.set(resolvedAgentId, managed.lifecycle);
-      await this.applyInitialRegisterTimeline(managed, session, timelineInit);
-      await this.refreshRuntimeInfo(managed, { emit: false });
+      if (!options.recoveryRecord) {
+        await this.applyInitialRegisterTimeline(managed, session, timelineInit);
+        await this.refreshRuntimeInfo(managed, { emit: false });
+      }
       this.assertAgentRegistrationActive(managed);
-      await this.persistSnapshot(
-        managed,
-        buildInitialRegisterPersistOptions(initialPersistedTitle, options?.previousSessions),
-      );
+      await this.persistSnapshot(managed, {
+        ...buildInitialRegisterPersistOptions(initialPersistedTitle, options?.previousSessions),
+        launchIdentity: options.launchIdentity,
+        expectedRecord: options.recoveryRecord,
+      });
       this.assertAgentRegistrationActive(managed);
       if (!options?.publishWhenReady) {
         this.emitState(managed, { persist: false });
       }
 
-      await this.refreshSessionState(managed, { emit: false });
+      if (!options.recoveryRecord) await this.refreshSessionState(managed, { emit: false });
       this.assertAgentRegistrationActive(managed);
       managed.lifecycle = "idle";
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the
@@ -6674,7 +7402,7 @@ export class AgentManager {
       if (!options?.restoring) {
         this.touchUpdatedAt(managed);
       }
-      await this.persistSnapshot(managed);
+      if (!options.recoveryRecord) await this.persistSnapshot(managed);
       this.assertAgentRegistrationActive(managed);
       this.emitState(managed, { persist: false });
       this.subscribeToSession(managed);
@@ -6682,10 +7410,40 @@ export class AgentManager {
       this.assertAgentRegistrationActive(managed);
       return { ...managed };
     } catch (error) {
-      if (!registered) {
-        await this.closeUnregisteredSession(session);
-      }
+      await this.closeFailedRegistration(session, agentId, registered, options.recoveryRecord);
       throw error;
+    }
+  }
+
+  private async closeFailedRegistration(
+    session: AgentSession,
+    agentId: string,
+    registered: boolean,
+    recovery: StoredAgentRecord | undefined,
+  ): Promise<void> {
+    if (!registered) {
+      if (recovery?.persistence)
+        return this.closeUnregisteredRecoverySession(
+          session,
+          agentId,
+          recovery.persistence as AgentPersistenceHandle,
+        );
+      return this.closeUnregisteredSession(session);
+    }
+    if (!recovery) return;
+    const live = this.agents.get(agentId);
+    if (live?.session !== session) return;
+    try {
+      await this.closeReloadedSession(session, agentId);
+      const closed = await this.prepareAgentForClosure(
+        live,
+        "original recovery registration failed",
+      );
+      this.detachPluginTools(agentId);
+      this.emitClosedAgent(closed, { persist: false });
+    } catch {
+      // An uncertain writer stays owned and quarantined; never save its stale snapshot.
+      this.logger.warn({ agentId }, "Original recovery runtime release is unproved");
     }
   }
 
@@ -6734,8 +7492,40 @@ export class AgentManager {
   private async closeUnregisteredSession(session: AgentSession): Promise<void> {
     try {
       await session.close();
-    } catch (error) {
-      this.logger.warn({ err: error }, "Failed to close unregistered agent session");
+    } catch {
+      this.logger.warn("Failed to close unregistered agent session");
+    }
+  }
+
+  private async closeUnregisteredRecoverySession(
+    session: AgentSession,
+    agentId: string,
+    expected: AgentPersistenceHandle | null,
+    recovery = true,
+  ): Promise<void> {
+    if (!recovery || !expected) return this.closeUnregisteredSession(session);
+    try {
+      assertOriginalProviderSession(expected, session);
+    } catch {
+      return this.closeUnregisteredSession(session);
+    }
+    // This candidate already owns the original native writer, but is not a registered parent.
+    this.originalRecoveryCandidates.set(agentId, session);
+    try {
+      await this.closeOriginalRecoveryCandidate(agentId);
+    } catch {
+      this.logger.warn({ agentId }, "Original recovery candidate release is unproved");
+    }
+  }
+
+  private async closeOriginalRecoveryCandidate(agentId: string): Promise<void> {
+    const session = this.originalRecoveryCandidates.get(agentId);
+    if (!session) return;
+    await this.closeReloadedSession(session, agentId);
+    if (this.originalRecoveryCandidates.get(agentId) === session) {
+      this.originalRecoveryCandidates.delete(agentId);
+      this.pendingReloadCloses.delete(session);
+      this.reloadedSessionCloses.delete(session);
     }
   }
 
@@ -6963,6 +7753,8 @@ export class AgentManager {
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
     this.agents.delete(agent.id);
+    this.pendingRuntimeCloses.delete(agent.session);
+    this.pendingReloadCloses.delete(agent.session);
     this.previousStatuses.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
@@ -7200,6 +7992,8 @@ export class AgentManager {
       title?: string | null;
       internal?: boolean;
       previousSessions?: AgentPersistenceHandle[];
+      launchIdentity?: AgentLaunchIdentity;
+      expectedRecord?: StoredAgentRecord;
     },
   ): Promise<void> {
     if (!this.registry) {
@@ -7209,7 +8003,13 @@ export class AgentManager {
     if (agent.internal) {
       return;
     }
-    await this.registry.applySnapshot(agent, options);
+    const launchIdentity = agent.session
+      ? this.newOriginalLaunchIdentities.get(agent.session)
+      : undefined;
+    await this.registry.applySnapshot(
+      agent,
+      launchIdentity ? { ...options, launchIdentity } : options,
+    );
   }
 
   private requireRegistry(): AgentStorage {
@@ -7262,7 +8062,7 @@ export class AgentManager {
 
   private async refreshRuntimeInfo(
     agent: ActiveManagedAgent,
-    options?: { emit?: boolean },
+    options?: { emit?: boolean; throwOnFailure?: boolean },
   ): Promise<void> {
     try {
       const newInfo = await agent.session.getRuntimeInfo();
@@ -7282,7 +8082,8 @@ export class AgentManager {
       if (changed && options?.emit !== false) {
         this.emitState(agent);
       }
-    } catch {
+    } catch (error) {
+      if (options?.throwOnFailure) throw error;
       // Keep existing runtimeInfo if refresh fails.
     }
   }
@@ -8340,6 +9141,16 @@ export class AgentManager {
    */
   async flushForShutdown(): Promise<void> {
     await this.flushTasks({ includeAgentRegistrations: true });
+    const releases = await Promise.allSettled(
+      [...this.originalRecoveryCandidates.keys()].map((agentId) => this.closeAgent(agentId)),
+    );
+    await this.flushTasks({ includeAgentRegistrations: true });
+    const failures = releases.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (failures.length > 0) {
+      throw new AggregateError(failures, "Original recovery candidate cleanup failed");
+    }
   }
 
   private async flushTasks(options: { includeAgentRegistrations: boolean }): Promise<void> {

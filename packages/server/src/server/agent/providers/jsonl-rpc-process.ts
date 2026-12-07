@@ -2,6 +2,7 @@ import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:chi
 import type { Logger } from "pino";
 
 import { spawnProcess } from "../../../utils/spawn.js";
+import { finalizeJsonlLaunchEnvironment } from "../agent-launch-environment.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import { JsonlFrameDecoder, ProviderStreamLimitError } from "./jsonl-frame-decoder.js";
 export { supportsJsonlRpcProtocolV2 } from "./jsonl-frame-decoder.js";
@@ -116,6 +117,7 @@ export class JsonlRpcProcess {
         );
       },
     });
+    finalizeJsonlLaunchEnvironment(options.launch.env);
     this.child = (options.spawn ?? spawnJsonlRpcProcess)(options.launch);
     this.child.stdout.on("data", (chunk) => {
       this.handleStdoutChunk(chunk);

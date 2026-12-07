@@ -14,7 +14,7 @@ const EvidenceSchema = z
   })
   .passthrough();
 
-const InvestigationResultSchema = z
+export const InvestigationResultSchema = z
   .object({
     version: z.literal(1),
     result_id: z.string().trim().min(1),
@@ -72,7 +72,7 @@ function normalizeText(value: unknown): unknown {
   }
 }
 
-const ReviewResultSchema = z
+export const ReviewResultSchema = z
   .object({
     review_passed: z.boolean(),
     blockers: z.preprocess(

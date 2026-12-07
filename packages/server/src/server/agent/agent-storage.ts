@@ -18,6 +18,12 @@ import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./a
 import type { ProjectDirectoryAgentConfig } from "./project-directory-agent-config.js";
 import { controlsFromFeatures } from "@getpaseo/protocol/option-controls";
 import { foldFeatureValues } from "./option-controls.js";
+import {
+  AgentLaunchIdentitySchema,
+  preserveAgentLaunchIdentity,
+  type AgentLaunchIdentity,
+} from "./agent-launch-identity.js";
+import { isDeepStrictEqual } from "node:util";
 
 const SERIALIZABLE_CONFIG_SCHEMA = z
   .object({
@@ -70,6 +76,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   lastModeId: z.string().nullable().optional(),
   config: SERIALIZABLE_CONFIG_SCHEMA,
   launchEnv: z.record(z.string(), z.string()).optional(),
+  launchIdentity: AgentLaunchIdentitySchema.optional(),
   runtimeInfo: z
     .object({
       provider: z.string(),
@@ -184,10 +191,16 @@ function mergeStoredAgentSnapshot(
       title?: string | null;
       internal?: boolean;
       previousSessions?: StoredPersistenceHandle[];
+      launchIdentity?: AgentLaunchIdentity;
     };
   },
 ): StoredAgentRecord {
   const record = toPersistedAgentRecord(agent, resolveSnapshotFields(agent, existing, overrides));
+  record.launchIdentity = preserveAgentLaunchIdentity(
+    record,
+    existing,
+    overrides.options?.launchIdentity,
+  );
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
   }
@@ -203,6 +216,10 @@ function mergeStoredAgentSnapshot(
   record.resumeOnStartup =
     Boolean(existing?.resumeOnStartup) && agent.lifecycle !== "idle" && agent.lifecycle !== "error";
   return record;
+}
+
+interface AgentStorageOptions {
+  writeJsonFile?: (filePath: string, record: StoredAgentRecord) => Promise<void>;
 }
 
 export class AgentStorage {
@@ -222,10 +239,12 @@ export class AgentStorage {
   private baseDir: string;
   private loadPromise: Promise<void> | null = null;
   private logger: Logger;
+  private readonly writeJsonFile: NonNullable<AgentStorageOptions["writeJsonFile"]>;
 
-  constructor(baseDir: string, logger: Logger) {
+  constructor(baseDir: string, logger: Logger, options: AgentStorageOptions = {}) {
     this.baseDir = baseDir;
     this.logger = logger.child({ module: "agent", component: "agent-storage" });
+    this.writeJsonFile = options.writeJsonFile ?? writeJsonFileAtomic;
   }
 
   async initialize(): Promise<void> {
@@ -350,6 +369,12 @@ export class AgentStorage {
     return this.cache.get(agentId) ?? null;
   }
 
+  /** Recovery takes its full-record snapshot after earlier queued writes have settled. */
+  async settled(agentId: string): Promise<void> {
+    await this.load();
+    await (this.pendingWrites.get(agentId) ?? Promise.resolve());
+  }
+
   async listByProviderSession(
     provider: string,
     providerHandleId: string,
@@ -377,30 +402,43 @@ export class AgentStorage {
     return agentId ? (this.cache.get(agentId) ?? null) : null;
   }
 
-  async upsert(record: StoredAgentRecord): Promise<void> {
+  async upsert(
+    record: StoredAgentRecord,
+    options?: { expectedRecord?: StoredAgentRecord },
+  ): Promise<void> {
     await this.load();
-    await this.queueRecordWrite(record);
+    await this.queueRecordWrite(record, options?.expectedRecord);
   }
 
-  private queueRecordWrite(record: StoredAgentRecord): Promise<void> {
-    return this.queueRecordMutation(record.id, () => record);
+  private queueRecordWrite(
+    record: StoredAgentRecord,
+    expectedRecord?: StoredAgentRecord,
+  ): Promise<void> {
+    return this.queueRecordMutation(record.id, () => record, expectedRecord);
   }
 
   private queueRecordMutation(
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
+    expectedRecord?: StoredAgentRecord,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
-    const next = prev.then(async () => {
-      if (this.deleting.has(agentId)) {
-        return undefined;
-      }
+    const next = prev
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.deleting.has(agentId)) {
+          return undefined;
+        }
 
-      const record = mutate(this.cache.get(agentId) ?? null);
-      if (!record) return undefined;
-      await this.writeRecord(record);
-      return undefined;
-    });
+        const existing = this.cache.get(agentId) ?? null;
+        if (expectedRecord && !isDeepStrictEqual(expectedRecord, existing)) {
+          throw new Error("Original parent durable record changed before recovery write");
+        }
+        const record = mutate(existing);
+        if (!record) return undefined;
+        await this.writeRecord(record);
+        return undefined;
+      });
 
     const tracked = next.finally(() => {
       if (this.pendingWrites.get(agentId) === tracked) {
@@ -417,7 +455,7 @@ export class AgentStorage {
     const nextPath = this.buildRecordPath(record);
     const previousPath = this.pathById.get(agentId);
 
-    await writeJsonFileAtomic(nextPath, record);
+    await this.writeJsonFile(nextPath, record);
     this.addIndexedPath(agentId, nextPath);
 
     if (previousPath && previousPath !== nextPath) {
@@ -493,6 +531,8 @@ export class AgentStorage {
       title?: string | null;
       internal?: boolean;
       previousSessions?: StoredPersistenceHandle[];
+      launchIdentity?: AgentLaunchIdentity;
+      expectedRecord?: StoredAgentRecord;
     },
   ): Promise<void> {
     await this.load();
@@ -502,15 +542,18 @@ export class AgentStorage {
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
     const hasPreviousSessionsOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "previousSessions");
-    await this.queueRecordMutation(agent.id, (existing) =>
-      options?.shouldPersist && !options.shouldPersist()
-        ? null
-        : mergeStoredAgentSnapshot(agent, existing, {
-            hasTitleOverride,
-            hasInternalOverride,
-            hasPreviousSessionsOverride,
-            options,
-          }),
+    await this.queueRecordMutation(
+      agent.id,
+      (existing) =>
+        options?.shouldPersist && !options.shouldPersist()
+          ? null
+          : mergeStoredAgentSnapshot(agent, existing, {
+              hasTitleOverride,
+              hasInternalOverride,
+              hasPreviousSessionsOverride,
+              options,
+            }),
+      options?.expectedRecord,
     );
   }
 

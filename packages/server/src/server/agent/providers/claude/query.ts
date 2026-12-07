@@ -11,6 +11,7 @@ import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
 import { applyLaunchWrap } from "../../../../utils/launch-wrap.js";
 import { PROJECT_NETWORK_ENV } from "../../../../utils/project-network-process.js";
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
+import { finalizeAgentEnvironment } from "../../agent-launch-environment.js";
 import {
   adaptAidenClaudeSpawnArgs,
   isAidenRuntimeProvider,
@@ -34,6 +35,7 @@ export interface ClaudeQueryContext {
   managed?: boolean;
   /** Start Claude Code as `[...wrap, command, ...args]`. */
   wrap?: AgentLaunchContext["wrap"];
+  finalizeEnv?: AgentLaunchContext["finalizeEnv"];
   queryFactory?: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
@@ -143,7 +145,7 @@ function applyRuntimeSettingsToClaudeOptions(
         }
         const child = spawnProcess(spawnOptions.command, spawnOptions.args, {
           cwd: spawnOptions.cwd,
-          env: spawnOptions.env,
+          env: finalizeAgentEnvironment(context, spawnOptions.env as Record<string, string>),
           envMode: "internal",
           signal: spawnOptions.signal,
           stdio: ["pipe", "pipe", "pipe"],
@@ -181,9 +183,7 @@ function applyRuntimeSettingsToClaudeOptions(
       const launch = applyLaunchWrap({ command, args }, wrap);
       const child = spawnProcess(launch.command, launch.args, {
         cwd: spawnOptions.cwd,
-        ...(selfNodeCommand
-          ? { env: selfNodeCommand.env, envMode: "internal" as const }
-          : providerEnvSpec),
+        ...finalizeClaudeProcessEnvironment(context, selfNodeCommand, providerEnv),
         signal: spawnOptions.signal,
         stdio: ["pipe", "pipe", "pipe"],
         // Bypass cmd.exe on Windows: the SDK passes --mcp-config with inline JSON
@@ -211,6 +211,19 @@ function prepareClaudePreload(
   return !context.managed && isAidenRuntimeProvider(context.customProviderId, "claude")
     ? materializeAidenModelFallbackPreload()
     : Promise.resolve(undefined);
+}
+
+function finalizeClaudeProcessEnvironment(
+  context: ClaudeQueryContext,
+  selfNodeCommand: { env: Record<string, string> } | null,
+  providerEnv: Record<string, string>,
+) {
+  if (selfNodeCommand)
+    return {
+      env: finalizeAgentEnvironment(context, selfNodeCommand.env),
+      envMode: "internal" as const,
+    };
+  return { env: finalizeAgentEnvironment(context, providerEnv) };
 }
 
 export async function claudeQuery(

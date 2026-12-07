@@ -6,7 +6,6 @@ import type {
 } from "./alert-troubleshooter-agent-execution.js";
 import { ARGOS_ATTRIBUTION_FIELD_NAMES } from "./argos-alert-record.js";
 import {
-  argosAgentArtifactPaths,
   clearArgosReviewResult,
   ensureArgosArtifactDirectories,
   readArgosInvestigationResult,
@@ -23,6 +22,8 @@ import {
   publishArgosDocument,
   publishArgosSop,
   renderArgosRunReport,
+  argosRunnerAuditSchemas,
+  readArgosRunnerAudit,
   validateArgosResultDirectory,
   type ArgosCloseReadyResult,
   type ArgosDocumentPublication,
@@ -33,9 +34,12 @@ import {
 import {
   buildArgosInvestigationReworkPrompt,
   reviewArgosAgentArtifacts,
+  readArgosAgentReviewDecision,
 } from "./argos-agent-review-gate.js";
 import { buildArgosTaskRunReport } from "./argos-run-report.js";
 import { AlertTroubleshooterPendingError } from "./alert-troubleshooter-failure-policy.js";
+import { alertTaskAgentEnvironment } from "./alert-troubleshooter-agent-execution.js";
+import { ArgosAgentResume } from "./argos-agent-resume.js";
 
 const MAX_REVIEW_REWORKS = 2;
 const STAGE_OUTPUT_SCHEMA: Record<string, unknown> = {
@@ -72,6 +76,11 @@ export const defaultArgosAgentOrchestratorDependencies: ArgosAgentOrchestratorDe
   buildRunSummary: buildArgosRunSummary,
   renderRunReport: renderArgosRunReport,
 };
+
+async function refreshBusinessAccess(execution: AlertTroubleshooterRecordExecutionInput) {
+  const env = await execution.beforeBusinessWrite?.();
+  if (env) execution.commandEnvironment = { ...execution.commandEnvironment, ...env };
+}
 
 function stringExtra(
   record: AlertTroubleshooterRecordExecutionInput["record"],
@@ -176,42 +185,87 @@ async function preparePipeline(input: {
   dependencies: ArgosAgentOrchestratorDependencies;
   paths: ArgosAgentArtifactPaths;
   resultId: string;
+  resume: ArgosAgentResume;
 }): Promise<ArgosPreparedAgentData> {
   await ensureArgosArtifactDirectories(input.paths);
   const workItem = buildWorkItem(input.execution, input.resultId);
-  await Promise.all([
-    writeArgosJsonAtomic(input.paths.workItem, [workItem]),
-    writeArgosJsonAtomic(input.paths.workItems, [workItem]),
-    writeArgosJsonAtomic(input.paths.runInput, {
-      version: 1,
-      result_id: input.resultId,
-      queue_item_id: input.execution.item.id,
-      attempt: input.execution.item.attempts,
-      trigger: input.execution.item.trigger,
-      processing_instructions: input.execution.prompt,
-      writeback_owner: "parent_orchestrator",
-    }),
-  ]);
-  const prepared = await input.dependencies.prepareAgentData({
-    config: input.execution.config,
-    workspaceCwd: input.execution.workspace.cwd,
-    workItemFile: input.paths.workItem,
-    outputDirectory: input.paths.preparedDirectory,
-    auditFile: input.paths.preparedAudit,
-    commandEnvironment: input.execution.commandEnvironment,
-  });
-  await writeArgosJsonAtomic(input.paths.investigationInput, {
-    version: 1,
-    result_id: input.resultId,
-    prepared_input_file: prepared.input_file,
-    inspect_file: prepared.inspect_file,
-    work_item_file: input.paths.workItem,
-    output_files: {
-      result: input.paths.investigationResult,
-      report: input.paths.investigationReport,
-      rule_sop_draft: input.paths.ruleSopDraft,
+  await input.resume.run(
+    "inputs",
+    [input.paths.workItem, input.paths.workItems, input.paths.runInput],
+    async () => {
+      await Promise.all([
+        writeArgosJsonAtomic(input.paths.workItem, [workItem]),
+        writeArgosJsonAtomic(input.paths.workItems, [workItem]),
+        writeArgosJsonAtomic(input.paths.runInput, {
+          version: 1,
+          result_id: input.resultId,
+          queue_item_id: input.execution.item.id,
+          attempt: input.execution.item.attempts,
+          trigger: input.execution.item.trigger,
+          processing_instructions: input.execution.prompt,
+          writeback_owner: "parent_orchestrator",
+        }),
+      ]);
     },
-  });
+    async () => {},
+  );
+  input.execution.config = {
+    ...input.execution.config,
+    troubleshootingSopDoc: await input.resume.originalSopTarget(),
+  };
+  const readPrepared = async () => {
+    const prepared = await readArgosRunnerAudit(
+      input.paths.preparedAudit,
+      argosRunnerAuditSchemas.prepared,
+    );
+    if (!prepared.success || prepared.result_id !== input.resultId)
+      throw new Error("原 Argos 准备回执未成功或任务不匹配");
+    await readFile(prepared.input_file, "utf8");
+    await readFile(prepared.inspect_file, "utf8");
+    return prepared;
+  };
+  const prepared = await input.resume.run(
+    "prepare",
+    [input.paths.preparedAudit],
+    async () => {
+      await refreshBusinessAccess(input.execution);
+      await input.dependencies.prepareAgentData({
+        config: input.execution.config,
+        workspaceCwd: input.execution.workspace.cwd,
+        workItemFile: input.paths.workItem,
+        outputDirectory: input.paths.preparedDirectory,
+        auditFile: input.paths.preparedAudit,
+        commandEnvironment: input.execution.commandEnvironment,
+      });
+      return readPrepared();
+    },
+    readPrepared,
+  );
+  await input.resume.run(
+    "prepared-files",
+    [prepared.input_file, prepared.inspect_file],
+    async () => {},
+    async () => {},
+  );
+  await input.resume.run(
+    "investigation-input",
+    [input.paths.investigationInput],
+    async () => {
+      await writeArgosJsonAtomic(input.paths.investigationInput, {
+        version: 1,
+        result_id: input.resultId,
+        prepared_input_file: prepared.input_file,
+        inspect_file: prepared.inspect_file,
+        work_item_file: input.paths.workItem,
+        output_files: {
+          result: input.paths.investigationResult,
+          report: input.paths.investigationReport,
+          rule_sop_draft: input.paths.ruleSopDraft,
+        },
+      });
+    },
+    async () => {},
+  );
   return prepared;
 }
 
@@ -219,14 +273,19 @@ async function runInvestigation(input: {
   execution: AlertTroubleshooterRecordExecutionInput;
   paths: ArgosAgentArtifactPaths;
   resultId: string;
+  resume: ArgosAgentResume;
 }): Promise<{ agentId: string; result: ArgosInvestigationResult }> {
-  const agent = await input.execution.launchAgent({
-    stage: "investigation",
-    title: `Argos 排查 · ${input.resultId}`,
-    prompt: investigationPrompt(input),
-    outputSchema: STAGE_OUTPUT_SCHEMA,
-    labels: { argosAgentRole: "investigation", argosResultId: input.resultId },
-  });
+  const agent = await input.resume.agent(
+    {
+      stage: "investigation",
+      env: alertTaskAgentEnvironment(input.execution.commandEnvironment),
+      title: `Argos 排查 · ${input.resultId}`,
+      prompt: investigationPrompt(input),
+      outputSchema: STAGE_OUTPUT_SCHEMA,
+      labels: { argosAgentRole: "investigation", argosResultId: input.resultId },
+    },
+    1,
+  );
   const result = await readArgosInvestigationResult(input.paths.investigationResult);
   await readArgosMarkdown(input.paths.investigationReport, "Argos 排查报告");
   await readArgosMarkdown(input.paths.ruleSopDraft, "Argos 规则 SOP 草稿");
@@ -237,6 +296,7 @@ async function runSopSummary(input: {
   execution: AlertTroubleshooterRecordExecutionInput;
   paths: ArgosAgentArtifactPaths;
   resultId: string;
+  resume: ArgosAgentResume;
 }): Promise<{ totalMarkdown: string; ruleMarkdown: string }> {
   await writeArgosJsonAtomic(input.paths.sopSummaryInput, {
     version: 1,
@@ -251,13 +311,17 @@ async function runSopSummary(input: {
       rule_sop_markdown: input.paths.ruleSopMarkdown,
     },
   });
-  await input.execution.launchAgent({
-    stage: "sop_summary",
-    title: `Argos SOP 汇总 · ${input.resultId}`,
-    prompt: sopSummaryPrompt(input),
-    outputSchema: STAGE_OUTPUT_SCHEMA,
-    labels: { argosAgentRole: "sop_summary", argosResultId: input.resultId },
-  });
+  await input.resume.agent(
+    {
+      stage: "sop_summary",
+      env: alertTaskAgentEnvironment(input.execution.commandEnvironment),
+      title: `Argos SOP 汇总 · ${input.resultId}`,
+      prompt: sopSummaryPrompt(input),
+      outputSchema: STAGE_OUTPUT_SCHEMA,
+      labels: { argosAgentRole: "sop_summary", argosResultId: input.resultId },
+    },
+    input.resume.round,
+  );
   const summary = await readArgosSopSummaryResult(input.paths.sopSummaryResult);
   if (summary.status === "skipped") return { totalMarkdown: "", ruleMarkdown: "" };
   return {
@@ -273,59 +337,109 @@ async function publishArtifacts(input: {
   investigation: ArgosInvestigationResult;
   totalMarkdown: string;
   ruleMarkdown: string;
+  resume: ArgosAgentResume;
 }): Promise<{
   document: ArgosDocumentPublication;
   totalSop: ArgosSopPublication;
   ruleSop: ArgosSopPublication;
 }> {
   const report = await readArgosMarkdown(input.paths.investigationReport, "Argos 排查报告");
-  await writeArgosJsonAtomic(input.paths.investigationResult, {
-    ...input.investigation,
-    ai_summary: input.investigation.summary,
-    result_markdown: report,
-    total_sop_markdown: input.totalMarkdown,
-    rule_sop_markdown: input.ruleMarkdown,
-  });
-  const document = await input.dependencies.publishDocument({
-    workspaceCwd: input.execution.workspace.cwd,
-    workItemFile: input.paths.workItem,
-    resultFile: input.paths.investigationResult,
-    auditFile: input.paths.publishDocumentAudit,
-    commandEnvironment: input.execution.commandEnvironment,
-  });
+  await input.resume.run(
+    `publication-input:${input.resume.round}`,
+    [],
+    async () => {
+      await writeArgosJsonAtomic(input.paths.investigationResult, {
+        ...input.investigation,
+        ai_summary: input.investigation.summary,
+        result_markdown: report,
+        total_sop_markdown: input.totalMarkdown,
+        rule_sop_markdown: input.ruleMarkdown,
+      });
+    },
+    async () => {},
+  );
+  const readDocument = async () => {
+    const document = await readArgosRunnerAudit(
+      input.paths.publishDocumentAudit,
+      argosRunnerAuditSchemas.document,
+    );
+    if (
+      !document.ai_result ||
+      !document.doc_token ||
+      !["created", "updated"].includes(document.doc_archive_status)
+    )
+      throw new Error("原 Argos 文档发布回执未成功");
+    return document;
+  };
+  const document = await input.resume.run(
+    `document:${input.resume.round}`,
+    [input.paths.publishDocumentAudit],
+    async () => {
+      await refreshBusinessAccess(input.execution);
+      await input.dependencies.publishDocument({
+        workspaceCwd: input.execution.workspace.cwd,
+        workItemFile: input.paths.workItem,
+        resultFile: input.paths.investigationResult,
+        auditFile: input.paths.publishDocumentAudit,
+        commandEnvironment: input.execution.commandEnvironment,
+      });
+      return readDocument();
+    },
+    readDocument,
+  );
   if (document.doc_archive_status !== "created" && document.doc_archive_status !== "updated") {
     throw new Error(`Argos 排查文档发布失败：${document.doc_archive_reason ?? "未归档"}`);
   }
   const totalInput = path.join(input.paths.runDirectory, "sop-summary", "publish-total-input.json");
   const ruleInput = path.join(input.paths.runDirectory, "sop-summary", "publish-rule-input.json");
-  await Promise.all([
-    writeArgosJsonAtomic(totalInput, {
-      type: "total",
-      troubleshooting_sop_doc: input.execution.config.troubleshootingSopDoc,
-      markdown: input.totalMarkdown,
-    }),
-    writeArgosJsonAtomic(ruleInput, {
-      type: "rule",
-      troubleshooting_sop_doc: input.execution.config.troubleshootingSopDoc,
-      rule_id: input.investigation.rule_id,
-      rule_name: input.investigation.rule_name,
-      markdown: input.ruleMarkdown,
-    }),
-  ]);
-  const [totalSop, ruleSop] = await Promise.all([
-    input.dependencies.publishSop({
-      workspaceCwd: input.execution.workspace.cwd,
-      inputFile: totalInput,
-      auditFile: input.paths.publishTotalSopAudit,
-      commandEnvironment: input.execution.commandEnvironment,
-    }),
-    input.dependencies.publishSop({
-      workspaceCwd: input.execution.workspace.cwd,
-      inputFile: ruleInput,
-      auditFile: input.paths.publishRuleSopAudit,
-      commandEnvironment: input.execution.commandEnvironment,
-    }),
-  ]);
+  await input.resume.run(
+    `sop-publication-input:${input.resume.round}`,
+    [totalInput, ruleInput],
+    async () => {
+      await Promise.all([
+        writeArgosJsonAtomic(totalInput, {
+          type: "total",
+          troubleshooting_sop_doc: input.execution.config.troubleshootingSopDoc,
+          markdown: input.totalMarkdown,
+        }),
+        writeArgosJsonAtomic(ruleInput, {
+          type: "rule",
+          troubleshooting_sop_doc: input.execution.config.troubleshootingSopDoc,
+          rule_id: input.investigation.rule_id,
+          rule_name: input.investigation.rule_name,
+          markdown: input.ruleMarkdown,
+        }),
+      ]);
+    },
+    async () => {},
+  );
+  const sopPublication = async (kind: "total" | "rule", file: string, audit: string) => {
+    const read = async () => {
+      const result = await readArgosRunnerAudit(audit, argosRunnerAuditSchemas.sop);
+      const status =
+        kind === "total" ? result.total_sop_writeback_status : result.sop_writeback_status;
+      if (!status || !["succeeded", "created", "updated", "skipped"].includes(status))
+        throw new Error("原 Argos SOP 发布回执未成功");
+      return result;
+    };
+    return input.resume.run(
+      `sop-${kind}:${input.resume.round}`,
+      [audit],
+      async () => {
+        await refreshBusinessAccess(input.execution);
+        await input.dependencies.publishSop({
+          workspaceCwd: input.execution.workspace.cwd,
+          inputFile: file,
+          auditFile: audit,
+          commandEnvironment: input.execution.commandEnvironment,
+        });
+        return read();
+      },
+      read,
+    );
+  };
+  const totalSop = await sopPublication("total", totalInput, input.paths.publishTotalSopAudit);
+  const ruleSop = await sopPublication("rule", ruleInput, input.paths.publishRuleSopAudit);
   if (totalSop.total_sop_writeback_status === "failed") {
     throw new Error(
       `Argos 通用 SOP 发布失败：${totalSop.total_sop_writeback_reason ?? "未知错误"}`,
@@ -334,23 +448,32 @@ async function publishArtifacts(input: {
   if (ruleSop.sop_writeback_status === "failed") {
     throw new Error(`Argos 规则 SOP 发布失败：${ruleSop.sop_writeback_reason ?? "未知错误"}`);
   }
-  await writeArgosJsonAtomic(input.paths.investigationResult, {
-    ...input.investigation,
-    success: true,
-    ai_summary: input.investigation.summary,
-    ai_result: document.ai_result,
-    feishu_doc_url: document.ai_result,
-    doc_url: document.ai_result,
-    doc_token: document.doc_token,
-    doc_archive_status: document.doc_archive_status,
-    doc_write_status: document.doc_write_status,
-    result_markdown: report,
-    total_sop_markdown: input.totalMarkdown,
-    rule_sop_markdown: input.ruleMarkdown,
-    ...totalSop,
-    ...ruleSop,
-    writeback_owner: "parent_orchestrator",
-  });
+  await input.resume.run(
+    `published-result:${input.resume.round}`,
+    [input.paths.investigationResult],
+    async () => {
+      await writeArgosJsonAtomic(input.paths.investigationResult, {
+        ...input.investigation,
+        success: true,
+        ai_summary: input.investigation.summary,
+        ai_result: document.ai_result,
+        feishu_doc_url: document.ai_result,
+        doc_url: document.ai_result,
+        doc_token: document.doc_token,
+        doc_archive_status: document.doc_archive_status,
+        doc_write_status: document.doc_write_status,
+        result_markdown: report,
+        total_sop_markdown: input.totalMarkdown,
+        rule_sop_markdown: input.ruleMarkdown,
+        ...totalSop,
+        ...ruleSop,
+        writeback_owner: "parent_orchestrator",
+      });
+    },
+    async () => {
+      await readArgosInvestigationResult(input.paths.investigationResult);
+    },
+  );
   return { document, totalSop, ruleSop };
 }
 
@@ -359,11 +482,54 @@ async function runReviewedInvestigation(input: {
   dependencies: ArgosAgentOrchestratorDependencies;
   paths: ArgosAgentArtifactPaths;
   resultId: string;
+  resume: ArgosAgentResume;
 }): Promise<{
   investigation: { agentId: string; result: ArgosInvestigationResult };
 }> {
-  let investigation = await runInvestigation(input);
-  for (let round = 1; ; round += 1) {
+  const readInvestigation = async () => {
+    const result = await readArgosInvestigationResult(input.paths.investigationResult);
+    if (result.result_id !== input.resultId) throw new Error("原 Argos 排查结果的任务不匹配");
+    return { agentId: input.resume.originalInvestigationAgent(), result };
+  };
+  let investigation =
+    input.resume.round === 1
+      ? await input.resume.run(
+          "investigation",
+          [input.paths.investigationReport, input.paths.ruleSopDraft],
+          () => runInvestigation(input),
+          readInvestigation,
+        )
+      : await readInvestigation();
+  for (let round = input.resume.round; ; round = input.resume.round) {
+    if (round > 1) {
+      investigation = await input.resume.run(
+        `rework:${round}`,
+        [input.paths.investigationReport, input.paths.ruleSopDraft],
+        async () => {
+          const review = await readArgosAgentReviewDecision({
+            ...input,
+            validation: await readArgosRunnerAudit(
+              input.paths.preReviewValidationAudit,
+              argosRunnerAuditSchemas.validation,
+            ),
+            round: round - 1,
+          });
+          await refreshBusinessAccess(input.execution);
+          await input.execution.continueAgent(input.resume.originalInvestigationAgent(), {
+            stage: "investigation_rework",
+            env: alertTaskAgentEnvironment(input.execution.commandEnvironment),
+            prompt: buildArgosInvestigationReworkPrompt({
+              resultId: input.resultId,
+              review,
+              paths: input.paths,
+            }),
+            outputSchema: STAGE_OUTPUT_SCHEMA,
+          });
+          return readInvestigation();
+        },
+        readInvestigation,
+      );
+    }
     if (investigation.result.status === "pending") {
       await writeArgosJsonAtomic(input.paths.investigationResult, {
         ...investigation.result,
@@ -371,28 +537,61 @@ async function runReviewedInvestigation(input: {
       });
       return { investigation };
     }
-    const sop = await runSopSummary(input);
+    const readSop = async () => {
+      const result = await readArgosSopSummaryResult(input.paths.sopSummaryResult);
+      if (result.result_id !== input.resultId) throw new Error("原 SOP 任务不匹配");
+      return result.status === "skipped"
+        ? { totalMarkdown: "", ruleMarkdown: "" }
+        : {
+            totalMarkdown: await readArgosMarkdown(input.paths.totalSopMarkdown, "Argos 通用 SOP"),
+            ruleMarkdown: await readArgosMarkdown(input.paths.ruleSopMarkdown, "Argos 规则 SOP"),
+          };
+    };
+    const sop = await input.resume.run(
+      `sop:${round}`,
+      [input.paths.sopSummaryResult],
+      () => runSopSummary(input),
+      readSop,
+    );
     await publishArtifacts({
       ...input,
       investigation: investigation.result,
       totalMarkdown: sop.totalMarkdown,
       ruleMarkdown: sop.ruleMarkdown,
     });
-    await clearArgosReviewResult(input.paths);
-    const validation = await input.dependencies.validateResultDirectory({
-      workspaceCwd: input.execution.workspace.cwd,
-      resultDirectory: input.paths.runDirectory,
-      workItemsFile: input.paths.workItems,
-      auditFile: input.paths.preReviewValidationAudit,
-      commandEnvironment: input.execution.commandEnvironment,
-    });
-    const review = await reviewArgosAgentArtifacts({
+    const validation = await input.resume.run(
+      `pre-review:${round}`,
+      [input.paths.preReviewValidationAudit],
+      async () => {
+        await clearArgosReviewResult(input.paths);
+        return input.dependencies.validateResultDirectory({
+          workspaceCwd: input.execution.workspace.cwd,
+          resultDirectory: input.paths.runDirectory,
+          workItemsFile: input.paths.workItems,
+          auditFile: input.paths.preReviewValidationAudit,
+          commandEnvironment: input.execution.commandEnvironment,
+        });
+      },
+      () =>
+        readArgosRunnerAudit(
+          input.paths.preReviewValidationAudit,
+          argosRunnerAuditSchemas.validation,
+        ),
+    );
+    const reviewInput = {
       execution: input.execution,
       paths: input.paths,
       resultId: input.resultId,
       validation,
       round,
-    });
+      resume: input.resume,
+    };
+    const review = await input.resume.run(
+      `review:${round}`,
+      [input.paths.reviewResult],
+      () => reviewArgosAgentArtifacts(reviewInput),
+      () => readArgosAgentReviewDecision(reviewInput),
+    );
     if (review.passed) return { investigation };
     if (round > MAX_REVIEW_REWORKS) {
       throw new AlertTroubleshooterPendingError(
@@ -402,21 +601,7 @@ async function runReviewedInvestigation(input: {
         "review_rework_exhausted",
       );
     }
-    await input.execution.continueAgent(investigation.agentId, {
-      stage: "investigation_rework",
-      prompt: buildArgosInvestigationReworkPrompt({
-        resultId: input.resultId,
-        review,
-        paths: input.paths,
-      }),
-      outputSchema: STAGE_OUTPUT_SCHEMA,
-    });
-    investigation = {
-      agentId: investigation.agentId,
-      result: await readArgosInvestigationResult(input.paths.investigationResult),
-    };
-    await readArgosMarkdown(input.paths.investigationReport, "返工后的 Argos 排查报告");
-    await readArgosMarkdown(input.paths.ruleSopDraft, "返工后的 Argos 规则 SOP 草稿");
+    await input.resume.nextRound();
   }
 }
 
@@ -439,6 +624,7 @@ async function runFinalReport(input: {
   dependencies: ArgosAgentOrchestratorDependencies;
   paths: ArgosAgentArtifactPaths;
   close: ArgosCloseReadyResult;
+  resume: ArgosAgentResume;
 }): Promise<{
   warning?: string;
   report?: ReturnType<typeof buildArgosTaskRunReport>;
@@ -461,22 +647,34 @@ async function runFinalReport(input: {
           .join("");
       },
     );
-    const summary = await input.dependencies.buildRunSummary({
-      workspaceCwd: input.execution.workspace.cwd,
-      scanDirectoryUrl: input.execution.config.attributionRecordRoot,
-      resultDirectory: input.paths.runDirectory,
-      workItemsFile: input.paths.workItems,
-      auditFile: input.paths.runSummary,
-      dateKeys,
-      commandEnvironment: input.execution.commandEnvironment,
-    });
-    const report = await input.dependencies.renderRunReport({
-      workspaceCwd: input.execution.workspace.cwd,
-      resultDirectory: input.paths.runDirectory,
-      runSummaryFile: input.paths.runSummary,
-      auditFile: input.paths.runReport,
-      commandEnvironment: input.execution.commandEnvironment,
-    });
+    const summary = await input.resume.run(
+      "summary",
+      [input.paths.runSummary],
+      () =>
+        input.dependencies.buildRunSummary({
+          workspaceCwd: input.execution.workspace.cwd,
+          scanDirectoryUrl: input.execution.config.attributionRecordRoot,
+          resultDirectory: input.paths.runDirectory,
+          workItemsFile: input.paths.workItems,
+          auditFile: input.paths.runSummary,
+          dateKeys,
+          commandEnvironment: input.execution.commandEnvironment,
+        }),
+      () => readArgosRunnerAudit(input.paths.runSummary, argosRunnerAuditSchemas.summary),
+    );
+    const report = await input.resume.run(
+      "report",
+      [input.paths.runReport],
+      () =>
+        input.dependencies.renderRunReport({
+          workspaceCwd: input.execution.workspace.cwd,
+          resultDirectory: input.paths.runDirectory,
+          runSummaryFile: input.paths.runSummary,
+          auditFile: input.paths.runReport,
+          commandEnvironment: input.execution.commandEnvironment,
+        }),
+      () => readArgosRunnerAudit(input.paths.runReport, argosRunnerAuditSchemas.report),
+    );
     return {
       ...(!report.ready_to_report_complete
         ? {
@@ -500,26 +698,29 @@ export async function executeArgosAgentPipeline(
 ): Promise<AlertTroubleshooterRecordExecutionResult> {
   const resultId = input.record.resultId?.trim();
   if (!resultId) throw new Error("Argos 排查记录缺少 result_id");
-  const paths = argosAgentArtifactPaths({
-    workspaceCwd: input.workspace.cwd,
-    resultId,
-    queueItemId: input.item.id,
-    attempt: input.item.attempts,
-  });
-  await preparePipeline({ execution: input, dependencies, paths, resultId });
+  const resume = await ArgosAgentResume.open(input, resultId);
+  const paths = resume.paths;
+  await preparePipeline({ execution: input, dependencies, paths, resultId, resume });
   const { investigation } = await runReviewedInvestigation({
     execution: input,
     dependencies,
     paths,
     resultId,
+    resume,
   });
-  const validation: ArgosResultDirectoryValidation = await dependencies.validateResultDirectory({
-    workspaceCwd: input.workspace.cwd,
-    resultDirectory: paths.runDirectory,
-    workItemsFile: paths.workItems,
-    auditFile: paths.finalValidationAudit,
-    commandEnvironment: input.commandEnvironment,
-  });
+  const validation: ArgosResultDirectoryValidation = await resume.run(
+    "final-validation",
+    [paths.finalValidationAudit],
+    () =>
+      dependencies.validateResultDirectory({
+        workspaceCwd: input.workspace.cwd,
+        resultDirectory: paths.runDirectory,
+        workItemsFile: paths.workItems,
+        auditFile: paths.finalValidationAudit,
+        commandEnvironment: input.commandEnvironment,
+      }),
+    () => readArgosRunnerAudit(paths.finalValidationAudit, argosRunnerAuditSchemas.validation),
+  );
   const readiness = validation.per_result_close_readiness[resultId];
   if (!validation.success || readiness?.ready_for_close !== true) {
     throw new AlertTroubleshooterPendingError(
@@ -527,14 +728,22 @@ export async function executeArgosAgentPipeline(
       "close_readiness_blocked",
     );
   }
-  const close = await dependencies.closeReadyWorkItem({
-    workspaceCwd: input.workspace.cwd,
-    resultDirectory: paths.runDirectory,
-    workItemsFile: paths.workItems,
-    auditFile: paths.closeAudit,
-    commandEnvironment: input.commandEnvironment,
-  });
-  if (close.closed !== 1 || close.skipped !== 0) {
+  const close = await resume.run(
+    "close",
+    [paths.closeAudit],
+    async () => {
+      await refreshBusinessAccess(input);
+      return dependencies.closeReadyWorkItem({
+        workspaceCwd: input.workspace.cwd,
+        resultDirectory: paths.runDirectory,
+        workItemsFile: paths.workItems,
+        auditFile: paths.closeAudit,
+        commandEnvironment: input.commandEnvironment,
+      });
+    },
+    () => readArgosRunnerAudit(paths.closeAudit, argosRunnerAuditSchemas.close),
+  );
+  if (!close.success || close.closed !== 1 || close.skipped !== 0) {
     throw new Error(`Argos Runner close 未完成业务闭环：${JSON.stringify(close)}`);
   }
   const final = await runFinalReport({
@@ -542,6 +751,7 @@ export async function executeArgosAgentPipeline(
     dependencies,
     paths,
     close,
+    resume,
   });
   const warning = [closeWarning(close), final.warning].filter(Boolean).join("；");
   const finalResult = await readArgosInvestigationResult(paths.investigationResult);

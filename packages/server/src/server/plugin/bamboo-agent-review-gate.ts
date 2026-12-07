@@ -8,6 +8,7 @@ import {
 } from "./bamboo-agent-artifact-store.js";
 import type { BambooModelValidation } from "./bamboo-agent-runner.js";
 import { BAMBOO_TASK_MEMORY_CHECK_PROMPT } from "./bamboo-task-memory-check.js";
+import { bambooReviewFiles, reviewCoverageBlockers } from "./alert-task-review-contracts.js";
 
 const REVIEW_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
@@ -58,9 +59,6 @@ function reviewBlockers(input: {
   review: BambooReviewResult;
   checkedFiles: readonly string[];
 }): string[] {
-  const uncheckedFiles = input.checkedFiles.filter(
-    (file) => !input.review.checked_files.includes(file),
-  );
   return [
     ...(modelValidationPassed(input.validation)
       ? []
@@ -70,7 +68,7 @@ function reviewBlockers(input: {
             "runner_model_validation_failed",
         ]),
     ...input.review.blockers,
-    ...uncheckedFiles.map((file) => `review_did_not_check:${file}`),
+    ...reviewCoverageBlockers(input.checkedFiles, input.review.checked_files),
   ];
 }
 
@@ -81,14 +79,7 @@ export async function reviewBambooAgentArtifacts(input: {
   validation: BambooModelValidation;
   round: number;
 }): Promise<BambooAgentReviewDecision> {
-  const checkedFiles = [
-    input.paths.workItem,
-    input.paths.investigationResult,
-    input.paths.investigationReport,
-    input.paths.publishDocumentAudit,
-    input.paths.publishSopAudit,
-    input.paths.modelValidationAudit,
-  ];
+  const checkedFiles = bambooReviewFiles(input.paths);
   await writeBambooAgentJsonAtomic(input.paths.reviewInput, {
     version: 1,
     result_id: input.resultId,
@@ -98,6 +89,19 @@ export async function reviewBambooAgentArtifacts(input: {
   });
   await input.execution.launchAgent({
     stage: "review",
+    onAgentAccepted: async (agentId) => {
+      await input.execution.acceptOriginalResources?.({
+        stageAgents: [{ stage: "review", round: input.round, agentId }],
+      });
+      await writeBambooAgentJsonAtomic(input.paths.reviewInput, {
+        version: 1,
+        result_id: input.resultId,
+        round: input.round,
+        agent_id: agentId,
+        checked_files: checkedFiles,
+        output_file: input.paths.reviewResult,
+      });
+    },
     title: `Bamboo 审核 · ${input.resultId} · 第 ${input.round} 轮`,
     prompt: reviewPrompt({
       reviewInput: input.paths.reviewInput,

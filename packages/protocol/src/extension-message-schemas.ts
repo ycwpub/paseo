@@ -43,6 +43,10 @@ import {
   AlertTroubleshooterTaskPauseResponseSchema,
 } from "./plugin/alert-troubleshooter-rpc-schemas.js";
 import {
+  AlertTroubleshooterTaskInspectRequestSchema,
+  AlertTroubleshooterTaskInspectResponseSchema,
+} from "./plugin/alert-task-inspection.js";
+import {
   PluginHttpConfigGetRequestSchema,
   PluginHttpConfigGetResponseSchema,
   PluginHttpConfigSaveRequestSchema,
@@ -443,6 +447,7 @@ export const ExtensionSessionInboundSchemas = [
   AlertTroubleshooterTaskListRequestSchema,
   AlertTroubleshooterTaskPauseRequestSchema,
   AlertTroubleshooterTaskDeleteRequestSchema,
+  AlertTroubleshooterTaskInspectRequestSchema,
   PluginHttpServiceSubmitRequestSchema,
   PluginHttpConfigGetRequestSchema,
   PluginHttpConfigSaveRequestSchema,
@@ -585,6 +590,7 @@ export const ExtensionSessionOutboundSchemas = [
   AlertTroubleshooterTaskListResponseSchema,
   AlertTroubleshooterTaskPauseResponseSchema,
   AlertTroubleshooterTaskDeleteResponseSchema,
+  AlertTroubleshooterTaskInspectResponseSchema,
   PluginHttpServiceSubmitResponseSchema,
   PluginHttpConfigGetResponseSchema,
   PluginHttpConfigSaveResponseSchema,

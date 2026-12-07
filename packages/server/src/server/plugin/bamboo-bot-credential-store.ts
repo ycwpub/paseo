@@ -1,5 +1,6 @@
 import { AsyncQueue, pathExists } from "./async-io.js";
 import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../private-files.js";
@@ -8,6 +9,7 @@ const BambooBotCredentialSchema = z.object({
   credentialId: z.string().min(1),
   appId: z.string().min(1),
   appSecret: z.string().min(1),
+  revision: z.string().uuid().optional(),
 });
 
 const BambooBotCredentialStoreSchema = z.object({
@@ -36,6 +38,21 @@ export class BambooBotCredentialStore {
     });
   }
 
+  async getWithValidity(
+    credentialId: string,
+  ): Promise<{ credential: BambooBotCredential; isCurrent: () => boolean } | null> {
+    return this.operations.run(async () => {
+      await this.ensureLoaded();
+      const credential = this.credentials.get(credentialId);
+      return credential
+        ? {
+            credential: { ...credential },
+            isCurrent: () => this.credentials.get(credentialId) === credential,
+          }
+        : null;
+    });
+  }
+
   async configure(input: {
     credentialId: string;
     appId: string;
@@ -51,7 +68,16 @@ export class BambooBotCredentialStore {
       if (!credentialId || !appId || !appSecret) {
         throw new Error("自定义 Bamboo 飞书机器人需要填写 App ID 和 App Secret");
       }
-      const credential = BambooBotCredentialSchema.parse({ credentialId, appId, appSecret });
+      const revision =
+        previous?.appId === appId && previous.appSecret === appSecret
+          ? previous.revision
+          : randomUUID();
+      const credential = BambooBotCredentialSchema.parse({
+        credentialId,
+        appId,
+        appSecret,
+        revision,
+      });
       const next = new Map(this.credentials);
       next.set(credentialId, credential);
       await this.persist(next);

@@ -10038,6 +10038,16 @@ export class DaemonClientCore {
     return this.resourceRpc.listAlertTroubleshooterTasks(input);
   }
 
+  async inspectAlertTroubleshooterTask(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    taskId: string;
+    validateResource?: boolean;
+  }) {
+    return this.resourceRpc.inspectAlertTroubleshooterTask(input);
+  }
+
   async pauseAlertTroubleshooterTasks(input: {
     pluginId: string;
     appId: string;

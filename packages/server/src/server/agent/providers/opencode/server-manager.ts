@@ -41,6 +41,7 @@ export interface OpenCodeServerAcquisition {
 export interface OpenCodeDedicatedLaunch {
   env: Record<string, string>;
   wrap?: LaunchWrap;
+  finalizeEnv?: import("../../agent-sdk-types.js").AgentLaunchContext["finalizeEnv"];
 }
 
 export interface OpenCodeServerManagerLike {
@@ -369,11 +370,13 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     const bridgeEnv = this.decorateServerEnv?.(
       existingConfigContent ? { OPENCODE_CONFIG_CONTENT: existingConfigContent } : {},
     );
-    const environment = createProviderEnv({
+    const builtEnvironment = createProviderEnv({
       baseEnv: this.baseEnv,
       runtimeSettings: this.runtimeSettings,
       overlays: [launchEnv, bridgeEnv],
     });
+    options.launch?.finalizeEnv?.({ ...builtEnvironment });
+    const environment = builtEnvironment;
     if (options.epoch !== this.epoch) throw new Error("OpenCode server manager shut down");
     const serverProcess = this.spawnServerProcess(launchPrefix.command, serverArgs, {
       cwd: serverCwd,

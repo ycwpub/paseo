@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { normalizeAlertTroubleshooterPromptTemplate } from "./alert-troubleshooter-prompt-variables.js";
+import {
+  AlertTaskAuthBindingSchema,
+  AlertTaskOriginalResourcesSchema,
+} from "./alert-task-inspection.js";
 
 export const AlertTroubleshooterChatSchema = z.object({
   chatId: z.string().trim().min(1),
@@ -180,6 +184,9 @@ export const AlertTroubleshooterTaskSchema = z.object({
   agentId: z.string().nullable(),
   error: z.string().nullable(),
   report: AlertTroubleshooterRunReportSchema.optional(),
+  originalAuth: AlertTaskAuthBindingSchema.optional(),
+  originalResources: AlertTaskOriginalResourcesSchema.optional(),
+  effectiveCredentialRevision: z.string().max(128).nullable().optional(),
 });
 export type AlertTroubleshooterTask = z.infer<typeof AlertTroubleshooterTaskSchema>;
 

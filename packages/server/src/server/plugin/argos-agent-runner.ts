@@ -87,6 +87,20 @@ const RunReportSchema = z
   })
   .passthrough();
 
+export const argosRunnerAuditSchemas = {
+  prepared: PreparedDataSchema,
+  document: DocumentPublicationSchema,
+  sop: SopPublicationSchema,
+  validation: ResultDirectoryValidationSchema,
+  close: CloseReadySchema,
+  summary: RunSummarySchema,
+  report: RunReportSchema,
+};
+
+export async function readArgosRunnerAudit<T>(file: string, schema: z.ZodType<T>): Promise<T> {
+  return schema.parse(JSON.parse(await readFile(file, "utf8")));
+}
+
 export type ArgosPreparedAgentData = z.infer<typeof PreparedDataSchema>;
 export type ArgosDocumentPublication = z.infer<typeof DocumentPublicationSchema>;
 export type ArgosSopPublication = z.infer<typeof SopPublicationSchema>;

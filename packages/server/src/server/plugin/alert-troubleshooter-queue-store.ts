@@ -9,6 +9,8 @@ import {
   AlertTroubleshooterTaskSchema,
   type AlertTroubleshooterTask,
   type AlertTroubleshooterTaskTrigger,
+  type AlertTaskAuthBinding,
+  type AlertTaskOriginalResources,
 } from "@getpaseo/protocol/messages";
 import {
   isAlertTroubleshooterRetryDue,
@@ -73,6 +75,8 @@ export class AlertTroubleshooterQueueStore {
       matchedCount?: number;
       force?: boolean;
       resumeExisting?: boolean;
+      originalAuth?: AlertTaskAuthBinding;
+      originalResources?: AlertTaskOriginalResources;
     },
   ): Promise<AlertTroubleshooterQueueItem> {
     return this.operations.run(async () => {
@@ -119,6 +123,9 @@ export class AlertTroubleshooterQueueStore {
         nextRetryAt: null,
         agentId: null,
         error: null,
+        originalAuth: input.originalAuth,
+        originalResources: input.originalResources,
+        effectiveCredentialRevision: input.originalAuth?.credentialRevision,
       });
       state.items.push(item);
       await this.write(projectId, state);
@@ -135,6 +142,8 @@ export class AlertTroubleshooterQueueStore {
       trigger: AlertTroubleshooterQueueTrigger;
       matchedCount?: number;
       error: string;
+      originalAuth?: AlertTaskAuthBinding;
+      originalResources?: AlertTaskOriginalResources;
     },
   ): Promise<AlertTroubleshooterQueueItem> {
     return this.operations.run(async () => {
@@ -155,6 +164,9 @@ export class AlertTroubleshooterQueueStore {
         nextRetryAt: null,
         agentId: null,
         error: input.error,
+        originalAuth: input.originalAuth,
+        originalResources: input.originalResources,
+        effectiveCredentialRevision: input.originalAuth?.credentialRevision,
       });
       const state = await this.read(projectId);
       state.items.push(item);
@@ -321,8 +333,110 @@ export class AlertTroubleshooterQueueStore {
     });
   }
 
-  async attachAgent(projectId: string, itemId: string, agentId: string): Promise<void> {
-    await this.patch(projectId, itemId, { status: "running", agentId, error: null });
+  /** Diagnostic reads must not trigger startup recovery or mark a project recovered. */
+  async peek(projectId: string, itemId: string): Promise<AlertTroubleshooterQueueItem | null> {
+    return this.peekMatching(projectId, (item) => item.id === itemId);
+  }
+
+  async withPausedAttempt(
+    projectId: string,
+    expected: AlertTroubleshooterQueueItem,
+    invoke: (task: AlertTroubleshooterQueueItem) => { completion: Promise<void> },
+  ): Promise<{ completion: Promise<void> } | null> {
+    return this.operations.run(async () => {
+      const task = await this.readPeekMatching(projectId, (item) => item.id === expected.id);
+      if (
+        task?.status !== "paused" ||
+        task.attempts !== expected.attempts ||
+        task.updatedAt !== expected.updatedAt
+      )
+        return null;
+      // Invoke synchronously after the read; await completion outside both owners' guards.
+      return invoke(task);
+    });
+  }
+
+  async peekByReference(
+    projectId: string,
+    reference: { uniqueId?: string; resultId?: string },
+  ): Promise<AlertTroubleshooterQueueItem | null> {
+    return this.peekMatching(
+      projectId,
+      (item) =>
+        ["paused", "pending", "failed", "queued", "running"].includes(item.status) &&
+        (reference.uniqueId !== undefined
+          ? item.uniqueId === reference.uniqueId
+          : item.resultId === reference.resultId),
+    );
+  }
+
+  private async peekMatching(
+    projectId: string,
+    matches: (item: AlertTroubleshooterQueueItem) => boolean,
+  ): Promise<AlertTroubleshooterQueueItem | null> {
+    return this.operations.run(() => this.readPeekMatching(projectId, matches));
+  }
+
+  private async readPeekMatching(
+    projectId: string,
+    matches: (item: AlertTroubleshooterQueueItem) => boolean,
+  ): Promise<AlertTroubleshooterQueueItem | null> {
+    try {
+      const raw: unknown = JSON.parse(await readFile(this.filePath(projectId), "utf8"));
+      const current = QueueFileSchema.safeParse(raw);
+      const state = current.success ? current.data : this.migrateLegacy(raw);
+      const task = state.items.toReversed().find(matches);
+      return task ? cloneTask(task) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async attachExecutionMetadata(
+    projectId: string,
+    itemId: string,
+    resources: AlertTaskOriginalResources,
+    effectiveCredentialRevision?: string | null,
+  ): Promise<void> {
+    await this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const item = state.items.find((task) => task.id === itemId);
+      if (!item || item.status === "paused") return;
+      // First accepted locations win. Resumption never rebinds original artifacts.
+      const stageAgents = [...(item.originalResources?.stageAgents ?? [])];
+      for (const agent of resources.stageAgents ?? []) {
+        if (
+          !stageAgents.some((saved) => saved.stage === agent.stage && saved.round === agent.round)
+        )
+          stageAgents.push(agent);
+      }
+      item.originalResources = {
+        ...resources,
+        ...item.originalResources,
+        ...(stageAgents.length > 0 ? { stageAgents } : {}),
+      };
+      if (effectiveCredentialRevision !== undefined)
+        item.effectiveCredentialRevision = effectiveCredentialRevision;
+      await this.write(projectId, state);
+    });
+  }
+
+  async attachAgent(
+    projectId: string,
+    itemId: string,
+    agentId: string,
+    preservePrimary = false,
+  ): Promise<void> {
+    await this.operations.run(async () => {
+      const state = await this.read(projectId);
+      const item = state.items.find((task) => task.id === itemId);
+      if (!item || item.status === "paused") return;
+      item.agentId = preservePrimary ? (item.agentId ?? agentId) : agentId;
+      item.status = "running";
+      item.error = null;
+      item.updatedAt = this.now().toISOString();
+      await this.write(projectId, state);
+    });
   }
 
   async replaceRecordReference(

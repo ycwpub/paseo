@@ -243,6 +243,30 @@ Feature-owned implementations are `lark-bot-console-action.tsx`, `lark-bot-list-
 `lark-task-workspace-action.tsx`; the Channels page and both task lists supply minimal wiring.
 Focused list/component tests and the Lark navigation Chromium fixture cover these entry points.
 
+### Alert task authorization and recovery
+
+Task recovery keeps the original Agent, Workspace, provider persistence, claim, and evidence.
+Credentials refreshed for the same application and Profile belong to the reopened runtime;
+they must not replace the stored launch environment. Missing original identity or a different
+application, Profile, or OAuth actor blocks recovery before closing the original runtime.
+Concurrent loading and archived parents must obey the same lifecycle checks.
+
+Task inspection distinguishes the original binding, current Project configuration, and host
+OAuth status. Unknown identity, Profile, expiry, or resource ownership remains unknown.
+Resource validation reads only the original bound resource through the task's managed command
+and network executor. Inspection must not claim, publish, close, notify, or retry business work.
+
+Business progress reads existing checkpoints and structured receipts for evidence, publication
+readback, review, business writeback, notification, and final verification. Agent execution and
+business acceptance have separate status displays. A missing receipt cannot establish success.
+TRAE native child Agents require host-provided identity and run receipts; a path or root Agent
+listing cannot substitute for them. Prompt constraints and tool permissions do not establish
+Shell isolation.
+
+| Feature                         | Preserved behavior and ownership                                                                                                                                                                                                                                                                                                                                                                                                                         | Verification                                                                                                                                                                                                                                                     |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Task authorization and recovery | The shared Bamboo/Argos task inspection RPC shows captured original identity, current configuration, managed read-only validation, and six business phases. Same-identity credential refresh reopens the original Provider runtime without replacing stored launch credentials or replaying completed workflow operations. Unknown original bindings remain unknown. Shared adapters compose feature-owned diagnosis, recovery, receipt, and UI modules. | Focused lifecycle, credential-source, original-resource, receipt-contract and stale-response tests; isolated real Provider/shell recovery and browser/daemon task inspection. External identity mismatch and original resource permission are separate outcomes. |
+
 ### Workspace wheel scrolling and retained sheet dismissal
 
 Overflowing desktop workspace tabs accept ordinary vertical mouse-wheel panning on web.

@@ -1325,6 +1325,7 @@ class FakeAgentClient implements AgentClient {
     _launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     await this.options.beforeCreateSession?.(config);
+    _launchContext?.finalizeEnv?.({ ..._launchContext.env });
     return new FakeAgentSession({
       providerName: this.provider,
       config: { ...config },
@@ -1345,6 +1346,7 @@ class FakeAgentClient implements AgentClient {
     _launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     await this.options.beforeResumeSession?.(handle);
+    _launchContext?.finalizeEnv?.({ ..._launchContext.env });
     const cfg: AgentSessionConfig = {
       provider: this.provider,
       cwd: overrides?.cwd ?? process.cwd(),

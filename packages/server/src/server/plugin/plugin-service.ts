@@ -7,6 +7,7 @@ import type pino from "pino";
 import {
   PluginStateSchema,
   type AlertTroubleshooterTask,
+  type AlertTaskAuthInspection,
   type McpTransport,
   type PluginHttpServiceSummary,
   type PluginHttpListenerRuntime,
@@ -413,6 +414,7 @@ function fallbackInstalledSummary(
 export class PluginService {
   private readonly cacheOperations = new AsyncQueue();
   private readonly operations = new AsyncQueue();
+  private appConfigurationRevision = 0;
 
   private readonly cacheRoot: string;
   private readonly dataRoot: string;
@@ -435,6 +437,13 @@ export class PluginService {
     delete?(input: { pluginId: string; appId: string; projectId: string }): Promise<void>;
   } | null = null;
   private alertTroubleshooterRuntime: {
+    inspectTask?(input: {
+      pluginId: string;
+      appId: string;
+      projectId: string;
+      taskId: string;
+      validateResource?: boolean;
+    }): Promise<AlertTaskAuthInspection>;
     enqueueRecord(input: {
       pluginId: string;
       appId: string;
@@ -539,6 +548,13 @@ export class PluginService {
   }
 
   attachAlertTroubleshooterRuntime(runtime: {
+    inspectTask?(input: {
+      pluginId: string;
+      appId: string;
+      projectId: string;
+      taskId: string;
+      validateResource?: boolean;
+    }): Promise<AlertTaskAuthInspection>;
     enqueueRecord(input: {
       pluginId: string;
       appId: string;
@@ -617,6 +633,19 @@ export class PluginService {
     return await this.alertTroubleshooterRuntime.listTasks(input);
   }
 
+  async inspectAlertTroubleshooterTask(input: {
+    pluginId: string;
+    appId: string;
+    projectId: string;
+    taskId: string;
+    validateResource?: boolean;
+  }): Promise<AlertTaskAuthInspection> {
+    if (!this.alertTroubleshooterRuntime?.inspectTask)
+      throw new Error("任务授权诊断运行时尚未就绪");
+    await this.resolveAppContext(input.pluginId, input.appId);
+    return this.alertTroubleshooterRuntime.inspectTask(input);
+  }
+
   pauseAlertTroubleshooterTasks(input: {
     pluginId: string;
     appId: string;
@@ -650,6 +679,8 @@ export class PluginService {
     credentials?: Record<string, string>,
   ): Promise<PluginAppState> {
     return this.operations.run(async () => {
+      // Credential configuration can change identity even when app data stays the same.
+      this.appConfigurationRevision++;
       if (!defaultAgent) throw new Error("Default Agent provider and model are required");
       await this.assertProjectBindingAvailable(projectId, {
         kind: "app",
@@ -679,6 +710,34 @@ export class PluginService {
 
   async listAppProjects(pluginId: string, appId: string): Promise<PluginAppState[]> {
     return await this.requireAppRuntime().listProjects(pluginId, appId);
+  }
+
+  async withAppConfiguration<T>(
+    pluginId: string,
+    appId: string,
+    projectId: string,
+    prepare: (state: PluginAppState) => Promise<T>,
+    invoke: (state: PluginAppState, prepared: T) => Promise<{ completion: Promise<void> } | null>,
+  ): Promise<void> {
+    const snapshot = await this.operations.run(async () => {
+      const state = (await this.listAppProjects(pluginId, appId)).find(
+        (candidate) => candidate.projectId === projectId,
+      );
+      return state ? { state, revision: this.appConfigurationRevision } : null;
+    });
+    if (!snapshot) return;
+    // Resolvers may configure the app; never run them inside the operations queue.
+    const prepared = await prepare(snapshot.state);
+    const operation = await this.operations.run(async () => {
+      if (snapshot.revision !== this.appConfigurationRevision) return null;
+      const state = (await this.listAppProjects(pluginId, appId)).find(
+        (candidate) => candidate.projectId === projectId,
+      );
+      // invoke may await a different owner's guard, but must not reenter this queue.
+      return state ? invoke(state, prepared) : null;
+    });
+    // The sink may reenter either owner. Only its invocation is guarded, not completion.
+    await operation?.completion;
   }
 
   async getAppHtmlPreview(

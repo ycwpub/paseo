@@ -12,6 +12,15 @@ import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } fro
 
 export type LarkPythonPredicate = typeof evaluateLarkPythonPredicate;
 
+/** Optional conversation-scoped fetchers needed by async conversation rules. */
+export interface LarkConversationRuleContext {
+  /**
+   * Resolve the earliest readable message text in a group chat. Rules such as
+   * `group_first_message_regex` depend on it. Returns null when unavailable.
+   */
+  fetchFirstGroupMessageText?: (chatId: string) => Promise<string | null>;
+}
+
 export interface LarkMessageRuleEvaluation {
   aiAllowRules: string[];
   aiDenyRules: string[];
@@ -203,12 +212,27 @@ async function matchesUserRule(
   );
 }
 
+async function matchesGroupFirstMessageRegex(
+  pattern: string,
+  event: NormalizedLarkMessageEvent,
+  context?: LarkConversationRuleContext,
+): Promise<boolean> {
+  const firstText = await context?.fetchFirstGroupMessageText?.(event.chatId);
+  if (!firstText) return false;
+  try {
+    return new RegExp(pattern, "u").test(firstText);
+  } catch {
+    return false;
+  }
+}
+
 async function matchesConversationRule(
   rule: Exclude<LarkSubstituteAudienceConversationRule, { type: "group_ai_category" }>,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
+  context?: LarkConversationRuleContext,
 ): Promise<boolean> {
   const group = isGroup(event);
   if (rule.type === "all") return true;
@@ -221,6 +245,9 @@ async function matchesConversationRule(
       message: event.rawMessage,
       messageText: event.text,
     });
+  }
+  if (rule.type === "group_first_message_regex") {
+    return await matchesGroupFirstMessageRegex(rule.pattern, event, context);
   }
   const chat = directory?.chats.find(
     (entry) => entry.appId === appId && entry.chatId === event.chatId,
@@ -266,12 +293,13 @@ async function evaluateRuleGroupConversation(
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
+  context?: LarkConversationRuleContext,
 ): Promise<AudienceGroupEvaluation> {
   let staticMatch = false;
   for (const rule of group.conversationRules) {
     if (
       rule.type !== "group_ai_category" &&
-      (await matchesConversationRule(rule, event, directory, appId, python))
+      (await matchesConversationRule(rule, event, directory, appId, python, context))
     ) {
       staticMatch = true;
       break;
@@ -291,6 +319,7 @@ async function evaluateRuleGroups(
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate,
+  context?: LarkConversationRuleContext,
 ): Promise<{ hasStaticMatch: boolean; aiRules: string[] }> {
   let hasStaticMatch = false;
   const aiRules: string[] = [];
@@ -302,6 +331,7 @@ async function evaluateRuleGroups(
       directory,
       appId,
       python,
+      context,
     );
     hasStaticMatch ||= conversation.staticMatch;
     aiRules.push(...conversation.aiRules);
@@ -318,6 +348,7 @@ export async function evaluateLarkMessageAudienceRules(
   directory: LarkDirectory | null,
   appId: string | null,
   python: LarkPythonPredicate = evaluateLarkPythonPredicate,
+  context?: LarkConversationRuleContext,
 ): Promise<{ passes: boolean; groupAllowRules: string[]; groupDenyRules: string[] }> {
   const deny = await evaluateRuleGroups(
     rules.audienceDenyRuleGroups,
@@ -325,6 +356,7 @@ export async function evaluateLarkMessageAudienceRules(
     directory,
     appId,
     python,
+    context,
   );
   if (deny.hasStaticMatch) {
     return { passes: false, groupAllowRules: [], groupDenyRules: [] };
@@ -335,6 +367,7 @@ export async function evaluateLarkMessageAudienceRules(
     directory,
     appId,
     python,
+    context,
   );
   if (!allow.hasStaticMatch && allow.aiRules.length === 0) {
     return { passes: false, groupAllowRules: [], groupDenyRules: [] };

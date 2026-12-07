@@ -230,6 +230,10 @@ function useSubstituteModeForm(
     (value: boolean) => updateField("autoArchiveAgent", value),
     [updateField],
   );
+  const setGroupCategoryAutoArchiveAgent = useCallback(
+    (value: boolean) => updateField("groupCategoryAutoArchiveAgent", value),
+    [updateField],
+  );
   const setWeekdays = useCallback(
     (value: number[]) => updateField("weekdays", value),
     [updateField],
@@ -320,6 +324,7 @@ function useSubstituteModeForm(
     setGroupPreviousMessageCount,
     setGroupFollowingMessageCount,
     setAutoArchiveAgent,
+    setGroupCategoryAutoArchiveAgent,
     setWeekdays,
     setStartTime,
     setEndTime,
@@ -818,6 +823,20 @@ export function LarkSubstituteModeEditor({
             onThinkingChange={controller.setThinkingOptionId}
             onAutoArchiveChange={controller.setAutoArchiveAgent}
           />
+          <View style={styles.switchRow}>
+            <View style={settingsStyles.rowContent}>
+              <Text style={settingsStyles.rowTitle}>群分类 Agent 完成后自动归档</Text>
+              <Text style={settingsStyles.rowHint}>
+                群 AI 分类准入判断使用的独立 Agent
+                在给出判定后自动归档；关闭则保留分类会话以便排查。
+              </Text>
+            </View>
+            <Switch
+              value={form.groupCategoryAutoArchiveAgent}
+              onValueChange={controller.setGroupCategoryAutoArchiveAgent}
+              accessibilityLabel="群分类 Agent 完成后自动归档"
+            />
+          </View>
           <SelectField
             label="助手或团队"
             value={form.targetSelection}

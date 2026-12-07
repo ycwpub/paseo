@@ -50,7 +50,7 @@ import { LaunchWrapUnsupportedError, ProviderOptionsValidationError } from "./pr
 import type { AgentToolResult } from "@getpaseo/plugin/server";
 import type { RuntimeCleanupCandidate } from "./idle-runtime-cleanup/index.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "./agent-loading.js";
-import { AgentTurnBusyError, AgentTurnChangedError } from "./agent-prompt.js";
+import { AgentTurnBusyError, AgentTurnChangedError, startAgentRun } from "./agent-prompt.js";
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
@@ -239,6 +239,17 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindFiles: false,
   supportsRewindBoth: false,
 };
+
+/** Minimum spacing between automatic 「加速」 sends for a single agent, to bound retries. */
+const TRAE_QUEUE_ACCELERATE_COOLDOWN_MS = 15_000;
+
+/**
+ * Detect the TRAE model-busy queue notice (`TRAE 排队中：第 N 位 … 直接发送「加速」`)
+ * that traecli streams back as an assistant message while a turn waits for the provider.
+ */
+function isTraeQueueAccelerateMessage(text: string): boolean {
+  return text.includes("排队") && text.includes("加速") && text.includes("直接发送");
+}
 
 type TimeoutResult = "completed" | "timed_out";
 
@@ -1456,6 +1467,7 @@ export class AgentManager {
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
+  private readonly queueAccelerateLastSentAt = new Map<string, number>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
@@ -8137,6 +8149,7 @@ export class AgentManager {
     event = limitAgentStreamEventContent(event);
     const identified = attachManagedTurnIdentity(agent, event, options?.fromHistory === true);
     event = identified.event;
+    this.maybeAutoAccelerateTraeQueue(agent, event, options?.fromHistory === true);
     const eventTurnId = identified.turnId;
     if (updateAgentWaitEvent(agent, event, options?.fromHistory === true))
       this.emitState(agent, { persist: false });
@@ -8208,6 +8221,40 @@ export class AgentManager {
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
 
     return flags.shouldNotifyWaiters;
+  }
+
+  /**
+   * When a TRAE agent streams back the model-busy queue notice, send 「加速」 on the user's
+   * behalf so the agent jumps the queue instead of waiting. The send is deferred out of the
+   * session-event dispatch (and rate-limited per agent) so it never re-enters the event loop.
+   */
+  private maybeAutoAccelerateTraeQueue(
+    agent: ActiveManagedAgent,
+    event: AgentStreamEvent,
+    fromHistory: boolean,
+  ): void {
+    if (fromHistory) return;
+    if (event.type !== "timeline" || event.item.type !== "assistant_message") {
+      return;
+    }
+    if (!isTraeQueueAccelerateMessage(event.item.text)) {
+      return;
+    }
+    const now = Date.now();
+    const lastSentAt = this.queueAccelerateLastSentAt.get(agent.id);
+    if (lastSentAt !== undefined && now - lastSentAt < TRAE_QUEUE_ACCELERATE_COOLDOWN_MS) {
+      return;
+    }
+    this.queueAccelerateLastSentAt.set(agent.id, now);
+    this.logger.info({ agentId: agent.id }, "Auto-accelerating TRAE queue");
+    setImmediate(() => {
+      void startAgentRun(this, agent.id, "加速", this.logger, {
+        activeTurnBehavior: "interrupt",
+        replaceRunning: true,
+      }).catch((error) => {
+        this.logger.warn({ err: error, agentId: agent.id }, "Auto-accelerate TRAE queue failed");
+      });
+    });
   }
 
   private finalizeStreamTurn(params: Omit<StreamEventDispatch, "flags">): void {

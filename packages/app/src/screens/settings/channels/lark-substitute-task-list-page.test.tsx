@@ -205,6 +205,7 @@ const substituteMode = {
   customPrompt: "",
   delaySeconds: 600,
   autoArchiveAgent: false,
+  groupCategoryAutoArchiveAgent: false,
   activeTimeRanges: [],
   allowlist: [],
   denylist: [],

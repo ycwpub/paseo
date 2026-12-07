@@ -184,6 +184,8 @@ export function createConversationRule(
       return { id, type, chatId: "", groupId: null, name: null };
     case "group_name_regex":
       return { id, type, pattern: "" };
+    case "group_first_message_regex":
+      return { id, type, pattern: "" };
     case "group_ai_category":
       return { id, type, description: "" };
     case "private":
@@ -249,6 +251,24 @@ export function createMessageRule(
   }
 }
 
+function validateConversationPatternRule(
+  rule: Extract<
+    LarkSubstituteAudienceConversationRule,
+    { type: "group_name_regex" | "group_first_message_regex" }
+  >,
+  location: string,
+): LarkSubstituteAudienceConversationRule {
+  const pattern = rule.pattern.trim();
+  const label = rule.type === "group_name_regex" ? "群名称" : "群首条消息";
+  if (!pattern) throw new Error(`${location}请输入${label}正则表达式`);
+  try {
+    RegExp(pattern, "u");
+  } catch {
+    throw new Error(`${location}的${label}正则表达式无效`);
+  }
+  return { ...rule, pattern };
+}
+
 function validateConversationRule(
   rule: LarkSubstituteAudienceConversationRule,
   listLabel: string,
@@ -265,16 +285,9 @@ function validateConversationRule(
         groupId: rule.groupId?.trim() || null,
         name: rule.name?.trim() || null,
       };
-    case "group_name_regex": {
-      const pattern = rule.pattern.trim();
-      if (!pattern) throw new Error(`${location}请输入群名称正则表达式`);
-      try {
-        RegExp(pattern, "u");
-      } catch {
-        throw new Error(`${location}的群名称正则表达式无效`);
-      }
-      return { ...rule, pattern };
-    }
+    case "group_name_regex":
+    case "group_first_message_regex":
+      return validateConversationPatternRule(rule, location);
     case "group_ai_category": {
       const description = rule.description.trim();
       if (!description) throw new Error(`${location}请输入群 AI 分类描述`);

@@ -19,6 +19,12 @@ const CONVERSATION_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteConversationRul
     label: "群名称正则表达式",
     description: "使用正则表达式匹配群名称",
   },
+  {
+    id: "group_first_message_regex",
+    value: "group_first_message_regex",
+    label: "群首条消息正则",
+    description: "使用正则表达式匹配群内最早的一条消息内容",
+  },
   { id: "private", value: "private", label: "私聊", description: "匹配授权用户收到的私聊" },
   { id: "bot", value: "bot", label: "机器人", description: "匹配由飞书机器人发送的消息" },
   {
@@ -134,7 +140,14 @@ const MESSAGE_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteMessageRuleType>[] =
 ];
 
 const GROUP_CONVERSATION_OPTIONS = CONVERSATION_TYPE_OPTIONS.filter((option) =>
-  ["group", "group_ai_category", "group_name_regex", "all_groups", "python"].includes(option.value),
+  [
+    "group",
+    "group_ai_category",
+    "group_name_regex",
+    "group_first_message_regex",
+    "all_groups",
+    "python",
+  ].includes(option.value),
 );
 
 export function getLarkSubstituteRuleListOptions({

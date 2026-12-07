@@ -26,6 +26,7 @@ function mode(overrides: Partial<LarkSubstituteMode> = {}): LarkSubstituteMode {
     customPrompt: "",
     delaySeconds: 60,
     autoArchiveAgent: false,
+    groupCategoryAutoArchiveAgent: false,
     activeTimeRanges: [],
     allowlist: [],
     denylist: [],

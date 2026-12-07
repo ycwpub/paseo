@@ -100,6 +100,7 @@ const mode = {
   customPrompt: "",
   delaySeconds: 0,
   autoArchiveAgent: true,
+  groupCategoryAutoArchiveAgent: false,
   activeTimeRanges: [],
   allowlist: [],
   denylist: [],

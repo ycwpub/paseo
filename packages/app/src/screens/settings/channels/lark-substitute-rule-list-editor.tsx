@@ -124,7 +124,9 @@ function ConversationRuleRow({
   );
   const handlePatternChange = useCallback(
     (pattern: string) => {
-      if (rule.type === "group_name_regex") onChange({ ...rule, pattern });
+      if (rule.type === "group_name_regex" || rule.type === "group_first_message_regex") {
+        onChange({ ...rule, pattern });
+      }
     },
     [onChange, rule],
   );
@@ -175,6 +177,19 @@ function ConversationRuleRow({
               value={rule.pattern}
               onChangeText={handlePatternChange}
               placeholder="例如：^研发.*群$"
+              editable={!disabled}
+            />
+          </Field>
+        ) : null}
+        {rule.type === "group_first_message_regex" ? (
+          <Field
+            label="群首条消息正则表达式"
+            hint="机器人优先、授权用户回退获取群内最早一条消息，用正则匹配其内容"
+          >
+            <FormTextInput
+              value={rule.pattern}
+              onChangeText={handlePatternChange}
+              placeholder="例如：工单卡片|问题标签"
               editable={!disabled}
             />
           </Field>

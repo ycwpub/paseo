@@ -8,10 +8,12 @@ describe("audience rule list options", () => {
       "group",
       "group_ai_category",
       "group_name_regex",
+      "group_first_message_regex",
       "private",
       "bot",
       "all_groups",
       "all",
+      "python",
     ]);
     expect(options.user.map((option) => option.value)).toEqual([
       "all_users",
@@ -21,6 +23,7 @@ describe("audience rule list options", () => {
       "bot_name",
       "all_bots",
       "all",
+      "python",
     ]);
   });
 
@@ -30,7 +33,9 @@ describe("audience rule list options", () => {
       "group",
       "group_ai_category",
       "group_name_regex",
+      "group_first_message_regex",
       "all_groups",
+      "python",
     ]);
     expect(options.user.map((option) => option.value)).toEqual([
       "all_users",
@@ -40,6 +45,7 @@ describe("audience rule list options", () => {
       "bot_name",
       "all_bots",
       "all",
+      "python",
     ]);
   });
 });

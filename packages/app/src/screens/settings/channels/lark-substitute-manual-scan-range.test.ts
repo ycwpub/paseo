@@ -27,6 +27,7 @@ function mode(): LarkSubstituteMode {
     customPrompt: "",
     delaySeconds: 600,
     autoArchiveAgent: false,
+    groupCategoryAutoArchiveAgent: false,
     activeTimeRanges: [],
     audienceAllowlist: [],
     audienceDenylist: [],

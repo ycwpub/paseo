@@ -20,6 +20,12 @@ const LarkSubstituteAudienceGroupNameRegexRuleSchema = z.object({
   pattern: z.string().trim().min(1),
 });
 
+const LarkSubstituteAudienceGroupFirstMessageRegexRuleSchema = z.object({
+  id: z.string().min(1),
+  type: z.literal("group_first_message_regex"),
+  pattern: z.string().trim().min(1),
+});
+
 const LarkSubstituteAudiencePrivateRuleSchema = z.object({
   id: z.string().min(1),
   type: z.literal("private"),
@@ -50,6 +56,7 @@ export const LarkSubstituteAudienceConversationRuleSchema = z.discriminatedUnion
   LarkSubstituteAudienceGroupRuleSchema,
   LarkSubstituteAudienceGroupAiCategoryRuleSchema,
   LarkSubstituteAudienceGroupNameRegexRuleSchema,
+  LarkSubstituteAudienceGroupFirstMessageRegexRuleSchema,
   LarkSubstituteAudiencePrivateRuleSchema,
   LarkSubstituteAudienceBotRuleSchema,
   LarkSubstituteAudienceAllGroupsRuleSchema,

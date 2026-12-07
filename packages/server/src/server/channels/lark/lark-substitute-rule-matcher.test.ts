@@ -876,4 +876,52 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).not.toBeNull();
   });
+
+  test("matches group_first_message_regex against the earliest fetched group message", async () => {
+    const configured = mode({
+      audienceAllowRuleGroups: [
+        {
+          id: "first-message",
+          conversationRules: [
+            { id: "first-message-regex", type: "group_first_message_regex", pattern: "工单卡片" },
+          ],
+          userRules: [{ id: "all-users", type: "all_users" }],
+        },
+      ],
+      audienceDenyRuleGroups: [],
+    });
+    const input = {
+      modes: [configured],
+      botId: "bot-1",
+      appId: "cli_test",
+      event: groupEvent,
+      directory,
+    };
+
+    expect(
+      await matchLarkSubstituteMode({
+        ...input,
+        conversationContext: {
+          fetchFirstGroupMessageText: async (_chatId: string) => "【工单卡片】售后处理流程",
+        },
+      }),
+    ).not.toBeNull();
+    expect(
+      await matchLarkSubstituteMode({
+        ...input,
+        conversationContext: {
+          fetchFirstGroupMessageText: async (_chatId: string) => "日常闲聊，与技术无关",
+        },
+      }),
+    ).toBeNull();
+    expect(
+      await matchLarkSubstituteMode({
+        ...input,
+        conversationContext: {
+          fetchFirstGroupMessageText: async (_chatId: string) => null,
+        },
+      }),
+    ).toBeNull();
+    expect(await matchLarkSubstituteMode(input)).toBeNull();
+  });
 });

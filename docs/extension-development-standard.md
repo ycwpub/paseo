@@ -971,9 +971,9 @@ The app label must say **本地工作流 / Local workflows** wherever the local 
   conversation layer and at least one user-layer rule. An empty private allowlist disables private
   scanning and must never create a relay group.
 - Group-message processing requires an audience allow list containing an explicit group,
-  group-name regex, group AI category, or `all_groups` in its conversation layer and at least one
-  user-layer rule. An empty group allowlist disables listener/scanner processing and must never
-  invite the bot into a group.
+  group-name regex, group AI category, first-message regex, or `all_groups` in its conversation
+  layer and at least one user-layer rule. An empty group allowlist disables listener/scanner
+  processing and must never invite the bot into a group.
 - Every private user observed by an enabled scan is stored in the Lark contact directory with the
   first message content/time, then asynchronously enriched with the visible username and email.
 - Long private-contact scans must split the requested time range into bounded search windows,
@@ -994,6 +994,23 @@ The app label must say **本地工作流 / Local workflows** wherever the local 
   the mode's scheduled scan configuration.
 - New private/group scan settings default to a 30-minute interval, 60-minute lookback, and
   10-minute recent-message exclusion. Realtime listener debounce defaults to 600 seconds.
+
+## Lark group category admission and first-message regex
+
+- `group_ai_category` conversation rules gate admission before the substitute Agent, not as a
+  post-hoc self-review. When a matched mode carries group AI category allow/deny rules, the channel
+  service spawns a dedicated classifier Agent on the mode target to decide whether the group matches
+  the configured category. A match proceeds to the substitute Agent; no-match, cancellation, or an
+  ambiguous verdict fails closed and never triggers the substitute. The cleared category rules keep
+  the substitute from re-classifying the group. The classifier session is created in the task-bound
+  workspace and archives according to the independent `groupCategoryAutoArchiveAgent` switch
+  (default false), separate from `autoArchiveAgent`. Feature-owned
+  `lark-substitute-group-category-admission.ts` builds the prompt and parses the
+  `<paseo-group-category-match/>` / `<paseo-group-category-no-match/>` verdict.
+- `group_first_message_regex` conversation rules read the group's first message through the bound
+  bot identity, falling back to the authorized user, then regex-match its normalized text. Missing
+  or unreadable first messages fail closed. The fetcher is injected as `conversationContext`
+  through the audience matcher so the rule stays testable without a network boundary.
 
 ## Aiden Codex retry notification contract
 

@@ -552,6 +552,19 @@ describe("LarkChannelService", () => {
     expect(h.service.listSubstituteTasks()[0]?.status).toBe("skipped");
     await h.service.stop();
   });
+  test("does not create a topic or reply when a group substitute completes without new text", async () => {
+    const h = await createHarness();
+    vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
+    await userMentionMode(h);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    expect(h.service.listSubstituteTasks()[0]?.status).toBe("skipped");
+    await h.service.stop();
+  });
   test("does not invite after the mode is disabled while an answer is being prepared", async () => {
     const h = await createHarness();
     vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
@@ -1914,6 +1927,59 @@ describe("LarkChannelService", () => {
       );
     },
   );
+
+  test("does not create a topic or reply when a group message processor completes without new text", async () => {
+    const harness = await createHarness();
+    const processor = await harness.service.createGroupMessageProcessor({
+      name: "研发群自动答疑",
+      enabled: true,
+      botId: harness.botId,
+      realtime: { enabled: true, delaySeconds: 0 },
+      scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+      context: { previousMessageCount: 0, followingMessageCount: 0 },
+      replyPrompt: "直接回答当前问题",
+      autoArchiveAgent: true,
+      target: {
+        kind: "workspace",
+        provider: "claude",
+        model: null,
+        cwd: "/repo",
+        workspaceId: null,
+        projectId: null,
+      },
+    });
+    await harness.service.handleIncomingEvent(harness.botId, {
+      eventId: "evt_group_processor_empty",
+      rawMessage: {
+        message_id: "om_group_processor_empty",
+        content: '{"text":"请问发布失败如何排查？"}',
+      },
+      messageId: "om_group_processor_empty",
+      chatId: "oc_1",
+      chatType: "group",
+      threadId: null,
+      rootMessageId: null,
+      openId: "ou_1",
+      unionId: null,
+      senderType: "user",
+      senderAppId: null,
+      displayName: "Alice",
+      topicName: "发布问题",
+      text: "请问发布失败如何排查？",
+      createTime: Date.now(),
+      mentions: [],
+    } satisfies NormalizedLarkMessageEvent);
+    await vi.waitFor(() => expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+    await harness.emitAgentState("agent-created", "running");
+    await harness.emitAgentState("agent-created", "idle");
+    expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(harness.adapter.replyInThread).not.toHaveBeenCalled();
+    expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]).toMatchObject({
+      status: "skipped",
+      agentId: "agent-created",
+    });
+    await harness.service.stop();
+  });
 
   test("does not create group-processor tasks for bot-authored messages", async () => {
     const harness = await createHarness();

@@ -525,6 +525,7 @@ vi.mock("./lark-substitute-mode-section", () => ({
         customPrompt: "",
         delaySeconds: 10,
         autoArchiveAgent: false,
+        groupCategoryAutoArchiveAgent: false,
         activeTimeRanges: [],
         allowlist: [],
         denylist: [],

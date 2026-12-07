@@ -166,7 +166,14 @@ import {
   matchLarkGroupMessageProcessor,
   selectLarkGroupMessageProcessorScanChats,
 } from "./lark-group-message-processor-matcher.js";
-import { isLarkMessageActiveTime } from "./lark-message-rule-matcher.js";
+import {
+  isLarkMessageActiveTime,
+  type LarkConversationRuleContext,
+} from "./lark-message-rule-matcher.js";
+import {
+  buildGroupCategoryAdmissionPrompt,
+  parseGroupCategoryVerdict,
+} from "./lark-substitute-group-category-admission.js";
 import {
   buildLarkPromptVariables,
   renderLarkPromptTemplate,
@@ -596,9 +603,13 @@ function withSubstituteModeTarget(
   };
 }
 
-function getCompletedAgentText(message: string | null, previousMessage: string | null): string {
-  if (!message || message === previousMessage) return "Agent finished.";
-  return message;
+function resolveCompletedRelayText(
+  message: string | null,
+  previousMessage: string | null,
+): string | null {
+  // Agent 完成但没有产出新的文本（例如仅执行工具调用）时，不创建话题也不发送占位兜底。
+  if (!message || message === previousMessage) return null;
+  return message.trim() === LARK_SUBSTITUTE_SKIP_ANSWER ? null : message;
 }
 
 function canProcessLarkMessageParticipant(
@@ -3138,26 +3149,173 @@ export class LarkChannelService {
     if (input.matchedMode) {
       return input.matchedMode;
     }
-    if (!input.modeId) {
-      return await matchLarkSubstituteMode({
-        modes: await this.listSubstituteModes(),
+    const config = this.store.getBot(input.botId)?.config ?? null;
+    const conversationContext = this.buildSubstituteConversationContext(config);
+    const match = (modes: readonly LarkSubstituteMode[]) =>
+      matchLarkSubstituteMode({
+        modes,
         botId: input.botId,
         appId: input.appId,
         event: input.event,
         directory: this.directoryService?.getState() ?? null,
         authorizedUser,
+        conversationContext,
       });
+    const matched = input.modeId
+      ? await match([this.requireSubstituteMode(input.modeId)])
+      : await match(await this.listSubstituteModes());
+    if (!matched) return null;
+    if (matched.groupAllowRules.length > 0 || matched.groupDenyRules.length > 0) {
+      const admitted = await this.runGroupCategoryAdmission(
+        matched,
+        input.botId,
+        input.appId,
+        input.event,
+      );
+      if (!admitted) return null;
+      // Classification moved out of the substitute agent: clear the ai rules so the
+      // substitute prompt no longer asks the substitute agent to re-classify the group.
+      return {
+        ...matched,
+        groupAllowRules: [],
+        groupDenyRules: [],
+      };
     }
-    const mode = this.substituteModeStore.get(input.modeId);
-    if (!mode) return null;
-    return await matchLarkSubstituteMode({
-      modes: [mode],
-      botId: input.botId,
-      appId: input.appId,
-      event: input.event,
-      directory: this.directoryService?.getState() ?? null,
-      authorizedUser,
+    return matched;
+  }
+
+  private requireSubstituteMode(modeId: string): LarkSubstituteMode {
+    const mode = this.substituteModeStore.get(modeId);
+    if (!mode) throw new Error(`替身模式 ${modeId} 不存在`);
+    return mode;
+  }
+
+  private buildSubstituteConversationContext(
+    config: StoredLarkChannelConfig | null,
+  ): LarkConversationRuleContext {
+    const cache = new Map<string, Promise<string | null>>();
+    const fetchFirstGroupMessageText = (chatId: string): Promise<string | null> => {
+      const cached = cache.get(chatId);
+      if (cached) return cached;
+      const pending = this.fetchFirstGroupMessageText(config, chatId).catch((error) => {
+        this.logger.warn(
+          { err: error, chatId },
+          "Failed to fetch first Lark group message for rule matching",
+        );
+        return null;
+      });
+      cache.set(chatId, pending);
+      return pending;
+    };
+    return { fetchFirstGroupMessageText };
+  }
+
+  private async fetchFirstGroupMessageText(
+    config: StoredLarkChannelConfig | null,
+    chatId: string,
+  ): Promise<string | null> {
+    if (!config || !this.adapter.listChatMessages) return null;
+    const messages = await readLarkChatHistoryWithIdentityFallback({
+      adapter: this.adapter,
+      config,
+      chatId,
+      options: { pageSize: 1, sortType: "ByCreateTimeAsc" },
+      userOAuthService: this.userOAuthService ?? null,
     });
+    const first = messages[0];
+    if (!first || typeof first !== "object" || Array.isArray(first)) return null;
+    const normalized = normalizeLarkApiMessage(first, chatId);
+    const text = normalized?.text?.trim();
+    return text ? text : null;
+  }
+
+  private async runGroupCategoryAdmission(
+    matched: MatchedLarkSubstituteMode,
+    botId: string,
+    appId: string | null,
+    event: NormalizedLarkMessageEvent,
+  ): Promise<boolean> {
+    const storedBot = this.store.getBot(botId);
+    if (!storedBot) return false;
+    const config = withSubstituteModeTarget(storedBot.config, matched);
+    const baseLabels = {
+      channel: "lark",
+      ...createLarkAgentBotLabels({ id: botId, config }),
+      "lark.chatId": event.chatId,
+      "lark.substitute.classification": "group_category",
+    };
+    const target = this.resolveTarget(config, event, "", baseLabels);
+    if (!target) {
+      this.logger.warn(
+        { botId, appId, modeId: matched.mode.id, chatId: event.chatId },
+        "Group-category admission target unavailable; skipping substitute",
+      );
+      return false;
+    }
+    const categoryContext = await collectLarkSubstituteGroupCategoryContext({
+      latestEvent: event,
+      adapter: this.adapter,
+      config,
+      userOAuthService: this.userOAuthService ?? null,
+    });
+    const prompt = buildGroupCategoryAdmissionPrompt({ matched, event, context: categoryContext });
+    const title = `群分类：${matched.groupContext?.name?.trim() || event.chatId}`;
+    const { snapshot, initialPromptError } = await this.createAgent({
+      kind: "mcp",
+      provider: target.provider,
+      title,
+      workspaceTitle: title,
+      config: {
+        title,
+        ...(target.model ? { model: target.model } : {}),
+        ...(target.modeId ? { modeId: target.modeId } : {}),
+        ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+        systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
+      },
+      cwd: target.cwd,
+      workspaceId: target.workspaceId ?? undefined,
+      projectId: target.projectId ?? undefined,
+      labels: target.labels,
+      background: true,
+      notifyOnFinish: false,
+      promptFailure: "throw",
+    });
+    if (initialPromptError) {
+      this.logger.warn(
+        { err: initialPromptError, agentId: snapshot.id, modeId: matched.mode.id },
+        "Group-category admission agent failed to start",
+      );
+      return false;
+    }
+    try {
+      const result = await this.agentManager.runAgent(snapshot.id, prompt);
+      if (result.canceled) return false;
+      return parseGroupCategoryVerdict(result.finalText);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId: snapshot.id, modeId: matched.mode.id },
+        "Group-category admission agent failed",
+      );
+      return false;
+    } finally {
+      if (matched.mode.groupCategoryAutoArchiveAgent) {
+        try {
+          await archiveAgentCommand(
+            {
+              agentManager: this.agentManager,
+              agentStorage: this.agentStorage,
+              logger: this.logger,
+            },
+            snapshot.id,
+          );
+        } catch (error) {
+          this.logger.warn(
+            { err: error, agentId: snapshot.id, modeId: matched.mode.id },
+            "Failed to auto-archive group-category admission agent",
+          );
+        }
+      }
+    }
   }
 
   private scheduleSubstituteModeReply(
@@ -4708,11 +4866,11 @@ export class LarkChannelService {
     }
     this.pendingGroupMessageProcessorRelays.delete(agent.id);
     const processor = this.groupMessageProcessorStore.get(relay.processorId);
-    const text = getCompletedAgentText(
+    const text = resolveCompletedRelayText(
       await this.agentManager.getLastAssistantMessage(agent.id),
       relay.lastAssistantMessage,
     );
-    if (text.trim() === LARK_SUBSTITUTE_SKIP_ANSWER) {
+    if (!text) {
       await this.transport.discard(agent.id, false, relay.sourceMessageId);
       await this.groupMessageProcessorTaskStore.markCompleted(
         relay.taskId,
@@ -4823,8 +4981,8 @@ export class LarkChannelService {
   private async handleCompletedAgentRelay(agent: ManagedAgent, relay: PendingRelay): Promise<void> {
     this.pendingRelays.delete(agent.id);
     const message = await this.agentManager.getLastAssistantMessage(agent.id);
-    const text = getCompletedAgentText(message, relay.lastAssistantMessage);
-    if (text.trim() === LARK_SUBSTITUTE_SKIP_ANSWER) {
+    const text = resolveCompletedRelayText(message, relay.lastAssistantMessage);
+    if (!text) {
       await this.transport.discard(agent.id, false, relay.sourceMessageId);
       await this.completeSubstituteTask(relay.substituteTaskId, "skipped");
       await this.store.markConversationOutbound(

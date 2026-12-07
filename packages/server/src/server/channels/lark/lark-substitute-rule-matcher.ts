@@ -4,6 +4,7 @@ import {
   evaluateLarkMessageRules,
   isLarkMessageActiveTime,
   resolveLarkMessageRuleDecision,
+  type LarkConversationRuleContext,
   type LarkPythonPredicate,
 } from "./lark-message-rule-matcher.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
@@ -53,6 +54,7 @@ export async function matchLarkSubstituteMode(input: {
   authorizedUser: MatchedLarkSubstituteMode["substituteUser"] | null;
   now?: Date;
   python?: LarkPythonPredicate;
+  conversationContext?: LarkConversationRuleContext;
 }): Promise<MatchedLarkSubstituteMode | null> {
   if (!input.authorizedUser?.openId) return null;
   const now = input.now ?? new Date();
@@ -73,6 +75,7 @@ export async function matchLarkSubstituteMode(input: {
       input.directory,
       input.appId,
       python,
+      input.conversationContext,
     );
     if (!audience.passes) continue;
     const message = resolveLarkMessageRuleDecision(

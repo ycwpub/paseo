@@ -285,6 +285,12 @@ export const LarkSubstituteModeSchema = z.object({
    */
   messageContext: LarkSubstituteMessageContextSchema.optional(),
   autoArchiveAgent: z.boolean().default(false),
+  /**
+   * Independent auto-archive toggle for the group-category classification agent
+   * spawned during pre-admission. Defaults to false so classification sessions
+   * are kept for review unless explicitly configured.
+   */
+  groupCategoryAutoArchiveAgent: z.boolean().default(false),
   activeTimeRanges: z.array(LarkSubstituteTimeRangeSchema).max(32).default([]),
   audienceAllowlist: z.array(LarkSubstituteAudienceRuleSchema).max(200).optional(),
   audienceDenylist: z.array(LarkSubstituteAudienceRuleSchema).max(200).optional(),

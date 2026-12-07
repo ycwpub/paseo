@@ -130,8 +130,8 @@ import {
   type CodexHistoryStatus,
   CodexThreadHistoryTooLargeError,
   readCodexThreadHistory,
-  readCodexSubagentStatus,
 } from "./codex/thread-history.js";
+import { readCodexSubagentStatus } from "./codex/subagent-status.js";
 import {
   materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,

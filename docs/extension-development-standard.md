@@ -873,7 +873,7 @@ recent, older and cross-year dates.
   `running` 描述符；首次建立历史路由后同步工具卡片终态，保留原子会话历史。仅接受明确的
   完成、失败和中断状态，实时通知优先于旧快照，活跃、未知或查询失败时保留原状态。
   接线位于 `agent-manager.ts`、`agent-sdk-types.ts`、`provider-registry.ts`、
-  `providers/codex-app-server-agent.ts` 和 `providers/codex/thread-history.ts`；
+  `providers/codex-app-server-agent.ts` 和独立的 `providers/codex/subagent-status.ts`；
   回归为 `codex-app-server-agent.subagent-recovery.test.ts`。
 - When cancellation is acknowledged but the Provider turn does not settle before the rescue
   timeout, replace/reload must recreate the Provider Session before accepting another foreground

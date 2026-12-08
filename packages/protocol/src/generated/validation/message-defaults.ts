@@ -804,9 +804,14 @@ const d79: DefaultsNode = {
   },
 };
 const d80: DefaultsNode = { k: "o", p: { payload: d79 } };
-const d81: DefaultsNode = { k: "o", p: { attachments: d20, labels: { k: "d", v: {} } } };
-const d82: DefaultsNode = { k: "o", p: { assistant: { k: "o", p: { resourceSelection: d39 } } } };
-const d83: DefaultsNode = {
+const d81: DefaultsNode = {
+  k: "o",
+  p: { tool: { k: "o", p: { description: { k: "d", v: "" } } } },
+};
+const d82: DefaultsNode = { k: "o", p: { payload: d81 } };
+const d83: DefaultsNode = { k: "o", p: { attachments: d20, labels: { k: "d", v: {} } } };
+const d84: DefaultsNode = { k: "o", p: { assistant: { k: "o", p: { resourceSelection: d39 } } } };
+const d85: DefaultsNode = {
   k: "o",
   p: {
     mode: {
@@ -830,7 +835,7 @@ const d83: DefaultsNode = {
     },
   },
 };
-const d84: DefaultsNode = { k: "o", p: { processor: d61 } };
+const d86: DefaultsNode = { k: "o", p: { processor: d61 } };
 
 export const AGENT_SNAPSHOT_DEFAULTS: DefaultsNode | null = d2;
 
@@ -1149,6 +1154,8 @@ export const SESSION_OUTBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> =
   "plugin.alert_troubleshooter.task.delete.response": d76,
   "plugin.http.config.get.response": d80,
   "plugin.http.config.save.response": d80,
+  "cli_tools.inspect.response": d82,
+  "cli_tools.save.response": d82,
 };
 
 export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = {
@@ -1220,8 +1227,8 @@ export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = 
     k: "o",
     p: { scope: { k: "d", v: "workspace" }, deleteWorktreeFromDisk: { k: "d", v: false } },
   },
-  "workspace.create.request": { k: "o", p: { agent: d81 } },
-  "agent.create.request": d81,
+  "workspace.create.request": { k: "o", p: { agent: d83 } },
+  "agent.create.request": d83,
   client_heartbeat: { k: "o", p: { focusedTerminalId: { k: "d", v: null } } },
   capture_terminal_request: { k: "o", p: { stripAnsi: { k: "d", v: true } } },
   "usage.analytics.query.request": {
@@ -1238,12 +1245,13 @@ export const SESSION_INBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> = 
     },
   },
   "agent.recovery.wait.request": { k: "o", p: { timeoutMs: { k: "d", v: 0 } } },
-  "assistant.create.request": d82,
-  "assistant.update.request": d82,
+  "assistant.create.request": d84,
+  "assistant.update.request": d84,
   "channel.lark.reminder.create.request": d35,
-  "channel.lark.substitute.create.request": d83,
-  "channel.lark.substitute.update.request": d83,
-  "channel.lark.group_processor.create.request": d84,
-  "channel.lark.group_processor.update.request": d84,
+  "channel.lark.substitute.create.request": d85,
+  "channel.lark.substitute.update.request": d85,
+  "channel.lark.group_processor.create.request": d86,
+  "channel.lark.group_processor.update.request": d86,
   "plugin.http.config.save.request": d79,
+  "cli_tools.save.request": d81,
 };

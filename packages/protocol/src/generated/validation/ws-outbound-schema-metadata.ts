@@ -486,3 +486,7 @@ export const SessionOutboundMessage478 = { schema: sessionOutboundMessageOptions
 export const SessionOutboundMessage479 = { schema: sessionOutboundMessageOptions[479] };
 export const SessionOutboundMessage480 = { schema: sessionOutboundMessageOptions[480] };
 export const SessionOutboundMessage481 = { schema: sessionOutboundMessageOptions[481] };
+export const SessionOutboundMessage482 = { schema: sessionOutboundMessageOptions[482] };
+export const SessionOutboundMessage483 = { schema: sessionOutboundMessageOptions[483] };
+export const SessionOutboundMessage484 = { schema: sessionOutboundMessageOptions[484] };
+export const SessionOutboundMessage485 = { schema: sessionOutboundMessageOptions[485] };

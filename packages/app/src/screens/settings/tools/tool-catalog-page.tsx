@@ -4,6 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Copy, RefreshCw } from "lucide-react-native";
 import * as Clipboard from "expo-clipboard";
+import { router } from "expo-router";
 import type { CliToolDescriptor } from "@getpaseo/protocol/tools/cli-tool-catalog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -14,12 +15,24 @@ import { SettingsSection } from "@/components/settings/headings/settings-section
 import { settingsStyles } from "@/styles/settings";
 import { filterCliTools, type ToolSourceFilter } from "./tool-catalog-model";
 import { useToolCatalog } from "./use-tool-catalog";
+import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { buildScriptToolSettingsRoute } from "@/utils/host-feature-routes";
 
-function ToolCatalogRow({ tool }: { tool: CliToolDescriptor }) {
+function ToolCatalogRow({
+  tool,
+  onEdit,
+  disabled,
+}: {
+  tool: CliToolDescriptor;
+  onEdit?: (id: string) => void;
+  disabled: boolean;
+}) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const editTool = useCallback(() => onEdit?.(tool.id), [onEdit, tool.id]);
   const copyCommand = useCallback(async () => {
     setCopying(true);
     setCopied(false);
@@ -46,6 +59,18 @@ function ToolCatalogRow({ tool }: { tool: CliToolDescriptor }) {
             <Text style={settingsStyles.rowHint}>{tool.description}</Text>
           </View>
           <StatusBadge label={t(`settings.host.tools.sources.${tool.source}`)} />
+          {tool.type ? <StatusBadge label={tool.type === "bash" ? "Bash" : "Python"} /> : null}
+          {onEdit ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={disabled}
+              onPress={editTool}
+              accessibilityLabel={t("settings.host.tools.script.editTool", { name: tool.name })}
+            >
+              {t("settings.host.tools.script.edit")}
+            </Button>
+          ) : null}
         </View>
         <View style={styles.row}>
           <View style={styles.detail}>
@@ -89,10 +114,27 @@ function ToolCatalogRow({ tool }: { tool: CliToolDescriptor }) {
   );
 }
 
-function ToolCatalogContent({ catalog }: { catalog: ReturnType<typeof useToolCatalog> }) {
+function ToolCatalogContent({
+  catalog,
+  serverId,
+}: {
+  catalog: ReturnType<typeof useToolCatalog>;
+  serverId: string;
+}) {
   const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const [source, setSource] = useState<ToolSourceFilter>("all");
+  const supported = useHostFeature(serverId, "customScriptTools");
+  const client = useHostRuntimeClient(serverId);
+  const connected = useHostRuntimeIsConnected(serverId) && Boolean(client);
+  const createTool = useCallback(
+    () => router.push(buildScriptToolSettingsRoute(serverId)),
+    [serverId],
+  );
+  const editTool = useCallback(
+    (id: string) => router.push(buildScriptToolSettingsRoute(serverId, id)),
+    [serverId],
+  );
   const tools = useMemo(
     () => filterCliTools(catalog.tools, search, source),
     [catalog.tools, search, source],
@@ -105,22 +147,29 @@ function ToolCatalogContent({ catalog }: { catalog: ReturnType<typeof useToolCat
     ],
     [t],
   );
-  const canRefresh = catalog.status !== "offline" && catalog.status !== "unsupported";
+  const canRefresh = connected && catalog.status !== "offline" && catalog.status !== "unsupported";
   const { isRefreshing, refresh } = catalog;
   const refreshButton = useMemo(
     () => (
-      <Button
-        size="sm"
-        variant="ghost"
-        leftIcon={RefreshCw}
-        disabled={!canRefresh}
-        loading={isRefreshing}
-        onPress={refresh}
-      >
-        {t("settings.host.tools.refresh")}
-      </Button>
+      <View style={styles.row}>
+        {supported ? (
+          <Button size="sm" variant="default" disabled={!connected} onPress={createTool}>
+            {t("settings.host.tools.script.create")}
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="ghost"
+          leftIcon={RefreshCw}
+          disabled={!canRefresh}
+          loading={isRefreshing}
+          onPress={refresh}
+        >
+          {t("settings.host.tools.refresh")}
+        </Button>
+      </View>
     ),
-    [canRefresh, isRefreshing, refresh, t],
+    [canRefresh, isRefreshing, refresh, t, connected, supported, createTool],
   );
 
   return (
@@ -179,9 +228,15 @@ function ToolCatalogContent({ catalog }: { catalog: ReturnType<typeof useToolCat
               )}
             </Text>
           ) : (
-            tools.map((tool) => <ToolCatalogRow key={`${tool.id}:${tool.command}`} tool={tool} />)
+            tools.map((tool) => (
+              <ToolCatalogRow
+                key={`${tool.id}:${tool.command}`}
+                tool={tool}
+                disabled={!connected}
+                onEdit={supported && tool.source === "custom" && tool.type ? editTool : undefined}
+              />
+            ))
           )}
-          <Text style={settingsStyles.rowHint}>{t("settings.host.tools.customHint")}</Text>
           {catalog.configPath ? (
             <Text selectable style={settingsStyles.rowHint}>
               {t("settings.host.tools.configPath", { path: catalog.configPath })}
@@ -195,7 +250,7 @@ function ToolCatalogContent({ catalog }: { catalog: ReturnType<typeof useToolCat
 
 export function ToolCatalogPage({ serverId }: { serverId: string }) {
   const catalog = useToolCatalog(serverId);
-  return <ToolCatalogContent key={serverId} catalog={catalog} />;
+  return <ToolCatalogContent key={serverId} catalog={catalog} serverId={serverId} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

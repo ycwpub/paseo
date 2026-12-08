@@ -37,6 +37,7 @@ import type {
   AgentShareDeleteRequest,
 } from "@getpaseo/protocol/messages";
 import { DaemonResourceRpcClient } from "./daemon-resource-rpc-client.js";
+import type { ScriptCliToolDefinition } from "@getpaseo/protocol/tools/custom-script-tools";
 import type {
   ProjectCreateDirectorylessResponse,
   AssistantCreateInput,
@@ -9484,6 +9485,31 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"cli_tools.list.response">({
       requestId: options.requestId,
       message: { type: "cli_tools.list.request" },
+    });
+  }
+
+  inspectCliTool(id: string) {
+    return this.sendNamespacedCorrelatedSessionRequest<"cli_tools.inspect.response">({
+      message: { type: "cli_tools.inspect.request", id },
+    });
+  }
+
+  saveCliTool(tool: ScriptCliToolDefinition, expectedVersion: string | null) {
+    return this.sendNamespacedCorrelatedSessionRequest<"cli_tools.save.response">({
+      message: { type: "cli_tools.save.request", tool, expectedVersion },
+    });
+  }
+
+  deleteCliTool(id: string, expectedVersion: string) {
+    return this.sendNamespacedCorrelatedSessionRequest<"cli_tools.delete.response">({
+      message: { type: "cli_tools.delete.request", id, expectedVersion },
+    });
+  }
+
+  runCliTool(id: string, input: Record<string, unknown>, cwd?: string) {
+    return this.sendNamespacedCorrelatedSessionRequest<"cli_tools.run.response">({
+      message: { type: "cli_tools.run.request", id, input, ...(cwd ? { cwd } : {}) },
+      timeout: 610_000,
     });
   }
 

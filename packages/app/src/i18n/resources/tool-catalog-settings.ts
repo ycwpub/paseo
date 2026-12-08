@@ -2,7 +2,7 @@ import type { SupportedLocale } from "../locales";
 
 const en = {
   title: "CLI tools",
-  description: "View the built-in and custom CLI tools registered on this Host.",
+  description: "View built-in CLI tools and manage custom Bash and Python tools on this Host.",
   searchPlaceholder: "Search names, descriptions, or commands",
   clearSearch: "Clear tool search",
   sources: { all: "All", builtin: "Built-in", custom: "Custom" },
@@ -21,7 +21,7 @@ const en = {
   loadFailed: "Could not load CLI tools",
   configError: "Custom tool configuration error",
   configPath: "Host configuration: {{path}}",
-  customHint: "Register custom tools in this Host's tools.json, then refresh.",
+  customHint: "Custom tools are saved in this Host's tools.json.",
   empty: "No CLI tools registered on this Host.",
   noMatches: "No tools match your search and source filter.",
 };
@@ -34,7 +34,7 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
   en,
   "zh-CN": {
     title: "CLI 工具",
-    description: "查看当前 Host 注册的内置和自定义 CLI 工具。",
+    description: "查看当前 Host 的内置 CLI 工具，管理自定义 Bash 和 Python 工具。",
     searchPlaceholder: "搜索名称、说明或命令",
     clearSearch: "清除工具搜索",
     sources: { all: "全部", builtin: "内置", custom: "自定义" },
@@ -53,13 +53,13 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "无法加载 CLI 工具",
     configError: "自定义工具配置错误",
     configPath: "Host 配置文件：{{path}}",
-    customHint: "在当前 Host 的 tools.json 中注册自定义工具后刷新。",
+    customHint: "自定义工具保存在当前 Host 的 tools.json 中。",
     empty: "当前 Host 暂无已注册的 CLI 工具。",
     noMatches: "没有符合搜索和来源筛选的工具。",
   },
   ar: {
     title: "أدوات CLI",
-    description: "عرض أدوات CLI المدمجة والمخصصة المسجلة على هذا المضيف.",
+    description: "عرض أدوات CLI المدمجة وإدارة أدوات Bash وPython المخصصة على هذا المضيف.",
     searchPlaceholder: "البحث في الأسماء والأوصاف والأوامر",
     clearSearch: "مسح البحث عن الأدوات",
     sources: { all: "الكل", builtin: "مدمجة", custom: "مخصصة" },
@@ -78,14 +78,14 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "تعذر تحميل أدوات CLI",
     configError: "خطأ في إعداد الأدوات المخصصة",
     configPath: "إعداد المضيف: {{path}}",
-    customHint:
-      "سجل الأدوات المخصصة في tools.json على هذا المضيف، ثم حدث القائمة. تعرض هذه الصفحة الأوامر وتنسخها فقط، ولا تشغل الأدوات أو تعدلها.",
+    customHint: "تُحفظ الأدوات المخصصة في tools.json على هذا المضيف.",
     empty: "لا توجد أدوات CLI مسجلة على هذا المضيف.",
     noMatches: "لا توجد أدوات تطابق البحث وتصفية المصدر.",
   },
   es: {
     title: "Herramientas CLI",
-    description: "Consulta las herramientas CLI integradas y personalizadas de este Host.",
+    description:
+      "Consulta herramientas CLI integradas y gestiona herramientas Bash y Python de este Host.",
     searchPlaceholder: "Buscar nombres, descripciones o comandos",
     clearSearch: "Borrar búsqueda de herramientas",
     sources: { all: "Todas", builtin: "Integradas", custom: "Personalizadas" },
@@ -104,14 +104,14 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "No se pudieron cargar las herramientas CLI",
     configError: "Error de configuración de herramientas personalizadas",
     configPath: "Configuración del Host: {{path}}",
-    customHint:
-      "Registra herramientas personalizadas en tools.json de este Host y actualiza la lista. Esta página solo muestra y copia comandos; no ejecuta ni edita herramientas.",
+    customHint: "Las herramientas personalizadas se guardan en tools.json de este Host.",
     empty: "No hay herramientas CLI registradas en este Host.",
     noMatches: "Ninguna herramienta coincide con la búsqueda y el filtro de origen.",
   },
   fr: {
     title: "Outils CLI",
-    description: "Consultez les outils CLI intégrés et personnalisés de cet Host.",
+    description:
+      "Consultez les outils CLI intégrés et gérez les outils Bash et Python de cet Host.",
     searchPlaceholder: "Rechercher des noms, descriptions ou commandes",
     clearSearch: "Effacer la recherche d'outils",
     sources: { all: "Tous", builtin: "Intégrés", custom: "Personnalisés" },
@@ -130,14 +130,14 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "Impossible de charger les outils CLI",
     configError: "Erreur de configuration des outils personnalisés",
     configPath: "Configuration de l'Host : {{path}}",
-    customHint:
-      "Enregistrez les outils personnalisés dans tools.json sur cet Host, puis actualisez. Cette page affiche et copie les commandes sans exécuter ni modifier les outils.",
+    customHint: "Les outils personnalisés sont enregistrés dans tools.json sur cet Host.",
     empty: "Aucun outil CLI enregistré sur cet Host.",
     noMatches: "Aucun outil ne correspond à la recherche et au filtre de source.",
   },
   ja: {
     title: "CLI ツール",
-    description: "この Host に登録された組み込みおよびカスタム CLI ツールを表示します。",
+    description:
+      "この Host の組み込み CLI ツールを表示し、カスタム Bash / Python ツールを管理します。",
     searchPlaceholder: "名前、説明、コマンドを検索",
     clearSearch: "ツール検索をクリア",
     sources: { all: "すべて", builtin: "組み込み", custom: "カスタム" },
@@ -156,14 +156,13 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "CLI ツールを読み込めませんでした",
     configError: "カスタムツールの設定エラー",
     configPath: "Host の設定ファイル: {{path}}",
-    customHint:
-      "この Host の tools.json にカスタムツールを登録してから更新してください。このページはコマンドの表示とコピーのみで、ツールの実行や編集は行いません。",
+    customHint: "カスタムツールはこの Host の tools.json に保存されます。",
     empty: "この Host に登録された CLI ツールはありません。",
     noMatches: "検索と種類のフィルターに一致するツールはありません。",
   },
   ko: {
     title: "CLI 도구",
-    description: "이 Host에 등록된 내장 및 사용자 정의 CLI 도구를 확인합니다.",
+    description: "이 Host의 내장 CLI 도구를 확인하고 사용자 정의 Bash 및 Python 도구를 관리합니다.",
     searchPlaceholder: "이름, 설명 또는 명령 검색",
     clearSearch: "도구 검색 지우기",
     sources: { all: "전체", builtin: "내장", custom: "사용자 정의" },
@@ -182,14 +181,13 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "CLI 도구를 불러올 수 없습니다",
     configError: "사용자 정의 도구 설정 오류",
     configPath: "Host 설정 파일: {{path}}",
-    customHint:
-      "이 Host의 tools.json에 사용자 정의 도구를 등록한 후 새로 고침하세요. 이 페이지는 명령을 표시하고 복사만 하며 도구를 실행하거나 편집하지 않습니다.",
+    customHint: "사용자 정의 도구는 이 Host의 tools.json에 저장됩니다.",
     empty: "이 Host에 등록된 CLI 도구가 없습니다.",
     noMatches: "검색 및 출처 필터와 일치하는 도구가 없습니다.",
   },
   "pt-BR": {
     title: "Ferramentas CLI",
-    description: "Veja as ferramentas CLI integradas e personalizadas deste Host.",
+    description: "Veja ferramentas CLI integradas e gerencie ferramentas Bash e Python deste Host.",
     searchPlaceholder: "Buscar nomes, descrições ou comandos",
     clearSearch: "Limpar busca de ferramentas",
     sources: { all: "Todas", builtin: "Integradas", custom: "Personalizadas" },
@@ -208,14 +206,13 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "Não foi possível carregar as ferramentas CLI",
     configError: "Erro de configuração de ferramentas personalizadas",
     configPath: "Configuração do Host: {{path}}",
-    customHint:
-      "Registre ferramentas personalizadas no tools.json deste Host e atualize a lista. Esta página apenas exibe e copia comandos; não executa nem edita ferramentas.",
+    customHint: "As ferramentas personalizadas são salvas no tools.json deste Host.",
     empty: "Nenhuma ferramenta CLI registrada neste Host.",
     noMatches: "Nenhuma ferramenta corresponde à busca e ao filtro de origem.",
   },
   ru: {
     title: "Инструменты CLI",
-    description: "Просмотр встроенных и пользовательских инструментов CLI этого Host.",
+    description: "Просмотр встроенных CLI и управление инструментами Bash и Python этого Host.",
     searchPlaceholder: "Поиск по названиям, описаниям и командам",
     clearSearch: "Очистить поиск инструментов",
     sources: { all: "Все", builtin: "Встроенные", custom: "Пользовательские" },
@@ -234,10 +231,94 @@ export const toolCatalogCopy: Record<SupportedLocale, ToolCatalogCopy> = {
     loadFailed: "Не удалось загрузить инструменты CLI",
     configError: "Ошибка настройки пользовательских инструментов",
     configPath: "Настройки Host: {{path}}",
-    customHint:
-      "Зарегистрируйте пользовательские инструменты в tools.json этого Host и обновите список. Страница только показывает и копирует команды, не запускает и не редактирует инструменты.",
+    customHint: "Пользовательские инструменты сохраняются в tools.json этого Host.",
     empty: "На этом Host нет зарегистрированных инструментов CLI.",
     noMatches: "Нет инструментов, соответствующих поиску и фильтру источника.",
+  },
+};
+
+const scriptEn = {
+  create: "Add custom tool",
+  createTitle: "New custom tool",
+  editTitle: "Edit custom tool",
+  edit: "Edit",
+  editTool: "Edit {{name}}",
+  id: "Tool ID",
+  name: "Display name",
+  description: "Description",
+  type: "Script type",
+  code: "Code",
+  inputSchema: "Input JSON Schema",
+  outputSchema: "Output JSON Schema",
+  timeoutMs: "Timeout (ms, optional)",
+  template: "Use template",
+  ioContract:
+    "Read a JSON object from stdin (also available as PASEO_TOOL_INPUT). Write one JSON result to stdout and logs to stderr.",
+  save: "Save",
+  saved: "Tool saved",
+  cancel: "Cancel",
+  delete: "Delete tool",
+  deleteConfirm: "Delete {{id}} from this Host? This cannot be undone.",
+  inspecting: "Loading saved tool...",
+  retry: "Retry",
+  offline: "This Host is offline. Reconnect to save, delete, or run tools.",
+  unsupported: "Upgrade this Host to manage script tools.",
+  testInput: "Test input JSON",
+  savedOnly: "Tests run only the saved tool on this Host. Save draft changes before testing them.",
+  run: "Run saved tool",
+  output: "Output",
+  noOutput: "No JSON output",
+  exitCode: "Exit code",
+  validation: {
+    required: "This field is required.",
+    invalidId:
+      "Start with a lowercase letter; use lowercase letters, numbers, underscores, or hyphens.",
+    invalidJson: "Enter valid JSON.",
+    schemaObject: "Enter a JSON object.",
+    inputObject: 'Input schema must have type "object".',
+    invalidTimeout: "Use an integer from 1000 to 600000 milliseconds.",
+  },
+};
+
+const scriptZh: typeof scriptEn = {
+  create: "添加自定义工具",
+  createTitle: "新建自定义工具",
+  editTitle: "编辑自定义工具",
+  edit: "编辑",
+  editTool: "编辑 {{name}}",
+  id: "工具 ID",
+  name: "显示名称",
+  description: "描述",
+  type: "脚本类型",
+  code: "代码",
+  inputSchema: "入参 JSON Schema",
+  outputSchema: "返回值 JSON Schema",
+  timeoutMs: "超时毫秒数（可选）",
+  template: "使用模板",
+  ioContract:
+    "从 stdin 读取 JSON 对象（也可读取 PASEO_TOOL_INPUT），向 stdout 输出一个 JSON 结果，日志写入 stderr。",
+  save: "保存",
+  saved: "工具已保存",
+  cancel: "取消",
+  delete: "删除工具",
+  deleteConfirm: "从当前 Host 删除 {{id}}？此操作无法撤销。",
+  inspecting: "正在加载已保存工具...",
+  retry: "重试",
+  offline: "当前 Host 已离线，重新连接后可保存、删除或运行工具。",
+  unsupported: "请升级当前 Host 后管理脚本工具。",
+  testInput: "测试入参 JSON",
+  savedOnly: "试运行仅执行当前 Host 上已保存的工具。请先保存草稿修改，再测试修改后的代码。",
+  run: "运行已保存工具",
+  output: "返回值",
+  noOutput: "无 JSON 返回值",
+  exitCode: "退出码",
+  validation: {
+    required: "此项必填。",
+    invalidId: "以小写字母开头，仅使用小写字母、数字、下划线或连字符。",
+    invalidJson: "请输入有效 JSON。",
+    schemaObject: "请输入 JSON 对象。",
+    inputObject: '入参 Schema 的 type 必须为 "object"。',
+    invalidTimeout: "请输入 1000 至 600000 之间的整数毫秒数。",
   },
 };
 
@@ -257,7 +338,9 @@ export function toolCatalogSettingsResource(locale: SupportedLocale) {
   return {
     settings: {
       hostSections: { tools: sectionLabels[locale] },
-      host: { tools: toolCatalogCopy[locale] },
+      host: {
+        tools: { ...toolCatalogCopy[locale], script: locale === "zh-CN" ? scriptZh : scriptEn },
+      },
     },
   };
 }

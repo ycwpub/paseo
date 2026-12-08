@@ -6,6 +6,7 @@ import {
   withGlobalOptions,
 } from "./utils/command-options.js";
 import { resolveCliVersion } from "./version.js";
+import { ScriptToolAwareCommand } from "./commands/tool/custom-script-tool-argv.js";
 
 const VERSION = resolveCliVersion();
 
@@ -374,7 +375,7 @@ export const KNOWN_CLI_COMMANDS: ReadonlySet<string> = new Set(
 );
 
 function createRootProgram(): Command {
-  const program = new Command()
+  const program = new ScriptToolAwareCommand()
     .name("paseo")
     .description("Paseo CLI - control your AI coding agents from the command line")
     .version(VERSION, "-v, --version", "output the version number")

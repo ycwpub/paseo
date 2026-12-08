@@ -1,6 +1,6 @@
 # Paseo CLI 工具
 
-`paseo tool` 查看和运行内置及自定义的确定性 CLI 工具，可直接用于 Bash 定时任务。命令在执行 CLI 的主机上读取配置、运行进程，无需连接 daemon；MCP 工具仍使用原有目录。
+`paseo tool` 查看和运行内置及自定义的确定性 CLI 工具，可直接用于 Bash 定时任务。本地调用在执行 CLI 的主机上读取配置、运行进程，无需连接 daemon。自定义脚本支持用工具名前的 `--host` 在所选 Host 执行；MCP 工具仍使用原有目录。
 
 ## 查看工具
 
@@ -42,9 +42,62 @@ paseo tool --home /path/to/paseo-home print-summary -- "/path/to/project"
 
 CLI 直接启动 `command[0]`，将运行参数追加到注册参数之后，不拼接 shell。空格和特殊字符保留各自的参数边界；执行程序沿用当前 PATH、环境和工作目录，建议脚本使用绝对路径。stdin/stdout/stderr 原样继承，子进程退出码透传。未知 ID、配置错误或无法启动执行程序返回 `2`，诊断写入 stderr。内置工具不受自定义配置错误影响。
 
-把自定义工具的命名选项放在 `--` 后面。根解析器会把未分隔的 `--json` 等全局选项当作 Paseo 参数，工具收不到它们；`--` 后的 `--json` 只交给工具，输出由工具自身决定。
+自定义工具名之后的参数属于工具，`--json`、`--home` 等同名业务参数也会原样交给工具。原有 `--` 分隔方式继续支持。Paseo 的 `--home`、`--host` 选择器放在工具名之前。
 
 注册命令拥有当前用户的执行权限。运行陌生自定义工具前检查注册命令和脚本；目录查询不代表信任或批准执行。
+
+## 页面管理 Bash / Python 工具
+
+在「设置 → 主机 → 工具」中选择「添加自定义工具」，进入二级新建页面，填写调用名、显示名称、描述、Bash/Python 类型、代码、入参 JSON Schema、返回值 JSON Schema 与可选超时。列表中点击「编辑」进入同一套二级编辑表单；编辑页支持确认删除。保存或删除成功后返回工具列表并刷新当前 Host 的目录；操作失败时留在编辑页并保留草稿。显示名称不影响 CLI 调用；调用名以小写字母开头，可含小写字母、数字、下划线和连字符，不能占用内置工具或 `ls/list/help`。
+
+页面编辑和试运行归属于当前 Host。Host 需要支持 `customScriptTools`；读取需要 `daemon.read`，保存、删除、运行需要 `daemon.manage`。旧 Host 可继续查看工具目录。内置工具只读，旧 argv 注册不会被脚本编辑器覆盖。保存立即写入该 Host 的 `$PASEO_HOME/tools.json`，下一次调用生效，无需重启 daemon；并发编辑发生版本冲突时保留已有定义和页面草稿。
+
+入参使用 JSON Schema draft-07 的 object，`properties` 为命名参数，`required` 为必填字段。支持类型、枚举、默认值和本地 `$ref`，拒绝外部引用。stdout 必须是单个符合返回值 Schema 的 JSON 值，日志写到 stderr。Bash/Python 均从 stdin 获取输入 JSON，也可读取 `PASEO_TOOL_INPUT`；代码通过解释器启动，参数不拼接到 shell 命令。
+
+例如保存以下工具定义（也可以直接写入 `tools.json` 的 `tools` 数组）：
+
+```json
+{
+  "id": "order_query",
+  "name": "订单查询",
+  "description": "返回订单号与是否包含详情",
+  "type": "python",
+  "code": "import json,sys\nx=json.load(sys.stdin)\nprint(json.dumps(x))",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "order-id": { "type": "string" },
+      "detail": { "type": "boolean", "default": false }
+    },
+    "required": ["order-id"],
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "properties": {
+      "order-id": { "type": "string" },
+      "detail": { "type": "boolean" }
+    },
+    "required": ["order-id", "detail"]
+  },
+  "timeoutMs": 30000
+}
+```
+
+```bash
+paseo tool order_query --order-id 123 --detail
+paseo tool order_query --order-id=123 --detail=false
+paseo tool order_query --help
+paseo tool --home /path/to/paseo-home order_query --order-id 123
+paseo tool --host 127.0.0.1:6777 order_query --order-id 123
+```
+
+字符串保留原样，数字和整数按 JSON 数值传入，数组/对象传 JSON 字符串；布尔支持裸参数、`true/false` 及 `--no-<name>`。未知、重复、缺值或不符合 Schema 的参数在启动脚本前报错。`--help` 保留用于工具帮助。内部 Agent 也可通过同一 CLI 调用；注册脚本不会自动成为 Agent 原生工具。
+
+页面试运行只执行已保存版本，显示返回值、stdout、stderr、退出码与错误。默认超时 30 秒，可配置 1 秒至 10 分钟，捕获输出上限 1 MiB；超时或输出超限会终止脚本进程组。成功退出 `0`，脚本自身非零退出码保留，配置、参数、输出校验及解释器启动失败返回 `2`。脚本继承执行主机的环境与用户权限；本地 CLI 工作目录沿用当前目录，页面和远程调用默认使用 Host home。
+
+本地 CLI 的 Ctrl-C/SIGTERM 会取消脚本并清理进程组，退出码分别为 130/143。
+可空字符串类型 `["string", "null"]` 可直接传文本；传 `null` 得到 JSON null。
 
 ## 更新目录下所有仓库的 master
 

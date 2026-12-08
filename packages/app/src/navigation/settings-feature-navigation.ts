@@ -42,6 +42,7 @@ export type SettingsView =
   | { kind: "instruction-template"; serverId: string; templateId?: string }
   | { kind: "mcp-server"; serverId: string; mcpServerId?: string }
   | { kind: "skill"; serverId: string; skillId?: string }
+  | { kind: "script-tool"; serverId: string; toolId?: string }
   | { kind: "memory-page"; serverId: string; page: HostMemorySettingsPage }
   | { kind: "resource-sync"; serverId: string; page: HostResourceSyncPage }
   | {
@@ -124,6 +125,8 @@ export function returnFromSettings(view: SettingsView): void {
     parent = buildSettingsHostSectionRoute(view.serverId, "mcp");
   } else if (view.kind === "skill") {
     parent = buildSettingsHostSectionRoute(view.serverId, "skills");
+  } else if (view.kind === "script-tool") {
+    parent = buildSettingsHostSectionRoute(view.serverId, "tools");
   } else if (view.kind === "memory-page" || view.kind === "memory") {
     parent = buildSettingsHostSectionRoute(view.serverId, "memory");
   } else {

@@ -150,6 +150,18 @@ export function buildSkillSettingsRoute(serverId: string, skillId?: string) {
   return `/settings/hosts/${encodeSegment(normalizedServerId)}/skills/${encodeSegment(target)}` as const;
 }
 
+export function buildScriptToolSettingsRoute(serverId: string, toolId?: string) {
+  const normalizedServerId = trimNonEmpty(serverId);
+  if (!normalizedServerId) {
+    throw new Error("buildScriptToolSettingsRoute requires a non-empty serverId");
+  }
+  const base = `/settings/hosts/${encodeSegment(normalizedServerId)}/tools` as const;
+  // Separate paths allow a saved tool named "new" to remain editable.
+  return toolId === undefined
+    ? (`${base}/new` as const)
+    : (`${base}/edit/${encodeSegment(toolId)}` as const);
+}
+
 function assertProjectRouteIds(serverId: string, projectId: string, functionName: string): void {
   if (!serverId.trim() || !projectId.trim()) {
     throw new Error(`${functionName} requires a serverId and projectId`);

@@ -857,6 +857,9 @@ function RootStack() {
       <Stack.Screen name="settings/hosts/[serverId]/instruction-templates/[templateId]" />
       <Stack.Screen name="settings/hosts/[serverId]/mcp-servers/[mcpServerId]" />
       <Stack.Screen name="settings/hosts/[serverId]/skills/[skillId]" />
+      <Stack.Screen name="settings/hosts/[serverId]/tools/index" />
+      <Stack.Screen name="settings/hosts/[serverId]/tools/new" />
+      <Stack.Screen name="settings/hosts/[serverId]/tools/edit/[toolId]" />
       <Stack.Screen name="settings/hosts/[serverId]/memory/[memoryPage]" />
       <Stack.Screen name="settings/hosts/[serverId]/memories/index" />
       <Stack.Screen name="settings/hosts/[serverId]/memories/[memoryId]" />

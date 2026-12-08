@@ -86,6 +86,16 @@ export {
 import { z } from "zod";
 import { CliToolsListRequestSchema, CliToolsListResponseSchema } from "./tools/cli-tool-catalog.js";
 import {
+  CliToolsInspectRequestSchema,
+  CliToolsInspectResponseSchema,
+  CliToolsSaveRequestSchema,
+  CliToolsSaveResponseSchema,
+  CliToolsDeleteRequestSchema,
+  CliToolsDeleteResponseSchema,
+  CliToolsRunRequestSchema,
+  CliToolsRunResponseSchema,
+} from "./tools/custom-script-tools.js";
+import {
   HelperInstallStatusRequestSchema,
   HelperInstallStartRequestSchema,
   HelperInstallSubscribeRequestSchema,
@@ -4368,6 +4378,10 @@ export type SessionInboundSchemaOptions = [
   typeof LoopLogsRequestSchema,
   typeof LoopStopRequestSchema,
   ...typeof ExtensionSessionInboundSchemas,
+  typeof CliToolsInspectRequestSchema,
+  typeof CliToolsSaveRequestSchema,
+  typeof CliToolsDeleteRequestSchema,
+  typeof CliToolsRunRequestSchema,
 ];
 
 export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
@@ -4639,6 +4653,10 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   LoopLogsRequestSchema,
   LoopStopRequestSchema,
   ...ExtensionSessionInboundSchemas,
+  CliToolsInspectRequestSchema,
+  CliToolsSaveRequestSchema,
+  CliToolsDeleteRequestSchema,
+  CliToolsRunRequestSchema,
 ]);
 
 export type SessionInboundMessage = z.infer<typeof SessionInboundMessageSchema>;
@@ -4822,6 +4840,7 @@ export const ServerInfoStatusPayloadSchema = z
     features: z
       .object({
         cliToolCatalog: z.boolean().optional(),
+        customScriptTools: z.boolean().optional(),
         usageAnalytics: z.boolean().optional(),
         // Absence means history-only usage support, never a fabricated live boundary.
         usageLiveAlerts: z.boolean().optional(),
@@ -9322,6 +9341,10 @@ type SessionOutboundSchemaTuple = [
   typeof DaemonUpdateProgressMessageSchema,
   typeof DaemonUpdateResponseSchema,
   ...typeof ExtensionSessionOutboundSchemas,
+  typeof CliToolsInspectResponseSchema,
+  typeof CliToolsSaveResponseSchema,
+  typeof CliToolsDeleteResponseSchema,
+  typeof CliToolsRunResponseSchema,
 ];
 
 // The named interface avoids expanding the full protocol in downstream `.options` exports.
@@ -9623,6 +9646,10 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   DaemonUpdateProgressMessageSchema,
   DaemonUpdateResponseSchema,
   ...ExtensionSessionOutboundSchemas,
+  CliToolsInspectResponseSchema,
+  CliToolsSaveResponseSchema,
+  CliToolsDeleteResponseSchema,
+  CliToolsRunResponseSchema,
 ]);
 
 export type SessionOutboundMessage = z.infer<typeof SessionOutboundMessageSchema>;

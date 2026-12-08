@@ -25,6 +25,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
     case "instruction-template":
     case "mcp-server":
     case "skill":
+    case "script-tool":
       return view.serverId;
     default:
       return null;
@@ -63,6 +64,9 @@ export function getHostSectionAfterHostSwitch(view: SettingsView): HostSectionSl
   }
   if (view.kind === "skill") {
     return "skills";
+  }
+  if (view.kind === "script-tool") {
+    return "tools";
   }
   return null;
 }

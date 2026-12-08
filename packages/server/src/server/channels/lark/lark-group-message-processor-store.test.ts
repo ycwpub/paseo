@@ -67,6 +67,10 @@ describe("Lark group message processor stores", () => {
     const store = await LarkGroupMessageProcessorStore.open(home);
     const created = await store.create(processorInput, "2026-10-13T00:00:00.000Z");
 
+    const payload = JSON.parse(
+      readFileSync(path.join(home, "channels", "lark-group-processors.json"), "utf8"),
+    );
+    expect(payload.processors[0]).not.toHaveProperty("source");
     expect(created).toMatchObject({
       name: "研发群自动答疑",
       realtime: { enabled: true, delaySeconds: 60 },

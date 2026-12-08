@@ -288,7 +288,6 @@ export function buildProcessorInput(input: {
     promptVariables: validateLarkPromptVariables(input.form.promptVariables),
     maxBotDialogueRounds: toInteger(input.form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100),
     autoArchiveAgent: input.form.autoArchiveAgent,
-    source: { kinds: ["human"], senderIds: [] },
     ...validateProcessorRuleFields(input.form),
     target: buildTarget({
       targetSelection: input.form.targetSelection,

@@ -807,6 +807,8 @@ for platform support, settings, and limits.
 
 ### Lark Agent settings, automatic reply limits and original messages
 
+群消息处理器的发送者范围统一使用用户/群黑白名单，移除独立消息来源开关及发送人 ID 字段；
+当前机器人自身消息始终排除，实时监听和定时扫描使用相同规则。
 群消息处理器支持 AI / Bash 类型，旧配置缺省按 AI 执行。Bash 在所选 Project 目录执行，
 保存脚本原文，变量在执行前替换为完整 Bash 字符串字面量，不二次展开。
 按最终退出码判定结果，空输出且退出码 0 仍成功；任务保存 stdout、stderr、退出码，

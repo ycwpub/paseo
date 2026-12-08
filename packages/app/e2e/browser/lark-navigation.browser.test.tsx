@@ -85,7 +85,6 @@ const processor = {
   scan: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 1 },
   context: { previousMessageCount: 0, followingMessageCount: 0 },
   replyPrompt: "处理消息",
-  source: { kinds: ["human"], senderIds: [] },
   autoArchiveAgent: true,
   target: { kind: "workspace", cwd: null, workspaceId: "configured-workspace" },
   createdAt: "2026-12-06T00:00:00Z",

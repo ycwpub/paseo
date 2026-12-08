@@ -7,7 +7,6 @@ import type {
   LarkDirectoryChat,
   LarkDirectoryUser,
   LarkGroupMessageProcessor,
-  LarkGroupMessageProcessorSenderKind,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -55,27 +54,6 @@ import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { LarkGroupMessageProcessorProcessingFields } from "./lark-group-message-processor-processing-fields";
-
-const sourceKindOptions: {
-  value: LarkGroupMessageProcessorSenderKind;
-  label: string;
-  description: string;
-}[] = [
-  { value: "human", label: "真人", description: "飞书用户消息" },
-  { value: "bot", label: "机器人", description: "bot 类型发送者" },
-  { value: "app", label: "应用", description: "app 类型发送者（报警机器人等）" },
-];
-
-function parseSenderIds(value: string): string[] {
-  return [
-    ...new Set(
-      value
-        .split(/[\n,，]/)
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0),
-    ),
-  ];
-}
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -161,27 +139,6 @@ function ProcessorSwitchRow({
   );
 }
 
-function ProcessorSourceKindSwitch({
-  option,
-  selected,
-  onToggle,
-}: {
-  option: (typeof sourceKindOptions)[number];
-  selected: boolean;
-  onToggle: (kind: LarkGroupMessageProcessorSenderKind) => void;
-}) {
-  const onValueChange = useCallback(() => onToggle(option.value), [onToggle, option.value]);
-  return (
-    <View style={styles.switchRow}>
-      <View style={styles.sourceKindLabel}>
-        <Text style={settingsStyles.rowTitle}>{option.label}</Text>
-        <Text style={settingsStyles.rowHint}>{option.description}</Text>
-      </View>
-      <Switch value={selected} onValueChange={onValueChange} />
-    </View>
-  );
-}
-
 export function LarkGroupMessageProcessorEditor({
   serverId,
   bots,
@@ -210,12 +167,6 @@ export function LarkGroupMessageProcessorEditor({
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const { projects } = useProjects();
   const [form, setForm] = useState(() => formFromProcessor(processor, bots));
-  const [sourceKinds, setSourceKinds] = useState<LarkGroupMessageProcessorSenderKind[]>(
-    () => processor?.source?.kinds ?? ["human"],
-  );
-  const [senderIdsText, setSenderIdsText] = useState(() =>
-    (processor?.source?.senderIds ?? []).join(", "),
-  );
   const updatePromptSettings = useCallback((settings: LarkPromptSettings) => {
     setForm((current) => ({ ...current, ...settings }));
   }, []);
@@ -349,22 +300,11 @@ export function LarkGroupMessageProcessorEditor({
     (value: boolean) => updateBoolean("autoArchiveAgent", value),
     [updateBoolean],
   );
-  const toggleSourceKind = useCallback((kind: LarkGroupMessageProcessorSenderKind) => {
-    setSourceKinds((current) =>
-      current.includes(kind) ? current.filter((entry) => entry !== kind) : [...current, kind],
-    );
-  }, []);
   const save = useCallback(async () => {
     let createdProjectId: string | null = null;
     try {
       setError(null);
       assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
-      if (sourceKinds.length === 0) throw new Error("请至少选择一种消息来源类型");
-      const senderIds = parseSenderIds(senderIdsText);
-      if (senderIds.length > 200) throw new Error("发送人 ID 数量不能超过 200 个");
-      if (senderIds.some((id) => id.length > 200)) {
-        throw new Error("发送人 ID 长度不能超过 200 个字符");
-      }
       const validated = validateProcessorForm(form, projectMode, supportsBash);
       const selectedProjectId =
         findLarkProjectIdByCwd(projects, serverId, form.cwd) ??
@@ -388,16 +328,13 @@ export function LarkGroupMessageProcessorEditor({
       const resolvedCwd = createdProject?.cwd ?? form.cwd.trim();
       const resolvedProjectId = createdProject?.projectId ?? selectedProjectId;
       createdProjectId = createdProject?.projectId ?? null;
-      const input = {
-        ...buildProcessorInput({
-          form,
-          scan: validated.scan,
-          context: validated.context,
-          cwd: resolvedCwd,
-          projectId: resolvedProjectId,
-        }),
-        source: { kinds: sourceKinds, senderIds },
-      };
+      const input = buildProcessorInput({
+        form,
+        scan: validated.scan,
+        context: validated.context,
+        cwd: resolvedCwd,
+        projectId: resolvedProjectId,
+      });
       if (processor) await processors.update(processor.id, input);
       else await processors.create(input);
       onSaved();
@@ -421,10 +358,8 @@ export function LarkGroupMessageProcessorEditor({
     projectMode,
     projects,
     removeProject,
-    senderIdsText,
     serverId,
     setHasHydratedWorkspaces,
-    sourceKinds,
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
     supportsBash,
@@ -583,21 +518,6 @@ export function LarkGroupMessageProcessorEditor({
             keyboardType="number-pad"
           />
         </View>
-        <Text style={settingsStyles.rowTitle}>消息来源</Text>
-        <Text style={settingsStyles.rowHint}>
-          选择处理器要接听的发送者类型，默认仅真人；机器人自身的消息始终被排除。
-        </Text>
-        {sourceKindOptions.map((option) => (
-          <ProcessorSourceKindSwitch
-            key={option.value}
-            option={option}
-            selected={sourceKinds.includes(option.value)}
-            onToggle={toggleSourceKind}
-          />
-        ))}
-        <Field label="发送人 ID（可选，逗号分隔）">
-          <FormTextInput value={senderIdsText} onChangeText={setSenderIdsText} />
-        </Field>
         <LarkGroupMessageProcessorRulesFields
           fields={form}
           appId={selectedBotAppId}
@@ -641,6 +561,5 @@ export function LarkGroupMessageProcessorEditor({
 const styles = StyleSheet.create((theme) => ({
   content: { gap: theme.spacing[3] },
   switchRow: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
-  sourceKindLabel: { flexShrink: 1 },
   inlineFields: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[3] },
 }));

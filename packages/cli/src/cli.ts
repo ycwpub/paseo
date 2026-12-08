@@ -8,10 +8,16 @@ import { createProjectCommand } from "./commands/project/index.js";
 import { createScheduleCommand } from "./commands/schedule/index.js";
 import { createSubstituteCommand } from "./commands/substitute/index.js";
 import { createLarkHistoryCommand } from "./commands/lark/history.js";
+import { createLarkDispatchCommand } from "./commands/lark/dispatch.js";
+import { createLarkLaneCommand } from "./commands/lark/lane.js";
+import { createWecomCommand } from "./commands/wecom/wecom.js";
 import { createWorkflowCommand } from "./commands/workflow/index.js";
 import { createSpeechCommand } from "./commands/speech/index.js";
 import { createScriptCommand } from "./commands/script/index.js";
 import { createTerminalCommand } from "./commands/terminal/index.js";
+import { createExternalSessionCommand } from "./commands/external-session.js";
+import { createExecutionProfileCommand } from "./commands/execution-profile.js";
+import { createModelApiCommand } from "./commands/model-api.js";
 import { createToolCommand } from "./commands/tool/index.js";
 import { createWorktreeCommand } from "./commands/worktree/index.js";
 import { createWorkspaceCommand } from "./commands/workspace/index.js";
@@ -182,6 +188,9 @@ export function createCli(): Command {
 
   // Terminal commands
   program.addCommand(createTerminalCommand());
+  program.addCommand(createExternalSessionCommand());
+  program.addCommand(createExecutionProfileCommand());
+  program.addCommand(createModelApiCommand());
 
   // Workspace script commands
   program.addCommand(createScriptCommand());
@@ -190,7 +199,11 @@ export function createCli(): Command {
   // Schedule commands
   program.addCommand(createScheduleCommand());
   program.addCommand(createSubstituteCommand());
-  program.addCommand(createLarkHistoryCommand());
+  const larkCommand = createLarkHistoryCommand();
+  larkCommand.addCommand(createLarkDispatchCommand());
+  larkCommand.addCommand(createLarkLaneCommand());
+  program.addCommand(larkCommand);
+  program.addCommand(createWecomCommand());
 
   // Workflow script commands
   program.addCommand(createWorkflowCommand());

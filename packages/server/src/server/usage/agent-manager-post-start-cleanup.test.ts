@@ -21,6 +21,46 @@ import { createAgentInvocationAccounting } from "./agent-invocation-accounting.j
 
 const isTurnStart = (request: Record<string, unknown>) => request.method === "turn/start";
 
+function installFixtureAccounting(session: CodexAppServerAgentSession): void {
+  const subscribe = session.subscribe.bind(session);
+  let sequence = 0;
+  vi.spyOn(session, "subscribe").mockImplementation((callback) =>
+    subscribe((event) => {
+      if (event.type !== "usage_updated" || !event.turnId) {
+        callback(event);
+        return;
+      }
+      const turnId = event.turnId;
+      const ordinal = ++sequence;
+      // This fixture's tokenUsage.last is explicitly a per-turn cumulative snapshot.
+      callback({
+        ...event,
+        accountingUsageKind: undefined,
+        accountingSample: {
+          turnId,
+          observations: [
+            ...(event.usage.inputTokens === undefined
+              ? []
+              : [{ field: "inputTokens" as const, value: event.usage.inputTokens }]),
+            ...(event.usage.outputTokens === undefined
+              ? []
+              : [{ field: "outputTokens" as const, value: event.usage.outputTokens }]),
+          ].map(({ field, value }) => ({
+            field,
+            value,
+            source: "fixture.tokenUsage.last",
+            sequence: ordinal,
+            basis: "invocation-cumulative",
+            scopeId: turnId,
+            generation: { id: "fixture", ordinal: 1 },
+            coverage: "complete",
+          })),
+        },
+      });
+    }),
+  );
+}
+
 function expectProviderSettlement(
   appServer: FakeCodexAppServer,
   terminalEvents: readonly string[],
@@ -93,6 +133,7 @@ describe("post-start invocation accounting failure", () => {
           context?.agentId,
         );
         await session.connect();
+        installFixtureAccounting(session);
         return session;
       }
       override async resumeSession(

@@ -177,6 +177,12 @@ export class VoiceSession {
   private readonly dictationStreamManager: DictationStreamManager;
   private readonly resolveVoiceTurnDetection: () => TurnDetectionProvider | null;
   private voiceTurnController: VoiceTurnController | null = null;
+  private voiceModeTransition = Promise.resolve();
+  private voiceModeTransitionOutcome = Promise.resolve();
+  private readonly pendingVoiceModeTransitions = new Set<Promise<void>>();
+  private voiceModeGeneration = 0;
+  private closing = false;
+  private cleanupPromise: Promise<void> | null = null;
   private voiceInputChunkCount = 0;
   private voiceInputBytes = 0;
   private voiceInputWindowStartedAt = Date.now();
@@ -247,10 +253,16 @@ export class VoiceSession {
     audioBase64: string;
     format: string;
   }): Promise<void> {
+    if (this.closing) {
+      return Promise.resolve();
+    }
     return this.dictationStreamManager.handleChunk(params);
   }
 
   handleDictationFinish(dictationId: string, finalSeq: number): Promise<void> {
+    if (this.closing) {
+      return Promise.resolve();
+    }
     return this.dictationStreamManager.handleFinish(dictationId, finalSeq);
   }
 
@@ -261,6 +273,9 @@ export class VoiceSession {
   async handleDictationStreamStart(
     msg: Extract<SessionInboundMessage, { type: "dictation_stream_start" }>,
   ): Promise<void> {
+    if (this.closing) {
+      return;
+    }
     const unavailable = this.resolveVoiceFeatureUnavailableContext("dictation");
     if (unavailable) {
       this.emit({
@@ -336,14 +351,54 @@ export class VoiceSession {
   /**
    * Handle voice mode toggle
    */
-  async handleSetVoiceMode(enabled: boolean, agentId?: string, requestId?: string): Promise<void> {
+  handleSetVoiceMode(enabled: boolean, agentId?: string, requestId?: string): Promise<void> {
+    if (this.closing) {
+      return this.setVoiceMode(enabled, agentId, requestId, this.voiceModeGeneration);
+    }
+    if (!enabled) {
+      this.voiceModeGeneration += 1;
+      void this.voiceTurnController?.stop().catch((error) => {
+        this.sessionLogger.error({ err: error }, "Voice turn controller stop failed");
+      });
+    }
+    const generation = this.voiceModeGeneration;
+    const transition = this.voiceModeTransition.then(() =>
+      this.setVoiceMode(enabled, agentId, requestId, generation),
+    );
+    this.pendingVoiceModeTransitions.add(transition);
+    const settled = () => {
+      this.pendingVoiceModeTransitions.delete(transition);
+      // A later successful transition replaces an old failure, but closing freezes outcomes.
+      if (!this.closing) this.voiceModeTransitionOutcome = transition;
+    };
+    this.voiceModeTransition = transition.then(settled, settled);
+    return transition;
+  }
+
+  private assertVoiceEnableCurrent(generation: number): void {
+    if (this.closing || generation !== this.voiceModeGeneration) {
+      throw new Error("Voice mode enable was cancelled");
+    }
+  }
+
+  private async setVoiceMode(
+    enabled: boolean,
+    agentId: string | undefined,
+    requestId: string | undefined,
+    generation: number,
+  ): Promise<void> {
     const startedAt = Date.now();
+    let rollbackEnable = false;
     try {
+      if (this.closing) {
+        throw new Error("Voice session is closing");
+      }
       this.sessionLogger.info(
         { enabled, requestedAgentId: agentId ?? null, requestId: requestId ?? null },
         "set_voice_mode started",
       );
       if (enabled) {
+        this.assertVoiceEnableCurrent(generation);
         const unavailable = this.resolveVoiceFeatureUnavailableContext("voice_mode");
         if (unavailable) {
           throw new VoiceFeatureUnavailableError(unavailable);
@@ -365,6 +420,8 @@ export class VoiceSession {
             "set_voice_mode disabling previous active voice agent",
           );
           await this.disableVoiceModeForActiveAgent(true);
+          this.isVoiceMode = false;
+          this.assertVoiceEnableCurrent(generation);
         }
 
         if (!this.isVoiceMode || this.voiceModeAgentId !== normalizedAgentId) {
@@ -372,8 +429,13 @@ export class VoiceSession {
             { agentId: normalizedAgentId, elapsedMs: Date.now() - startedAt },
             "set_voice_mode enabling voice for agent",
           );
-          const refreshedAgentId = await this.enableVoiceModeForAgent(normalizedAgentId);
+          rollbackEnable = true;
+          const refreshedAgentId = await this.enableVoiceModeForAgent(
+            normalizedAgentId,
+            generation,
+          );
           this.voiceModeAgentId = refreshedAgentId;
+          this.assertVoiceEnableCurrent(generation);
           this.sessionLogger.info(
             { agentId: refreshedAgentId, elapsedMs: Date.now() - startedAt },
             "set_voice_mode agent enable complete",
@@ -385,6 +447,7 @@ export class VoiceSession {
           "set_voice_mode starting voice turn controller",
         );
         await this.startVoiceTurnController();
+        this.assertVoiceEnableCurrent(generation);
         this.sessionLogger.info(
           { agentId: this.voiceModeAgentId, elapsedMs: Date.now() - startedAt },
           "set_voice_mode voice turn controller started",
@@ -418,6 +481,9 @@ export class VoiceSession {
       );
       await this.disableVoiceModeForActiveAgent(true);
       this.isVoiceMode = false;
+      if (this.closing) {
+        throw new Error("Voice session is closing");
+      }
       this.sessionLogger.info({ elapsedMs: Date.now() - startedAt }, "Voice mode disabled");
       if (requestId) {
         this.emit({
@@ -432,6 +498,10 @@ export class VoiceSession {
         });
       }
     } catch (error) {
+      if (rollbackEnable) {
+        await this.disableVoiceModeForActiveAgent(true);
+        this.isVoiceMode = false;
+      }
       const errorMessage = error instanceof Error ? error.message : "Failed to set voice mode";
       const unavailable = this.getVoiceFeatureUnavailableResponseMetadata(error);
       this.sessionLogger.error(
@@ -469,16 +539,18 @@ export class VoiceSession {
     return parsed.data;
   }
 
-  private async enableVoiceModeForAgent(agentId: string): Promise<string> {
+  private async enableVoiceModeForAgent(agentId: string, generation: number): Promise<string> {
     const startedAt = Date.now();
     this.sessionLogger.info({ agentId }, "enableVoiceModeForAgent.ensureAgentLoaded.start");
     const existing = await this.host.loadAgent(agentId);
+    this.assertVoiceEnableCurrent(generation);
     this.sessionLogger.info(
       { agentId, elapsedMs: Date.now() - startedAt },
       "enableVoiceModeForAgent.ensureAgentLoaded.done",
     );
 
     this.registerVoiceBridgeForAgent(agentId);
+    this.voiceModeAgentId = agentId;
 
     const baseConfig: VoiceModeBaseConfig = {
       systemPrompt: stripVoiceModeSystemPrompt(existing.config.systemPrompt),
@@ -538,6 +610,9 @@ export class VoiceSession {
   }
 
   private handleDictationManagerMessage(msg: DictationStreamOutboundMessage): void {
+    if (this.closing) {
+      return;
+    }
     this.emit(msg as unknown as SessionOutboundMessage);
   }
 
@@ -636,8 +711,8 @@ export class VoiceSession {
     });
 
     this.sessionLogger.info("startVoiceTurnController connecting controller");
-    await controller.start();
     this.voiceTurnController = controller;
+    await controller.start();
     this.sessionLogger.info("startVoiceTurnController connected");
   }
 
@@ -647,8 +722,13 @@ export class VoiceSession {
     }
 
     const controller = this.voiceTurnController;
-    this.voiceTurnController = null;
-    await controller.stop();
+    try {
+      await controller.stop();
+    } finally {
+      if (this.voiceTurnController === controller) {
+        this.voiceTurnController = null;
+      }
+    }
   }
 
   private handleVoiceSpeechStopped(): void {
@@ -1292,18 +1372,39 @@ export class VoiceSession {
   /**
    * Tear down all voice resources.
    */
-  async cleanup(): Promise<void> {
+  cleanup(): Promise<void> {
+    if (this.cleanupPromise) {
+      return this.cleanupPromise;
+    }
+    this.closing = true;
+    this.voiceModeGeneration += 1;
+    this.isVoiceMode = false;
     this.abortController.abort();
     this.clearBufferTimeout();
     this.pendingAudioSegments = [];
     this.audioBuffer = null;
-    await this.stopVoiceTurnController();
-
-    this.ttsManager.cleanup();
-    this.sttManager.cleanup();
-    this.dictationStreamManager.cleanupAll();
-
-    await this.disableVoiceModeForActiveAgent(true);
-    this.isVoiceMode = false;
+    const dictationCleanup = this.dictationStreamManager.cleanupAll();
+    const stopping = this.stopVoiceTurnController();
+    const transitions = [this.voiceModeTransitionOutcome, ...this.pendingVoiceModeTransitions];
+    this.cleanupPromise = (async () => {
+      const errors: unknown[] = [];
+      const settled = await Promise.allSettled([stopping, ...transitions, dictationCleanup]);
+      for (const result of settled) {
+        if (result.status === "rejected") errors.push(result.reason);
+      }
+      const cleanup = async (operation: () => void | Promise<void>) => {
+        try {
+          await operation();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+      await cleanup(() => this.ttsManager.cleanup());
+      await cleanup(() => this.sttManager.cleanup());
+      await cleanup(() => this.disableVoiceModeForActiveAgent(true));
+      this.isVoiceMode = false;
+      if (errors.length) throw errors[0];
+    })();
+    return this.cleanupPromise;
   }
 }

@@ -8,6 +8,8 @@ interface WaitAgent {
   pendingForegroundTurn?: Pick<PendingForegroundRun, "token" | "started" | "settled">;
   pendingPermissions: ReadonlyMap<string, AgentPermissionRequest>;
   waitState?: AgentWaitState | null;
+  providerWait?: { subtype: NonNullable<AgentWaitState["subtype"]>; code?: string };
+  runLiveness?: import("@getpaseo/protocol/agent-wait-state").AgentRunLiveness | null;
 }
 interface TrackedWait {
   turnId: string | null;
@@ -19,6 +21,7 @@ interface TrackedWait {
 interface WaitEvent {
   type: string;
   turnId?: string;
+  livenessEligible?: boolean;
   item?: { type: string; callId?: string; name?: string; status?: string };
 }
 function passiveWaitReason(agent: WaitAgent): "provider" | "queue" | null {
@@ -35,6 +38,17 @@ function passiveWaitReason(agent: WaitAgent): "provider" | "queue" | null {
     default:
       return null;
   }
+}
+function waitEvidence(
+  agent: WaitAgent,
+  reason: AgentWaitState["reason"],
+  request: AgentPermissionRequest | undefined,
+  tool: [string, string] | undefined,
+  detail: string | undefined,
+): { key: string; subtype: AgentWaitState["subtype"] } {
+  const subtype = reason === "provider" ? agent.providerWait?.subtype : undefined;
+  const key = `${reason}:${request?.id ?? tool?.[0] ?? ""}:${detail ?? ""}:${subtype ?? ""}:${subtype ? (agent.providerWait?.code ?? "") : ""}`;
+  return { key, subtype };
 }
 export class AgentWaitTracker {
   private readonly states = new WeakMap<WaitAgent, TrackedWait>();
@@ -70,11 +84,12 @@ export class AgentWaitTracker {
     if (request) reason = request.kind === "question" ? "question" : "permission";
     else if (tool) reason = "tool";
     const detail = request ? request.title || request.name : tool?.[1];
-    const key = `${reason}:${request?.id ?? tool?.[0] ?? ""}:${detail ?? ""}`;
+    const { key, subtype } = waitEvidence(agent, reason, request, tool, detail);
     if (state.key !== key) {
       state.key = key;
       state.value = {
         reason,
+        ...(subtype ? { subtype } : {}),
         ...(detail ? { detail: detail.slice(0, 160) } : {}),
         since: new Date(now).toISOString(),
       };
@@ -83,6 +98,7 @@ export class AgentWaitTracker {
   }
 
   event(agent: WaitAgent, event: WaitEvent, now = Date.now()): void {
+    if (event.livenessEligible === false) return;
     if ("turnId" in event && event.turnId && event.turnId !== agent.activeTurnId) return;
     if (agent.lifecycle !== "running") return;
     const state = this.state(agent);
@@ -104,23 +120,25 @@ export class AgentWaitTracker {
 }
 
 const tracker = new AgentWaitTracker();
-export function syncAgentWaitState(agent: WaitAgent): void {
-  agent.waitState = tracker.sync(agent);
+export function syncAgentWaitState(agent: WaitAgent, now?: number): void {
+  agent.waitState = tracker.sync(agent, now);
 }
 export function updateAgentWaitEvent(
   agent: WaitAgent,
   event: WaitEvent,
   fromHistory = false,
+  now?: number,
 ): boolean {
   if (
     fromHistory ||
+    event.livenessEligible === false ||
     event.type === "turn_completed" ||
     event.type === "turn_failed" ||
     event.type === "turn_canceled"
   )
     return false;
-  tracker.event(agent, event);
-  const next = tracker.sync(agent);
+  tracker.event(agent, event, now);
+  const next = tracker.sync(agent, now);
   if (agent.waitState === next) return false;
   agent.waitState = next;
   return true;
@@ -131,7 +149,11 @@ export function clearCanceledAgentWait(agent: WaitAgent): void {
 }
 export function enrichAgentWaitPayload<T extends { id: string }>(
   payload: T,
-  agent: Pick<WaitAgent, "waitState"> | null,
-): T & { waitState: AgentWaitState | null } {
-  return { ...payload, waitState: agent?.waitState ?? null };
+  agent: Pick<WaitAgent, "waitState" | "runLiveness"> | null,
+): T & { waitState: AgentWaitState | null; runLiveness?: WaitAgent["runLiveness"] } {
+  return {
+    ...payload,
+    waitState: agent?.waitState ?? null,
+    ...(agent?.runLiveness !== undefined ? { runLiveness: agent.runLiveness } : {}),
+  };
 }

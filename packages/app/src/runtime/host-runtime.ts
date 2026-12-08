@@ -62,6 +62,10 @@ import {
 import { mountBrowserAutomationDaemonClientHandler } from "@/desktop/browser/automation/handler";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
 import { dispatchComposerAgentMessage, sendQueuedComposerMessageNow } from "@/composer/actions";
+import {
+  composerMigrationLedger,
+  isQueuedMessageDaemonOwned,
+} from "@/composer/daemon-queue-enqueue";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
 import { encodeImages } from "@/utils/encode-images";
@@ -2279,6 +2283,12 @@ export class HostRuntimeStore {
     if (!client || !queue?.length || session.initializingAgents.get(agentId) === true) {
       return;
     }
+    // Capability is checked once at the owning host entry: a daemon-queue-capable
+    // host owns delivery, so never silently fall back to local auto-drain (even
+    // when disconnected). Unsupported hosts keep the legacy local semantics.
+    if (client.supportsDaemonQueuedInput()) {
+      return;
+    }
     if (shouldDeferQueuedMessage(queue)) {
       return;
     }
@@ -2292,7 +2302,13 @@ export class HostRuntimeStore {
           useSessionStore.getState().sessions[serverId]?.queuedMessages.get(queuedAgentId) ?? [],
         write: (update) => useSessionStore.getState().setQueuedMessages(serverId, update),
       },
-      submitMessage: async ({ text, attachments }) => {
+      submitMessage: async ({
+        text,
+        attachments,
+        messageId,
+        selectedMcpServerIds,
+        selectedSkillIds,
+      }) => {
         const supportsForgeAttachments =
           useSessionStore.getState().sessions[serverId]?.serverInfo?.features?.forgeSearch === true;
         await dispatchComposerAgentMessage({
@@ -2305,8 +2321,13 @@ export class HostRuntimeStore {
           }),
           encodeImages,
           submission: createMessageSubmissionWriter(serverId),
+          ...(messageId ? { clientMessageId: messageId } : {}),
+          ...(selectedMcpServerIds !== undefined ? { selectedMcpServerIds } : {}),
+          ...(selectedSkillIds !== undefined ? { selectedSkillIds } : {}),
         });
       },
+      isExcludedFromLocalDispatch: (message) =>
+        isQueuedMessageDaemonOwned(composerMigrationLedger, message.id),
     })
       .then((result) => {
         if (result.status === "failed") {

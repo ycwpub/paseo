@@ -13,7 +13,7 @@ import type { LarkSendMessageInput } from "./lark-transport-types.js";
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-function harness() {
+function harness(answers = false) {
   const home = mkdtempSync(path.join(tmpdir(), "lark-bridge-"));
   dirs.push(home);
   let current: LarkInvocationContext = Object.freeze({
@@ -57,6 +57,7 @@ function harness() {
   const onCancelled = vi.fn();
   const bridge = new LarkChannelTransport({
     paseoHome: home,
+    answersPath: answers ? path.join(home, "answers.json") : undefined,
     adapter: adapter as unknown as LarkChannelClientAdapter,
     agentManager: manager as unknown as AgentManager,
     logger: pino({ level: "silent" }),
@@ -257,7 +258,12 @@ describe("Lark channel transport lifecycle", () => {
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("draft");
     expect(await h.bridge.complete("agent", "final")).toMatchObject({ messageId: "owned" });
-    expect(h.adapter.patchCard).toHaveBeenLastCalledWith(h.config, "owned", expect.anything());
+    expect(h.adapter.patchCard).toHaveBeenLastCalledWith(
+      h.config,
+      "owned",
+      expect.anything(),
+      expect.any(AbortSignal),
+    );
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     await h.bridge.close();
   });
@@ -281,6 +287,41 @@ describe("Lark channel transport lifecycle", () => {
     expect(await h.bridge.complete("agent", text)).toMatchObject({ messageId: "owned" });
     expect(h.adapter.deleteMessage).toHaveBeenCalledTimes(1);
     expect(h.adapter.sendMessage.mock.calls.length).toBeGreaterThan(2);
+    await h.bridge.close();
+  });
+
+  it("publishes one evaluation carrier and one voice summary after the last split chunk of a long answer", async () => {
+    const h = harness(true);
+    h.bridge.register(h.context(), "root", "sender", (text) => text);
+    await h.bridge.handleAgentEvent({
+      type: "agent_stream",
+      agentId: "agent",
+      event: { type: "turn_started", provider: "claude", turnId: "turn" },
+    });
+    let sends = 0;
+    h.adapter.sendMessage.mockImplementation(async () => {
+      sends += 1;
+      return { messageId: `chunk-${sends}`, threadId: "thread" };
+    });
+    const evaluate = vi.spyOn(h.bridge.conversation, "publishAnswerEvaluation");
+    const summarize = vi
+      .spyOn(h.bridge.conversation, "publishVoiceSummary")
+      .mockResolvedValue(null);
+    const text = "a".repeat(40_000);
+    const result = await h.bridge.complete("agent", text);
+    expect(result?.messageId).toBe("chunk-1");
+    expect(evaluate).toHaveBeenCalledTimes(1);
+    expect(evaluate.mock.calls[0]?.[1]).toMatchObject({
+      agentId: "agent",
+      invocationId: "invocation",
+      turnId: "turn",
+      delivery: { messageId: `chunk-${sends}`, cardId: null, threadId: "thread" },
+    });
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(summarize.mock.calls[0]?.[1]).toMatchObject({
+      expiresAt: h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")
+        ?.policySnapshot.larkVoiceExpiresAt,
+    });
     await h.bridge.close();
   });
 

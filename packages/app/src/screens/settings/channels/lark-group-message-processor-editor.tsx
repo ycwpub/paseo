@@ -7,6 +7,7 @@ import type {
   LarkGroupMessageProcessor,
   LarkGroupMessageProcessorCreateInput,
   LarkGroupMessageProcessorFilter,
+  LarkGroupMessageProcessorSenderKind,
 } from "@getpaseo/protocol/messages";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Button } from "@/components/ui/button";
@@ -58,6 +59,8 @@ interface ProcessorForm {
   model: string;
   targetSelection: string;
   filters: LarkGroupMessageProcessorFilter[];
+  sourceKinds: LarkGroupMessageProcessorSenderKind[];
+  senderIdsText: string;
 }
 
 type TextFormField =
@@ -73,6 +76,7 @@ type TextFormField =
   | "cwd"
   | "provider"
   | "model"
+  | "senderIdsText"
   | "targetSelection";
 
 type BooleanFormField = "enabled" | "realtimeEnabled" | "scanEnabled" | "autoArchiveAgent";
@@ -103,6 +107,16 @@ const textOperatorOptions: SelectFieldOption<"equals" | "contains" | "regex">[] 
   { id: "equals", value: "equals", label: "精确匹配", description: "完全相同" },
   { id: "contains", value: "contains", label: "包含", description: "包含文本" },
   { id: "regex", value: "regex", label: "正则", description: "正则表达式" },
+];
+
+const sourceKindOptions: {
+  value: LarkGroupMessageProcessorSenderKind;
+  label: string;
+  description: string;
+}[] = [
+  { value: "human", label: "真人", description: "飞书用户消息" },
+  { value: "bot", label: "机器人", description: "bot 类型发送者" },
+  { value: "app", label: "应用", description: "app 类型发送者（报警机器人等）" },
 ];
 
 function toInteger(value: string, label: string, min: number, max: number): number {
@@ -150,6 +164,8 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     autoArchiveAgent: true,
     ...targetFormValues(target),
     filters: [],
+    sourceKinds: ["human"],
+    senderIdsText: "",
   };
 }
 
@@ -174,6 +190,8 @@ function storedProcessorForm(
     autoArchiveAgent: processor.autoArchiveAgent,
     ...targetFormValues(target),
     filters: processor.filters,
+    sourceKinds: processor.source?.kinds ?? ["human"],
+    senderIdsText: (processor.source?.senderIds ?? []).join(", "),
   };
 }
 
@@ -275,18 +293,36 @@ function buildTarget(input: {
   return { kind: "workspace", ...shared };
 }
 
+function parseSenderIds(value: string): string[] {
+  return [
+    ...new Set(
+      value
+        .split(/[\n,，]/)
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0),
+    ),
+  ];
+}
+
 function validateProcessorForm(
   form: ProcessorForm,
   projectMode: LarkProjectBindingMode,
 ): {
   scan: LarkGroupMessageProcessorCreateInput["scan"];
   context: LarkGroupMessageProcessorCreateInput["context"];
+  source: LarkGroupMessageProcessorCreateInput["source"];
 } {
   if (!form.name.trim()) throw new Error("请输入处理器名称");
   if (!form.botId) throw new Error("请选择飞书机器人");
   if (!form.provider.trim()) throw new Error("请选择模型提供方");
   if (projectMode === "existing" && !form.cwd.trim()) {
     throw new Error("请选择已有 Project");
+  }
+  if (form.sourceKinds.length === 0) throw new Error("请至少选择一种消息来源类型");
+  const senderIds = parseSenderIds(form.senderIdsText);
+  if (senderIds.length > 200) throw new Error("发送人 ID 数量不能超过 200 个");
+  if (senderIds.some((id) => id.length > 200)) {
+    throw new Error("发送人 ID 长度不能超过 200 个字符");
   }
   const scan = {
     enabled: form.scanEnabled,
@@ -303,6 +339,7 @@ function validateProcessorForm(
       previousMessageCount: toInteger(form.previousMessageCount, "前文消息数量", 0, 100),
       followingMessageCount: toInteger(form.followingMessageCount, "后文消息数量", 0, 100),
     },
+    source: { kinds: form.sourceKinds, senderIds },
   };
 }
 
@@ -310,6 +347,7 @@ function buildProcessorInput(input: {
   form: ProcessorForm;
   scan: LarkGroupMessageProcessorCreateInput["scan"];
   context: LarkGroupMessageProcessorCreateInput["context"];
+  source: LarkGroupMessageProcessorCreateInput["source"];
   cwd: string;
   projectId: string | null;
 }): LarkGroupMessageProcessorCreateInput {
@@ -324,6 +362,7 @@ function buildProcessorInput(input: {
     scan: input.scan,
     context: input.context,
     filters: input.form.filters.filter((filter) => filter.value.trim()),
+    source: input.source,
     aiFilterPrompt: input.form.aiFilterPrompt.trim(),
     replyPrompt: input.form.replyPrompt.trim(),
     autoArchiveAgent: input.form.autoArchiveAgent,
@@ -381,6 +420,27 @@ function ProcessorSwitchRow({
     <View style={styles.switchRow}>
       <Text style={settingsStyles.rowTitle}>{label}</Text>
       <Switch value={value} onValueChange={onValueChange} />
+    </View>
+  );
+}
+
+function ProcessorSourceKindSwitch({
+  option,
+  selected,
+  onToggle,
+}: {
+  option: (typeof sourceKindOptions)[number];
+  selected: boolean;
+  onToggle: (kind: LarkGroupMessageProcessorSenderKind) => void;
+}) {
+  const onValueChange = useCallback(() => onToggle(option.value), [onToggle, option.value]);
+  return (
+    <View style={styles.switchRow}>
+      <View style={styles.sourceKindLabel}>
+        <Text style={settingsStyles.rowTitle}>{option.label}</Text>
+        <Text style={settingsStyles.rowHint}>{option.description}</Text>
+      </View>
+      <Switch value={selected} onValueChange={onValueChange} />
     </View>
   );
 }
@@ -600,6 +660,14 @@ export function LarkGroupMessageProcessorEditor({
     }));
   }, []);
   const updateModel = useCallback((model: string) => updateText("model", model), [updateText]);
+  const toggleSourceKind = useCallback((kind: LarkGroupMessageProcessorSenderKind) => {
+    setForm((current) => {
+      const kinds = current.sourceKinds.includes(kind)
+        ? current.sourceKinds.filter((entry) => entry !== kind)
+        : [...current.sourceKinds, kind];
+      return { ...current, sourceKinds: kinds };
+    });
+  }, []);
   const save = useCallback(async () => {
     let createdProjectId: string | null = null;
     try {
@@ -631,6 +699,7 @@ export function LarkGroupMessageProcessorEditor({
         form,
         scan: validated.scan,
         context: validated.context,
+        source: validated.source,
         cwd: resolvedCwd,
         projectId: resolvedProjectId,
       });
@@ -791,6 +860,24 @@ export function LarkGroupMessageProcessorEditor({
             keyboardType="number-pad"
           />
         </View>
+        <Text style={settingsStyles.rowTitle}>消息来源</Text>
+        <Text style={settingsStyles.rowHint}>
+          选择处理器要接听的发送者类型，默认仅真人；机器人自身的消息始终被排除。
+        </Text>
+        {sourceKindOptions.map((option) => (
+          <ProcessorSourceKindSwitch
+            key={option.value}
+            option={option}
+            selected={form.sourceKinds.includes(option.value)}
+            onToggle={toggleSourceKind}
+          />
+        ))}
+        <ProcessorTextField
+          label="发送人 ID（可选，逗号分隔）"
+          field="senderIdsText"
+          value={form.senderIdsText}
+          update={updateText}
+        />
         <Text style={settingsStyles.rowTitle}>过滤规则</Text>
         <Text style={settingsStyles.rowHint}>
           排除规则优先；相同字段的包含规则满足任意一条即可，不同字段必须同时满足。
@@ -839,6 +926,7 @@ export function LarkGroupMessageProcessorEditor({
 const styles = StyleSheet.create((theme) => ({
   content: { gap: theme.spacing[3] },
   switchRow: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
+  sourceKindLabel: { flexShrink: 1 },
   inlineFields: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[3] },
   filterRow: {
     backgroundColor: theme.colors.surface2,

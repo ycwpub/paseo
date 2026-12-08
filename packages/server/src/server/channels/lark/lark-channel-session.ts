@@ -17,6 +17,21 @@ export type LarkChannelSessionRequest = Extract<
   { type: `channel.lark.${string}.request` }
 >;
 
+type LarkVoiceSummarySessionRequest = Extract<
+  LarkChannelSessionRequest,
+  { type: `channel.lark.voice_summary.${string}.request` }
+>;
+
+function isLarkVoiceSummaryRequest(
+  message: LarkChannelSessionRequest,
+): message is LarkVoiceSummarySessionRequest {
+  return (
+    message.type === "channel.lark.voice_summary.list.request" ||
+    message.type === "channel.lark.voice_summary.get.request" ||
+    message.type === "channel.lark.voice_summary.cancel.request"
+  );
+}
+
 export function isLarkChannelSessionRequest(
   message: SessionInboundMessage,
 ): message is LarkChannelSessionRequest {
@@ -57,6 +72,14 @@ type LarkChannelResponse = Extract<
       | "channel.lark.reminder.update.response"
       | "channel.lark.reminder.set_enabled.response"
       | "channel.lark.reminder.delete.response"
+      | "channel.lark.evaluation.list.response"
+      | "channel.lark.evaluation.get.response"
+      | `channel.lark.voice_summary.${string}.response`
+      | "channel.lark.handoff.list.response"
+      | "channel.lark.handoff.get.response"
+      | "channel.lark.lane.get_policy.response"
+      | "channel.lark.lane.set_policy.response"
+      | "channel.lark.lane.list_bindings.response"
       | "channel.lark.substitute.list.response"
       | "channel.lark.substitute.create.response"
       | "channel.lark.substitute.update.response"
@@ -130,6 +153,53 @@ function isDirectoryRequest(message: LarkChannelSessionRequest): message is Lark
   return message.type.startsWith("channel.lark.directory.");
 }
 
+type LarkEvaluationOrLaneRequest = Extract<
+  LarkChannelSessionRequest,
+  {
+    type:
+      | "channel.lark.evaluation.list.request"
+      | "channel.lark.evaluation.get.request"
+      | "channel.lark.lane.get_policy.request"
+      | "channel.lark.lane.set_policy.request"
+      | "channel.lark.lane.list_bindings.request";
+  }
+>;
+
+function isLarkEvaluationOrLaneRequest(
+  message: LarkChannelSessionRequest,
+): message is LarkEvaluationOrLaneRequest {
+  return (
+    message.type === "channel.lark.evaluation.list.request" ||
+    message.type === "channel.lark.evaluation.get.request" ||
+    message.type === "channel.lark.lane.get_policy.request" ||
+    message.type === "channel.lark.lane.set_policy.request" ||
+    message.type === "channel.lark.lane.list_bindings.request"
+  );
+}
+
+type LarkHandoffRequest = Extract<
+  LarkChannelSessionRequest,
+  {
+    type: "channel.lark.handoff.list.request" | "channel.lark.handoff.get.request";
+  }
+>;
+
+function isLarkHandoffRequest(message: LarkChannelSessionRequest): message is LarkHandoffRequest {
+  return (
+    message.type === "channel.lark.handoff.list.request" ||
+    message.type === "channel.lark.handoff.get.request"
+  );
+}
+
+type LarkReminderRequest = Extract<
+  LarkChannelSessionRequest,
+  { type: `channel.lark.reminder.${string}.request` }
+>;
+
+function isLarkReminderRequest(message: LarkChannelSessionRequest): message is LarkReminderRequest {
+  return message.type.startsWith("channel.lark.reminder.");
+}
+
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -163,6 +233,10 @@ export class LarkChannelSession {
   }
 
   async handleRequest(message: LarkChannelSessionRequest): Promise<void> {
+    if (isLarkVoiceSummaryRequest(message)) {
+      this.handleVoiceSummaryRequest(message);
+      return;
+    }
     try {
       if (isDirectoryOrOAuthRequest(message)) {
         await this.handleDirectoryOrOAuthRequest(message);
@@ -179,6 +253,18 @@ export class LarkChannelSession {
         await handleLarkGroupMessageProcessorSessionRequest(message, this.service, (response) =>
           this.emitResponse(response),
         );
+        return;
+      }
+      if (isLarkEvaluationOrLaneRequest(message)) {
+        this.handleLarkEvaluationOrLaneRequest(message);
+        return;
+      }
+      if (isLarkHandoffRequest(message)) {
+        this.handleLarkHandoffRequest(message);
+        return;
+      }
+      if (isLarkReminderRequest(message)) {
+        this.handleReminderRequest(message);
         return;
       }
       switch (message.type) {
@@ -299,86 +385,6 @@ export class LarkChannelSession {
             },
           });
           return;
-        case "channel.lark.reminder.list.request":
-          this.emitResponse({
-            type: "channel.lark.reminder.list.response",
-            payload: {
-              requestId: message.requestId,
-              reminders: this.service.listReminders(),
-              error: null,
-            },
-          });
-          return;
-        case "channel.lark.reminder.create.request": {
-          const reminder = this.service.createReminder({
-            name: message.name,
-            botId: message.botId,
-            chatId: message.chatId,
-            targetOpenIds: message.targetOpenIds,
-            message: message.message,
-            frequencySeconds: message.frequencySeconds,
-            sender: message.sender,
-            enabled: message.enabled,
-          });
-          this.emitResponse({
-            type: "channel.lark.reminder.create.response",
-            payload: {
-              requestId: message.requestId,
-              reminder,
-              reminders: this.service.listReminders(),
-              error: null,
-            },
-          });
-          return;
-        }
-        case "channel.lark.reminder.update.request": {
-          const reminder = this.service.updateReminder(message.reminderId, {
-            name: message.name,
-            botId: message.botId,
-            chatId: message.chatId,
-            targetOpenIds: message.targetOpenIds,
-            message: message.message,
-            frequencySeconds: message.frequencySeconds,
-            sender: message.sender,
-          });
-          this.emitResponse({
-            type: "channel.lark.reminder.update.response",
-            payload: {
-              requestId: message.requestId,
-              reminder,
-              reminders: this.service.listReminders(),
-              error: null,
-            },
-          });
-          return;
-        }
-        case "channel.lark.reminder.set_enabled.request": {
-          const reminder = this.service.setReminderEnabled(message.reminderId, message.enabled);
-          this.emitResponse({
-            type: "channel.lark.reminder.set_enabled.response",
-            payload: {
-              requestId: message.requestId,
-              reminder,
-              reminders: this.service.listReminders(),
-              error: null,
-            },
-          });
-          return;
-        }
-        case "channel.lark.reminder.delete.request": {
-          const ok = this.service.deleteReminder(message.reminderId);
-          this.emitResponse({
-            type: "channel.lark.reminder.delete.response",
-            payload: {
-              requestId: message.requestId,
-              reminderId: message.reminderId,
-              ok,
-              reminders: this.service.listReminders(),
-              error: getReminderDeleteError(ok),
-            },
-          });
-          return;
-        }
       }
     } catch (error) {
       this.logger.warn({ err: error, requestType: message.type }, "Lark channel RPC failed");
@@ -598,11 +604,288 @@ export class LarkChannelSession {
     }
   }
 
+  private handleLarkEvaluationOrLaneRequest(message: LarkEvaluationOrLaneRequest): void {
+    switch (message.type) {
+      case "channel.lark.evaluation.list.request":
+        this.emitResponse({
+          type: "channel.lark.evaluation.list.response",
+          payload: {
+            requestId: message.requestId,
+            evaluations: this.service.listAnswerEvaluations(),
+            error: null,
+          },
+        });
+        return;
+      case "channel.lark.evaluation.get.request":
+        this.emitResponse({
+          type: "channel.lark.evaluation.get.response",
+          payload: {
+            requestId: message.requestId,
+            evaluation: this.service.getAnswerEvaluation(message.carrierId),
+            error: null,
+          },
+        });
+        return;
+      case "channel.lark.lane.get_policy.request":
+        this.emitResponse({
+          type: "channel.lark.lane.get_policy.response",
+          payload: {
+            requestId: message.requestId,
+            policy: this.service.getLanePolicy(message.botId, message.chatId),
+            error: null,
+          },
+        });
+        return;
+      case "channel.lark.lane.set_policy.request":
+        this.emitResponse({
+          type: "channel.lark.lane.set_policy.response",
+          payload: {
+            requestId: message.requestId,
+            policy: this.service.setLanePolicy(
+              message.botId,
+              message.chatId,
+              message.policy,
+              message.directoryPolicy,
+            ),
+            error: null,
+          },
+        });
+        return;
+      case "channel.lark.lane.list_bindings.request":
+        this.emitResponse({
+          type: "channel.lark.lane.list_bindings.response",
+          payload: {
+            requestId: message.requestId,
+            bindings: this.service.listLaneBindings(message.botId, message.chatId),
+            error: null,
+          },
+        });
+        return;
+    }
+  }
+
+  private handleLarkHandoffRequest(message: LarkHandoffRequest): void {
+    switch (message.type) {
+      case "channel.lark.handoff.list.request":
+        this.emitResponse({
+          type: "channel.lark.handoff.list.response",
+          payload: {
+            requestId: message.requestId,
+            handoffs: this.service.listHandoffs(),
+            error: null,
+          },
+        });
+        return;
+      case "channel.lark.handoff.get.request":
+        this.emitResponse({
+          type: "channel.lark.handoff.get.response",
+          payload: {
+            requestId: message.requestId,
+            handoff: this.service.getHandoff(message.handoffId),
+            error: null,
+          },
+        });
+        return;
+    }
+  }
+
+  private handleReminderRequest(message: LarkReminderRequest): void {
+    switch (message.type) {
+      case "channel.lark.reminder.list.request":
+        this.emitResponse({
+          type: "channel.lark.reminder.list.response",
+          payload: {
+            requestId: message.requestId,
+            reminders: this.service.listReminders(),
+            error: null,
+          },
+        });
+        return;
+      case "channel.lark.reminder.create.request": {
+        const reminder = this.service.createReminder({
+          name: message.name,
+          botId: message.botId,
+          chatId: message.chatId,
+          targetOpenIds: message.targetOpenIds,
+          message: message.message,
+          frequencySeconds: message.frequencySeconds,
+          sender: message.sender,
+          enabled: message.enabled,
+        });
+        this.emitResponse({
+          type: "channel.lark.reminder.create.response",
+          payload: {
+            requestId: message.requestId,
+            reminder,
+            reminders: this.service.listReminders(),
+            error: null,
+          },
+        });
+        return;
+      }
+      case "channel.lark.reminder.update.request": {
+        const reminder = this.service.updateReminder(message.reminderId, {
+          name: message.name,
+          botId: message.botId,
+          chatId: message.chatId,
+          targetOpenIds: message.targetOpenIds,
+          message: message.message,
+          frequencySeconds: message.frequencySeconds,
+          sender: message.sender,
+        });
+        this.emitResponse({
+          type: "channel.lark.reminder.update.response",
+          payload: {
+            requestId: message.requestId,
+            reminder,
+            reminders: this.service.listReminders(),
+            error: null,
+          },
+        });
+        return;
+      }
+      case "channel.lark.reminder.set_enabled.request": {
+        const reminder = this.service.setReminderEnabled(message.reminderId, message.enabled);
+        this.emitResponse({
+          type: "channel.lark.reminder.set_enabled.response",
+          payload: {
+            requestId: message.requestId,
+            reminder,
+            reminders: this.service.listReminders(),
+            error: null,
+          },
+        });
+        return;
+      }
+      case "channel.lark.reminder.delete.request": {
+        const ok = this.service.deleteReminder(message.reminderId);
+        this.emitResponse({
+          type: "channel.lark.reminder.delete.response",
+          payload: {
+            requestId: message.requestId,
+            reminderId: message.reminderId,
+            ok,
+            reminders: this.service.listReminders(),
+            error: getReminderDeleteError(ok),
+          },
+        });
+        return;
+      }
+    }
+  }
+
+  private emitLarkHandoffErrorResponse(message: LarkHandoffRequest, error: string): void {
+    switch (message.type) {
+      case "channel.lark.handoff.list.request":
+        this.emitResponse({
+          type: "channel.lark.handoff.list.response",
+          payload: { requestId: message.requestId, handoffs: [], error },
+        });
+        return;
+      case "channel.lark.handoff.get.request":
+        this.emitResponse({
+          type: "channel.lark.handoff.get.response",
+          payload: { requestId: message.requestId, handoff: null, error },
+        });
+        return;
+    }
+  }
+
+  private emitLarkEvaluationOrLaneErrorResponse(
+    message: LarkEvaluationOrLaneRequest,
+    error: string,
+  ): void {
+    switch (message.type) {
+      case "channel.lark.evaluation.list.request":
+        this.emitResponse({
+          type: "channel.lark.evaluation.list.response",
+          payload: { requestId: message.requestId, evaluations: [], error },
+        });
+        return;
+      case "channel.lark.evaluation.get.request":
+        this.emitResponse({
+          type: "channel.lark.evaluation.get.response",
+          payload: { requestId: message.requestId, evaluation: null, error },
+        });
+        return;
+      case "channel.lark.lane.get_policy.request":
+        this.emitResponse({
+          type: "channel.lark.lane.get_policy.response",
+          payload: { requestId: message.requestId, policy: null, error },
+        });
+        return;
+      case "channel.lark.lane.set_policy.request":
+        this.emitResponse({
+          type: "channel.lark.lane.set_policy.response",
+          payload: { requestId: message.requestId, policy: null, error },
+        });
+        return;
+      case "channel.lark.lane.list_bindings.request":
+        this.emitResponse({
+          type: "channel.lark.lane.list_bindings.response",
+          payload: { requestId: message.requestId, bindings: [], error },
+        });
+        return;
+    }
+  }
+
+  private handleVoiceSummaryRequest(message: LarkVoiceSummarySessionRequest): void {
+    const { requestId } = message;
+    try {
+      if (message.type === "channel.lark.voice_summary.list.request") {
+        this.emitResponse({
+          type: "channel.lark.voice_summary.list.response",
+          payload: { requestId, jobs: this.service.listVoiceSummaries(message.limit), error: null },
+        });
+      } else {
+        const job =
+          message.type === "channel.lark.voice_summary.get.request"
+            ? this.service.getVoiceSummary(message.actionId)
+            : this.service.cancelVoiceSummary(message.actionId);
+        this.emitResponse({
+          type:
+            message.type === "channel.lark.voice_summary.get.request"
+              ? "channel.lark.voice_summary.get.response"
+              : "channel.lark.voice_summary.cancel.response",
+          payload: { requestId, job, error: null },
+        });
+      }
+    } catch (cause) {
+      const error =
+        cause instanceof Error &&
+        ["capability_unavailable", "not_found_or_forbidden"].includes(cause.message)
+          ? cause.message
+          : "processing_failed";
+      if (message.type === "channel.lark.voice_summary.list.request") {
+        this.emitResponse({
+          type: "channel.lark.voice_summary.list.response",
+          payload: { requestId, jobs: [], error },
+        });
+      } else {
+        this.emitResponse({
+          type:
+            message.type === "channel.lark.voice_summary.get.request"
+              ? "channel.lark.voice_summary.get.response"
+              : "channel.lark.voice_summary.cancel.response",
+          payload: { requestId, job: null, error },
+        });
+      }
+    }
+  }
+
   private emitResponse(message: LarkChannelResponse): void {
     this.host.emit(message);
   }
 
   private emitErrorResponse(message: LarkChannelSessionRequest, error: string): void {
+    if (isLarkEvaluationOrLaneRequest(message)) {
+      this.emitLarkEvaluationOrLaneErrorResponse(message, error);
+      return;
+    }
+    if (isLarkHandoffRequest(message)) {
+      this.emitLarkHandoffErrorResponse(message, error);
+      return;
+    }
     if (isUserOAuthRequest(message)) {
       this.emitUserOAuthErrorResponse(message, error);
       return;
@@ -628,6 +911,10 @@ export class LarkChannelSession {
         (response) => this.emitResponse(response),
         error,
       );
+      return;
+    }
+    if (isLarkReminderRequest(message)) {
+      this.emitReminderErrorResponse(message, error);
       return;
     }
     const payload = {
@@ -672,6 +959,11 @@ export class LarkChannelSession {
       case "channel.lark.revoke_user.request":
         this.emitResponse({ type: "channel.lark.revoke_user.response", payload });
         return;
+    }
+  }
+
+  private emitReminderErrorResponse(message: LarkReminderRequest, error: string): void {
+    switch (message.type) {
       case "channel.lark.reminder.list.request":
         this.emitResponse({
           type: "channel.lark.reminder.list.response",

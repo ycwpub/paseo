@@ -74,6 +74,162 @@ const tick = async (): Promise<void> => {
   await Promise.resolve();
 };
 
+describe("DictationStreamManager B14 LC4 ownership", () => {
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  function harness() {
+    const sessions: FakeRealtimeSession[] = [];
+    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const sharedClose = vi.fn();
+    const provider = {
+      id: "fake",
+      createSession() {
+        const session = new FakeRealtimeSession();
+        vi.spyOn(session, "close").mockImplementation(() => {
+          session.closed = true;
+          session.removeAllListeners();
+        });
+        sessions.push(session);
+        return session;
+      },
+      close: sharedClose,
+    };
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (message) => emitted.push(message),
+      sessionId: "lc4",
+      stt: provider,
+    });
+    return { sessions, emitted, manager, sharedClose };
+  }
+
+  it.each(["resolve", "reject"] as const)(
+    "cleanup joins pending connect %s and freezes late starts",
+    async (result) => {
+      const { sessions, emitted, manager, sharedClose } = harness();
+      const release = deferred();
+      const entered = deferred();
+      const connect = vi
+        .spyOn(FakeRealtimeSession.prototype, "connect")
+        .mockImplementationOnce(async () => {
+          entered.resolve();
+          await release.promise;
+          if (result === "reject") throw new Error("pending connect failed");
+        });
+      const starting = manager.handleStart("held", "audio/pcm;rate=24000;bits=16");
+      await entered.promise;
+      let cleaned = false;
+      const cleaning = Promise.resolve(manager.cleanupAll()).then(() => {
+        cleaned = true;
+        return undefined;
+      });
+      const cleaningAgain = Promise.resolve(manager.cleanupAll());
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(cleaned).toBe(false);
+        await manager.handleStart("late", "audio/pcm;rate=24000;bits=16");
+        expect(sessions).toHaveLength(1);
+        release.resolve();
+        await Promise.all([starting, cleaning, cleaningAgain]);
+        await manager.handleChunk({
+          dictationId: "held",
+          seq: 0,
+          audioBase64: buildPcmBase64(10, 10),
+          format: "audio/pcm;rate=24000;bits=16",
+        });
+        await manager.handleFinish("held", 0);
+        expect(emitted).toEqual([]);
+        expect(sessions[0].appended).toEqual([]);
+        expect(sessions[0].close).toHaveBeenCalledTimes(1);
+        expect(sessions[0].eventNames()).toEqual([]);
+        expect(sharedClose).not.toHaveBeenCalled();
+        await manager.cleanupAll();
+        expect(sessions[0].close).toHaveBeenCalledTimes(1);
+      } finally {
+        release.resolve();
+        await Promise.all([starting, cleaning, cleaningAgain]);
+        await manager.cleanupAll();
+        connect.mockRestore();
+      }
+    },
+  );
+
+  it("cancelled pending start cannot overwrite a same-ID replacement", async () => {
+    const { sessions, emitted, manager } = harness();
+    const release = deferred();
+    const entered = deferred();
+    const connect = vi
+      .spyOn(FakeRealtimeSession.prototype, "connect")
+      .mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+    const starting = manager.handleStart("same", "audio/pcm;rate=24000;bits=16");
+    await entered.promise;
+    manager.handleCancel("same");
+    const replacement = manager.handleStart("same", "audio/pcm;rate=24000;bits=16");
+    try {
+      await tick();
+      expect(sessions).toHaveLength(1);
+      release.resolve();
+      await Promise.all([starting, replacement]);
+      expect(sessions).toHaveLength(2);
+      expect(sessions[0].close).toHaveBeenCalledTimes(1);
+      expect(sessions[1].closed).toBe(false);
+      expect(emitted.filter((message) => message.type === "dictation_stream_ack")).toHaveLength(1);
+      await manager.handleChunk({
+        dictationId: "same",
+        seq: 0,
+        audioBase64: buildPcmBase64(20, 10),
+        format: "audio/pcm;rate=24000;bits=16",
+      });
+      expect(sessions[0].appended).toEqual([]);
+      expect(sessions[1].appended).toHaveLength(1);
+    } finally {
+      release.resolve();
+      await Promise.all([starting, replacement]);
+      await manager.cleanupAll();
+      connect.mockRestore();
+    }
+  });
+
+  it.each(["error", "final"] as const)(
+    "old %s continuation and callbacks cannot affect a same-ID new owner",
+    async (event) => {
+      const { sessions, emitted, manager } = harness();
+      await manager.handleStart("same", "audio/pcm;rate=24000;bits=16");
+      const staleCommitted = sessions[0].listeners("committed")[0];
+      const staleTranscript = sessions[0].listeners("transcript")[0];
+      const staleError = sessions[0].listeners("error")[0];
+      if (event === "error") sessions[0].emitError("stale failure");
+      else void manager.handleFinish("same", -1);
+      await manager.handleStart("same", "audio/pcm;rate=24000;bits=16");
+      emitted.length = 0;
+      staleCommitted({ segmentId: "stale" });
+      staleTranscript({ segmentId: "stale", transcript: "stale text", isFinal: true });
+      staleError(new Error("late old failure"));
+      await tick();
+      expect(emitted).toEqual([]);
+      expect(sessions[1].closed).toBe(false);
+      sessions[1].emitTranscript("fresh", "fresh text", true);
+      await manager.handleFinish("same", -1);
+      await tick();
+      expect(emitted).toContainEqual({
+        type: "dictation_stream_final",
+        payload: { dictationId: "same", text: "fresh text" },
+      });
+      expect(sessions[1].close).toHaveBeenCalledTimes(1);
+      await manager.cleanupAll();
+    },
+  );
+});
+
 describe("DictationStreamManager (finish buffer-too-small tolerance)", () => {
   const env = {
     dictationDebug: process.env.PASEO_DICTATION_DEBUG,
@@ -131,11 +287,13 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
     env?: NodeJS.ProcessEnv;
     persisted?: unknown;
   }): string {
+    const { agents: _agents, ...persisted } = PersistedConfigSchema.parse(params.persisted ?? {});
     const result = resolveSpeechConfig({
       paseoHome: "/tmp/paseo-home",
       env: params.env ?? ({} as NodeJS.ProcessEnv),
-      persisted: PersistedConfigSchema.parse(params.persisted ?? {}),
+      persisted,
     });
+    if (!result.speech.sttLanguages) throw new Error("Resolved STT languages are missing");
     return result.speech.sttLanguages.dictation;
   }
 

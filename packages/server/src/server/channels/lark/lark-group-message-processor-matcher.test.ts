@@ -2,9 +2,15 @@ import { describe, expect, test } from "vitest";
 import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
 
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
-import { matchLarkGroupMessageProcessor } from "./lark-group-message-processor-matcher.js";
+import {
+  matchLarkGroupMessageProcessor,
+  resolveLarkGroupMessageProcessorSenderKind,
+} from "./lark-group-message-processor-matcher.js";
 
-function processor(filters: LarkGroupMessageProcessor["filters"]): LarkGroupMessageProcessor {
+function processor(
+  filters: LarkGroupMessageProcessor["filters"],
+  overrides: Partial<LarkGroupMessageProcessor> = {},
+): LarkGroupMessageProcessor {
   return {
     id: "processor-1",
     name: "研发群自动答疑",
@@ -19,6 +25,7 @@ function processor(filters: LarkGroupMessageProcessor["filters"]): LarkGroupMess
     },
     context: { previousMessageCount: 10, followingMessageCount: 10 },
     filters,
+    source: { kinds: ["human"], senderIds: [] },
     aiFilterPrompt: "",
     replyPrompt: "回答问题",
     autoArchiveAgent: true,
@@ -30,6 +37,7 @@ function processor(filters: LarkGroupMessageProcessor["filters"]): LarkGroupMess
     },
     createdAt: "2026-10-13T00:00:00.000Z",
     updatedAt: "2026-10-13T00:00:00.000Z",
+    ...overrides,
   };
 }
 
@@ -54,6 +62,15 @@ function event(overrides: Partial<NormalizedLarkMessageEvent> = {}): NormalizedL
     ...overrides,
   };
 }
+
+describe("resolveLarkGroupMessageProcessorSenderKind", () => {
+  test("maps app/bot sender types and defaults the rest to human", () => {
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: "app" }))).toBe("app");
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: "bot" }))).toBe("bot");
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: "user" }))).toBe("human");
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: null }))).toBe("human");
+  });
+});
 
 describe("matchLarkGroupMessageProcessor", () => {
   test("requires every configured field while allowing alternatives within one field", () => {
@@ -131,7 +148,7 @@ describe("matchLarkGroupMessageProcessor", () => {
     ).toBe(false);
   });
 
-  test("ignores private and bot-authored messages", () => {
+  test("ignores private and bot-authored messages by default", () => {
     const value = processor([]);
 
     expect(
@@ -146,6 +163,88 @@ describe("matchLarkGroupMessageProcessor", () => {
         processor: value,
         event: event({ senderType: "app" }),
         chatName: "支付研发群",
+      }),
+    ).toBe(false);
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ senderType: "user" }),
+        chatName: "支付研发群",
+      }),
+    ).toBe(true);
+  });
+
+  test("accepts an explicitly selected app source that is not the current bot", () => {
+    const value = processor([], { source: { kinds: ["app"], senderIds: [] } });
+    const botIdentity = { openId: "ou_self", appId: "cli_self" };
+
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ senderType: "app", senderAppId: "cli_argos", openId: "ou_argos" }),
+        chatName: "支付研发群",
+        botIdentity,
+        configuredAppId: "cli_self",
+      }),
+    ).toBe(true);
+  });
+
+  test("excludes the current bot even when bot sources are selected", () => {
+    const value = processor([], { source: { kinds: ["app"], senderIds: [] } });
+
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ senderType: "app", senderAppId: "cli_self", openId: "ou_self" }),
+        chatName: "支付研发群",
+        botIdentity: { openId: "ou_self", appId: "cli_self" },
+        configuredAppId: "cli_self",
+      }),
+    ).toBe(false);
+  });
+
+  test("matches sender id across open_id, app_id, and union_id evidence", () => {
+    const value = processor([], {
+      source: { kinds: ["human", "app"], senderIds: ["cli_argos"] },
+    });
+
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ senderType: "app", senderAppId: "cli_argos", openId: "ou_argos" }),
+        chatName: "支付研发群",
+        botIdentity: { openId: "ou_self", appId: "cli_self" },
+        configuredAppId: "cli_self",
+      }),
+    ).toBe(true);
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ senderType: "app", senderAppId: "cli_other", openId: "ou_other" }),
+        chatName: "支付研发群",
+        botIdentity: { openId: "ou_self", appId: "cli_self" },
+        configuredAppId: "cli_self",
+      }),
+    ).toBe(false);
+  });
+
+  test("does not admit an unresolvable sender identity when sender ids are configured", () => {
+    const value = processor([], {
+      source: { kinds: ["app"], senderIds: ["cli_argos"] },
+    });
+
+    expect(
+      matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({
+          senderType: "app",
+          senderAppId: null,
+          openId: null,
+          unionId: null,
+        }),
+        chatName: "支付研发群",
+        botIdentity: { openId: "ou_self", appId: "cli_self" },
+        configuredAppId: "cli_self",
       }),
     ).toBe(false);
   });

@@ -1930,6 +1930,8 @@ export const ptBR: TranslationResources = {
       diagnostics: "Diagnósticos",
       about: "Sobre",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "Editor",
@@ -1959,6 +1961,9 @@ export const ptBR: TranslationResources = {
       workspaces: "Workspaces",
       providers: "Provedores",
       usage: "Uso",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "Terminais",
       plugins: "Plugins",
       host: "Visão geral",

@@ -77,6 +77,7 @@ import type {
   PiThinkingLevel,
 } from "./rpc-types.js";
 import { PiUsagePoller, type PiUsagePollScheduler } from "./usage-poller.js";
+import { RpcNativeAccountingPoller } from "../../../usage/rpc-native-accounting.js";
 import {
   mapToolDetail,
   parseToolArgs,
@@ -1231,7 +1232,9 @@ export class PiRpcAgentSession implements AgentSession {
   private state: PiSessionState;
   private readonly currentModeId: string | null;
   private readonly logger: Logger;
-  private readonly usagePoller: PiUsagePoller;
+  private readonly usagePoller: RpcNativeAccountingPoller<
+    Awaited<ReturnType<PiRuntimeSession["getSessionStats"]>>
+  >;
   private closed = false;
   // Pi reports an aborted OpenAI Responses stream before the abort RPC resolves.
   // Keep the turn active until that RPC acknowledges the user-requested cancellation.
@@ -1253,14 +1256,15 @@ export class PiRpcAgentSession implements AgentSession {
       null;
     this.extensionTimeoutMs = options.extensionTimeoutMs ?? DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS;
     this.logger = options.logger;
-    this.usagePoller = new PiUsagePoller({
+    this.usagePoller = new RpcNativeAccountingPoller(PiUsagePoller, "pi.getSessionStats", {
       scheduler: options.usagePollScheduler,
       readStats: () => this.runtimeSession.getSessionStats(),
-      onUsage: (usage, turnId) => {
+      onUsage: (usage, turnId, accountingSample) => {
         this.emit({
           type: "usage_updated",
           provider: this.provider,
           usage,
+          accountingSample,
           ...(turnId === undefined ? {} : { turnId }),
         });
       },
@@ -1303,7 +1307,6 @@ export class PiRpcAgentSession implements AgentSession {
     const payload = convertPromptInput(prompt, { model: this.state.model });
     const turnId = randomUUID();
     this.activeTurnId = turnId;
-    this.usagePoller.startTurn();
     this.lastInterruptedTurnId = null;
     this.activeClientMessageId = options?.clientMessageId ?? null;
     this.activeAssistantMessageId = null;
@@ -1317,6 +1320,9 @@ export class PiRpcAgentSession implements AgentSession {
 
     void (async () => {
       try {
+        await this.usagePoller.startTurn(turnId, this.id, this.state.model?.id);
+        if (this.closed || this.activeTurnId !== turnId || !this.usagePoller.canDeliver(turnId))
+          return;
         const ack = await this.runtimeSession.prompt(payload.text, payload.images);
         this.activePromptRequestId = ack.requestId ?? null;
         const correlatedResult = ack.requestId
@@ -1454,6 +1460,7 @@ export class PiRpcAgentSession implements AgentSession {
 
   async interrupt(): Promise<void> {
     const turnId = this.activeTurnId;
+    this.usagePoller.cancelPendingDelivery(turnId);
     if (turnId) {
       this.interruptingTurnId = turnId;
       this.lastInterruptedTurnId = turnId;
@@ -1616,9 +1623,9 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
-    for (const subscriber of this.subscribers) {
-      subscriber(event);
-    }
+    this.usagePoller.emit(event, (tagged) => {
+      for (const subscriber of this.subscribers) subscriber(tagged);
+    });
   }
 
   private currentTurnIdForEvent(): string | undefined {

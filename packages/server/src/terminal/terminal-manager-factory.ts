@@ -1,4 +1,4 @@
-import type { TerminalManager } from "./terminal-manager.js";
+import type { ShutdownTerminalManager } from "./terminal-manager.js";
 import { createWorkerTerminalManager } from "./worker-terminal-manager.js";
 
 export interface ConfiguredTerminalManagerOptions {
@@ -7,6 +7,6 @@ export interface ConfiguredTerminalManagerOptions {
 
 export function createConfiguredTerminalManager(
   options: ConfiguredTerminalManagerOptions = {},
-): TerminalManager {
+): ShutdownTerminalManager {
   return createWorkerTerminalManager(options);
 }

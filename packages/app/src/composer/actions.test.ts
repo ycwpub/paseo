@@ -182,6 +182,8 @@ interface FakeSendCall {
     activeTurnBehavior?: "interrupt" | "steer";
     images: Array<{ data: string; mimeType: string }>;
     attachments: AgentAttachment[];
+    selectedMcpServerIds?: string[];
+    selectedSkillIds?: string[];
   };
 }
 
@@ -433,6 +435,25 @@ describe("dispatchComposerAgentMessage", () => {
     });
 
     expect(client.calls[0]?.options.activeTurnBehavior).toBe("steer");
+  });
+
+  it("forwards the frozen MCP/Skill resource selections to actual dispatch", async () => {
+    const client = createFakeSendClient();
+    const stream = createFakeStream();
+
+    await dispatchComposerAgentMessage({
+      client,
+      agentId: "agent",
+      text: "hello with resources",
+      attachments: [],
+      encodeImages: async () => [],
+      submission: stream,
+      selectedMcpServerIds: ["mcp-1"],
+      selectedSkillIds: ["skill-1"],
+    });
+
+    expect(client.calls[0]?.options.selectedMcpServerIds).toEqual(["mcp-1"]);
+    expect(client.calls[0]?.options.selectedSkillIds).toEqual(["skill-1"]);
   });
 
   it("stamps only a steer optimistic row with the daemon active turn ID", async () => {
@@ -821,7 +842,7 @@ describe("sendQueuedComposerMessageNow", () => {
     });
     expect(result).toEqual({ status: "submitted" });
     expect(queue.state.get("agent")).toEqual([]);
-    expect(submitted).toEqual([{ text: "send me", attachments: [review] }]);
+    expect(submitted).toEqual([{ text: "send me", attachments: [review], messageId: "msg-1" }]);
   });
 
   it("restores the queued entry to the front and surfaces the error message on failure", async () => {

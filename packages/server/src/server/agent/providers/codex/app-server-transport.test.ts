@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import {
@@ -8,6 +8,43 @@ import {
 import { CodexAppServerClient } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  test("dispose promptly rejects pending public RPCs and clears their timers without unexpected termination", async () => {
+    vi.useFakeTimers();
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const unexpected = vi.fn();
+    client.setUnexpectedTerminationHandler(unexpected);
+    const outcomes: unknown[] = [];
+    const collect = (error: unknown) => {
+      outcomes.push(error);
+    };
+    const requests = [
+      client.request("turn/start", {}).catch(collect),
+      client.request("thread/compact/start", {}).catch(collect),
+    ];
+    try {
+      expect(vi.getTimerCount()).toBe(2);
+      await client.dispose();
+      await Promise.resolve();
+      expect(outcomes).toHaveLength(2);
+      expect(outcomes).toEqual([
+        expect.objectContaining({ message: "Codex app-server client is closed" }),
+        expect.objectContaining({ message: "Codex app-server client is closed" }),
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+      await Promise.all(requests);
+      await client.dispose();
+      await expect(client.request("model/list", {})).rejects.toThrow("client is closed");
+      expect(unexpected).not.toHaveBeenCalled();
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      child.stdout.end();
+      child.stderr.end();
+      child.stdin.end();
+    }
+  });
+
   test("ignores non-JSON stdout lines without dropping pending requests", async () => {
     const child = createCodexAppServerChildProcess();
     const client = new CodexAppServerClient(child, createTestLogger());

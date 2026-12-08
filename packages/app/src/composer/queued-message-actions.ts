@@ -94,12 +94,20 @@ export interface SendQueuedComposerMessageNowInput {
     attachments: ComposerAttachment[];
     selectedMcpServerIds?: string[];
     selectedSkillIds?: string[];
+    // Original stable queued message id, reused as the submission id so a queue
+    // send never silently generates a different id.
+    messageId?: string;
   }) => Promise<void>;
   failedToSendMessage?: string;
+  // When present and matching the item, the item is daemon-owned: the daemon's
+  // acceptance/receipt is the sole delivery truth and the item is never removed,
+  // reinserted, or resent by this path.
+  isExcludedFromLocalDispatch?: (message: QueuedComposerMessage) => boolean;
 }
 
 export type SendQueuedComposerMessageNowResult =
   | { status: "missing" }
+  | { status: "daemon-owned" }
   | { status: "submitted" }
   | { status: "failed"; errorMessage: string };
 
@@ -110,6 +118,9 @@ export async function sendQueuedComposerMessageNow(
   const originalIndex = queue.findIndex((message) => message.id === input.messageId);
   const item = queue[originalIndex];
   if (!item) return { status: "missing" };
+  if (input.isExcludedFromLocalDispatch?.(item)) {
+    return { status: "daemon-owned" };
+  }
 
   input.queue.write((previousQueues) => {
     const nextQueues = new Map(previousQueues);
@@ -126,6 +137,7 @@ export async function sendQueuedComposerMessageNow(
       attachments: item.attachments,
       selectedMcpServerIds: item.selectedMcpServerIds,
       selectedSkillIds: item.selectedSkillIds,
+      messageId: item.id,
     });
     return { status: "submitted" };
   } catch (error) {

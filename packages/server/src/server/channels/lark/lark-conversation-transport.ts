@@ -1,4 +1,33 @@
 import type { Logger } from "pino";
+import { randomUUID } from "node:crypto";
+import { LarkRecoveryCards, type LarkRecoveryManager } from "./lark-recovery-cards.js";
+import {
+  LarkAnswerEvaluationCards,
+  type LarkAnswerEvaluationTarget,
+} from "./lark-answer-evaluation-cards.js";
+import {
+  LarkAnswerEvaluationService,
+  type LarkAnswerEvaluationRecord,
+} from "./lark-answer-evaluation-service.js";
+import {
+  LarkHumanHandoffService,
+  type LarkHandoffRecord,
+  type LarkHandoffSnapshot,
+  type LarkHandoffTarget,
+} from "./lark-human-handoff-service.js";
+import { LarkHandoffCards } from "./lark-handoff-cards.js";
+import { LarkDispatchService, type LarkDispatchIntent } from "./lark-dispatch-service.js";
+import { LarkDispatchCards } from "./lark-dispatch-cards.js";
+import { LarkCardCallbackRouter } from "./lark-card-callback-router.js";
+import { LarkRunLiveness } from "./lark-run-liveness.js";
+import {
+  LarkVoiceSummaryService,
+  type LarkVoiceSummaryJob,
+  type LarkVoiceSummaryBinding,
+  type LarkVoicePreparation,
+} from "./lark-voice-summary-service.js";
+import { voiceSummarySource } from "./lark-voice-summary-projection.js";
+import type { TextToSpeechProvider } from "../../speech/speech-provider.js";
 import type { AgentManager, AgentManagerEvent } from "../../agent/agent-manager.js";
 import type { AgentPermissionResponse, AgentRunOptions } from "../../agent/agent-sdk-types.js";
 import {
@@ -28,9 +57,23 @@ export interface LarkConversationBinding extends LarkInteractionBinding {
 export interface LarkConversationTransportOptions {
   adapter: Pick<LarkChannelClientAdapter, "startEvents"> & LarkTransportClientFeatures;
   agentManager: PermissionResponseAgentManager &
-    Pick<AgentManager, "subscribe" | "getPendingPermissions">;
+    Pick<AgentManager, "subscribe" | "getPendingPermissions"> &
+    Partial<Pick<AgentManager, "getRunLivenessConfig"> & LarkRecoveryManager>;
   logger: Logger;
   receiptsPath: string;
+  /** 评价 store 文件路径；提供时启用最终回答评价卡片。 */
+  answersPath?: string;
+  /** 转人工 store 文件路径；提供时启用转人工确认卡片。 */
+  handoffsPath?: string;
+  /** 派单账本文件路径；与 dispatchSecretPath 同时提供时启用派单任务卡。 */
+  dispatchesPath?: string;
+  /** 派单 capability 签名密钥文件路径；与 dispatchesPath 同时提供时启用派单任务卡。 */
+  dispatchSecretPath?: string;
+  /** 语音总结 store 文件路径；提供时启用渠道语音总结。 */
+  voiceSummariesPath?: string;
+  /** 解析 TTS provider；返回 null 时语音总结落 unavailable。 */
+  resolveTts?: () => TextToSpeechProvider | null;
+  resolveVoicePreparation?: (agentId: string) => LarkVoicePreparation;
   /** Return only currently authorized bindings, including pending relay/group processor bindings. */
   resolveBindings(agentId: string): readonly LarkConversationBinding[];
   /** Use false if the channel forwards handleAgentEvent through its own manager subscription. */
@@ -44,10 +87,47 @@ export class LarkConversationTransport {
   private readonly interactions: LarkInteractionService;
   private readonly subscriptions = new Map<string, LarkChannelEventSubscription>();
   private readonly streams = new Map<string, Promise<LarkCardStream>>();
+  private readonly streamControllers = new Map<Promise<LarkCardStream>, AbortController>();
+  private readonly ownedSyntheses = new Set<Promise<unknown>>();
   private readonly unsubscribe: () => void;
   private closed = false;
+  private closing: Promise<void> | null = null;
+  private readonly runLiveness: LarkRunLiveness;
+  private readonly recovery: LarkRecoveryCards | null;
+  private readonly answers: LarkAnswerEvaluationCards | null;
+  private readonly handoff: LarkHandoffCards | null;
+  private readonly dispatch: LarkDispatchCards | null;
+  private readonly voice: LarkVoiceSummaryService | null;
+  private readonly router: LarkCardCallbackRouter;
+  private readonly botTokens = new Map<string, string>();
 
   constructor(private readonly options: LarkConversationTransportOptions) {
+    this.runLiveness = new LarkRunLiveness(
+      (id) => {
+        if (
+          options.agentManager.getRunLivenessConfig?.().enabled !== true ||
+          options.agentManager.getPendingPermissions(id).length > 0
+        )
+          return undefined;
+        return options.agentManager.getAgent(id)?.runLiveness;
+      },
+      options.resolveBindings,
+      (binding, reminder, text) => {
+        if (!this.findBinding(binding)) return Promise.resolve();
+        return this.sendText(
+          {
+            botId: binding.botId,
+            appId: binding.appId,
+            chatId: binding.chatId,
+            deliveryId: reminder.id,
+            sourceMessageId: binding.sourceMessageId,
+          },
+          binding.config,
+          text,
+          binding.replyMessageId,
+        );
+      },
+    );
     this.deliveries = new LarkDeliveryService({ filePath: options.receiptsPath });
     this.interactions = new LarkInteractionService({
       getPending: (agentId) => options.agentManager.getPendingPermissions(agentId),
@@ -72,6 +152,199 @@ export class LarkConversationTransport {
         );
       },
       isAuthorized: (binding) => Boolean(this.findBinding(binding)),
+    });
+    const manager = options.agentManager;
+    this.recovery =
+      manager.listAgentRecoveryActions &&
+      manager.getAgentRecoveryModels &&
+      manager.getAgentRecoveryAction &&
+      manager.getAgentRecoveryRestoration &&
+      manager.confirmAgentRecoveryAction
+        ? new LarkRecoveryCards({
+            manager: manager as LarkRecoveryManager,
+            token: (botId) => (!this.closed ? this.botTokens.get(botId) : undefined),
+            isAuthorized: (binding, deliveryId, messageId) => {
+              if (this.closed || !this.findBinding(binding)) return false;
+              const target = {
+                botId: binding.botId,
+                appId: binding.appId,
+                chatId: binding.chatId,
+                sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+                deliveryId,
+              };
+              if (this.isSourceRevoked(target)) return false;
+              if (!messageId) return true;
+              const receipt = this.getReceipt(target);
+              return receipt?.status === "sent" && receipt.messageId === messageId;
+            },
+            send: (binding, card, deliveryId) => {
+              const current = this.findBinding(binding);
+              if (!current) throw new Error("Recovery conversation expired");
+              return this.send(
+                {
+                  botId: binding.botId,
+                  appId: binding.appId,
+                  chatId: binding.chatId,
+                  sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+                  deliveryId,
+                },
+                current.config,
+                {
+                  msgType: "interactive",
+                  content: JSON.stringify(card),
+                  replyMessageId: binding.replyMessageId,
+                },
+              );
+            },
+          })
+        : null;
+    this.answers = options.answersPath
+      ? new LarkAnswerEvaluationCards({
+          getVoiceBinding: (actionId) => this.voice?.get(actionId)?.binding ?? null,
+          getVoiceJob: (actionId) => this.voice?.get(actionId) ?? null,
+          cancelVoice: (actionId) => this.voice?.cancel(actionId) ?? null,
+          evaluationService: new LarkAnswerEvaluationService({ filePath: options.answersPath }),
+          token: (botId) => (!this.closed ? this.botTokens.get(botId) : undefined),
+          isAuthorized: (binding, deliveryId, messageId) => {
+            if (this.closed) return false;
+            const target = {
+              botId: binding.botId,
+              appId: binding.appId,
+              chatId: binding.chatId,
+              sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+              deliveryId,
+            };
+            if (this.isSourceRevoked(target)) return false;
+            if (!messageId) return true;
+            const receipt = this.getReceipt(target);
+            return receipt?.status === "sent" && receipt.messageId === messageId;
+          },
+          send: (binding, card, deliveryId) => {
+            const config = binding.config;
+            if (!config) throw new Error("Answer evaluation conversation expired");
+            return this.send(
+              {
+                botId: binding.botId,
+                appId: binding.appId,
+                chatId: binding.chatId,
+                sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+                deliveryId,
+              },
+              config,
+              {
+                msgType: "interactive",
+                content: JSON.stringify(card),
+                replyMessageId: binding.replyMessageId,
+              },
+            );
+          },
+          publishVoice: async (binding, answerText, actionId, answerId, operator, expiresAt) => {
+            if (!binding.config) throw new Error("Lark answer card config missing");
+            return this.beginVoiceSummary(
+              { ...binding, config: binding.config },
+              { actionId, answerId, operator, revision: 0, summaryText: answerText, expiresAt },
+            );
+          },
+        })
+      : null;
+    this.handoff = options.handoffsPath
+      ? new LarkHandoffCards({
+          handoffService: new LarkHumanHandoffService({ filePath: options.handoffsPath }),
+          token: (botId) => (!this.closed ? this.botTokens.get(botId) : undefined),
+          isAuthorized: (binding, deliveryId, messageId) => {
+            if (this.closed) return false;
+            const target = {
+              botId: binding.botId,
+              appId: binding.appId,
+              chatId: binding.chatId,
+              sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+              deliveryId,
+            };
+            if (this.isSourceRevoked(target)) return false;
+            if (!messageId) return true;
+            const receipt = this.getReceipt(target);
+            return receipt?.status === "sent" && receipt.messageId === messageId;
+          },
+          send: (binding, card, deliveryId) => {
+            const config = binding.config;
+            if (!config) throw new Error("Handoff conversation expired");
+            return this.send(
+              {
+                botId: binding.botId,
+                appId: binding.appId,
+                chatId: binding.chatId,
+                sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+                deliveryId,
+              },
+              config,
+              {
+                msgType: "interactive",
+                content: JSON.stringify(card),
+                replyMessageId: binding.replyMessageId,
+              },
+            );
+          },
+        })
+      : null;
+    this.dispatch =
+      options.dispatchesPath && options.dispatchSecretPath
+        ? new LarkDispatchCards({
+            dispatchService: new LarkDispatchService({
+              filePath: options.dispatchesPath,
+              secretPath: options.dispatchSecretPath,
+            }),
+            token: (botId) => (!this.closed ? this.botTokens.get(botId) : undefined),
+            isAuthorized: (binding, deliveryId, messageId) => {
+              if (this.closed) return false;
+              const target = {
+                botId: binding.botId,
+                appId: binding.appId,
+                chatId: binding.chatId,
+                sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+                deliveryId,
+              };
+              if (this.isSourceRevoked(target)) return false;
+              if (!messageId) return true;
+              const receipt = this.getReceipt(target);
+              return receipt?.status === "sent" && receipt.messageId === messageId;
+            },
+            send: (binding, card, deliveryId) => {
+              const config = binding.config;
+              if (!config) throw new Error("Dispatch conversation expired");
+              return this.send(
+                {
+                  botId: binding.botId,
+                  appId: binding.appId,
+                  chatId: binding.chatId,
+                  sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+                  deliveryId,
+                },
+                config,
+                {
+                  msgType: "interactive",
+                  content: JSON.stringify(card),
+                  replyMessageId: binding.replyMessageId,
+                },
+              );
+            },
+          })
+        : null;
+    this.voice = options.voiceSummariesPath
+      ? new LarkVoiceSummaryService({ filePath: options.voiceSummariesPath })
+      : null;
+    this.router = new LarkCardCallbackRouter({
+      recovery: this.recovery
+        ? (botId, action) => this.recovery!.handleAction(botId, action)
+        : null,
+      interactions: (botId, action) => this.interactions.handleAction(botId, action),
+      answer: this.answers ? (botId, action) => this.answers!.handleAction(botId, action) : null,
+      handoff: this.handoff ? (botId, action) => this.handoff!.handleAction(botId, action) : null,
+      dispatch: this.dispatch
+        ? (botId, action) => this.dispatch!.handleAction(botId, action)
+        : null,
+      voice: this.answers
+        ? (botId, action) => this.answers!.handleVoiceAction(botId, action)
+        : null,
     });
     this.unsubscribe =
       options.subscribeAgentEvents === false
@@ -146,34 +419,68 @@ export class LarkConversationTransport {
     if (this.closed) throw new Error("Lark conversation transport closed");
     this.subscriptions.get(botId)?.close();
     this.interactions.closeBot(botId);
+    this.recovery?.closeBot(botId);
+    this.answers?.closeBot(botId);
+    this.handoff?.closeBot(botId);
+    this.dispatch?.closeBot(botId);
+    const token = randomUUID();
+    this.botTokens.set(botId, token);
     let active = true;
-    const subscription = await this.options.adapter.startEvents(config, handler, {
-      onCardAction: (action) =>
-        active && !this.closed
-          ? this.interactions.handleAction(botId, action)
-          : Promise.resolve({
+    const subscription = await this.options.adapter
+      .startEvents(config, handler, {
+        onCardAction: (action) => {
+          if (!active || this.closed || this.botTokens.get(botId) !== token)
+            return Promise.resolve({
               toast: { type: "error", content: "This bot connection is no longer active" },
-            }),
-      onMessageDeleted: async (event) => {
-        if (!active || this.closed || event.appId !== config.appId) return;
-        await Promise.all([
-          this.handleMessageDeleted(botId, config, event),
-          onMessageDeleted?.(event),
-        ]);
-      },
-    });
+            });
+          return this.router.handleAction(botId, action);
+        },
+        onMessageDeleted: async (event) => {
+          if (
+            !active ||
+            this.closed ||
+            this.botTokens.get(botId) !== token ||
+            event.appId !== config.appId
+          )
+            return;
+          await Promise.all([
+            this.handleMessageDeleted(botId, config, event),
+            onMessageDeleted?.(event),
+          ]);
+        },
+      })
+      .catch((error) => {
+        active = false;
+        if (this.botTokens.get(botId) === token) {
+          this.botTokens.delete(botId);
+          this.recovery?.closeBot(botId);
+          this.interactions.closeBot(botId);
+          this.answers?.closeBot(botId);
+          this.handoff?.closeBot(botId);
+          this.dispatch?.closeBot(botId);
+        }
+        throw error;
+      });
     const owned: LarkChannelEventSubscription = {
       close: () => {
         if (!active) return;
         active = false;
-        subscription.close();
-        if (this.subscriptions.get(botId) === owned) {
-          this.subscriptions.delete(botId);
-          this.interactions.closeBot(botId);
+        try {
+          subscription.close();
+        } finally {
+          if (this.subscriptions.get(botId) === owned) {
+            this.subscriptions.delete(botId);
+            if (this.botTokens.get(botId) === token) this.botTokens.delete(botId);
+            this.interactions.closeBot(botId);
+            this.recovery?.closeBot(botId);
+            this.answers?.closeBot(botId);
+            this.handoff?.closeBot(botId);
+            this.dispatch?.closeBot(botId);
+          }
         }
       },
     };
-    if (this.closed) {
+    if (this.closed || this.botTokens.get(botId) !== token) {
       owned.close();
       throw new Error("Lark conversation transport closed");
     }
@@ -183,6 +490,10 @@ export class LarkConversationTransport {
 
   async handleAgentEvent(event: AgentManagerEvent): Promise<void> {
     if (this.closed) return;
+    if (event.type === "run_liveness_reminder") {
+      await this.runLiveness.reminder(event.reminder);
+      return;
+    }
     if (event.type === "agent_stream" && event.event.type === "permission_resolved") {
       this.interactions.resolve(event.agentId, event.event.requestId);
       return;
@@ -208,6 +519,10 @@ export class LarkConversationTransport {
     if (this.closed || config.appId !== event.appId) return;
     const targets = this.deliveries.recallSource(botId, event);
     this.interactions.closeMessage(botId, event.appId, event.chatId, event.messageId);
+    this.recovery?.closeMessage(botId, event.appId, event.chatId, event.messageId);
+    this.answers?.closeMessage(botId, event.appId, event.chatId, event.messageId);
+    this.handoff?.closeMessage(botId, event.appId, event.chatId, event.messageId);
+    this.dispatch?.closeMessage(botId, event.appId, event.chatId, event.messageId);
     const outcomes = await Promise.allSettled(
       targets.map((target) => {
         const stream = this.streams.get(this.streamKey(target));
@@ -231,6 +546,173 @@ export class LarkConversationTransport {
           .map((binding) => this.interactions.publish(binding, request)),
       );
     }
+    if (!this.closed && this.recovery) {
+      await Promise.all(
+        this.options.resolveBindings(agentId).map((binding) =>
+          this.recovery!.publish(binding).catch(() => {
+            this.options.logger.warn("Lark recovery card unavailable");
+          }),
+        ),
+      );
+    }
+  }
+
+  /** 由渠道层在最终回答投递成功后调用，发布评价卡片；未启用或失败时保持静默。 */
+  publishAnswerEvaluation(
+    binding: LarkConversationBinding,
+    answer: LarkAnswerEvaluationTarget,
+  ): Promise<void> {
+    if (!this.answers) return Promise.resolve();
+    return this.answers.publish(binding, answer);
+  }
+
+  /** 发布转人工确认卡片；未启用或失败时保持静默。 */
+  publishHandoff(
+    binding: LarkConversationBinding,
+    snapshot: LarkHandoffSnapshot,
+    target: LarkHandoffTarget,
+  ): Promise<void> {
+    if (!this.handoff) return Promise.resolve();
+    return this.handoff.publish(binding, snapshot, target);
+  }
+
+  /** 发布派单任务卡；未启用时返回 null，启用后返回 reporter 驱动的 capability。 */
+  publishDispatch(
+    binding: LarkConversationBinding,
+    intent: LarkDispatchIntent,
+  ): Promise<{ dispatchId: string; capability: string } | null> {
+    if (!this.dispatch) return Promise.resolve(null);
+    return this.dispatch.publish(binding, intent);
+  }
+
+  /** 发布渠道语音总结；未启用时返回 null，启用后由服务落 delivered/unavailable。 */
+  publishVoiceSummary(
+    binding: LarkConversationBinding,
+    input: {
+      actionId: string;
+      answerId: string;
+      operator: { principal: string; unionId: string | null; openId: string | null };
+      revision: number;
+      summaryText: string;
+      expiresAt?: number;
+    },
+  ): Promise<LarkVoiceSummaryJob | null> {
+    return this.requestVoiceSummary(binding, input, false);
+  }
+
+  beginVoiceSummary(
+    binding: LarkConversationBinding,
+    input: LarkVoiceSummaryBinding,
+  ): Promise<LarkVoiceSummaryJob | null> {
+    return this.requestVoiceSummary(binding, input, true);
+  }
+
+  private requestVoiceSummary(
+    binding: LarkConversationBinding,
+    input: LarkVoiceSummaryBinding,
+    timely: boolean,
+  ): Promise<LarkVoiceSummaryJob | null> {
+    if (this.closed) return Promise.reject(new Error("Lark conversation transport closed"));
+    if (!this.voice) return Promise.resolve(null);
+    const target: LarkDeliveryTarget = {
+      botId: binding.botId,
+      appId: binding.appId,
+      chatId: binding.chatId,
+      deliveryId: `voice:${binding.agentId}:${input.actionId}`,
+      sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+    };
+    this.assertOwner(target, binding.config);
+    const answer = this.answers
+      ?.listEvaluations()
+      .find(
+        (record) =>
+          `voice:${record.agentId}:${record.invocationId}:${record.turnId}` === input.actionId &&
+          record.invocationId === input.answerId &&
+          record.agentId === binding.agentId &&
+          record.source.botId === binding.botId &&
+          record.source.appId === binding.appId &&
+          record.source.chatId === binding.chatId &&
+          record.source.messageId === (binding.sourceMessageId ?? binding.replyMessageId),
+      );
+    const source = answer ? voiceSummarySource(answer) : undefined;
+    const owned = new Set<Promise<unknown>>();
+    const preparation = this.options.resolveVoicePreparation?.(binding.agentId);
+    const prepare: LarkVoicePreparation | undefined = preparation
+      ? (voiceBinding, signal) => {
+          const pending = preparation(voiceBinding, signal);
+          if (preparation.cancellationSettlesResources) {
+            owned.add(pending);
+            this.ownedSyntheses.add(pending);
+            void pending
+              .finally(() => {
+                owned.delete(pending);
+                this.ownedSyntheses.delete(pending);
+              })
+              .catch(() => {});
+          }
+          return pending;
+        }
+      : undefined;
+    if (prepare) prepare.cancellationSettlesResources = preparation?.cancellationSettlesResources;
+    const task = this.voice[timely ? "begin" : "start"]({
+      binding: {
+        actionId: input.actionId,
+        answerId: input.answerId,
+        operator: input.operator,
+        revision: input.revision,
+        summaryText: input.summaryText,
+        expiresAt: input.expiresAt,
+        ...(source ? { source } : {}),
+      },
+      prepare,
+      resolveReceipt: () => this.getReceipt(target)?.messageId ?? null,
+      synthesize: async (text, signal) => {
+        const tts = this.options.resolveTts?.();
+        if (!tts) return null;
+        const synthesis = tts.synthesizeSpeech(text, signal);
+        if (tts.cancellationSettlesResources) {
+          owned.add(synthesis);
+          this.ownedSyntheses.add(synthesis);
+          void synthesis
+            .finally(() => {
+              owned.delete(synthesis);
+              this.ownedSyntheses.delete(synthesis);
+            })
+            .catch(() => {});
+        }
+        const result = await synthesis;
+        return { stream: result.stream, format: result.format };
+      },
+      upload: async (audio, format, signal) => {
+        signal.throwIfAborted();
+        const upload = this.options.adapter.uploadFile;
+        if (!upload) throw new Error("Lark adapter does not support voice upload");
+        if (format !== "opus") throw new Error("Lark voice requires encoded Opus");
+        const fileKey = await upload.call(this.options.adapter, binding.config, {
+          fileType: "opus",
+          fileName: "voice.opus",
+          file: audio,
+          signal,
+        });
+        signal.throwIfAborted();
+        const receipt = await this.send(
+          target,
+          binding.config,
+          {
+            msgType: "audio",
+            content: JSON.stringify({ file_key: fileKey }),
+            replyMessageId: binding.replyMessageId,
+          },
+          signal,
+        );
+        if (!receipt.messageId) throw new Error("Lark voice summary reply is missing message_id");
+        return receipt.messageId;
+      },
+    });
+    if (timely) return task;
+    return task.finally(async () => {
+      await Promise.allSettled(owned);
+    });
   }
 
   private assertOwner(target: LarkDeliveryTarget, config: StoredLarkChannelConfig): void {
@@ -242,12 +724,23 @@ export class LarkConversationTransport {
     target: LarkDeliveryTarget,
     config: StoredLarkChannelConfig,
     payload: LarkMessagePayload,
+    signal?: AbortSignal,
   ): Promise<LarkDeliveryReceipt> {
     this.assertOwner(target, config);
+    signal?.throwIfAborted();
     const send = this.options.adapter.sendMessage;
     if (!send) throw new Error("Lark adapter does not support durable delivery");
-    return this.deliveries.send(target, payload, (uuid) =>
-      send.call(this.options.adapter, config, { ...payload, chatId: target.chatId, uuid }),
+    return this.deliveries.send(
+      target,
+      payload,
+      (uuid) =>
+        send.call(this.options.adapter, config, {
+          ...payload,
+          chatId: target.chatId,
+          uuid,
+          ...(signal ? { signal } : {}),
+        }),
+      signal,
     );
   }
 
@@ -335,51 +828,80 @@ export class LarkConversationTransport {
     if (existing) return existing;
     if (this.streams.size >= 512) throw new Error("Lark active stream limit reached");
     const api = this.options.adapter;
+    const controller = new AbortController();
     const task = LarkCardStream.start(
       {
-        create: async () => {
-          const id = await this.deliveries.prepareCard(target, async () => {
-            if (!api.createCard) return null;
-            try {
-              return await api.createCard(config, larkTextCard("", true));
-            } catch {
-              return null;
-            }
-          });
+        create: async (signal) => {
+          const id = await this.deliveries.prepareCard(
+            target,
+            async () => {
+              if (!api.createCard) return null;
+              try {
+                return await api.createCard(config, larkTextCard("", true), signal);
+              } catch {
+                signal?.throwIfAborted();
+                return null;
+              }
+            },
+            signal,
+          );
           if (!id) throw new Error("Lark CardKit unavailable");
           return id;
         },
-        send: (cardId) =>
-          this.send(target, config, {
-            msgType: "interactive",
-            replyMessageId,
-            content: JSON.stringify(
-              cardId ? { type: "card", data: { card_id: cardId } } : larkTextCard(""),
-            ),
-          }),
-        content: async (id, text, sequence) => {
+        send: (cardId, signal) =>
+          this.send(
+            target,
+            config,
+            {
+              msgType: "interactive",
+              replyMessageId,
+              content: JSON.stringify(
+                cardId ? { type: "card", data: { card_id: cardId } } : larkTextCard(""),
+              ),
+            },
+            signal,
+          ),
+        content: async (id, text, sequence, signal) => {
           if (!api.streamCardContent) throw new Error("Lark CardKit content unavailable");
-          await api.streamCardContent(config, id, text, sequence, `content:${id}:${sequence}`);
+          await api.streamCardContent(
+            config,
+            id,
+            text,
+            sequence,
+            `content:${id}:${sequence}`,
+            signal,
+          );
         },
-        finalize: async (id, sequence, summary) => {
+        finalize: async (id, sequence, summary, signal) => {
           if (!api.finalizeCard) throw new Error("Lark CardKit finalization unavailable");
-          await api.finalizeCard(config, id, sequence, `settings:${id}:${sequence}`, summary);
+          await api.finalizeCard(
+            config,
+            id,
+            sequence,
+            `settings:${id}:${sequence}`,
+            summary,
+            signal,
+          );
         },
-        patch: async (id, text) => {
+        patch: async (id, text, signal) => {
           if (!api.patchCard) throw new Error("Lark card patch unavailable");
-          await api.patchCard(config, id, larkTextCard(text));
+          await api.patchCard(config, id, larkTextCard(text), signal);
         },
         revoke: () => this.revoke(target, config),
       },
       {
+        controller,
         onClosed: () => {
           if (this.streams.get(key) === task) this.streams.delete(key);
+          this.streamControllers.delete(task);
         },
       },
     );
     this.streams.set(key, task);
+    this.streamControllers.set(task, controller);
     void task.catch(() => {
-      this.streams.delete(key);
+      if (this.streams.get(key) === task) this.streams.delete(key);
+      this.streamControllers.delete(task);
     });
     return task;
   }
@@ -388,16 +910,85 @@ export class LarkConversationTransport {
     return JSON.stringify([target.botId, target.appId, target.chatId, target.deliveryId]);
   }
 
+  /** 只读查询最终回答评价账本；未启用 answersPath 时返回空。 */
+  listAnswerEvaluations(): LarkAnswerEvaluationRecord[] {
+    return this.answers?.listEvaluations() ?? [];
+  }
+
+  getAnswerEvaluation(carrierId: string): LarkAnswerEvaluationRecord | null {
+    return this.answers?.getEvaluation(carrierId) ?? null;
+  }
+
+  hasVoiceSummaries(): boolean {
+    return !this.closed && this.voice !== null && this.answers !== null;
+  }
+
+  listVoiceSummaries(limit = 100): LarkVoiceSummaryJob[] {
+    return this.voice?.list(limit) ?? [];
+  }
+
+  getVoiceSummary(actionId: string): LarkVoiceSummaryJob | null {
+    return this.voice?.get(actionId) ?? null;
+  }
+
+  cancelVoiceSummary(actionId: string): LarkVoiceSummaryJob | null {
+    return !this.closed ? (this.voice?.cancel(actionId) ?? null) : null;
+  }
+
+  onVoiceSummaryChanged(listener: (job: LarkVoiceSummaryJob) => void): () => void {
+    return (
+      this.voice?.onChanged((job) => {
+        if (!this.closed) listener(job);
+      }) ?? (() => {})
+    );
+  }
+
+  /** 只读查询转人工账本；未启用 handoffsPath 时返回空。 */
+  listHandoffs(): LarkHandoffRecord[] {
+    return this.handoff?.listHandoffs() ?? [];
+  }
+
+  getHandoff(handoffId: string): LarkHandoffRecord | null {
+    return this.handoff?.getHandoff(handoffId) ?? null;
+  }
+
   close(): Promise<void> {
-    if (this.closed) return Promise.resolve();
+    if (this.closing) return this.closing;
     this.closed = true;
-    this.unsubscribe();
-    for (const subscription of this.subscriptions.values()) subscription.close();
+    const errors: unknown[] = [];
+    const closeOwned = (close: () => void) => {
+      try {
+        close();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    closeOwned(() => this.runLiveness.close());
+    closeOwned(() => this.recovery?.close());
+    closeOwned(() => this.answers?.close());
+    closeOwned(() => this.handoff?.close());
+    closeOwned(() => this.dispatch?.close());
+    closeOwned(() => this.unsubscribe());
+    for (const subscription of this.subscriptions.values()) closeOwned(() => subscription.close());
     this.subscriptions.clear();
+    this.botTokens.clear();
+    for (const controller of this.streamControllers.values())
+      controller.abort(new Error("Lark conversation transport closed"));
+    this.streamControllers.clear();
     const draining = [...this.streams.values()].map((task) =>
       task.then((stream) => stream.halt()).catch(() => {}),
     );
     this.streams.clear();
-    return Promise.all(draining).then(() => undefined);
+    this.closing = Promise.allSettled([
+      Promise.resolve().then(() => this.voice?.stop()),
+      Promise.allSettled(this.ownedSyntheses),
+      ...draining,
+    ]).then((results) => {
+      if (errors.length) throw errors[0];
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+      return undefined;
+    });
+    return this.closing;
   }
 }

@@ -108,6 +108,10 @@ export function createVoiceTurnController(params: {
   let inputRate = detector.requiredSampleRate;
   let sttInputRate = 0;
   let queued = Promise.resolve();
+  let stopped = false;
+  let detectorClosed = false;
+  let startPromise: Promise<void> | null = null;
+  let stopPromise: Promise<void> | null = null;
   let activeTranscriptSegmentId: string | null = null;
   let partialTranscriptFired = false;
   let reconnectAttemptedForTurn = false;
@@ -241,18 +245,28 @@ export function createVoiceTurnController(params: {
     sttInputRate = 0;
     previousSession?.close();
 
+    let nextSession: StreamingTranscriptionSession | null = null;
     try {
-      const nextSession = createSttSession();
+      nextSession = createSttSession();
       await nextSession.connect();
       sttSession = nextSession;
+      nextSession = null;
       params.logger.info("voice_turn.stt_reconnected");
     } catch (error) {
+      try {
+        nextSession?.close();
+      } catch {
+        // Preserve the original reconnect error notification.
+      }
       fail(error);
       params.logger.warn({ err: error }, "voice_turn.stt_reconnect_failed");
     }
   }
 
   function handleSttError(error: unknown): void {
+    if (stopped) {
+      return;
+    }
     fail(error);
     params.logger.warn({ err: error }, "voice_turn.stt_error");
     if (reconnectAttemptedForTurn) {
@@ -309,6 +323,9 @@ export function createVoiceTurnController(params: {
   }
 
   function handleSttTranscript(event: StreamingTranscriptionEvent): void {
+    if (stopped) {
+      return;
+    }
     if (event.isFinal) {
       handleFinalSttTranscript(event);
       return;
@@ -324,6 +341,9 @@ export function createVoiceTurnController(params: {
     });
     session.on("transcript", handleSttTranscript);
     session.on("committed", ({ segmentId }) => {
+      if (stopped) {
+        return;
+      }
       sealedTranscriptSegmentIds.add(segmentId);
       if (state.status === "capturing" && !activeTranscriptSegmentId) {
         activeTranscriptSegmentId = segmentId;
@@ -339,9 +359,11 @@ export function createVoiceTurnController(params: {
   }
 
   function runSerial(task: () => Promise<void>): Promise<void> {
-    queued = queued.then(task).catch((error) => {
-      fail(error);
-    });
+    queued = queued
+      .then(() => (stopped ? undefined : task()))
+      .catch((error) => {
+        fail(error);
+      });
     return queued;
   }
 
@@ -404,6 +426,9 @@ export function createVoiceTurnController(params: {
     }
 
     await params.callbacks.onSpeechStarted();
+    if (stopped) {
+      return;
+    }
 
     const startedAt = Date.now();
     activeTranscriptSegmentId = null;
@@ -474,27 +499,41 @@ export function createVoiceTurnController(params: {
   });
   detector.on("error", fail);
 
-  return {
-    async start(): Promise<void> {
+  async function startOwnedSessions(): Promise<void> {
+    if (stopped) {
+      return;
+    }
+    try {
       sttSession = createSttSession();
       await sttSession.connect();
+      if (stopped) {
+        return;
+      }
       await detector.connect();
-      state = { status: "listening" };
+      if (!stopped) {
+        state = { status: "listening" };
+      }
+    } catch (error) {
+      stopped = true;
+      closeOwnedSessions();
+      throw error;
+    }
+  }
+
+  return {
+    start(): Promise<void> {
+      if (!startPromise) {
+        startPromise = queued.then(startOwnedSessions);
+        queued = startPromise.catch(fail);
+      }
+      return startPromise;
     },
 
-    async stop(): Promise<void> {
-      await runSerial(async () => {
-        clearFinalizingTurnTimeout();
-        detector.close();
-        sttSession?.close();
-        resampler?.reset();
-        sttResampler?.reset();
-        resampler = null;
-        sttResampler = null;
-        sttSession = null;
-        currentFinalizingTurn = null;
-        state = { status: "idle" };
-      });
+    stop(): Promise<void> {
+      // Freeze now; the queued close joins the actual pending connect.
+      stopped = true;
+      stopPromise ??= queued.then(closeOwnedSessions);
+      return stopPromise;
     },
 
     async appendClientChunk(input): Promise<void> {
@@ -540,4 +579,27 @@ export function createVoiceTurnController(params: {
       });
     },
   };
+
+  function closeOwnedSessions(): void {
+    clearFinalizingTurnTimeout();
+    const session = sttSession;
+    sttSession = null;
+    try {
+      if (!detectorClosed) {
+        detectorClosed = true;
+        detector.close();
+      }
+    } finally {
+      try {
+        session?.close();
+      } finally {
+        resampler?.reset();
+        sttResampler?.reset();
+        resampler = null;
+        sttResampler = null;
+        currentFinalizingTurn = null;
+        state = { status: "idle" };
+      }
+    }
+  }
 }

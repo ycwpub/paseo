@@ -56,6 +56,9 @@ const sessionMock = vi.hoisted(() => {
     });
     clearAgentTimelineSubscription = vi.fn();
     detachHelperInstallSource = vi.fn();
+    activateUsageSource = vi.fn(async (_source: object) => {});
+    isUsageSourceReady = vi.fn((_source: object) => true);
+    detachUsageSource = vi.fn((_source: object) => {});
     getClientActivity = vi.fn(() => null);
     getSessionId = vi.fn(() => "mock-session-id");
     resetPeakInflight = vi.fn(() => {});
@@ -174,6 +177,8 @@ vi.mock("./client-access-store.js", () => ({
       this.history.splice(index, 1);
       return true;
     }
+
+    dispose() {}
   },
 }));
 
@@ -540,7 +545,9 @@ async function attachRelayAndHello(params: {
     transport: "relay",
   });
   params.socket.emit("message", JSON.stringify(createHelloMessage(params.clientId)));
-  expect(params.socket.sent.length).toBeGreaterThan(0);
+  await vi.waitFor(() => {
+    expect(params.socket.sent.length).toBeGreaterThan(0);
+  });
   const firstEnvelope = JSON.parse(String(params.socket.sent[0])) as {
     type?: string;
   };
@@ -548,6 +555,9 @@ async function attachRelayAndHello(params: {
     asInternals<WebSocketServerInternals>(params.server).approveClientAccess(params.clientId);
     params.socket.sent.shift();
   }
+  await vi.waitFor(() => {
+    expect(sentServerInfoEnvelopes(params.socket)).toHaveLength(1);
+  });
   const envelope = parseSentEnvelope(params.socket.sent.at(-1));
   expect(envelope.type).toBe("session");
   const serverInfo = parseServerInfoStatusPayload(envelope.message?.payload);
@@ -566,7 +576,9 @@ async function attachDirectAndHello(params: {
     createDirectRequest(),
   );
   params.socket.emit("message", JSON.stringify(createHelloMessage(params.clientId)));
-  expect(params.socket.sent.length).toBeGreaterThan(0);
+  await vi.waitFor(() => {
+    expect(params.socket.sent.length).toBeGreaterThan(0);
+  });
   const envelope = parseSentEnvelope(params.socket.sent[0]);
   expect(envelope.type).toBe("session");
   const serverInfo = parseServerInfoStatusPayload(envelope.message?.payload);
@@ -703,7 +715,9 @@ describe("relay external socket reconnect behavior", () => {
 
     asInternals<WebSocketServerInternals>(server).approveClientAccess(clientId);
     expect(sessionMock.instances).toHaveLength(1);
-    expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
+    });
 
     await server.close();
   });
@@ -757,7 +771,9 @@ describe("relay external socket reconnect behavior", () => {
 
     vi.setSystemTime(new Date("2026-07-30T09:30:00.000Z"));
     expect(internals.setClientAccessPaused(clientId, false)?.status).toBe("approved");
-    expect(sentServerInfoEnvelopes(reconnectingSocket)).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(sentServerInfoEnvelopes(reconnectingSocket)).toHaveLength(1);
+    });
     expect(internals.listClientAccessEntries()[0]?.lastConnectedAt).toBe(
       "2026-07-30T09:30:00.000Z",
     );
@@ -856,7 +872,9 @@ describe("relay external socket reconnect behavior", () => {
     );
 
     expect(sessionMock.instances).toHaveLength(1);
-    expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
+    });
     expect(
       socket.sent.some(
         (frame) =>
@@ -905,7 +923,9 @@ describe("relay external socket reconnect behavior", () => {
     expect(internals.setClientAccessPaused("cid-no-approval-required", false)?.status).toBe(
       "approved",
     );
-    expect(sentServerInfoEnvelopes(reconnectingSocket)).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(sentServerInfoEnvelopes(reconnectingSocket)).toHaveLength(1);
+    });
 
     await server.close();
   });
@@ -951,7 +971,9 @@ describe("relay external socket reconnect behavior", () => {
     server.setRequireClientApprovalForTest(false);
 
     expect(sessionMock.instances).toHaveLength(1);
-    expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(sentServerInfoEnvelopes(socket)).toHaveLength(1);
+    });
 
     await server.close();
   });
@@ -967,10 +989,17 @@ describe("relay external socket reconnect behavior", () => {
     socket.emit("message", JSON.stringify(createHelloMessage(clientId)));
     internals.approveClientAccess(clientId);
 
-    const directOffer = socket.sent
-      .filter((frame): frame is string => typeof frame === "string")
-      .map((frame) => JSON.parse(frame) as Record<string, unknown>)
-      .find((frame) => frame.type === "transport.direct_offer") as
+    const directOfferFrame = () =>
+      socket.sent
+        .filter((frame): frame is string => typeof frame === "string")
+        .map((frame) => JSON.parse(frame) as Record<string, unknown>)
+        .find((frame) => frame.type === "transport.direct_offer");
+
+    await vi.waitFor(() => {
+      expect(directOfferFrame()).toBeDefined();
+    });
+
+    const directOffer = directOfferFrame() as
       | { candidates: string[]; expiresAt: string }
       | undefined;
     expect(directOffer).toBeDefined();

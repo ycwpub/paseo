@@ -41,7 +41,8 @@ export class OpenAITTS implements TextToSpeechProvider {
     return this.config;
   }
 
-  public async synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
+  public async synthesizeSpeech(text: string, signal?: AbortSignal): Promise<SpeechStreamResult> {
+    signal?.throwIfAborted();
     if (!text || text.trim().length === 0) {
       throw new Error("Cannot synthesize empty text");
     }
@@ -54,18 +55,21 @@ export class OpenAITTS implements TextToSpeechProvider {
         "Synthesizing speech",
       );
 
-      const response = await this.openaiClient.audio.speech.create({
-        model: this.config.model!,
-        voice: this.config.voice!,
-        input: text,
-        response_format: this.config.responseFormat as
-          | "mp3"
-          | "opus"
-          | "aac"
-          | "flac"
-          | "wav"
-          | "pcm",
-      });
+      const response = await this.openaiClient.audio.speech.create(
+        {
+          model: this.config.model!,
+          voice: this.config.voice!,
+          input: text,
+          response_format: this.config.responseFormat as
+            | "mp3"
+            | "opus"
+            | "aac"
+            | "flac"
+            | "wav"
+            | "pcm",
+        },
+        signal ? { signal, maxRetries: 0 } : undefined,
+      );
 
       const audioStream = response.body as unknown as Readable;
 

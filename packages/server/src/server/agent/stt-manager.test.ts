@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import pino from "pino";
 import { EventEmitter } from "node:events";
 
@@ -12,10 +12,6 @@ import type {
 } from "../speech/speech-provider.js";
 
 type SessionParams = Parameters<SpeechToTextProvider["createSession"]>[0];
-type StreamingOn = StreamingTranscriptionSession["on"];
-type StreamingOnEvent = Parameters<StreamingOn>[0];
-type StreamingOnHandler = Parameters<StreamingOn>[1];
-
 class FakeStt implements SpeechToTextProvider {
   public readonly id = "fake";
   public lastLanguage?: string;
@@ -48,10 +44,7 @@ class FakeStt implements SpeechToTextProvider {
       },
       clear() {},
       close() {},
-      on(event: StreamingOnEvent, handler: StreamingOnHandler) {
-        emitter.on(event, handler as (...args: unknown[]) => void);
-        return undefined;
-      },
+      on: emitter.on.bind(emitter),
     };
   }
 }
@@ -87,21 +80,101 @@ class SequencedFakeStt implements SpeechToTextProvider {
       },
       clear() {},
       close() {},
-      on(event: StreamingOnEvent, handler: StreamingOnHandler) {
-        emitter.on(event, handler as (...args: unknown[]) => void);
-        return undefined;
-      },
+      on: emitter.on.bind(emitter),
     };
   }
 }
 
 describe("STTManager", () => {
+  it("B14 LC1 clears the final timer when the session rejects", async () => {
+    vi.useFakeTimers();
+    const emitter = new EventEmitter();
+    const close = vi.fn(() => emitter.removeAllListeners());
+    const providerClose = vi.fn();
+    const session: StreamingTranscriptionSession = {
+      requiredSampleRate: 24000,
+      async connect() {},
+      appendPcm16() {},
+      commit() {
+        queueMicrotask(() => emitter.emit("error", new Error("session failed")));
+      },
+      clear() {},
+      close,
+      on: emitter.on.bind(emitter),
+    };
+    const provider = {
+      id: "lc1",
+      createSession: () => session,
+      close: providerClose,
+    };
+    const manager = new STTManager("lc1", pino({ level: "silent" }), provider);
+    try {
+      await expect(manager.transcribe(Buffer.alloc(2), "audio/pcm;rate=24000")).rejects.toThrow(
+        "session failed",
+      );
+      manager.cleanup();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(providerClose).not.toHaveBeenCalled();
+      expect(emitter.eventNames()).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("B14 LC1 keeps available partial text at the original final timeout", async () => {
+    vi.useFakeTimers();
+    const emitter = new EventEmitter();
+    const close = vi.fn(() => emitter.removeAllListeners());
+    const session: StreamingTranscriptionSession = {
+      requiredSampleRate: 24000,
+      async connect() {},
+      appendPcm16() {},
+      commit() {
+        emitter.emit("committed", { segmentId: "partial", previousSegmentId: null });
+        emitter.emit("transcript", {
+          segmentId: "partial",
+          transcript: "available text",
+          isFinal: false,
+        });
+      },
+      clear() {},
+      close,
+      on: emitter.on.bind(emitter),
+    };
+    const manager = new STTManager("lc1-timeout", pino({ level: "silent" }), {
+      id: "lc1",
+      createSession: () => session,
+    });
+    try {
+      let returned = false;
+      const transcribing = manager
+        .transcribe(Buffer.alloc(2), "audio/pcm;rate=24000")
+        .then((result) => {
+          returned = true;
+          return result;
+        });
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(returned).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await transcribing).text).toBe("available text");
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   function resolveVoiceLanguage(params: { env?: NodeJS.ProcessEnv; persisted?: unknown }): string {
+    const { agents: _agents, ...persisted } = PersistedConfigSchema.parse(params.persisted ?? {});
     const result = resolveSpeechConfig({
       paseoHome: "/tmp/paseo-home",
       env: params.env ?? ({} as NodeJS.ProcessEnv),
-      persisted: PersistedConfigSchema.parse(params.persisted ?? {}),
+      persisted,
     });
+    if (!result.speech.sttLanguages) throw new Error("Resolved STT languages are missing");
     return result.speech.sttLanguages.voice;
   }
 

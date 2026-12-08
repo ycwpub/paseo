@@ -1,18 +1,61 @@
 import { describe, expect, it, vi } from "vitest";
+import { getEventListeners } from "node:events";
 import { LarkCardStream } from "./lark-card-stream.js";
 
 function ports() {
   return {
     create: vi.fn(async () => "card-1"),
     send: vi.fn(async () => ({ messageId: "om-1", threadId: null })),
-    content: vi.fn(async (_card: string, _text: string, _seq: number) => {}),
-    finalize: vi.fn(async (_card: string, _seq: number, _summary: string) => {}),
-    patch: vi.fn(async (_message: string, _text: string) => {}),
+    content: vi.fn(async (_card: string, _text: string, _seq: number, _signal?: AbortSignal) => {}),
+    finalize: vi.fn(
+      async (_card: string, _seq: number, _summary: string, _signal?: AbortSignal) => {},
+    ),
+    patch: vi.fn(async (_message: string, _text: string, _signal?: AbortSignal) => {}),
     revoke: vi.fn(async () => {}),
   };
 }
 
 describe("Lark bounded native CardKit streaming", () => {
+  it.each(["content", "patch"] as const)(
+    "ends an active noncooperating %s pump at the product deadline before releasing the adapter",
+    async (phase) => {
+      vi.useFakeTimers();
+      const api = ports();
+      if (phase === "patch") api.create.mockRejectedValue(new Error("unsupported"));
+      let release!: () => void;
+      api[phase].mockImplementationOnce(() => new Promise<void>((done) => (release = done)));
+      const onClosed = vi.fn();
+      const stream = await LarkCardStream.start(api, { onClosed });
+      try {
+        stream.setText("active");
+        stream.setText("queued");
+        await vi.advanceTimersByTimeAsync(0);
+        const signal = api[phase].mock.calls[0]!.at(-1) as AbortSignal;
+        await vi.advanceTimersByTimeAsync(60_000);
+        const state = stream as unknown as { pending: unknown; pumping: unknown; state: string };
+        expect(state).toMatchObject({ state: "closed", pending: null, pumping: null });
+        expect(onClosed).toHaveBeenCalledTimes(1);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(signal.aborted).toBe(true);
+        expect(getEventListeners(signal, "abort")).toHaveLength(0);
+        expect(() => stream.setText("late")).toThrow("closed");
+        await expect(stream.finish("late")).rejects.toThrow();
+        const calls = [api.content.mock.calls.length, api.patch.mock.calls.length];
+        release();
+        await vi.advanceTimersByTimeAsync(0);
+        expect([api.content.mock.calls.length, api.patch.mock.calls.length]).toEqual(calls);
+        expect(api.finalize).not.toHaveBeenCalled();
+        await Promise.all([stream.halt(), stream.revoke(), stream.revoke()]);
+        expect(onClosed).toHaveBeenCalledTimes(1);
+        expect(api.revoke).toHaveBeenCalledTimes(1);
+      } finally {
+        release();
+        await stream.halt();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("halts queued writes during shutdown without revoking the visible message", async () => {
     const api = ports();
     let release!: () => void;
@@ -59,11 +102,16 @@ describe("Lark bounded native CardKit streaming", () => {
     release();
     await finishing;
     await stream.finish("final");
-    expect(api.content.mock.calls.map((call) => call.slice(1))).toEqual([
+    expect(api.content.mock.calls.map((call) => call.slice(1, 3))).toEqual([
       ["a", 1],
       ["final", 2],
     ]);
-    expect(api.finalize).toHaveBeenCalledExactlyOnceWith("card-1", 3, "final");
+    expect(api.finalize).toHaveBeenCalledExactlyOnceWith(
+      "card-1",
+      3,
+      "final",
+      expect.any(AbortSignal),
+    );
     expect(() => stream.setText("late")).toThrow("closed");
   });
 
@@ -73,8 +121,8 @@ describe("Lark bounded native CardKit streaming", () => {
     const stream = await LarkCardStream.start(api);
     stream.setText("answer");
     await stream.finish("answer");
-    expect(api.send).toHaveBeenCalledExactlyOnceWith(null);
-    expect(api.patch).toHaveBeenLastCalledWith("om-1", "answer");
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(null, expect.any(AbortSignal));
+    expect(api.patch).toHaveBeenLastCalledWith("om-1", "answer", expect.any(AbortSignal));
     expect(api.finalize).not.toHaveBeenCalled();
   });
 
@@ -83,7 +131,7 @@ describe("Lark bounded native CardKit streaming", () => {
     api.content.mockRejectedValue(new Error("missing scope"));
     const stream = await LarkCardStream.start(api);
     await stream.finish("answer");
-    expect(api.patch).toHaveBeenCalledWith("om-1", "answer");
+    expect(api.patch).toHaveBeenCalledWith("om-1", "answer", expect.any(AbortSignal));
     expect(api.finalize).toHaveBeenCalledTimes(1);
     expect(api.send).toHaveBeenCalledTimes(1);
   });
@@ -124,7 +172,7 @@ describe("Lark bounded native CardKit streaming", () => {
     api.finalize.mockRejectedValue(new Error("settings unavailable"));
     const stream = await LarkCardStream.start(api);
     await stream.finish("final");
-    expect(api.patch).toHaveBeenCalledExactlyOnceWith("om-1", "final");
+    expect(api.patch).toHaveBeenCalledExactlyOnceWith("om-1", "final", expect.any(AbortSignal));
   });
 
   it("orders revoke after in-flight finalization and single-flights duplicate revoke", async () => {

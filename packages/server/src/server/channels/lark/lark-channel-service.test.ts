@@ -29,6 +29,9 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { LarkCardEventHandlers, LarkSendMessageInput } from "./lark-transport-types.js";
 import type { LarkChannelTransport } from "./lark-channel-transport.js";
+import type { LarkVoicePreparation, LarkVoiceSummaryJob } from "./lark-voice-summary-service.js";
+import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-service.js";
+import { voiceSummarySource } from "./lark-voice-summary-projection.js";
 
 function makeAgent(
   id: string,
@@ -77,10 +80,26 @@ describe("LarkChannelService", () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
+  test("advertises voice capability only while the persistent service is owned and running", async () => {
+    const absent = createHarness();
+    const present = createHarness({ withVoice: true });
+    try {
+      expect(absent.service.supportsVoiceSummaries()).toBe(false);
+      expect(present.service.supportsVoiceSummaries()).toBe(true);
+      await present.service.stop();
+      expect(present.service.supportsVoiceSummaries()).toBe(false);
+    } finally {
+      await absent.service.stop();
+      await present.service.stop();
+    }
+  });
+
   function createHarness(
     options: {
       withDirectory?: boolean;
       withPrivatePoller?: boolean;
+      withVoice?: boolean;
+      preparation?: LarkVoicePreparation;
       userOAuthStatus?: LarkUserOAuthStatus;
       userOAuthStatuses?: Record<string, LarkUserOAuthStatus>;
     } = {},
@@ -115,11 +134,12 @@ describe("LarkChannelService", () => {
     const lastMessages = new Map<string, string | null>();
     const agents = new Map<string, ManagedAgent>();
     const archivedAtByAgent = new Map<string, string>();
+    const unsubscribeAgent = vi.fn();
     const agentManager = {
       getPendingPermissions: vi.fn(() => []),
       respondToPermission: vi.fn(async () => undefined),
       cancelAgentRun: vi.fn(async () => undefined),
-      subscribe: vi.fn(() => () => undefined),
+      subscribe: vi.fn(() => unsubscribeAgent),
       getLastAssistantMessage: vi.fn(async (agentId: string) => lastMessages.get(agentId) ?? null),
       getAgent: vi.fn((agentId: string) => agents.get(agentId) ?? makeAgent(agentId, "idle")),
       tryRunOutOfBand: vi.fn(() => false),
@@ -232,6 +252,8 @@ describe("LarkChannelService", () => {
     const teamStore = {
       get: vi.fn(() => null),
     } as unknown as TeamStore;
+    const voiceChanged = vi.fn();
+    const preparation = options.preparation;
     const service = new LarkChannelService({
       ...(options.withPrivatePoller ? { paseoHome } : {}),
       store,
@@ -242,9 +264,16 @@ describe("LarkChannelService", () => {
       assistantStore,
       teamStore,
       logger,
-      host: { emitStatusChanged: vi.fn() },
+      host: { emitStatusChanged: vi.fn(), emitVoiceSummaryChanged: voiceChanged },
+      ...(options.withVoice
+        ? {
+            voiceSummariesPath: path.join(paseoHome, "voice.json"),
+            answersPath: path.join(paseoHome, "answers.json"),
+          }
+        : {}),
       directoryService,
       userOAuthService,
+      ...(preparation ? { resolveVoicePreparation: () => preparation } : {}),
     });
     const emitAgentState = (agentId: string, lifecycle: ManagedAgent["lifecycle"]) =>
       (
@@ -263,6 +292,8 @@ describe("LarkChannelService", () => {
       ).handleAgentManagerEvent(event);
 
     return {
+      voiceChanged,
+      unsubscribeAgent,
       adapter,
       agentManager,
       agents,
@@ -278,6 +309,256 @@ describe("LarkChannelService", () => {
       teamStore,
     };
   }
+
+  test("B14 E3 stop joins owned preparation and disables every bot after raw subscription throw", async () => {
+    const failure = new Error("raw channel subscription failed");
+    let release!: () => void;
+    let preparationSignal!: AbortSignal;
+    const prepare: LarkVoicePreparation = (_binding, signal) => {
+      preparationSignal = signal;
+      return new Promise((resolve) => {
+        release = () => resolve(null);
+      });
+    };
+    prepare.cancellationSettlesResources = true;
+    const h = createHarness({ withVoice: true, preparation: prepare });
+    const second = h.store.configure({
+      createNew: true,
+      name: "Second bot",
+      appId: "cli_second",
+      appSecret: "secret",
+      target: h.store.getBot(h.botId)!.config.target,
+    });
+    h.store.setEnabled(second.id, true);
+    const rawClose = vi.fn(() => {
+      throw failure;
+    });
+    const otherClose = vi.fn();
+    vi.mocked(h.adapter.startEvents)
+      .mockResolvedValueOnce({ close: rawClose })
+      .mockResolvedValueOnce({ close: otherClose });
+    await h.service.start();
+    const transport = (h.service as unknown as { transport: LarkChannelTransport }).transport;
+    await transport.conversation.beginVoiceSummary(
+      {
+        botId: h.botId,
+        appId: "cli_test",
+        chatId: "oc_1",
+        agentId: "agent",
+        userOpenId: "ou_1",
+        replyMessageId: "answer",
+        config: h.store.getBot(h.botId)!.config,
+      },
+      {
+        actionId: "voice:agent:inv:turn",
+        answerId: "inv",
+        revision: 0,
+        summaryText: "controlled",
+        expiresAt: Date.now() + 60_000,
+        operator: { principal: "ou_1", openId: "ou_1", unionId: null },
+      },
+    );
+    let outcome = "pending";
+    const joined = h.service.stop().then(
+      () => {
+        outcome = "resolved";
+        return null;
+      },
+      (error: unknown) => {
+        outcome = "rejected";
+        return error;
+      },
+    );
+    try {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(outcome).toBe("pending");
+      expect(preparationSignal.aborted).toBe(true);
+      expect(otherClose).toHaveBeenCalledTimes(1);
+      expect(h.unsubscribeAgent).toHaveBeenCalledTimes(1);
+      const state = h.service as unknown as {
+        subscriptions: Map<unknown, unknown>;
+        botIdentities: Map<unknown, unknown>;
+        botIdentityProbes: Map<unknown, unknown>;
+      };
+      expect(state.subscriptions.size).toBe(0);
+      expect(state.botIdentities.size).toBe(0);
+      expect(state.botIdentityProbes.size).toBe(0);
+      expect(h.service.getStatus().bots.every((bot) => bot.connectionStatus === "disabled")).toBe(
+        true,
+      );
+      expect(h.service.supportsVoiceSummaries()).toBe(false);
+      release();
+      expect(await joined).toBe(failure);
+      await h.service.stop();
+      expect(rawClose).toHaveBeenCalledTimes(1);
+      expect(otherClose).toHaveBeenCalledTimes(1);
+      console.log(JSON.stringify({ e3: "service", outcome, ownersJoined: true }));
+    } finally {
+      release();
+      await joined;
+      await h.service.stop().catch(() => {});
+    }
+  });
+
+  test("voice RPC projects only currently authorized canonical jobs and checks before cancelling", async () => {
+    const h = createHarness({ withVoice: true });
+    const conversation = (h.service as unknown as { transport: LarkChannelTransport }).transport
+      .conversation;
+    const answer: LarkAnswerEvaluationRecord = {
+      agentId: "agent",
+      sessionId: "session",
+      invocationId: "inv",
+      turnId: "turn",
+      carrierId: "carrier",
+      source: { botId: h.botId, appId: "cli_test", chatId: "oc_1", messageId: "source" },
+      delivery: { messageId: "answer", cardId: null, threadId: null },
+      policySnapshot: { larkVoiceExpiresAt: Date.now() + 60_000 },
+      rating: null,
+      reason: null,
+      comment: null,
+      operatorId: null,
+      revision: 0,
+      updatedAt: 1,
+    };
+    const job: LarkVoiceSummaryJob = {
+      actionId: "voice:agent:inv:turn",
+      status: "unknown",
+      audioFormat: null,
+      audioBytes: null,
+      replyTarget: null,
+      error: "secret argv",
+      updatedAt: 1,
+      binding: {
+        actionId: "voice:agent:inv:turn",
+        answerId: "inv",
+        revision: 0,
+        summaryText: "secret original",
+        operator: { principal: "ou_1", openId: "ou_1", unionId: null },
+        expiresAt: answer.policySnapshot.larkVoiceExpiresAt as number,
+        source: voiceSummarySource(answer),
+      },
+    };
+    vi.spyOn(conversation, "getAnswerEvaluation").mockReturnValue(answer);
+    vi.spyOn(conversation, "getVoiceSummary").mockReturnValue(job);
+    vi.spyOn(conversation, "listVoiceSummaries").mockReturnValue([job]);
+    const cancel = vi.spyOn(conversation, "cancelVoiceSummary").mockReturnValue(job);
+    try {
+      expect(h.service.listVoiceSummaries(1)).toHaveLength(1);
+      expect(JSON.stringify(h.service.getVoiceSummary(job.actionId))).not.toContain("secret");
+      expect(h.service.cancelVoiceSummary(job.actionId).status).toBe("unknown");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      h.store.setEnabled(h.botId, false);
+      expect(h.service.listVoiceSummaries()).toEqual([]);
+      expect(() => h.service.getVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
+      expect(() => h.service.cancelVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      h.store.setEnabled(h.botId, true);
+      job.binding.operator.openId = "ou_other";
+      expect(() => h.service.cancelVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      job.binding.operator.openId = "ou_1";
+      const revoked = vi
+        .spyOn(conversation, "isSourceRevoked")
+        .mockImplementation((target) => target.sourceMessageId === answer.delivery.messageId);
+      expect(h.service.listVoiceSummaries()).toEqual([]);
+      expect(() => h.service.getVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
+      expect(() => h.service.cancelVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
+      expect(cancel).toHaveBeenCalledTimes(1);
+      revoked.mockRestore();
+      vi.spyOn(conversation, "isSourceRevoked").mockReturnValue(true);
+      expect(() => h.service.getVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
+    } finally {
+      await h.service.stop();
+    }
+  });
+
+  test("voice RPC reports missing capability instead of an empty success", async () => {
+    const h = createHarness();
+    try {
+      expect(() => h.service.listVoiceSummaries()).toThrow("capability_unavailable");
+      expect(() => h.service.getVoiceSummary("untrusted")).toThrow("capability_unavailable");
+      expect(() => h.service.cancelVoiceSummary("untrusted")).toThrow("capability_unavailable");
+    } finally {
+      await h.service.stop();
+    }
+  });
+
+  test("voice changed uses persisted service facts and stops retained callbacks after channel stop", async () => {
+    const h = createHarness({ withVoice: true });
+    const conversation = (h.service as unknown as { transport: LarkChannelTransport }).transport
+      .conversation;
+    const answer: LarkAnswerEvaluationRecord = {
+      agentId: "agent",
+      sessionId: "session",
+      invocationId: "inv",
+      turnId: "turn",
+      carrierId: "carrier",
+      source: { botId: h.botId, appId: "cli_test", chatId: "oc_1", messageId: "source" },
+      delivery: { messageId: "answer", cardId: null, threadId: null },
+      policySnapshot: { larkVoiceExpiresAt: Date.now() + 60_000 },
+      rating: null,
+      reason: null,
+      comment: null,
+      operatorId: null,
+      revision: 0,
+      updatedAt: 1,
+    };
+    try {
+      await conversation.publishAnswerEvaluation(
+        {
+          botId: h.botId,
+          appId: "cli_test",
+          chatId: "oc_1",
+          agentId: "agent",
+          userOpenId: "ou_1",
+          replyMessageId: "answer",
+          sourceMessageId: "source",
+          config: h.store.getBot(h.botId)!.config,
+        },
+        {
+          agentId: "agent",
+          invocationId: "inv",
+          turnId: "turn",
+          carrierId: "carrier",
+          delivery: answer.delivery,
+          answerText: "original",
+        },
+      );
+      const canonical = conversation.getAnswerEvaluation("carrier")!;
+      const job = await conversation.beginVoiceSummary(
+        {
+          botId: h.botId,
+          appId: "cli_test",
+          chatId: "oc_1",
+          agentId: "agent",
+          userOpenId: "ou_1",
+          replyMessageId: "answer",
+          sourceMessageId: "source",
+          config: h.store.getBot(h.botId)!.config,
+        },
+        {
+          actionId: "voice:agent:inv:turn",
+          answerId: "inv",
+          revision: 0,
+          summaryText: "original",
+          operator: { principal: "ou_1", openId: "ou_1", unionId: null },
+          expiresAt: canonical.policySnapshot.larkVoiceExpiresAt as number,
+        },
+      );
+      expect(job).not.toBeNull();
+      expect(h.voiceChanged).toHaveBeenCalled();
+      const latest = h.voiceChanged.mock.calls.at(-1)![0];
+      expect(latest).toEqual(h.service.getVoiceSummary(job!.actionId));
+      expect(JSON.stringify(h.voiceChanged.mock.calls)).not.toContain("summaryText");
+      const count = h.voiceChanged.mock.calls.length;
+      await h.service.stop();
+      await conversation.close();
+      expect(h.voiceChanged).toHaveBeenCalledTimes(count);
+      expect(() => h.service.getVoiceSummary(job!.actionId)).toThrow("capability_unavailable");
+    } finally {
+      await h.service.stop();
+    }
+  });
 
   function transportIncoming(): NormalizedLarkMessageEvent {
     return {
@@ -321,6 +602,7 @@ describe("LarkChannelService", () => {
       name: "Checkpoint processor",
       enabled: true,
       botId: h.botId,
+      source: { kinds: ["human"], senderIds: [] },
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
@@ -518,6 +800,7 @@ describe("LarkChannelService", () => {
         "Replacement answer",
         expect.any(Number),
         expect.any(String),
+        expect.any(AbortSignal),
       );
       await h.service.stop();
     },
@@ -592,6 +875,7 @@ describe("LarkChannelService", () => {
       '<at user_id="ou_1"></at> Answer',
       expect.any(Number),
       expect.any(String),
+      expect.any(AbortSignal),
     );
     expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
     expect(h.adapter.replyInThread).not.toHaveBeenCalled();
@@ -1100,6 +1384,7 @@ describe("LarkChannelService", () => {
       name: "研发群自动答疑",
       enabled: true,
       botId: harness.botId,
+      source: { kinds: ["human"], senderIds: [] },
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
@@ -1179,6 +1464,7 @@ describe("LarkChannelService", () => {
       name: "研发群自动答疑",
       enabled: true,
       botId: harness.botId,
+      source: { kinds: ["human"], senderIds: [] },
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },

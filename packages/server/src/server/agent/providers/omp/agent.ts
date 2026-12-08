@@ -72,6 +72,7 @@ import { getUserMessageText } from "./message-history.js";
 import { mapOmpSystemNoticeToToolCall } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
+import { RpcNativeAccountingPoller } from "../../../usage/rpc-native-accounting.js";
 import { listOmpImportableSessions, readOmpImportSessionConfig } from "./session-descriptor.js";
 import type { OmpRuntime, OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
 import type {
@@ -872,7 +873,9 @@ export class OmpAgentSession implements AgentSession {
   private readonly currentModeId: string | null;
   private readonly providerIdleScheduler: OmpProviderIdleScheduler;
   private readonly noTurnScheduler: OmpNoTurnScheduler;
-  private readonly usagePoller: OmpUsagePoller;
+  private readonly usagePoller: RpcNativeAccountingPoller<
+    Awaited<ReturnType<OmpRuntimeSession["getSessionStats"]>>
+  >;
   private closed = false;
   private live: boolean;
   private readonly emittedUserMessageIds = new Set<string>();
@@ -887,14 +890,15 @@ export class OmpAgentSession implements AgentSession {
     this.live = options.live ?? true;
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
-    this.usagePoller = new OmpUsagePoller({
+    this.usagePoller = new RpcNativeAccountingPoller(OmpUsagePoller, "omp.getSessionStats", {
       scheduler: options.usagePollScheduler,
       readStats: () => this.runtimeSession.getSessionStats(),
-      onUsage: (usage, turnId) => {
+      onUsage: (usage, turnId, accountingSample) => {
         this.emit({
           type: "usage_updated",
           provider: this.provider,
           usage,
+          accountingSample,
           ...(turnId === undefined ? {} : { turnId }),
         });
       },
@@ -966,10 +970,12 @@ export class OmpAgentSession implements AgentSession {
     this.activePromptRequestId = null;
     this.clearNoTurnBuffers();
     this.activeNoTurnPromptText = payload.text;
-    this.usagePoller.startTurn();
 
     void (async () => {
       try {
+        await this.usagePoller.startTurn(turnId, this.id, this.state.model?.id);
+        if (this.closed || this.activeTurnId !== turnId || !this.usagePoller.canDeliver(turnId))
+          return;
         const ack = await this.runtimeSession.prompt(payload.text, payload.images);
         this.activePromptRequestId = ack.requestId ?? null;
         const correlatedResult = ack.requestId
@@ -1121,6 +1127,7 @@ export class OmpAgentSession implements AgentSession {
 
   async interrupt(): Promise<void> {
     const turnId = this.activeTurnId;
+    this.usagePoller.cancelPendingDelivery(turnId);
     await this.runtimeSession.abort();
     if (turnId && this.activeTurnId === turnId) {
       this.terminalizeActiveWork();
@@ -1278,9 +1285,9 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
-    for (const subscriber of this.subscribers) {
-      subscriber(event);
-    }
+    this.usagePoller.emit(event, (tagged) => {
+      for (const subscriber of this.subscribers) subscriber(tagged);
+    });
   }
 
   private currentTurnIdForEvent(): string | undefined {

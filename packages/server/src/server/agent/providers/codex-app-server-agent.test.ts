@@ -4390,6 +4390,7 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: {
           type: "compaction",
           status: "loading",
@@ -4399,6 +4400,7 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: {
           type: "compaction",
           status: "completed",
@@ -4500,72 +4502,100 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("emits and dedupes Codex thread/compacted notifications", () => {
-    const session = createSession();
-    session.activeForegroundTurnId = null;
+  async function idleManualCompactionFixture() {
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-1"] }),
+      "thread/compact/start": () => ({}),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig(),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
     const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
-
-    asInternals(session).handleNotification("thread/compacted", {
-      threadId: "test-thread",
-      turnId: "legacy-compact-turn",
+    session.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "compaction") events.push(event);
     });
-    asInternals(session).handleNotification("item/completed", {
-      threadId: "test-thread",
-      item: {
-        type: "contextCompaction",
-        id: "legacy-compact-item",
-      },
-    });
+    await session.connect();
+    const send = (method: string, params: unknown) =>
+      appServer.child.stdout.write(`${JSON.stringify({ method, params })}\n`);
+    const launch = async (nativeId: string) => {
+      await session.tryHandleOutOfBand("/compact")!.run({ emit: (event) => events.push(event) });
+      appServer.startsTurn({ threadId: "thread-1", turnId: nativeId });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(
+        castInternals<{ activeForegroundTurnId: string | null }>(session).activeForegroundTurnId,
+      ).toBeNull();
+    };
+    return { appServer, session, events, send, launch };
+  }
 
-    expect(events).toEqual([
-      {
-        type: "timeline",
-        provider: "codex",
+  test("emits and dedupes Codex thread/compacted notifications", async () => {
+    const { appServer, session, events, send, launch } = await idleManualCompactionFixture();
+    try {
+      await launch("legacy-compact-turn");
+      send("thread/compacted", { threadId: "thread-1", turnId: "legacy-compact-turn" });
+      send("item/completed", {
+        threadId: "thread-1",
         turnId: "legacy-compact-turn",
-        item: {
-          type: "compaction",
-          status: "completed",
+        item: { type: "contextCompaction", id: "legacy-compact-item" },
+      });
+      expect(events).toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          turnId: "legacy-compact-turn",
+          item: {
+            type: "compaction",
+            status: "completed",
+            trigger: "manual",
+          },
         },
-      },
-    ]);
+      ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
   });
 
-  test("emits consecutive Codex thread/compacted notifications", () => {
-    const session = createSession();
-    session.activeForegroundTurnId = null;
-    const events: AgentStreamEvent[] = [];
-    session.subscribe((event) => events.push(event));
-
-    asInternals(session).handleNotification("thread/compacted", {
-      threadId: "test-thread",
-      turnId: "legacy-compact-turn-1",
-    });
-    asInternals(session).handleNotification("thread/compacted", {
-      threadId: "test-thread",
-      turnId: "legacy-compact-turn-2",
-    });
-
-    expect(events).toEqual([
-      {
-        type: "timeline",
-        provider: "codex",
-        turnId: "legacy-compact-turn-1",
-        item: {
-          type: "compaction",
-          status: "completed",
+  test("emits consecutive Codex thread/compacted notifications", async () => {
+    const { appServer, session, events, send, launch } = await idleManualCompactionFixture();
+    try {
+      for (const nativeId of ["legacy-compact-turn-1", "legacy-compact-turn-2"]) {
+        await launch(nativeId);
+        send("thread/compacted", { threadId: "thread-1", turnId: nativeId });
+        send("turn/completed", {
+          threadId: "thread-1",
+          turn: { id: nativeId, status: "completed" },
+        });
+      }
+      expect(events).toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          turnId: "legacy-compact-turn-1",
+          item: {
+            type: "compaction",
+            status: "completed",
+            trigger: "manual",
+          },
         },
-      },
-      {
-        type: "timeline",
-        provider: "codex",
-        turnId: "legacy-compact-turn-2",
-        item: {
-          type: "compaction",
-          status: "completed",
+        {
+          type: "timeline",
+          provider: "codex",
+          turnId: "legacy-compact-turn-2",
+          item: {
+            type: "compaction",
+            status: "completed",
+            trigger: "manual",
+          },
         },
-      },
-    ]);
+      ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
   });
 
   test("does not replace a persisted Codex thread when app-server resume fails", async () => {
@@ -5134,6 +5164,7 @@ describe("Codex app-server provider", () => {
           type: "assistant_message",
           text: "![Image](file:///tmp/paseo%20image.png)",
         },
+        livenessEligible: false,
       },
     ]);
   });
@@ -5424,12 +5455,14 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "assistant_message", text: "Hel", messageId: "assistant-item-1" },
       },
       {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "assistant_message", text: "lo", messageId: "assistant-item-1" },
       },
     ]);
@@ -5461,18 +5494,21 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "assistant_message", text: "Hel", messageId: "assistant-item-2" },
       },
       {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "assistant_message", text: "lo", messageId: "assistant-item-2" },
       },
       {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "assistant_message", text: "!", messageId: "assistant-item-2" },
       },
     ]);
@@ -5506,6 +5542,7 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: {
           type: "assistant_message",
           messageId: "assistant-item-3",
@@ -5516,6 +5553,7 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: {
           type: "assistant_message",
           messageId: "assistant-item-4",
@@ -5551,12 +5589,14 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "reasoning", text: "Think" },
       },
       {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "reasoning", text: "ing" },
       },
     ]);
@@ -5588,18 +5628,21 @@ describe("Codex app-server provider", () => {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "reasoning", text: "Think" },
       },
       {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "reasoning", text: "ing" },
       },
       {
         type: "timeline",
         provider: "codex",
         turnId: "test-turn",
+        livenessEligible: false,
         item: { type: "reasoning", text: "!" },
       },
     ]);

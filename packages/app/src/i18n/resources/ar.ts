@@ -1898,6 +1898,8 @@ export const ar: TranslationResources = {
       diagnostics: "التشخيص",
       about: "عن",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "المحرر",
@@ -1927,6 +1929,9 @@ export const ar: TranslationResources = {
       workspaces: "Workspaces",
       providers: "مقدمي الخدمات",
       usage: "الاستخدام",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "Terminals",
       plugins: "Plugins",
       host: "نظرة عامة",

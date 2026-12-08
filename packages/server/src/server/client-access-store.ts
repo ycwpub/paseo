@@ -154,13 +154,25 @@ export class ClientAccessStore {
   private readonly approvedClients = new Map<string, ApprovedClientAccessRecord>();
   private readonly history: ClientAccessHistoryRecord[] = [];
   private readonly historyCleanupInterval: ReturnType<typeof setInterval>;
+  private disposed = false;
 
   constructor(logger: pino.Logger, filePath: string) {
     this.logger = logger.child({ component: "client-access-store" });
     this.filePath = filePath;
     this.loadFromDisk();
-    this.historyCleanupInterval = setInterval(() => this.pruneHistory(), 60 * 60 * 1000);
+    this.historyCleanupInterval = setInterval(
+      () => {
+        if (!this.disposed) this.pruneHistory();
+      },
+      60 * 60 * 1000,
+    );
     this.historyCleanupInterval.unref?.();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearInterval(this.historyCleanupInterval);
   }
 
   isApproved(clientId: string): boolean {

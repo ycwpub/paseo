@@ -163,7 +163,11 @@ function attachWebClickHandler(
   });
 }
 
-export async function sendOsNotification(payload: OsNotificationPayload): Promise<boolean> {
+export async function sendOsNotification(
+  payload: OsNotificationPayload,
+  isCurrent: () => boolean = () => true,
+): Promise<boolean> {
+  if (!isCurrent()) return false;
   // Mobile/native notifications should be remote push only.
   if (isNative) {
     return false;
@@ -171,13 +175,14 @@ export async function sendOsNotification(payload: OsNotificationPayload): Promis
 
   const desktopNotificationSender = getDesktopNotificationSender();
   if (desktopNotificationSender) {
+    if (!isCurrent()) return false;
     return await desktopNotificationSender(payload);
   }
 
   const NotificationConstructor = getWebNotificationConstructor();
   if (NotificationConstructor) {
     const granted = await ensureNotificationPermission();
-    if (granted) {
+    if (granted && isCurrent()) {
       const notification = new NotificationConstructor(payload.title, {
         body: payload.body,
         data: payload.data,

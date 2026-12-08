@@ -12,6 +12,9 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   isAgentRunning: boolean;
   canSubmit: boolean;
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => void;
+  // When present, the running-agent queue path enqueues to the daemon instead of
+  // the local queue (daemon-queue-capable hosts own delivery).
+  enqueueMessage?: (input: { message: string; attachments: TAttachment[] }) => void | Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
@@ -43,7 +46,21 @@ export async function submitAgentInput<TAttachment>(
   }
 
   if (input.isAgentRunning && !input.forceSend) {
-    input.queueMessage({ message: trimmedMessage, attachments });
+    if (input.enqueueMessage) {
+      try {
+        await input.enqueueMessage({ message: trimmedMessage, attachments });
+      } catch (error) {
+        input.onSubmitError?.(error);
+        input.setSendError(
+          error instanceof Error
+            ? error.message
+            : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
+        );
+        return "failed";
+      }
+    } else {
+      input.queueMessage({ message: trimmedMessage, attachments });
+    }
     if (shouldClearOnSubmit) {
       input.setUserInput("");
       input.setAttachments([]);

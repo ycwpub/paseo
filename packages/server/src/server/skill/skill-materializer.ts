@@ -135,6 +135,13 @@ export class SkillMaterializer {
     });
   }
 
+  disabledSkillPaths(skills: readonly Skill[], selectedSkillIds: readonly string[]): string[] {
+    const selected = new Set(selectedSkillIds);
+    return this.materializeEnabledSkills(skills)
+      .filter((entry) => !selected.has(entry.skill.id))
+      .map((entry) => path.join(entry.sourceDir, "SKILL.md"));
+  }
+
   private syncLinksToTargetDirs(
     materialized: readonly MaterializedSkill[],
     targetDirs: readonly string[],

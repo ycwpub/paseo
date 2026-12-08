@@ -1929,6 +1929,8 @@ export const ru: TranslationResources = {
       diagnostics: "Диагностика",
       about: "О приложении",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "Редактор",
@@ -1958,6 +1960,9 @@ export const ru: TranslationResources = {
       workspaces: "Рабочие пространства",
       providers: "Провайдеры",
       usage: "Использование",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "Терминалы",
       plugins: "Плагины",
       host: "Обзор",

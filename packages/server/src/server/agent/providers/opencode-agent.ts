@@ -12,6 +12,7 @@ import {
   type TextPartInput as OpenCodeTextPartInput,
 } from "@opencode-ai/sdk/v2/client";
 import fs from "node:fs/promises";
+import { copyAgentStreamEvent, hideAgentStreamMetadata } from "../stream-metadata.js";
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createPathEquivalenceMatcher } from "../../../utils/path.js";
@@ -57,6 +58,13 @@ import {
   type ToolCallDetail,
   type ToolCallTimelineItem,
 } from "../agent-sdk-types.js";
+import { openCodeProviderWait } from "../native-wait.js";
+import {
+  assertRecoveryStart,
+  awaitRecoveryStart,
+  RecoveryNativeAck,
+} from "../recovery-native-ack.js";
+import type { RecoveryStartContext } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import {
   raceProviderRefreshAbort,
@@ -97,6 +105,7 @@ import {
   toDiagnosticErrorMessage,
 } from "./diagnostic-utils.js";
 import { runProviderTurn } from "./provider-runner.js";
+import { OpenCodeNativeAccounting } from "../../usage/opencode-native-accounting.js";
 import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeSystemPromptParts } from "../system-prompt.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
@@ -3262,6 +3271,8 @@ class OpenCodeAgentSession implements AgentSession {
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private abortController: AbortController | null = null;
   private accumulatedUsage: AgentUsage = {};
+  private readonly nativeAccounting: OpenCodeNativeAccounting;
+  private readonly recoveryNativeAck = new RecoveryNativeAck();
   private sessionTotalCostUsd: number | undefined;
   private mcpConfigured = false;
   private mcpSetupPromise: Promise<void> | null = null;
@@ -3335,6 +3346,7 @@ class OpenCodeAgentSession implements AgentSession {
     this.config = config;
     this.client = client;
     this.sessionId = sessionId;
+    this.nativeAccounting = new OpenCodeNativeAccounting(sessionId);
     this.logger = logger.child({ agentId: this.agentId });
     this.modelContextWindowsByModelKey = modelContextWindowsByModelKey;
     this.currentMode = normalizeOpenCodeModeId(config.modeId);
@@ -3345,10 +3357,15 @@ class OpenCodeAgentSession implements AgentSession {
       config.model,
     );
     this.unsubscribeEvents = this.events.subscribe((input) => {
+      if ("payload" in input && input.payload.type === "server.connected") {
+        this.recoveryNativeAck.fail("OpenCode recovery event lease replaced");
+        this.nativeAccounting.reconnect();
+      }
+      const accountingLease = this.nativeAccounting.lease;
       if ("type" in input && input.type === "server-exited")
         this.recoveryAbortController.abort(input.error);
       this.ingress = this.ingress
-        .then(() => this.consumeEventSourceInput(input))
+        .then(() => this.consumeEventSourceInput(input, accountingLease))
         .catch((error) => {
           this.logger.warn(
             { err: error, sessionId: this.sessionId },
@@ -3454,6 +3471,7 @@ class OpenCodeAgentSession implements AgentSession {
       clientMessageId: options.clientMessageId ?? null,
     };
     this.pendingSteerSubmissions.push(pending);
+    this.nativeAccounting.submit(options.expectedTurnId, promptId);
 
     const parts = buildOpenCodePromptParts(prompt);
     const systemPrompt = composeSystemPromptParts(
@@ -3488,6 +3506,7 @@ class OpenCodeAgentSession implements AgentSession {
           )
         ) {
           this.removePendingSteerSubmission(promptId);
+          this.nativeAccounting.reject(options.expectedTurnId, promptId);
           return { status: "unavailable" };
         }
         throw new Error(
@@ -3501,6 +3520,7 @@ class OpenCodeAgentSession implements AgentSession {
     } catch (error) {
       if (isOpenCodeDefinitiveSteerRejection(error)) {
         this.removePendingSteerSubmission(promptId);
+        this.nativeAccounting.reject(options.expectedTurnId, promptId);
         return { status: "unavailable" };
       }
       throw error;
@@ -3646,6 +3666,29 @@ class OpenCodeAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<{ turnId: string }> {
+    return this.startTurnInternal(prompt, options);
+  }
+
+  async startRecoveryTurn(
+    prompt: AgentPromptInput,
+    options: AgentRunOptions | undefined,
+    context: RecoveryStartContext,
+  ) {
+    const attempt = this.recoveryNativeAck.begin(context);
+    try {
+      await this.startTurnInternal(prompt, options, context);
+      return await attempt.wait();
+    } finally {
+      attempt.dispose();
+    }
+  }
+
+  private async startTurnInternal(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+    recovery?: RecoveryStartContext,
+  ): Promise<{ turnId: string }> {
+    assertRecoveryStart(recovery);
     if (this.closed) {
       throw new Error("OpenCode session is closed");
     }
@@ -3653,7 +3696,7 @@ class OpenCodeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
     try {
-      await this.awaitRunnerQuiescence();
+      await awaitRecoveryStart(this.awaitRunnerQuiescence(), recovery);
     } catch (error) {
       this.rethrowRunnerWaitError(error);
     }
@@ -3669,7 +3712,8 @@ class OpenCodeAgentSession implements AgentSession {
     this.subAgentCallIdByChildSessionId.clear();
     const turnAbortController = new AbortController();
     this.abortController = turnAbortController;
-    await this.ensureMcpServersConfigured();
+    await awaitRecoveryStart(this.ensureMcpServersConfigured(), recovery);
+    assertRecoveryStart(recovery);
     const contextWindowMaxTokens = this.resolveSelectedModelContextWindowMaxTokens();
     this.accumulatedUsage = contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {};
 
@@ -3682,14 +3726,21 @@ class OpenCodeAgentSession implements AgentSession {
     const effectiveVariant = thinkingOptionId ?? undefined;
     const effectiveMode = resolveOpenCodeRuntimeAgentId(this.currentMode);
 
-    await this.awaitEventStreamReady(turnAbortController);
+    await awaitRecoveryStart(this.awaitEventStreamReady(turnAbortController), recovery);
+    assertRecoveryStart(recovery);
 
     const turnId = this.createTurnId();
     this.materializedParts.clear();
     this.turnState = { status: "running", turnId };
+    this.nativeAccounting.start(turnId);
+    recovery?.submitted(turnId);
     this.notifySubscribers({ type: "turn_started", provider: "opencode" }, turnId);
 
-    const slashCommand = await this.resolveSlashCommandInvocation(prompt);
+    const slashCommand = await awaitRecoveryStart(
+      this.resolveSlashCommandInvocation(prompt),
+      recovery,
+    );
+    assertRecoveryStart(recovery);
     if (slashCommand) {
       if (slashCommand.commandName === "compact" || slashCommand.commandName === "summarize") {
         this.activeDispatchMessageId = null;
@@ -3731,6 +3782,9 @@ class OpenCodeAgentSession implements AgentSession {
       // command() is only dispatch acknowledgement. OpenCode session events are
       // the source of truth for when the command turn becomes idle or fails.
       this.activeDispatchMessageId = createOpenCodeMessageId();
+      this.nativeAccounting.submit(turnId, this.activeDispatchMessageId);
+      this.bindRecoverySubmission(turnId, this.activeDispatchMessageId);
+      assertRecoveryStart(recovery);
       void this.client.session
         .command({
           sessionID: this.sessionId,
@@ -3783,6 +3837,9 @@ class OpenCodeAgentSession implements AgentSession {
     } else {
       const dispatchMessageId = createOpenCodeMessageId();
       this.activeDispatchMessageId = dispatchMessageId;
+      this.nativeAccounting.submit(turnId, dispatchMessageId);
+      this.bindRecoverySubmission(turnId, dispatchMessageId);
+      assertRecoveryStart(recovery);
       // Wrap in an async IIFE so a synchronous throw from promptAsync (e.g.
       // SDK input validation) is caught alongside async rejections. A plain
       // `.then().catch()` chain would let a sync throw escape unhandled.
@@ -4175,7 +4232,10 @@ class OpenCodeAgentSession implements AgentSession {
     }
   }
 
-  private async consumeEventSourceInput(input: OpenCodeEventSourceInput): Promise<void> {
+  private async consumeEventSourceInput(
+    input: OpenCodeEventSourceInput,
+    accountingLease = this.nativeAccounting.lease,
+  ): Promise<void> {
     if (!("payload" in input)) {
       if (this.turnState.status === "stopping") return this.finishStoppingTurn(this.turnState.stop);
       const turnId = this.activeForegroundTurnId;
@@ -4191,17 +4251,25 @@ class OpenCodeAgentSession implements AgentSession {
       await this.reconcileAfterGap(++this.gapRepairRevision);
       return;
     }
-    await this.consumeOpenCodeStreamEvent({ rawEvent: input, eventCount: 0 });
+    await this.consumeOpenCodeStreamEvent({
+      rawEvent: input,
+      eventCount: 0,
+      accountingLease,
+      liveReply: true,
+    });
   }
 
   private async reconcileAfterGap(revision: number, refresh = true, delay = 100): Promise<void> {
     if (revision !== this.gapRepairRevision) return;
+    const accountingLease = this.nativeAccounting.lease;
+    const isCurrent = () =>
+      revision === this.gapRepairRevision && accountingLease === this.nativeAccounting.lease;
     const turnId = this.activeForegroundTurnId;
     const dispatchMessageId = this.activeDispatchMessageId;
     await this.refreshGapScope(refresh);
-    if (revision !== this.gapRepairRevision || !turnId) return;
+    if (!isCurrent() || !turnId) return;
     const runnerStatus = await this.readProviderRunnerStatus().catch(() => null);
-    if (revision !== this.gapRepairRevision) return;
+    if (!isCurrent()) return;
     if (runnerStatus === null) {
       this.scheduleGapRepair(revision, delay);
       return;
@@ -4218,7 +4286,7 @@ class OpenCodeAgentSession implements AgentSession {
       { id: this.sessionId, directory: this.config.cwd } as OpenCodePersistedSession,
       this.recoveryAbortController.signal,
     ).catch(() => null);
-    if (revision !== this.gapRepairRevision) return;
+    if (!isCurrent()) return;
     if (messages === null) {
       this.scheduleGapRepair(revision, delay);
       return;
@@ -4241,6 +4309,7 @@ class OpenCodeAgentSession implements AgentSession {
           payload: { type: "message.updated", properties: { info: message.info } },
         },
         eventCount: 0,
+        accountingLease,
       });
       for (const part of message.parts) {
         if (revision !== this.gapRepairRevision) return;
@@ -4250,11 +4319,12 @@ class OpenCodeAgentSession implements AgentSession {
             payload: { type: "message.part.updated", properties: { part } },
           },
           eventCount: 0,
+          accountingLease,
         });
       }
     }
     if (runnerStatus === "idle" && this.activeForegroundTurnId === turnId) {
-      await this.settleRecoveredGap(messages, boundary);
+      await this.settleRecoveredGap(messages, boundary, accountingLease);
     }
   }
 
@@ -4267,6 +4337,7 @@ class OpenCodeAgentSession implements AgentSession {
   private async settleRecoveredGap(
     messages: OpenCodeSessionMessage[],
     boundary: number,
+    accountingLease: object,
   ): Promise<void> {
     const latestAssistant = messages
       .slice(boundary)
@@ -4285,6 +4356,7 @@ class OpenCodeAgentSession implements AgentSession {
     await this.consumeOpenCodeStreamEvent({
       rawEvent: { directory: this.config.cwd, payload },
       eventCount: 0,
+      accountingLease,
     });
   }
 
@@ -4363,13 +4435,20 @@ class OpenCodeAgentSession implements AgentSession {
     return sessionId === this.sessionId || this.knownChildSessionIds.has(sessionId);
   }
 
-  private async consumeOpenCodeStreamEvent(params: {
-    rawEvent: unknown;
-    eventCount: number;
-  }): Promise<void> {
-    const { rawEvent, eventCount } = params;
-    let turnId = this.activeForegroundTurnId;
-    const event = unwrapOpenCodeGlobalEvent(rawEvent);
+  private isAccountingIngressCurrent(lease: object, turnId: string | null): boolean {
+    return (
+      !this.closed &&
+      lease === this.nativeAccounting.lease &&
+      this.activeForegroundTurnId === turnId
+    );
+  }
+
+  private traceRawOpenCodeEvent(
+    rawEvent: unknown,
+    event: OpenCodeEvent | null,
+    eventCount: number,
+    turnId: string | null,
+  ): void {
     this.traceOpenCode("provider.opencode.raw_event", {
       turnId: turnId ?? undefined,
       n: eventCount,
@@ -4379,14 +4458,98 @@ class OpenCodeAgentSession implements AgentSession {
       rawEvent,
       properties: event?.properties,
     });
+  }
+
+  private projectNativeWait(
+    event: OpenCodeEvent,
+    accountingLease: object,
+    turnId: string | null,
+    translated: AgentStreamEvent[],
+  ): boolean {
+    const nativeInfo = event.type === "message.updated" ? event.properties.info : undefined;
+    const nativePart = event.type === "message.part.updated" ? event.properties.part : undefined;
+    const nativeMessageId = nativeInfo?.id ?? nativePart?.messageID;
+    const livenessEligible =
+      !!turnId &&
+      !!nativeMessageId &&
+      this.nativeAccounting.ownsMessage(accountingLease, turnId, nativeMessageId);
+    if (livenessEligible && nativeInfo && nativeInfo.role === "assistant") {
+      const providerWait = openCodeProviderWait(nativeInfo.error);
+      if (providerWait)
+        translated.push({
+          type: "timeline",
+          provider: "opencode",
+          turnId: turnId!,
+          providerWait,
+          livenessEligible: true,
+          item: {
+            type: "error",
+            message: `Provider ${providerWait.subtype}: ${providerWait.code}`,
+          },
+        });
+    }
+    return livenessEligible;
+  }
+
+  private bindRecoverySubmission(turnId: string, requestId: string): void {
+    const lease = this.nativeAccounting.lease;
+    this.recoveryNativeAck.submitted(
+      turnId,
+      () =>
+        !this.closed &&
+        this.activeForegroundTurnId === turnId &&
+        this.activeDispatchMessageId === requestId &&
+        this.nativeAccounting.isCurrent(lease, turnId),
+      (raw, ingress) => {
+        const event = raw as OpenCodeEvent | undefined;
+        if (ingress !== lease || event?.type !== "message.updated") return false;
+        const info = event.properties.info;
+        return (
+          info.role === "assistant" &&
+          info.sessionID === this.sessionId &&
+          "parentID" in info &&
+          info.parentID === requestId
+        );
+      },
+    );
+  }
+
+  private observeRecoveryNativeReply(event: OpenCodeEvent, lease: object, liveReply = false): void {
+    const info = event.type === "message.updated" ? event.properties.info : undefined;
+    // History/reconciliation contributes replay history, never recovery admission.
+    this.recoveryNativeAck.observe(info?.id, liveReply ? event : undefined, lease);
+  }
+
+  private async consumeOpenCodeStreamEvent(params: {
+    rawEvent: unknown;
+    eventCount: number;
+    accountingLease?: object;
+    liveReply?: boolean;
+  }): Promise<void> {
+    const { rawEvent, eventCount, accountingLease = this.nativeAccounting.lease } = params;
+    let turnId = this.activeForegroundTurnId;
+    const event = unwrapOpenCodeGlobalEvent(rawEvent);
+    this.traceRawOpenCodeEvent(rawEvent, event, eventCount, turnId);
     if (!event) {
       return;
     }
+    this.observeRecoveryNativeReply(event, accountingLease, params.liveReply);
+    if (!this.isAccountingIngressCurrent(accountingLease, turnId)) return;
+    await this.nativeAccounting.collect(accountingLease, event, async (messageID, signal) => {
+      const response = await this.client.session.message(
+        { sessionID: this.sessionId, directory: this.config.cwd, messageID },
+        { signal },
+      );
+      return response.error ? undefined : response.data;
+    });
+    if (!this.isAccountingIngressCurrent(accountingLease, turnId)) return;
     this.observeRunnerStatusEvent(event);
     if (this.discardEventWhileStopping(event, eventCount)) {
       return;
     }
     const translated = await this.translateEvent(event);
+    if (!this.isAccountingIngressCurrent(accountingLease, turnId)) return;
+    const livenessEligible = this.projectNativeWait(event, accountingLease, turnId, translated);
     const foregroundEvents: AgentStreamEvent[] = [];
     for (const translatedEvent of translated) {
       if (isOpenCodeProviderInternalEvent(translatedEvent)) {
@@ -4432,6 +4595,8 @@ class OpenCodeAgentSession implements AgentSession {
         this.finishForegroundTurn(terminalEvent, turnId);
         return;
       }
+      this.nativeAccounting.annotate(e, turnId, event);
+      if (e.type === "timeline") e.livenessEligible = livenessEligible;
       this.notifySubscribers(e, turnId);
     }
   }
@@ -4485,6 +4650,7 @@ class OpenCodeAgentSession implements AgentSession {
     const turnId = this.createTurnId();
     this.materializedParts.clear();
     this.turnState = { status: "running", turnId };
+    this.nativeAccounting.start(turnId);
     this.runningToolCalls.clear();
     this.subAgentsByCallId.clear();
     this.subAgentCallIdByChildSessionId.clear();
@@ -4511,6 +4677,9 @@ class OpenCodeAgentSession implements AgentSession {
     if (this.activeForegroundTurnId !== turnId) {
       return;
     }
+    this.recoveryNativeAck.fail("OpenCode recovery turn terminated before acceptance");
+    event.accountingSample = this.nativeAccounting.sample(turnId);
+    this.nativeAccounting.end(turnId);
     if (event.type === "turn_canceled" || event.type === "turn_failed") {
       this.synthesizeInterruptedToolCalls(turnId);
     } else {
@@ -4579,9 +4748,15 @@ class OpenCodeAgentSession implements AgentSession {
     }
     stop.pendingCancellationTurnId = null;
     this.notifySubscribers(
-      { type: "turn_canceled", provider: "opencode", reason: "interrupted" },
+      {
+        type: "turn_canceled",
+        provider: "opencode",
+        reason: "interrupted",
+        accountingSample: this.nativeAccounting.sample(turnId),
+      },
       turnId,
     );
+    this.nativeAccounting.end(turnId);
   }
 
   /**
@@ -4660,7 +4835,14 @@ class OpenCodeAgentSession implements AgentSession {
       this.childStatuses.set(event.event.id, structuredClone(event.event));
     }
     const turnId = turnIdOverride === null ? null : (turnIdOverride ?? this.activeForegroundTurnId);
-    const tagged = turnId ? { ...event, turnId } : event;
+    const tagged = turnId ? copyAgentStreamEvent(event, { turnId }) : copyAgentStreamEvent(event);
+    if (
+      tagged.type === "turn_completed" ||
+      tagged.type === "turn_failed" ||
+      tagged.type === "turn_canceled"
+    ) {
+      hideAgentStreamMetadata(tagged, ["accountingSample"]);
+    }
     this.traceOpenCode("provider.opencode.event_emit", {
       turnId: getAgentStreamEventTurnId(tagged),
       event: tagged,
@@ -4838,6 +5020,8 @@ class OpenCodeAgentSession implements AgentSession {
   async close(): Promise<void> {
     try {
       this.closed = true;
+      this.recoveryNativeAck.fail("OpenCode recovery session closed");
+      this.nativeAccounting.close();
       this.abortController?.abort();
       this.recoveryAbortController.abort();
       this.unsubscribeEvents?.();

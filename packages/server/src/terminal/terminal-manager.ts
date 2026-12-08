@@ -97,13 +97,17 @@ export interface TerminalManagerOptions {
   getTerminalActivityUrl?: () => string | null;
 }
 
+export interface ShutdownTerminalManager extends TerminalManager {
+  shutdown(): Promise<void>;
+}
+
 function createActivityToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
 export function createTerminalManager(
   managerOptions: TerminalManagerOptions = {},
-): TerminalManager {
+): ShutdownTerminalManager {
   const terminalsByCwd = new Map<string, TerminalSession[]>();
   const terminalsById = new Map<string, TerminalSession>();
   const terminalExitUnsubscribeById = new Map<string, () => void>();
@@ -115,6 +119,10 @@ export function createTerminalManager(
   const terminalWorkspaceContributionChangedListeners =
     new Set<TerminalWorkspaceContributionChangedListener>();
   const defaultEnvByRootCwd = new Map<string, Record<string, string>>();
+  const ownedSessions = new Set<TerminalSession>();
+  const pendingCreates = new Set<Promise<TerminalSession>>();
+  let stopping = false;
+  let shutdownPromise: Promise<void> | null = null;
 
   function removeSessionById(id: string, options: { kill: boolean }): void {
     const session = terminalsById.get(id);
@@ -322,6 +330,7 @@ export function createTerminalManager(
       activityToken?: string;
       activityUrl?: string | null;
     }): Promise<TerminalSession> {
+      if (stopping) throw new Error("Terminal manager is shutting down");
       assertAbsolutePath(options.cwd);
 
       const terminals = terminalsByCwd.get(options.cwd) ?? [];
@@ -342,25 +351,34 @@ export function createTerminalManager(
       };
       terminalActivityTokenById.set(terminalId, activityToken);
       let session: TerminalSession;
+      const creating = createTerminal({
+        id: terminalId,
+        cwd: options.cwd,
+        workspaceId: options.workspaceId,
+        name: options.name ?? defaultName,
+        ...(options.title ? { title: options.title } : {}),
+        ...(options.command ? { command: options.command } : {}),
+        ...(options.args ? { args: options.args } : {}),
+        ...(options.rows !== undefined ? { rows: options.rows } : {}),
+        ...(options.cols !== undefined ? { cols: options.cols } : {}),
+        ...(mergedEnv ? { env: mergedEnv } : {}),
+        activityEnv,
+      }).then((created) => {
+        ownedSessions.add(created);
+        // Synthetic onExit removes mirrors, but only native exit releases ownership.
+        void created.processExit.then(() => ownedSessions.delete(created));
+        return created;
+      });
+      pendingCreates.add(creating);
       try {
-        session = registerSession(
-          await createTerminal({
-            id: terminalId,
-            cwd: options.cwd,
-            workspaceId: options.workspaceId,
-            name: options.name ?? defaultName,
-            ...(options.title ? { title: options.title } : {}),
-            ...(options.command ? { command: options.command } : {}),
-            ...(options.args ? { args: options.args } : {}),
-            ...(options.rows !== undefined ? { rows: options.rows } : {}),
-            ...(options.cols !== undefined ? { cols: options.cols } : {}),
-            ...(mergedEnv ? { env: mergedEnv } : {}),
-            activityEnv,
-          }),
-        );
+        session = await creating;
+        if (stopping) throw new Error("Terminal manager is shutting down");
+        registerSession(session);
       } catch (error) {
         terminalActivityTokenById.delete(terminalId);
         throw error;
+      } finally {
+        pendingCreates.delete(creating);
       }
 
       terminals.push(session);
@@ -371,6 +389,7 @@ export function createTerminalManager(
     },
 
     registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void {
+      if (stopping) throw new Error("Terminal manager is shutting down");
       assertAbsolutePath(options.cwd);
       defaultEnvByRootCwd.set(resolve(options.cwd), { ...options.env });
     },
@@ -394,6 +413,7 @@ export function createTerminalManager(
       id: string,
       options?: TerminalStateSnapshotOptions,
     ): Promise<TerminalStateSnapshot | null> {
+      if (stopping) throw new Error("Terminal manager is shutting down");
       return terminalsById.get(id)?.getStateSnapshot(options) ?? null;
     },
 
@@ -408,6 +428,7 @@ export function createTerminalManager(
     },
 
     async setTerminalActivity(id: string, state: TerminalActivityState): Promise<boolean> {
+      if (stopping) throw new Error("Terminal manager is shutting down");
       const session = terminalsById.get(id);
       if (!session) {
         return false;
@@ -418,6 +439,7 @@ export function createTerminalManager(
     },
 
     async clearTerminalAttention(id: string): Promise<boolean> {
+      if (stopping) throw new Error("Terminal manager is shutting down");
       const session = terminalsById.get(id);
       if (!session) {
         return false;
@@ -440,6 +462,7 @@ export function createTerminalManager(
       }
       try {
         await session.killAndWait(options);
+        ownedSessions.delete(session);
       } finally {
         removeSessionById(id, { kill: false });
       }
@@ -449,6 +472,7 @@ export function createTerminalManager(
       id: string,
       options?: { start?: number; end?: number; stripAnsi?: boolean },
     ): Promise<CaptureTerminalLinesResult> {
+      if (stopping) throw new Error("Terminal manager is shutting down");
       const session = terminalsById.get(id);
       if (!session) {
         return {
@@ -467,6 +491,34 @@ export function createTerminalManager(
       for (const id of Array.from(terminalsById.keys())) {
         removeSessionById(id, { kill: true });
       }
+    },
+
+    shutdown(): Promise<void> {
+      if (shutdownPromise) return shutdownPromise;
+      stopping = true;
+      shutdownPromise = (async () => {
+        await Promise.allSettled(Array.from(pendingCreates));
+        const results = await Promise.allSettled(
+          Array.from(ownedSessions, async (session) => {
+            await session.killAndWait();
+            ownedSessions.delete(session);
+            removeSessionById(session.id, { kill: false });
+          }),
+        );
+        terminalActivityTokenById.clear();
+        defaultEnvByRootCwd.clear();
+        terminalsChangedListeners.clear();
+        terminalActivityListeners.clear();
+        terminalWorkspaceContributionChangedListeners.clear();
+        const failures = results.filter((result) => result.status === "rejected");
+        if (failures.length) {
+          throw new AggregateError(
+            failures.map((result) => result.reason),
+            "Owned terminals failed to exit",
+          );
+        }
+      })();
+      return shutdownPromise;
     },
 
     subscribeTerminalsChanged(listener: TerminalsChangedListener): () => void {

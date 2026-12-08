@@ -33,6 +33,22 @@ export const LarkGroupMessageProcessorFilterSchema = z.discriminatedUnion("field
 ]);
 export type LarkGroupMessageProcessorFilter = z.infer<typeof LarkGroupMessageProcessorFilterSchema>;
 
+export const LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS = ["human", "bot", "app"] as const;
+export type LarkGroupMessageProcessorSenderKind =
+  (typeof LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS)[number];
+
+export const LarkGroupMessageProcessorSourcePolicySchema = z.object({
+  kinds: z
+    .array(z.enum(LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS))
+    .min(1)
+    .max(LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS.length)
+    .default(["human"]),
+  senderIds: z.array(z.string().trim().min(1).max(200)).max(200).default([]),
+});
+export type LarkGroupMessageProcessorSourcePolicy = z.infer<
+  typeof LarkGroupMessageProcessorSourcePolicySchema
+>;
+
 export const LarkGroupMessageProcessorRealtimeSchema = z.object({
   enabled: z.boolean().default(true),
   delaySeconds: z
@@ -112,6 +128,10 @@ export const LarkGroupMessageProcessorSchema = z.object({
     followingMessageCount: DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT,
   }),
   filters: z.array(LarkGroupMessageProcessorFilterSchema).max(200).default([]),
+  source: LarkGroupMessageProcessorSourcePolicySchema.default({
+    kinds: ["human"],
+    senderIds: [],
+  }),
   aiFilterPrompt: z.string().max(10_000).default(""),
   replyPrompt: z.string().trim().min(1).max(20_000),
   autoArchiveAgent: z.boolean().default(true),
@@ -175,6 +195,9 @@ export const LarkGroupMessageProcessorTaskSchema = z.object({
   messageId: z.string().min(1),
   senderOpenId: z.string().nullable(),
   senderName: z.string().nullable(),
+  senderKind: z.enum(LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS).nullable().default(null),
+  senderAppId: z.string().nullable().default(null),
+  senderUnionId: z.string().nullable().default(null),
   content: z.string(),
   status: LarkGroupMessageProcessorTaskStatusSchema,
   scheduledAt: z.string().nullable(),

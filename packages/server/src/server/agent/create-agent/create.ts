@@ -188,10 +188,6 @@ interface ResolvedCreateAgent {
   background: boolean;
   promptFailure: CreateAgentPromptFailureMode;
   promptLogger?: Logger;
-  sessionResourceSelection?: {
-    selectedMcpServerIds?: readonly string[];
-    selectedSkillIds?: readonly string[];
-  };
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
@@ -285,10 +281,7 @@ async function applyProjectNetworkEnvironment(
       "agent_process",
     )) ?? {};
   if (Object.keys(networkEnvironment).length === 0) return;
-  resolved.createOptions.env = {
-    ...resolved.createOptions.env,
-    ...networkEnvironment,
-  };
+  resolved.createOptions.launchEnvOverlay = networkEnvironment;
 }
 
 async function resolveSessionCreateAgent(
@@ -350,6 +343,8 @@ async function resolveSessionCreateAgent(
       labels: input.labels,
       initialPrompt: trimmedPrompt,
       env: input.env,
+      selectedMcpServerIds: input.selectedMcpServerIds,
+      selectedSkillIds: input.selectedSkillIds,
       initialTitle: input.provisionalTitle,
       // A legacy git/worktreeName worktree creates a fresh workspace, so the
       // agent belongs to that workspace, not the source one. createdWorkspaceId
@@ -364,13 +359,6 @@ async function resolveSessionCreateAgent(
     promptLogger: dependencies.logger.child({
       clientMessageId: resolveClientMessageId(input.clientMessageId),
     }),
-    sessionResourceSelection:
-      input.selectedMcpServerIds !== undefined || input.selectedSkillIds !== undefined
-        ? {
-            selectedMcpServerIds: input.selectedMcpServerIds,
-            selectedSkillIds: input.selectedSkillIds,
-          }
-        : undefined,
   };
 }
 
@@ -541,12 +529,6 @@ async function sendInitialPrompt(
   snapshot: ManagedAgent,
 ): Promise<{ started: boolean; liveSnapshot: ManagedAgent; error?: unknown }> {
   try {
-    if (resolved.sessionResourceSelection) {
-      await dependencies.agentManager.applySessionResourceSelection(
-        snapshot.id,
-        resolved.sessionResourceSelection,
-      );
-    }
     const prompt = resolved.prompt;
     if (prompt === undefined) {
       return {

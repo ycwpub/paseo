@@ -1,13 +1,21 @@
 import type {
   LarkGroupMessageProcessor,
   LarkGroupMessageProcessorFilter,
+  LarkGroupMessageProcessorSenderKind,
+  LarkGroupMessageProcessorSourcePolicy,
 } from "@getpaseo/protocol/messages";
 
+import type { LarkChannelBotInfo } from "./lark-client-adapter.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { isLarkMessageFromCurrentBot } from "./lark-substitute-bot-loop-guard.js";
 
-function isBotMessage(event: NormalizedLarkMessageEvent): boolean {
+export function resolveLarkGroupMessageProcessorSenderKind(
+  event: NormalizedLarkMessageEvent,
+): LarkGroupMessageProcessorSenderKind {
   const senderType = event.senderType?.trim().toLowerCase();
-  return senderType === "app" || senderType === "bot";
+  if (senderType === "app") return "app";
+  if (senderType === "bot") return "bot";
+  return "human";
 }
 
 function normalize(value: string | null | undefined): string {
@@ -52,18 +60,49 @@ function matchesFilter(
   }
 }
 
+function matchesSenderKind(
+  policy: LarkGroupMessageProcessorSourcePolicy,
+  event: NormalizedLarkMessageEvent,
+): boolean {
+  return policy.kinds.includes(resolveLarkGroupMessageProcessorSenderKind(event));
+}
+
+function matchesSenderId(
+  policy: LarkGroupMessageProcessorSourcePolicy,
+  event: NormalizedLarkMessageEvent,
+): boolean {
+  if (policy.senderIds.length === 0) return true;
+  const candidates = [event.openId, event.senderAppId, event.unionId]
+    .map((value) => value?.trim())
+    .filter((value): value is string => Boolean(value));
+  // A sender whose identity cannot be resolved must not pass merely because the
+  // available identifiers differ from the configured ones.
+  if (candidates.length === 0) return false;
+  return policy.senderIds.some((id) => candidates.includes(id.trim()));
+}
+
 export function matchLarkGroupMessageProcessor(input: {
   processor: LarkGroupMessageProcessor;
   event: NormalizedLarkMessageEvent;
   chatName: string | null;
+  botIdentity?: Pick<LarkChannelBotInfo, "openId" | "appId"> | null;
+  configuredAppId?: string | null;
 }): boolean {
+  if (!input.processor.enabled || input.event.chatType?.trim().toLowerCase() === "p2p") {
+    return false;
+  }
   if (
-    !input.processor.enabled ||
-    input.event.chatType?.trim().toLowerCase() === "p2p" ||
-    isBotMessage(input.event)
+    isLarkMessageFromCurrentBot(
+      input.event,
+      input.botIdentity ?? null,
+      input.configuredAppId ?? null,
+    )
   ) {
     return false;
   }
+  const policy = input.processor.source ?? { kinds: ["human"], senderIds: [] };
+  if (!matchesSenderKind(policy, input.event)) return false;
+  if (!matchesSenderId(policy, input.event)) return false;
   const excludes = input.processor.filters.filter((filter) => filter.effect === "exclude");
   if (excludes.some((filter) => matchesFilter(filter, input.event, input.chatName))) {
     return false;

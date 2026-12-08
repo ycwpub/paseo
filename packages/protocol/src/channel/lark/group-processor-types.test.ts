@@ -40,6 +40,65 @@ describe("Lark group message processor types", () => {
     expect(processor.autoArchiveAgent).toBe(true);
   });
 
+  test("defaults source policy to human only with no sender ids", () => {
+    const processor = LarkGroupMessageProcessorCreateInputSchema.parse({
+      name: "研发群自动答疑",
+      enabled: true,
+      botId: "bot-1",
+      filters: [],
+      aiFilterPrompt: "",
+      replyPrompt: "结合上下文回答工作问题",
+      target: {
+        kind: "workspace",
+        cwd: "/tmp/project",
+        workspaceId: null,
+        projectId: null,
+      },
+    });
+
+    expect(processor.source).toEqual({ kinds: ["human"], senderIds: [] });
+  });
+
+  test("accepts explicit sender kinds and sender ids", () => {
+    const processor = LarkGroupMessageProcessorCreateInputSchema.parse({
+      name: "报警机器人监听",
+      enabled: true,
+      botId: "bot-1",
+      filters: [],
+      source: { kinds: ["bot", "app"], senderIds: ["cli_argos"] },
+      aiFilterPrompt: "",
+      replyPrompt: "回答问题",
+      target: {
+        kind: "workspace",
+        cwd: "/tmp/project",
+        workspaceId: null,
+        projectId: null,
+      },
+    });
+
+    expect(processor.source).toEqual({ kinds: ["bot", "app"], senderIds: ["cli_argos"] });
+  });
+
+  test("rejects an empty sender-kind set", () => {
+    expect(() =>
+      LarkGroupMessageProcessorCreateInputSchema.parse({
+        name: "报警机器人监听",
+        enabled: true,
+        botId: "bot-1",
+        filters: [],
+        source: { kinds: [], senderIds: [] },
+        aiFilterPrompt: "",
+        replyPrompt: "回答问题",
+        target: {
+          kind: "workspace",
+          cwd: "/tmp/project",
+          workspaceId: null,
+          projectId: null,
+        },
+      }),
+    ).toThrow();
+  });
+
   test("rejects unsupported operators for a filter field", () => {
     expect(() =>
       LarkGroupMessageProcessorCreateInputSchema.parse({

@@ -8,6 +8,44 @@ import { createAgentCommand } from "./create.js";
 import type { ManagedAgent } from "../agent-manager.js";
 import { CloudDocumentCacheService } from "../../knowledge/cloud-cache/service.js";
 import { CloudDocumentAuthenticationError } from "../../knowledge/cloud-cache/source.js";
+
+test("S1 create keeps the prepared Host network overlay separate from caller env", async () => {
+  const snapshot = { id: "agent-network", provider: "codex", cwd: "/tmp" } as ManagedAgent;
+  const createAgent = vi.fn<
+    Parameters<typeof createAgentCommand>[0]["agentManager"]["createAgent"]
+  >(async () => snapshot);
+  const env = { CALLER_ENV: "caller", NETWORK_ENV: "caller-value" };
+  const prepareExecutionEnvironment = vi.fn(async () => ({ NETWORK_ENV: "host-value" }));
+  await createAgentCommand(
+    {
+      agentManager: { createAgent } as unknown as Parameters<
+        typeof createAgentCommand
+      >[0]["agentManager"],
+      agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+      logger: createTestLogger(),
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      projectNetworkEnforcer: {
+        prepareExecutionEnvironment,
+      } as unknown as Parameters<typeof createAgentCommand>[0]["projectNetworkEnforcer"],
+    },
+    {
+      kind: "session",
+      config: { provider: "codex", cwd: "/tmp" },
+      workspaceId: "ws-network",
+      labels: {},
+      provisionalTitle: null,
+      firstAgentContext: { attachments: [] },
+      env,
+      buildSessionConfig: async (config) => ({ sessionConfig: config }),
+    },
+  );
+  expect(prepareExecutionEnvironment).toHaveBeenCalledWith("ws-network", "agent_process");
+  expect(createAgent.mock.calls[0]?.[2]).toMatchObject({
+    env: { CALLER_ENV: "caller", NETWORK_ENV: "caller-value" },
+    launchEnvOverlay: { NETWORK_ENV: "host-value" },
+  });
+  expect(env).toEqual({ CALLER_ENV: "caller", NETWORK_ENV: "caller-value" });
+});
 test("mcp create injects Project context for child agents in an existing workspace", async () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-create-project-context-"));
   const workspaceDirectory = join(root, "worktree");

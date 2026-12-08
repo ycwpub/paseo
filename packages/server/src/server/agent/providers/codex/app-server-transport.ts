@@ -260,6 +260,11 @@ export class CodexAppServerClient {
     this.disposed = true;
     this.unexpectedTerminationHandler = null;
     this.rl.close();
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("Codex app-server client is closed"));
+    }
+    this.pending.clear();
     try {
       this.child.stdin.end();
     } catch {

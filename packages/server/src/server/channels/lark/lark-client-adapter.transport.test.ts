@@ -10,6 +10,7 @@ const sdk = vi.hoisted(() => ({
   dispatchers: [] as Record<string, unknown>[],
   handlers: {} as Record<string, (event: unknown) => Promise<unknown>>,
   request: vi.fn(),
+  fileCreate: vi.fn(),
 }));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   defaultHttpInstance: { request: sdk.request },
@@ -18,6 +19,7 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
   LoggerLevel: { info: 2 },
   Client: class {
     request = sdk.request;
+    im = { v1: { file: { create: sdk.fileCreate } } };
     constructor(options: Record<string, unknown>) {
       sdk.clients.push(options);
     }
@@ -45,6 +47,7 @@ beforeEach(() => {
   sdk.request
     .mockReset()
     .mockResolvedValue({ code: 0, data: { message_id: "om-1", card_id: "card-1" } });
+  sdk.fileCreate.mockReset().mockResolvedValue({ file_key: "fk-1" });
 });
 function adapter() {
   return new OfficialLarkChannelClientAdapter({ logger: pino({ level: "silent" }) });
@@ -82,6 +85,19 @@ describe("Official adapter transport and callback wiring", () => {
     expect(sdk.request.mock.calls[1]![0]).toMatchObject({
       url: "/open-apis/im/v1/messages/om-root/reply",
       data: { uuid: "stable", reply_in_thread: true },
+    });
+  });
+
+  it("uploads a file through the SDK im.v1.file.create helper and returns file_key", async () => {
+    const client = adapter();
+    const fileKey = await client.uploadFile(config, {
+      fileType: "opus",
+      fileName: "voice.opus",
+      file: Buffer.from("audio"),
+    });
+    expect(fileKey).toBe("fk-1");
+    expect(sdk.fileCreate).toHaveBeenCalledExactlyOnceWith({
+      data: { file_type: "opus", file_name: "voice.opus", file: Buffer.from("audio") },
     });
   });
 
@@ -158,6 +174,7 @@ describe("Official adapter transport and callback wiring", () => {
     expect(onCardAction).toHaveBeenCalledExactlyOnceWith({
       appId: "app-1",
       userOpenId: "ou-1",
+      userUnionId: null,
       chatId: "chat-1",
       messageId: "om-1",
       value: { nonce: "nonce" },

@@ -91,6 +91,14 @@ export function formatCompactTimeAgo(date: Date, now: Date = new Date()): string
   return describeCompactTimeAgo(date, now).label;
 }
 
+function isSameLocalDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
 // Cached Intl formatter. Explicitly carrying `hourCycle` from the resolved
 // options is what makes the runtime respect the user's OS-level 12h/24h
 // preference rather than the locale's default cycle.
@@ -111,18 +119,30 @@ function getTimeFormatter(): Intl.DateTimeFormat {
 
 /**
  * Format a chat-message timestamp for hover-revealed UI.
- * Always include the local month and day; include the year across year boundaries.
- * The time keeps the user's existing locale and 12h/24h preference.
+ * - Same day: "10:11 PM" or "22:11" depending on user preference
+ * - Within ~6 days: "Wednesday 10:11 PM"
+ * - Older: "14 May 2026, 10:11 PM"
  */
 export function formatMessageTimestamp(date: Date, now: Date = new Date()): string {
   const time = getTimeFormatter().format(date);
 
-  const dateLabel = date.toLocaleDateString("zh-CN", {
+  if (isSameLocalDay(date, now)) {
+    return time;
+  }
+
+  const diffMs = now.getTime() - date.getTime();
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+  if (diffDays >= 0 && diffDays < 7) {
+    const weekday = date.toLocaleDateString(undefined, { weekday: "long" });
+    return `${weekday} ${time}`;
+  }
+
+  const dateLabel = date.toLocaleDateString(undefined, {
     day: "numeric",
-    month: "long",
-    ...(date.getFullYear() !== now.getFullYear() ? { year: "numeric" } : {}),
+    month: "short",
+    year: "numeric",
   });
-  return `${dateLabel} ${time}`;
+  return `${dateLabel}, ${time}`;
 }
 
 /**

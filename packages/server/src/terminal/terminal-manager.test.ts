@@ -1,4 +1,5 @@
-import { it, expect, afterEach } from "vitest";
+import { it, expect, afterEach, vi } from "vitest";
+import * as pty from "node-pty";
 import { isPlatform } from "../test-utils/platform.js";
 import { createTerminalManager, type TerminalManager } from "./terminal-manager.js";
 import type { TerminalWorkspaceContributionChangedEvent } from "./terminal-manager.js";
@@ -27,6 +28,71 @@ async function waitForCondition(
 
 let manager: TerminalManager;
 const temporaryDirs: string[] = [];
+
+it.skipIf(process.platform === "win32")(
+  "native shutdown owns pending create, rejects late admission and joins previously removed sessions",
+  async () => {
+    const owner = createTerminalManager();
+    const spawn = pty.spawn;
+    const children: pty.IPty[] = [];
+    const observer = vi.spyOn(pty, "spawn").mockImplementation((...args) => {
+      const child = spawn(...args);
+      children.push(child);
+      return child;
+    });
+    const options = {
+      cwd: realpathSync(tmpdir()),
+      workspaceId: "shutdown",
+      command: "/bin/sh",
+      args: ["-c", "while :; do :; done"],
+    };
+    let stopping: Promise<void> | undefined;
+    let firstKill: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const first = await owner.createTerminal(options);
+      let physicalExitSettled = false;
+      void (Reflect.get(first, "processExit") as Promise<void>).then(() => {
+        physicalExitSettled = true;
+        return physicalExitSettled;
+      });
+      firstKill = vi.spyOn(children[0], "kill").mockImplementationOnce(() => {});
+      owner.killTerminal(first.id);
+      await Promise.resolve();
+      expect(first.getExitInfo()).not.toBeNull();
+      expect(physicalExitSettled).toBe(false);
+      process.kill(children[0].pid, 0);
+      const pending = owner.createTerminal(options).catch((error: Error) => error);
+      stopping = (owner as TerminalManager & { shutdown(): Promise<void> }).shutdown();
+      expect((owner as TerminalManager & { shutdown(): Promise<void> }).shutdown()).toBe(stopping);
+      await expect(owner.createTerminal(options)).rejects.toThrow(/shut/i);
+      expect(await pending).toBeInstanceOf(Error);
+      await stopping;
+      expect(await owner.getTerminals(options.cwd)).toHaveLength(0);
+      for (const child of children) {
+        expect(() => process.kill(child.pid, 0)).toThrow(
+          expect.objectContaining({ code: "ESRCH" }),
+        );
+      }
+      console.log(
+        JSON.stringify({
+          event: "manager-product-stop",
+          executorPid: process.pid,
+          children: children.map((x) => ({ pid: x.pid, state: "ESRCH" })),
+        }),
+      );
+    } finally {
+      for (const child of children) {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }
+      await stopping?.catch(() => {});
+      observer.mockRestore();
+      firstKill?.mockRestore();
+      owner.killAll();
+    }
+  },
+);
 
 afterEach(async () => {
   if (manager) {

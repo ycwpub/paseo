@@ -1,5 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { fork } from "node:child_process";
+import type { Readable } from "node:stream";
+import type { EventEmitter } from "node:events";
 import { randomBytes, randomUUID } from "node:crypto";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
@@ -20,6 +22,7 @@ import type {
   TerminalActivityTransitionEvent,
   TerminalListItem,
   TerminalManager,
+  ShutdownTerminalManager,
   TerminalWorkspaceContributionChangedEvent,
   TerminalWorkspaceContributionChangedListener,
   TerminalsChangedEvent,
@@ -60,6 +63,7 @@ interface PendingRequest {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
   timeout: ReturnType<typeof setTimeout>;
+  type: TerminalWorkerRequest["type"];
 }
 
 interface WorkerTerminalRecord {
@@ -84,13 +88,20 @@ interface TerminalWorkerProcess {
   killed: boolean;
   send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean;
   disconnect(): void;
-  kill(): boolean;
+  kill(signal?: NodeJS.Signals): boolean;
+  stdout?: Readable | null;
+  stderr?: Readable | null;
   on(event: "message", listener: (message: TerminalWorkerToParentMessage) => void): this;
   on(event: "exit", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+  on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
+  on(event: "error", listener: (error: Error) => void): this;
+  on(event: "disconnect", listener: () => void): this;
+  off: EventEmitter["off"];
 }
 
 interface WorkerTerminalManagerOptions {
   requestTimeoutMs?: number;
+  shutdownTimeoutMs?: number;
   forkWorker?: () => TerminalWorkerProcess;
   getTerminalActivityUrl?: () => string | null;
 }
@@ -149,7 +160,7 @@ function forkTerminalWorker(): TerminalWorkerProcess {
 
 export function createWorkerTerminalManager(
   managerOptions: WorkerTerminalManagerOptions = {},
-): TerminalManager {
+): ShutdownTerminalManager {
   const worker = managerOptions.forkWorker ? managerOptions.forkWorker() : forkTerminalWorker();
   const requestTimeoutMs = managerOptions.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   const pendingRequests = new Map<string, PendingRequest>();
@@ -162,6 +173,25 @@ export function createWorkerTerminalManager(
     new Set<TerminalWorkspaceContributionChangedListener>();
   let workerExited = false;
   let workerShutdownTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopping = false;
+  let shutdownPromise: Promise<void> | null = null;
+  let shutdownFinished = false;
+  let shutdownAcknowledged = false;
+  let workerClosed = false;
+  let workerFailure: Error | null = null;
+  let shutdownSignal: NodeJS.Signals | null = null;
+  const closeWaiters = new Set<() => void>();
+  const streams = [worker.stdout, worker.stderr].filter((stream): stream is Readable => !!stream);
+
+  function notifyCloseWaiters(): void {
+    for (const waiter of closeWaiters) waiter();
+  }
+  for (const stream of streams) {
+    stream.on("end", notifyCloseWaiters);
+    stream.on("close", notifyCloseWaiters);
+    stream.on("error", onWorkerError);
+    stream.resume();
+  }
 
   function emitTerminalsChanged(event: TerminalsChangedEvent): void {
     for (const listener of Array.from(terminalsChangedListeners)) {
@@ -542,6 +572,7 @@ export function createWorkerTerminalManager(
   function handleWorkerEvent(message: TerminalWorkerToParentMessage): void {
     switch (message.type) {
       case "terminalCreated": {
+        if (stopping) return;
         registerRecord({
           info: asRequiredWorkerTerminalInfo(message.terminal),
           state: message.state,
@@ -588,7 +619,7 @@ export function createWorkerTerminalManager(
     }
   }
 
-  worker.on("message", (message: TerminalWorkerToParentMessage) => {
+  function onWorkerMessage(message: TerminalWorkerToParentMessage): void {
     if (isResponse(message)) {
       const pending = pendingRequests.get(message.requestId);
       if (!pending) {
@@ -597,6 +628,7 @@ export function createWorkerTerminalManager(
       clearTimeout(pending.timeout);
       pendingRequests.delete(message.requestId);
       if (message.ok) {
+        if (pending.type === "shutdown") shutdownAcknowledged = true;
         pending.resolve(message.result);
       } else {
         pending.reject(new Error(message.error));
@@ -604,37 +636,79 @@ export function createWorkerTerminalManager(
       return;
     }
     handleWorkerEvent(message);
-  });
+  }
 
-  worker.on("exit", (code, signal) => {
+  function onWorkerExit(code: number | null, signal: NodeJS.Signals | null): void {
     workerExited = true;
     if (workerShutdownTimer) {
       clearTimeout(workerShutdownTimer);
       workerShutdownTimer = null;
     }
     rejectPendingRequests(new Error(`Terminal worker exited (${signal ?? code ?? "unknown"})`));
-  });
+    if (!shutdownAcknowledged || (signal ? signal !== shutdownSignal : code !== 0)) {
+      workerFailure ??= new Error(
+        `Terminal worker exited without clean shutdown (${signal ?? code})`,
+      );
+    }
+    notifyCloseWaiters();
+  }
+
+  function onWorkerClose(): void {
+    workerClosed = true;
+    notifyCloseWaiters();
+    if (shutdownFinished) removeWorkerListeners();
+  }
+  function onWorkerError(error: Error): void {
+    workerFailure ??= error;
+    rejectPendingRequests(error);
+    notifyCloseWaiters();
+  }
+  function onWorkerDisconnect(): void {
+    rejectPendingRequests(new Error("Terminal worker disconnected"));
+    if (!shutdownAcknowledged) {
+      workerFailure ??= new Error("Terminal worker disconnected before shutdown acknowledgement");
+    }
+    notifyCloseWaiters();
+  }
+  worker.on("message", onWorkerMessage);
+  worker.on("exit", onWorkerExit);
+  worker.on("close", onWorkerClose);
+  worker.on("error", onWorkerError);
+  worker.on("disconnect", onWorkerDisconnect);
 
   function sendRequest(input: TerminalWorkerRequestInput): Promise<unknown> {
-    if (workerExited || !worker.connected) {
+    if (stopping && input.type !== "shutdown") {
+      return Promise.reject(new Error("Terminal worker is shutting down"));
+    }
+    if (workerExited || workerFailure || !worker.connected) {
       return Promise.reject(new Error("Terminal worker is not running"));
     }
     const requestId = randomUUID();
     const message = { ...input, requestId } as TerminalWorkerRequest;
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        pendingRequests.delete(requestId);
-        reject(new Error(`Terminal worker request timed out: ${input.type}`));
-      }, requestTimeoutMs);
-      pendingRequests.set(requestId, { resolve, reject, timeout });
-      worker.send(message, (error) => {
+      const timeout = setTimeout(
+        () => {
+          pendingRequests.delete(requestId);
+          reject(new Error(`Terminal worker request timed out: ${input.type}`));
+        },
+        input.type === "shutdown"
+          ? (managerOptions.shutdownTimeoutMs ?? requestTimeoutMs)
+          : requestTimeoutMs,
+      );
+      pendingRequests.set(requestId, { resolve, reject, timeout, type: input.type });
+      const onSend = (error: Error | null) => {
         if (!error) {
           return;
         }
         clearTimeout(timeout);
         pendingRequests.delete(requestId);
         reject(error);
-      });
+      };
+      try {
+        worker.send(message, onSend);
+      } catch (error) {
+        onSend(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
@@ -644,6 +718,86 @@ export function createWorkerTerminalManager(
       // Worker failures are surfaced through awaitable manager methods and worker
       // lifecycle state; do not let fire-and-forget sends crash the daemon.
     });
+  }
+
+  function waitForWorkerClose(timeoutMs: number): Promise<boolean> {
+    const complete = () =>
+      workerExited &&
+      workerClosed &&
+      streams.every((stream) => stream.readableEnded || stream.destroyed);
+    if (complete()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let pendingResolve: ((value: boolean) => void) | null = resolve;
+      const finish = (value: boolean) => {
+        if (!pendingResolve) return;
+        const settle = pendingResolve;
+        pendingResolve = null;
+        clearTimeout(timer);
+        closeWaiters.delete(check);
+        settle(value);
+      };
+      const check = () => {
+        if (complete()) finish(true);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      closeWaiters.add(check);
+    });
+  }
+
+  async function shutdownWorker(): Promise<void> {
+    let failure: unknown = null;
+    try {
+      await sendRequest({ type: "shutdown" });
+    } catch (error) {
+      failure = error;
+    }
+    const timeoutMs = managerOptions.shutdownTimeoutMs ?? 1000;
+    let closed = await waitForWorkerClose(timeoutMs);
+    for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      if (closed) break;
+      if (!workerExited) {
+        shutdownSignal = signal;
+        try {
+          worker.kill(signal);
+        } catch (error) {
+          failure ??= error;
+        }
+      }
+      closed = await waitForWorkerClose(timeoutMs);
+    }
+    rejectPendingRequests(new Error("Terminal worker is shut down"));
+    for (const id of Array.from(recordsById.keys())) removeRecord(id);
+    terminalActivityTokenById.clear();
+    terminalsChangedListeners.clear();
+    terminalActivityListeners.clear();
+    terminalWorkspaceContributionChangedListeners.clear();
+    shutdownFinished = true;
+    if (closed) removeWorkerListeners();
+    if (!closed) {
+      throw new Error(
+        `Terminal worker shutdown failed: exit=${workerExited}, close=${workerClosed}, stdio=${streams.map((stream) => stream.readableEnded || stream.destroyed).join(",")}`,
+      );
+    }
+    if (failure || workerFailure || !shutdownAcknowledged) {
+      throw (
+        failure ??
+        workerFailure ??
+        new Error("Terminal worker native shutdown was not acknowledged")
+      );
+    }
+  }
+
+  function removeWorkerListeners(): void {
+    worker.off("message", onWorkerMessage);
+    worker.off("exit", onWorkerExit);
+    worker.off("close", onWorkerClose);
+    worker.off("error", onWorkerError);
+    worker.off("disconnect", onWorkerDisconnect);
+    for (const stream of streams) {
+      stream.off("end", notifyCloseWaiters);
+      stream.off("close", notifyCloseWaiters);
+      stream.off("error", onWorkerError);
+    }
   }
 
   return {
@@ -682,6 +836,7 @@ export function createWorkerTerminalManager(
     async createTerminal(
       options: WorkerCreateTerminalOptions & { workspaceId: string },
     ): Promise<TerminalSession> {
+      if (stopping) throw new Error("Terminal worker is shutting down");
       const terminalId = options.id ?? randomUUID();
       const activityToken = createActivityToken();
       const terminalActivityUrl = managerOptions.getTerminalActivityUrl?.() ?? null;
@@ -706,6 +861,10 @@ export function createWorkerTerminalManager(
       } catch (error) {
         terminalActivityTokenById.delete(terminalId);
         throw error;
+      }
+      if (stopping) {
+        terminalActivityTokenById.delete(terminalId);
+        throw new Error("Terminal worker is shutting down");
       }
       const session = registerRecord({ info: result.terminal, state: result.state });
       return session;
@@ -814,11 +973,13 @@ export function createWorkerTerminalManager(
     },
 
     killAll(): void {
+      if (stopping) return;
       void sendRequest({ type: "killAll" })
         .catch(() => {
           // no-op
         })
         .finally(() => {
+          if (stopping || workerExited) return;
           if (worker.connected) {
             worker.disconnect();
           }
@@ -831,6 +992,17 @@ export function createWorkerTerminalManager(
       for (const terminalId of Array.from(recordsById.keys())) {
         removeRecord(terminalId);
       }
+    },
+
+    shutdown(): Promise<void> {
+      if (shutdownPromise) return shutdownPromise;
+      stopping = true;
+      if (workerShutdownTimer) clearTimeout(workerShutdownTimer);
+      workerShutdownTimer = null;
+      // Worker closes IPC after native join and ACK. Keep the receiving endpoint
+      // open so ChildProcess.close includes remote EOF as well as exit and stdio.
+      shutdownPromise = Promise.resolve().then(shutdownWorker);
+      return shutdownPromise;
     },
 
     subscribeTerminalsChanged(listener: TerminalsChangedListener): () => void {

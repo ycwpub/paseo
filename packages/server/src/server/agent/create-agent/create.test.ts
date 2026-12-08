@@ -11,8 +11,90 @@ import { AgentStorage } from "../agent-storage.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { createAgentCommand } from "./create.js";
 import type { ManagedAgent } from "../agent-manager.js";
+import type { McpServer, Skill } from "@getpaseo/protocol/messages";
+import { SkillMaterializer } from "../../skill/skill-materializer.js";
+import { existsSync } from "node:fs";
 
 const logger = createTestLogger();
+
+test.each([
+  { ids: undefined, prompt: undefined },
+  { ids: [], prompt: undefined },
+  { ids: [], prompt: "hello" },
+  { ids: ["default"], prompt: "hello" },
+])("S1 first create uses selection $ids with prompt $prompt", async ({ ids, prompt }) => {
+  const workdir = mkdtempSync(join(tmpdir(), "b05-s1-create-"));
+  const storage = new AgentStorage(workdir, logger);
+  const clients = createTestAgentClients({ supportsMcpServers: true });
+  const originalCreate = clients.codex!.createSession.bind(clients.codex!);
+  const createSession = vi.spyOn(clients.codex!, "createSession");
+  const resumeSession = vi.spyOn(clients.codex!, "resumeSession");
+  const materializer = new SkillMaterializer({
+    paseoHome: workdir,
+    homeDir: workdir,
+    targetDirs: [join(workdir, "global-skills")],
+    logger,
+  });
+  const manager = new AgentManager({
+    clients,
+    registry: storage,
+    logger,
+    mcpStore: {
+      list: () => [
+        {
+          id: "default",
+          name: "default",
+          enabled: true,
+          transport: { type: "http", url: "http://127.0.0.1/default" },
+        } as McpServer,
+      ],
+    },
+    skillStore: {
+      list: () => [{ id: "default", name: "default", enabled: true, content: "body" } as Skill],
+    },
+    skillMaterializer: materializer,
+  });
+  createSession.mockImplementation(async (...args) => {
+    if (ids !== undefined) {
+      expect(existsSync(join(workdir, ".agents/skills/default"))).toBe(ids.length > 0);
+    }
+    return originalCreate(...args);
+  });
+  vi.spyOn(manager, "streamAgent").mockImplementation(() => (async function* () {})());
+  vi.spyOn(manager, "waitForAgentRunStart").mockResolvedValue(undefined);
+  try {
+    await createAgentCommand(
+      {
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      },
+      {
+        kind: "session",
+        config: { provider: "codex", cwd: workdir },
+        workspaceId: "ws-s1",
+        labels: {},
+        provisionalTitle: null,
+        firstAgentContext: { attachments: [] },
+        buildSessionConfig: async (config) => ({ sessionConfig: config }),
+        initialPrompt: prompt,
+        selectedMcpServerIds: ids,
+        selectedSkillIds: ids,
+      },
+    );
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(resumeSession).not.toHaveBeenCalled();
+    expect(Object.keys(createSession.mock.calls[0]![0].mcpServers ?? {})).toEqual(
+      ids === undefined ? ["default"] : ids,
+    );
+    if (ids !== undefined) {
+      expect(existsSync(join(workdir, ".agents/skills/default"))).toBe(ids.length > 0);
+    }
+  } finally {
+    await removeRealAgentManagerWorkdir({ agentManager: manager, storage, workdir });
+  }
+});
 
 function createRealAgentManager(storage: AgentStorage): AgentManager {
   return new AgentManager({

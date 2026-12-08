@@ -47,6 +47,9 @@ import {
   Blocks,
   PanelsTopLeft,
   Webhook,
+  Cpu,
+  SlidersHorizontal,
+  Terminal,
 } from "lucide-react-native";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
@@ -126,6 +129,9 @@ import {
   HostChannelsPage,
   HostPluginsPage,
   HostUsagePage,
+  HostModelApiPage,
+  HostExecutionProfilePage,
+  HostExternalSessionPage,
   HostWorkspacesPage,
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
@@ -280,6 +286,17 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
     icon: MessageCircle,
   },
   { id: "usage", labelKey: "settings.hostSections.usage", icon: Gauge },
+  { id: "model-api", labelKey: "settings.hostSections.modelApi", icon: Cpu },
+  {
+    id: "execution-profile",
+    labelKey: "settings.hostSections.executionProfile",
+    icon: SlidersHorizontal,
+  },
+  {
+    id: "external-session",
+    labelKey: "settings.hostSections.externalSession",
+    icon: Terminal,
+  },
   {
     id: "terminals",
     labelKey: "settings.hostSections.terminals",
@@ -337,6 +354,12 @@ function renderHostSettingsContent(
       );
     case "usage":
       return <HostUsagePage serverId={view.serverId} />;
+    case "model-api":
+      return <HostModelApiPage serverId={view.serverId} />;
+    case "execution-profile":
+      return <HostExecutionProfilePage serverId={view.serverId} />;
+    case "external-session":
+      return <HostExternalSessionPage serverId={view.serverId} />;
     case "terminals":
       return <HostTerminalsPage serverId={view.serverId} />;
     case "plugins":

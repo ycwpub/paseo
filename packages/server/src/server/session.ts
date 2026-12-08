@@ -4,6 +4,17 @@ import { HelperInstallSession } from "./project-call-permissions/helper-install/
 import type { HelperInstallService } from "./project-call-permissions/helper-install/service.js";
 import type { HelperInstallFrame } from "@getpaseo/protocol/security/helper-install-frames";
 import { dispatchCliToolCatalogMessage } from "./tools/cli-tool-catalog-store.js";
+import { UsageSession } from "./usage/usage-session.js";
+import { ModelApiSession } from "./model-api/model-api-session.js";
+import type { ModelApiRuntime } from "./model-api/model-api-runtime.js";
+import { ExecutionProfileSession } from "./host-execution/execution-profile-session.js";
+import type { ExecutionProfileRuntime } from "./host-execution/execution-profile-runtime.js";
+import { ExternalSessionSession } from "../terminal/external-session-session.js";
+import type { ExternalSessionRuntime } from "../terminal/external-session-runtime.js";
+import { RunLivenessSession } from "./agent/run-liveness-session.js";
+import { ConfirmedRecoverySession } from "./agent/confirmed-recovery-session.js";
+import { QueuedInputSession } from "./agent/queued-input-session.js";
+import type { InvocationLedger } from "./usage/invocation-ledger.js";
 import { v4 as uuidv4 } from "uuid";
 import { lstat, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, resolve, sep } from "path";
@@ -190,6 +201,11 @@ import {
   isLarkChannelSessionRequest,
   LarkChannelSession,
 } from "./channels/lark/lark-channel-session.js";
+import {
+  isWecomChannelSessionRequest,
+  WecomChannelSession,
+} from "./channels/wecom/wecom-channel-session.js";
+import type { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
 import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { AssistantSession } from "./assistants/assistant-session.js";
 import type { AssistantStore } from "./assistants/assistant-store.js";
@@ -503,6 +519,10 @@ export interface SessionOptions {
   onBinaryMessage?: (frame: Uint8Array) => void;
   onBinaryMessageToSource?: (source: object, frame: Uint8Array) => Promise<void>;
   helperInstallService?: HelperInstallService;
+  usageLedger?: InvocationLedger;
+  modelApi?: ModelApiRuntime;
+  executionProfile?: ExecutionProfileRuntime;
+  externalSession?: ExternalSessionRuntime;
   getTransportBufferedAmount?: () => number | null;
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   onWorkspaceRecovered?: (workspace: PersistedWorkspaceRecord) => Promise<void>;
@@ -601,6 +621,7 @@ export interface SessionOptions {
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   larkChannelService?: LarkChannelService | null;
+  wecomChannelStore?: WecomChannelStore | null;
   assistantStore?: AssistantStore | null;
   memoryService?: PaseoMemoryService | null;
   cloudDocumentCacheService?: CloudDocumentCacheService | null;
@@ -731,6 +752,13 @@ function workspaceLabelErrorCode(error: unknown): string {
 
 export class Session {
   private readonly helperInstallSession: HelperInstallSession | null;
+  private readonly usageSession: UsageSession;
+  private readonly modelApiSession: ModelApiSession;
+  private readonly executionProfileSession: ExecutionProfileSession;
+  private readonly externalSessionSession: ExternalSessionSession;
+  private readonly runLivenessSession: RunLivenessSession;
+  private readonly confirmedRecoverySession: ConfirmedRecoverySession;
+  private readonly queuedInputSession: QueuedInputSession;
   private readonly clientId: string;
   private scopes: readonly string[];
   private appVersion: string | null;
@@ -835,6 +863,7 @@ export class Session {
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly larkChannelSession: LarkChannelSession | null;
   private readonly larkChannelService: LarkChannelService | null;
+  private readonly wecomChannelSession: WecomChannelSession | null;
   private readonly assistantSession: AssistantSession | null;
   private readonly memorySession: MemorySession | null;
   private readonly cloudDocumentCacheSession: CloudDocumentCacheSession | null;
@@ -911,6 +940,7 @@ export class Session {
       daemonRuntimeConfig,
       getWebSocketRuntimeMetrics,
       larkChannelService,
+      wecomChannelStore,
       assistantStore,
       memoryService,
       cloudDocumentCacheService,
@@ -926,6 +956,78 @@ export class Session {
     this.sessionId = uuidv4();
     this.onMessage = onMessage;
     this.onMessageToSource = onMessageToSource ?? null;
+    this.confirmedRecoverySession = new ConfirmedRecoverySession(
+      options.agentManager,
+      (msg, source) => this.emitForSource(msg, source),
+      (type, source) => {
+        const binding = source ? this.clientCapabilitiesBySource.get(source) : undefined;
+        const isCurrentSource = () =>
+          !this.isCleanedUp &&
+          (!source || (!!binding && this.clientCapabilitiesBySource.get(source) === binding));
+        return {
+          actor: { clientId: this.clientId, sessionId: this.sessionId },
+          isCurrentSource,
+          assertAuthorized: () => {
+            if (!isCurrentSource() || !isSessionRpcAllowed(this.scopes, type))
+              throw new Error("Recovery Session authorization expired");
+          },
+        };
+      },
+      (id) => options.agentStorage.get(id),
+    );
+    this.queuedInputSession = new QueuedInputSession(
+      options.agentManager,
+      (msg, source) => this.emitForSource(msg, source),
+      (type, source) => {
+        const binding = source ? this.clientCapabilitiesBySource.get(source) : undefined;
+        const isCurrentSource = () =>
+          !this.isCleanedUp &&
+          (!source || (!!binding && this.clientCapabilitiesBySource.get(source) === binding));
+        return {
+          actor: { clientId: this.clientId, sessionId: this.sessionId },
+          isCurrentSource,
+          assertAuthorized: () => {
+            if (!isCurrentSource() || !isSessionRpcAllowed(this.scopes, type))
+              throw new Error("Queued input Session authorization expired");
+          },
+        };
+      },
+    );
+    this.runLivenessSession = new RunLivenessSession(
+      options.agentManager,
+      (msg, source) => this.emitForSource(msg, source),
+      () => {
+        const recipients = [...this.clientCapabilitiesBySource].filter(([, capabilities]) =>
+          capabilities.has(CLIENT_CAPS.runLiveness),
+        );
+        return (msg) => {
+          if (
+            !this.onMessageToSource ||
+            this.isCleanedUp ||
+            !isSessionRpcAllowed(this.scopes, msg.type)
+          )
+            return;
+          for (const [source, capabilities] of recipients)
+            if (this.clientCapabilitiesBySource.get(source) === capabilities)
+              this.emitForSource(msg, source);
+        };
+      },
+      (agent) => this.agentUpdates.forwardLiveAgent(agent),
+    );
+    this.usageSession = new UsageSession(options.usageLedger, (msg, source) =>
+      this.emitForSource(msg, source),
+    );
+    this.modelApiSession = new ModelApiSession(options.modelApi, (msg, source) =>
+      this.emitForSource(msg, source),
+    );
+    this.executionProfileSession = new ExecutionProfileSession(
+      options.executionProfile,
+      (msg, source) => this.emitForSource(msg, source),
+    );
+    this.externalSessionSession = new ExternalSessionSession(
+      options.externalSession,
+      (msg, source) => this.emitForSource(msg, source),
+    );
     this.onBinaryMessage = onBinaryMessage ?? null;
     this.onBinaryMessageToSource = onBinaryMessageToSource ?? null;
     this.helperInstallSession =
@@ -1142,6 +1244,15 @@ export class Session {
         })
       : null;
     this.larkChannelService = larkChannelService ?? null;
+    this.wecomChannelSession = wecomChannelStore
+      ? new WecomChannelSession({
+          host: {
+            emit: (msg) => this.emit(msg),
+          },
+          store: wecomChannelStore,
+          logger: this.sessionLogger,
+        })
+      : null;
     this.assistantSession = assistantStore
       ? new AssistantSession({
           host: {
@@ -1407,6 +1518,8 @@ export class Session {
 
   clearAgentTimelineSubscription(source: object): void {
     this.clientCapabilitiesBySource.delete(source);
+    this.confirmedRecoverySession.detach(source);
+    this.queuedInputSession.detach(source);
     if (this.viewedTimelineAgentIdsBySource.delete(source)) {
       this.rebuildViewedTimelineAgentIds();
     }
@@ -1904,6 +2017,12 @@ export class Session {
 
     this.unsubscribeAgentEvents = this.agentManager.subscribe(
       (event) => {
+        if (event.type === "run_liveness_reminder") {
+          void this.runLivenessSession.reminder(event.reminder).catch((error: unknown) => {
+            this.sessionLogger.warn({ err: error }, "Run liveness reminder delivery failed");
+          });
+          return;
+        }
         if (event.type === "timeline_replacement") {
           this.deliverTimelineReplacement(event.agentId, this.rewindInitiators.get(event.agentId));
           return;
@@ -2138,7 +2257,7 @@ export class Session {
       if (!isSessionRpcAllowed(this.scopes, msg.type)) {
         const requestId = sessionRequestId(msg);
         if (requestId) {
-          this.emit({
+          const message: SessionOutboundMessage = {
             type: "rpc_error",
             payload: {
               requestId,
@@ -2146,7 +2265,9 @@ export class Session {
               error: `Session is not authorized for ${msg.type}`,
               code: "access_denied",
             },
-          });
+          };
+          if (msg.type.startsWith("agent.recovery.")) this.emitForSource(message, source);
+          else this.emit(message);
         }
         return;
       }
@@ -2193,9 +2314,26 @@ export class Session {
     this.scopes = [...scopes];
   }
 
+  public activateUsageSource(source: object): Promise<void> {
+    return this.usageSession.activateSource(source);
+  }
+  public isUsageSourceReady(source: object): boolean {
+    return this.usageSession.isSourceReady(source);
+  }
+  public detachUsageSource(source: object): void {
+    this.usageSession.detachSource(source);
+  }
+
   // oxlint-disable-next-line complexity
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
+      this.confirmedRecoverySession.dispatch(msg, source) ??
+      this.queuedInputSession.dispatch(msg, source) ??
+      this.runLivenessSession.dispatch(msg, source) ??
+      this.usageSession.dispatch(msg, source) ??
+      this.modelApiSession.dispatch(msg, source) ??
+      this.executionProfileSession.dispatch(msg, source) ??
+      this.externalSessionSession.dispatch(msg, source) ??
       this.helperInstallSession?.dispatch(msg, source) ??
       dispatchCliToolCatalogMessage(msg, this.paseoHome, (message) => this.emit(message)) ??
       this.dispatchVoiceAndControlMessage(msg) ??
@@ -3038,6 +3176,10 @@ export class Session {
   private dispatchChannelMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     if (isLarkChannelSessionRequest(msg)) {
       return this.larkChannelSession?.handleRequest(msg);
+    }
+    if (isWecomChannelSessionRequest(msg)) {
+      this.wecomChannelSession?.handleRequest(msg);
+      return undefined;
     }
     return undefined;
   }
@@ -8423,36 +8565,52 @@ export class Session {
   public async cleanup(): Promise<void> {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
-    this.helperInstallSession?.cleanup();
+    const errors: unknown[] = [];
+    const cleanup = async (operation: () => void | Promise<void>) => {
+      try {
+        await operation();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
+    await cleanup(() => this.helperInstallSession?.cleanup());
+    await cleanup(() => this.usageSession.stop());
+    await cleanup(() => this.modelApiSession.stop());
+    await cleanup(() => this.executionProfileSession.stop());
+    await cleanup(() => this.externalSessionSession.stop());
+    await cleanup(() => this.runLivenessSession.stop());
+    await cleanup(() => this.confirmedRecoverySession.stop());
+    await cleanup(() => this.queuedInputSession.stop());
 
     if (this.unsubscribeAgentEvents) {
-      this.unsubscribeAgentEvents();
+      await cleanup(() => this.unsubscribeAgentEvents?.());
       this.unsubscribeAgentEvents = null;
     }
-    this.unsubscribeProjectMutations?.();
+    await cleanup(() => this.unsubscribeProjectMutations?.());
     this.unsubscribeProjectMutations = null;
-    this.unsubscribePluginChanges?.();
+    await cleanup(() => this.unsubscribePluginChanges?.());
     this.unsubscribePluginChanges = null;
-    this.unsubscribeWorkspaceMutations?.();
+    await cleanup(() => this.unsubscribeWorkspaceMutations?.());
     this.unsubscribeWorkspaceMutations = null;
-    this.workspaceLabelSubscription?.unsubscribe();
+    await cleanup(() => this.workspaceLabelSubscription?.unsubscribe());
     this.workspaceLabelSubscription = null;
-    this.agentUpdates.dispose();
-    await this.hubExecutionController?.cleanup();
+    await cleanup(() => this.agentUpdates.dispose());
+    await cleanup(() => this.hubExecutionController?.cleanup());
     if (this.unsubscribeTerminalWorkspaceContributionEvents) {
-      this.unsubscribeTerminalWorkspaceContributionEvents();
+      await cleanup(() => this.unsubscribeTerminalWorkspaceContributionEvents?.());
       this.unsubscribeTerminalWorkspaceContributionEvents = null;
     }
-    this.providerCatalogSession.dispose();
+    await cleanup(() => this.providerCatalogSession.dispose());
 
-    await this.voiceSession.cleanup();
+    await cleanup(() => this.voiceSession.cleanup());
 
-    this.terminalController.dispose();
+    await cleanup(() => this.terminalController.dispose());
 
-    this.checkoutSession.cleanup();
+    await cleanup(() => this.checkoutSession.cleanup());
 
-    this.workspaceGitObserver.dispose();
-    this.workspaceFilesSession.dispose();
+    await cleanup(() => this.workspaceGitObserver.dispose());
+    await cleanup(() => this.workspaceFilesSession.dispose());
+    if (errors.length) throw errors[0];
   }
 }
 

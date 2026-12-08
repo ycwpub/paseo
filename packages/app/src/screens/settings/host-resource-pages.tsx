@@ -18,6 +18,7 @@ import {
   LarkChannelSection,
   type LarkChannelDetailNavigation,
 } from "./channels/lark-channel-section";
+import { WecomChannelSection } from "./channels/wecom-channel-section";
 import { McpEditorPage, McpSection } from "./mcp/mcp-section";
 import { MemorySection } from "./memory/memory-section";
 import { MemorySettingsPage } from "./memory/memory-settings-page";
@@ -277,6 +278,7 @@ export function HostChannelsPage({
   return (
     <HostResourcePage serverId={serverId}>
       <LarkChannelSection serverId={serverId} onDetailNavigationChange={onDetailNavigationChange} />
+      <WecomChannelSection serverId={serverId} />
     </HostResourcePage>
   );
 }

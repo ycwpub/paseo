@@ -2,8 +2,9 @@ import { EventEmitter } from "node:events";
 import { once } from "node:events";
 import { fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { PassThrough } from "node:stream";
 import pino from "pino";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   LocalSpeechWorkerClient,
@@ -41,6 +42,7 @@ class FakeLocalSpeechWorker extends EventEmitter {
     this.kills++;
     this.killed = true;
     this.connected = false;
+    this.emit("close", null, "SIGTERM");
     return true;
   }
 
@@ -102,6 +104,13 @@ class PausedIpcWorker {
   }
 }
 
+const clients: LocalSpeechWorkerClient[] = [];
+
+afterEach(async () => {
+  await Promise.all(clients.map((client) => client.shutdown()));
+  clients.length = 0;
+});
+
 function createClient(options?: { idleTtlMs?: number }) {
   const workers: FakeLocalSpeechWorker[] = [];
   const client = new LocalSpeechWorkerClient({
@@ -120,6 +129,7 @@ function createClient(options?: { idleTtlMs?: number }) {
       return worker;
     },
   });
+  clients.push(client);
   return { client, workers };
 }
 
@@ -248,6 +258,7 @@ describe("LocalSpeechWorkerClient", () => {
         return worker;
       },
     });
+    clients.push(client);
     const provider = new WorkerBackedSpeechToTextProvider(client, "dictationStt");
     const session = provider.createSession({ logger: pino({ level: "silent" }) });
     let observedError: Error | null = null;
@@ -267,10 +278,7 @@ describe("LocalSpeechWorkerClient", () => {
 
       expect(observedError?.message).not.toBe("Local speech worker IPC channel is not writable");
     } finally {
-      client.shutdown();
-      for (const worker of workers) {
-        worker.kill();
-      }
+      await client.shutdown();
     }
   });
 
@@ -291,6 +299,7 @@ describe("LocalSpeechWorkerClient", () => {
         return worker;
       },
     });
+    clients.push(client);
     const provider = new WorkerBackedSpeechToTextProvider(client, "dictationStt");
     const session = provider.createSession({ logger: pino({ level: "silent" }) });
 
@@ -328,6 +337,7 @@ describe("LocalSpeechWorkerClient", () => {
         return worker;
       },
     });
+    clients.push(client);
 
     const synthesize = client.synthesizeSpeech("hello");
     workers[0].respond(workers[0].sent[0], {
@@ -336,8 +346,7 @@ describe("LocalSpeechWorkerClient", () => {
     });
     await synthesize;
 
-    client.shutdown();
-    workers[0].emit("close", null, "SIGTERM");
+    await client.shutdown();
 
     expect(records.find((record) => record.msg === "Local speech worker exited")).toBeUndefined();
     expect(
@@ -394,5 +403,170 @@ describe("LocalSpeechWorkerClient", () => {
       format: "pcm;rate=24000",
     });
     await second;
+  });
+});
+
+describe("connected session close across owner stop", () => {
+  class SessionWorker extends FakeLocalSpeechWorker {
+    override readonly stderr = new PassThrough();
+  }
+
+  class CloseGatedWorker extends SessionWorker {
+    override kill(): boolean {
+      this.kills++;
+      this.killed = true;
+      this.connected = false;
+      return true;
+    }
+
+    releaseClose(): void {
+      this.emit("close", null, "SIGTERM");
+    }
+  }
+
+  function fixture(gated: boolean, idleTtlMs = 1000) {
+    const workers: SessionWorker[] = [];
+    const logger = pino({ level: "silent" });
+    const client = new LocalSpeechWorkerClient({
+      logger,
+      config: {
+        modelsDir: "/never-load-models",
+        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+        dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+        voiceTtsModel: "kokoro-en-v0_19",
+      },
+      requestTimeoutMs: 1000,
+      idleTtlMs,
+      forkWorker: () => {
+        const worker = gated ? new CloseGatedWorker() : new SessionWorker();
+        workers.push(worker);
+        return worker;
+      },
+    });
+    clients.push(client);
+    return { client, workers, logger };
+  }
+
+  async function connect(f: ReturnType<typeof fixture>, kind: "voiceStt" | "dictationStt" | "vad") {
+    const provider =
+      kind === "vad"
+        ? new WorkerBackedTurnDetectionProvider(f.client)
+        : new WorkerBackedSpeechToTextProvider(f.client, kind);
+    const session = provider.createSession({ logger: f.logger });
+    const connecting = session.connect();
+    const worker = f.workers[0];
+    const request = worker.sent.at(-1)!;
+    expect(request).toMatchObject({ type: "session.create", kind });
+    worker.respond(request, { requiredSampleRate: 16000 });
+    await connecting;
+    expect(Reflect.get(f.client, "activeSessionIds").size).toBe(1);
+    expect(Reflect.get(f.client, "sessionEmitters").size).toBe(1);
+    return { session, worker, request };
+  }
+
+  for (const kind of ["voiceStt", "dictationStt", "vad"] as const) {
+    for (const stage of ["stopping", "stopped"] as const) {
+      it(`${kind} first and repeat close during ${stage} do not throw, send or fork`, async () => {
+        const f = fixture(stage === "stopping");
+        const { session, worker } = await connect(f, kind);
+        let settled = false;
+        const stopping = f.client.shutdown().then(() => {
+          settled = true;
+          return undefined;
+        });
+        try {
+          if (stage === "stopped") await stopping;
+          const sentBefore = worker.sent.length;
+          expect.soft(() => session.close(), "first connected close").not.toThrow();
+          expect.soft(() => session.close(), "repeat close").not.toThrow();
+          expect(worker.sent).toHaveLength(sentBefore);
+          expect(f.workers).toHaveLength(1);
+          expect(Reflect.get(f.client, "activeSessionIds").size).toBe(0);
+          expect(Reflect.get(f.client, "sessionEmitters").size).toBe(0);
+          expect(Reflect.get(f.client, "pendingRequests").size).toBe(0);
+          expect(Reflect.get(f.client, "idleTimer")).toBeNull();
+          await expect(f.client.createSession(kind, new EventEmitter())).rejects.toThrow(
+            "Local speech worker shut down",
+          );
+          await expect(f.client.synthesizeSpeech("new work")).rejects.toThrow(
+            "Local speech worker shut down",
+          );
+          expect(() => f.client.transcribeVoice(Buffer.alloc(2), "pcm;rate=16000")).toThrow(
+            "Local speech worker shut down",
+          );
+          await waitForMicrotasks();
+          expect(worker.sent).toHaveLength(sentBefore);
+          expect(f.workers).toHaveLength(1);
+          if (worker instanceof CloseGatedWorker) {
+            expect(settled, "shutdown must wait for the transport close gate").toBe(false);
+            worker.releaseClose();
+          }
+          await stopping;
+          expect(settled).toBe(true);
+          console.log(
+            JSON.stringify({
+              event: "q1-session-close",
+              kind,
+              stage,
+              firstAndRepeat: true,
+              newIpc: worker.sent.length - sentBefore,
+              forks: f.workers.length,
+              transport: "fake IPC/close gate; actual WorkerBacked sessions",
+            }),
+          );
+        } finally {
+          if (worker instanceof CloseGatedWorker) worker.releaseClose();
+          await stopping;
+        }
+      });
+    }
+
+    it(`${kind} normal close sends once, drops bookkeeping and permits idle reclamation`, async () => {
+      const f = fixture(false, 5);
+      const { session, worker, request } = await connect(f, kind);
+      session.close();
+      session.close();
+      expect(worker.sent).toHaveLength(2);
+      expect(worker.sent[1]).toMatchObject({
+        type: "session.close",
+        sessionId: Reflect.get(request, "sessionId"),
+      });
+      expect(Reflect.get(f.client, "activeSessionIds").size).toBe(0);
+      expect(Reflect.get(f.client, "sessionEmitters").size).toBe(0);
+      worker.respond(worker.sent[1]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(worker.kills).toBe(1);
+      expect(f.workers).toHaveLength(1);
+    });
+  }
+
+  it("best-effort close during idle worker closing does not bypass new-work admission", async () => {
+    const f = fixture(true, 5);
+    const { session, worker, request } = await connect(f, "voiceStt");
+    session.close();
+    worker.respond(worker.sent[1]);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(worker.kills).toBe(1);
+      const sentBefore = worker.sent.length;
+      expect.soft(() => f.client.closeSession(Reflect.get(request, "sessionId"))).not.toThrow();
+      await expect(f.client.createSession("vad", new EventEmitter())).rejects.toThrow(
+        "Local speech worker is closing",
+      );
+      expect(worker.sent).toHaveLength(sentBefore);
+      expect(f.workers).toHaveLength(1);
+      expect(Reflect.get(f.client, "activeSessionIds").size).toBe(0);
+      expect(Reflect.get(f.client, "sessionEmitters").size).toBe(0);
+    } finally {
+      (worker as CloseGatedWorker).releaseClose();
+    }
+    await waitForMicrotasks();
+    const next = f.client.createSession("vad", new EventEmitter());
+    expect(f.workers).toHaveLength(2);
+    f.workers[1].respond(f.workers[1].sent[0], { requiredSampleRate: 16000 });
+    await next;
+    const stopping = f.client.shutdown();
+    (f.workers[1] as CloseGatedWorker).releaseClose();
+    await stopping;
   });
 });

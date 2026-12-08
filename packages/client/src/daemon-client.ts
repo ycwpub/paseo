@@ -39,6 +39,8 @@ import {
   SkillUpdateInput,
   type LarkReminderCreateInput,
   type LarkReminderUpdateInput,
+  type LarkLanePolicy,
+  type LarkLaneDirectoryPolicy,
   type LarkDirectoryPrivateUserScanRange,
   type LarkSubstituteModeCreateInput,
   type LarkSubstituteModeUpdateInput,
@@ -53,6 +55,33 @@ import {
 } from "@getpaseo/protocol/messages";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import { DaemonResourceRpcClient } from "./daemon-resource-rpc-client.js";
+import { UsageRpcClient, type UsageRequestOptions } from "./usage-rpc-client.js";
+import { ModelApiRpcClient, type ModelApiRequestOptions } from "./model-api-rpc-client.js";
+import {
+  ExecutionProfileRpcClient,
+  type ExecutionProfileRequestOptions,
+} from "./execution-profile-rpc-client.js";
+import { RunLivenessRpcClient, type RunLivenessRequestOptions } from "./run-liveness-rpc-client.js";
+import {
+  ConfirmedRecoveryRpcClient,
+  type RecoveryRequestOptions,
+  type RecoveryWaitOptions,
+} from "./confirmed-recovery-rpc-client.js";
+import { QueuedInputRpcClient, type QueuedInputRequestOptions } from "./queued-input-rpc-client.js";
+import {
+  ExternalSessionRpcClient,
+  type ExternalSessionRequestOptions,
+} from "./external-session-rpc-client.js";
+import type {
+  ExternalSessionAttachInput,
+  ExternalSessionSendInput,
+} from "@getpaseo/protocol/external-session/external-session-messages";
+import type { QueuedInputResources } from "@getpaseo/protocol/queued-input-messages";
+import type {
+  RunLivenessConfig,
+  RunLivenessReminder,
+} from "@getpaseo/protocol/run-liveness-messages";
+import type { UsageQuery, MonthlyBudget } from "@getpaseo/protocol/usage/usage-messages";
 import type {
   AgentStreamEventPayload,
   AgentSnapshotPayload,
@@ -682,6 +711,14 @@ type LarkChannelGetStatusPayload = Extract<
   SessionOutboundMessage,
   { type: "channel.lark.get_status.response" }
 >["payload"];
+type WecomChannelGetConfigPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.wecom.get_config.response" }
+>["payload"];
+type WecomChannelSetConfigPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.wecom.set_config.response" }
+>["payload"];
 type LarkChannelApplyBotPayload = Extract<
   SessionOutboundMessage,
   { type: "channel.lark.apply_bot.response" }
@@ -797,6 +834,34 @@ type LarkReminderSetEnabledPayload = Extract<
 type LarkReminderDeletePayload = Extract<
   SessionOutboundMessage,
   { type: "channel.lark.reminder.delete.response" }
+>["payload"];
+type LarkAnswerEvaluationListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.evaluation.list.response" }
+>["payload"];
+type LarkAnswerEvaluationGetPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.evaluation.get.response" }
+>["payload"];
+type LarkHandoffListPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.handoff.list.response" }
+>["payload"];
+type LarkHandoffGetPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.handoff.get.response" }
+>["payload"];
+type LarkLaneGetPolicyPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.lane.get_policy.response" }
+>["payload"];
+type LarkLaneSetPolicyPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.lane.set_policy.response" }
+>["payload"];
+type LarkLaneListBindingsPayload = Extract<
+  SessionOutboundMessage,
+  { type: "channel.lark.lane.list_bindings.response" }
 >["payload"];
 type LarkSubstituteModeListPayload = Extract<
   SessionOutboundMessage,
@@ -1288,6 +1353,15 @@ export interface LarkChannelRequestOptions {
   botId?: string;
   requestId?: string;
 }
+export interface GetWecomConfigOptions {
+  requestId?: string;
+}
+export interface SetWecomConfigOptions {
+  botId?: string;
+  secret?: string;
+  enabled?: boolean;
+  requestId?: string;
+}
 export interface ApplyLarkBotOptions {
   name?: string;
   appId?: string;
@@ -1317,6 +1391,23 @@ export interface SetLarkReminderEnabledOptions {
 export interface DeleteLarkReminderOptions {
   reminderId: string;
   requestId?: string;
+}
+export interface GetLarkAnswerEvaluationOptions {
+  carrierId: string;
+  requestId?: string;
+}
+export interface GetLarkHandoffOptions {
+  handoffId: string;
+  requestId?: string;
+}
+export interface LarkLaneQueryOptions {
+  botId: string;
+  chatId: string;
+  requestId?: string;
+}
+export interface SetLarkLanePolicyOptions extends LarkLaneQueryOptions {
+  policy: LarkLanePolicy;
+  directoryPolicy: LarkLaneDirectoryPolicy;
 }
 export interface CreateLarkSubstituteModeOptions extends LarkSubstituteModeCreateInput {
   requestId?: string;
@@ -1844,6 +1935,13 @@ export class DaemonClient {
     },
   });
   private readonly resourceRpc: DaemonResourceRpcClient;
+  private readonly usageRpc: UsageRpcClient;
+  private readonly modelApiRpc: ModelApiRpcClient;
+  private readonly executionProfileRpc: ExecutionProfileRpcClient;
+  private readonly runLivenessRpc: RunLivenessRpcClient;
+  private readonly recoveryRpc: ConfirmedRecoveryRpcClient;
+  private readonly queuedInputRpc: QueuedInputRpcClient;
+  private readonly externalSessionRpc: ExternalSessionRpcClient;
   private transport: DaemonTransport | null = null;
   private transportCleanup: Array<() => void> = [];
   private directUpgradeTransport: DaemonTransport | null = null;
@@ -1908,12 +2006,71 @@ export class DaemonClient {
   private consecutiveLivenessFailures = 0;
 
   constructor(private config: DaemonClientConfig) {
+    this.recoveryRpc = new ConfirmedRecoveryRpcClient(
+      (params) =>
+        this.sendCorrelatedSessionRequest({
+          ...params,
+          responseType: params.responseType as CorrelatedResponseType,
+        }),
+      () => this.supportsConfirmedRecovery(),
+      () => this.connectionState.status === "connected",
+    );
+    this.runLivenessRpc = new RunLivenessRpcClient(
+      (params) =>
+        this.sendCorrelatedSessionRequest({
+          ...params,
+          responseType: params.responseType as CorrelatedResponseType,
+        }),
+      () => this.supportsRunLiveness(),
+    );
+    this.usageRpc = new UsageRpcClient(
+      (params) =>
+        this.sendCorrelatedSessionRequest({
+          ...params,
+          responseType: params.responseType as CorrelatedResponseType,
+        }),
+      () => this.lastServerInfoMessage?.features?.usageAnalytics === true,
+      () => this.supportsUsageLiveAlerts(),
+    );
+    this.modelApiRpc = new ModelApiRpcClient(
+      (params) =>
+        this.sendCorrelatedSessionRequest({
+          ...params,
+          responseType: params.responseType as CorrelatedResponseType,
+        }),
+      () => this.lastServerInfoMessage?.features?.modelApi === true,
+    );
+    this.executionProfileRpc = new ExecutionProfileRpcClient(
+      (params) =>
+        this.sendCorrelatedSessionRequest({
+          ...params,
+          responseType: params.responseType as CorrelatedResponseType,
+        }),
+      () => this.lastServerInfoMessage?.features?.executionProfile === true,
+    );
+    this.queuedInputRpc = new QueuedInputRpcClient(
+      (params) =>
+        this.sendCorrelatedSessionRequest({
+          ...params,
+          responseType: params.responseType as CorrelatedResponseType,
+        }),
+      () => this.supportsDaemonQueuedInput(),
+    );
+    this.externalSessionRpc = new ExternalSessionRpcClient(
+      (params) =>
+        this.sendCorrelatedSessionRequest({
+          ...params,
+          responseType: params.responseType as CorrelatedResponseType,
+        }),
+      () => this.lastServerInfoMessage?.features?.externalSession === true,
+    );
     this.resourceRpc = new DaemonResourceRpcClient((params) =>
       this.sendCorrelatedSessionRequest({
         requestId: params.requestId,
         message: params.message,
         responseType: params.responseType as CorrelatedResponseType,
         timeout: params.timeout,
+        signal: params.signal,
       }),
     );
     this.logger = config.logger ?? consoleLogger;
@@ -2172,9 +2329,7 @@ export class DaemonClient {
       return;
     }
     this.shouldReconnect = false;
-    this.connectPromise = null;
-    this.connectResolve = null;
-    this.connectReject = null;
+    this.rejectConnect(new Error("Daemon client closed"));
     if (this.reconnectTimeout) {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = null;
@@ -2330,6 +2485,97 @@ export class DaemonClient {
       unsubscribeLegacy();
       unsubscribeDedicated();
     };
+  }
+
+  supportsRunLiveness(): boolean {
+    return this.lastServerInfoMessage?.features?.runLiveness === true;
+  }
+  supportsConfirmedRecovery(): boolean {
+    return this.lastServerInfoMessage?.features?.confirmedRecovery === true;
+  }
+  supportsDaemonQueuedInput(): boolean {
+    return this.lastServerInfoMessage?.features?.daemonQueuedInput === true;
+  }
+  enqueueQueuedInput(
+    agentId: string,
+    input: { inputId: string; prompt: string | unknown[]; resources: QueuedInputResources },
+    options?: QueuedInputRequestOptions,
+  ) {
+    return this.queuedInputRpc.enqueue(agentId, input, options);
+  }
+  listQueuedInputs(agentId: string, options?: QueuedInputRequestOptions) {
+    return this.queuedInputRpc.list(agentId, options);
+  }
+  getQueuedInput(agentId: string, inputId: string, options?: QueuedInputRequestOptions) {
+    return this.queuedInputRpc.get(agentId, inputId, options);
+  }
+  reconcileQueuedInput(agentId: string, inputId: string, options?: QueuedInputRequestOptions) {
+    return this.queuedInputRpc.reconcile(agentId, inputId, options);
+  }
+  editQueuedInput(
+    agentId: string,
+    inputId: string,
+    revision: number,
+    changes: { prompt?: string | unknown[]; resources?: QueuedInputResources },
+    options?: QueuedInputRequestOptions,
+  ) {
+    return this.queuedInputRpc.edit(agentId, inputId, revision, changes, options);
+  }
+  reorderQueuedInputs(
+    agentId: string,
+    entries: Array<{ inputId: string; revision: number }>,
+    options?: QueuedInputRequestOptions,
+  ) {
+    return this.queuedInputRpc.reorder(agentId, entries, options);
+  }
+  deleteQueuedInput(
+    agentId: string,
+    inputId: string,
+    revision: number,
+    options?: QueuedInputRequestOptions,
+  ) {
+    return this.queuedInputRpc.remove(agentId, inputId, revision, undefined, options);
+  }
+  steerQueuedInput(
+    agentId: string,
+    expectedTurnId: string,
+    prompt: string | unknown[],
+    options?: QueuedInputRequestOptions,
+  ) {
+    return this.queuedInputRpc.steer(agentId, expectedTurnId, prompt, options);
+  }
+  listAgentRecoveryActions(agentId: string, options?: RecoveryRequestOptions) {
+    return this.recoveryRpc.list(agentId, options);
+  }
+  getAgentRecoveryAction(agentId: string, actionId: string, options?: RecoveryRequestOptions) {
+    return this.recoveryRpc.get(agentId, actionId, options);
+  }
+  getAgentRecoveryModels(agentId: string, options?: RecoveryRequestOptions) {
+    return this.recoveryRpc.models(agentId, options);
+  }
+  confirmAgentRecoveryAction(agentId: string, actionId: string, options?: RecoveryRequestOptions) {
+    return this.recoveryRpc.confirm(agentId, actionId, options);
+  }
+  waitForAgentRecoveryAction(agentId: string, actionId: string, options?: RecoveryWaitOptions) {
+    return this.recoveryRpc.wait(agentId, actionId, options);
+  }
+  reconcileAgentRecoveryAction(
+    agentId: string,
+    actionId: string,
+    options?: RecoveryRequestOptions,
+  ) {
+    return this.recoveryRpc.reconcile(agentId, actionId, options);
+  }
+  getRunLivenessConfig(options?: RunLivenessRequestOptions) {
+    return this.runLivenessRpc.getConfig(options);
+  }
+  configureRunLiveness(config: RunLivenessConfig, options?: RunLivenessRequestOptions) {
+    return this.runLivenessRpc.configure(config, options);
+  }
+  onRunLivenessReminder(handler: (reminder: RunLivenessReminder) => void): () => void {
+    return this.on("run_liveness.reminder", (message) => {
+      if (this.supportsRunLiveness()) handler(message.payload);
+    });
   }
 
   // ============================================================================
@@ -2495,7 +2741,8 @@ export class DaemonClient {
     }
   }
 
-  private waitForConnectionBeforeRequest(timeoutMs: number): Promise<void> {
+  private waitForConnectionBeforeRequest(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(signal.reason ?? new Error("Request aborted"));
     const initialState = this.connectionState;
     if (initialState.status === "connected") {
       return Promise.resolve();
@@ -2530,6 +2777,7 @@ export class DaemonClient {
           clearTimeout(timeoutHandle);
         }
         unsubscribe?.();
+        signal?.removeEventListener("abort", abort);
         if (error) {
           reject(error);
         } else {
@@ -2537,6 +2785,9 @@ export class DaemonClient {
         }
       };
 
+      const abort = () =>
+        settle(signal?.reason instanceof Error ? signal.reason : new Error("Request aborted"));
+      signal?.addEventListener("abort", abort, { once: true });
       unsubscribe = this.subscribeConnectionStatus((state) => {
         if (state.status === "connected") {
           settle();
@@ -2574,6 +2825,7 @@ export class DaemonClient {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
+    signal?: AbortSignal;
     select: (msg: SessionOutboundMessage) => T | null;
     options?: { skipQueue?: boolean };
   }): Promise<T> {
@@ -2581,10 +2833,11 @@ export class DaemonClient {
     let responseTimeout = timeout;
     if (this.connectionState.status !== "connected") {
       const connectionWaitStartedAt = Date.now();
-      await this.waitForConnectionBeforeRequest(timeout);
+      await this.waitForConnectionBeforeRequest(timeout, params.signal);
       responseTimeout =
         timeout > 0 ? Math.max(1, timeout - (Date.now() - connectionWaitStartedAt)) : timeout;
     }
+    params.signal?.throwIfAborted();
     const { promise, cancel } = this.waitForWithCancel<RpcWaitResult<T>>(
       (msg) => {
         if (msg.type === "rpc_error" && msg.payload.requestId === params.requestId) {
@@ -2608,20 +2861,30 @@ export class DaemonClient {
       { ...params.options, requestId: params.requestId },
     );
 
+    const abort = () =>
+      cancel(
+        params.signal?.reason instanceof Error
+          ? params.signal.reason
+          : new Error("Request aborted"),
+      );
+    params.signal?.addEventListener("abort", abort, { once: true });
     try {
       await this.sendSessionMessageOrThrow(params.message);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       cancel(err);
+      params.signal?.removeEventListener("abort", abort);
       void promise.catch(() => undefined);
       throw err;
     }
 
-    const result = await promise;
-    if (result.kind === "error") {
-      throw result.error;
+    try {
+      const result = await promise;
+      if (result.kind === "error") throw result.error;
+      return result.value;
+    } finally {
+      params.signal?.removeEventListener("abort", abort);
     }
-    return result.value;
   }
 
   private async sendCorrelatedRequest<
@@ -2631,6 +2894,7 @@ export class DaemonClient {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
+    signal?: AbortSignal;
     responseType: TResponseType;
     options?: { skipQueue?: boolean };
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
@@ -2639,6 +2903,7 @@ export class DaemonClient {
       requestId: params.requestId,
       message: params.message,
       timeout: params.timeout,
+      signal: params.signal,
       options: params.options,
       select: (msg) => {
         const correlated = msg as CorrelatedResponseMessage;
@@ -2665,6 +2930,7 @@ export class DaemonClient {
     message: { type: SessionInboundMessage["type"] } & Record<string, unknown>;
     responseType: TResponseType;
     timeout?: number;
+    signal?: AbortSignal;
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
   }): Promise<TResult> {
     const resolvedRequestId = this.createRequestId(params.requestId);
@@ -2677,6 +2943,7 @@ export class DaemonClient {
       message,
       responseType: params.responseType,
       timeout: params.timeout,
+      signal: params.signal,
       options: { skipQueue: true },
       ...(params.selectPayload ? { selectPayload: params.selectPayload } : {}),
     });
@@ -6499,6 +6766,99 @@ export class DaemonClient {
     return this.resourceRpc.listAssistants(options);
   }
 
+  queryUsage(query: UsageQuery, options?: UsageRequestOptions) {
+    return this.usageRpc.queryUsage(query, options);
+  }
+  getUsageBudget(options?: UsageRequestOptions) {
+    return this.usageRpc.getUsageBudget(options);
+  }
+  setUsageBudget(budget: MonthlyBudget, options?: UsageRequestOptions) {
+    return this.usageRpc.setUsageBudget(budget, options);
+  }
+  clearUsageBudget(options?: UsageRequestOptions) {
+    return this.usageRpc.clearUsageBudget(options);
+  }
+  listUsageBudgetAlerts(options?: UsageRequestOptions) {
+    return this.usageRpc.listUsageBudgetAlerts(options);
+  }
+  supportsUsageLiveAlerts(): boolean {
+    return (
+      this.connectionState.status === "connected" &&
+      this.lastServerInfoMessage?.features?.usageAnalytics === true &&
+      this.lastServerInfoMessage.features.usageLiveAlerts === true
+    );
+  }
+  listUsageLiveBudgetAlerts(options?: UsageRequestOptions) {
+    return this.usageRpc.listUsageLiveBudgetAlerts(options);
+  }
+  claimUsageLiveBudgetAlert(alertId: string, options?: UsageRequestOptions) {
+    return this.usageRpc.claimUsageLiveBudgetAlert(alertId, options);
+  }
+  claimUsageBudgetAlert(alertId: string, options?: UsageRequestOptions) {
+    return this.usageRpc.claimUsageBudgetAlert(alertId, options);
+  }
+  completeUsageBudgetAlert(
+    alertId: string,
+    outcome: "presented" | "unknown",
+    options?: UsageRequestOptions,
+  ) {
+    return this.usageRpc.completeUsageBudgetAlert(alertId, outcome, options);
+  }
+
+  supportsModelApi(): boolean {
+    return (
+      this.connectionState.status === "connected" &&
+      this.lastServerInfoMessage?.features?.modelApi === true
+    );
+  }
+  getModelApiStatus(options?: ModelApiRequestOptions) {
+    return this.modelApiRpc.getModelApiStatus(options);
+  }
+  listModelApiInvocations(options?: ModelApiRequestOptions) {
+    return this.modelApiRpc.listModelApiInvocations(options);
+  }
+
+  supportsExecutionProfile(): boolean {
+    return (
+      this.connectionState.status === "connected" &&
+      this.lastServerInfoMessage?.features?.executionProfile === true
+    );
+  }
+  getExecutionProfile(options?: ExecutionProfileRequestOptions) {
+    return this.executionProfileRpc.getExecutionProfile(options);
+  }
+  setExecutionProfile(zeroInjection: boolean, options?: ExecutionProfileRequestOptions) {
+    return this.executionProfileRpc.setExecutionProfile(zeroInjection, options);
+  }
+
+  supportsExternalSession(): boolean {
+    return (
+      this.connectionState.status === "connected" &&
+      this.lastServerInfoMessage?.features?.externalSession === true
+    );
+  }
+  discoverExternalSessions(options?: ExternalSessionRequestOptions) {
+    return this.externalSessionRpc.discover(options);
+  }
+  listExternalSessionBindings(options?: ExternalSessionRequestOptions) {
+    return this.externalSessionRpc.list(options);
+  }
+  attachExternalSession(
+    input: ExternalSessionAttachInput,
+    options?: ExternalSessionRequestOptions,
+  ) {
+    return this.externalSessionRpc.attach(input, options);
+  }
+  sendExternalSessionInput(
+    input: ExternalSessionSendInput,
+    options?: ExternalSessionRequestOptions,
+  ) {
+    return this.externalSessionRpc.send(input, options);
+  }
+  detachExternalSession(bindingId: string, options?: ExternalSessionRequestOptions) {
+    return this.externalSessionRpc.detach(bindingId, options);
+  }
+
   async createAssistant(options: CreateAssistantOptions): Promise<AssistantCreatePayload> {
     return this.resourceRpc.createAssistant(options);
   }
@@ -7109,6 +7469,14 @@ export class DaemonClient {
     return this.resourceRpc.getLarkChannelStatus(options);
   }
 
+  async getWecomConfig(options?: GetWecomConfigOptions): Promise<WecomChannelGetConfigPayload> {
+    return this.resourceRpc.getWecomConfig(options);
+  }
+
+  async setWecomConfig(options: SetWecomConfigOptions): Promise<WecomChannelSetConfigPayload> {
+    return this.resourceRpc.setWecomConfig(options);
+  }
+
   async applyLarkBot(options: ApplyLarkBotOptions = {}): Promise<LarkChannelApplyBotPayload> {
     return this.resourceRpc.applyLarkBot(options);
   }
@@ -7265,6 +7633,56 @@ export class DaemonClient {
 
   async deleteLarkReminder(options: DeleteLarkReminderOptions): Promise<LarkReminderDeletePayload> {
     return this.resourceRpc.deleteLarkReminder(options);
+  }
+
+  listLarkVoiceSummaries(
+    options?: Parameters<DaemonResourceRpcClient["listLarkVoiceSummaries"]>[0],
+  ) {
+    return this.resourceRpc.listLarkVoiceSummaries(options);
+  }
+
+  getLarkVoiceSummary(
+    actionId: string,
+    options?: Parameters<DaemonResourceRpcClient["getLarkVoiceSummary"]>[1],
+  ) {
+    return this.resourceRpc.getLarkVoiceSummary(actionId, options);
+  }
+
+  cancelLarkVoiceSummary(
+    actionId: string,
+    options?: Parameters<DaemonResourceRpcClient["cancelLarkVoiceSummary"]>[1],
+  ) {
+    return this.resourceRpc.cancelLarkVoiceSummary(actionId, options);
+  }
+
+  async listLarkAnswerEvaluations(requestId?: string): Promise<LarkAnswerEvaluationListPayload> {
+    return this.resourceRpc.listLarkAnswerEvaluations(requestId);
+  }
+
+  async getLarkAnswerEvaluation(
+    options: GetLarkAnswerEvaluationOptions,
+  ): Promise<LarkAnswerEvaluationGetPayload> {
+    return this.resourceRpc.getLarkAnswerEvaluation(options);
+  }
+
+  async listLarkHandoffs(requestId?: string): Promise<LarkHandoffListPayload> {
+    return this.resourceRpc.listLarkHandoffs(requestId);
+  }
+
+  async getLarkHandoff(options: GetLarkHandoffOptions): Promise<LarkHandoffGetPayload> {
+    return this.resourceRpc.getLarkHandoff(options);
+  }
+
+  async getLarkLanePolicy(options: LarkLaneQueryOptions): Promise<LarkLaneGetPolicyPayload> {
+    return this.resourceRpc.getLarkLanePolicy(options);
+  }
+
+  async setLarkLanePolicy(options: SetLarkLanePolicyOptions): Promise<LarkLaneSetPolicyPayload> {
+    return this.resourceRpc.setLarkLanePolicy(options);
+  }
+
+  async listLarkLaneBindings(options: LarkLaneQueryOptions): Promise<LarkLaneListBindingsPayload> {
+    return this.resourceRpc.listLarkLaneBindings(options);
   }
 
   async listLarkSubstituteModes(requestId?: string): Promise<LarkSubstituteModeListPayload> {
@@ -7758,6 +8176,7 @@ export class DaemonClient {
       clientType: this.config.clientType ?? "cli",
       protocolVersion: 1,
       capabilities: {
+        [CLIENT_CAPS.runLiveness]: true,
         [CLIENT_CAPS.customModeIcons]: true,
         [CLIENT_CAPS.reasoningMergeEnum]: true,
         [CLIENT_CAPS.terminalReflowableSnapshot]: true,

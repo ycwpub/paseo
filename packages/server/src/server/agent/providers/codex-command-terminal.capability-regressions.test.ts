@@ -1700,29 +1700,32 @@ describe("Codex command terminal reconciliation", () => {
     "SPEC retains a command-free recovering native turn for $source missing-ID duplicates $arrival",
     async ({ source, arrival }) => {
       vi.useFakeTimers();
-      const session = createSession({ featureValues: { plan_mode: true } });
       const events: AgentStreamEvent[] = [];
-      session.subscribe((event) => events.push(event));
       const continuation = deferred<Record<string, unknown>>();
       let turnStarts = 0;
       let compactionStarts = 0;
-      session.activeForegroundTurnId = null;
-      session.client = createStub<CodexAppServerClient>({
-        request: async (method) => {
-          if (method === "thread/loaded/list") return { data: ["test-thread"] };
-          if (method === "thread/compact/start") {
-            compactionStarts += 1;
-            return {};
-          }
-          if (method === "turn/start") {
-            turnStarts += 1;
-            return turnStarts === 2 ? continuation.promise : {};
-          }
-          throw new Error(`Unexpected request: ${method}`);
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({ data: ["thread-1"] }),
+        "thread/compact/start": () => {
+          compactionStarts += 1;
+          return {};
         },
-        dispose: async () => {},
+        "turn/start": () => {
+          turnStarts += 1;
+          return turnStarts === 2 ? continuation.promise : {};
+        },
       });
+      const session = new CodexAppServerAgentSession(
+        createConfig({ featureValues: { plan_mode: true } }),
+        null,
+        createTestLogger(),
+        async () => appServer.child,
+      );
+      session.subscribe((event) => events.push(event));
+      const notify = (method: string, params: unknown) =>
+        appServer.child.stdout.write(`${JSON.stringify({ method, params })}\n`);
       const internals = castInternals<{
+        activeForegroundTurnId: string | null;
         currentTurnId: string | null;
         maxOutputTokensRecoveryInProgress: boolean;
         commandStates: CodexCommandLedger;
@@ -1730,13 +1733,13 @@ describe("Codex command terminal reconciliation", () => {
       }>(session);
       const missingIdCompletion = () => {
         if (source === "canonical") {
-          asInternals(session).handleNotification("turn/completed", {
-            threadId: "test-thread",
+          notify("turn/completed", {
+            threadId: "thread-1",
             turn: { status: "completed", items: [] },
           });
         } else {
-          asInternals(session).handleNotification("codex/event/task_complete", {
-            threadId: "test-thread",
+          notify("codex/event/task_complete", {
+            threadId: "thread-1",
             msg: { type: "task_complete" },
           });
         }
@@ -1744,23 +1747,23 @@ describe("Codex command terminal reconciliation", () => {
       const expectDuplicateIgnored = () => {
         const before = [...events];
         const currentTurnId = internals.currentTurnId;
-        const foregroundTurnId = session.activeForegroundTurnId;
+        const foregroundTurnId = internals.activeForegroundTurnId;
         const recovering = internals.maxOutputTokensRecoveryInProgress;
         missingIdCompletion();
         missingIdCompletion();
         expect(events).toEqual(before);
         expect(internals.currentTurnId).toBe(currentTurnId);
-        expect(session.activeForegroundTurnId).toBe(foregroundTurnId);
+        expect(internals.activeForegroundTurnId).toBe(foregroundTurnId);
         expect(internals.maxOutputTokensRecoveryInProgress).toBe(recovering);
       };
       try {
         const started = await session.startTurn("Continue after max output");
-        asInternals(session).handleNotification("turn/started", {
-          threadId: "test-thread",
+        notify("turn/started", {
+          threadId: "thread-1",
           turn: { id: "native-recovery-A" },
         });
-        asInternals(session).handleNotification("turn/completed", {
-          threadId: "test-thread",
+        notify("turn/completed", {
+          threadId: "thread-1",
           turn: {
             id: "native-recovery-A",
             status: "failed",
@@ -1770,19 +1773,19 @@ describe("Codex command terminal reconciliation", () => {
         expect([...internals.commandStates.values()]).toHaveLength(0);
         expect(
           internals.commandTurnCompletions.wasCompleted(
-            JSON.stringify(["test-thread", "native-recovery-A"]),
+            JSON.stringify(["thread-1", "native-recovery-A"]),
           ),
         ).toBe(true);
         expect(internals.currentTurnId).toBeNull();
         expect(internals.maxOutputTokensRecoveryInProgress).toBe(true);
         if (arrival === "before-compaction") expectDuplicateIgnored();
-        asInternals(session).handleNotification("item/started", {
-          threadId: "test-thread",
+        notify("item/started", {
+          threadId: "thread-1",
           item: { id: "recovery-compaction", type: "contextCompaction" },
         });
         if (arrival === "during-compaction") expectDuplicateIgnored();
-        asInternals(session).handleNotification("item/completed", {
-          threadId: "test-thread",
+        notify("item/completed", {
+          threadId: "thread-1",
           item: { id: "recovery-compaction", type: "contextCompaction" },
         });
         await vi.advanceTimersByTimeAsync(0);
@@ -1791,12 +1794,12 @@ describe("Codex command terminal reconciliation", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(internals.maxOutputTokensRecoveryInProgress).toBe(false);
         if (arrival === "before-identification") expectDuplicateIgnored();
-        asInternals(session).handleNotification("turn/started", {
-          threadId: "test-thread",
+        notify("turn/started", {
+          threadId: "thread-1",
           turn: { id: "native-recovery-B" },
         });
-        asInternals(session).handleNotification("item/agentMessage/delta", {
-          threadId: "test-thread",
+        notify("item/agentMessage/delta", {
+          threadId: "thread-1",
           turnId: "native-recovery-B",
           itemId: "B-message",
           delta: "Continuation output",
@@ -1805,19 +1808,19 @@ describe("Codex command terminal reconciliation", () => {
           turnId: started.turnId,
           item: { type: "assistant_message", text: "Continuation output" },
         });
-        asInternals(session).handleNotification("thread/tokenUsage/updated", {
-          threadId: "test-thread",
+        notify("thread/tokenUsage/updated", {
+          threadId: "thread-1",
           turnId: "native-recovery-B",
           tokenUsage: { last: { inputTokens: 777, outputTokens: 33 } },
         });
-        asInternals(session).handleNotification("item/started", {
-          threadId: "test-thread",
+        notify("item/started", {
+          threadId: "thread-1",
           turnId: "native-recovery-B",
           item: { id: "B-compaction", type: "contextCompaction" },
         });
         if (arrival === "during-continuation") expectDuplicateIgnored();
-        asInternals(session).handleNotification("turn/completed", {
-          threadId: "test-thread",
+        notify("turn/completed", {
+          threadId: "thread-1",
           turn: { id: "native-recovery-B", status: "completed", items: [] },
         });
         if (arrival === "after-continuation") expectDuplicateIgnored();
@@ -1843,7 +1846,7 @@ describe("Codex command terminal reconciliation", () => {
         ]);
 
         const next = await session.startTurn("Make the next plan");
-        asInternals(session).handleNotification("turn/plan/updated", {
+        notify("turn/plan/updated", {
           plan: [{ step: "Next plan", status: "pending" }],
         });
         missingIdCompletion();
@@ -1854,7 +1857,8 @@ describe("Codex command terminal reconciliation", () => {
         expect(events.findLast((event) => event.type === "turn_completed")).toMatchObject({
           turnId: next.turnId,
         });
-        expect(session.activeForegroundTurnId).toBeNull();
+        expect(internals.activeForegroundTurnId).toBeNull();
+        appServer.assertNoErrors();
         expect(vi.getTimerCount()).toBe(0);
       } finally {
         continuation.resolve({});

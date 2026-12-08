@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 
 import { writeJsonFileAtomic } from "../atomic-file.js";
+import { ensurePrivateDirectory, PRIVATE_FILE_MODE } from "../private-files.js";
 import { AgentFeatureSchema, AgentStatusSchema } from "../messages.js";
 import { toPersistedAgentRecord } from "./persisted-agent-projection.js";
 import type { ManagedAgent } from "./agent-manager.js";
@@ -166,10 +167,11 @@ export class AgentStorage {
   private queueRecordMutation(
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord,
+    isCurrent?: () => boolean,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
     const next = prev.then(async () => {
-      if (this.deleting.has(agentId)) {
+      if (this.deleting.has(agentId) || (isCurrent && !isCurrent())) {
         return undefined;
       }
 
@@ -193,7 +195,9 @@ export class AgentStorage {
     const nextPath = this.buildRecordPath(record);
     const previousPath = this.pathById.get(agentId);
 
-    await writeJsonFileAtomic(nextPath, record);
+    ensurePrivateDirectory(this.baseDir);
+    ensurePrivateDirectory(path.dirname(nextPath));
+    await writeJsonFileAtomic(nextPath, record, PRIVATE_FILE_MODE);
     this.addIndexedPath(agentId, nextPath);
 
     if (previousPath && previousPath !== nextPath) {
@@ -243,28 +247,34 @@ export class AgentStorage {
 
   async applySnapshot(
     agent: ManagedAgent,
-    options?: { title?: string | null; internal?: boolean },
+    options?: { title?: string | null; internal?: boolean; isCurrent?: () => boolean },
   ): Promise<void> {
     await this.load();
     const hasTitleOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "title");
     const hasInternalOverride =
       options !== undefined && Object.prototype.hasOwnProperty.call(options, "internal");
-    await this.queueRecordMutation(agent.id, (existing) => {
-      const record = toPersistedAgentRecord(agent, {
-        title: hasTitleOverride ? (options?.title ?? null) : (existing?.title ?? null),
-        createdAt: existing?.createdAt,
-        internal: hasInternalOverride ? options?.internal : (agent.internal ?? existing?.internal),
-      });
+    await this.queueRecordMutation(
+      agent.id,
+      (existing) => {
+        const record = toPersistedAgentRecord(agent, {
+          title: hasTitleOverride ? (options?.title ?? null) : (existing?.title ?? null),
+          createdAt: existing?.createdAt,
+          internal: hasInternalOverride
+            ? options?.internal
+            : (agent.internal ?? existing?.internal),
+        });
 
-      // Preserve soft-delete/archive status across snapshot flushes. The
-      // projection runs inside the per-agent write queue so it cannot commit a
-      // stale pre-archive record after the archive mutation.
-      if (existing && existing.archivedAt !== undefined) {
-        record.archivedAt = existing.archivedAt;
-      }
-      return record;
-    });
+        // Preserve soft-delete/archive status across snapshot flushes. The
+        // projection runs inside the per-agent write queue so it cannot commit a
+        // stale pre-archive record after the archive mutation.
+        if (existing && existing.archivedAt !== undefined) {
+          record.archivedAt = existing.archivedAt;
+        }
+        return record;
+      },
+      options?.isCurrent,
+    );
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {

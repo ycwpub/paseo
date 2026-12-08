@@ -98,6 +98,10 @@ export interface TerminalSession {
   killAndWait(options?: { gracefulTimeoutMs?: number; forceTimeoutMs?: number }): Promise<void>;
 }
 
+export interface NativeTerminalSession extends TerminalSession {
+  readonly processExit: Promise<void>;
+}
+
 function parseCommandFinishedOsc(data: string): TerminalCommandFinishedInfo | null {
   // OSC 633 is terminal control traffic, but a foreground command can still
   // print arbitrary control bytes. Keep this boundary to the exact VS Code
@@ -882,7 +886,9 @@ function extractLastOutputLinesFromText(text: string, limit: number): string[] {
   return lines.slice(-limit);
 }
 
-export async function createTerminal(options: CreateTerminalOptions): Promise<TerminalSession> {
+export async function createTerminal(
+  options: CreateTerminalOptions,
+): Promise<NativeTerminalSession> {
   const {
     cwd,
     workspaceId,
@@ -908,6 +914,11 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
   let exitEmitted = false;
   let processExited = false;
   const processExitWaiters = new Set<() => void>();
+  let processStopPromise: Promise<void> | null = null;
+  let resolveProcessExit!: () => void;
+  const processExit = new Promise<void>((resolve) => {
+    resolveProcessExit = resolve;
+  });
   let exitInfo: TerminalExitInfo | null = null;
   // Recent output is retained as whole chunks plus a running char length so we
   // avoid reallocating a ~16KB string on every pty chunk. We keep enough whole
@@ -1219,6 +1230,7 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
       }),
     );
     disposeResources();
+    resolveProcessExit();
   });
 
   async function waitForPtyProcessStart(): Promise<void> {
@@ -1496,20 +1508,27 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     });
   }
 
-  async function killAndWait(killOptions?: {
+  function killAndWait(killOptions?: {
+    gracefulTimeoutMs?: number;
+    forceTimeoutMs?: number;
+  }): Promise<void> {
+    if (processExited) {
+      kill();
+      return Promise.resolve();
+    }
+    processStopPromise ??= stopPtyProcess(killOptions);
+    return processStopPromise;
+  }
+
+  async function stopPtyProcess(killOptions?: {
     gracefulTimeoutMs?: number;
     forceTimeoutMs?: number;
   }): Promise<void> {
     const gracefulTimeoutMs = killOptions?.gracefulTimeoutMs ?? 2000;
     const forceTimeoutMs = killOptions?.forceTimeoutMs ?? 1000;
 
-    if (processExited) {
-      kill();
-      return;
-    }
-
     try {
-      killPtyProcess();
+      killPtyProcess("SIGTERM");
     } catch {
       // process may already be gone
     }
@@ -1521,7 +1540,9 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
       } catch {
         // process may already be gone
       }
-      await waitForProcessExit(forceTimeoutMs);
+      if (!(await waitForProcessExit(forceTimeoutMs))) {
+        throw new Error(`Terminal ${id} did not exit after SIGTERM/SIGKILL`);
+      }
     }
 
     // Finalize bookkeeping (idempotent if ptyProcess.onExit already fired).
@@ -1556,5 +1577,6 @@ export async function createTerminal(options: CreateTerminalOptions): Promise<Te
     getExitInfo,
     kill,
     killAndWait,
+    processExit,
   };
 }

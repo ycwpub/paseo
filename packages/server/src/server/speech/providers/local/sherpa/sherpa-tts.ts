@@ -34,6 +34,23 @@ interface SherpaOfflineTtsNative {
   free?: () => void;
 }
 
+function requireSampleRate(generated: unknown, native: unknown): number {
+  for (const rate of [generated, native]) {
+    if (
+      rate !== undefined &&
+      (typeof rate !== "number" || !Number.isInteger(rate) || rate < 8000 || rate > 192000)
+    ) {
+      throw new Error("Invalid sherpa TTS sample rate metadata");
+    }
+  }
+  if (generated !== undefined && native !== undefined && generated !== native) {
+    throw new Error("Conflicting sherpa TTS sample rate metadata");
+  }
+  const rate = generated ?? native;
+  if (typeof rate !== "number") throw new Error("Missing sherpa TTS sample rate metadata");
+  return rate;
+}
+
 export class SherpaOnnxTTS implements TextToSpeechProvider {
   private readonly tts: SherpaOfflineTtsNative;
   private readonly speakerId: number;
@@ -109,19 +126,7 @@ export class SherpaOnnxTTS implements TextToSpeechProvider {
     // Copy to avoid "External buffers are not allowed" when sherpa-onnx
     // returns a Float32Array backed by native memory.
     const samples = rawSamples ? Float32Array.from(rawSamples) : null;
-    let sampleRate: number;
-    if (
-      audio &&
-      typeof audio.sampleRate === "number" &&
-      Number.isFinite(audio.sampleRate) &&
-      audio.sampleRate > 0
-    ) {
-      sampleRate = audio.sampleRate;
-    } else if (typeof this.tts.sampleRate === "number") {
-      sampleRate = this.tts.sampleRate;
-    } else {
-      sampleRate = 24000;
-    }
+    const sampleRate = requireSampleRate(audio?.sampleRate, this.tts.sampleRate);
 
     if (!samples) {
       throw new Error("Unexpected sherpa TTS output: missing Float32 samples");

@@ -5,6 +5,7 @@ import {
 } from "@/desktop/host";
 import type { BrowserViewport } from "@/desktop/browser/store";
 import { WEB_SURFACE_PLANE } from "@/lib/overlay-root";
+export { prepareBrowserWorkspaceEgress } from "./workspace-egress";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
 const BROWSER_ID_ATTRIBUTE = "data-paseo-browser-id";
@@ -33,7 +34,7 @@ export interface BrowserWebviewProfileHost {
 
 function isAttachedBrowserBridge(
   browser: DesktopBrowserBridge | undefined,
-): browser is DesktopBrowserBridge & BrowserWebviewProfileHost {
+): browser is BrowserWebviewProfileHost {
   return (
     browser !== undefined &&
     typeof browser.profilePartition === "string" &&
@@ -51,18 +52,6 @@ function getBrowserBridge(override?: BrowserWebviewProfileHost): BrowserWebviewP
     throw new Error("Electron browser profile bridge is unavailable");
   }
   return browser;
-}
-
-export async function prepareBrowserWorkspaceEgress(
-  input: BrowserWebviewIdentity & { serverId: string },
-  browser = getDesktopHost()?.browser,
-): Promise<BrowserWebviewProfileHost> {
-  if (!isAttachedBrowserBridge(browser)) {
-    throw new Error("Electron browser profile bridge is unavailable");
-  }
-  if (!browser.prepareEgress) return browser;
-  const profilePartition = await browser.prepareEgress(input);
-  return { profilePartition, registerAttachedBrowser: browser.registerAttachedBrowser };
 }
 
 function registerBrowserWhenAttached(

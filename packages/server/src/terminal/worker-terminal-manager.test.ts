@@ -1,6 +1,7 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import { createWorkerTerminalManager } from "./worker-terminal-manager.js";
 import type {
   TerminalActivityTransitionEvent,
   TerminalManager,
+  ShutdownTerminalManager,
   TerminalWorkspaceContributionChangedEvent,
 } from "./terminal-manager.js";
 import {
@@ -95,6 +97,16 @@ class FakeTerminalWorker extends EventEmitter {
   send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean {
     this.sentMessages.push(message);
     callback(null);
+    // Only owner teardown is answered automatically; other requests retain their test behavior.
+    if (message.type === "shutdown") {
+      queueMicrotask(() => {
+        this.emitWorkerMessage({ type: "response", requestId: message.requestId, ok: true });
+        this.connected = false;
+        this.emit("disconnect");
+        this.emit("exit", 0, null);
+        this.emit("close", 0, null);
+      });
+    }
     return true;
   }
 
@@ -115,7 +127,185 @@ class FakeTerminalWorker extends EventEmitter {
   }
 }
 
-let manager: TerminalManager | null = null;
+class ShutdownWorker extends FakeTerminalWorker {
+  stdout = new PassThrough();
+  stderr = new PassThrough();
+  readonly signals: (NodeJS.Signals | undefined)[] = [];
+  disconnects = 0;
+  override send(message: TerminalWorkerRequest, callback: (error: Error | null) => void): boolean {
+    this.sentMessages.push(message);
+    callback(null);
+    return true;
+  }
+  override disconnect(): void {
+    this.connected = false;
+    this.disconnects += 1;
+    this.emit("disconnect");
+  }
+  override kill(signal?: NodeJS.Signals): boolean {
+    this.signals.push(signal);
+    this.killed = true;
+    return true;
+  }
+  ack(): void {
+    const request = this.sentMessages.find((message) => message.type === "shutdown");
+    if (!request) throw new Error("No shutdown request");
+    this.emitWorkerMessage({ type: "response", requestId: request.requestId, ok: true });
+    this.connected = false;
+    this.emit("disconnect");
+  }
+  close(): void {
+    this.stdout.end();
+    this.stderr.end();
+    this.emit("close", 0, null);
+  }
+}
+
+function shutdownManager(input: TerminalManager): Promise<void> {
+  return (input as TerminalManager & { shutdown(): Promise<void> }).shutdown();
+}
+
+it("native shutdown freezes admission and joins ACK, exit, close and consumed stdio single-flight", async () => {
+  const worker = new ShutdownWorker();
+  const owner = createWorkerTerminalManager({ forkWorker: () => worker });
+  const creating = owner.createTerminal({ cwd: "/tmp", workspaceId: "owned" });
+  const createResult = creating.catch((error: Error) => error);
+  const stopping = shutdownManager(owner);
+  let settled = false;
+  void stopping.then(() => {
+    settled = true;
+    return settled;
+  });
+  try {
+    expect(shutdownManager(owner)).toBe(stopping);
+    await expect(owner.createTerminal({ cwd: "/tmp", workspaceId: "late" })).rejects.toThrow(
+      /shut/i,
+    );
+    const request = worker.sentMessages.find((message) => message.type === "createTerminal")!;
+    const terminal = {
+      id: "late-native",
+      cwd: "/tmp",
+      workspaceId: "owned",
+      name: "late",
+      activity: null,
+    };
+    worker.emitWorkerMessage({ type: "terminalCreated", terminal, state: createTerminalState() });
+    worker.emitWorkerMessage({
+      type: "response",
+      requestId: request.requestId,
+      ok: true,
+      result: { terminal, state: createTerminalState() },
+    });
+    expect(await createResult).toBeInstanceOf(Error);
+    expect(owner.getTerminal("late-native")).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(settled).toBe(false);
+    worker.ack();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(settled).toBe(false);
+    worker.emit("exit", 0, null);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(settled).toBe(false);
+    worker.stdout.write(Buffer.alloc(1024 * 1024));
+    worker.close();
+    await stopping;
+    expect(settled).toBe(true);
+    expect(worker.stdout.readableEnded).toBe(true);
+    expect(worker.stderr.readableEnded).toBe(true);
+    expect(worker.disconnects).toBe(0);
+    expect(worker.sentMessages.filter((message) => message.type === "shutdown")).toHaveLength(1);
+    const sent = worker.sentMessages.length;
+    owner.registerCwdEnv({ cwd: "/tmp", env: {} });
+    await expect(owner.getTerminalState("late-native")).rejects.toThrow(/shut|running/i);
+    expect(worker.sentMessages).toHaveLength(sent);
+    console.log(
+      JSON.stringify({
+        event: "worker-product-stop",
+        executorPid: process.pid,
+        settled,
+        childExit: true,
+        childClose: true,
+        stdioEnded: true,
+      }),
+    );
+  } finally {
+    worker.emit("exit", 0, null);
+    worker.close();
+    await stopping;
+  }
+});
+
+it.each(["exit", "error", "disconnect"] as const)(
+  "native shutdown rejects early worker %s and clears request timers",
+  async (event) => {
+    vi.useFakeTimers();
+    const worker = new ShutdownWorker();
+    const owner = createWorkerTerminalManager({ forkWorker: () => worker, shutdownTimeoutMs: 20 });
+    const pending = owner.getTerminalState("pending").catch((error: Error) => error);
+    const stopping = shutdownManager(owner);
+    const result = stopping.catch((error: Error) => error);
+    try {
+      if (event === "error") worker.emit(event, new Error("expected worker failure"));
+      else if (event === "exit") worker.emit(event, 1, null);
+      else worker.disconnect();
+      await vi.advanceTimersByTimeAsync(100);
+      worker.emit("exit", 1, null);
+      worker.close();
+      expect(await pending).toBeInstanceOf(Error);
+      expect(await result).toBeInstanceOf(Error);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      worker.emit("exit", 1, null);
+      worker.close();
+      await vi.runAllTimersAsync();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("native shutdown escalates TERM to KILL but force-still-LIVE is failure", async () => {
+  vi.useFakeTimers();
+  const worker = new ShutdownWorker();
+  const owner = createWorkerTerminalManager({ forkWorker: () => worker, shutdownTimeoutMs: 20 });
+  const result = shutdownManager(owner).catch((error: Error) => error);
+  try {
+    await Promise.resolve();
+    worker.ack();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await result).toBeInstanceOf(Error);
+    expect(worker.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    worker.emit("exit", 0, null);
+    worker.close();
+    vi.useRealTimers();
+  }
+});
+
+it("native shutdown keeps failed child observation until real late close without new timers", async () => {
+  vi.useFakeTimers();
+  const worker = new ShutdownWorker();
+  const owner = createWorkerTerminalManager({ forkWorker: () => worker, shutdownTimeoutMs: 20 });
+  const result = shutdownManager(owner).catch((error: Error) => error);
+  try {
+    await Promise.resolve();
+    worker.ack();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await result).toBeInstanceOf(Error);
+    expect(() => worker.emit("error", new Error("late owned child error"))).not.toThrow();
+    expect(vi.getTimerCount()).toBe(0);
+    worker.emit("exit", 0, null);
+    worker.close();
+    expect(worker.listenerCount("message")).toBe(0);
+    expect(worker.listenerCount("error")).toBe(0);
+  } finally {
+    worker.emit("exit", 0, null);
+    worker.close();
+    vi.useRealTimers();
+  }
+});
+
+let manager: ShutdownTerminalManager | null = null;
 const temporaryDirs: string[] = [];
 const terminalSessions: TerminalSession[] = [];
 
@@ -139,19 +329,9 @@ async function removeTemporaryDir(dir: string): Promise<void> {
 }
 
 afterEach(async () => {
-  const sessions = terminalSessions.splice(0);
-  await Promise.all(
-    sessions.map((session) =>
-      session
-        .killAndWait({
-          gracefulTimeoutMs: 1000,
-          forceTimeoutMs: 500,
-        })
-        .catch(() => {}),
-    ),
-  );
-  manager?.killAll();
+  await manager?.shutdown();
   manager = null;
+  terminalSessions.length = 0;
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {
@@ -564,7 +744,7 @@ it("lists terminals locally without waiting on the worker", async () => {
     state: createTerminalState(),
   });
 
-  // The fake worker never answers requests, so a round-trip would reject at the
+  // The fake worker never answers read requests, so a round-trip would reject at the
   // 5ms timeout. A local mirror read must resolve regardless.
   const terminals = await manager.getTerminals("/workspace");
 

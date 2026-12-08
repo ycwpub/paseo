@@ -22,7 +22,11 @@ import {
 function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry | null {
   return agent.projectPlacement
     ? {
-        agent: { ...projectAgentSnapshot(agent), waitState: agent.waitState },
+        agent: {
+          ...projectAgentSnapshot(agent),
+          waitState: agent.waitState,
+          runLiveness: agent.runLiveness,
+        },
         project: agent.projectPlacement,
       }
     : null;

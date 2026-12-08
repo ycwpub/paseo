@@ -42,7 +42,7 @@ No commit, push, merge or shared daemon restart is included.
 
 - [x] Add failing host/editor and deny path regressions.
 - [x] Share a browser-safe exact-host canonicalizer between editor and permission engine.
-  Retain pattern spelling, IP family and TLS identity; accept case, DNS root dot, IDNA and IPv6 compression.
+      Retain pattern spelling, IP family and TLS identity; accept case, DNS root dot, IDNA and IPv6 compression.
 - [x] Add IPv4/mapped IPv6 candidates only for deny host matching.
 - [x] Match deny paths against raw and one unreserved ASCII decoding view; keep allow and forwarding bytes.
 - [x] Update owner documentation/inventory; run targeted tests, build, typecheck and budget checks.

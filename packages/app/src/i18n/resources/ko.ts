@@ -1908,6 +1908,8 @@ export const ko: TranslationResources = {
       diagnostics: "진단",
       about: "정보",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "편집기",
@@ -1937,6 +1939,9 @@ export const ko: TranslationResources = {
       workspaces: "워크스페이스",
       providers: "프로바이더",
       usage: "사용량",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "터미널",
       plugins: "플러그인",
       host: "개요",

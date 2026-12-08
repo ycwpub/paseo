@@ -1,5 +1,6 @@
-import type { StyleProp, TextInputProps, TextStyle } from "react-native";
+import type { TextInputProps } from "react-native";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
+export type { ControlledEditingTextInputProps } from "./controlled-input-props";
 
 export interface EditingTextInputHandle {
   focus(): void;
@@ -15,13 +16,7 @@ export interface EditingTextInputProps extends Omit<
   "defaultValue" | "onChangeText" | "value"
 > {
   initialValue?: string;
-  /**
-   * Optional controlled value. The platform implementations synchronize it
-   * imperatively so IME composition is not interrupted by React rerenders.
-   */
-  value?: string;
   onChangeText?: (text: string) => void;
-  textInputStyle?: StyleProp<TextStyle>;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   onPasteError?: (message: string) => void;
   variant?: "default" | "bottom-sheet";

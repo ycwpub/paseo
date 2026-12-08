@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createWorkerTerminalManager } from "./worker-terminal-manager.js";
-import type { TerminalManager } from "./terminal-manager.js";
+import type { ShutdownTerminalManager } from "./terminal-manager.js";
 import { type TerminalSession } from "./terminal.js";
 function nodeTerminalCommand(script: string): {
   command: string;
@@ -28,7 +28,7 @@ async function waitForCondition(
   }
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
 }
-let manager: TerminalManager | null = null;
+let manager: ShutdownTerminalManager | null = null;
 const temporaryDirs: string[] = [];
 const terminalSessions: TerminalSession[] = [];
 function trackTerminal(session: TerminalSession): TerminalSession {
@@ -49,19 +49,9 @@ async function removeTemporaryDir(dir: string): Promise<void> {
   throw lastError;
 }
 afterEach(async () => {
-  const sessions = terminalSessions.splice(0);
-  await Promise.all(
-    sessions.map((session) =>
-      session
-        .killAndWait({
-          gracefulTimeoutMs: 1000,
-          forceTimeoutMs: 500,
-        })
-        .catch(() => {}),
-    ),
-  );
-  manager?.killAll();
+  await manager?.shutdown();
   manager = null;
+  terminalSessions.length = 0;
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {

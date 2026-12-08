@@ -1,6 +1,7 @@
 import type { Logger } from "pino";
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
+import { copyAgentStreamEvent } from "./stream-metadata.js";
 
 import type {
   AgentClient,
@@ -40,6 +41,14 @@ import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js
 import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
 import { CursorACPAgentClient } from "./providers/cursor-acp-agent.js";
 import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
+import { TerminalTuiAgentClient } from "./providers/terminal-tui/terminal-tui-agent.js";
+import { getTerminalTuiProviderSpec } from "./providers/terminal-tui/terminal-tui-specs.js";
+import { CommandRunnerAgentClient } from "./providers/command-runner/command-runner-agent.js";
+import { getCommandRunnerProviderSpec } from "./providers/command-runner/command-runner-specs.js";
+import {
+  RemoteBackendAgentClient,
+  isRemoteBackendProvider,
+} from "./providers/remote-backend/remote-backend-agent.js";
 import { KimiACPAgentClient } from "./providers/kimi-acp-agent.js";
 import { KiroACPAgentClient } from "./providers/kiro-acp-agent.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -358,10 +367,7 @@ function mapRuntimeInfo(provider: AgentProvider, runtimeInfo: AgentRuntimeInfo):
 }
 
 function mapStreamEvent(provider: AgentProvider, event: AgentStreamEvent): AgentStreamEvent {
-  return {
-    ...event,
-    provider,
-  };
+  return copyAgentStreamEvent(event, { provider });
 }
 
 function mapModel(
@@ -456,6 +462,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     },
     run: (prompt, options) => inner.run(prompt, options),
     startTurn: (prompt, options) => inner.startTurn(prompt, options),
+    startRecoveryTurn: inner.startRecoveryTurn?.bind(inner),
     subscribe: (callback) => inner.subscribe((event) => callback(mapStreamEvent(provider, event))),
     async *streamHistory() {
       for await (const event of inner.streamHistory()) {
@@ -754,6 +761,221 @@ function buildResolvedBuiltinProviders(
   return resolvedProviders;
 }
 
+function addTerminalTuiDerivedProvider(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerId: string,
+  override: ProviderOverride,
+): void {
+  const spec = getTerminalTuiProviderSpec(providerId);
+  if (!spec) {
+    throw new Error(`Terminal-TUI provider '${providerId}' is not a known terminal-tui provider`);
+  }
+  // override.command 首元素 = executable 名，作为 spec.executable 覆盖来源。
+  const executable = override.command?.[0] ?? spec.executable;
+  const effectiveSpec = executable === spec.executable ? spec : { ...spec, executable };
+  const baseDefinition: AgentProviderDefinition = {
+    id: providerId,
+    label: override.label ?? "Custom terminal-TUI provider",
+    description: override.description ?? "Custom terminal-TUI provider",
+    defaultModeId: null,
+    modes: [],
+  };
+
+  resolvedProviders.set(providerId, {
+    definition: baseDefinition,
+    runtimeSettings: toRuntimeSettings(override),
+    profileModels: override.models ?? [],
+    additionalModels: override.additionalModels ?? [],
+    profileModelsAreAdditive: false,
+    enabled: override.enabled !== false,
+    derivedFromProviderId: null,
+    providerParams: override.params,
+    createBaseClient: (logger) =>
+      new TerminalTuiAgentClient({ logger, provider: providerId, spec: effectiveSpec }),
+    contract: UNSUPPORTED_PROVIDER_CONTRACT,
+  });
+}
+
+function addAcpDerivedProvider(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerId: string,
+  override: ProviderOverride,
+): void {
+  if (!override.command || !isNonEmptyStringArray(override.command)) {
+    throw new Error(`ACP provider '${providerId}' requires a command`);
+  }
+  // Capture command in const for closure - TypeScript can't track type refinement inside closures
+  const command = override.command;
+  const baseDefinition: AgentProviderDefinition =
+    providerId === "traecli"
+      ? {
+          id: providerId,
+          label: override.label ?? providerId,
+          description:
+            override.description ??
+            "ByteDance's official TRAE coding agent with native ACP support",
+          defaultModeId: TRAE_DEFAULT_MODE_ID,
+          modes: TRAE_MODES,
+        }
+      : {
+          id: providerId,
+          label: override.label ?? providerId,
+          description: override.description ?? "Custom ACP provider",
+          defaultModeId: null,
+          modes: [],
+        };
+
+  resolvedProviders.set(providerId, {
+    definition: createDerivedDefinition(providerId, baseDefinition, override),
+    runtimeSettings: toRuntimeSettings(override),
+    profileModels: override.models ?? [],
+    additionalModels: override.additionalModels ?? [],
+    profileModelsAreAdditive: false,
+    enabled: override.enabled !== false,
+    derivedFromProviderId: null,
+    providerParams: override.params,
+    createBaseClient: (logger) => {
+      const acpOptions = {
+        logger,
+        command,
+        env: override.env,
+        providerId,
+        label: override.label ?? providerId,
+        providerParams: override.params,
+      };
+      if (providerId === "cursor") {
+        return new CursorACPAgentClient(acpOptions);
+      }
+      if (providerId === "kimi") {
+        return new KimiACPAgentClient(acpOptions);
+      }
+      if (providerId === "kiro") {
+        return new KiroACPAgentClient(acpOptions);
+      }
+      if (providerId === "traecli") {
+        return new TraeACPModeFallbackAgentClient(acpOptions);
+      }
+      return new GenericACPAgentClient(acpOptions);
+    },
+    contract:
+      providerId === HUB_E2E_PROVIDER_ID
+        ? HUB_E2E_PROVIDER_CONTRACT
+        : UNSUPPORTED_PROVIDER_CONTRACT,
+  });
+}
+
+function addCommandRunnerDerivedProvider(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerId: string,
+  override: ProviderOverride,
+): void {
+  const spec = getCommandRunnerProviderSpec(providerId);
+  if (!spec) {
+    throw new Error(
+      `Command-runner provider '${providerId}' is not a known command-runner provider`,
+    );
+  }
+  // override.command 首元素 = executable 名，作为 spec.executable 覆盖来源。
+  const executable = override.command?.[0] ?? spec.executable;
+  const effectiveSpec = executable === spec.executable ? spec : { ...spec, executable };
+  const baseDefinition: AgentProviderDefinition = {
+    id: providerId,
+    label: override.label ?? "Custom command-runner provider",
+    description: override.description ?? "Custom command-runner provider",
+    defaultModeId: null,
+    modes: [],
+  };
+
+  resolvedProviders.set(providerId, {
+    definition: baseDefinition,
+    runtimeSettings: toRuntimeSettings(override),
+    profileModels: override.models ?? [],
+    additionalModels: override.additionalModels ?? [],
+    profileModelsAreAdditive: false,
+    enabled: override.enabled !== false,
+    derivedFromProviderId: null,
+    providerParams: override.params,
+    createBaseClient: (logger) =>
+      new CommandRunnerAgentClient({ logger, provider: providerId, spec: effectiveSpec }),
+    contract: UNSUPPORTED_PROVIDER_CONTRACT,
+  });
+}
+
+function addRemoteBackendDerivedProvider(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerId: string,
+  override: ProviderOverride,
+): void {
+  if (!isRemoteBackendProvider(providerId)) {
+    throw new Error(
+      `Remote-backend provider '${providerId}' is not a known remote-backend provider`,
+    );
+  }
+  const baseDefinition: AgentProviderDefinition = {
+    id: providerId,
+    label: override.label ?? "Custom remote-backend provider",
+    description: override.description ?? "Custom remote-backend provider",
+    defaultModeId: null,
+    modes: [],
+  };
+
+  resolvedProviders.set(providerId, {
+    definition: baseDefinition,
+    runtimeSettings: toRuntimeSettings(override),
+    profileModels: override.models ?? [],
+    additionalModels: override.additionalModels ?? [],
+    profileModelsAreAdditive: false,
+    enabled: override.enabled !== false,
+    derivedFromProviderId: null,
+    providerParams: override.params,
+    createBaseClient: () => new RemoteBackendAgentClient({ provider: providerId }),
+    contract: UNSUPPORTED_PROVIDER_CONTRACT,
+  });
+}
+
+function addBaseDerivedProvider(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerId: string,
+  baseProviderId: string,
+  override: ProviderOverride,
+  options: Pick<BuildProviderRegistryOptions, "managedProcesses">,
+): void {
+  const baseProvider = resolvedProviders.get(baseProviderId);
+  if (!baseProvider) {
+    throw new Error(`Custom provider '${providerId}' extends unknown provider '${baseProviderId}'`);
+  }
+
+  const mergedRuntimeSettings = applyDerivedProviderRuntimeDefaults(
+    providerId,
+    mergeRuntimeSettings(baseProvider.runtimeSettings, toRuntimeSettings(override)),
+  );
+  const baseDefinition = baseProvider.definition;
+  const baseFactory = getProviderClientFactory(baseProviderId);
+  const providerParams = override.params ?? baseProvider.providerParams;
+
+  resolvedProviders.set(providerId, {
+    definition: createDerivedDefinition(providerId, baseDefinition, override),
+    runtimeSettings: mergedRuntimeSettings,
+    profileModels: override.models ?? [],
+    additionalModels: override.additionalModels ?? [],
+    profileModelsAreAdditive: false,
+    enabled: override.enabled !== false,
+    derivedFromProviderId: baseProviderId,
+    providerParams,
+    createBaseClient: (logger) =>
+      baseFactory(logger, mergedRuntimeSettings, {
+        managedProcesses: options.managedProcesses,
+        providerParams,
+        customProvider: {
+          id: providerId,
+          label: override.label ?? providerId,
+          extends: baseProviderId,
+        },
+      }),
+    contract: baseProvider.contract,
+  });
+}
+
 function addDerivedProviders(
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
@@ -769,107 +991,26 @@ function addDerivedProviders(
     }
 
     if (override.extends === "acp") {
-      if (!override.command || !isNonEmptyStringArray(override.command)) {
-        throw new Error(`ACP provider '${providerId}' requires a command`);
-      }
-      // Capture command in const for closure - TypeScript can't track type refinement inside closures
-      const command = override.command;
-      const baseDefinition: AgentProviderDefinition =
-        providerId === "traecli"
-          ? {
-              id: providerId,
-              label: override.label ?? providerId,
-              description:
-                override.description ??
-                "ByteDance's official TRAE coding agent with native ACP support",
-              defaultModeId: TRAE_DEFAULT_MODE_ID,
-              modes: TRAE_MODES,
-            }
-          : {
-              id: providerId,
-              label: override.label ?? providerId,
-              description: override.description ?? "Custom ACP provider",
-              defaultModeId: null,
-              modes: [],
-            };
-
-      resolvedProviders.set(providerId, {
-        definition: createDerivedDefinition(providerId, baseDefinition, override),
-        runtimeSettings: toRuntimeSettings(override),
-        profileModels: override.models ?? [],
-        additionalModels: override.additionalModels ?? [],
-        profileModelsAreAdditive: false,
-        enabled: override.enabled !== false,
-        derivedFromProviderId: null,
-        providerParams: override.params,
-        createBaseClient: (logger) => {
-          const acpOptions = {
-            logger,
-            command,
-            env: override.env,
-            providerId,
-            label: override.label ?? providerId,
-            providerParams: override.params,
-          };
-          if (providerId === "cursor") {
-            return new CursorACPAgentClient(acpOptions);
-          }
-          if (providerId === "kimi") {
-            return new KimiACPAgentClient(acpOptions);
-          }
-          if (providerId === "kiro") {
-            return new KiroACPAgentClient(acpOptions);
-          }
-          if (providerId === "traecli") {
-            return new TraeACPModeFallbackAgentClient(acpOptions);
-          }
-          return new GenericACPAgentClient(acpOptions);
-        },
-        contract:
-          providerId === HUB_E2E_PROVIDER_ID
-            ? HUB_E2E_PROVIDER_CONTRACT
-            : UNSUPPORTED_PROVIDER_CONTRACT,
-      });
+      addAcpDerivedProvider(resolvedProviders, providerId, override);
       continue;
     }
 
-    const baseProviderId = override.extends;
-    const baseProvider = resolvedProviders.get(baseProviderId);
-    if (!baseProvider) {
-      throw new Error(
-        `Custom provider '${providerId}' extends unknown provider '${baseProviderId}'`,
-      );
+    if (override.extends === "terminal-tui") {
+      addTerminalTuiDerivedProvider(resolvedProviders, providerId, override);
+      continue;
     }
 
-    const mergedRuntimeSettings = applyDerivedProviderRuntimeDefaults(
-      providerId,
-      mergeRuntimeSettings(baseProvider.runtimeSettings, toRuntimeSettings(override)),
-    );
-    const baseDefinition = baseProvider.definition;
-    const baseFactory = getProviderClientFactory(baseProviderId);
-    const providerParams = override.params ?? baseProvider.providerParams;
+    if (override.extends === "command-runner") {
+      addCommandRunnerDerivedProvider(resolvedProviders, providerId, override);
+      continue;
+    }
 
-    resolvedProviders.set(providerId, {
-      definition: createDerivedDefinition(providerId, baseDefinition, override),
-      runtimeSettings: mergedRuntimeSettings,
-      profileModels: override.models ?? [],
-      additionalModels: override.additionalModels ?? [],
-      profileModelsAreAdditive: false,
-      enabled: override.enabled !== false,
-      derivedFromProviderId: baseProviderId,
-      providerParams,
-      createBaseClient: (logger) =>
-        baseFactory(logger, mergedRuntimeSettings, {
-          managedProcesses: options.managedProcesses,
-          providerParams,
-          customProvider: {
-            id: providerId,
-            label: override.label ?? providerId,
-            extends: baseProviderId,
-          },
-        }),
-      contract: baseProvider.contract,
-    });
+    if (override.extends === "remote-backend") {
+      addRemoteBackendDerivedProvider(resolvedProviders, providerId, override);
+      continue;
+    }
+
+    addBaseDerivedProvider(resolvedProviders, providerId, override.extends, override, options);
   }
 }
 

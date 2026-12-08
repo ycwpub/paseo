@@ -126,6 +126,7 @@ import {
 } from "./diagnostic-utils.js";
 import { withTimeout } from "../../../utils/promise-timeout.js";
 import { resolveBackgroundMcpCommand } from "./macos-background-mcp-command.js";
+import { ACPNativeAccounting } from "../../usage/acp-native-accounting.js";
 
 const ACP_AUTO_ACCEPT_FEATURE_ID = "auto_accept";
 
@@ -1483,6 +1484,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private readonly backgroundAppBundleMcpProcesses: boolean;
   private readonly extensionCommandsParser?: ACPExtensionCommandsParser;
   private currentTurnUsage: AgentUsage | undefined;
+  private readonly nativeAccounting = new ACPNativeAccounting();
   private activeForegroundTurnId: string | null = null;
   private fallbackAssistantMessageId: string | null = null;
   private closed = false;
@@ -1543,6 +1545,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         }),
       );
       this.sessionId = response.sessionId;
+      this.nativeAccounting.bindSession(response.sessionId);
       this.bootstrapThreadEventPending = true;
       this.applySessionState(response);
       await this.applyConfiguredOverrides();
@@ -1570,6 +1573,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.connection = spawned.connection;
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
       this.sessionId = handle.sessionId;
+      this.nativeAccounting.bindSession(this.sessionId);
       this.bootstrapThreadEventPending = true;
 
       const sessionCapabilities = this.agentCapabilities?.sessionCapabilities;
@@ -1658,17 +1662,28 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
     this.emitSubmittedUserMessage(prompt, messageId, turnId, options?.clientMessageId);
 
-    void this.connection
+    const connection = this.connection;
+    const sessionId = this.sessionId;
+    const accountingPrompt = this.nativeAccounting.start(connection, turnId, sessionId, messageId);
+    const ownsResponse = () =>
+      !this.closed &&
+      this.connection === connection &&
+      this.sessionId === sessionId &&
+      this.activeForegroundTurnId === turnId &&
+      this.nativeAccounting.owns(accountingPrompt);
+    void connection
       .prompt({
-        sessionId: this.sessionId,
+        sessionId,
         messageId,
         prompt: toACPContentBlocks(prompt),
       })
       .then((response) => {
+        if (!ownsResponse()) return;
         this.handlePromptResponse(response, turnId);
         return;
       })
       .catch((error) => {
+        if (!ownsResponse()) return;
         const summary = summarizeACPRequestError(error);
         this.finishTurn({
           type: "turn_failed",
@@ -2215,6 +2230,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       return;
     }
     this.closed = true;
+    this.nativeAccounting.close();
 
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
     this.settleCommandsReady();
@@ -2543,7 +2559,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       stderrChunks.push(chunk.toString());
     });
     child.once("exit", (code, signal) => {
-      if (this.closed) {
+      if (this.closed || this.child !== child) {
         return;
       }
       if (this.activeForegroundTurnId) {
@@ -2563,7 +2579,11 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       Readable.toWeb(child.stdout),
       { logger: this.logger, provider: this.provider },
     );
-    const connection = new ClientSideConnection(() => this, stream);
+    const acquisition = this.nativeAccounting.acquire();
+    const connection = new ClientSideConnection(
+      () => this.nativeAccounting.client(this, acquisition),
+      stream,
+    );
     // Take ownership before initialize so the outer initialization guard can
     // close the process even when the ACP handshake itself rejects.
     this.child = child;
@@ -2895,6 +2915,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handlePromptResponse(response: PromptResponse, turnId: string): void {
     this.currentTurnUsage = mapACPUsage(response.usage) ?? this.currentTurnUsage;
+    const accountingSample = this.nativeAccounting.sample(turnId, response.usage);
 
     switch (response.stopReason) {
       case "cancelled":
@@ -2903,6 +2924,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           type: "turn_canceled",
           provider: this.provider,
           reason: "Interrupted",
+          accountingSample,
           turnId,
         });
         break;
@@ -2915,6 +2937,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           type: "turn_completed",
           provider: this.provider,
           usage: this.currentTurnUsage,
+          accountingSample,
           turnId,
         });
         break;
@@ -2987,6 +3010,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
   private finishTurn(
     event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
   ): void {
+    if (this.closed || this.activeForegroundTurnId !== event.turnId) return;
+    event.accountingSample ??= this.nativeAccounting.sample(event.turnId);
+    this.nativeAccounting.end(event.turnId);
     this.deliverTranslatedEvents(this.flushPendingUserMessage());
     this.activeForegroundTurnId = null;
     this.fallbackAssistantMessageId = null;

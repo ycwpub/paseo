@@ -41,6 +41,13 @@ import {
 } from "./models.js";
 import { getAidenClaudeModels, type AidenModelCommandRunner } from "./aiden-models.js";
 import {
+  claudeFamilyForkBinary,
+  claudeFamilyForkUnsupportedReason,
+  isClaudeFamilyForkProvider,
+  resolveClaudeFamilyForkBinary,
+  resolveClaudeFamilyForkConfigDir,
+} from "./claude-family-forks.js";
+import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
   parseClaudeCodeVersion,
@@ -81,6 +88,14 @@ import {
 import { applyClaudeProjectDirectoryAccess } from "./project-directory-access.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { claudeQuery, type ClaudeOptions, type ClaudeQueryFactory } from "./query.js";
+import { ClaudeNativeAccounting } from "../../../usage/claude-native-accounting.js";
+import {
+  assertRecoveryStart,
+  awaitRecoveryStart,
+  RecoveryNativeAck,
+} from "../../recovery-native-ack.js";
+import type { RecoveryStartContext } from "../../agent-sdk-types.js";
+import { NativeResponseHistory } from "../../native-response-history.js";
 import {
   MANAGED_CLAUDE_DEFAULT_MODEL,
   managedClaudeEnvironment,
@@ -138,6 +153,7 @@ import {
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
 } from "../../agent-sdk-types.js";
+import { claudeProviderWait } from "../../native-wait.js";
 import {
   readProjectDirectoryAgentConfig,
   type ProjectAwareAgentSessionConfig,
@@ -1558,14 +1574,52 @@ export class ClaudeAgentClient implements AgentClient {
     this.logger = options.logger.child({ module: "agent", provider: "claude" });
     this.runtimeSettings = options.runtimeSettings;
     this.queryFactory = options.queryFactory;
-    this.resolveBinary = options.resolveBinary ?? (() => resolveClaudeBinary(this.runtimeSettings));
+    const customProviderId = options.customProvider?.id;
+    this.customProviderId = customProviderId;
+    this.resolveBinary =
+      options.resolveBinary ??
+      (isClaudeFamilyForkProvider(customProviderId)
+        ? () => resolveClaudeFamilyForkBinary(this.runtimeSettings, customProviderId)
+        : () => resolveClaudeBinary(this.runtimeSettings));
     this.resolveVersion =
       options.resolveVersion ??
       ((signal) => resolveClaudeCodeVersion(this.runtimeSettings, signal));
     this.configDir = options.configDir;
     this.aidenConfigDir = options.aidenConfigDir;
     this.aidenModelCommandRunner = options.aidenModelCommandRunner;
-    this.customProviderId = options.customProvider?.id;
+  }
+
+  private forkUnsupportedReason(): string | null {
+    return isClaudeFamilyForkProvider(this.customProviderId)
+      ? claudeFamilyForkUnsupportedReason(this.customProviderId)
+      : null;
+  }
+
+  private async resolveForkConfigDir(): Promise<string | null> {
+    const providerId = this.customProviderId;
+    if (!isClaudeFamilyForkProvider(providerId)) {
+      return null;
+    }
+    const bin = await this.resolveBinary().catch(() => claudeFamilyForkBinary(providerId));
+    return resolveClaudeFamilyForkConfigDir(providerId, bin);
+  }
+
+  private async fetchForkCatalog(context?: ProviderRefreshContext): Promise<ProviderCatalog> {
+    const providerId = this.customProviderId;
+    if (!isClaudeFamilyForkProvider(providerId)) {
+      throw new Error("fetchForkCatalog called for a non-fork provider");
+    }
+    const modeCatalog = claudeModeCatalog(
+      createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings }),
+    );
+    if (claudeFamilyForkUnsupportedReason(providerId)) {
+      return { models: [], ...modeCatalog };
+    }
+    const configDir = await this.resolveForkConfigDir();
+    const models = await runProviderRefreshActivity(context, "settings", () =>
+      getClaudeModelsWithSettings(this.logger, configDir ?? undefined, undefined),
+    );
+    return { models, ...modeCatalog };
   }
 
   resolveConfiguredModel(model: AgentModelDefinition): AgentModelDefinition {
@@ -1577,6 +1631,10 @@ export class ClaudeAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentCreateSessionOptions,
   ): Promise<AgentSession> {
+    const unsupportedReason = this.forkUnsupportedReason();
+    if (unsupportedReason) {
+      throw new Error(`Provider '${this.customProviderId}' is unsupported: ${unsupportedReason}`);
+    }
     const managedModel = this.getManagedModel(launchContext);
     const claudeConfig = this.assertConfig(config);
     return new ClaudeAgentSession(claudeConfig, {
@@ -1602,6 +1660,10 @@ export class ClaudeAgentClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    const unsupportedReason = this.forkUnsupportedReason();
+    if (unsupportedReason) {
+      throw new Error(`Provider '${this.customProviderId}' is unsupported: ${unsupportedReason}`);
+    }
     const managedModel = this.getManagedModel(launchContext);
     const metadata = coerceSessionMetadata(handle.metadata);
     const merged: ProjectAwareAgentSessionConfigOverrides = { ...metadata, ...overrides };
@@ -1646,6 +1708,9 @@ export class ClaudeAgentClient implements AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog> {
+    if (isClaudeFamilyForkProvider(this.customProviderId)) {
+      return this.fetchForkCatalog(context);
+    }
     const models =
       this.customProviderId === "aiden-claude"
         ? await runProviderRefreshActivity(context, "settings", () =>
@@ -1732,6 +1797,18 @@ export class ClaudeAgentClient implements AgentClient {
   }
 
   async isAvailable(): Promise<boolean> {
+    const providerId = this.customProviderId;
+    if (isClaudeFamilyForkProvider(providerId)) {
+      if (claudeFamilyForkUnsupportedReason(providerId)) {
+        return false;
+      }
+      const launch = await resolveProviderLaunch({
+        commandConfig: this.runtimeSettings?.command,
+        defaultBinary: claudeFamilyForkBinary(providerId),
+      });
+      const availability = await checkProviderLaunchAvailable(launch);
+      return availability.available;
+    }
     const launch = await resolveProviderLaunch({
       commandConfig: this.runtimeSettings?.command,
       defaultBinary: "claude",
@@ -1742,9 +1819,16 @@ export class ClaudeAgentClient implements AgentClient {
 
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
+      const providerId = this.customProviderId;
+      const unsupportedReason = isClaudeFamilyForkProvider(providerId)
+        ? claudeFamilyForkUnsupportedReason(providerId)
+        : null;
+      const defaultBinary = isClaudeFamilyForkProvider(providerId)
+        ? claudeFamilyForkBinary(providerId)
+        : "claude";
       const launch = await resolveProviderLaunch({
         commandConfig: this.runtimeSettings?.command,
-        defaultBinary: "claude",
+        defaultBinary,
       });
       const availability = await checkProviderLaunchAvailable(launch);
       const auth = availability.available
@@ -1754,10 +1838,11 @@ export class ClaudeAgentClient implements AgentClient {
       return {
         diagnostic: formatProviderDiagnostic("Claude Code", [
           ...(await buildCommandResolutionDiagnosticRows(launch, {
-            knownBinaryNames: ["claude"],
+            knownBinaryNames: [defaultBinary],
           })),
           ...(await buildBinaryDiagnosticRows(launch, availability)),
           ...(auth ? [{ label: "Auth", value: auth }] : []),
+          ...(unsupportedReason ? [{ label: "Unsupported", value: unsupportedReason }] : []),
         ]),
       };
     } catch (error) {
@@ -2097,6 +2182,7 @@ class ClaudeContextUsageState {
       type: "usage_updated",
       provider: "claude",
       usage,
+      accountingUsageKind: "context-only",
     };
   }
 
@@ -2115,6 +2201,7 @@ class ClaudeContextUsageState {
       type: "usage_updated",
       provider: "claude",
       usage,
+      accountingUsageKind: "context-only",
     };
   }
 }
@@ -2139,6 +2226,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly resolveBinary: () => Promise<string>;
   private readonly customProviderId?: string;
   private readonly aidenConfigDir?: string;
+  private forkConfigDir: string | null = null;
   private query: Query | null = null;
   private childProcess: ChildProcess | null = null;
   private input: AsyncMessageInput<SDKUserMessage> | null = null;
@@ -2199,12 +2287,19 @@ class ClaudeAgentSession implements AgentSession {
   private foregroundHasVisibleActivity = false;
   private activeTurnHasAssistantText = false;
   private readonly contextUsage: ClaudeContextUsageState;
+  private readonly nativeAccounting = new ClaudeNativeAccounting(() => ({
+    query: this.query,
+    turnId: this.activeForegroundTurnId ?? this.autonomousTurn?.id ?? null,
+    closed: this.closed,
+  }));
   private userMessageIds: string[] = [];
   private readonly emittedUserMessageIds = new Set<string>();
   private readonly rewindTurnAnchors: ClaudeRewindTurnAnchor[] = [];
   private pendingFreshSessionId: string | null = null;
   private recentStderr = "";
   private closed = false;
+  private readonly recoveryNativeAck = new RecoveryNativeAck();
+  private readonly recoverySdkResponses = new NativeResponseHistory();
 
   constructor(config: ClaudeAgentConfig, options: ClaudeAgentSessionOptions) {
     this.config = config;
@@ -2322,6 +2417,29 @@ class ClaudeAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<{ turnId: string }> {
+    return this.startTurnInternal(prompt, options);
+  }
+
+  async startRecoveryTurn(
+    prompt: AgentPromptInput,
+    options: AgentRunOptions | undefined,
+    context: RecoveryStartContext,
+  ) {
+    const attempt = this.recoveryNativeAck.begin(context);
+    try {
+      await this.startTurnInternal(prompt, options, context);
+      return await attempt.wait();
+    } finally {
+      attempt.dispose();
+    }
+  }
+
+  private async startTurnInternal(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+    recovery?: RecoveryStartContext,
+  ): Promise<{ turnId: string }> {
+    assertRecoveryStart(recovery);
     if (this.closed) {
       throw new Error("Claude session is closed");
     }
@@ -2378,13 +2496,43 @@ class ClaudeAgentSession implements AgentSession {
     this.notifySubscribers({ type: "turn_started", provider: "claude" });
 
     try {
-      await this.ensureQuery();
+      await awaitRecoveryStart(this.ensureQuery(), recovery);
+      assertRecoveryStart(recovery);
       if (!this.input) {
         throw new Error("Claude session input stream not initialized");
       }
       this.activeForegroundQuery = this.query;
       this.activeForegroundInput = this.input;
       this.startQueryPump();
+      if (!this.nativeAccounting.canSubmitPrompt(this.query, turnId)) {
+        throw new Error("Claude prompt ownership capacity exceeded");
+      }
+      this.nativeAccounting.promptSubmitted(this.query, turnId, sdkMessage.uuid);
+      const query = this.query;
+      const sessionId = this.claudeSessionId;
+      this.recoveryNativeAck.submitted(
+        turnId,
+        () =>
+          !this.closed &&
+          this.query === query &&
+          this.activeForegroundQuery === query &&
+          this.activeForegroundTurnId === turnId &&
+          this.claudeSessionId === sessionId,
+        (raw, ingress) => {
+          const message = raw as SDKMessage | undefined;
+          return (
+            ingress === query &&
+            !!sessionId &&
+            (message?.type === "assistant" || message?.type === "stream_event") &&
+            message.session_id === sessionId &&
+            !message.parent_tool_use_id &&
+            !!sdkUserMessageId &&
+            message.user_message_uuid === sdkUserMessageId &&
+            this.nativeAccounting.isCurrent(query, turnId)
+          );
+        },
+      );
+      assertRecoveryStart(recovery);
       this.input.push(sdkMessage);
       setTimeout(() => {
         if (this.activeForegroundTurnId === turnId) {
@@ -2430,6 +2578,9 @@ class ClaudeAgentSession implements AgentSession {
     ) {
       return { status: "unavailable" };
     }
+    if (!this.nativeAccounting.canSubmitPrompt(query, activeTurnId ?? null)) {
+      return { status: "unavailable" };
+    }
     this.enqueueSteer(input, message, options.clearPendingPermissions === true);
     return { status: "accepted" };
   }
@@ -2446,6 +2597,12 @@ class ClaudeAgentSession implements AgentSession {
     }
     try {
       input.push(message);
+      this.nativeAccounting.promptSubmitted(
+        this.query,
+        this.activeForegroundTurnId ?? this.autonomousTurn?.id ?? null,
+        uuid,
+        true,
+      );
       if (clearPendingPermissions) {
         this.denyPendingPermissionsSupersededBySteer();
       }
@@ -2778,6 +2935,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
+    this.recoveryNativeAck.fail("Claude recovery query closed");
     this.managedLease?.revoke();
     this.managedLease = undefined;
     this.logger.trace(
@@ -3221,6 +3379,7 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     if (this.queryRestartNeeded && this.query) {
+      this.recoveryNativeAck.fail("Claude recovery query replaced");
       const oldQuery = this.query;
       const oldInput = this.input;
       // Null out query/input BEFORE awaiting the old iterator's return so the
@@ -3278,6 +3437,7 @@ class ClaudeAgentSession implements AgentSession {
         },
       },
     );
+    this.nativeAccounting.queryCreated(this.query);
     const fastMode = this.managedModel ? null : this.resolveFastModeSetting();
     if (fastMode !== null) {
       await this.query.applyFlagSettings({ fastMode });
@@ -3363,12 +3523,22 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
-  private buildSdkEnv(): NodeJS.ProcessEnv {
+  private buildSdkEnv(forkConfigDir?: string | null): NodeJS.ProcessEnv {
     return createProviderEnv({
       baseEnv: process.env,
       runtimeSettings: this.runtimeSettings,
-      overlays: [this.launchEnv],
+      overlays: [this.launchEnv, forkConfigDir ? { CLAUDE_CONFIG_DIR: forkConfigDir } : undefined],
     });
+  }
+
+  private async resolveForkConfigDir(bin: string): Promise<string | null> {
+    const providerId = this.customProviderId;
+    if (!isClaudeFamilyForkProvider(providerId)) {
+      return null;
+    }
+    const configDir = await resolveClaudeFamilyForkConfigDir(providerId, bin);
+    this.forkConfigDir = configDir;
+    return configDir;
   }
 
   private buildOptions(): Promise<ClaudeOptions> {
@@ -3449,10 +3619,11 @@ class ClaudeAgentSession implements AgentSession {
       this.config.toolPolicy,
     );
     const settingsOptions = this.buildSettingsOptions(providerOptions, { ultracode });
-    const sdkEnv = this.buildSdkEnv();
+    const claudeBinary = await this.resolveBinary();
+    const forkConfigDir = await this.resolveForkConfigDir(claudeBinary);
+    const sdkEnv = this.buildSdkEnv(forkConfigDir);
     assertClaudeModeCanRun(this.currentMode, sdkEnv);
 
-    const claudeBinary = await this.resolveBinary();
     this.logger.debug(
       {
         claudeBinary,
@@ -3764,7 +3935,9 @@ class ClaudeAgentSession implements AgentSession {
   private finishForegroundTurn(
     event: Extract<AgentStreamEvent, { type: "turn_completed" | "turn_failed" | "turn_canceled" }>,
   ): void {
+    this.recoveryNativeAck.fail("Claude recovery turn terminated before acceptance");
     if (event.type === "turn_failed" || event.type === "turn_canceled") {
+      this.nativeAccounting.turnUnresolved(this.query, this.activeForegroundTurnId);
       this.flushPendingToolCalls();
     }
     this.notifySubscribers(event);
@@ -3779,6 +3952,12 @@ class ClaudeAgentSession implements AgentSession {
   private dispatchEvents(events: AgentStreamEvent[]): void {
     let terminalSeen = false;
     for (const event of events) {
+      if ("accountingSample" in event)
+        this.nativeAccounting.samplePublished(
+          this.query,
+          this.nativeAccounting.currentTurnId(),
+          event.accountingSample,
+        );
       this.notifySubscribers(event);
       terminalSeen ||= this.isTerminalTurnEvent(event);
     }
@@ -3820,6 +3999,7 @@ class ClaudeAgentSession implements AgentSession {
     if (!this.autonomousTurn) {
       return;
     }
+    this.nativeAccounting.turnUnresolved(this.query, this.autonomousTurn.id);
     this.notifySubscribers({ type: "turn_completed", provider: "claude" });
     this.autonomousTurn = null;
     this.activeForegroundQuery = null;
@@ -3946,6 +4126,26 @@ class ClaudeAgentSession implements AgentSession {
       );
     };
     const handlePumpedMessage = async (message: SDKMessage): Promise<boolean> => {
+      // Record even displaced ingress before admission; it can never donate a fresh reply.
+      if (
+        message.type === "assistant" ||
+        (message.type === "stream_event" && message.event.type === "message_start")
+      ) {
+        const uuid = message.uuid;
+        const validUuid =
+          typeof uuid === "string" && !!uuid && uuid.length <= 512 && uuid.trim() === uuid;
+        const historical = validUuid && this.recoverySdkResponses.mayHaveSeen(uuid);
+        if (validUuid) this.recoverySdkResponses.add(uuid);
+        let nativeMessageId: string | undefined;
+        if (message.type === "assistant") nativeMessageId = message.message?.id;
+        else if (message.event.type === "message_start") nativeMessageId = message.event.message.id;
+        this.recoveryNativeAck.observe(
+          nativeMessageId,
+          validUuid && !historical ? message : undefined,
+          activeQuery,
+        );
+      }
+      if (this.closed || this.query !== activeQuery) return true;
       logRawMessage(message);
       consecutiveInterruptAbortRecoveries = 0;
       if (await this.handleMissingResumedConversation(message, activeQuery)) {
@@ -4040,6 +4240,34 @@ class ClaudeAgentSession implements AgentSession {
     return this.isAssistantishMessage(message);
   }
 
+  private projectNativeWait(
+    message: SDKMessage,
+    accountingQuery: Query | null,
+    turnId: string | null,
+    events: AgentStreamEvent[],
+  ): void {
+    const livenessEligible = this.nativeAccounting.ownsRootReply(accountingQuery, turnId, message);
+    for (const event of events) {
+      if (event.type === "timeline") event.livenessEligible = livenessEligible;
+    }
+    // A root error with an explicit request join is proof; unscoped api_retry is not.
+    if (livenessEligible && message.type === "assistant" && message.user_message_uuid) {
+      const providerWait = claudeProviderWait(message.error);
+      if (providerWait)
+        events.push({
+          type: "timeline",
+          provider: "claude",
+          turnId: turnId!,
+          livenessEligible: true,
+          providerWait,
+          item: {
+            type: "error",
+            message: `Provider ${providerWait.subtype}: ${providerWait.code}`,
+          },
+        });
+    }
+  }
+
   private async routeSdkMessageFromPump(message: SDKMessage): Promise<void> {
     if (this.shouldSuppressStaleResult(message)) {
       return;
@@ -4053,7 +4281,9 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
 
-    const turnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id ?? null;
+    const turnId = this.nativeAccounting.currentTurnId();
+    const accountingQuery = this.query;
+    if (!this.nativeAccounting.acceptMessage(accountingQuery, turnId, message)) return;
     const identifiers = readEventIdentifiers(message);
     this.rememberTranscriptProgress(message, readTranscriptUuid(message));
 
@@ -4071,6 +4301,8 @@ class ClaudeAgentSession implements AgentSession {
     );
 
     const events = await this.buildPumpedMessageEvents(message, identifiers.messageId, turnId);
+    if (!this.nativeAccounting.isCurrent(accountingQuery, turnId)) return;
+    this.projectNativeWait(message, accountingQuery, turnId, events);
 
     if (events.length === 0) {
       return;
@@ -4229,6 +4461,7 @@ class ClaudeAgentSession implements AgentSession {
    * A steer already dequeued cannot be recalled, and does not need to be — the interrupt kills it.
    */
   private async discardQueuedSteers(query: Query): Promise<void> {
+    this.nativeAccounting.promptsDiscarded(query);
     const uuids = [...this.queuedSteerUuids];
     this.queuedSteerUuids.clear();
     this.permissionClearingSteerUuids.clear();
@@ -4660,6 +4893,12 @@ class ClaudeAgentSession implements AgentSession {
     events: AgentStreamEvent[],
   ): void {
     const usage = this.convertUsage(message, message.modelUsage);
+    const accountingSample = this.nativeAccounting.result(
+      this.query,
+      this.activeForegroundTurnId ?? this.autonomousTurn?.id ?? null,
+      this.claudeSessionId,
+      message,
+    );
     if (message.subtype === "success") {
       events.push(...this.sidechainTracker.finishAll("completed"));
       // Built-in slash commands (e.g. /voice, /usage, "Unknown command: …")
@@ -4680,7 +4919,7 @@ class ClaudeAgentSession implements AgentSession {
           },
         });
       }
-      events.push({ type: "turn_completed", provider: "claude", usage });
+      events.push({ type: "turn_completed", provider: "claude", usage, accountingSample });
       return;
     }
     const errorMessage =
@@ -4688,7 +4927,7 @@ class ClaudeAgentSession implements AgentSession {
         ? message.errors.join("\n")
         : "Claude run failed";
     events.push(...this.sidechainTracker.finishAll("failed"));
-    events.push(this.buildTurnFailedEvent(errorMessage));
+    events.push({ ...this.buildTurnFailedEvent(errorMessage), accountingSample });
   }
 
   private createClaudeSessionChangedNotice(
@@ -5279,6 +5518,7 @@ class ClaudeAgentSession implements AgentSession {
     const cwd = this.config.cwd;
     if (!cwd) return null;
     const configDir =
+      this.forkConfigDir ??
       this.managedModel?.stateDir ??
       process.env.CLAUDE_CONFIG_DIR ??
       path.join(os.homedir(), ".claude");
@@ -6366,7 +6606,7 @@ function createAsyncMessageInput<T>(): AsyncMessageInput<T> {
   return {
     push(item: T) {
       if (closed) {
-        return;
+        throw new Error("Claude session input stream is closed");
       }
       const resolve = resolvers.shift();
       if (resolve) {

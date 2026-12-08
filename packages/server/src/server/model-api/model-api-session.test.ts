@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import { MODEL_API_RESULT_ERROR_LIMIT } from "@getpaseo/protocol/model-api/model-api-messages";
+import type { SessionInboundMessage } from "../messages.js";
+import { ModelApiSession, sanitizeModelInvocation } from "./model-api-session.js";
+import { createModelInvocationService, type ModelInvocationService } from "./service.js";
+import type { ModelApiConfig } from "./config.js";
+import type { ModelApiRuntime } from "./model-api-runtime.js";
+
+function makeConfig(): ModelApiConfig {
+  return {
+    clientToken: "secret-token-123",
+    grants: [{ alias: "default", model: "anthropic/claude-sonnet-4-20250514" }],
+    maxBodyBytes: 1_000_000,
+    maxConcurrency: 4,
+    defaultDeadlineMs: 300_000,
+    provider: "mir",
+  };
+}
+
+function makeService(): ModelInvocationService {
+  return createModelInvocationService({ maxConcurrency: 4, defaultDeadlineMs: 300_000 });
+}
+
+function makeSession(runtime: ModelApiRuntime | undefined) {
+  const emitted: unknown[] = [];
+  const session = new ModelApiSession(runtime, (message) => emitted.push(message));
+  return {
+    session,
+    last: () => emitted[emitted.length - 1],
+    all: () => emitted,
+  };
+}
+
+describe("ModelApiSession", () => {
+  it("未启用（无 runtime）返回 enabled=false 与空列表", () => {
+    const { session, last } = makeSession(undefined);
+    session.dispatch({
+      type: "modelApi.status.get.request",
+      requestId: "s1",
+    } as SessionInboundMessage);
+    expect(last()).toMatchObject({
+      type: "modelApi.status.get.response",
+      payload: { requestId: "s1", enabled: false, view: null },
+    });
+    session.dispatch({
+      type: "modelApi.invocations.list.request",
+      requestId: "s2",
+    } as SessionInboundMessage);
+    expect(last()).toMatchObject({
+      type: "modelApi.invocations.list.response",
+      payload: { requestId: "s2", invocations: [] },
+    });
+  });
+
+  it("启用返回脱敏状态视图，不含 clientToken 明文", () => {
+    const config = makeConfig();
+    const { session, last } = makeSession({ config, service: makeService() });
+    session.dispatch({
+      type: "modelApi.status.get.request",
+      requestId: "s3",
+    } as SessionInboundMessage);
+    expect(last()).toMatchObject({
+      type: "modelApi.status.get.response",
+      payload: { requestId: "s3", enabled: true },
+    });
+    const serialized = JSON.stringify(last());
+    expect(serialized).not.toContain(config.clientToken);
+    expect(serialized).not.toContain(config.grants[0].model);
+  });
+
+  it("调用列表对 result/error 做长度上限截断", () => {
+    const service = makeService();
+    service.start({ id: "inv-1", model: "default" });
+    service.complete("inv-1", "r".repeat(MODEL_API_RESULT_ERROR_LIMIT + 100));
+    service.start({ id: "inv-2", model: "default" });
+    service.fail("inv-2", "e".repeat(MODEL_API_RESULT_ERROR_LIMIT + 100));
+    const { session, last } = makeSession({ config: makeConfig(), service });
+    session.dispatch({
+      type: "modelApi.invocations.list.request",
+      requestId: "s4",
+    } as SessionInboundMessage);
+    const invocations = (
+      last() as { payload: { invocations: { result: string | null; error: string | null }[] } }
+    ).payload.invocations;
+    expect(invocations).toHaveLength(2);
+    expect(invocations[0].result).toHaveLength(MODEL_API_RESULT_ERROR_LIMIT);
+    expect(invocations[1].error).toHaveLength(MODEL_API_RESULT_ERROR_LIMIT);
+  });
+
+  it("非 modelApi.* 消息不处理", () => {
+    const { session, all } = makeSession(undefined);
+    const result = session.dispatch({
+      type: "daemon.get_status.request",
+      requestId: "x",
+    } as SessionInboundMessage);
+    expect(result).toBeUndefined();
+    expect(all()).toHaveLength(0);
+  });
+
+  it("状态视图与推理使用同一个 Host command 边界判断且不泄露 env", () => {
+    const { session, last } = makeSession({
+      config: { ...makeConfig(), provider: "claude" },
+      service: makeService(),
+      runtimeSettings: {
+        command: { mode: "replace", argv: ["claude", "--mcp-config", "private.json"] },
+        env: { ANTHROPIC_AUTH_TOKEN: "private-test-token" },
+      },
+    });
+    session.dispatch({
+      type: "modelApi.status.get.request",
+      requestId: "configured",
+    } as SessionInboundMessage);
+    expect(last()).toMatchObject({ payload: { view: { providerSupported: false } } });
+    expect(JSON.stringify(last())).not.toContain("private-test-token");
+    expect(JSON.stringify(last())).not.toContain("private.json");
+  });
+
+  it("sanitizeModelInvocation 保留 null result/error 并截断超长值", () => {
+    const invocation = {
+      id: "i",
+      model: "m",
+      status: "running" as const,
+      createdAt: 1,
+      deadlineAt: 2,
+      result: null,
+      error: "x".repeat(MODEL_API_RESULT_ERROR_LIMIT + 5),
+    };
+    expect(sanitizeModelInvocation(invocation)).toMatchObject({
+      result: null,
+      error: "x".repeat(MODEL_API_RESULT_ERROR_LIMIT),
+    });
+  });
+});

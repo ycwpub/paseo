@@ -24,6 +24,8 @@ import { collectAssistantTurnItems } from "./turn-items";
 import { TurnChanges } from "./turn-changes";
 import type { ToastApi } from "@/components/toast-host";
 import { AgentWaitIndicator, usePendingAgentStartWait } from "./wait-state/agent-wait-indicator";
+import { RecoveryEntry } from "./recovery/recovery-entry";
+import { useSessionStore } from "@/stores/session-store";
 
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
@@ -78,8 +80,15 @@ export const TurnFooter = memo(function TurnFooter({
   waitSource?: { serverId: string; agentId: string };
 }) {
   const pendingStartWait = usePendingAgentStartWait(waitSource);
-  if (isRunning || pendingStartWait) {
-    return (
+  const working = isRunning || pendingStartWait;
+  const failedTerminal = useSessionStore(
+    (state) =>
+      state.sessions[waitSource?.serverId ?? ""]?.agents.get(waitSource?.agentId ?? "")?.status ===
+      "error",
+  );
+  let footer = null;
+  if (working) {
+    footer = (
       <TurnFooterRow>
         <RunningTurnFooter
           inFlightTurnStartedAt={inFlightTurnStartedAt}
@@ -88,21 +97,30 @@ export const TurnFooter = memo(function TurnFooter({
         />
       </TurnFooterRow>
     );
-  }
-  if (!host) {
-    return null;
+  } else if (host) {
+    footer = (
+      <CompletedTurnFooterRow
+        strategy={strategy}
+        items={host.items}
+        timing={host.timing}
+        startIndex={host.startIndex}
+        supportsTimelineCursor={supportsTimelineCursor}
+        onForkAssistantTurn={onForkAssistantTurn}
+        changes={changes}
+        changeItems={changeItems}
+      />
+    );
   }
   return (
-    <CompletedTurnFooterRow
-      strategy={strategy}
-      items={host.items}
-      timing={host.timing}
-      startIndex={host.startIndex}
-      supportsTimelineCursor={supportsTimelineCursor}
-      onForkAssistantTurn={onForkAssistantTurn}
-      changes={changes}
-      changeItems={changeItems}
-    />
+    <>
+      {footer}
+      {/* Re-read settled offers without retaining the running wait choice. */}
+      <RecoveryEntry
+        key={working ? "working" : "settled"}
+        source={waitSource}
+        allowOffers={working || failedTerminal}
+      />
+    </>
   );
 });
 

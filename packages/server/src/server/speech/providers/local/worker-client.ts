@@ -30,6 +30,8 @@ const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_LOCAL_SAMPLE_RATE = 16000;
 const STDERR_TAIL_MAX_CHARS = 8000;
 const USER_ERROR_STDERR_MAX_CHARS = 1000;
+const TTS_QUEUE_LIMIT = 16;
+const WORKER_TERM_GRACE_MS = 100;
 
 type LocalSpeechWorkerRequestInput = LocalSpeechWorkerRequest extends infer Request
   ? Request extends LocalSpeechWorkerRequest
@@ -44,7 +46,7 @@ interface LocalSpeechWorkerProcess {
   stderr?: Readable | null;
   send(message: LocalSpeechWorkerRequest, callback: (error: Error | null) => void): boolean;
   disconnect(): void;
-  kill(): boolean;
+  kill(signal?: NodeJS.Signals): boolean;
   on(event: "message", listener: (message: LocalSpeechWorkerToParentMessage) => void): this;
   on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
@@ -64,6 +66,11 @@ interface LocalSpeechWorkerClientOptions {
   requestTimeoutMs?: number;
   idleTtlMs?: number;
   forkWorker?: () => LocalSpeechWorkerProcess;
+}
+
+interface QueuedTts {
+  run(): Promise<void>;
+  cancel(): void;
 }
 
 function resolveWorkerUrl(): URL {
@@ -190,6 +197,11 @@ export class LocalSpeechWorkerClient {
   private inFlightRequests = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly intentionalWorkerCloses = new WeakSet<LocalSpeechWorkerProcess>();
+  private stopped = false;
+  private closing: Promise<void> | null = null;
+  private workerClosing: Promise<void> | null = null;
+  private readonly ttsQueue: QueuedTts[] = [];
+  private activeTts: { client: LocalSpeechWorkerClient; done: Promise<void> } | null = null;
 
   constructor(options: LocalSpeechWorkerClientOptions) {
     this.config = options.config;
@@ -199,16 +211,72 @@ export class LocalSpeechWorkerClient {
     this.forkWorker = options.forkWorker ?? forkLocalSpeechWorker;
   }
 
-  async synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
-    const result = await this.sendRequest<LocalSpeechTtsResult>({
-      type: "tts.synthesize",
-      config: this.config,
-      text,
+  synthesizeSpeech(text: string, signal?: AbortSignal): Promise<SpeechStreamResult> {
+    if (this.stopped) return Promise.reject(new Error("Local speech worker shut down"));
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (this.ttsQueue.length >= TTS_QUEUE_LIMIT)
+      return Promise.reject(new Error("Local TTS waiting queue limit reached"));
+    return new Promise((resolve, reject) => {
+      const cancel = () => {
+        const index = this.ttsQueue.indexOf(entry);
+        if (index < 0) return;
+        this.ttsQueue.splice(index, 1);
+        signal?.removeEventListener("abort", cancel);
+        reject(signal?.reason ?? new Error("Local speech worker shut down"));
+      };
+      const entry: QueuedTts = {
+        cancel,
+        run: async () => {
+          signal?.removeEventListener("abort", cancel);
+          // One TTS-only process at a time; native generation cannot share STT/VAD ownership.
+          const owned = new LocalSpeechWorkerClient({
+            config: this.config,
+            logger: this.logger,
+            requestTimeoutMs: this.requestTimeoutMs,
+            idleTtlMs: this.idleTtlMs,
+            forkWorker: this.forkWorker,
+          });
+          const abort = () => {
+            void owned.shutdown();
+          };
+          const done = (async () => {
+            try {
+              signal?.throwIfAborted();
+              signal?.addEventListener("abort", abort, { once: true });
+              const result = await owned.sendRequest<LocalSpeechTtsResult>({
+                type: "tts.synthesize",
+                config: this.config,
+                text,
+              });
+              await owned.shutdown();
+              signal?.throwIfAborted();
+              if (this.stopped) throw new Error("Local speech worker shut down");
+              resolve({
+                stream: Readable.from([workerBytesToBuffer(result.audio)]),
+                format: result.format,
+              });
+            } catch (error) {
+              await owned.shutdown();
+              reject(signal?.aborted ? signal.reason : error);
+            } finally {
+              signal?.removeEventListener("abort", abort);
+            }
+          })();
+          this.activeTts = { client: owned, done };
+          await done;
+          this.activeTts = null;
+        },
+      };
+      this.ttsQueue.push(entry);
+      signal?.addEventListener("abort", cancel, { once: true });
+      this.pumpTts();
     });
-    return {
-      stream: Readable.from([workerBytesToBuffer(result.audio)]),
-      format: result.format,
-    };
+  }
+
+  private pumpTts(): void {
+    if (this.activeTts || this.stopped) return;
+    const entry = this.ttsQueue.shift();
+    if (entry) void entry.run().finally(() => this.pumpTts());
   }
 
   transcribeVoice(audio: Buffer, format: string): Promise<LocalSpeechTranscriptionResult> {
@@ -281,33 +349,48 @@ export class LocalSpeechWorkerClient {
   closeSession(sessionId: string): void {
     this.activeSessionIds.delete(sessionId);
     this.sessionEmitters.delete(sessionId);
+    if (this.stopped || this.workerClosing) return;
     void this.sendRequest({ type: "session.close", sessionId }).catch(() => {
       // Closing is best-effort; the parent already dropped the session.
     });
     this.scheduleIdleShutdownIfReady();
   }
 
-  shutdown(): void {
+  shutdown(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.stopped = true;
+    while (this.ttsQueue.length) this.ttsQueue[0]!.cancel();
     this.clearIdleTimer();
     this.rejectAllPending(new Error("Local speech worker shut down"));
     this.activeSessionIds.clear();
     this.sessionEmitters.clear();
+    const active = this.activeTts;
+    this.closing = Promise.all([this.closeWorker(), active?.client.shutdown(), active?.done]).then(
+      () => undefined,
+    );
+    return this.closing;
+  }
+
+  private closeWorker(): Promise<void> {
+    if (this.workerClosing) return this.workerClosing;
     const worker = this.worker;
     this.worker = null;
     this.workerPid = null;
-    if (worker && !worker.killed) {
-      this.intentionalWorkerCloses.add(worker);
-      try {
-        worker.disconnect();
-      } catch {
-        // ignore
-      }
-      try {
-        worker.kill();
-      } catch {
-        // ignore
-      }
-    }
+    if (!worker) return Promise.resolve();
+    this.intentionalWorkerCloses.add(worker);
+    this.workerClosing = new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      worker.on("close", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      // Do not disconnect first: buffered IPC sends can prevent ChildProcess.close.
+      timer = setTimeout(() => worker.kill("SIGKILL"), WORKER_TERM_GRACE_MS);
+      worker.kill("SIGTERM");
+    }).finally(() => {
+      this.workerClosing = null;
+    });
+    return this.workerClosing;
   }
 
   private sendRequest<T = void>(input: LocalSpeechWorkerRequestInput): Promise<T> {
@@ -352,6 +435,8 @@ export class LocalSpeechWorkerClient {
   }
 
   private ensureWorker(): LocalSpeechWorkerProcess {
+    if (this.stopped) throw new Error("Local speech worker shut down");
+    if (this.workerClosing) throw new Error("Local speech worker is closing");
     if (this.worker && !this.worker.killed && this.worker.connected) {
       return this.worker;
     }
@@ -545,6 +630,7 @@ export class LocalSpeechWorkerClient {
       pending.reject(error);
       this.pendingRequests.delete(requestId);
     }
+    this.inFlightRequests = 0;
   }
 
   private emitSessionError(sessionId: string, error: unknown): void {
@@ -582,7 +668,8 @@ export class LocalSpeechWorkerClient {
     this.clearIdleTimer();
     this.idleTimer = setTimeout(() => {
       if (this.inFlightRequests === 0 && this.activeSessionIds.size === 0) {
-        this.shutdown();
+        this.clearIdleTimer();
+        void this.closeWorker();
       }
     }, this.idleTtlMs);
   }
@@ -596,10 +683,11 @@ export class LocalSpeechWorkerClient {
 }
 
 export class WorkerBackedTextToSpeechProvider implements TextToSpeechProvider {
+  readonly cancellationSettlesResources = true as const;
   constructor(private readonly client: LocalSpeechWorkerClient) {}
 
-  synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
-    return this.client.synthesizeSpeech(text);
+  synthesizeSpeech(text: string, signal?: AbortSignal): Promise<SpeechStreamResult> {
+    return this.client.synthesizeSpeech(text, signal);
   }
 }
 

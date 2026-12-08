@@ -15,6 +15,9 @@ const manager = createTerminalManager();
 const unsubscribeByTerminalId = new Map<string, Array<() => void>>();
 const outputCoalescerByTerminalId = new Map<string, TerminalOutputCoalescer>();
 let ipcClosing = false;
+let stopping = false;
+let shutdownPromise: Promise<void> | null = null;
+const activeRequests = new Set<Promise<void>>();
 
 interface InFlightTerminalCreateRequest {
   requestId: string;
@@ -333,8 +336,58 @@ async function handleRequest(message: TerminalWorkerRequest): Promise<void> {
   }
 }
 
+function shutdown(): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+  stopping = true;
+  const nativeStop = manager.shutdown().then(
+    () => null,
+    (error: unknown) => error,
+  );
+  shutdownPromise = (async () => {
+    await Promise.allSettled(Array.from(activeRequests));
+    const error = await nativeStop;
+    for (const terminalId of Array.from(unsubscribeByTerminalId.keys())) {
+      clearTerminalSubscriptions(terminalId);
+    }
+    if (error) throw error;
+  })();
+  return shutdownPromise;
+}
+
 process.on("message", (message: TerminalWorkerRequest) => {
-  void handleRequest(message).catch((error: unknown) => {
+  if (message.type === "shutdown") {
+    void shutdown().then(
+      () => {
+        if (!process.connected || !process.send) return undefined;
+        process.send({ type: "response", requestId: message.requestId, ok: true }, (error) => {
+          if (error) process.exitCode = 1;
+          ipcClosing = true;
+          // Parent must observe remote IPC EOF, not locally disconnect before close.
+          if (process.connected) process.disconnect();
+        });
+        return undefined;
+      },
+      (error: unknown) => {
+        sendToParent({
+          type: "response",
+          requestId: message.requestId,
+          ok: false,
+          error: terminalWorkerErrorMessage(error),
+        });
+      },
+    );
+    return;
+  }
+  if (stopping) {
+    sendToParent({
+      type: "response",
+      requestId: message.requestId,
+      ok: false,
+      error: "Terminal worker is shutting down",
+    });
+    return;
+  }
+  const request = handleRequest(message).catch((error: unknown) => {
     sendToParent({
       type: "response",
       requestId: message.requestId,
@@ -342,9 +395,14 @@ process.on("message", (message: TerminalWorkerRequest) => {
       error: terminalWorkerErrorMessage(error),
     });
   });
+  activeRequests.add(request);
+  void request.then(() => activeRequests.delete(request));
 });
 
 process.once("disconnect", () => {
   ipcClosing = true;
-  manager.killAll();
+  void shutdown().catch((error: unknown) => {
+    console.error("Terminal worker shutdown failed:", error);
+    process.exitCode = 1;
+  });
 });

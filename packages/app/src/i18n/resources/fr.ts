@@ -1949,6 +1949,8 @@ export const fr: TranslationResources = {
       diagnostics: "Diagnostic",
       about: "À propos",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "Éditeur",
@@ -1978,6 +1980,9 @@ export const fr: TranslationResources = {
       workspaces: "Workspaces",
       providers: "Fournisseurs",
       usage: "Utilisation",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "Terminals",
       plugins: "Plugins",
       host: "Aperçu",

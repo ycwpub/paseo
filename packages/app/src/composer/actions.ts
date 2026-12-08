@@ -64,6 +64,8 @@ export interface ComposerSendClient {
       activeTurnBehavior?: ActiveTurnBehavior;
       images: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
+      selectedMcpServerIds?: string[];
+      selectedSkillIds?: string[];
     },
   ) => Promise<void>;
   uploadFile: (input: { fileName: string; mimeType: string; bytes: Uint8Array }) => Promise<{
@@ -192,6 +194,13 @@ export interface DispatchComposerAgentMessageInput {
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
   activeTurnId?: string;
+  // Reuse an existing stable submission id (e.g. the original queued message id)
+  // instead of generating a fresh one, so queue dispatch never silently changes ids.
+  clientMessageId?: string;
+  // Frozen MCP/Skill resource selections, threaded through to actual dispatch so
+  // queued-input resource ids reach the daemon (not only the local model).
+  selectedMcpServerIds?: string[];
+  selectedSkillIds?: string[];
 }
 
 export async function dispatchComposerAgentMessage(
@@ -200,7 +209,7 @@ export async function dispatchComposerAgentMessage(
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
-  const clientMessageId = generateMessageId();
+  const clientMessageId = input.clientMessageId ?? generateMessageId();
   const userMessage = createUserMessage({
     clientMessageId,
     text: input.text,
@@ -219,6 +228,10 @@ export async function dispatchComposerAgentMessage(
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       images: imagesData ?? [],
       attachments: wirePayload.attachments,
+      ...(input.selectedMcpServerIds !== undefined
+        ? { selectedMcpServerIds: input.selectedMcpServerIds }
+        : {}),
+      ...(input.selectedSkillIds !== undefined ? { selectedSkillIds: input.selectedSkillIds } : {}),
     });
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {

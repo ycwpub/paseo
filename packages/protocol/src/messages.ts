@@ -1021,7 +1021,7 @@ const AgentActiveTurnPayloadSchema = z.object({
   startedAt: z.string().nullable(),
 });
 
-import { AgentWaitStateSchema } from "./agent-wait-state.js";
+import { AgentWaitStateSchema, AgentRunLivenessSchema } from "./agent-wait-state.js";
 export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   provider: AgentProviderSchema,
@@ -1037,6 +1037,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   status: AgentStatusSchema,
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   waitState: AgentWaitStateSchema.nullable().optional(),
+  runLiveness: AgentRunLivenessSchema.nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),
@@ -3610,6 +3611,25 @@ export const ServerInfoStatusPayloadSchema = z
     features: z
       .object({
         cliToolCatalog: z.boolean().optional(),
+        usageAnalytics: z.boolean().optional(),
+        // Absence means history-only usage support, never a fabricated live boundary.
+        usageLiveAlerts: z.boolean().optional(),
+        // COMPAT(modelApiStatus): added in v0.7.0-beta.1; absence means the host has
+        // no model-api runtime to report (read-only status RPC unavailable).
+        modelApi: z.boolean().optional(),
+        // COMPAT(executionProfile): added in v0.7.0-beta.1; absence means the host has
+        // no execution-profile runtime (save/restore RPC unavailable).
+        executionProfile: z.boolean().optional(),
+        // COMPAT(externalSession): added in v0.7.0-beta.1; absence means the host has
+        // no external-session runtime (discover/attach/send/detach RPC unavailable).
+        externalSession: z.boolean().optional(),
+        runLiveness: z.boolean().optional(),
+        // COMPAT(confirmedRecovery): added in v0.7, remove after 2027-06-03 once host floor >= v0.7.
+        confirmedRecovery: z.boolean().optional(),
+        // COMPAT(daemonQueuedInput): added in v0.7, remove after 2027-06-03 once
+        // host floor >= v0.7. When present, the daemon owns queued-input delivery
+        // and the App must not auto-drain or re-send those inputs locally.
+        daemonQueuedInput: z.boolean().optional(),
         agentWaitState: z.boolean().optional(),
         linuxHelperInstall: z.boolean().optional(),
         macSeatbeltNetworkIsolation: z.boolean().optional(),
@@ -3798,9 +3818,18 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(larkChannel): added in v0.1.108, remove gate after 2027-01-13.
         larkChannel: z.boolean().optional(),
+        larkVoiceSummaries: z.boolean().optional(),
+        // COMPAT(wecomChannel): 企业微信（aibot）渠道配置 RPC；旧 daemon 无法解析。
+        wecomChannel: z.boolean().optional(),
         // COMPAT(larkReminders): added on 2026-08-18. Older daemons do not
         // understand the reminder RPCs, so clients must gate the management UI.
         larkReminders: z.boolean().optional(),
+        // COMPAT(larkAnswerEvaluations): 回答评价 RPC 查询；旧 daemon 无法解析。
+        larkAnswerEvaluations: z.boolean().optional(),
+        // COMPAT(larkHandoffs): 转人工账本 RPC 查询；旧 daemon 无法解析。
+        larkHandoffs: z.boolean().optional(),
+        // COMPAT(larkLanes): 按人独立会话 lane 查询/设置 RPC；旧 daemon 无法解析。
+        larkLanes: z.boolean().optional(),
         // COMPAT(larkSubstituteModes): added in v0.7.0, remove gate after 2027-09-04.
         larkSubstituteModes: z.boolean().optional(),
         // COMPAT(larkSubstituteTasks): added in v0.7.0, remove gate after 2027-09-07.

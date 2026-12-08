@@ -198,4 +198,14 @@ describe("Lark lane admission", () => {
       "policy limit",
     );
   });
+
+  it("round-trips a top-level (no-topic) binding with an empty threadId through reload", async () => {
+    const filePath = lanePath();
+    const first = new LarkLaneService({ filePath });
+    first.setPolicy("bot-a", "chat-a", "shared", "isolated");
+    await first.admit(admitInput(human("u1"), ""));
+    // Reload from disk: an empty threadId (top-level chat message) must not fail validation.
+    const reloaded = new LarkLaneService({ filePath });
+    expect(reloaded.listBindings("bot-a", "chat-a")[0]?.threadId).toBe("");
+  });
 });

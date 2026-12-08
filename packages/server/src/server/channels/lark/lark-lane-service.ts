@@ -97,7 +97,9 @@ const BindingSchema = z.object({
   channel: z.literal(CHANNEL),
   botId: z.string().min(1),
   chatId: z.string().min(1),
-  threadId: z.string().min(1),
+  // threadId is "" for a top-level chat message with no topic thread; only the
+  // key's other segments require a non-empty value.
+  threadId: z.string(),
   principalKey: z.string().min(1),
   policy: z.enum(["shared", "per-person"]),
   policyEpoch: z.number().int().positive(),

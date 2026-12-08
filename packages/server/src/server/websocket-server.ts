@@ -1872,8 +1872,8 @@ export class VoiceAssistantWebSocketServer {
       (ws) =>
         this.ensureOutboundCapacity(ws, 0) &&
         (message.type !== "session" ||
-          (this.sessions.get(ws)?.session.delivery.permits(ws, message.message) !== false &&
-            (!readiness || this.sessions.get(ws)?.session.isUsageSourceReady(ws) !== false))),
+          ((!readiness || this.sessions.get(ws)?.session.isUsageSourceReady(ws) !== false) &&
+            this.sessions.get(ws)?.session.delivery.permits(ws, message.message) !== false)),
     );
     if (writableSockets.length === 0) {
       return;
@@ -2764,8 +2764,7 @@ export class VoiceAssistantWebSocketServer {
       this.sessions.set(ws, existing);
       identity.sessionId = existing.session.getSessionId();
       this.connectedClientsNotifier.notify();
-      this.sendHelloResponse(ws, existing, message);
-      this.activateUsageSourceAndSendReady(ws, existing, () =>
+      this.activateUsageSourceAndSendReady(ws, existing, message, () =>
         this.sendDirectConnectionOffer(ws, identity, clientId),
       );
       baseLogger.info(
@@ -2802,8 +2801,7 @@ export class VoiceAssistantWebSocketServer {
     if (!pluginId) this.externalSessionsByKey.set(sessionKey, connection);
     identity.sessionId = connection.session.getSessionId();
     this.connectedClientsNotifier.notify();
-    this.sendHelloResponse(ws, connection, message);
-    this.activateUsageSourceAndSendReady(ws, connection, () => {
+    this.activateUsageSourceAndSendReady(ws, connection, message, () => {
       if (!pluginId) this.sendDirectConnectionOffer(ws, identity, clientId);
     });
     connection.connectionLogger.info(
@@ -2819,6 +2817,7 @@ export class VoiceAssistantWebSocketServer {
   private activateUsageSourceAndSendReady(
     ws: WebSocketLike,
     connection: SessionConnection,
+    hello: WSHelloMessage,
     onReady: () => void,
   ): void {
     void connection.session
@@ -2829,7 +2828,8 @@ export class VoiceAssistantWebSocketServer {
           ws.readyState === 1 &&
           this.connectionLifecycle !== "stopping"
         ) {
-          this.sendToClient(ws, this.createServerInfoMessage());
+          // 用量初始化完成后才发送首次明文确认，并在确认之后协商帧编码。
+          this.sendHelloResponse(ws, connection, hello);
           onReady();
         }
         return undefined;
@@ -3723,7 +3723,7 @@ export class VoiceAssistantWebSocketServer {
         !canRetainDisconnectedSession({
           acceptingConnections: this.connectionLifecycle === "accepting",
           connection,
-          currentConnection: this.externalSessionsByKey.get(connection.clientId),
+          currentConnection: this.externalSessionsByKey.get(connection.sessionKey),
         })
       ) {
         await this.cleanupConnection(

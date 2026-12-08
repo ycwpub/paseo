@@ -1,5 +1,8 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, test, vi } from "vitest";
+import { WebSocket } from "ws";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { Session } from "../session.js";
 import { VoiceAssistantWebSocketServer } from "../websocket-server.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -35,6 +38,59 @@ function deferred() {
   const promise = new Promise<void>((done) => (resolve = done));
   return { promise, resolve };
 }
+
+test.each([false, true])(
+  "first authenticated readiness is plaintext and preserves the hello permission ceiling (compression=%s)",
+  async (compressed) => {
+    const { daemon } = await launch();
+    const socket = new WebSocket(`ws://127.0.0.1:${daemon.port}/ws`);
+    try {
+      const firstFrame = new Promise<{ data: Buffer; binary: boolean }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("未收到首次握手确认")), 5000);
+        socket.once("message", (data, binary) => {
+          clearTimeout(timer);
+          resolve({ data: Buffer.from(data as Buffer), binary });
+        });
+        socket.once("error", (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+      });
+      await new Promise<void>((resolve, reject) => {
+        socket.once("open", resolve);
+        socket.once("error", reject);
+      });
+      socket.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: `plaintext-readiness-${compressed}`,
+          clientType: "cli",
+          protocolVersion: 1,
+          sessionPermissions: ["workspace.read"],
+          capabilities: {
+            [CLIENT_CAPS.ownedSubscriptions]: true,
+            [CLIENT_CAPS.binaryChunkingV1]: true,
+            ...(compressed ? { [CLIENT_CAPS.frameCodecs]: [createNodeDeflateRawCodec().id] } : {}),
+          },
+        }),
+      );
+      const { data, binary } = await firstFrame;
+      expect(binary).toBe(false);
+      const envelope = JSON.parse(data.toString());
+      expect(envelope).toMatchObject({
+        type: "session",
+        message: {
+          type: "status",
+          payload: { status: "server_info", permissions: ["workspace.read"] },
+        },
+      });
+      expect(envelope.message.payload.serverId).toBe(daemon.daemon.getServerId());
+    } finally {
+      socket.terminate();
+      await daemon.close();
+    }
+  },
+);
 
 test("physical authenticated readiness waits for activation; equal-time commits after it stay live", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 2, 12));

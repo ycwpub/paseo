@@ -80,7 +80,10 @@ async function createHarness(options: { requireApproval?: boolean } = {}) {
     createStub<DaemonConfigStore>({
       onApply: () => () => {},
       onChange: () => () => {},
-      get: () => ({ clientAccess: { requireApproval: options.requireApproval ?? false } }),
+      get: () => ({
+        clientAccess: { requireApproval: options.requireApproval ?? false },
+        externalProxy: { enabled: false },
+      }),
     }),
     null,
     { allowedOrigins: new Set(["*"]) },

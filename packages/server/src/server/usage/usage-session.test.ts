@@ -8,6 +8,7 @@ import type { SessionOptions } from "../session.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import { InvocationLedger } from "./invocation-ledger.js";
 import { UsageSession, USAGE_CLAIM_LIMIT, USAGE_CLAIM_TTL_MS } from "./usage-session.js";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import {
   asAgentManager,
   asAgentStorage,
@@ -18,6 +19,7 @@ import {
   asWorkspaceGitService,
   asDaemonConfigStore,
   createProviderSnapshotManagerStub,
+  createAgentMessageDeliveryStub,
 } from "../test-utils/session-stubs.js";
 import { createStub } from "../test-utils/class-mocks.js";
 
@@ -33,8 +35,10 @@ function client(path: string, ledger: InvocationLedger, scopes = ["*"]) {
   const targeted: Array<{ source: object; message: SessionOutboundMessage }> = [];
   const options: SessionOptions = {
     clientId: "same-client-id",
+    permissions: OWNER_PERMISSIONS,
     paseoHome: path,
     usageLedger: ledger,
+    agentMessages: createAgentMessageDeliveryStub(),
     scopes,
     onMessage: (message) => messages.push(message),
     onMessageToSource: (source, message) => targeted.push({ source, message }),
@@ -377,7 +381,11 @@ it("live source evidence cannot be omitted, borrowed, or caller-selected by time
     requestId: "missing",
     live: true,
   });
-  expect(c.messages.findLast((message) => message.type === "rpc_error")).toMatchObject({
+  expect(
+    [...c.messages, ...c.targeted.map((entry) => entry.message)].findLast(
+      (message) => message.type === "rpc_error",
+    ),
+  ).toMatchObject({
     payload: { requestId: "missing" },
   });
   const denied = client(path, ledger, []);

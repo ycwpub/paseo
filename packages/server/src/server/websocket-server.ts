@@ -2961,6 +2961,7 @@ export class VoiceAssistantWebSocketServer {
         providerShownModels: true,
         uploadedImageAttachments: true,
         cliToolCatalog: true,
+        customScriptTools: true,
         usageAnalytics: getUsageLedger(this) !== undefined,
         usageLiveAlerts: getUsageLedger(this) !== undefined,
         modelApi: getModelApiRuntime(this) !== undefined,

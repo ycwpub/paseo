@@ -892,6 +892,23 @@ model adherence.
 
 ### CLI tool catalog and Git maintenance
 
+Custom Bash/Python tools extend the same Host `tools.json` registry. Settings → Host → Tools
+owns script creation, editing, deletion and saved-version test runs. The add/edit actions open
+separate detail routes; successful save/delete returns to the Host tools list and invalidates only
+that Host's catalog. Definitions include code,
+input/output JSON Schema and timeout. `paseo tool <id> --param value` uses the shared interpreter
+runner locally, while an explicit `--host` before the tool name uses Host inspect/run RPC.
+Tool-name suffix flags belong to the tool; built-in commands and argv registrations remain supported.
+Feature code lives in protocol `tools/custom-script-tools.ts`, server `tools/custom-script-tool-*`,
+and app `screens/settings/tools/script-tool-*`. Integration includes the four `cli_tools`
+inspect/save/delete/run operations, `customScriptTools`, DaemonClient methods, CLI dispatch
+and authorization (`daemon.read` for inspect; `daemon.manage` for mutations and execution).
+UI integration includes the `tools/index`, `tools/new`, `tools/edit/[toolId]` leaves, root stack
+registration, `script-tool` settings view and parent navigation. Creation and edit paths remain
+distinct so a tool named `new` can be edited.
+Verification covers real interpreter processes, physical registry writes, isolated daemon
+WebSocket and remote CLI runs, plus editor component tests.
+
 `paseo tool pull-master <directory> [--remote origin] [--json]` bundles the development host's
 Python repository-maintenance script for reuse by Bash schedules on different hosts. It retains
 master checkout/tracking and ff-only pull behavior, per-repository results, and failure exit codes.

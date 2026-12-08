@@ -6,6 +6,12 @@ import {
   type CustomCliToolDefinition,
 } from "@getpaseo/protocol/tools/cli-tool-catalog";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import {
+  inspectScriptTool,
+  saveScriptTool,
+  deleteScriptTool,
+  runSavedScriptTool,
+} from "./custom-script-tool-store.js";
 
 export async function readCliToolCatalog(paseoHome: string) {
   const configPath = resolve(paseoHome, "tools.json");
@@ -33,9 +39,47 @@ export function dispatchCliToolCatalogMessage(
   paseoHome: string,
   emit: (message: SessionOutboundMessage) => void,
 ): Promise<void> | undefined {
-  if (message.type !== "cli_tools.list.request") return undefined;
-  return listCliTools(paseoHome, message.requestId).then((payload) => {
-    emit({ type: "cli_tools.list.response", payload });
-    return;
-  });
+  switch (message.type) {
+    case "cli_tools.list.request":
+      return listCliTools(paseoHome, message.requestId).then((payload) => {
+        emit({ type: "cli_tools.list.response", payload });
+        return;
+      });
+    case "cli_tools.inspect.request":
+      return inspectScriptTool(paseoHome, message.id).then((result) => {
+        emit({
+          type: "cli_tools.inspect.response",
+          payload: { requestId: message.requestId, ...result },
+        });
+        return;
+      });
+    case "cli_tools.save.request":
+      return saveScriptTool(paseoHome, message.tool, message.expectedVersion).then((result) => {
+        emit({
+          type: "cli_tools.save.response",
+          payload: { requestId: message.requestId, ...result },
+        });
+        return;
+      });
+    case "cli_tools.delete.request":
+      return deleteScriptTool(paseoHome, message.id, message.expectedVersion).then((result) => {
+        emit({
+          type: "cli_tools.delete.response",
+          payload: { requestId: message.requestId, ...result },
+        });
+        return;
+      });
+    case "cli_tools.run.request":
+      return runSavedScriptTool(paseoHome, message.id, message.input, message.cwd).then(
+        (result) => {
+          emit({
+            type: "cli_tools.run.response",
+            payload: { requestId: message.requestId, ...result },
+          });
+          return;
+        },
+      );
+    default:
+      return undefined;
+  }
 }

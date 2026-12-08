@@ -1465,6 +1465,15 @@ function resolveSettingsDetailHeader(input: {
       onBack: callbacks.backFromDetail,
     };
   }
+  if (view.kind === "script-tool") {
+    return {
+      title: t(
+        `settings.host.tools.script.${view.toolId !== undefined ? "editTitle" : "createTitle"}`,
+      ),
+      Icon: Wrench,
+      onBack: callbacks.backFromDetail,
+    };
+  }
   return getResourceDetailHeader(view, callbacks.backFromDetail);
 }
 
@@ -1782,6 +1791,10 @@ function SettingsScreenContent({ view, openAddHostIntent = null }: SettingsScree
   }, [activeHostServerId, isCompactLayout, router, view]);
 
   const handleBackFromDetail = useCallback(() => {
+    if (view.kind === "script-tool") {
+      returnFromSettings(view);
+      return;
+    }
     if (view.kind === "clientHost" || view.kind === "provider") {
       returnFromCoreSettings(view);
       return;

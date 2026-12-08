@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { USAGE_CLI_TOOL } from "./usage-cli-tool.js";
+import { ScriptCliToolDefinitionSchema } from "./custom-script-tools.js";
 
 export const CliToolDescriptorSchema = z.object({
   id: z.string(),
@@ -9,6 +10,7 @@ export const CliToolDescriptorSchema = z.object({
   command: z.string(),
   usage: z.string(),
   requirements: z.array(z.string()),
+  type: z.enum(["bash", "python"]).optional(),
 });
 export type CliToolDescriptor = z.infer<typeof CliToolDescriptorSchema>;
 
@@ -36,7 +38,7 @@ const reservedIds = new Set<string>([
   "help",
   ...BUILTIN_CLI_TOOLS.map((tool) => tool.id),
 ]);
-const CustomCliToolDefinitionSchema = z
+const LegacyCliToolDefinitionSchema = z
   .object({
     id: z
       .string()
@@ -50,8 +52,13 @@ const CustomCliToolDefinitionSchema = z
       .refine((argv) => Boolean(argv[0]?.trim()), "执行程序不能为空"),
     usage: z.string().optional(),
     requirements: z.array(z.string()).default([]),
+    type: z.never().optional(),
   })
   .strict();
+const CustomCliToolDefinitionSchema = z.union([
+  LegacyCliToolDefinitionSchema,
+  ScriptCliToolDefinitionSchema.refine((tool) => !reservedIds.has(tool.id), "工具 ID 已被保留"),
+]);
 export type CustomCliToolDefinition = z.infer<typeof CustomCliToolDefinitionSchema>;
 
 export const CustomCliToolsConfigSchema = z
@@ -83,8 +90,15 @@ export function buildCliToolCatalog(customTools: CustomCliToolDefinition[]): Cli
         description: tool.description,
         source: "custom",
         command: `paseo tool ${tool.id}`,
-        usage: tool.usage ?? `paseo tool ${tool.id} -- <args...>`,
-        requirements: tool.requirements,
+        usage:
+          tool.usage ??
+          (tool.type
+            ? `paseo tool ${tool.id}${Object.keys(tool.inputSchema.properties ?? {})
+                .map((key) => ` --${key} <value>`)
+                .join("")}`
+            : `paseo tool ${tool.id} -- <args...>`),
+        requirements: tool.requirements ?? [tool.type === "python" ? "Python 3" : "Bash"],
+        ...(tool.type ? { type: tool.type } : {}),
       }),
     ),
   ];

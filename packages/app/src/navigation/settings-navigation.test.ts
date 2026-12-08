@@ -134,4 +134,11 @@ describe("returnFromSettings", () => {
     });
     expect(mocks.dismissTo).toHaveBeenLastCalledWith("/settings/hosts/host-1/skills");
   });
+
+  test("returns custom tool creation and editing to the Host tools list", () => {
+    returnFromSettings({ kind: "script-tool", serverId: "host-1" });
+    expect(mocks.dismissTo).toHaveBeenLastCalledWith("/settings/hosts/host-1/tools");
+    returnFromSettings({ kind: "script-tool", serverId: "host-1", toolId: "new" });
+    expect(mocks.dismissTo).toHaveBeenLastCalledWith("/settings/hosts/host-1/tools");
+  });
 });

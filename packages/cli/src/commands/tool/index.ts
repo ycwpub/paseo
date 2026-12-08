@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { Command } from "commander";
 import { BUILTIN_CLI_TOOLS } from "@getpaseo/protocol/tools/cli-tool-catalog";
 import { readCliToolCatalog } from "@getpaseo/server/extensions";
+import {
+  readRemoteCliToolCatalog,
+  runCustomScriptToolCommand,
+} from "./custom-script-tool-command.js";
 import { withOutput, type CommandOptions, type OutputSchema } from "../../output/index.js";
 import { registerUsageTool } from "./usage.js";
 
@@ -12,6 +16,7 @@ type CliToolCatalog = Omit<Awaited<ReturnType<typeof readCliToolCatalog>>, "cust
 
 interface ToolOptions extends CommandOptions {
   home?: string;
+  host?: string;
 }
 
 const catalogSchema: OutputSchema<CliToolCatalog> = {
@@ -60,7 +65,8 @@ interface PullMasterOptions {
 export function createToolCommand(): Command {
   const tool = new Command("tool")
     .description("查看和运行 Paseo 内置及自定义工具")
-    .option("--home <path>", "本地主机 Paseo home（默认 PASEO_HOME 或 ~/.paseo）");
+    .option("--home <path>", "本地主机 Paseo home（默认 PASEO_HOME 或 ~/.paseo）")
+    .option("--host <host>", "所选 Host 的脚本工具（放在工具名之前）");
   registerUsageTool(tool);
   tool
     .command("ls")
@@ -69,9 +75,16 @@ export function createToolCommand(): Command {
     .option("--json", "输出 JSON 目录")
     .action(
       withOutput(async (_options: ToolOptions, command: Command) => {
-        const { customTools: _customTools, ...catalog } = await readCliToolCatalog(
-          toolHome(command),
-        );
+        const options = command.optsWithGlobals<ToolOptions>();
+        let catalog: CliToolCatalog;
+        if (options.host) {
+          catalog = await readRemoteCliToolCatalog(options);
+        } else {
+          const { customTools: _customTools, ...local } = await readCliToolCatalog(
+            toolHome(command),
+          );
+          catalog = local;
+        }
         return { type: "single", data: catalog, schema: catalogSchema };
       }),
     );
@@ -118,6 +131,11 @@ export function createToolCommand(): Command {
     .action(async (_options: ToolOptions, command: Command) => {
       // Commander wildcard args include the unknown command name.
       const [id, ...forwardedArgs] = command.args;
+      const options = command.optsWithGlobals<ToolOptions>();
+      if (options.host) {
+        await runCustomScriptToolCommand(id, forwardedArgs, options);
+        return;
+      }
       const catalog = await readCliToolCatalog(toolHome(command));
       if (catalog.configError) {
         process.stderr.write(`${catalog.configPath}\n${catalog.configError}\n`);
@@ -128,6 +146,10 @@ export function createToolCommand(): Command {
       if (!customTool) {
         process.stderr.write(`未知工具 ${id}；运行 paseo tool ls 查看可用工具。\n`);
         process.exitCode = 2;
+        return;
+      }
+      if (customTool.type) {
+        await runCustomScriptToolCommand(id, forwardedArgs, options, customTool);
         return;
       }
       process.exitCode = await new Promise<number>((resolve) => {

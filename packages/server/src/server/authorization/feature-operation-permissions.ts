@@ -6,6 +6,10 @@ type Requirement = DaemonPermission | readonly DaemonPermission[];
 /** Feature operations use the same permission for a request and its direct response. */
 export const FEATURE_INBOUND_PERMISSION = {
   "cli_tools.list.request": "daemon.read",
+  "cli_tools.inspect.request": "daemon.read",
+  "cli_tools.save.request": "daemon.manage",
+  "cli_tools.delete.request": "daemon.manage",
+  "cli_tools.run.request": "daemon.manage",
   "security.helper.status.request": "daemon.read",
   "security.helper.install.request": "daemon.manage",
   "security.helper.subscribe.request": "daemon.read",

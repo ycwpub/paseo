@@ -28,6 +28,7 @@ import {
 import { HostResourceSyncPage } from "@/screens/settings/shared/host-resource-sync-page";
 import { HOST_RESOURCE_SYNC_PAGE_TITLES } from "@/screens/settings/shared/host-resource-sync-model";
 import { PluginPage, type PluginPageSubject } from "@/plugins/gallery/plugin-page";
+import { ScriptToolSettingsPage } from "@/screens/settings/tools/script-tool-settings-page";
 
 export interface SettingsDetailHeader {
   title: string;
@@ -133,6 +134,10 @@ export function renderNestedSettingsContent(
     case "skill":
       return (
         <HostSkillEditorPage serverId={view.serverId} skillId={view.skillId} onDone={onDone} />
+      );
+    case "script-tool":
+      return (
+        <ScriptToolSettingsPage serverId={view.serverId} toolId={view.toolId} onDone={onDone} />
       );
     default:
       return undefined;

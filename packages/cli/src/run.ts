@@ -1,6 +1,7 @@
 import { renderErrorAsync, toCommandError, defaultOutputOptions } from "./output/render-async.js";
 import { createCliForArgv, KNOWN_CLI_COMMANDS } from "./cli.js";
 import { classifyInvocation } from "./classify.js";
+import { BUILTIN_CLI_TOOLS } from "@getpaseo/protocol/tools/cli-tool-catalog";
 
 export interface RunCliOptions {
   cwd?: string;
@@ -30,7 +31,31 @@ export function createCliParseArgv(input: {
   } else if (isOnboardRootFlag) {
     cliArgv = ["onboard", ...invocation.argv];
   }
-  return [...nodeArgv, ...cliArgv];
+  return [...nodeArgv, ...protectCustomToolArguments(cliArgv)];
+}
+
+// Stop Commander parsing at a custom tool name. Its schema owns all later flags.
+function protectCustomToolArguments(argv: string[]): string[] {
+  const valueOptions = new Set(["-o", "--format", "--host", "--home"]);
+  let toolCommand = false;
+  for (let index = 0; index < argv.length; index++) {
+    const token = argv[index]!;
+    if (token === "--" || token === "help") return argv;
+    if (valueOptions.has(token)) {
+      index++;
+      continue;
+    }
+    if (token.startsWith("-")) continue;
+    if (!toolCommand) {
+      if (token !== "tool") return argv;
+      toolCommand = true;
+      continue;
+    }
+    if (["ls", "list", ...BUILTIN_CLI_TOOLS.map((entry) => entry.id)].includes(token)) return argv;
+    if (argv[index + 1] === "--") return argv;
+    return [...argv.slice(0, index + 1), "--", ...argv.slice(index + 1)];
+  }
+  return argv;
 }
 
 // The program that started the CLI can close its end of stdout before the output

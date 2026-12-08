@@ -20,9 +20,27 @@ const state = vi.hoisted(() => ({
   refresh: vi.fn(),
 }));
 const copy = vi.hoisted(() => vi.fn());
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("expo-router", () => ({ router: navigation }));
+const runtime = vi.hoisted(() => ({
+  supported: false,
+  connected: true,
+  client: {
+    inspectCliTool: vi.fn(),
+    saveCliTool: vi.fn(),
+    deleteCliTool: vi.fn(),
+    runCliTool: vi.fn(),
+  },
+}));
 
 vi.mock("./use-tool-catalog", () => ({ useToolCatalog: () => state }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copy }));
+vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => runtime.supported }));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => runtime.client,
+  useHostRuntimeIsConnected: () => runtime.connected,
+}));
+vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: vi.fn() }));
 
 const tools: CliToolDescriptor[] = [
   {
@@ -56,10 +74,53 @@ beforeEach(() => {
   });
   copy.mockReset().mockResolvedValue(undefined);
   state.refresh.mockReset();
+  navigation.push.mockReset();
+  runtime.supported = false;
+  runtime.connected = true;
 });
 afterEach(cleanup);
 
 describe("ToolCatalogPage", () => {
+  it("opens a separate new-tool page on the selected Host", () => {
+    runtime.supported = true;
+    render(<ToolCatalogPage serverId="host-a" />);
+    fireEvent.click(screen.getByRole("button", { name: "Add custom tool" }));
+    expect(navigation.push).toHaveBeenCalledWith("/settings/hosts/host-a/tools/new");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("script-tool-code")).toBeNull();
+  });
+
+  it("opens script editing on a separate page while leaving legacy tools read-only", () => {
+    runtime.supported = true;
+    state.tools = [...tools, { ...tools[1], id: "script", name: "Script", type: "python" }];
+    render(<ToolCatalogPage serverId="host-a" />);
+    expect(screen.queryByRole("button", { name: "Edit Print summary" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Script" }));
+    expect(navigation.push).toHaveBeenCalledWith("/settings/hosts/host-a/tools/edit/script");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("disables navigation when disconnected and targets the new Host after switching", () => {
+    runtime.supported = true;
+    const view = render(<ToolCatalogPage serverId="host-a" />);
+    runtime.connected = false;
+    view.rerender(<ToolCatalogPage serverId="host-a" />);
+    expect(
+      screen.getByRole("button", { name: "Add custom tool" }).getAttribute("aria-disabled"),
+    ).toBe("true");
+    runtime.connected = true;
+    view.rerender(<ToolCatalogPage serverId="host-b" />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add custom tool" }));
+    expect(navigation.push).toHaveBeenCalledWith("/settings/hosts/host-b/tools/new");
+  });
+
+  it("hides new actions on old hosts even for script descriptors", () => {
+    state.tools = [{ ...tools[1], type: "bash" }];
+    render(<ToolCatalogPage serverId="host-a" />);
+    expect(screen.queryByRole("button", { name: /^(add|edit|run|delete)/i })).toBeNull();
+  });
+
   it("reports when the clipboard declines a write", async () => {
     copy.mockResolvedValue(false);
     render(<ToolCatalogPage serverId="host-a" />);

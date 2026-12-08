@@ -4055,6 +4055,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "agent.background_work.update",
   "terminal_attention_required",
   "plugin.notification",
+  // COMPAT(miniappContacts): subscribe only when server_info.features.miniappContacts.
+  "channel.miniapp.directory.changed",
   "status.server_info",
   "status.daemon_config_changed",
   "status.plugin_catalog_changed",
@@ -5166,6 +5168,8 @@ export const ServerInfoStatusPayloadSchema = z
         larkVoiceSummaries: z.boolean().optional(),
         // COMPAT(wecomChannel): 企业微信（aibot）渠道配置 RPC；旧 daemon 无法解析。
         wecomChannel: z.boolean().optional(),
+        // COMPAT(miniappContacts): added 2026-12-08; old hosts cannot parse directory RPCs.
+        miniappContacts: z.boolean().optional(),
         // COMPAT(larkReminders): added on 2026-08-18. Older daemons do not
         // understand the reminder RPCs, so clients must gate the management UI.
         larkReminders: z.boolean().optional(),

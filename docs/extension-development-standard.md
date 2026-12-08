@@ -205,6 +205,12 @@ be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360,
 as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
 All pre-commit checks remain enabled.
 
+The channel transport and miniapp contact integration repays two existing test paths by moving
+the branch-only scope restrictions and injected MCP capability cases into
+`authorization/index.capability-regressions.test.ts` and
+`agent/provider-snapshot-manager.mcp-capability-regressions.test.ts`. Their upstream test files
+remain unchanged; the two repaid paths offset the secure transport import/export fix.
+
 - Put most business implementation, state, tests, and documentation for a branch feature in new
   feature-owned files.
 - Keep upstream-owned files as stable, auditable thin imports, exports, route entries,
@@ -254,6 +260,25 @@ Disconnected or replaced clients cannot publish late authorization results. Pend
 authorization URLs and consumed Lark OAuth callbacks survive reconnects so the same flow can
 finish on the current connection. Ownership lives in `use-host-authorization-connection.ts`
 and the existing bytedcli/Lark authorization monitors, with focused reconnect regressions.
+
+### Miniapp contacts
+
+The Channels “通讯录” card includes an independent “小程序联系人” entry beside Feishu
+contacts. It works without a configured bot and maintains names and AppIDs with search,
+editing, ten-row pagination, selection and confirmed deletion. AppIDs are trimmed, remain
+case-sensitive strings and must be unique; editing preserves the record ID.
+
+Feature-owned protocol, RPC client, daemon store/session and app modules use
+`channel.miniapp.directory.*`. The optional `miniappContacts` capability gates old Hosts.
+Private atomic storage at `$PASEO_HOME/channels/miniapp-contacts.json` serializes writes and
+persists revisioned snapshots. Clients use an owned event subscription before reading the
+snapshot, so desktop and Android connections to the same Host share updates. Unsubscribed
+legacy clients receive no new directory events.
+
+Verification: focused store, session, authorization, protocol, client and app tests; real
+WebSocket clients with daemon restart; Chromium management flow including synchronization,
+search, pagination, deletion, reload and a 390px viewport. This implementation does not update
+previously built or installed Android packages.
 
 ### Lark bot and task navigation
 
@@ -535,7 +560,7 @@ Hooks and configurable lifecycle Hooks must use the same serializer.
 ### Lark group message processors
 
 The Channels page provides independent group-message processors. They use the selected bot's
-real-time events and compensating scans over bot-joined groups, ignore bot-authored messages,
+real-time events and compensating scans over bot-joined groups, accept explicitly whitelisted bots,
 deduplicate by processor and message, apply static include/exclude filters before Agent creation,
 and only create/reply in a Lark topic after the Agent returns a non-skip answer. Processors retain
 their own task list, manual scan range, pause, retry, delete, failure stage, and error details.
@@ -543,6 +568,9 @@ The editor selects a Provider/model and an optional Assistant or Team, then bind
 Project or creates a directoryless Project named after the processor; failed saves roll back that
 new Project. Group scan and context-read failures are persisted as failed tasks instead of being
 left only in logs.
+Scan, live, and retry paths request full user-card content before matching, retaining
+sender names and the original bot/user authority. Card bodies replace upgrade placeholders in
+both normalized text and saved raw content; details are fetched with bounded concurrency.
 Listener, scan, and retry Agents and newly created workspaces are foreground by default, so the
 selected Project shows them without background discovery. Existing workspace visibility and
 historical background Agent flags remain unchanged.

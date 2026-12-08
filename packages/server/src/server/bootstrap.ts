@@ -365,6 +365,7 @@ import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { LarkChannelStore } from "./channels/lark/lark-channel-store.js";
 import { withLarkAgentBotSessions } from "./channels/lark/lark-agent-bot-binding.js";
 import { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
+import { MiniappContactStore } from "./channels/miniapp/miniapp-contact-store.js";
 import { OfficialLarkChannelClientAdapter } from "./channels/lark/lark-client-adapter.js";
 import { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { hasLarkTaskWorkspaceResources } from "./channels/lark/lark-task-workspace-resources.js";
@@ -2380,6 +2381,18 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     logger,
   });
+  const miniappContactStore = await MiniappContactStore.open({
+    paseoHome: config.paseoHome,
+    logger,
+  });
+  miniappContactStore.onChanged((directory) => {
+    wsServer?.broadcast(
+      wrapSessionMessage({
+        type: "channel.miniapp.directory.changed",
+        payload: { directory },
+      }),
+    );
+  });
   const bambooBotCredentialStore = new BambooBotCredentialStore(config.paseoHome);
   const bambooBotCredentialResolver = new BambooBotCredentialResolver(
     larkChannelStore,
@@ -3426,6 +3439,7 @@ async function assemblePaseoDaemon({
               config.pushNotifications,
               tunnelManager,
               agentMessageQueueStore,
+              miniappContactStore,
             );
             unregisterUsageLedger = registerUsageLedger(wsServer, invocationUsage.ledger);
             if (config.modelApi && modelApiService) {

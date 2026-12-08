@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -121,10 +121,12 @@ export function LarkContactDirectoryEntry({
   bots,
   directory,
   onOpen,
+  additionalEntry,
 }: {
   bots: LarkChannelBotStatus[];
   directory: LarkDirectory | null;
   onOpen: () => void;
+  additionalEntry?: ReactNode;
 }) {
   const configuredAppIds = useMemo(
     () => new Set(bots.map((bot) => bot.appId).filter((appId): appId is string => Boolean(appId))),
@@ -152,6 +154,7 @@ export function LarkContactDirectoryEntry({
             管理
           </Button>
         </View>
+        {additionalEntry}
       </View>
     </SettingsSection>
   );

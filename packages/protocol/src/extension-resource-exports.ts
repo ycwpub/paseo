@@ -200,6 +200,8 @@ export * from "./channel/lark/voice-summary-rpc-schemas.js";
 export * from "./channel/lark/handoff-rpc-schemas.js";
 export * from "./channel/lark/lane-rpc-schemas.js";
 export * from "./channel/wecom/wecom-rpc-schemas.js";
+export * from "./channel/miniapp/types.js";
+export * from "./channel/miniapp/rpc-schemas.js";
 export {
   LarkSubstituteAudienceConversationRuleSchema,
   LarkSubstituteAudienceRuleGroupSchema,

@@ -291,6 +291,11 @@ import {
   WecomChannelSession,
 } from "./channels/wecom/wecom-channel-session.js";
 import type { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
+import type { MiniappContactStore } from "./channels/miniapp/miniapp-contact-store.js";
+import {
+  isMiniappContactRequest,
+  MiniappContactSession,
+} from "./channels/miniapp/miniapp-contact-session.js";
 import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { AssistantSession } from "./assistants/assistant-session.js";
 import type { AssistantStore } from "./assistants/assistant-store.js";
@@ -789,6 +794,7 @@ export interface SessionOptions {
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   larkChannelService?: LarkChannelService | null;
   wecomChannelStore?: WecomChannelStore | null;
+  miniappContactStore?: MiniappContactStore | null;
   assistantStore?: AssistantStore | null;
   memoryService?: PaseoMemoryService | null;
   cloudDocumentCacheService?: CloudDocumentCacheService | null;
@@ -1129,6 +1135,7 @@ export class Session {
   private readonly larkChannelSession: LarkChannelSession | null;
   private readonly larkChannelService: LarkChannelService | null;
   private readonly wecomChannelSession: WecomChannelSession | null;
+  private readonly miniappContactSession: MiniappContactSession | null;
   private readonly assistantSession: AssistantSession | null;
   private readonly memorySession: MemorySession | null;
   private readonly cloudDocumentCacheSession: CloudDocumentCacheSession | null;
@@ -1214,6 +1221,7 @@ export class Session {
       getWebSocketRuntimeMetrics,
       larkChannelService,
       wecomChannelStore,
+      miniappContactStore,
       assistantStore,
       memoryService,
       cloudDocumentCacheService,
@@ -1665,6 +1673,13 @@ export class Session {
             emit: (msg) => this.emit(msg),
           },
           store: wecomChannelStore,
+          logger: this.sessionLogger,
+        })
+      : null;
+    this.miniappContactSession = miniappContactStore
+      ? new MiniappContactSession({
+          host: { emit: (msg) => this.emit(msg) },
+          store: miniappContactStore,
           logger: this.sessionLogger,
         })
       : null;
@@ -4528,6 +4543,9 @@ export class Session {
   }
 
   private dispatchChannelMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (isMiniappContactRequest(msg)) {
+      return this.miniappContactSession?.handleRequest(msg);
+    }
     if (isLarkChannelSessionRequest(msg)) {
       return this.larkChannelSession?.handleRequest(msg);
     }
@@ -11921,6 +11939,7 @@ function statusEventCategory(
 
 function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubscription | null {
   switch (message.type) {
+    case "channel.miniapp.directory.changed":
     case "project.update":
     case "providers_snapshot_update":
     case "agent_attention_required":
@@ -11962,6 +11981,8 @@ function legacyWantsEvent(
     // Old apps parse outbound messages strictly and do not know this type.
     case "agent.background_work.update":
     case "plugin.notification":
+    // Miniapp directory snapshots belong only to clients requesting this feature.
+    case "channel.miniapp.directory.changed":
     // Older apps poll usage instead; this event only reaches sources that ask for it.
     case "status.usage_report_changed":
       return false;

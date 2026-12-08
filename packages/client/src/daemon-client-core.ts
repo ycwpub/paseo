@@ -1,4 +1,5 @@
 import type {
+  MiniappContactInput,
   Team,
   TeamCreateInput,
   TeamUpdateInput,
@@ -10285,6 +10286,19 @@ export class DaemonClientCore {
     options: CreateLarkDirectoryUserOptions,
   ): Promise<LarkDirectoryCreateUserPayload> {
     return this.resourceRpc.createLarkDirectoryUser(options);
+  }
+
+  listMiniappContacts(options?: { requestId?: string }) {
+    return this.resourceRpc.listMiniappContacts(options);
+  }
+  createMiniappContact(input: MiniappContactInput) {
+    return this.resourceRpc.createMiniappContact(input);
+  }
+  updateMiniappContact(id: string, input: MiniappContactInput) {
+    return this.resourceRpc.updateMiniappContact(id, input);
+  }
+  deleteMiniappContacts(ids: string[]) {
+    return this.resourceRpc.deleteMiniappContacts(ids);
   }
 
   async deleteLarkDirectoryUsers(

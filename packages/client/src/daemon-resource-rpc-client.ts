@@ -1,4 +1,5 @@
 import type {
+  MiniappContactInput,
   McpServer,
   McpServerCreateInput,
   McpServerUpdateInput,
@@ -96,6 +97,10 @@ import {
   type ListLarkVoiceSummariesOptions,
   type LarkVoiceSummaryRequestOptions,
 } from "./lark-voice-summary-rpc-client.js";
+import {
+  MiniappContactRpcClient,
+  type MiniappContactRequestOptions,
+} from "./miniapp-contact-rpc-client.js";
 
 type ResponsePayload<TType extends SessionOutboundMessage["type"]> =
   Extract<SessionOutboundMessage, { type: TType }> extends { payload: infer TPayload }
@@ -116,6 +121,19 @@ export type FeatureRpcRequest = (params: {
 
 export class DaemonResourceRpcClient {
   constructor(private readonly sendRequest: FeatureRpcRequest) {}
+
+  listMiniappContacts(options?: MiniappContactRequestOptions) {
+    return new MiniappContactRpcClient(this.sendRequest).list(options);
+  }
+  createMiniappContact(input: MiniappContactInput) {
+    return new MiniappContactRpcClient(this.sendRequest).create(input);
+  }
+  updateMiniappContact(id: string, input: MiniappContactInput) {
+    return new MiniappContactRpcClient(this.sendRequest).update(id, input);
+  }
+  deleteMiniappContacts(ids: string[]) {
+    return new MiniappContactRpcClient(this.sendRequest).deleteMany(ids);
+  }
 
   listLarkVoiceSummaries(options?: ListLarkVoiceSummariesOptions) {
     return new LarkVoiceSummaryRpcClient(this.sendRequest).list(options);

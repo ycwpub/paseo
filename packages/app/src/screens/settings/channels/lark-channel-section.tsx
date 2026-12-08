@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { Linking, Text, View } from "react-native";
 import * as QRCode from "qrcode";
 import { SvgXml } from "react-native-svg";
@@ -150,12 +157,14 @@ const foregroundIconMapping = (theme: Theme) => ({ color: theme.colors.foregroun
 interface LarkChannelSectionProps {
   serverId: string;
   onDetailNavigationChange?: (navigation: LarkChannelDetailNavigation | null) => void;
+  directoryEntry?: ReactNode;
 }
 
 interface LarkChannelLoadedContentProps {
   serverId: string;
   channel: UseLarkChannelResult;
   onDetailNavigationChange?: (navigation: LarkChannelDetailNavigation | null) => void;
+  directoryEntry?: ReactNode;
 }
 
 interface StatusCardProps {
@@ -1373,6 +1382,7 @@ function LarkChannelLoadedContent({
   serverId,
   channel,
   onDetailNavigationChange,
+  directoryEntry,
 }: LarkChannelLoadedContentProps) {
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
@@ -1952,6 +1962,7 @@ function LarkChannelLoadedContent({
           bots={botStatuses}
           directory={directory}
           onOpen={handleOpenDirectory}
+          additionalEntry={directoryEntry}
         />
         <LarkSubstituteModeSection
           serverId={serverId}
@@ -2175,19 +2186,55 @@ function LarkChannelLoadedContent({
 export function LarkChannelSection({
   serverId,
   onDetailNavigationChange,
+  directoryEntry,
 }: LarkChannelSectionProps) {
   const supportsLark = useHostFeature(serverId, "larkChannel");
   const channel = useLarkChannel(serverId, { enabled: supportsLark });
 
-  if (!supportsLark) return <UpgradeRequiredCard />;
-  if (channel.isLoading) return <LoadingCard />;
-  if (channel.error && !channel.status) return <ErrorCard message={channel.error.message} />;
+  if (!supportsLark)
+    return (
+      <LarkChannelUnavailableContent directoryEntry={directoryEntry}>
+        <UpgradeRequiredCard />
+      </LarkChannelUnavailableContent>
+    );
+  if (channel.isLoading)
+    return (
+      <LarkChannelUnavailableContent directoryEntry={directoryEntry}>
+        <LoadingCard />
+      </LarkChannelUnavailableContent>
+    );
+  if (channel.error && !channel.status)
+    return (
+      <LarkChannelUnavailableContent directoryEntry={directoryEntry}>
+        <ErrorCard message={channel.error.message} />
+      </LarkChannelUnavailableContent>
+    );
   return (
     <LarkChannelLoadedContent
       serverId={serverId}
       channel={channel}
       onDetailNavigationChange={onDetailNavigationChange}
+      directoryEntry={directoryEntry}
     />
+  );
+}
+
+function LarkChannelUnavailableContent({
+  children,
+  directoryEntry,
+}: {
+  children: ReactNode;
+  directoryEntry?: ReactNode;
+}) {
+  return (
+    <>
+      {children}
+      {directoryEntry ? (
+        <SettingsSection title="通讯录">
+          <View style={settingsStyles.card}>{directoryEntry}</View>
+        </SettingsSection>
+      ) : null}
+    </>
   );
 }
 

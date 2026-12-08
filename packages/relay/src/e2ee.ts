@@ -1,4 +1,5 @@
 export {
+  maxSecuredPlaintextByteLength,
   openClientSecureChannel,
   openDaemonSecureChannel,
   PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE,

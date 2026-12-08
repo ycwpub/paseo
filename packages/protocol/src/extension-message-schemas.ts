@@ -1,4 +1,8 @@
 import {
+  MiniappDirectoryRequestSchemas,
+  MiniappDirectoryResponseSchemas,
+} from "./channel/miniapp/rpc-schemas.js";
+import {
   PluginAppActionSubmitRequestSchema,
   PluginAppActionSubmitResponseSchema,
   PluginAppConfigureRequestSchema,
@@ -443,6 +447,7 @@ export const ExtensionSessionInboundSchemas = [
   LarkSubstituteReplyRequestSchema,
   WecomChannelGetConfigRequestSchema,
   WecomChannelSetConfigRequestSchema,
+  ...MiniappDirectoryRequestSchemas,
   LarkSubstituteTaskListRequestSchema,
   LarkSubstituteTaskScanRequestSchema,
   LarkSubstituteTaskPauseRequestSchema,
@@ -601,6 +606,7 @@ export const ExtensionSessionOutboundSchemas = [
   LarkSubstituteReplyResponseSchema,
   WecomChannelGetConfigResponseSchema,
   WecomChannelSetConfigResponseSchema,
+  ...MiniappDirectoryResponseSchemas,
   LarkSubstituteTaskListResponseSchema,
   LarkSubstituteTaskScanResponseSchema,
   LarkSubstituteTaskPauseResponseSchema,

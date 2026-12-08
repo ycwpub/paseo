@@ -72,6 +72,73 @@ function adapter() {
 afterEach(() => vi.useRealTimers());
 
 describe("Official adapter transport and callback wiring", () => {
+  it.each(["bot", "user"] as const)(
+    "loads full scanned cards with the same %s identity and preserves the sender name",
+    async (identity) => {
+      const sender = {
+        id: "cli_alarm",
+        id_type: "app_id",
+        sender_type: "app",
+        sender_name: "为中国交易与广告",
+      };
+      const card = {
+        message_id: "om-alarm",
+        chat_id: "oc-1",
+        msg_type: "interactive",
+        create_time: "1796734469000",
+        sender,
+        body: { content: JSON.stringify({ text: "请升级至最新版本客户端，以查看内容" }) },
+      };
+      const ordinary = {
+        message_id: "om-text",
+        msg_type: "text",
+        body: { content: '{"text":"ordinary message"}' },
+      };
+      const content = JSON.stringify({
+        title: "【SLA-CRITICAL】GetAccountBusinessInfo",
+        elements: [{ tag: "markdown", content: "值班人 yuanchangwang.allen" }],
+      });
+      sdk.request
+        .mockResolvedValueOnce({ code: 0, data: { items: [card, ordinary] } })
+        .mockResolvedValueOnce({
+          code: 0,
+          data: { items: [{ message_id: "om-alarm", body: { content } }] },
+        });
+      const client = adapter();
+      const messages =
+        identity === "user"
+          ? await client.listChatMessagesAsUser(config, "oc-1", {}, "user-token")
+          : await client.listChatMessages(config, "oc-1");
+
+      expect(messages).toEqual([{ ...card, body: { content } }, ordinary]);
+      expect(sdk.request).toHaveBeenCalledTimes(2);
+      expect(sdk.request.mock.calls[1]![0]).toMatchObject({
+        method: "GET",
+        url: "/open-apis/im/v1/messages/om-alarm",
+        params: { card_msg_content_type: "user_card_content" },
+      });
+      expect(
+        sdk.request.mock.calls.every(
+          (call) => call[1]?.userAccessToken === (identity === "user" ? "user-token" : undefined),
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it("keeps a scanned card when its full-content read fails", async () => {
+    const card = {
+      message_id: "om-alarm",
+      msg_type: "interactive",
+      body: { content: '{"title":"original readable card"}' },
+    };
+    sdk.request
+      .mockResolvedValueOnce({ code: 0, data: { items: [card] } })
+      .mockRejectedValueOnce(new Error("permission denied"));
+
+    expect(await adapter().listChatMessages(config, "oc-1")).toEqual([card]);
+    expect(sdk.request).toHaveBeenCalledTimes(2);
+  });
+
   it("recovers user source-message reads without changing their authorization", async () => {
     vi.useFakeTimers();
     const source = { message_id: "om-user", chat_id: "oc-1" };

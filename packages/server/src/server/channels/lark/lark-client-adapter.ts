@@ -240,6 +240,7 @@ function assertSuccess(result: { code?: number; msg?: string }): void {
 
 const LARK_MESSAGE_LIST_MAX_PAGE_SIZE = 50;
 const LARK_PRIVATE_MESSAGE_DETAIL_CONCURRENCY = 8;
+const LARK_CARD_DETAIL_CONCURRENCY = 4;
 
 function wantsAllMessages(pageSize: number): boolean {
   return pageSize <= 0 || !Number.isFinite(pageSize);
@@ -999,10 +1000,53 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
         requestOptions,
       );
       assertSuccess(result);
-      items.push(...messageListItems(result));
+      const page = await mapLarkRequestsWithConcurrency(
+        messageListItems(result).map((message, index) => ({ message, index })),
+        LARK_CARD_DETAIL_CONCURRENCY,
+        async ({ message, index }) => ({
+          index,
+          message: await this.readFullCardMessage(client, message, requestOptions),
+        }),
+      );
+      items.push(
+        ...page.values.sort((left, right) => left.index - right.index).map((item) => item.message),
+      );
       pageToken = result.data?.page_token;
       if (!unlimited && items.length >= pageSize) break;
     } while (pageToken);
     return unlimited ? items : items.slice(0, pageSize);
+  }
+
+  private async readFullCardMessage(
+    client: lark.Client,
+    value: unknown,
+    requestOptions?: unknown,
+  ): Promise<unknown> {
+    const message = asRecord(value);
+    const messageId = recordString(message, "message_id");
+    if (recordString(message, "msg_type") !== "interactive" || !messageId) return value;
+    try {
+      // List responses can contain only a client-upgrade placeholder. Keep the
+      // listing's sender metadata and use the same bot/user authority for details.
+      const result = await larkGet(
+        client,
+        `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
+        { card_msg_content_type: "user_card_content" },
+        requestOptions,
+      );
+      assertSuccess(result);
+      const full = messageListItems(result)
+        .map(asRecord)
+        .find((item) => recordString(item, "message_id") === messageId);
+      const body = asRecord(full?.body);
+      if (!recordString(body, "content")) return value;
+      return { ...message, body: { ...asRecord(message?.body), ...body } };
+    } catch (error) {
+      this.logger.warn(
+        { err: describeLarkError(error), messageId },
+        "Failed to read full Lark card content",
+      );
+      return value;
+    }
   }
 }

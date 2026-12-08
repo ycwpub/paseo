@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { useRouter } from "expo-router";
@@ -19,6 +19,11 @@ import {
   type LarkChannelDetailNavigation,
 } from "./channels/lark-channel-section";
 import { WecomChannelSection } from "./channels/wecom-channel-section";
+import { useMiniappContacts } from "@/data/use-miniapp-contacts";
+import {
+  MiniappContactDirectoryEntry,
+  MiniappContactDirectoryPage,
+} from "./channels/miniapp-contacts-section";
 import { McpEditorPage, McpSection } from "./mcp/mcp-section";
 import { MemorySection } from "./memory/memory-section";
 import { MemorySettingsPage } from "./memory/memory-settings-page";
@@ -295,15 +300,38 @@ function HostChannelsContent({
 }) {
   const [larkNavigation, setLarkNavigation] = useState<LarkChannelDetailNavigation | null>(null);
   const [wecomNavigation, setWecomNavigation] = useState<LarkChannelDetailNavigation | null>(null);
-  const navigation = wecomNavigation ?? larkNavigation;
+  const miniappContacts = useMiniappContacts(serverId);
+  const [miniappScope, setMiniappScope] = useState<string | null>(null);
+  const miniappOpen = miniappScope === miniappContacts.scopeKey;
+  const openMiniapp = useCallback(
+    () => setMiniappScope(miniappContacts.scopeKey),
+    [miniappContacts.scopeKey],
+  );
+  const closeMiniapp = useCallback(() => setMiniappScope(null), []);
+  const directoryEntry = useMemo(
+    () => <MiniappContactDirectoryEntry contacts={miniappContacts} onOpen={openMiniapp} />,
+    [miniappContacts, openMiniapp],
+  );
+  useEffect(() => {
+    setMiniappScope(null);
+  }, [miniappContacts.scopeKey]);
+  const navigation = useMemo(() => {
+    if (miniappOpen) return { title: "小程序联系人", onBack: closeMiniapp };
+    return wecomNavigation ?? larkNavigation;
+  }, [closeMiniapp, larkNavigation, miniappOpen, wecomNavigation]);
   useEffect(() => {
     onDetailNavigationChange?.(navigation);
     return () => onDetailNavigationChange?.(null);
   }, [navigation, onDetailNavigationChange]);
+  if (miniappOpen) return <MiniappContactDirectoryPage contacts={miniappContacts} />;
   return (
     <>
       {!wecomNavigation && (
-        <LarkChannelSection serverId={serverId} onDetailNavigationChange={setLarkNavigation} />
+        <LarkChannelSection
+          serverId={serverId}
+          onDetailNavigationChange={setLarkNavigation}
+          directoryEntry={directoryEntry}
+        />
       )}
       {!larkNavigation && (
         <WecomChannelSection serverId={serverId} onDetailNavigationChange={setWecomNavigation} />

@@ -27,6 +27,9 @@ describe("feature operation permissions", () => {
 
   it.each([
     "channel.lark.configure.request",
+    "channel.miniapp.directory.create.request",
+    "channel.miniapp.directory.update.request",
+    "channel.miniapp.directory.delete.request",
     "channel.lark.substitute.reply.request",
     "daemon.client_access.approve.request",
     "resource_sync.local.apply.request",
@@ -38,6 +41,15 @@ describe("feature operation permissions", () => {
   });
 
   it("keeps sharing under workspace authority and client approval under daemon authority", () => {
+    expect(requiredPermissionForInbound("channel.miniapp.directory.list.request")).toBe(
+      "daemon.read",
+    );
+    expect(
+      requiredPermissionForOutbound({
+        type: "channel.miniapp.directory.changed",
+        payload: { directory: { contacts: [], revision: 0 } },
+      }),
+    ).toBe("daemon.read");
     expect(requiredPermissionForInbound("agent.share.create.request")).toBe("workspace.write");
     expect(requiredPermissionForInbound("daemon.client_access.list.request")).toBe("daemon.manage");
     expect(

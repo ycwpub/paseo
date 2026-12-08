@@ -11,7 +11,8 @@ import { asInternals } from "../../test-utils/class-mocks.js";
 import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
-import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
+import type { LarkChannelClientAdapter, LarkMessageGetOptions } from "./lark-client-adapter.js";
+import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import { LarkChannelService } from "./lark-channel-service.js";
 import { LarkChannelStore } from "./lark-channel-store.js";
 import { LarkDirectoryService } from "./lark-directory-service.js";
@@ -2432,6 +2433,121 @@ describe("LarkChannelService", () => {
       return { promise, release };
     }
 
+    test.each(["complete", "missing"] as const)(
+      "processes a live alarm card with %s metadata using its full body and bot name",
+      async (metadata) => {
+        const fullContent = JSON.stringify({
+          title: "【SLA-CRITICAL】GetAccountBusinessInfo",
+          elements: [
+            {
+              tag: "markdown",
+              content:
+                "值班人 <at id=yuanchangwang.allen@bytedance.com></at>\n" +
+                "[告警详情](https://example.com/argos/alarm/detail/event/123)",
+            },
+          ],
+        });
+        const processor = await createProcessor({
+          audienceAllowRuleGroups: [
+            {
+              id: "alarm-bot",
+              conversationRules: [{ id: "chat", type: "group", chatId: "oc_1" }],
+              userRules: [{ id: "name", type: "bot_name", name: "为中国交易与广告" }],
+            },
+          ],
+          messageAllowlist: [{ id: "sla", type: "contains", value: "【SLA-" }],
+          messageDenylist: [
+            { id: "duty", type: "regex", pattern: "^(?![\\s\\S]*yuanchangwang\\.allen)[\\s\\S]*$" },
+          ],
+          replyPrompt: "排查 {{alarm_url}}\n{{message_text}}\n{{message}}",
+          promptVariables: [
+            { name: "alarm_url", type: "regex", pattern: "\\[告警详情\\]\\(([^)]+)\\)" },
+          ],
+        });
+        async function readAlarmCard(
+          _config: StoredLarkChannelConfig,
+          id: string,
+          options?: LarkMessageGetOptions,
+        ) {
+          return {
+            message_id: id,
+            chat_id: "oc_1",
+            msg_type: "interactive",
+            body: {
+              content: options?.userCardContent
+                ? fullContent
+                : '{"text":"请升级至最新版本客户端，以查看内容"}',
+            },
+          };
+        }
+        vi.mocked(harness.adapter.getMessage).mockImplementation(readAlarmCard);
+
+        await harness.service.handleIncomingEvent(
+          harness.botId,
+          incoming({
+            messageType: "interactive",
+            senderType: "app",
+            senderAppId: "cli_alarm",
+            displayName: "为中国交易与广告",
+            text: "[image]\n请升级至最新版本客户端，以查看内容",
+            rawMessage: {
+              message_id: "om_alignment",
+              content: '{"text":"请升级至最新版本客户端，以查看内容"}',
+            },
+            ...(metadata === "complete" ? { threadId: "omt_alarm", rootMessageId: "om_root" } : {}),
+          }),
+        );
+        await advanceProcessorTimers(0);
+
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+          expect.objectContaining({
+            status: "running",
+            source: "listener",
+            senderName: "为中国交易与广告",
+            senderAppId: "cli_alarm",
+            content: expect.stringContaining("【SLA-CRITICAL】GetAccountBusinessInfo"),
+            rawMessage: expect.objectContaining({
+              content: fullContent,
+              body: { content: fullContent },
+            }),
+          }),
+        ]);
+        const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1];
+        expect(prompt).toContain("https://example.com/argos/alarm/detail/event/123");
+        expect(prompt).not.toContain("请升级至最新版本客户端");
+      },
+    );
+
+    test("retains a readable live card when the full-content request fails", async () => {
+      const processor = await createProcessor({ replyPrompt: "{{message_text}}\n{{message}}" });
+      const rawMessage = {
+        message_id: "om_alignment",
+        content: '{"title":"Readable alarm card"}',
+      };
+      vi.mocked(harness.adapter.getMessage).mockRejectedValue(new Error("permission denied"));
+
+      await harness.service.handleIncomingEvent(
+        harness.botId,
+        incoming({
+          messageType: "interactive",
+          text: "Readable alarm card",
+          rawMessage,
+        }),
+      );
+      await advanceProcessorTimers(0);
+
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+        expect.objectContaining({
+          status: "running",
+          content: "Readable alarm card",
+          rawMessage,
+        }),
+      ]);
+      expect(vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1]).toContain(
+        "Readable alarm card",
+      );
+    });
+
     async function verifyProcessorShutdown() {
       const processor = await createProcessor();
       const createAgent = vi.mocked(harness.createAgent).getMockImplementation()!;
@@ -2741,7 +2857,9 @@ describe("LarkChannelService", () => {
       ).toEqual([failed.id]);
       await advanceProcessorTimers(0);
 
-      expect(harness.adapter.getMessage).toHaveBeenCalledWith(expect.anything(), failed.messageId);
+      expect(harness.adapter.getMessage).toHaveBeenCalledWith(expect.anything(), failed.messageId, {
+        userCardContent: true,
+      });
       expect(harness.createAgent).toHaveBeenCalledTimes(1);
       expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
       const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1];
@@ -2755,6 +2873,75 @@ describe("LarkChannelService", () => {
         expect.objectContaining({ id: failed.id, status: "running", agentId: "agent-created" }),
       ]);
     });
+
+    test.each(["missing", "updated"] as const)(
+      "retries a failed card task with the complete source body and %s sender name",
+      async (name) => {
+        const processor = await createProcessor({
+          replyPrompt: "{{unknown_retry_variable}}",
+          audienceAllowRuleGroups: [
+            {
+              id: "allow-senders",
+              conversationRules: [{ id: "group", type: "all_groups" }],
+              userRules: [
+                { id: "original-bot", type: "bot_name", name: "告警机器人" },
+                { id: "updated-bot", type: "bot_name", name: "新版告警机器人" },
+              ],
+            },
+          ],
+        });
+        await harness.service.handleIncomingEvent(
+          harness.botId,
+          incoming({
+            senderType: "app",
+            senderAppId: "cli_alarm",
+            displayName: "告警机器人",
+          }),
+        );
+        await advanceProcessorTimers(0);
+        const failed = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
+        expect(failed.status).toBe("failed");
+        await harness.service.updateGroupMessageProcessor(processor.id, {
+          ...processor,
+          replyPrompt: "{{message_text}}\n{{message}}",
+        });
+        const fullContent = '{"title":"【SLA-CRITICAL】Retry alarm","elements":[]}';
+        async function readRetryCard(
+          _config: StoredLarkChannelConfig,
+          messageId: string,
+          options?: LarkMessageGetOptions,
+        ) {
+          return {
+            message_id: messageId,
+            chat_id: failed.chatId,
+            msg_type: "interactive",
+            sender: {
+              id: "cli_alarm",
+              id_type: "app_id",
+              sender_type: "app",
+              ...(name === "updated" ? { name: "新版告警机器人" } : {}),
+            },
+            body: {
+              content: options?.userCardContent
+                ? fullContent
+                : '{"text":"请升级至最新版本客户端，以查看内容"}',
+            },
+          };
+        }
+        vi.mocked(harness.adapter.getMessage).mockImplementation(readRetryCard);
+
+        await harness.service.retryGroupMessageProcessorTasks(processor.id, [failed.id]);
+        await advanceProcessorTimers(0);
+
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+          expect.objectContaining({ id: failed.id, status: "running" }),
+        ]);
+        const prompt = vi.mocked(harness.agentManager.streamAgent).mock.calls[0]![1];
+        expect(prompt).toContain("【SLA-CRITICAL】Retry alarm");
+        expect(prompt).not.toContain("请升级至最新版本客户端");
+        expect(prompt).toContain(name === "updated" ? "新版告警机器人" : "告警机器人");
+      },
+    );
 
     test("rejects a failed task after rebinding the processor before reading the original message", async () => {
       const processor = await createProcessor({

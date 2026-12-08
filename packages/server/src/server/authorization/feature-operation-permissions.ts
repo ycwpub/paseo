@@ -28,6 +28,10 @@ export const FEATURE_INBOUND_PERMISSION = {
   "memory.get_sync_snapshot.request": "daemon.read",
   "memory.merge_sync_snapshot.request": "daemon.manage",
   "channel.lark.get_status.request": "daemon.read",
+  "channel.miniapp.directory.list.request": "daemon.read",
+  "channel.miniapp.directory.create.request": "daemon.manage",
+  "channel.miniapp.directory.update.request": "daemon.manage",
+  "channel.miniapp.directory.delete.request": "daemon.manage",
   "channel.lark.queue.mutate.request": "daemon.manage",
   "channel.lark.apply_bot.request": "daemon.manage",
   "channel.lark.get_bot_application.request": "daemon.read",
@@ -170,6 +174,7 @@ export const FEATURE_OUTBOUND_PERMISSION = Object.fromEntries(
 export const FEATURE_CHANGE_PERMISSION = {
   "assistant.changed": "daemon.read",
   "channel.lark.status_changed": "daemon.read",
+  "channel.miniapp.directory.changed": "daemon.read",
   "channel.lark.reminder.changed": "daemon.read",
   "channel.lark.substitute.changed": "daemon.read",
   "channel.lark.group_processor.changed": "daemon.read",

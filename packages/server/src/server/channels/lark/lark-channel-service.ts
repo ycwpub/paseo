@@ -149,6 +149,7 @@ import {
   resolveLarkMergedForwardMessage,
 } from "./lark-merged-forward-message.js";
 import { readLarkChatHistoryWithIdentityFallback } from "./lark-chat-history-reader.js";
+import { enrichLarkFullCardEvent } from "./lark-full-card-event.js";
 import { archiveAgentCommand } from "../../agent/lifecycle-command.js";
 import { LarkGroupMessageProcessorStore } from "./lark-group-message-processor-store.js";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
@@ -3081,9 +3082,15 @@ export class LarkChannelService {
       configuredBotId: processor.botId,
       bot: this.store.getBot(task.botId),
     });
-    const rawMessage = await this.adapter.getMessage(bot.config, task.messageId);
+    const rawMessage = await this.adapter.getMessage(bot.config, task.messageId, {
+      userCardContent: true,
+    });
     const event = normalizeLarkApiMessage(rawMessage, task.chatId);
     if (!event) throw new Error("无法读取原始飞书群消息");
+    // Detail responses can omit the name returned by message.list or the live event.
+    if (event.displayName === "Lark user" && task.senderName) {
+      event.displayName = task.senderName;
+    }
     if (isLarkBotAuthoredMessage(event)) {
       const receivingBot = this.store.getBot(processor.botId);
       if (receivingBot) {
@@ -4681,7 +4688,9 @@ export class LarkChannelService {
   ): Promise<NormalizedLarkMessageEvent> {
     // Search and recovery already loaded the source body using user OAuth.
     if (event.eventId.startsWith("user-mention:")) return event;
+    const interactive = event.messageType === "interactive";
     if (
+      !interactive &&
       event.chatType &&
       event.threadId &&
       event.rootMessageId &&
@@ -4691,8 +4700,12 @@ export class LarkChannelService {
       return event;
     }
     try {
-      const message = await this.adapter.getMessage(config, event.messageId);
-      const enriched = enrichLarkMessageEventFromApiMessage(event, message);
+      const message = interactive
+        ? await this.adapter.getMessage(config, event.messageId, { userCardContent: true })
+        : await this.adapter.getMessage(config, event.messageId);
+      const enriched = interactive
+        ? enrichLarkFullCardEvent(event, message)
+        : enrichLarkMessageEventFromApiMessage(event, message);
       if (
         enriched.threadId !== event.threadId ||
         enriched.rootMessageId !== event.rootMessageId ||

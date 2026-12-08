@@ -15,6 +15,53 @@ export interface InvalidWorkflowRun {
   error: unknown;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeHistoricalSteps(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  return value.map((step: unknown) => {
+    if (!isRecord(step)) return step;
+    if (step.type === "for") {
+      return {
+        ...step,
+        ...(step.mode === "items" ? { mode: "array" } : {}),
+        steps: normalizeHistoricalSteps(step.steps),
+      };
+    }
+    if (step.type === "switch") {
+      return {
+        ...step,
+        cases: Array.isArray(step.cases)
+          ? step.cases.map((branch: unknown) =>
+              isRecord(branch)
+                ? { ...branch, steps: normalizeHistoricalSteps(branch.steps) }
+                : branch,
+            )
+          : step.cases,
+        ...(step.defaultSteps !== undefined
+          ? { defaultSteps: normalizeHistoricalSteps(step.defaultSteps) }
+          : {}),
+      };
+    }
+    return step;
+  });
+}
+
+function normalizeHistoricalRun(value: unknown): unknown {
+  if (!isRecord(value) || !isRecord(value.scriptSnapshot)) return value;
+  const snapshot = { ...value.scriptSnapshot };
+  // 仅在历史读取边界兼容已移除的格式。原始文件保持不变，新运行仍使用严格校验；
+  // 服务启动时会将未完成的历史运行标记为失败，不会执行这个规范化后的快照。
+  if (snapshot.version === 2) {
+    snapshot.version = 1;
+    delete snapshot.inputContract;
+  }
+  snapshot.steps = normalizeHistoricalSteps(snapshot.steps);
+  return { ...value, scriptSnapshot: snapshot };
+}
+
 export class WorkflowRunStore {
   private readonly mutations = new Map<string, Promise<unknown>>();
   private readonly reportedInvalidFiles = new Set<string>();
@@ -96,7 +143,7 @@ export class WorkflowRunStore {
   private async readRun(path: string): Promise<WorkflowRun | null> {
     try {
       const content = await readFile(path, "utf8");
-      const parsed = WorkflowRunSchema.safeParse(JSON.parse(content));
+      const parsed = WorkflowRunSchema.safeParse(normalizeHistoricalRun(JSON.parse(content)));
       if (parsed.success) {
         this.reportedInvalidFiles.delete(path);
         return parsed.data;

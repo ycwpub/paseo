@@ -1,3 +1,5 @@
+import { i18n } from "@/i18n/i18next";
+
 function isSameLocalDay(a: Date, b: Date): boolean {
   return (
     a.getFullYear() === b.getFullYear() &&
@@ -10,12 +12,13 @@ let cachedActionTimeFormatter: Intl.DateTimeFormat | null = null;
 
 function getActionTimeFormatter(): Intl.DateTimeFormat {
   if (cachedActionTimeFormatter) return cachedActionTimeFormatter;
-  const resolved = new Intl.DateTimeFormat(undefined, {
+  const locale = i18n.resolvedLanguage ?? i18n.language ?? "zh-CN";
+  const resolved = new Intl.DateTimeFormat(locale, {
     hour: "numeric",
     minute: "2-digit",
     second: "2-digit",
   }).resolvedOptions();
-  cachedActionTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  cachedActionTimeFormatter = new Intl.DateTimeFormat(locale, {
     hour: "numeric",
     minute: "2-digit",
     second: "2-digit",

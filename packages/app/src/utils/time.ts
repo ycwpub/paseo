@@ -1,3 +1,5 @@
+import { i18n } from "@/i18n/i18next";
+
 /**
  * How often a relative label can change, which is all a caller needs to know to keep it honest.
  * `static` means it never will again.
@@ -111,17 +113,18 @@ function isSameLocalDay(a: Date, b: Date): boolean {
   );
 }
 
-// Cached Intl formatter. Explicitly carrying `hourCycle` from the resolved
-// options is what makes the runtime respect the user's OS-level 12h/24h
-// preference rather than the locale's default cycle.
+// Cached Intl formatter. Follow the app's active language (i18n) instead of the
+// runtime's default locale, so a Chinese app shows 24h "18:25" rather than en-US
+// 12h "6:25 PM".
 let cachedTimeFormatter: Intl.DateTimeFormat | null = null;
 function getTimeFormatter(): Intl.DateTimeFormat {
   if (cachedTimeFormatter) return cachedTimeFormatter;
-  const resolved = new Intl.DateTimeFormat(undefined, {
+  const locale = i18n.resolvedLanguage ?? i18n.language ?? "zh-CN";
+  const resolved = new Intl.DateTimeFormat(locale, {
     hour: "numeric",
     minute: "2-digit",
   }).resolvedOptions();
-  cachedTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  cachedTimeFormatter = new Intl.DateTimeFormat(locale, {
     hour: "numeric",
     minute: "2-digit",
     hourCycle: resolved.hourCycle,

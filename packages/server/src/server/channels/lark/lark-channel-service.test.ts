@@ -1198,7 +1198,6 @@ describe("LarkChannelService", () => {
       name: "Checkpoint processor",
       enabled: true,
       botId: h.botId,
-      source: { kinds: ["human"], senderIds: [] },
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
@@ -2233,7 +2232,6 @@ describe("LarkChannelService", () => {
       name: "研发群自动答疑",
       enabled: true,
       botId: harness.botId,
-      source: { kinds: ["human"], senderIds: [] },
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
@@ -2287,7 +2285,6 @@ describe("LarkChannelService", () => {
       name: "研发群自动答疑",
       enabled: true,
       botId: harness.botId,
-      source: { kinds: ["human"], senderIds: [] },
       realtime: { enabled: true, delaySeconds: 0 },
       scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
       context: { previousMessageCount: 0, followingMessageCount: 0 },
@@ -2674,24 +2671,66 @@ describe("LarkChannelService", () => {
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
     });
 
-    test("does not enqueue the current bot even with an all-bots whitelist", async () => {
-      const processor = await createProcessor({
-        audienceAllowRuleGroups: [
-          {
-            id: "allow",
-            conversationRules: [{ id: "groups", type: "all_groups" }],
-            userRules: [{ id: "all-bots", type: "all_bots" }],
+    test.each(["bot", "app"] as const)(
+      "does not enqueue the current bot as %s even with an all-bots whitelist",
+      async (senderType) => {
+        const processor = await createProcessor({
+          audienceAllowRuleGroups: [
+            {
+              id: "allow",
+              conversationRules: [{ id: "groups", type: "all_groups" }],
+              userRules: [{ id: "all-bots", type: "all_bots" }],
+            },
+          ],
+        });
+        await harness.service.handleIncomingEvent(
+          harness.botId,
+          incoming({ senderType, senderAppId: "cli_test", openId: "ou_bot" }),
+        );
+        await advanceProcessorTimers(0);
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
+        expect(harness.createAgent).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each([
+      { senderType: "bot", id: "ou_bot", idType: "open_id" },
+      { senderType: "app", id: "cli_test", idType: "app_id" },
+    ])(
+      "does not scan the current bot as $senderType with an all-senders whitelist",
+      async ({ senderType, id, idType }) => {
+        const processor = await createProcessor({
+          enabled: false,
+          scan: {
+            enabled: true,
+            intervalMinutes: 1,
+            lookbackMinutes: 60,
+            excludeRecentMinutes: 10,
           },
-        ],
-      });
-      await harness.service.handleIncomingEvent(
-        harness.botId,
-        incoming({ senderType: "bot", senderAppId: "cli_test", openId: "ou_bot" }),
-      );
-      await advanceProcessorTimers(0);
-      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
-      expect(harness.createAgent).not.toHaveBeenCalled();
-    });
+          audienceAllowRuleGroups: [
+            {
+              id: "allow",
+              conversationRules: [{ id: "groups", type: "all_groups" }],
+              userRules: [{ id: "all-senders", type: "all" }],
+            },
+          ],
+        });
+        await startScanning([processor.id]);
+        vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+          { groupId: "group", chatId: "oc_1", name: "研发群" },
+        ]);
+        vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue([
+          {
+            ...apiMessage("scan-self"),
+            sender: { id, id_type: idType, sender_type: senderType, name: "Current bot" },
+          },
+        ]);
+        await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+        await advanceProcessorTimers(0);
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([]);
+        expect(harness.createAgent).not.toHaveBeenCalled();
+      },
+    );
 
     test("renders listener raw payload and text once in both prompt fields", async () => {
       const rawMessage = {

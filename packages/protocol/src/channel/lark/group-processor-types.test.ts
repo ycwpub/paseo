@@ -81,7 +81,7 @@ describe("Lark group message processor types", () => {
     ).toThrow();
   });
 
-  test("defaults source policy to human only with no sender ids", () => {
+  test("creates configuration without a separate sender source policy", () => {
     const processor = LarkGroupMessageProcessorCreateInputSchema.parse({
       name: "研发群自动答疑",
       enabled: true,
@@ -95,15 +95,21 @@ describe("Lark group message processor types", () => {
       },
     });
 
-    expect(processor.source).toEqual({ kinds: ["human"], senderIds: [] });
+    expect(processor).not.toHaveProperty("source");
   });
 
-  test("accepts explicit sender kinds and sender ids", () => {
+  test("configures sender scope through audience rules", () => {
     const processor = LarkGroupMessageProcessorCreateInputSchema.parse({
       name: "报警机器人监听",
       enabled: true,
       botId: "bot-1",
-      source: { kinds: ["bot", "app"], senderIds: ["cli_argos"] },
+      audienceAllowRuleGroups: [
+        {
+          id: "argos",
+          conversationRules: [{ id: "groups", type: "all_groups" }],
+          userRules: [{ id: "bot", type: "bot_app_id", appId: "cli_argos" }],
+        },
+      ],
       replyPrompt: "回答问题",
       target: {
         kind: "workspace",
@@ -113,25 +119,10 @@ describe("Lark group message processor types", () => {
       },
     });
 
-    expect(processor.source).toEqual({ kinds: ["bot", "app"], senderIds: ["cli_argos"] });
-  });
-
-  test("rejects an empty sender-kind set", () => {
-    expect(() =>
-      LarkGroupMessageProcessorCreateInputSchema.parse({
-        name: "报警机器人监听",
-        enabled: true,
-        botId: "bot-1",
-        source: { kinds: [], senderIds: [] },
-        replyPrompt: "回答问题",
-        target: {
-          kind: "workspace",
-          cwd: "/tmp/project",
-          workspaceId: null,
-          projectId: null,
-        },
-      }),
-    ).toThrow();
+    expect(processor.audienceAllowRuleGroups?.[0]?.userRules).toEqual([
+      { id: "bot", type: "bot_app_id", appId: "cli_argos" },
+    ]);
+    expect(processor).not.toHaveProperty("source");
   });
 
   test("parses ai, regex, and python message rules", () => {

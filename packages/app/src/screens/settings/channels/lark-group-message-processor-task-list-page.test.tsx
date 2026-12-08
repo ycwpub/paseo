@@ -137,7 +137,6 @@ const processor = {
   },
   context: { previousMessageCount: 10, followingMessageCount: 10 },
   replyPrompt: "处理群消息",
-  source: { kinds: ["human"], senderIds: [] },
   autoArchiveAgent: true,
   target: { kind: "workspace", cwd: null, workspaceId: null },
   createdAt: "2026-12-04T10:00:00.000Z",

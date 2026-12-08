@@ -246,7 +246,7 @@ export function LarkGroupMessageProcessorRulesFields(props: RulesFieldsProps) {
   return (
     <View style={styles.section}>
       <Text style={settingsStyles.rowHint}>
-        仅处理机器人已加入群中符合消息来源和过滤规则的消息，不处理私聊或机器人自身消息。
+        发送者范围统一由用户/群黑白名单控制，仅处理机器人已加入群中符合过滤规则的消息，始终排除私聊和当前机器人自身消息。
       </Text>
       {AUDIENCE_FIELDS.map((copy) => (
         <AudienceListField key={copy.field} copy={copy} props={props} />

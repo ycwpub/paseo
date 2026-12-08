@@ -18,6 +18,24 @@ const PLUGIN_VIEW = {
   screenId: "display",
 } as const;
 const PROFILE_VIEW = { kind: "host", serverId: "host", section: "agents" } as const;
+const PROFILE_VIEWS = [PROFILE_VIEW, { ...PROFILE_VIEW, section: "agent-profiles" }] as const;
+const HOST_ALIAS_CASES = [
+  {
+    view: { kind: "host", serverId: "host", section: "daemon" },
+    canonical: "host",
+    titleKey: "settings.hostSections.host",
+  },
+  {
+    view: { kind: "host", serverId: "host", section: "agent-profiles" },
+    canonical: "agents",
+    titleKey: "settings.hostSections.agents",
+  },
+  {
+    view: { kind: "host", serverId: "host", section: "pair-device" },
+    canonical: "devices",
+    titleKey: "devices.title",
+  },
+] as const;
 const PLUGIN_INDEX_VIEW = { ...PLUGIN_VIEW, screenId: undefined };
 const MISSING_SCREEN_VIEW = { ...PLUGIN_VIEW, screenId: "missing" };
 
@@ -46,6 +64,7 @@ vi.mock("lucide-react-native", async (importOriginal) => {
     Webhook: actual.Settings,
     FolderGit2: actual.Settings,
     Bell: actual.Settings,
+    SlidersHorizontal: actual.Settings,
   };
 });
 vi.mock("@/constants/layout", async (importOriginal) => ({
@@ -60,7 +79,7 @@ vi.mock("@/hooks/use-settings", () => ({
   parseTerminalScrollbackLines: vi.fn(),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHosts: () => [],
+  useHosts: () => [{ serverId: "host", label: "Test host", connections: [] }],
   useHostRuntimeIsConnected: () => pluginState.connected,
   useHostRuntimeClient: () => ({}),
 }));
@@ -83,6 +102,7 @@ vi.mock("@/desktop/updates/use-desktop-app-updater", () => ({
   useDesktopAppUpdater: () => ({}),
 }));
 vi.mock("@/components/hosts/host-picker", () => ({ HostPicker: () => null }));
+vi.mock("@/components/host-status-dot", () => ({ HostStatusDot: () => null }));
 vi.mock("@/components/pair-device-section", () => ({ PairDeviceSection: () => null }));
 vi.mock("@/screens/settings/appearance/appearance-section", () => ({
   AppearanceSection: () => null,
@@ -144,6 +164,7 @@ vi.mock("@/screens/settings/shared/host-resource-sync-page", () => ({
 }));
 vi.mock("@/screens/settings/host-page", () => ({
   HostAgentsPage: ({ serverId }: { serverId: string }) => <AgentProfilesPage serverId={serverId} />,
+  HostSettingsPage: () => null,
 }));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: vi.fn() }) }));
 vi.mock("@/hooks/use-providers-snapshot", () => ({
@@ -284,32 +305,57 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("SettingsScreen 在 1440→580→1440 保留真实 Profile 编辑会话和未保存草稿", () => {
-  const view = render(<SettingsTestRoot view={PROFILE_VIEW} />);
-  const detailPane = view.getByTestId("settings-detail-pane");
-  expect(view.queryByTestId("settings-sidebar")).not.toBeNull();
-  fireEvent.click(view.getByTestId("agent-profiles-add-button"));
-  const originalInput = view.getByLabelText("profile-draft-name");
-  fireEvent.change(originalInput, { target: { value: "unsaved resize draft" } });
-  expect(view.getByTestId("profile-dirty").textContent).toBe("true");
-  expect(view.getByTestId("profile-chrome-corners").textContent).toBe("top-right");
-  layout.width = 580;
-  view.rerender(<SettingsTestRoot view={PROFILE_VIEW} />);
-  expect(view.getByRole("dialog")).not.toBeNull();
-  expect(view.getByTestId("settings-detail-pane")).toBe(detailPane);
-  expect(view.queryByTestId("settings-sidebar")).toBeNull();
-  expect(view.getByTestId("profile-chrome-corners").textContent).toBe("both");
-  expect(view.getByLabelText("profile-draft-name")).toBe(originalInput);
-  expect((originalInput as HTMLInputElement).value).toBe("unsaved resize draft");
-  expect(view.getByTestId("profile-dirty").textContent).toBe("true");
-  layout.width = 1440;
-  view.rerender(<SettingsTestRoot view={PROFILE_VIEW} />);
-  expect(view.getByLabelText("profile-draft-name")).toBe(originalInput);
-  expect(view.getByTestId("profile-dirty").textContent).toBe("true");
-  expect(view.getByTestId("settings-detail-pane")).toBe(detailPane);
-  expect(view.queryByTestId("settings-sidebar")).not.toBeNull();
-  expect(view.getByTestId("profile-chrome-corners").textContent).toBe("top-right");
-});
+it.each(HOST_ALIAS_CASES)(
+  "selects one canonical entry and title for the $view.section legacy URL",
+  ({ view: hostView, canonical, titleKey }) => {
+    const view = render(<SettingsTestRoot view={hostView} />);
+    expect(
+      view.getByTestId(`settings-host-section-${canonical}`).getAttribute("aria-selected"),
+    ).toBe("true");
+    for (const alias of ["daemon", "agent-profiles", "pair-device"]) {
+      expect(view.queryByTestId(`settings-host-section-${alias}`)).toBeNull();
+    }
+    expect(view.getAllByTestId("settings-detail-header-title")[0].textContent).toBe(
+      i18n.t(titleKey),
+    );
+    layout.width = 580;
+    view.rerender(<SettingsTestRoot view={hostView} />);
+    expect(view.getAllByTestId("settings-detail-header-title")[0].textContent).toBe(
+      i18n.t(titleKey),
+    );
+    expect(view.queryByTestId("settings-sidebar")).toBeNull();
+  },
+);
+
+it.each(PROFILE_VIEWS)(
+  "SettingsScreen $section 在 1440→580→1440 保留真实 Profile 编辑会话和未保存草稿",
+  (profileView) => {
+    const view = render(<SettingsTestRoot view={profileView} />);
+    const detailPane = view.getByTestId("settings-detail-pane");
+    expect(view.queryByTestId("settings-sidebar")).not.toBeNull();
+    fireEvent.click(view.getByTestId("agent-profiles-add-button"));
+    const originalInput = view.getByLabelText("profile-draft-name");
+    fireEvent.change(originalInput, { target: { value: "unsaved resize draft" } });
+    expect(view.getByTestId("profile-dirty").textContent).toBe("true");
+    expect(view.getByTestId("profile-chrome-corners").textContent).toBe("top-right");
+    layout.width = 580;
+    view.rerender(<SettingsTestRoot view={profileView} />);
+    expect(view.getByRole("dialog")).not.toBeNull();
+    expect(view.getByTestId("settings-detail-pane")).toBe(detailPane);
+    expect(view.queryByTestId("settings-sidebar")).toBeNull();
+    expect(view.getByTestId("profile-chrome-corners").textContent).toBe("both");
+    expect(view.getByLabelText("profile-draft-name")).toBe(originalInput);
+    expect((originalInput as HTMLInputElement).value).toBe("unsaved resize draft");
+    expect(view.getByTestId("profile-dirty").textContent).toBe("true");
+    layout.width = 1440;
+    view.rerender(<SettingsTestRoot view={profileView} />);
+    expect(view.getByLabelText("profile-draft-name")).toBe(originalInput);
+    expect(view.getByTestId("profile-dirty").textContent).toBe("true");
+    expect(view.getByTestId("settings-detail-pane")).toBe(detailPane);
+    expect(view.queryByTestId("settings-sidebar")).not.toBeNull();
+    expect(view.getByTestId("profile-chrome-corners").textContent).toBe("top-right");
+  },
+);
 
 it("plugin index 复用已有页面并选择首个注册设置屏幕", () => {
   const view = render(<SettingsTestRoot view={PLUGIN_INDEX_VIEW} />);

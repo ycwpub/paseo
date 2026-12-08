@@ -1,3 +1,9 @@
+import type { SystemClockPreferences } from "@/utils/system-clock";
+
+export interface DesktopSystemClockBridge {
+  getPreferences?: () => SystemClockPreferences;
+}
+
 export interface DesktopAttentionBridge {
   signal?: (
     reason: "finished" | "intervention",
@@ -33,6 +39,7 @@ declare module "./host" {
 
   interface DesktopHostBridge {
     deviceName?: string;
+    systemClock?: DesktopSystemClockBridge;
     attention?: DesktopAttentionBridge;
     island?: DesktopIslandBridge;
   }

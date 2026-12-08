@@ -49,7 +49,6 @@ import {
   PanelLeft,
   Laptop,
   Mic,
-  Layers,
   Webhook,
   Cpu,
   SlidersHorizontal,
@@ -249,7 +248,6 @@ interface HostSectionItem {
 }
 
 const HOST_SECTION_ITEMS: HostSectionItem[] = [
-  { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
   { id: "host", labelKey: "settings.hostSections.host", icon: Server },
   {
     id: "projects",
@@ -271,14 +269,8 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
     labelKey: "settings.hostSections.hooks",
     icon: Webhook,
   },
-  {
-    id: "pair-device",
-    labelKey: "openProject.tiles.pairDevice.title",
-    icon: Smartphone,
-  },
   { id: "devices", labelKey: "devices.title", icon: Smartphone },
   { id: "agents", labelKey: "settings.hostSections.agents", icon: Bot },
-  { id: "agent-profiles", labelKey: "settings.hostSections.agentProfiles", icon: Layers },
   { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
   {
     id: "metadata",
@@ -1035,6 +1027,7 @@ function SidebarSectionButton({
       highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
+      aria-selected={isSelected}
       onPress={handlePress}
       style={isSelected ? selectedSidebarItemStyle : sidebarItemStyle}
     >
@@ -1078,6 +1071,7 @@ function SidebarHostSectionButton({
       highlightStyle={styles.pressHighlight}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
+      aria-selected={isSelected}
       onPress={handlePress}
       testID={`settings-host-section-${itemId}`}
       style={isSelected ? selectedSidebarItemStyle : sidebarItemStyle}
@@ -1429,7 +1423,8 @@ function resolveSettingsDetailHeader(input: {
         onBack: callbacks.closeLocalRelay,
       };
     }
-    const item = HOST_SECTION_ITEMS.find((section) => section.id === view.section);
+    const canonicalSection = getHostSectionAfterHostSwitch(view);
+    const item = HOST_SECTION_ITEMS.find((section) => section.id === canonicalSection);
     return item ? { title: t(item.labelKey), Icon: item.icon } : null;
   }
   if (view.kind === "section") {

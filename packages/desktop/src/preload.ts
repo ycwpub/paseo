@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { BrowserKeyboardPolicy } from "./features/browser-keyboard/index.js";
 import type { DesktopWindowChromeMode } from "./window/chrome.js";
+import type { SystemClockPreferences } from "./features/system-clock.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
 // NOT emit any runtime module load other than "electron" — a require() of a local or
@@ -29,10 +30,21 @@ interface AttachedBrowserRegistration {
   webContentsId: number;
 }
 
+let systemClockPreferences: SystemClockPreferences | null = null;
+window.addEventListener("focus", () => {
+  systemClockPreferences = null;
+});
+
 contextBridge.exposeInMainWorld("paseoDesktop", {
   platform: process.platform,
   windowChromeMode: readWindowChromeMode(),
   deviceName: ipcRenderer.sendSync("paseo:get-device-name") as string,
+  systemClock: {
+    getPreferences: (): SystemClockPreferences => {
+      systemClockPreferences ??= ipcRenderer.sendSync("paseo:system-clock:get-preferences");
+      return systemClockPreferences!;
+    },
+  },
   invoke: (command: string, args?: Record<string, unknown>) =>
     ipcRenderer.invoke("paseo:invoke", command, args),
   getPendingOpenProject: () =>

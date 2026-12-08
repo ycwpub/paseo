@@ -1,6 +1,7 @@
 import { router, usePathname } from "expo-router";
 import {
   CalendarClock,
+  Gauge,
   FolderPlus,
   GitBranch,
   History,
@@ -12,7 +13,16 @@ import {
   X,
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type RefObject,
+} from "react";
 import {
   Pressable,
   StyleSheet as RNStyleSheet,
@@ -82,6 +92,13 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 import { PluginSidebarItems } from "@/plugins";
+import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
+import {
+  UsageSidebarItem,
+  UsageSidebarRoot,
+  useOpenSidebarUsage,
+  useUsageSummary,
+} from "@/usage/sidebar-item";
 
 type SidebarTheme = ReturnType<typeof useUnistyles>["theme"];
 
@@ -605,7 +622,15 @@ const SidebarNewWorkspaceHeaderRow = memo(function SidebarNewWorkspaceHeaderRow(
   );
 });
 
-function SidebarFooter({
+function SidebarFooter(props: ComponentProps<typeof SidebarFooterContent>) {
+  return (
+    <UsageSidebarRoot>
+      <SidebarFooterContent {...props} />
+    </UsageSidebarRoot>
+  );
+}
+
+function SidebarFooterContent({
   theme,
   handleOpenProject,
   handleHome,
@@ -628,6 +653,9 @@ function SidebarFooter({
   handleAddHost: () => void;
   handleOpenHostSettings: (serverId: string) => void;
 }) {
+  const { t } = useTranslation();
+  const usageSources = useUsageSummary();
+  const openUsage = useOpenSidebarUsage();
   const newAgentKeys = useShortcutKeys("new-agent");
   const settingsKeys = useShortcutKeys("toggle-settings");
 
@@ -639,6 +667,7 @@ function SidebarFooter({
         shortcutKeys={newAgentKeys}
         theme={theme}
       />
+      <UsageSidebarItem sources={usageSources} />
       <View style={styles.footerIconRow}>
         <HiddenPluginSidebarRestoreButton />
         <SidebarHostPicker
@@ -655,6 +684,13 @@ function SidebarFooter({
           theme={theme}
         />
         <SidebarHelpMenu />
+        <FooterIconButton
+          onPress={openUsage}
+          testID="sidebar-usage-icon"
+          label={t(builtinSidebarNavLabelKey("usage"))}
+          icon={Gauge}
+          theme={theme}
+        />
         <FooterIconButton
           onPress={handleSettings}
           testID="sidebar-settings"

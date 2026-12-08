@@ -48,6 +48,28 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test("defaults new and legacy task lists to processed messages", () => {
+    for (const mode of [null, storedMode()]) {
+      expect(createSubstituteModeFormState(mode, [testBot])).toMatchObject({
+        taskListScope: "processed",
+      });
+    }
+  });
+
+  test.each([
+    "processed",
+    "group_whitelist",
+    "group_user_whitelist",
+    "group_user_message_whitelist",
+  ] as const)("round trips task list scope %s", (taskListScope) => {
+    const form = { ...validForm(), taskListScope };
+    const saved = saveForm(form);
+    expect(saved).toMatchObject({ taskListScope });
+    expect(createSubstituteModeFormState({ ...storedMode(), ...saved }, [testBot])).toMatchObject({
+      taskListScope,
+    });
+  });
+
   test.each([
     [{ name: "message_text", type: "regex", pattern: "(.*)" }],
     [

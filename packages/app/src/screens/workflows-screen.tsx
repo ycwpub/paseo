@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop, react-perf/jsx-no-jsx-as-prop, react/jsx-max-depth -- The recursive workflow form binds controls to the current draft and intentionally composes nested editor sections. */
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -1607,12 +1608,16 @@ function formatModifiedAt(value: string, locale: string): string {
   if (Number.isNaN(date.getTime())) {
     return value;
   }
-  return date.toLocaleString(locale, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatSystemDateTime(
+    date,
+    {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    },
+    locale,
+  );
 }
 
 export function formatWorkflowTimestamp(value: string, locale: string): string {
@@ -1620,14 +1625,18 @@ export function formatWorkflowTimestamp(value: string, locale: string): string {
   if (Number.isNaN(date.getTime())) {
     return value;
   }
-  return date.toLocaleString(locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return formatSystemDateTime(
+    date,
+    {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    },
+    locale,
+  );
 }
 
 export function formatWorkflowDuration(startedAt: string, endedAt: string | null): string {

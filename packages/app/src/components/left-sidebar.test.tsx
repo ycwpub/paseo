@@ -14,6 +14,7 @@ const controls = vi.hoisted(() => ({
   openProject: vi.fn(),
   navigateToAgent: vi.fn(),
   push: vi.fn(),
+  openUsage: vi.fn(),
   client: { id: "import-client" },
 }));
 
@@ -38,6 +39,25 @@ vi.mock("@/components/desktop-sidebar-layout", () => ({
 vi.mock("@/hooks/use-shortcut-keys", () => ({
   useShortcutKeys: () => null,
 }));
+
+// Keep the import/navigation fixture independent of host report fetching.
+// The real summary and modal are exercised by usage/sidebar-footer.browser.test.tsx.
+vi.mock("@/usage/sidebar-item", async () => {
+  const { createContext, useContext } = await import("react");
+  const UsageContext = createContext<(() => void) | null>(null);
+  return {
+    UsageSidebarRoot: ({ children }: { children: ReactNode }) => (
+      <UsageContext.Provider value={controls.openUsage}>{children}</UsageContext.Provider>
+    ),
+    useOpenSidebarUsage: () => {
+      const open = useContext(UsageContext);
+      if (!open) throw new Error("Usage footer must be mounted inside its owner");
+      return open;
+    },
+    useUsageSummary: () => [],
+    UsageSidebarItem: () => null,
+  };
+});
 
 vi.mock("@/hooks/use-open-add-project", () => ({
   useOpenAddProject: () => controls.openProjectPicker,
@@ -250,6 +270,12 @@ describe.each([
   });
 
   afterEach(cleanup);
+
+  it("keeps the usage icon reachable without summary data and connects it to its owner", () => {
+    render(<LeftSidebar active />);
+    fireEvent.click(screen.getByTestId("sidebar-usage-icon"));
+    expect(controls.openUsage).toHaveBeenCalledTimes(1);
+  });
 
   it("opens host selection and keeps the import sheet mounted across sidebar visibility", async () => {
     const view = render(<LeftSidebar active />);

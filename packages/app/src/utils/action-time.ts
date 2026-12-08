@@ -1,4 +1,4 @@
-import { i18n } from "@/i18n/i18next";
+import { formatSystemTime } from "./system-clock";
 
 function isSameLocalDay(a: Date, b: Date): boolean {
   return (
@@ -8,27 +8,8 @@ function isSameLocalDay(a: Date, b: Date): boolean {
   );
 }
 
-let cachedActionTimeFormatter: Intl.DateTimeFormat | null = null;
-
-function getActionTimeFormatter(): Intl.DateTimeFormat {
-  if (cachedActionTimeFormatter) return cachedActionTimeFormatter;
-  const locale = i18n.resolvedLanguage ?? i18n.language ?? "zh-CN";
-  const resolved = new Intl.DateTimeFormat(locale, {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  }).resolvedOptions();
-  cachedActionTimeFormatter = new Intl.DateTimeFormat(locale, {
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: resolved.hourCycle,
-  });
-  return cachedActionTimeFormatter;
-}
-
 export function formatActionTimestamp(date: Date, now: Date = new Date()): string {
-  const time = getActionTimeFormatter().format(date);
+  const time = formatSystemTime(date, { second: "2-digit" });
   if (isSameLocalDay(date, now)) {
     return time;
   }

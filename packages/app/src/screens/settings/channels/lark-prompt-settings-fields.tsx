@@ -214,11 +214,13 @@ export function LarkPromptSettingsFields({
   settings,
   onChange,
   disabled = false,
+  showPromptInputs = true,
 }: {
   serverId: string;
   settings: LarkPromptSettings;
   onChange: (settings: LarkPromptSettings) => void;
   disabled?: boolean;
+  showPromptInputs?: boolean;
 }) {
   const supported = useHostFeature(serverId, "larkPromptSettings");
   const nextRowId = useRef(settings.promptVariables.length);
@@ -265,42 +267,46 @@ export function LarkPromptSettingsFields({
   }
   return (
     <View style={styles.section} testID="lark-prompt-settings">
-      <View style={styles.switchRow}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>携带当前消息</Text>
+      {showPromptInputs ? (
+        <>
+          <View style={styles.switchRow}>
+            <View style={settingsStyles.rowContent}>
+              <Text style={settingsStyles.rowTitle}>携带当前消息</Text>
+              <Text style={settingsStyles.rowHint}>
+                附加当前消息及其话题/引用历史；关闭后仍可显式使用提示词变量。
+              </Text>
+            </View>
+            <Switch
+              value={settings.includeCurrentMessage}
+              onValueChange={changeIncludeCurrentMessage}
+              accessibilityLabel="携带当前消息"
+              disabled={disabled}
+            />
+          </View>
+          <View style={styles.switchRow}>
+            <View style={settingsStyles.rowContent}>
+              <Text style={settingsStyles.rowTitle}>携带 lark_invocation_context</Text>
+              <Text style={settingsStyles.rowHint}>
+                附加本次调用的来源和回复场景，与当前消息开关独立。
+              </Text>
+            </View>
+            <Switch
+              value={settings.includeInvocationContext}
+              onValueChange={changeIncludeInvocationContext}
+              accessibilityLabel="携带 lark_invocation_context"
+              disabled={disabled}
+            />
+          </View>
           <Text style={settingsStyles.rowHint}>
-            附加当前消息及其话题/引用历史；关闭后仍可显式使用提示词变量。
+            {
+              "不自动附加周边历史消息；仅在提示词中显式使用 {{context}} 时补充前后文消息，不添加旧上下文标签。"
+            }
           </Text>
-        </View>
-        <Switch
-          value={settings.includeCurrentMessage}
-          onValueChange={changeIncludeCurrentMessage}
-          accessibilityLabel="携带当前消息"
-          disabled={disabled}
-        />
-      </View>
-      <View style={styles.switchRow}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>携带 lark_invocation_context</Text>
-          <Text style={settingsStyles.rowHint}>
-            附加本次调用的来源和回复场景，与当前消息开关独立。
-          </Text>
-        </View>
-        <Switch
-          value={settings.includeInvocationContext}
-          onValueChange={changeIncludeInvocationContext}
-          accessibilityLabel="携带 lark_invocation_context"
-          disabled={disabled}
-        />
-      </View>
-      <Text style={settingsStyles.rowHint}>
-        {
-          "不自动附加周边历史消息；仅在提示词中显式使用 {{context}} 时补充前后文消息，不添加旧上下文标签。"
-        }
-      </Text>
+        </>
+      ) : null}
       <Text style={settingsStyles.rowTitle}>提示词变量</Text>
       <Text style={settingsStyles.rowHint}>
-        {"在提示词中使用 {{name}} 引用变量。Python 必须将字符串赋给 result。"}
+        {"在回答提示词或 Bash 脚本中使用 {{name}} 引用变量。Python 必须将字符串赋给 result。"}
       </Text>
       {settings.promptVariables.map((variable, index) => (
         <PromptVariableFields

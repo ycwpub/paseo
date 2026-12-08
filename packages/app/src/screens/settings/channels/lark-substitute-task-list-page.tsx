@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -32,7 +33,7 @@ import { useLarkSubstituteTasks } from "./use-lark-substitute-tasks";
 function formatDate(value: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatSystemDateTime(date);
 }
 
 function sourceLabel(source: LarkSubstituteTaskSource): string {

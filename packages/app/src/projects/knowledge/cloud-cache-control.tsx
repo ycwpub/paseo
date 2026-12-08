@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { RefreshCw } from "lucide-react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -26,7 +27,7 @@ function cacheStatusText(status: {
 }): string {
   if (!status.cached) return "尚未缓存";
   const label = status.stale ? "已有旧缓存" : "已缓存";
-  return status.cachedAt ? `${label} · ${new Date(status.cachedAt).toLocaleString()}` : label;
+  return status.cachedAt ? `${label} · ${formatSystemDateTime(status.cachedAt)}` : label;
 }
 
 function cacheButtonText(status: { cached: boolean } | null | undefined): string {

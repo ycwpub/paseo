@@ -38,7 +38,7 @@ function ProcessorRow({
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>{processor.name}</Text>
         <Text style={settingsStyles.rowHint}>
-          实时监听
+          {processor.processingType === "bash" ? "Bash处理" : "AI处理"} · 实时监听
           {processor.realtime.enabled
             ? `等待 ${processor.realtime.delaySeconds} 秒`
             : "已关闭"} ·
@@ -120,7 +120,8 @@ export function LarkGroupMessageProcessorSection({
     <SettingsSection title={`群消息自动处理（${processors.processors.length}）`}>
       <View style={styles.header}>
         <Text style={settingsStyles.rowHint}>
-          先将机器人手动加入目标群。Paseo 会监听并扫描机器人所在群的人工消息，按规则创建话题回复。
+          先将机器人手动加入目标群。Paseo 按规则监听和扫描群消息，执行 AI 回复或 Bash
+          脚本；脚本输出仅保留为任务日志。
         </Text>
         <Button variant="default" onPress={onCreate} testID="host-page-lark-create-group-processor">
           创建处理器

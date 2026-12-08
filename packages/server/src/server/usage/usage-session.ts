@@ -63,7 +63,12 @@ export class UsageSession {
     return owner;
   }
   dispatch(message: SessionInboundMessage, source?: object): Promise<void> | undefined {
-    if (!message.type.startsWith("usage.")) return undefined;
+    if (
+      !message.type.startsWith("usage.analytics.") &&
+      !message.type.startsWith("usage.budget.") &&
+      !message.type.startsWith("usage.alerts.")
+    )
+      return undefined;
     const owner = source && this.sources.get(source);
     return this.handle(UsageInboundSchema.parse(message), source).catch((error: unknown) => {
       // A retired physical binding must not broadcast a late error to replacement sockets.

@@ -10,6 +10,10 @@ import {
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
 import { getLarkSubstituteRuleLists } from "./lark-substitute-rule-lists.js";
+import {
+  getLarkMessageRejectionReason,
+  shouldRecordLarkWhitelistTask,
+} from "./lark-task-list-scope.js";
 
 export interface MatchedLarkSubstituteMode {
   mode: LarkSubstituteMode;
@@ -19,6 +23,7 @@ export interface MatchedLarkSubstituteMode {
   groupAllowRules: string[];
   groupDenyRules: string[];
   groupContext: { chatId: string; name: string | null } | null;
+  recordOnRejection?: boolean;
 }
 
 export function isLarkSubstituteModeActive(mode: LarkSubstituteMode, now: Date): boolean {
@@ -55,19 +60,17 @@ export async function matchLarkSubstituteMode(input: {
   now?: Date;
   python?: LarkPythonPredicate;
   conversationContext?: LarkConversationRuleContext;
+  onRejected?: (matched: MatchedLarkSubstituteMode, reason: string) => Promise<void>;
 }): Promise<MatchedLarkSubstituteMode | null> {
   if (!input.authorizedUser?.openId) return null;
   const now = input.now ?? new Date();
   const triggered = modeIsTriggered(input.authorizedUser.openId, input.event);
   const python = input.python ?? evaluateLarkPythonPredicate;
   for (const mode of input.modes) {
-    if (
-      !mode.enabled ||
-      mode.botId !== input.botId ||
-      !triggered ||
-      !isLarkSubstituteModeActive(mode, now)
-    )
-      continue;
+    if (!mode.enabled || mode.botId !== input.botId) continue;
+    const trackProgress = mode.taskListScope !== undefined && mode.taskListScope !== "processed";
+    const active = isLarkSubstituteModeActive(mode, now);
+    if ((!triggered || !active) && !trackProgress) continue;
     const ruleLists = getLarkSubstituteRuleLists(mode);
     const audience = await evaluateLarkMessageAudienceRules(
       ruleLists,
@@ -76,19 +79,23 @@ export async function matchLarkSubstituteMode(input: {
       input.appId,
       python,
       input.conversationContext,
+      trackProgress,
     );
-    if (!audience.passes) continue;
-    const message = resolveLarkMessageRuleDecision(
-      await evaluateLarkMessageRules(
-        ruleLists.messageAllowlist,
-        ruleLists.messageDenylist,
-        input.event.text,
-        python,
-        input.event.rawMessage,
-      ),
+    if (!audience.passes && !trackProgress) continue;
+    const evaluation = await evaluateLarkMessageRules(
+      ruleLists.messageAllowlist,
+      ruleLists.messageDenylist,
+      input.event.text,
+      python,
+      input.event.rawMessage,
     );
-    if (!message.proceed) continue;
-    return {
+    const message = resolveLarkMessageRuleDecision(evaluation);
+    const recordOnRejection = shouldRecordLarkWhitelistTask(
+      mode.taskListScope,
+      audience,
+      evaluation,
+    );
+    const matched: MatchedLarkSubstituteMode = {
       mode,
       substituteUser: input.authorizedUser,
       messageAllowRules: message.aiAllowRules,
@@ -96,7 +103,19 @@ export async function matchLarkSubstituteMode(input: {
       groupAllowRules: audience.groupAllowRules,
       groupDenyRules: audience.groupDenyRules,
       groupContext: getGroupContext(input.event, input.directory, input.appId),
+      ...(recordOnRejection ? { recordOnRejection } : {}),
     };
+    const reason = getLarkMessageRejectionReason({
+      triggered,
+      active,
+      audiencePasses: audience.passes,
+      messagePasses: message.proceed,
+    });
+    if (reason) {
+      if (recordOnRejection) await input.onRejected?.(matched, reason);
+      continue;
+    }
+    return matched;
   }
   return null;
 }

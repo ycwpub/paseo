@@ -107,6 +107,15 @@ async function home() {
   return path;
 }
 
+it("leaves provider report requests to the provider usage session", () => {
+  const usage = new UsageSession(undefined, () => {
+    throw new Error("Analytics must not emit for provider reports");
+  });
+  expect(
+    usage.dispatch({ type: "usage.list_reports.request", requestId: "provider-reports" }),
+  ).toBeUndefined();
+});
+
 it("dispatches actual Session inbound usage to typed source-targeted results and errors", async () => {
   const path = await home();
   const ledger = new InvocationLedger(path, () => 1000);

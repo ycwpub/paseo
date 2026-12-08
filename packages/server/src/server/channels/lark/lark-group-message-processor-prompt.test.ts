@@ -100,7 +100,7 @@ describe("group processor prompt variables", async () => {
         name: "selected",
         type: "regex",
         pattern: "原始(.*)",
-        input: { type: "raw_message", path: "custom.key" },
+        input: { type: "raw_message", path: "message.custom.key" },
       },
       { name: "python_value", type: "python", script: "result = message_content['text']" },
     ];

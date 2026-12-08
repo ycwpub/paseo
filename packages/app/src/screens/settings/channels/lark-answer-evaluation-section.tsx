@@ -6,6 +6,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useLarkAnswerEvaluations } from "./use-lark-answer-evaluations";
+import { formatSystemDateTime } from "@/utils/system-clock";
 
 function ratingKey(rating: LarkAnswerEvaluationRecord["rating"]): string {
   switch (rating) {
@@ -22,7 +23,7 @@ function ratingKey(rating: LarkAnswerEvaluationRecord["rating"]): string {
 
 function formatTime(updatedAt: number): string {
   const date = new Date(updatedAt);
-  return Number.isNaN(date.getTime()) ? String(updatedAt) : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? String(updatedAt) : formatSystemDateTime(date);
 }
 
 export function LarkAnswerEvaluationSection({ serverId }: { serverId: string }) {

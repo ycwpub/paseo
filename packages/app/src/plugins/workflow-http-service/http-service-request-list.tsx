@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- Request rows bind selection and expansion to the current persisted job. */
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -138,7 +139,7 @@ export function HttpServiceRequestList({
                   </View>
                   <Text style={styles.metadata}>
                     {job.listenerId ?? "legacy"} / {job.routeId ?? job.serviceName} ·{" "}
-                    {new Date(job.createdAt).toLocaleString()}
+                    {formatSystemDateTime(job.createdAt)}
                   </Text>
                 </PressHighlight>
               </View>
@@ -181,8 +182,8 @@ export function HttpServiceRequestList({
                   ) : null}
                   <Text style={styles.metadata}>
                     Workflow Run ID: {job.workflowRunId ?? "暂无"} · 开始：
-                    {job.startedAt ? new Date(job.startedAt).toLocaleString() : "未开始"} · 结束：
-                    {job.endedAt ? new Date(job.endedAt).toLocaleString() : "未结束"}
+                    {job.startedAt ? formatSystemDateTime(job.startedAt) : "未开始"} · 结束：
+                    {job.endedAt ? formatSystemDateTime(job.endedAt) : "未结束"}
                   </Text>
                 </View>
               ) : null}

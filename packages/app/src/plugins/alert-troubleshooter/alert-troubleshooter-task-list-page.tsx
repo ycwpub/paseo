@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Task-row actions bind the selected persisted task id. */
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { Pause, Play, RefreshCw, RotateCcw, Trash2 } from "lucide-react-native";
@@ -196,7 +197,8 @@ function TaskRow({
           </Text>
           {task.nextRetryAt ? (
             <Text selectable style={styles.meta}>
-              下次自动重试：{new Date(task.nextRetryAt).toLocaleString("zh-CN")}
+              下次自动重试：
+              {formatSystemDateTime(task.nextRetryAt, {}, "zh-CN")}
             </Text>
           ) : null}
           {pluginId === "bamboo-reconciliation-troubleshooter" &&
@@ -265,7 +267,7 @@ function TaskRow({
           </Button>
         </View>
       </View>
-      <Text style={styles.time}>更新时间：{new Date(task.updatedAt).toLocaleString("zh-CN")}</Text>
+      <Text style={styles.time}>更新时间：{formatSystemDateTime(task.updatedAt, {}, "zh-CN")}</Text>
     </View>
   );
 }

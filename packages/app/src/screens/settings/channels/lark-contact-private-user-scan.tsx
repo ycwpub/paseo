@@ -1,4 +1,5 @@
 import { type ComponentProps, useCallback, useState } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -16,7 +17,7 @@ const DEFAULT_LOOKBACK_MINUTES = 30;
 
 function formatMessageTime(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatSystemDateTime(date);
 }
 
 function RecentPrivateUserRow({

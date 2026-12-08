@@ -23,7 +23,7 @@ describe("integrated settings pages", () => {
     expect(screen).toContain("<ProviderDetailPage");
   });
 
-  it("keeps both canonical and feature settings entries visible", () => {
+  it("keeps distinct settings entries visible without duplicate host entries", () => {
     const appEntries = screen.slice(
       screen.indexOf("const SIDEBAR_SECTION_ITEMS"),
       screen.indexOf("interface HostSectionItem"),
@@ -35,16 +35,12 @@ describe("integrated settings pages", () => {
     for (const section of ["hosts", "sidebar", "chat", "layout", "editor", "diagnostics"]) {
       expect(appEntries).toContain(`id: "${section}"`);
     }
-    for (const section of [
-      "agent-profiles",
-      "voice",
-      "devices",
-      "daemon",
-      "agents",
-      "connections",
-      "host",
-    ]) {
+    for (const section of ["voice", "devices", "agents", "connections", "host"]) {
       expect(hostEntries).toContain(`id: "${section}"`);
+    }
+    for (const alias of ["agent-profiles", "daemon", "pair-device"]) {
+      expect(hostEntries).not.toContain(`id: "${alias}"`);
+      expect(screen).toContain(`case "${alias}":`);
     }
   });
 

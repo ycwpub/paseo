@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkGroupMessageProcessor } from "@getpaseo/protocol/messages";
@@ -10,11 +11,13 @@ import { LarkTaskMessageContent } from "./lark-task-message-content";
 import { LarkTaskSelection } from "./lark-task-selection";
 import { LarkTaskWorkspaceAction } from "./lark-task-workspace-action";
 import { useLarkGroupMessageProcessorTasks } from "./use-lark-group-message-processor-tasks";
+import { LarkGroupMessageProcessorBashResult } from "./lark-group-message-processor-bash-result";
+import { canPauseGroupProcessorTask } from "./lark-group-message-processor-task-model";
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatSystemDateTime(date);
 }
 
 function TaskRow({
@@ -41,7 +44,8 @@ function TaskRow({
       />
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>
-          {task.status} · {task.source === "listener" ? "群消息监听" : "群消息扫描"}
+          {task.status} · {task.processingType === "bash" ? "Bash处理" : "AI处理"} ·{" "}
+          {task.source === "listener" ? "群消息监听" : "群消息扫描"}
         </Text>
         <Text style={settingsStyles.rowHint}>
           {task.chatName ?? task.chatId} · {task.senderName ?? task.senderOpenId ?? "未知发送人"}
@@ -51,7 +55,14 @@ function TaskRow({
           创建：{formatDate(task.createdAt)}
           {task.agentId ? ` · Agent：${task.agentId}` : ""}
         </Text>
-        <LarkTaskWorkspaceAction key={task.agentId} serverId={serverId} agentId={task.agentId} />
+        {task.processingType === "bash" ? (
+          <Text style={settingsStyles.rowHint}>
+            开始：{formatDate(task.startedAt)} · 完成：{formatDate(task.completedAt)}
+          </Text>
+        ) : (
+          <LarkTaskWorkspaceAction key={task.agentId} serverId={serverId} agentId={task.agentId} />
+        )}
+        {task.bashResult ? <LarkGroupMessageProcessorBashResult result={task.bashResult} /> : null}
         {task.error ? (
           <Text style={settingsStyles.rowError}>
             失败阶段：{task.failureStage ?? "未知"} · {task.error}
@@ -108,7 +119,7 @@ export function LarkGroupMessageProcessorTaskListPage({
       });
   }, [excludeRecentMinutes, lookbackMinutes, state]);
   const pause = useCallback(() => {
-    const ids = selectedTasks.filter((task) => task.status === "pending").map((task) => task.id);
+    const ids = selectedTasks.filter(canPauseGroupProcessorTask).map((task) => task.id);
     if (ids.length === 0) return;
     setError(null);
     void state
@@ -216,7 +227,7 @@ export function LarkGroupMessageProcessorTaskListPage({
           <Button
             size="sm"
             variant="outline"
-            disabled={isBusy || !selectedTasks.some((task) => task.status === "pending")}
+            disabled={isBusy || !selectedTasks.some(canPauseGroupProcessorTask)}
             onPress={pause}
           >
             暂停任务

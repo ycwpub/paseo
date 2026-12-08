@@ -5,6 +5,19 @@ import {
 } from "./settings-feature-route-model";
 
 describe("settings feature routes", () => {
+  it.each([
+    ["daemon", "host"],
+    ["agent-profiles", "agents"],
+    ["pair-device", "devices"],
+    ["host", "host"],
+    ["agents", "agents"],
+    ["devices", "devices"],
+  ] as const)("selects the canonical entry for %s", (section, canonical) => {
+    expect(getHostSectionAfterHostSwitch({ kind: "host", serverId: "host", section })).toBe(
+      canonical,
+    );
+  });
+
   it("keeps global and project memory under the correct host section", () => {
     expect(
       getHostSectionAfterHostSwitch({

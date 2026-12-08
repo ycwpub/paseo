@@ -3,6 +3,7 @@ import { LarkMessageRuleInputSchema } from "./message-rule-input.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import { LarkChannelTargetSchema } from "./types.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
+import { LarkTaskListScopeSchema } from "./task-list-scope.js";
 
 const LarkSubstituteUserRuleSchema = z.object({
   id: z.string().min(1),
@@ -261,6 +262,8 @@ export const LarkSubstituteModeSchema = z.object({
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
   botId: z.string().trim().min(1),
+  // COMPAT(larkTaskListScope): added in v0.19.2, remove fallback after 2027-12-09.
+  taskListScope: LarkTaskListScopeSchema.optional(),
   privateScan: LarkSubstitutePrivateScanSchema.default({
     enabled: true,
     intervalMinutes: DEFAULT_LARK_SUBSTITUTE_PRIVATE_SCAN_INTERVAL_MINUTES,

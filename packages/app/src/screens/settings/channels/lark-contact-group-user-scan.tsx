@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Candidate rows bind selection to their Open ID. */
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { type ComponentProps, useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -18,7 +19,7 @@ import { parseLarkContactGroupUserScanRange } from "./lark-contact-group-user-sc
 
 function formatMessageTime(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatSystemDateTime(date);
 }
 
 function CandidateCheckbox({

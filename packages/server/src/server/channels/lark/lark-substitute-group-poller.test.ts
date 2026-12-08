@@ -78,6 +78,40 @@ afterEach(() => {
 });
 
 describe("LarkSubstituteGroupPoller", () => {
+  test("scope-only edits invalidate the scheduled mode in both directions", async () => {
+    const delivered: string[] = [];
+    let messageId = "first";
+    const configured = mode();
+    const poller = new LarkSubstituteGroupPoller({
+      logger: pino({ level: "silent" }),
+      listChatMessages: async () => [event(messageId, "ou_other")],
+      listChatIds: () => ["oc_1"],
+      getAuthorizedUserOpenId: () => "ou_authorized",
+      hasTask: () => false,
+      onMessage: async (_botId, incoming) => {
+        delivered.push(incoming.messageId);
+      },
+    });
+    try {
+      poller.sync([configured]);
+      // Await a real bounded scan before changing the captured timer configuration.
+      await expect
+        .poll(async () => {
+          await poller.runMode(configured);
+          return delivered.length;
+        })
+        .toBe(0);
+      poller.sync([{ ...configured, taskListScope: "group_whitelist" }]);
+      await expect.poll(() => delivered).toEqual(["first"]);
+      messageId = "second";
+      poller.sync([{ ...configured, taskListScope: "processed" }]);
+      await poller.runMode(configured);
+      expect(delivered).toEqual(["first"]);
+    } finally {
+      poller.stop();
+    }
+  });
+
   test("scans explicit allowlist groups and tags matching messages as group scans", async () => {
     const onMessage = vi.fn(async () => undefined);
     const listChatMessages = vi.fn(async () => [event("om_match"), event("om_other", "ou_other")]);

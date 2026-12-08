@@ -1,6 +1,26 @@
 # `feature_paseo` Development Standard
 
-## 2026-12-06 验收矩阵修复
+## 2026-12-08 botmux capabilities 合并
+
+将 `feat/botmux-capabilities-20261202` 的单一提交合并进 `feature_paseo`，冲突一律以
+`feature_paseo` 为准，并把 botmux 的新增能力整合进当前结构。新增协议、客户端与
+daemon 两侧能力如下：
+
+- 用量分析与月度预算：`paseo tool usage`（report/budget set/get/alerts/clear）与
+  App「设置 → 主机 → 用量」；账本按 provider/model/bot/user/workspace/agent/session
+  归组，预算按 UTC 自然月。
+- 等待细分与无进展提醒（run liveness）：`paseo agent liveness` 与 App「设置 → 主机」
+  的 Run liveness；等待原因覆盖 Provider/工具/权限/问题/队列，容量与限额需原生证据。
+- 确认恢复（confirmed recovery）：模型切换后的原生接受回执与恢复核验。
+- 排队输入（queued input）与执行画像（execution profile）、外部会话（external session）、
+  模型 API（model api）能力。
+- 飞书/企微渠道：回答评估、人工交接、车道（lane）、派发与语音摘要服务。
+- 客户端 DaemonClient 经 7 个 RPC client 类（usage/model-api/execution-profile/
+  run-liveness/confirmed-recovery/queued-input/external-session/daemon-resource）委托
+  约 54 个方法。
+
+功能说明与验收边界见 `docs/botmux-capabilities.md` 及其 `docs/superpowers/` 下计划与规格。
+本次为真实祖先合并；编译、安装与重启 daemon 的闭环在提交后按独立运行证据验收。
 
 本次合入保留此前各轮的验收修复，既有 PASS 结论仍以原始运行证据为准：
 

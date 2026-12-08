@@ -48,6 +48,9 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   canSubmit: boolean;
   /** Resolves once the host has the message in its queue. */
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  // When present, the running-agent queue path enqueues to the daemon instead of
+  // the local queue (daemon-queue-capable hosts own delivery).
+  enqueueMessage?: (input: { message: string; attachments: TAttachment[] }) => void | Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
@@ -59,6 +62,7 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   failedToSendMessage?: string;
 }
 
+// oxlint-disable-next-line complexity
 export async function submitAgentInput<TAttachment>(
   input: AgentInputSubmitActionInput<TAttachment>,
 ): Promise<AgentInputSubmitResult> {
@@ -99,7 +103,9 @@ export async function submitAgentInput<TAttachment>(
     input.setIsProcessing(true);
 
     try {
-      const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
+      const deliver = shouldQueue
+        ? (input.enqueueMessage ?? input.queueMessage)
+        : input.submitMessage;
       await deliver({ message: trimmedMessage, attachments });
       if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
         input.clearDraft("sent");

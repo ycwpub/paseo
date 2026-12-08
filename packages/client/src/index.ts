@@ -54,6 +54,46 @@ export {
   LARK_RELAY_DISPATCH_TIMEOUT_MS,
   LARK_RELAY_MUTATION_RPC_TIMEOUT_MS,
 } from "./daemon-resource-rpc-client.js";
+export { UsageRpcClient, type UsageRequestOptions } from "./usage-rpc-client.js";
+export { ModelApiRpcClient, type ModelApiRequestOptions } from "./model-api-rpc-client.js";
+export {
+  ExecutionProfileRpcClient,
+  type ExecutionProfileRequestOptions,
+} from "./execution-profile-rpc-client.js";
+export { RunLivenessRpcClient, type RunLivenessRequestOptions } from "./run-liveness-rpc-client.js";
+export {
+  ConfirmedRecoveryRpcClient,
+  type RecoveryRequestOptions,
+  type RecoveryWaitOptions,
+} from "./confirmed-recovery-rpc-client.js";
+export { QueuedInputRpcClient, type QueuedInputRequestOptions } from "./queued-input-rpc-client.js";
+export {
+  ExternalSessionRpcClient,
+  type ExternalSessionRequestOptions,
+} from "./external-session-rpc-client.js";
+export type { QueuedInputResources } from "@getpaseo/protocol/queued-input-messages";
+export type {
+  RecoveryAction,
+  RecoveryPolicy,
+  RecoveryModel,
+  RecoveryRestoration,
+} from "@getpaseo/protocol/confirmed-recovery-messages";
+export type {
+  RunLivenessConfig,
+  RunLivenessReminder,
+} from "@getpaseo/protocol/run-liveness-messages";
+export type {
+  UsageQuery,
+  UsageReport,
+  UsageTotals,
+  MonthlyBudget,
+  MonthlyBudgetView,
+  BudgetAlert,
+} from "@getpaseo/protocol/usage/usage-messages";
+export type {
+  ModelApiStatusView,
+  ModelApiInvocationView,
+} from "@getpaseo/protocol/model-api/model-api-messages";
 export type {
   DaemonClientConfig,
   DaemonEvent,
@@ -65,6 +105,8 @@ export type {
   ConfigureLarkChannelOptions,
   MutateLarkRelayQueueInput,
   MutateLarkRelayQueueResponse,
+  GetWecomConfigOptions,
+  SetWecomConfigOptions,
   AddLarkDirectoryPrivateUserOptions,
   CreateLarkReminderOptions,
   CreateLarkSubstituteModeOptions,

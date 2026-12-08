@@ -230,6 +230,44 @@ describe("submitAgentInput", () => {
     });
   });
 
+  it("enqueues to the daemon instead of the local queue when an enqueue path is wired", async () => {
+    const queueMessage = vi.fn();
+    const enqueueMessage = vi.fn(async () => {});
+    const submitMessage = vi.fn();
+    const clearDraft = vi.fn();
+    const setUserInput = vi.fn();
+    const setAttachments = vi.fn();
+    const setSendError = vi.fn();
+    const setIsProcessing = vi.fn();
+
+    await expect(
+      submitAgentInput({
+        message: "  daemon queued  ",
+        attachments: [{ id: "img-1" }],
+        isAgentRunning: true,
+        canSubmit: true,
+        queueMessage,
+        enqueueMessage,
+        submitMessage,
+        clearDraft,
+        setUserInput,
+        setAttachments,
+        getDraftRevision: () => 0,
+        setSendError,
+        setIsProcessing,
+      }),
+    ).resolves.toBe("queued");
+
+    expect(enqueueMessage).toHaveBeenCalledWith({
+      message: "daemon queued",
+      attachments: [{ id: "img-1" }],
+    });
+    expect(queueMessage).not.toHaveBeenCalled();
+    expect(submitMessage).not.toHaveBeenCalled();
+    expect(setUserInput).toHaveBeenCalledWith("");
+    expect(setAttachments).toHaveBeenCalledWith([]);
+  });
+
   it("restores the composer when submit fails", async () => {
     const submitError = new Error("No host selected");
     const queueMessage = vi.fn();

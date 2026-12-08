@@ -99,6 +99,33 @@
               "executable-resolution/executable-resolution.ts": ["existsSync"],
               // TODO: winget enumeration shares synchronous existence predicates with literal lookup; convert the executable-resolution boundary together.
               "executable-resolution/windows.ts": ["readdirSync"],
+              // TODO: durable recovery persistence uses synchronous fsync+rename for crash safety; migrate to an ordered async mutation queue before removing the sync path.
+              "server/agent/confirmed-recovery-store.ts": [
+                "closeSync",
+                "fstatSync",
+                "fsyncSync",
+                "openSync",
+                "readFileSync",
+                "renameSync",
+                "rmSync",
+                "statSync",
+                "writeFileSync"
+              ],
+              // TODO: durable queued-input persistence uses synchronous fsync+rename for crash safety; migrate to an ordered async mutation queue before removing the sync path.
+              "server/agent/queued-input-store.ts": [
+                "chmodSync",
+                "closeSync",
+                "existsSync",
+                "fsyncSync",
+                "lstatSync",
+                "mkdirSync",
+                "openSync",
+                "readFileSync",
+                "readdirSync",
+                "renameSync",
+                "rmSync",
+                "writeFileSync"
+              ],
               // TODO: live file-change classification is a synchronous event mapper; move the probe to async event ingestion.
               "server/agent/providers/claude/agent.ts": ["existsSync"],
               // TODO: new-session construction still resolves its project directory synchronously; move preparation before construction.
@@ -129,6 +156,34 @@
               "server/agent/providers/pi/extensions/pi-subagents/index.ts": ["readFileSync"],
               // Startup/shutdown only: remove stale Unix listening sockets before bind and during disposal.
               "server/bootstrap.ts": ["existsSync", "unlinkSync"],
+              // TODO: channel answer-evaluation persistence reads synchronously at load; migrate to async load/save alongside the private-files persistence boundary.
+              "server/channels/lark/lark-answer-evaluation-service.ts": [
+                "existsSync",
+                "readFileSync"
+              ],
+              // TODO: channel dispatch persistence reads synchronously at load; migrate to async load/save alongside the private-files persistence boundary.
+              "server/channels/lark/lark-dispatch-service.ts": ["existsSync", "readFileSync"],
+              // TODO: channel handoff persistence reads synchronously at load; migrate to async load/save alongside the private-files persistence boundary.
+              "server/channels/lark/lark-human-handoff-service.ts": ["existsSync", "readFileSync"],
+              // TODO: channel lane persistence reads synchronously at load; migrate to async load/save alongside the private-files persistence boundary.
+              "server/channels/lark/lark-lane-service.ts": ["existsSync", "readFileSync"],
+              // TODO: voice-summary temp/lease lifecycle uses synchronous IO; migrate to async IO alongside the private-files persistence boundary.
+              "server/channels/lark/lark-voice-summary-service.ts": [
+                "existsSync",
+                "lstatSync",
+                "mkdtempSync",
+                "readFileSync",
+                "readdirSync",
+                "rmSync",
+                "writeFileSync"
+              ],
+              // TODO: WeCom channel persistence reads synchronously at load; migrate to async load/save alongside the private-files persistence boundary.
+              "server/channels/wecom/wecom-channel-store.ts": ["existsSync", "readFileSync"],
+              // TODO: execution-profile persistence reads synchronously at load; migrate to async load/save alongside the private-files persistence boundary.
+              "server/host-execution/execution-profile-persistence.ts": [
+                "existsSync",
+                "readFileSync"
+              ],
               // Startup configuration resolution: detect the bundled app distribution before the daemon listens.
               "server/config.ts": ["existsSync"],
               // Startup identity: load or create the daemon keypair before accepting connections.

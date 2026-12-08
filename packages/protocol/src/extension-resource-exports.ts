@@ -195,6 +195,11 @@ export {
   type LarkReminderUpdateInput,
 } from "./channel/lark/reminder-types.js";
 export * from "./channel/lark/reminder-rpc-schemas.js";
+export * from "./channel/lark/evaluation-rpc-schemas.js";
+export * from "./channel/lark/voice-summary-rpc-schemas.js";
+export * from "./channel/lark/handoff-rpc-schemas.js";
+export * from "./channel/lark/lane-rpc-schemas.js";
+export * from "./channel/wecom/wecom-rpc-schemas.js";
 export {
   LarkSubstituteAudienceConversationRuleSchema,
   LarkSubstituteAudienceRuleGroupSchema,
@@ -264,11 +269,13 @@ export {
   DEFAULT_LARK_GROUP_PROCESSOR_SCAN_EXCLUDE_RECENT_MINUTES,
   DEFAULT_LARK_GROUP_PROCESSOR_SCAN_INTERVAL_MINUTES,
   DEFAULT_LARK_GROUP_PROCESSOR_SCAN_LOOKBACK_MINUTES,
+  LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS,
   LarkGroupMessageProcessorContextSchema,
   LarkGroupMessageProcessorCreateInputSchema,
   LarkGroupMessageProcessorRealtimeSchema,
   LarkGroupMessageProcessorScanSchema,
   LarkGroupMessageProcessorSchema,
+  LarkGroupMessageProcessorSourcePolicySchema,
   LarkGroupMessageProcessorTaskFailureStageSchema,
   LarkGroupMessageProcessorTaskScanRangeSchema,
   LarkGroupMessageProcessorTaskSchema,
@@ -280,6 +287,8 @@ export {
   type LarkGroupMessageProcessorCreateInput,
   type LarkGroupMessageProcessorRealtime,
   type LarkGroupMessageProcessorScan,
+  type LarkGroupMessageProcessorSenderKind,
+  type LarkGroupMessageProcessorSourcePolicy,
   type LarkGroupMessageProcessorTask,
   type LarkGroupMessageProcessorTaskFailureStage,
   type LarkGroupMessageProcessorTaskScanRange,
@@ -417,3 +426,5 @@ export * from "./daemon/bytedcli-lark-auth-rpc-schemas.js";
 export * from "./reasoning-translation/rpc-schemas.js";
 export * from "./project-call-permissions.js";
 export * from "./agent-wait-state.js";
+export * from "./usage/usage-messages.js";
+export * from "./queued-input-messages.js";

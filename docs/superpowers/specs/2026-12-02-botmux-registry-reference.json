@@ -1,0 +1,236 @@
+{
+  "kind": "source-reference-only",
+  "sourceRoot": "/Users/bytedance/paseo/botmux",
+  "sourceCommit": "4113c5da2af09a73b6daac33d6750643ec57ab4f",
+  "sourceRegistry": "src/adapters/cli/registry.ts",
+  "sourceRegistrySha256": "c40c02ed609420eb3f81e548002a5b5d704a39055fb9adcdb98e066d0f3c9393",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 botmux contributors",
+  "activeIdCount": 37,
+  "rows": [
+    {
+      "id": "claude-code",
+      "rawExecutable": "claude",
+      "sourceAdapter": "src/adapters/cli/claude-code.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "seed",
+      "rawExecutable": "seed",
+      "sourceAdapter": "src/adapters/cli/seed.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "relay",
+      "rawExecutable": "relay",
+      "sourceAdapter": "src/adapters/cli/relay.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "aiden",
+      "rawExecutable": "aiden",
+      "sourceAdapter": "src/adapters/cli/aiden.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "coco",
+      "rawExecutable": "coco",
+      "sourceAdapter": "src/adapters/cli/coco.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "codex",
+      "rawExecutable": "codex",
+      "sourceAdapter": "src/adapters/cli/codex.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "codex-app",
+      "rawExecutable": "codex",
+      "sourceAdapter": "src/adapters/cli/codex-app.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "cursor",
+      "rawExecutable": "cursor-agent",
+      "sourceAdapter": "src/adapters/cli/cursor.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "genius",
+      "rawExecutable": "genius",
+      "sourceAdapter": "src/adapters/cli/genius.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "opencode",
+      "rawExecutable": "opencode",
+      "sourceAdapter": "src/adapters/cli/opencode.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "opencode2",
+      "rawExecutable": "opencode2",
+      "sourceAdapter": "src/adapters/cli/opencode2.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "mimocode",
+      "rawExecutable": "mimo",
+      "sourceAdapter": "src/adapters/cli/mimocode.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "antigravity",
+      "rawExecutable": "agy",
+      "sourceAdapter": "src/adapters/cli/antigravity.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "mtr",
+      "rawExecutable": "mtr",
+      "sourceAdapter": "src/adapters/cli/mtr.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "hermes",
+      "rawExecutable": "hermes",
+      "sourceAdapter": "src/adapters/cli/hermes.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "mira",
+      "rawExecutable": null,
+      "sourceAdapter": "src/adapters/cli/mira.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "mir",
+      "rawExecutable": "mircli",
+      "sourceAdapter": "src/adapters/cli/mir.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "traex",
+      "rawExecutable": "traex",
+      "sourceAdapter": "src/adapters/cli/traex.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "pi",
+      "rawExecutable": "pi",
+      "sourceAdapter": "src/adapters/cli/pi.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "copilot",
+      "rawExecutable": "copilot",
+      "sourceAdapter": "src/adapters/cli/copilot.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "oh-my-pi",
+      "rawExecutable": "omp",
+      "sourceAdapter": "src/adapters/cli/oh-my-pi.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "ebsd",
+      "rawExecutable": "ebsd",
+      "sourceAdapter": "src/adapters/cli/ebsd.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "kimi",
+      "rawExecutable": "kimi",
+      "sourceAdapter": "src/adapters/cli/kimi.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "grok",
+      "rawExecutable": "grok",
+      "sourceAdapter": "src/adapters/cli/grok.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "kiro-cli",
+      "rawExecutable": "kiro-cli",
+      "sourceAdapter": "src/adapters/cli/kiro-cli.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "riff",
+      "rawExecutable": null,
+      "sourceAdapter": "src/adapters/cli/riff.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "reasonix",
+      "rawExecutable": "reasonix",
+      "sourceAdapter": "src/adapters/cli/reasonix.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "dsh",
+      "rawExecutable": "dsh",
+      "sourceAdapter": "src/adapters/cli/dsh.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "dsh-tui",
+      "rawExecutable": "dsh-tui",
+      "sourceAdapter": "src/adapters/cli/dsh-tui.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "mojo",
+      "rawExecutable": "mojo",
+      "sourceAdapter": "src/adapters/cli/mojo.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "minimax",
+      "rawExecutable": "mcode",
+      "sourceAdapter": "src/adapters/cli/minimax.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "remote-runner",
+      "rawExecutable": "botmux-remote-runner",
+      "sourceAdapter": "src/adapters/cli/remote-runner.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "codem",
+      "rawExecutable": "codem",
+      "sourceAdapter": "src/adapters/cli/codem.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "zcode",
+      "rawExecutable": "zcode",
+      "sourceAdapter": "src/adapters/cli/zcode.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "doubao",
+      "rawExecutable": "doubao",
+      "sourceAdapter": "src/adapters/cli/doubao.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "nca",
+      "rawExecutable": "nca",
+      "sourceAdapter": "src/adapters/cli/nca.ts",
+      "adapterFilePresent": true
+    },
+    {
+      "id": "atomcode",
+      "rawExecutable": "atomcode",
+      "sourceAdapter": "src/adapters/cli/atomcode.ts",
+      "adapterFilePresent": true
+    }
+  ],
+  "migrationImplemented": false,
+  "nativeRuntimeVerified": false
+}

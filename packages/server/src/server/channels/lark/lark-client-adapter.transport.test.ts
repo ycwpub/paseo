@@ -14,6 +14,7 @@ const sdk = vi.hoisted(() => ({
   messageResourceGet: vi.fn(),
   chatCreate: vi.fn(),
   chatMembersCreate: vi.fn(),
+  fileCreate: vi.fn(),
 }));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   withUserAccessToken: (token: string) => ({ userAccessToken: token }),
@@ -30,6 +31,7 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
         messageResource: {
           get: sdk.messageResourceGet,
         },
+        file: { create: sdk.fileCreate },
       },
     };
     constructor(options: Record<string, unknown>) {
@@ -62,6 +64,7 @@ beforeEach(() => {
   sdk.messageResourceGet.mockReset();
   sdk.chatCreate.mockReset().mockResolvedValue({ code: 0, data: { chat_id: "oc-created" } });
   sdk.chatMembersCreate.mockReset().mockResolvedValue({ code: 0 });
+  sdk.fileCreate.mockReset().mockResolvedValue({ file_key: "fk-1" });
 });
 function adapter() {
   return new OfficialLarkChannelClientAdapter({ logger: pino({ level: "silent" }) });
@@ -465,6 +468,19 @@ describe("Official adapter transport and callback wiring", () => {
     });
   });
 
+  it("uploads a file through the SDK im.v1.file.create helper and returns file_key", async () => {
+    const client = adapter();
+    const fileKey = await client.uploadFile(config, {
+      fileType: "opus",
+      fileName: "voice.opus",
+      file: Buffer.from("audio"),
+    });
+    expect(fileKey).toBe("fk-1");
+    expect(sdk.fileCreate).toHaveBeenCalledExactlyOnceWith({
+      data: { file_type: "opus", file_name: "voice.opus", file: Buffer.from("audio") },
+    });
+  });
+
   it("uses actual native CardKit content and settings endpoints with ordered sequences", async () => {
     const client = adapter();
     expect(await client.createCard(config, { schema: "2.0" })).toBe("card-1");
@@ -538,6 +554,7 @@ describe("Official adapter transport and callback wiring", () => {
     expect(onCardAction).toHaveBeenCalledExactlyOnceWith({
       appId: "app-1",
       userOpenId: "ou-1",
+      userUnionId: null,
       chatId: "chat-1",
       messageId: "om-1",
       value: { nonce: "nonce" },

@@ -26,14 +26,17 @@ export const FEATURE_HOST_SECTION_SLUGS = [
   "tools",
   "skills",
   "channels",
+  "usage",
+  "model-api",
+  "execution-profile",
+  "external-session",
 ] as const;
 
 export type FeatureHostSectionSlug = (typeof FEATURE_HOST_SECTION_SLUGS)[number];
 export type HostSectionSlug = CoreHostSectionSlug | FeatureHostSectionSlug;
 
 export const HOST_SECTION_SLUGS: readonly HostSectionSlug[] = [
-  ...CORE_HOST_SECTION_SLUGS,
-  ...FEATURE_HOST_SECTION_SLUGS,
+  ...new Set<HostSectionSlug>([...CORE_HOST_SECTION_SLUGS, ...FEATURE_HOST_SECTION_SLUGS]),
 ];
 
 const LEGACY_FEATURE_HOST_SECTION_SLUGS: Record<string, HostSectionSlug> = {

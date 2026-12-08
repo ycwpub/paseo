@@ -297,8 +297,11 @@ export class STTManager {
         settle?.();
       }, BATCH_FINAL_TIMEOUT_MS);
 
-      await allFinalsReady;
-      clearTimeout(finalTimeout);
+      try {
+        await allFinalsReady;
+      } finally {
+        clearTimeout(finalTimeout);
+      }
 
       const result = assembleTranscriptionResult({
         committedSegmentIds,

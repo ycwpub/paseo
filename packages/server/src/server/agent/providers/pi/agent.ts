@@ -117,6 +117,7 @@ import type {
   PiThinkingLevel,
 } from "./rpc-types.js";
 import { PiUsagePoller, type PiUsagePollScheduler } from "./usage-poller.js";
+import { RpcNativeAccountingPoller } from "../../../usage/rpc-native-accounting.js";
 import { PiFirstTokenTimer, piReplyStep, piSessionMetrics } from "./metrics.js";
 import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
 import { createSessionMetricsReporter } from "../metrics.js";
@@ -1222,10 +1223,13 @@ export class PiRpcAgentSession implements AgentSession {
   private state: PiSessionState;
   private readonly currentModeId: string | null;
   private readonly logger: Logger;
-  private readonly usagePoller: PiUsagePoller;
+  private readonly usagePoller: RpcNativeAccountingPoller<
+    Awaited<ReturnType<PiRuntimeSession["getSessionStats"]>>
+  >;
   private readonly turnMeter = new TurnMeter();
   private readonly firstToken = new PiFirstTokenTimer();
   private lastReply: MeasuredStep | null = null;
+  private latestStats: Awaited<ReturnType<PiRuntimeSession["getSessionStats"]>> | null = null;
   private readonly reportSessionMetrics = createSessionMetricsReporter((metrics) =>
     this.emit({ type: "session_metrics_updated", provider: this.provider, metrics }),
   );
@@ -1268,17 +1272,24 @@ export class PiRpcAgentSession implements AgentSession {
     this.extensionHost.follow((event) => {
       if (!this.closeController.signal.aborted) this.emit(event);
     });
-    this.usagePoller = new PiUsagePoller({
+    this.usagePoller = new RpcNativeAccountingPoller(PiUsagePoller, "pi.getSessionStats", {
       scheduler: options.usagePollScheduler,
-      readStats: () => this.runtimeSession.getSessionStats(),
-      onUsage: (usage, turnId, stats) => {
+      readStats: async () => {
+        const stats = await this.runtimeSession.getSessionStats();
+        this.latestStats = stats;
+        return stats;
+      },
+      onUsage: (usage, turnId, accountingSample) => {
         this.emit({
           type: "usage_updated",
           provider: this.provider,
           usage,
+          accountingSample,
           ...(turnId === undefined ? {} : { turnId }),
         });
-        this.reportSessionMetrics(piSessionMetrics(stats, this.lastReply));
+        if (this.latestStats) {
+          this.reportSessionMetrics(piSessionMetrics(this.latestStats, this.lastReply));
+        }
       },
       onPollError: (error) => {
         this.logger.debug({ err: error }, "Pi context usage poll failed");
@@ -1325,7 +1336,6 @@ export class PiRpcAgentSession implements AgentSession {
     const turnId = randomUUID();
     this.activeTurnId = turnId;
     this.turnMeter.begin(Date.now());
-    this.usagePoller.startTurn();
     this.activeClientMessageId = options?.clientMessageId ?? null;
     this.activeAssistantMessageId = null;
     this.activeAssistantContent.reset();
@@ -1347,8 +1357,12 @@ export class PiRpcAgentSession implements AgentSession {
     if (this.activeTurnId !== turnId) return { turnId };
     this.activeNoTurnPromptText = payload.text;
 
+    // oxlint-disable-next-line complexity
     void (async () => {
       try {
+        await this.usagePoller.startTurn(turnId, this.id, this.state.model?.id);
+        if (this.closed || this.activeTurnId !== turnId || !this.usagePoller.canDeliver(turnId))
+          return;
         if (this.compactionPromise) {
           // Pi RPC rejects prompts until the manual compaction request settles.
           await this.compactionPromise.catch(() => undefined);
@@ -1582,6 +1596,7 @@ export class PiRpcAgentSession implements AgentSession {
 
   async interrupt(): Promise<void> {
     const turnId = this.currentTurnIdForEvent();
+    this.usagePoller.cancelPendingDelivery(this.activeTurnId);
     const interruption: typeof this.interruptingTurn =
       this.activeTurnId || this.activeTurnStarted ? { turnId, error: null } : null;
     this.interruptingTurn = interruption;
@@ -1838,7 +1853,9 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private publish(event: AgentStreamEvent): void {
-    for (const subscriber of this.subscribers) subscriber(event);
+    this.usagePoller.emit(event, (tagged) => {
+      for (const subscriber of this.subscribers) subscriber(tagged);
+    });
   }
 
   // Keep timeline order while images are materialized, without delaying provider state changes.

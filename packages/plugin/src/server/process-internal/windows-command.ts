@@ -32,12 +32,12 @@ export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string
 }
 
 /** The cmd.exe that runs a command line: the child's `ComSpec`, else the daemon's. */
-export function windowsCommandShell(env: NodeJS.ProcessEnv): string {
+export function windowsCommandShell(env: Record<string, string | undefined>): string {
   return readEnv(env, "ComSpec") ?? readEnv(process.env, "ComSpec") ?? "cmd.exe";
 }
 
 // Windows environment names ignore case, and a copied env object keeps whatever case it had.
-function readEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+function readEnv(env: Record<string, string | undefined>, name: string): string | undefined {
   const key = Object.keys(env).find((candidate) => candidate.toLowerCase() === name.toLowerCase());
   return key === undefined ? undefined : env[key] || undefined;
 }

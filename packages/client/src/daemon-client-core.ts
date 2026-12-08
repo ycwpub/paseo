@@ -1787,7 +1787,7 @@ function buildFetchAgentsRequest(
 
 export class DaemonClientCore {
   private readonly codec: DaemonProtocolCodec;
-  private readonly resourceRpc = new DaemonResourceRpcClient((params) =>
+  protected readonly resourceRpc = new DaemonResourceRpcClient((params) =>
     this.sendCorrelatedSessionRequest(params),
   );
   private readonly providerSnapshotUpdates = new ProviderSnapshotUpdates({
@@ -2942,7 +2942,7 @@ export class DaemonClientCore {
     });
   }
 
-  private sendCorrelatedSessionRequest<
+  protected sendCorrelatedSessionRequest<
     TResponseType extends CorrelatedResponseType,
     TResult = CorrelatedResponsePayload<TResponseType>,
   >(params: {

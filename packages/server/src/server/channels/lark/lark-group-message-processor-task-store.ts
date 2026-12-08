@@ -32,6 +32,9 @@ export interface EnqueueLarkGroupMessageProcessorTaskInput {
   messageId: string;
   senderOpenId: string | null;
   senderName: string | null;
+  senderKind: "human" | "bot" | "app" | null;
+  senderAppId: string | null;
+  senderUnionId: string | null;
   content: string;
   rawMessage?: LarkGroupMessageProcessorTask["rawMessage"];
   scheduledAt: string | null;

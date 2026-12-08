@@ -29,6 +29,7 @@ import type {
   ProviderUpdateResult,
 } from "@getpaseo/plugin/server/provider";
 import type { PaseoToolCatalog } from "./tools/types.js";
+import type { NativeUsageSample } from "../usage/native-usage-sample.js";
 
 export type {
   AgentFeature,
@@ -476,8 +477,16 @@ export type AgentStreamEvent =
       /** Shown on the completed turn's footer. */
       metrics?: AgentMetric[];
       turnChanges?: AgentTurnChangesSnapshot;
+      accountingSample?: NativeUsageSample;
     }
-  | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
+  | {
+      type: "usage_updated";
+      provider: AgentProvider;
+      usage: AgentUsage;
+      turnId?: string;
+      accountingSample?: NativeUsageSample;
+      accountingUsageKind?: "context-only";
+    }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
   | { type: "session_metrics_updated"; provider: AgentProvider; metrics: AgentMetric[] }
   | {
@@ -507,8 +516,15 @@ export type AgentStreamEvent =
       code?: string;
       diagnostic?: string;
       turnId?: string;
+      accountingSample?: NativeUsageSample;
     }
-  | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | {
+      type: "turn_canceled";
+      provider: AgentProvider;
+      reason: string;
+      turnId?: string;
+      accountingSample?: NativeUsageSample;
+    }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -516,6 +532,11 @@ export type AgentStreamEvent =
       turnId?: string;
       timestamp?: string;
       turnMetrics?: AgentMetric[];
+      providerWait?: import("@getpaseo/protocol/agent-wait-state").NativeProviderWait;
+      /** Internal native ownership fence, never serialized as user-visible activity. */
+      livenessEligible?: boolean;
+      /** Internal monotone evidence from deduplicated native item advancement, not wire order. */
+      livenessProgressOrdinal?: number;
     }
   | {
       type: "permission_requested";
@@ -792,6 +813,8 @@ export interface AgentLaunchContext {
   env?: Record<string, string>;
   /** Internal launch boundary: call after inheritance, settings and wrapping, before every spawn. */
   finalizeEnv?: import("./agent-launch-environment.js").FinalizeAgentEnvironment;
+  /** Runtime-only native document selectors, never persisted in provider config. */
+  disabledSkillPaths?: readonly string[];
   /** No provider-discovered MCP, external browsers or delegated network tools. */
   managedDelegatedEgress?: true;
   managedModel?: {
@@ -908,6 +931,21 @@ export interface ProviderUsageEnvironment {
   launch?: Pick<import("@getpaseo/plugin/server/provider").ProviderLaunch, "command" | "args">;
 }
 
+/** Runtime-only recovery launch authority. Submission is not native acceptance. */
+export interface RecoveryStartContext {
+  readonly signal: AbortSignal;
+  assertCurrent(): void;
+  submitted(turnId: string): void;
+}
+export interface AgentTurnStart {
+  turnId: string;
+  /** Captured from this turn's submitted native request, never a later runtime snapshot. */
+  invocationMetadata?: { model: string; sessionId: string };
+}
+export interface RecoveryNativeStart extends AgentTurnStart {
+  nativeReplyId: string;
+}
+
 export interface AgentSession {
   readonly features?: AgentFeature[];
   setFeature?(featureId: string, value: unknown): Promise<void>;
@@ -930,7 +968,12 @@ export interface AgentSession {
   readonly initialTimeline?: ImportedTimelineEntry[];
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
-  startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
+  startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentTurnStart>;
+  startRecoveryTurn?(
+    prompt: AgentPromptInput,
+    options: AgentRunOptions | undefined,
+    context: RecoveryStartContext,
+  ): Promise<RecoveryNativeStart>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   subscribe(callback: (event: AgentStreamEvent) => void): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;

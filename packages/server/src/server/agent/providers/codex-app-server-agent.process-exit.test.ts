@@ -103,6 +103,8 @@ test("an active provider crash retains a canceled pending plan", async () => {
 });
 
 class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentClient {
+  readonly resumedSessionIds: string[] = [];
+
   constructor(private readonly appServers: FakeCodexAppServer[]) {
     super(logger);
   }
@@ -115,9 +117,30 @@ class ProcessExitCodexClient extends CodexAppServerAgentClient implements AgentC
     config: AgentSessionConfig,
     launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    return this.connectFakeSession(config, null, launchContext);
+  }
+
+  override async resumeSession(
+    handle: { sessionId: string; metadata?: Record<string, unknown> },
+    overrides?: Partial<AgentSessionConfig>,
+    launchContext?: AgentLaunchContext,
+  ): Promise<AgentSession> {
+    this.resumedSessionIds.push(handle.sessionId);
+    return this.connectFakeSession(
+      { ...handle.metadata, ...overrides, provider: "codex" } as AgentSessionConfig,
+      handle,
+      launchContext,
+    );
+  }
+
+  private async connectFakeSession(
+    config: AgentSessionConfig,
+    handle: { sessionId: string; metadata?: Record<string, unknown> } | null,
+    launchContext?: AgentLaunchContext,
+  ): Promise<AgentSession> {
     const session = new CodexAppServerAgentSession(
       config,
-      null,
+      handle,
       logger,
       async () => {
         const appServer = this.appServers.shift();
@@ -200,8 +223,10 @@ test("replacement self-heals when Codex reports that the tracked turn is already
       __jsonRpcError: { code: -32600, message: "no active turn to interrupt" },
     }),
   });
+  const replacementAppServer = createFakeCodexAppServer();
+  const client = new ProcessExitCodexClient([appServer, replacementAppServer]);
   const manager = new AgentManager({
-    clients: { codex: new ProcessExitCodexClient([appServer]) },
+    clients: { codex: client },
     logger,
   });
   let agentId: string | null = null;
@@ -231,16 +256,37 @@ test("replacement self-heals when Codex reports that the tracked turn is already
     })();
 
     await expect
-      .poll(() => appServer.requests().filter((message) => message.method === "turn/start").length)
-      .toBe(2);
-    appServer.startsTurn({ threadId: "thread-1", turnId: "native-turn-replacement" });
-    appServer.completeTurn({ threadId: "thread-1" });
+      .poll(
+        () =>
+          replacementAppServer.requests().filter((message) => message.method === "turn/start")
+            .length,
+      )
+      .toBe(1);
+    const retainedThreadId = String(firstTurnStart.threadId);
+    expect(client.resumedSessionIds).toEqual([retainedThreadId]);
+    expect(replacementAppServer.requests()).toContainEqual(
+      expect.objectContaining({
+        method: "thread/resume",
+        params: expect.objectContaining({ threadId: retainedThreadId }),
+      }),
+    );
+    expect(
+      replacementAppServer.requests().some((message) => message.method === "thread/start"),
+    ).toBe(false);
+    const replacementTurnStart = await replacementAppServer.waitForTurnStart();
+    expect(replacementTurnStart.threadId).toBe(retainedThreadId);
+    replacementAppServer.startsTurn({
+      threadId: retainedThreadId,
+      turnId: "native-turn-replacement",
+    });
+    replacementAppServer.completeTurn({ threadId: retainedThreadId });
 
     await expect(firstRun).resolves.toMatchObject({ canceled: true });
     await expect(replacementEvents).resolves.toContainEqual(
       expect.objectContaining({ type: "turn_completed" }),
     );
     expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(manager.getAgent(agent.id)?.persistence?.sessionId).toBe(retainedThreadId);
   } finally {
     if (agentId && manager.getAgent(agentId)) {
       await manager.closeAgent(agentId);

@@ -42,7 +42,7 @@ export interface InitializedLocalSpeech {
     defaultModelIds: LocalSpeechModelId[];
   } | null;
   availability: LocalSpeechAvailability;
-  cleanup: () => void;
+  cleanup: () => void | Promise<void>;
 }
 
 function resolveConfiguredLocalModels(speechConfig: PaseoSpeechConfig | null): ResolvedLocalModels {
@@ -203,8 +203,8 @@ export async function initializeLocalSpeechServices(params: {
     }
   }
 
-  const cleanup = () => {
-    workerClient?.shutdown();
+  const cleanup = async () => {
+    await workerClient?.shutdown();
   };
 
   return {

@@ -150,6 +150,35 @@ import {
   LarkReminderUpdateResponseSchema,
 } from "./channel/lark/reminder-rpc-schemas.js";
 import {
+  LarkAnswerEvaluationGetRequestSchema,
+  LarkAnswerEvaluationGetResponseSchema,
+  LarkAnswerEvaluationListRequestSchema,
+  LarkAnswerEvaluationListResponseSchema,
+} from "./channel/lark/evaluation-rpc-schemas.js";
+import {
+  LarkVoiceSummaryListRequestSchema,
+  LarkVoiceSummaryListResponseSchema,
+  LarkVoiceSummaryGetRequestSchema,
+  LarkVoiceSummaryGetResponseSchema,
+  LarkVoiceSummaryCancelRequestSchema,
+  LarkVoiceSummaryCancelResponseSchema,
+  LarkVoiceSummaryChangedSchema,
+} from "./channel/lark/voice-summary-rpc-schemas.js";
+import {
+  LarkHandoffGetRequestSchema,
+  LarkHandoffGetResponseSchema,
+  LarkHandoffListRequestSchema,
+  LarkHandoffListResponseSchema,
+} from "./channel/lark/handoff-rpc-schemas.js";
+import {
+  LarkLaneGetPolicyRequestSchema,
+  LarkLaneGetPolicyResponseSchema,
+  LarkLaneListBindingsRequestSchema,
+  LarkLaneListBindingsResponseSchema,
+  LarkLaneSetPolicyRequestSchema,
+  LarkLaneSetPolicyResponseSchema,
+} from "./channel/lark/lane-rpc-schemas.js";
+import {
   LarkSubstituteModeChangedMessageSchema,
   LarkSubstituteModeCreateRequestSchema,
   LarkSubstituteModeCreateResponseSchema,
@@ -166,6 +195,12 @@ import {
   LarkSubstituteReplyRequestSchema,
   LarkSubstituteReplyResponseSchema,
 } from "./channel/lark/substitute-reply-rpc-schemas.js";
+import {
+  WecomChannelGetConfigRequestSchema,
+  WecomChannelGetConfigResponseSchema,
+  WecomChannelSetConfigRequestSchema,
+  WecomChannelSetConfigResponseSchema,
+} from "./channel/wecom/wecom-rpc-schemas.js";
 import {
   LarkSubstituteTaskDeleteRequestSchema,
   LarkSubstituteTaskDeleteResponseSchema,
@@ -324,11 +359,32 @@ import {
   LocalResourceExportResponseSchema,
 } from "./resource-sync/rpc-schemas.js";
 
+import { UsageInboundSchemas, UsageOutboundSchemas } from "./usage/usage-messages.js";
+import { ModelApiInboundSchemas, ModelApiOutboundSchemas } from "./model-api/model-api-messages.js";
+import {
+  ExecutionProfileInboundSchemas,
+  ExecutionProfileOutboundSchemas,
+} from "./execution-profile/execution-profile-messages.js";
+import { RunLivenessInboundSchemas, RunLivenessOutboundSchemas } from "./run-liveness-messages.js";
+import { RecoveryInboundSchemas, RecoveryOutboundSchemas } from "./confirmed-recovery-messages.js";
+import { QueuedInputInboundSchemas, QueuedInputOutboundSchemas } from "./queued-input-messages.js";
+import {
+  ExternalSessionInboundSchemas,
+  ExternalSessionOutboundSchemas,
+} from "./external-session/external-session-messages.js";
+
 /**
  * Branch-owned RPC registrations live here so the central protocol unions only
  * need one stable spread point when rebasing onto upstream.
  */
 export const ExtensionSessionInboundSchemas = [
+  ...UsageInboundSchemas,
+  ...ModelApiInboundSchemas,
+  ...ExecutionProfileInboundSchemas,
+  ...RunLivenessInboundSchemas,
+  ...RecoveryInboundSchemas,
+  ...QueuedInputInboundSchemas,
+  ...ExternalSessionInboundSchemas,
   AssistantListRequestSchema,
   AssistantCreateRequestSchema,
   AssistantUpdateRequestSchema,
@@ -369,12 +425,24 @@ export const ExtensionSessionInboundSchemas = [
   LarkReminderUpdateRequestSchema,
   LarkReminderSetEnabledRequestSchema,
   LarkReminderDeleteRequestSchema,
+  LarkAnswerEvaluationListRequestSchema,
+  LarkAnswerEvaluationGetRequestSchema,
+  LarkVoiceSummaryListRequestSchema,
+  LarkVoiceSummaryGetRequestSchema,
+  LarkVoiceSummaryCancelRequestSchema,
+  LarkHandoffListRequestSchema,
+  LarkHandoffGetRequestSchema,
+  LarkLaneGetPolicyRequestSchema,
+  LarkLaneSetPolicyRequestSchema,
+  LarkLaneListBindingsRequestSchema,
   LarkSubstituteModeListRequestSchema,
   LarkSubstituteModeCreateRequestSchema,
   LarkSubstituteModeUpdateRequestSchema,
   LarkSubstituteModeSetEnabledRequestSchema,
   LarkSubstituteModeDeleteRequestSchema,
   LarkSubstituteReplyRequestSchema,
+  WecomChannelGetConfigRequestSchema,
+  WecomChannelSetConfigRequestSchema,
   LarkSubstituteTaskListRequestSchema,
   LarkSubstituteTaskScanRequestSchema,
   LarkSubstituteTaskPauseRequestSchema,
@@ -463,6 +531,13 @@ export const ExtensionSessionInboundSchemas = [
 ] as const;
 
 export const ExtensionSessionOutboundSchemas = [
+  ...UsageOutboundSchemas,
+  ...ModelApiOutboundSchemas,
+  ...ExecutionProfileOutboundSchemas,
+  ...RunLivenessOutboundSchemas,
+  ...RecoveryOutboundSchemas,
+  ...QueuedInputOutboundSchemas,
+  ...ExternalSessionOutboundSchemas,
   AssistantListResponseSchema,
   AssistantCreateResponseSchema,
   AssistantUpdateResponseSchema,
@@ -506,6 +581,17 @@ export const ExtensionSessionOutboundSchemas = [
   LarkReminderSetEnabledResponseSchema,
   LarkReminderDeleteResponseSchema,
   LarkReminderChangedMessageSchema,
+  LarkAnswerEvaluationListResponseSchema,
+  LarkAnswerEvaluationGetResponseSchema,
+  LarkVoiceSummaryListResponseSchema,
+  LarkVoiceSummaryGetResponseSchema,
+  LarkVoiceSummaryCancelResponseSchema,
+  LarkVoiceSummaryChangedSchema,
+  LarkHandoffListResponseSchema,
+  LarkHandoffGetResponseSchema,
+  LarkLaneGetPolicyResponseSchema,
+  LarkLaneSetPolicyResponseSchema,
+  LarkLaneListBindingsResponseSchema,
   LarkSubstituteModeListResponseSchema,
   LarkSubstituteModeCreateResponseSchema,
   LarkSubstituteModeUpdateResponseSchema,
@@ -513,6 +599,8 @@ export const ExtensionSessionOutboundSchemas = [
   LarkSubstituteModeDeleteResponseSchema,
   LarkSubstituteModeChangedMessageSchema,
   LarkSubstituteReplyResponseSchema,
+  WecomChannelGetConfigResponseSchema,
+  WecomChannelSetConfigResponseSchema,
   LarkSubstituteTaskListResponseSchema,
   LarkSubstituteTaskScanResponseSchema,
   LarkSubstituteTaskPauseResponseSchema,

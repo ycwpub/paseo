@@ -64,5 +64,7 @@ export interface SpeechStreamResult {
 }
 
 export interface TextToSpeechProvider {
-  synthesizeSpeech(text: string): Promise<SpeechStreamResult>;
+  /** Cancellation settles only after owned synthesis resources have been released. */
+  readonly cancellationSettlesResources?: true;
+  synthesizeSpeech(text: string, signal?: AbortSignal): Promise<SpeechStreamResult>;
 }

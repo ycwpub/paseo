@@ -2769,6 +2769,8 @@ export const ru: TranslationResources = {
       addRoute: "Добавить маршрут",
       activeRoute: "Активный",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "Редактор",
@@ -2852,6 +2854,9 @@ export const ru: TranslationResources = {
       workspaces: "Рабочие пространства",
       providers: "Провайдеры",
       usage: "Использование",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "Терминалы",
       plugins: "Плагины",
       host: "Обзор",

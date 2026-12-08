@@ -61,6 +61,16 @@ export const featureTranslationAdditions = {
         moveDown: "Move queued message down",
         reorder: "Drag to reorder queued message",
         steer: "Steer",
+        reconcile: "Reconcile",
+        loading: "Loading queue…",
+        status: {
+          queued: "Queued",
+          delivering: "Delivering",
+          delivered: "Delivered",
+          unknown: "Unknown",
+          deleted: "Deleted",
+          expired: "Expired",
+        },
       },
     },
     agentControls: {
@@ -3736,6 +3746,16 @@ export const featureTranslationAdditions = {
         moveDown: "下移排队消息",
         reorder: "拖动调整排队消息顺序",
         steer: "引导",
+        reconcile: "对账",
+        loading: "加载队列…",
+        status: {
+          queued: "已排队",
+          delivering: "投递中",
+          delivered: "已投递",
+          unknown: "未知",
+          deleted: "已删除",
+          expired: "已过期",
+        },
       },
     },
     agentControls: {

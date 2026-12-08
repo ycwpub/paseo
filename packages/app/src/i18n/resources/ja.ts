@@ -2753,6 +2753,8 @@ export const ja: TranslationResources = {
       addRoute: "経路を追加",
       activeRoute: "接続中",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "エディター",
@@ -2835,6 +2837,9 @@ export const ja: TranslationResources = {
       workspaces: "ワークスペース",
       providers: "プロバイダー",
       usage: "使用状況",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "ターミナル",
       plugins: "プラグイン",
       host: "概要",

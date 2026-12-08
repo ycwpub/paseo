@@ -105,6 +105,20 @@ import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
 import { createConfiguredAgentHooksLaunchContext } from "./agent-hooks/configured-agent-hooks.js";
 import { createAgentInvocationAccounting } from "./usage/agent-invocation-accounting.js";
+import { registerUsageLedger } from "./usage/usage-runtime.js";
+import type { ModelApiConfig } from "./model-api/config.js";
+import {
+  createModelApiRoute,
+  createModelApiStatusRoute,
+  MODEL_API_CHAT_COMPLETIONS_PATH,
+  type NativeInfer,
+} from "./model-api/route.js";
+import { createModelInvocationService, type ModelInvocationService } from "./model-api/service.js";
+import { registerModelApiRuntime } from "./model-api/model-api-runtime.js";
+import { createConfiguredNativeInfer } from "./model-api/native-infer.js";
+import { createLarkVoicePreparation } from "./channels/lark/lark-voice-summary-preparation.js";
+import { registerExecutionProfileRuntime } from "./host-execution/execution-profile-runtime.js";
+import { loadExecutionProfileConfig } from "./host-execution/execution-profile-persistence.js";
 
 export type ListenTarget =
   | { type: "tcp"; host: string; port: number }
@@ -271,6 +285,10 @@ import { startWorkerTerminalManager } from "../terminal/worker-terminal-manager.
 import { withTerminalCreateHook } from "../terminal/terminal-create-hook.js";
 import { resolvePaseoCliExecutablePath } from "../terminal/terminal.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
+import { createExternalSessionManager } from "../terminal/external-session-manager.js";
+import { createExternalSessionAdapter } from "../terminal/external-session-adapter.js";
+import { createExternalSessionRoute } from "../terminal/external-session-route.js";
+import { registerExternalSessionRuntime } from "../terminal/external-session-runtime.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { startRelayTransport, type RelayTransportController } from "./relay-transport.js";
 import { startLocalRelayServer, type LocalRelayServerController } from "@getpaseo/relay";
@@ -287,9 +305,10 @@ import {
   type PaseoInstructionTemplate,
   type TerminalProfile,
 } from "@getpaseo/protocol/messages";
-import type {
-  AgentProviderRuntimeSettingsMap,
-  ProviderOverride,
+import {
+  ProviderOverrideSchema,
+  type AgentProviderRuntimeSettingsMap,
+  type ProviderOverride,
 } from "./agent/provider-launch-config.js";
 import type {
   RelayDeviceType,
@@ -345,6 +364,7 @@ import {
 import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { LarkChannelStore } from "./channels/lark/lark-channel-store.js";
 import { withLarkAgentBotSessions } from "./channels/lark/lark-agent-bot-binding.js";
+import { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
 import { OfficialLarkChannelClientAdapter } from "./channels/lark/lark-client-adapter.js";
 import { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import { hasLarkTaskWorkspaceResources } from "./channels/lark/lark-task-workspace-resources.js";
@@ -573,6 +593,7 @@ export interface PaseoDaemonConfig {
     standaloneListen?: string | null;
     publicBaseUrl?: string | null;
   };
+  modelApi?: ModelApiConfig;
   appBaseUrl?: string;
   auth?: DaemonAuthConfig;
   openai?: PaseoOpenAIConfig;
@@ -1048,6 +1069,11 @@ async function assemblePaseoDaemon({
     daemonRuntimeConfig.appBaseUrl = appBaseUrl;
   });
   let wsServer: VoiceAssistantWebSocketServer | null = null;
+  let unregisterUsageLedger: (() => void) | undefined;
+  let unregisterModelApiRuntime: (() => void) | undefined;
+  let unregisterExecutionProfileRuntime: (() => void) | undefined;
+  let unregisterExternalSessionRuntime: (() => void) | undefined;
+  let modelApiService: ModelInvocationService | null = null;
   let larkUserOAuthService: LarkUserOAuthService | null = null;
   const daemonRuntimeConfig: DaemonRuntimeConfig = {
     getListenStatus: (localEndpoint) => listeners.refreshStatus(localEndpoint),
@@ -1395,6 +1421,34 @@ async function assemblePaseoDaemon({
     }),
   );
 
+  // B17 loopback 模型 API：自身 client token + Origin loopback 鉴权，不经过 daemon bearer
+  // auth，因此挂载在 bearer 中间件之前。Host 未提供 model-api 配置（token/grants 缺失）时
+  // 按「未提供即不启用」跳过注册。独立零工具推理复用 Host 已解析的 provider command/env，
+  // 不复用业务会话或工具；无独立零工具规格时明确拒绝。
+  if (config.modelApi) {
+    const modelApi = config.modelApi;
+    modelApiService = createModelInvocationService({
+      maxConcurrency: modelApi.maxConcurrency,
+      defaultDeadlineMs: modelApi.defaultDeadlineMs,
+    });
+    const modelApiNativeInfer: NativeInfer = await createConfiguredNativeInfer(
+      modelApi.provider,
+      config.agentProviderSettings?.claude,
+      { executionProfile: loadExecutionProfileConfig(config.paseoHome), logger },
+    );
+    app.post(
+      MODEL_API_CHAT_COMPLETIONS_PATH,
+      createModelApiRoute({
+        config: config.modelApi,
+        service: modelApiService,
+        nativeInfer: modelApiNativeInfer,
+        logger,
+      }),
+    );
+    app.get("/api/model/:id", createModelApiStatusRoute({ service: modelApiService }));
+    app.post("/api/model/:id/cancel", createModelApiStatusRoute({ service: modelApiService }));
+  }
+
   // Serve the bundled browser web UI when enabled. Mounted after service-proxy
   // classification and host/CORS handling, but before daemon bearer auth, so
   // static app files load without the daemon password while API/WebSocket calls
@@ -1424,6 +1478,22 @@ async function assemblePaseoDaemon({
   );
 
   app.use(express.json());
+
+  // B15 外部实时接管 —— daemon 侧 loopback route。attach/send/detach 是受控写操作（manager
+  // 为 daemon 内存态、send 写 tty 需 daemon 的 adapter），故挂在 daemon bearer 中间件之后受其
+  // 保护。list/discover 一并挂在此处（同为 loopback + bearer 双重保护，不新增独立 token）。
+  const externalSessionManager = createExternalSessionManager({});
+  const externalSessionAdapter = createExternalSessionAdapter({});
+  const externalSessionRoute = createExternalSessionRoute({
+    manager: externalSessionManager,
+    adapter: externalSessionAdapter,
+    logger,
+  });
+  app.post("/api/terminal/attach", externalSessionRoute.attach);
+  app.post("/api/terminal/send", externalSessionRoute.send);
+  app.post("/api/terminal/detach", externalSessionRoute.detach);
+  app.get("/api/terminal/list", externalSessionRoute.list);
+  app.get("/api/terminal/discover", externalSessionRoute.discover);
 
   // Serve static files from public directory
   app.use("/public", express.static(staticDir));
@@ -2306,6 +2376,10 @@ async function assemblePaseoDaemon({
       }),
   });
 
+  const wecomChannelStore = new WecomChannelStore({
+    paseoHome: config.paseoHome,
+    logger,
+  });
   const bambooBotCredentialStore = new BambooBotCredentialStore(config.paseoHome);
   const bambooBotCredentialResolver = new BambooBotCredentialResolver(
     larkChannelStore,
@@ -2375,6 +2449,14 @@ async function assemblePaseoDaemon({
     userOAuthService: larkUserOAuthService,
     logger,
   });
+  let voiceProviderConfigReplaced = false;
+  daemonConfigStore.onFieldChange("providers", () => {
+    const previous = voiceProviderConfigReplaced;
+    voiceProviderConfigReplaced = true;
+    return () => {
+      voiceProviderConfigReplaced = previous;
+    };
+  });
   larkChannelService = new LarkChannelService({
     paseoHome: config.paseoHome,
     store: larkChannelStore,
@@ -2413,6 +2495,39 @@ async function assemblePaseoDaemon({
           checkoutLocked: true,
         }),
     }),
+    dispatchesPath: path.join(config.paseoHome, "channels", "lark-dispatches.json"),
+    dispatchSecretPath: path.join(config.paseoHome, "channels", "lark-dispatch-secret"),
+    voiceSummariesPath: path.join(config.paseoHome, "channels", "lark-voice-summaries.json"),
+    lanesPath: path.join(config.paseoHome, "channels", "lark-lanes.json"),
+    answersPath: path.join(config.paseoHome, "channels", "lark-answer-evaluations.json"),
+    resolveTts: () => speechService.resolveTts(),
+    resolveVoicePreparation: (agentId) => {
+      const agent = agentManager.getAgent(agentId);
+      const provider = config.voiceLlmProvider ?? agent?.provider;
+      if (!provider || !providerSnapshotManager.hasProvider(provider))
+        return createLarkVoicePreparation(null);
+      const parsed = ProviderOverrideSchema.strip().safeParse(
+        daemonConfigStore.get().providers[provider] ?? {},
+      );
+      if (!parsed.success) return createLarkVoicePreparation(null);
+      const mutable = parsed.data;
+      if (mutable?.enabled === false) return createLarkVoicePreparation(null);
+      const base = voiceProviderConfigReplaced
+        ? undefined
+        : config.agentProviderSettings?.[provider];
+      return createLarkVoicePreparation(
+        {
+          provider,
+          model: config.voiceLlmModel ?? agent?.config.model,
+          runtimeSettings: {
+            ...base,
+            command: mutable?.command ? { mode: "replace", argv: mutable.command } : base?.command,
+            env: voiceProviderConfigReplaced ? mutable?.env : { ...base?.env, ...mutable?.env },
+          },
+        },
+        { nativeOptions: { logger } },
+      );
+    },
     incomingMessageObserver: async (botId, event) => {
       await Promise.all([
         projectLarkContextService.observeIncomingMessage(botId, event),
@@ -2421,6 +2536,14 @@ async function assemblePaseoDaemon({
       ]);
     },
     host: {
+      emitVoiceSummaryChanged: (job) => {
+        wsServer?.broadcast(
+          wrapSessionMessage({
+            type: "channel.lark.voice_summary.changed",
+            payload: { job },
+          }),
+        );
+      },
       emitStatusChanged: (status) => {
         wsServer?.broadcast(
           wrapSessionMessage({
@@ -2782,9 +2905,11 @@ async function assemblePaseoDaemon({
       return wsServer.agentMessages;
     },
   });
+  let idleAgentCollectionStopped = false;
   let inFlightIdleAgentCollection: Promise<void> | null = null;
   const collectIdleAgentRuntimes = async () => {
     const protectedAgentIds = await scheduleService.listActiveAgentTargetIds();
+    if (idleAgentCollectionStopped) return;
     const cutoff = new Date(Date.now() - IDLE_AGENT_RUNTIME_TTL_MS);
     const result = await agentManager.collectIdleAgents({
       cutoff,
@@ -2799,7 +2924,7 @@ async function assemblePaseoDaemon({
     }
   };
   const runIdleAgentCollection = () => {
-    if (inFlightIdleAgentCollection) {
+    if (idleAgentCollectionStopped || inFlightIdleAgentCollection) {
       return;
     }
     const collection = collectIdleAgentRuntimes()
@@ -3282,6 +3407,7 @@ async function assemblePaseoDaemon({
               browserToolsBroker,
               hubRelationships,
               larkChannelService,
+              wecomChannelStore,
               assistantStore,
               teamStore,
               mcpStore,
@@ -3301,6 +3427,21 @@ async function assemblePaseoDaemon({
               tunnelManager,
               agentMessageQueueStore,
             );
+            unregisterUsageLedger = registerUsageLedger(wsServer, invocationUsage.ledger);
+            if (config.modelApi && modelApiService) {
+              unregisterModelApiRuntime = registerModelApiRuntime(wsServer, {
+                config: config.modelApi,
+                service: modelApiService,
+                runtimeSettings: config.agentProviderSettings?.claude,
+              });
+            }
+            unregisterExecutionProfileRuntime = registerExecutionProfileRuntime(wsServer, {
+              paseoHome: config.paseoHome,
+            });
+            unregisterExternalSessionRuntime = registerExternalSessionRuntime(wsServer, {
+              manager: externalSessionManager,
+              adapter: externalSessionAdapter,
+            });
             pluginService.bindPaseoSessionHost(wsServer);
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue);
             await wsServer.agentMessages.start({
@@ -3445,7 +3586,16 @@ async function assemblePaseoDaemon({
     }
   };
 
-  const stop = async (options?: { keepTerminals?: boolean }) => {
+  let stopPromise: Promise<void> | null = null;
+  const stop = (options?: { keepTerminals?: boolean }): Promise<void> => {
+    if (stopPromise) return stopPromise;
+    idleAgentCollectionStopped = true;
+    stopPromise = stopCore(options);
+    return stopPromise;
+  };
+
+  // oxlint-disable-next-line complexity
+  const stopCore = async (options?: { keepTerminals?: boolean }): Promise<void> => {
     try {
       let terminalShutdownError: unknown = null;
       localCredential = null;
@@ -3499,6 +3649,10 @@ async function assemblePaseoDaemon({
         shutdownFlushTimedOut = true;
         logger.warn({ err: error }, "Agent shutdown tasks did not finish before provider shutdown");
       });
+      unregisterUsageLedger?.();
+      unregisterModelApiRuntime?.();
+      unregisterExecutionProfileRuntime?.();
+      unregisterExternalSessionRuntime?.();
       await invocationUsage.stop();
       detachAgentStoragePersistence();
       await agentStorage.flush().catch(() => undefined);
@@ -3528,6 +3682,8 @@ async function assemblePaseoDaemon({
         terminalShutdownError = error;
         logger.error({ err: error }, "Terminal shutdown failed");
       }
+      // B15：daemon stop 时解除全部外部会话绑定，不 kill 原进程（外部进程非 Paseo 受管）。
+      externalSessionManager.stop();
       await speechService.stop();
       await pluginService.stopAllPlugins().catch(() => undefined);
       await pluginHttpServiceManager.stop().catch(() => undefined);

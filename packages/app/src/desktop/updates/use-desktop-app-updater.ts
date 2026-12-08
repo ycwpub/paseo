@@ -20,7 +20,7 @@ import {
   type DesktopAppUpdaterErrorReport,
   type DesktopAppUpdateStatus,
 } from "@/desktop/updates/desktop-app-updater";
-import { formatMessageTimestamp } from "@/utils/time";
+import { formatMessageTimestamp } from "@/utils/message-timestamp";
 
 export type { DesktopAppUpdateStatus };
 

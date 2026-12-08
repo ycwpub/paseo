@@ -23,7 +23,11 @@ import { AgentStoreProjection } from "./internal/agent-store";
 // from the merged directory and delete the conversation on the next catch-up.
 function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry {
   return {
-    agent: { ...projectAgentSnapshot(agent), waitState: agent.waitState },
+    agent: {
+      ...projectAgentSnapshot(agent),
+      waitState: agent.waitState,
+      runLiveness: agent.runLiveness,
+    },
     project: resolveProjectPlacement({ projectPlacement: agent.projectPlacement, cwd: agent.cwd }),
   };
 }

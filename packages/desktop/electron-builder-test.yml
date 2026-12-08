@@ -15,6 +15,7 @@ files:
 asarUnpack:
   - dist/daemon/node-entrypoint-runner.js
   - node_modules/@getpaseo/server/dist/server/terminal/shell-integration/**/*
+  - node_modules/@img/sharp-libvips-*/**/*
 extraResources:
   - from: ../server/dist/server/builtin-plugins
     to: builtin-plugins
@@ -42,3 +43,16 @@ mac:
   target:
     - dir
     - zip
+linux:
+  category: Development
+  icon: assets
+  artifactName: "Paseo-Feishu-Test-${version}-${arch}.${ext}"
+  maintainer: "Mohamed Boudra <hello@moboudra.com>"
+  vendor: "Paseo"
+  extraResources:
+    - from: bin/paseo
+      to: bin/paseo
+    - from: native-build/linux/${arch}/paseo-network-helper
+      to: network-helper/paseo-network-helper
+  target:
+    - dir

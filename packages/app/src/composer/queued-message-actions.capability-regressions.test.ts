@@ -129,6 +129,7 @@ describe("queued message actions", () => {
       attachments: [],
       selectedMcpServerIds: ["mcp"],
       selectedSkillIds: ["skill"],
+      messageId: "selected",
     });
   });
 });

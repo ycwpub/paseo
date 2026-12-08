@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { BuiltInToolGroup, DaemonPermission } from "@getpaseo/protocol/messages";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+export type { ManagedExecutionToolConfig } from "./managed-execution-types.js";
 
 export type PaseoToolGroup = BuiltInToolGroup | "voice" | "plugin";
 export type PaseoToolScope = "agent" | "top-level" | "both";
@@ -33,8 +34,6 @@ export interface PaseoToolConfig {
   description?: string;
   inputSchema?: z.ZodRawShape | z.ZodType;
   outputSchema?: z.ZodRawShape;
-  /** Where the tool has been verified to run under Host network policy. */
-  managedExecution?: "local" | "project" | "project_browser";
 }
 
 export interface PaseoToolDefinition extends PaseoToolConfig {

@@ -88,6 +88,7 @@ import { mapOmpSystemNoticeToNotification } from "./system-notice.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
 import { createOmpInstallation } from "./installation.js";
+import { RpcNativeAccountingPoller } from "../../../usage/rpc-native-accounting.js";
 import { listOmpImportableSessions, readOmpImportSessionConfig } from "./session-descriptor.js";
 import {
   OMP_BACKGROUND_WORK_STATUS_KEY,
@@ -764,9 +765,12 @@ export class OmpAgentSession implements AgentSession {
   private readonly providerIdleScheduler: OmpProviderIdleScheduler;
   private readonly providerIdleDeadlineMs: number;
   private readonly noTurnScheduler: OmpNoTurnScheduler;
-  private readonly usagePoller: OmpUsagePoller;
+  private readonly usagePoller: RpcNativeAccountingPoller<
+    Awaited<ReturnType<OmpRuntimeSession["getSessionStats"]>>
+  >;
   private readonly turnMeter = new TurnMeter();
   private lastReply: MeasuredStep | null = null;
+  private latestStats: Awaited<ReturnType<OmpRuntimeSession["getSessionStats"]>> | null = null;
   private readonly reportSessionMetrics = createSessionMetricsReporter((metrics) =>
     this.emit({ type: "session_metrics_updated", provider: this.provider, metrics }),
   );
@@ -811,17 +815,24 @@ export class OmpAgentSession implements AgentSession {
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.providerIdleDeadlineMs = options.providerIdleDeadlineMs ?? OMP_PROVIDER_IDLE_DEADLINE_MS;
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
-    this.usagePoller = new OmpUsagePoller({
+    this.usagePoller = new RpcNativeAccountingPoller(OmpUsagePoller, "omp.getSessionStats", {
       scheduler: options.usagePollScheduler,
-      readStats: () => this.runtimeSession.getSessionStats(),
-      onUsage: (usage, turnId, stats) => {
+      readStats: async () => {
+        const stats = await this.runtimeSession.getSessionStats();
+        this.latestStats = stats;
+        return stats;
+      },
+      onUsage: (usage, turnId, accountingSample) => {
         this.emit({
           type: "usage_updated",
           provider: this.provider,
           usage,
+          accountingSample,
           ...(turnId === undefined ? {} : { turnId }),
         });
-        this.reportSessionMetrics(ompSessionMetrics(stats, this.lastReply));
+        if (this.latestStats) {
+          this.reportSessionMetrics(ompSessionMetrics(this.latestStats, this.lastReply));
+        }
       },
       onPollError: (error) => {
         this.logger.debug({ err: error }, "OMP context usage poll failed");
@@ -966,14 +977,17 @@ export class OmpAgentSession implements AgentSession {
     if (this.activeTurnId !== turnId) return { turnId };
     this.rememberClientMessage(options?.clientMessageId ?? null, payload.text);
     this.activeNoTurnPromptText = payload.text;
-    this.usagePoller.startTurn();
     if (announceTurn) {
       this.outOfBandTurnStartAnnounced = true;
       this.emit({ type: "turn_started", provider: this.provider, turnId });
     }
 
+    // oxlint-disable-next-line complexity
     void (async () => {
       try {
+        await this.usagePoller.startTurn(turnId, this.id, this.state.model?.id);
+        if (this.closed || this.activeTurnId !== turnId || !this.usagePoller.canDeliver(turnId))
+          return;
         if (this.runtimeDead) await this.replaceRuntime(this.currentModeId ?? "full");
         if (this.closed) throw new Error("OMP session is closed");
         const ack = await this.runtimeSession.prompt({
@@ -1341,6 +1355,7 @@ export class OmpAgentSession implements AgentSession {
 
   async interrupt(): Promise<void> {
     const turnId = this.activeTurnId;
+    this.usagePoller.cancelPendingDelivery(turnId);
     const runtime = this.runtimeSession;
     await runtime.abort(
       () => turnId !== null && this.activeTurnId === turnId && this.runtimeSession === runtime,
@@ -1538,9 +1553,9 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private emit(event: AgentStreamEvent): void {
-    for (const subscriber of this.subscribers) {
-      subscriber(event);
-    }
+    this.usagePoller.emit(event, (tagged) => {
+      for (const subscriber of this.subscribers) subscriber(tagged);
+    });
   }
 
   private currentTurnIdForEvent(): string | undefined {

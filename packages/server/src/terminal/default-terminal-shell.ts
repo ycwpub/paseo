@@ -1,6 +1,6 @@
 // Kept apart from terminal.ts so the daemon can resolve the shell without loading node-pty.
 export function resolveDefaultTerminalShell(
-  options: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv } = {},
+  options: { platform?: NodeJS.Platform; env?: Record<string, string | undefined> } = {},
 ): string {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;

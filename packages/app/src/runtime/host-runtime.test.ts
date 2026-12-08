@@ -6,7 +6,6 @@ import {
 } from "@/navigation/host-runtime-bootstrap";
 import type {
   DaemonClient,
-  DaemonConnectionTransport,
   ConnectionState,
   FetchAgentsEntry,
   FetchAgentsOptions,
@@ -71,8 +70,6 @@ class FakeDaemonClient {
   relaySecurityFloor: "legacy" | "protected" | undefined = undefined;
   private state: ConnectionState = { status: "idle" };
   private listeners = new Set<(status: ConnectionState) => void>();
-  private transport: DaemonConnectionTransport | null = null;
-  private transportListeners = new Set<(transport: DaemonConnectionTransport | null) => void>();
   private error: string | null = null;
   helloRejection: DaemonHelloRejection | null = null;
   authFailureReason: "password_required" | "incorrect_password" | null = null;
@@ -214,16 +211,6 @@ class FakeDaemonClient {
     };
   }
 
-  subscribeConnectionTransport(
-    listener: (transport: DaemonConnectionTransport | null) => void,
-  ): () => void {
-    this.transportListeners.add(listener);
-    listener(this.transport);
-    return () => {
-      this.transportListeners.delete(listener);
-    };
-  }
-
   get lastError(): string | null {
     return this.error;
   }
@@ -302,13 +289,6 @@ class FakeDaemonClient {
       this.error = next.reason ?? this.error;
     }
     for (const listener of this.listeners) {
-      listener(next);
-    }
-  }
-
-  setConnectionTransport(next: DaemonConnectionTransport | null): void {
-    this.transport = next;
-    for (const listener of this.transportListeners) {
       listener(next);
     }
   }
@@ -2515,41 +2495,6 @@ describe("HostRuntimeController", () => {
     expect(controller.getSnapshot().connectionStatus).toBe("online");
     expect(controller.getSnapshot().agentDirectoryStatus).toBe("ready");
     expect(controller.getSnapshot().connectionEpoch).toBe(firstEpoch + 1);
-  });
-
-  it("advances the connection epoch when an online client upgrades from relay to direct", async () => {
-    const host = makeHost();
-    const clients: FakeDaemonClient[] = [];
-    const controller = new HostRuntimeController({
-      host,
-      deps: makeDeps(
-        {
-          "direct:lan:6767": 12,
-          "relay:relay.paseo.sh:443": 65,
-        },
-        clients,
-      ),
-    });
-
-    await controller.start({ autoProbe: false });
-    const client = clients[0]!;
-    const initialEpoch = controller.getSnapshot().connectionEpoch;
-
-    client.setConnectionTransport({
-      type: "relay",
-      endpoint: "wss://relay.paseo.sh",
-      e2ee: true,
-    });
-    expect(controller.getSnapshot().connectionEpoch).toBe(initialEpoch);
-
-    client.setConnectionTransport({
-      type: "direct",
-      endpoint: "http://10.5.80.20:65080",
-      e2ee: true,
-      upgradedFromRelay: true,
-    });
-
-    expect(controller.getSnapshot().connectionEpoch).toBe(initialEpoch + 1);
   });
 
   it("stores directory sync errors as non-blocking after a successful directory load", async () => {

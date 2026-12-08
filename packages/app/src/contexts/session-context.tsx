@@ -69,6 +69,8 @@ import { applyCheckoutStatusUpdateFromEvent } from "@/git/checkout-status-cache"
 import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
 import { resolveAgentAttentionNotification } from "./session-notifications";
+import { UsageNotificationConsumer } from "@/usage/usage-notification-consumer";
+import { RunLivenessNotificationConsumer } from "@/agent-stream/wait-state/run-liveness-notification-consumer";
 
 // Re-export types from session-store and draft-store for backward compatibility
 export type { DraftInput } from "@/stores/draft-store";
@@ -185,6 +187,8 @@ export type SessionProviderProps = SessionProviderClientProps;
 function SessionProviderWithClient({ children, serverId, client }: SessionProviderClientProps) {
   return (
     <SessionProviderInternal serverId={serverId} client={client}>
+      <UsageNotificationConsumer serverId={serverId} />
+      <RunLivenessNotificationConsumer serverId={serverId} />
       {children}
     </SessionProviderInternal>
   );

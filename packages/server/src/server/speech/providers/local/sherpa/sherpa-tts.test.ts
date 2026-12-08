@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import { engineFiles, getLocalTtsEngine, type LocalTtsModelId } from "./model-catalog.js";
 import { SherpaOnnxTTS } from "./sherpa-tts.js";
+
+const generate = vi.fn();
+const metadata = vi.hoisted(() => ({ nativeRate: undefined as unknown }));
 
 const directories: string[] = [];
 afterEach(() => {
@@ -58,6 +61,32 @@ function createTts(
   return { tts, requests, nativeConfig, released };
 }
 
+function createMetadataTts() {
+  const modelDir = mkdtempSync(join(tmpdir(), "paseo-tts-"));
+  directories.push(modelDir);
+  for (const name of engineFiles(getLocalTtsEngine("kokoro-en-v0_19"))) {
+    if (name.includes(".")) writeFileSync(join(modelDir, name), "");
+    else mkdirSync(join(modelDir, name));
+  }
+  return new SherpaOnnxTTS(
+    {
+      modelId: "kokoro-en-v0_19",
+      modelDir,
+      engine: getLocalTtsEngine("kokoro-en-v0_19"),
+    },
+    pino({ level: "silent" }),
+    () => ({
+      OfflineTts: class {
+        sampleRate = metadata.nativeRate;
+        generate = generate;
+        async generateAsync(request: unknown) {
+          return this.generate(request);
+        }
+      },
+    }),
+  );
+}
+
 async function yieldNativeQueue(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
@@ -71,6 +100,11 @@ function holdNativeSynthesis() {
 }
 
 describe("SherpaOnnxTTS", () => {
+  beforeEach(() => {
+    generate.mockReset();
+    metadata.nativeRate = 24000;
+  });
+
   it("requests Electron-compatible copied samples and returns PCM audio", async () => {
     const { tts, requests } = createTts();
     const result = await tts.synthesizeSpeech("hello");
@@ -177,4 +211,73 @@ describe("SherpaOnnxTTS", () => {
       ruleFsts: expect.stringMatching(/date-zh\.fst,.*phone-zh\.fst,.*number-zh\.fst$/),
     });
   });
+
+  it.each([8000, 16000, 22050, 24000, 44100, 48000, 96000, 192000])(
+    "native metadata contract preserves PCM bytes and rate %i",
+    async (rate) => {
+      metadata.nativeRate = rate;
+      const samples = Float32Array.from([0, 0.5, -0.5, 0.25]);
+      generate.mockReturnValue({ samples, sampleRate: rate });
+      const tts = createMetadataTts();
+      const result = await tts.synthesizeSpeech("hello");
+      samples.fill(1);
+      const chunks: Buffer[] = [];
+      for await (const chunk of result.stream) chunks.push(Buffer.from(chunk));
+      expect(result.format).toBe(`pcm;rate=${rate}`);
+      expect(Buffer.concat(chunks)).toEqual(Buffer.from([0, 0, 0, 64, 1, 192, 0, 32]));
+      expect(chunks.every((chunk) => chunk.length <= Math.round(rate * 0.05) * 2)).toBe(true);
+      expect(generate.mock.calls[0][0].enableExternalBuffer).toBe(false);
+    },
+  );
+
+  it.each(["generated", "native"] as const)(
+    "native metadata contract accepts only %s source",
+    async (source) => {
+      metadata.nativeRate = source === "native" ? 16000 : undefined;
+      generate.mockReturnValue({
+        samples: [0, 0.5],
+        ...(source === "generated" ? { sampleRate: 16000 } : {}),
+      });
+      const tts = createMetadataTts();
+      expect((await tts.synthesizeSpeech("hello")).format).toBe("pcm;rate=16000");
+    },
+  );
+
+  const invalidRates = [
+    null,
+    NaN,
+    Infinity,
+    -Infinity,
+    0,
+    -1,
+    7999,
+    192001,
+    24000.5,
+    "24000",
+    Number.MAX_SAFE_INTEGER + 1,
+  ];
+  it.each(
+    ["generated", "native"].flatMap((source) => invalidRates.map((rate) => ({ source, rate }))),
+  )("native metadata contract rejects invalid $source rate $rate", async ({ source, rate }) => {
+    metadata.nativeRate = source === "native" ? rate : 24000;
+    generate.mockReturnValue({
+      samples: [0],
+      sampleRate: source === "generated" ? rate : 24000,
+    });
+    const tts = createMetadataTts();
+    await expect(tts.synthesizeSpeech("hello")).rejects.toThrow(/sample rate/i);
+  });
+
+  it.each(["missing", "conflicting"] as const)(
+    "native metadata contract rejects %s sources",
+    async (mode) => {
+      metadata.nativeRate = mode === "missing" ? undefined : 16000;
+      generate.mockReturnValue({
+        samples: [0],
+        ...(mode === "conflicting" ? { sampleRate: 24000 } : {}),
+      });
+      const tts = createMetadataTts();
+      await expect(tts.synthesizeSpeech("hello")).rejects.toThrow(/sample rate/i);
+    },
+  );
 });

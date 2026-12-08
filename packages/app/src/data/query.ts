@@ -8,6 +8,9 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { initializeReplicaQueryHooks } from "./replica-query-hooks";
+initializeReplicaQueryHooks(replicaQueryOptions);
+export { useReplicaQueries, useAuthoritativeReplicaQueries } from "./replica-query-hooks";
 
 type QueryFnOption<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = NonNullable<
   UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>["queryFn"]
@@ -46,25 +49,6 @@ export function useReplicaQuery<
   queryClient?: QueryClient,
 ): UseQueryResult<TData, TError> {
   return useQuery(replicaQueryOptions(input), queryClient);
-}
-
-export function useReplicaQueries<TData>(
-  inputs: ReplicaQueryInput<TData, Error, TData, QueryKey>[],
-): UseQueryResult<TData, Error>[] {
-  return useQueries({ queries: inputs.map((input) => replicaQueryOptions(input)) });
-}
-
-export function useAuthoritativeReplicaQueries<TData>(
-  inputs: ReplicaQueryInput<TData, Error, TData, QueryKey>[],
-): UseQueryResult<TData, Error>[] {
-  return useQueries({
-    queries: inputs.map((input) => ({
-      ...replicaQueryOptions(input),
-      refetchOnMount: "always",
-      refetchOnReconnect: "always",
-      staleTime: 0,
-    })),
-  });
 }
 
 export function useFetchQuery<

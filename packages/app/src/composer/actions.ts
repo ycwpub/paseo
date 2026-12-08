@@ -86,6 +86,8 @@ export interface ComposerSendClient {
       activeTurnBehavior?: AgentActiveTurnBehavior;
       images?: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
+      selectedMcpServerIds?: string[];
+      selectedSkillIds?: string[];
     },
   ) => Promise<unknown>;
   switchAgentProvider?: (
@@ -258,15 +260,23 @@ export interface DispatchComposerAgentMessageInput {
   stagedProviderSwitch?: StagedProviderSwitch | null;
   onProviderSwitchCommitted?: (agent: AgentSnapshotPayload | undefined) => void | Promise<void>;
   onProviderSwitchQueued?: () => void;
+  // Reuse an existing stable submission id (e.g. the original queued message id)
+  // instead of generating a fresh one, so queue dispatch never silently changes ids.
+  clientMessageId?: string;
+  // Frozen MCP/Skill resource selections, threaded through to actual dispatch so
+  // queued-input resource ids reach the daemon (not only the local model).
+  selectedMcpServerIds?: string[];
+  selectedSkillIds?: string[];
 }
 
+// oxlint-disable-next-line complexity
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
-  const clientMessageId = generateMessageId();
+  const clientMessageId = input.clientMessageId ?? generateMessageId();
   const timestamp = new Date();
   const sent = separateUploadedImages(wirePayload.attachments);
   const userMessage = createUserMessage({
@@ -313,6 +323,10 @@ export async function dispatchComposerAgentMessage(
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       ...(imagePayload.images ? { images: imagePayload.images } : {}),
       attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
+      ...(input.selectedMcpServerIds !== undefined
+        ? { selectedMcpServerIds: input.selectedMcpServerIds }
+        : {}),
+      ...(input.selectedSkillIds !== undefined ? { selectedSkillIds: input.selectedSkillIds } : {}),
     });
     if (isQueuedDeliveryResult(result)) {
       input.submission.reject(input.agentId, clientMessageId);

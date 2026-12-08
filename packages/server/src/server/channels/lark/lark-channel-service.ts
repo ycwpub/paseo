@@ -164,6 +164,7 @@ import {
 import {
   getLarkGroupMessageProcessorAudience,
   matchLarkGroupMessageProcessor,
+  resolveLarkGroupMessageProcessorSenderKind,
   selectLarkGroupMessageProcessorScanChats,
 } from "./lark-group-message-processor-matcher.js";
 import {
@@ -194,13 +195,32 @@ import {
   LarkInvocationContextStore,
   type LarkInvocationContext,
 } from "./lark-invocation-context.js";
-import { LarkChannelTransport, type LarkTransportRegistration } from "./lark-channel-transport.js";
+import {
+  LarkChannelTransport,
+  type LarkTransportRegistration,
+  type LarkChannelTransportOptions,
+} from "./lark-channel-transport.js";
 import { snapshotLarkRelayQueue } from "./lark-relay-queue-snapshot.js";
 import { LarkRelayQueueActions, LarkRelayQueueActionError } from "./lark-relay-queue-actions.js";
 import type {
   LarkRelayQueueMutateRequest,
   LarkRelayQueueMutateResponse,
 } from "@getpaseo/protocol/messages";
+import {
+  LarkLaneService,
+  resolveLarkLanePrincipal,
+  type LarkLaneBinding,
+  type LarkLaneDirectoryPolicy,
+  type LarkLanePolicy,
+  type LarkLanePolicyRecord,
+} from "./lark-lane-service.js";
+import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-service.js";
+import {
+  canManageLarkVoiceSummary,
+  projectLarkVoiceSummary,
+} from "./lark-voice-summary-projection.js";
+import type { LarkHandoffRecord } from "./lark-human-handoff-service.js";
+import type { TextToSpeechProvider } from "../../speech/speech-provider.js";
 
 const PAIRING_TTL_MS = 15 * 60 * 1000;
 const RECONNECT_EVENT_GRACE_MS = 5 * 60 * 1000;
@@ -284,6 +304,7 @@ export type LarkChannelRequest = Extract<
 
 export interface LarkChannelServiceHost {
   emitStatusChanged: (status: LarkChannelStatus) => void;
+  emitVoiceSummaryChanged?: (job: ReturnType<typeof projectLarkVoiceSummary>) => void;
   emitSubstituteModesChanged?: (modes: LarkSubstituteMode[]) => void;
   emitGroupMessageProcessorsChanged?: (processors: LarkGroupMessageProcessor[]) => void;
 }
@@ -698,6 +719,7 @@ export class LarkChannelService {
   private readonly reminderService: LarkReminderService | null;
   private readonly directoryService: LarkDirectoryService | null;
   private readonly userOAuthService: LarkUserOAuthService | null;
+  private readonly laneService: LarkLaneService | null;
   private readonly substituteModeStore: LarkSubstituteModeStore;
   private readonly substituteTaskStore: LarkSubstituteTaskStore;
   private readonly groupMessageProcessorStore: LarkGroupMessageProcessorStore;
@@ -741,6 +763,8 @@ export class LarkChannelService {
   private initialized = false;
   private initialization: Promise<void> | null = null;
   private readonly transport: LarkChannelTransport;
+  private readonly unsubscribeVoiceChanges: () => void;
+  private voiceStopped = false;
   private reconnectEventCutoff: number | null = null;
   private readonly taskWorkspaceArchiveHost?: LarkTaskWorkspaceArchiveHost;
 
@@ -764,6 +788,19 @@ export class LarkChannelService {
       botId: string,
       event: NormalizedLarkMessageEvent,
     ) => Promise<void> | void;
+    /** 派单账本文件路径；与 dispatchSecretPath 同时提供时启用派单任务卡。 */
+    dispatchesPath?: string;
+    /** 派单 capability 签名密钥文件路径；与 dispatchesPath 同时提供时启用派单任务卡。 */
+    dispatchSecretPath?: string;
+    /** 语音总结 store 文件路径；提供时启用渠道语音总结。 */
+    voiceSummariesPath?: string;
+    /** 按人独立会话 lane 账本文件路径；提供时启用按人 lane 路由。 */
+    lanesPath?: string;
+    /** 最终回答评价 store 文件路径；提供时启用评价卡片与只读查询。 */
+    answersPath?: string;
+    /** 解析 TTS provider；返回 null 时语音总结落 unavailable。 */
+    resolveTts?: () => TextToSpeechProvider | null;
+    resolveVoicePreparation?: LarkChannelTransportOptions["resolveVoicePreparation"];
   }) {
     this.paseoHome = options.paseoHome ?? path.dirname(path.dirname(options.store.getFilePath()));
     this.store = options.store;
@@ -780,6 +817,9 @@ export class LarkChannelService {
     this.directoryService = options.directoryService ?? null;
     this.userOAuthService = options.userOAuthService ?? null;
     this.taskWorkspaceArchiveHost = options.taskWorkspaceArchiveHost;
+    this.laneService = options.lanesPath
+      ? new LarkLaneService({ filePath: options.lanesPath })
+      : null;
     this.substituteModeStore = new LarkSubstituteModeStore(this.paseoHome);
     this.substituteTaskStore = new LarkSubstituteTaskStore(
       options.paseoHome ?? path.dirname(path.dirname(options.store.getFilePath())),
@@ -806,6 +846,12 @@ export class LarkChannelService {
       adapter: this.adapter,
       agentManager: this.agentManager,
       logger: this.logger,
+      dispatchesPath: options.dispatchesPath,
+      dispatchSecretPath: options.dispatchSecretPath,
+      voiceSummariesPath: options.voiceSummariesPath,
+      answersPath: options.answersPath,
+      resolveTts: options.resolveTts,
+      resolveVoicePreparation: options.resolveVoicePreparation,
       currentContext: (agentId) => this.getCurrentLarkInvocationContext(agentId),
       config: (botId) => this.store.getBot(botId)?.config ?? null,
       authorizedOpenId: (context, owner) => {
@@ -848,6 +894,11 @@ export class LarkChannelService {
           this.pendingGroupMessageProcessorRelays.delete(agentId);
         }
       },
+    });
+    this.unsubscribeVoiceChanges = this.transport.conversation.onVoiceSummaryChanged((job) => {
+      if (this.voiceStopped) return;
+      const answer = this.authorizedVoiceAnswer(job);
+      if (answer) this.host.emitVoiceSummaryChanged?.(projectLarkVoiceSummary(job, answer));
     });
     this.substituteReplySender = new LarkSubstituteReplySender(this.adapter);
     this.substituteUserMentionPoller =
@@ -1256,6 +1307,15 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    this.voiceStopped = true;
+    const errors: unknown[] = [];
+    const closeOwned = (close: () => void) => {
+      try {
+        close();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
     this.relayQueueActions.stop();
     const reminderStopped = this.reminderService?.stop();
     const substitutesStopped = this.substituteDebouncer.clear();
@@ -1263,20 +1323,23 @@ export class LarkChannelService {
     this.substituteGroupPoller.stop();
     const mentionStopped = this.substituteUserMentionPoller?.stop();
     this.stopGroupMessageProcessorPolling();
+    closeOwned(() => this.unsubscribeVoiceChanges());
     for (const subscription of this.subscriptions.values()) {
-      subscription.close();
+      closeOwned(() => subscription.close());
     }
     this.subscriptions.clear();
     for (const bot of this.store.getBots()) {
-      this.setRuntime(bot.id, {
-        connectionStatus: "disabled",
-        error: null,
-        bot: null,
-      });
+      closeOwned(() =>
+        this.setRuntime(bot.id, {
+          connectionStatus: "disabled",
+          error: null,
+          bot: null,
+        }),
+      );
     }
     this.botIdentities.clear();
     this.botIdentityProbes.clear();
-    this.unsubscribeAgentEvents();
+    closeOwned(() => this.unsubscribeAgentEvents());
     await drainTasks(
       [
         reminderStopped,
@@ -1291,8 +1354,13 @@ export class LarkChannelService {
       ...this.groupMessageProcessorExecutions.values(),
       ...this.relayPreparations.values(),
     ]);
-    await this.transport.close();
-    await this.emitStatusChanged();
+    try {
+      await this.transport.close();
+    } catch (error) {
+      errors.push(error);
+    }
+    closeOwned(() => this.emitStatusChanged());
+    if (errors.length) throw errors[0];
   }
 
   async configure(input: ConfigureLarkChannelStoreInput): Promise<LarkChannelStatus> {
@@ -1423,6 +1491,116 @@ export class LarkChannelService {
   async deleteReminder(reminderId: string): Promise<boolean> {
     if (!this.reminderService) throw new Error("Lark reminders are unavailable");
     return await this.reminderService.delete(reminderId);
+  }
+
+  /** 只读查询最终回答评价账本；未启用 answersPath 时返回空。 */
+  listAnswerEvaluations(): LarkAnswerEvaluationRecord[] {
+    return this.transport.listAnswerEvaluations();
+  }
+
+  getAnswerEvaluation(carrierId: string): LarkAnswerEvaluationRecord | null {
+    return this.transport.getAnswerEvaluation(carrierId);
+  }
+
+  supportsVoiceSummaries(): boolean {
+    return !this.voiceStopped && this.transport.conversation.hasVoiceSummaries();
+  }
+
+  private requireVoiceSummaries(): void {
+    if (!this.supportsVoiceSummaries()) throw new Error("capability_unavailable");
+  }
+
+  private authorizedVoiceAnswer(
+    job: import("./lark-voice-summary-service.js").LarkVoiceSummaryJob,
+  ) {
+    const source = job.binding.source;
+    if (!source) return null;
+    const answer = this.transport.getAnswerEvaluation(source.carrierId);
+    const bot = this.store.getBot(source.botId);
+    const openId = job.binding.operator.openId;
+    const paired = openId
+      ? this.store.findAuthorizedUser(source.botId, {
+          openId,
+          unionId: null,
+          chatId: source.chatId,
+        })
+      : null;
+    const oauth = this.userOAuthService?.getStatus(source.appId);
+    const allowed = Boolean(
+      paired?.openId === openId ||
+      (oauth?.authorized && oauth.appId === source.appId && oauth.openId === openId),
+    );
+    return canManageLarkVoiceSummary(job, answer, {
+      botId: bot?.id ?? "",
+      appId: bot?.config.appId ?? "",
+      enabled: bot?.config.enabled ?? false,
+      operatorAuthorized: allowed,
+      sourceRevoked: [source.sourceMessageId, source.answerMessageId].some((sourceMessageId) =>
+        this.transport.conversation.isSourceRevoked({
+          botId: source.botId,
+          appId: source.appId,
+          chatId: source.chatId,
+          sourceMessageId,
+          deliveryId: "",
+        }),
+      ),
+      now: Date.now(),
+    })
+      ? answer
+      : null;
+  }
+
+  listVoiceSummaries(limit = 100) {
+    this.requireVoiceSummaries();
+    return this.transport.conversation.listVoiceSummaries(limit).flatMap((job) => {
+      const answer = this.authorizedVoiceAnswer(job);
+      return answer ? [projectLarkVoiceSummary(job, answer)] : [];
+    });
+  }
+
+  getVoiceSummary(actionId: string) {
+    this.requireVoiceSummaries();
+    const job = this.transport.conversation.getVoiceSummary(actionId);
+    const answer = job ? this.authorizedVoiceAnswer(job) : null;
+    if (!job || !answer) throw new Error("not_found_or_forbidden");
+    return projectLarkVoiceSummary(job, answer);
+  }
+
+  cancelVoiceSummary(actionId: string) {
+    this.getVoiceSummary(actionId);
+    const job = this.transport.conversation.cancelVoiceSummary(actionId);
+    const answer = job ? this.authorizedVoiceAnswer(job) : null;
+    if (!job || !answer) throw new Error("not_found_or_forbidden");
+    return projectLarkVoiceSummary(job, answer);
+  }
+
+  /** 只读查询转人工账本；未启用 handoffsPath 时返回空。 */
+  listHandoffs(): LarkHandoffRecord[] {
+    return this.transport.listHandoffs();
+  }
+
+  getHandoff(handoffId: string): LarkHandoffRecord | null {
+    return this.transport.getHandoff(handoffId);
+  }
+
+  getLanePolicy(botId: string, chatId: string): LarkLanePolicyRecord {
+    if (!this.laneService) throw new Error("Lark lanes are unavailable");
+    return this.laneService.getPolicy(botId, chatId);
+  }
+
+  setLanePolicy(
+    botId: string,
+    chatId: string,
+    policy: LarkLanePolicy,
+    directoryPolicy: LarkLaneDirectoryPolicy,
+  ): LarkLanePolicyRecord {
+    if (!this.laneService) throw new Error("Lark lanes are unavailable");
+    return this.laneService.setPolicy(botId, chatId, policy, directoryPolicy);
+  }
+
+  listLaneBindings(botId: string, chatId: string): LarkLaneBinding[] {
+    if (!this.laneService) throw new Error("Lark lanes are unavailable");
+    return this.laneService.listBindings(botId, chatId);
   }
 
   async listSubstituteModes(): Promise<LarkSubstituteMode[]> {
@@ -2089,22 +2267,107 @@ export class LarkChannelService {
       return;
     }
 
-    const nowIso = new Date(enrichedEvent.createTime ?? now).toISOString();
+    await this.dispatchIncomingMessage({
+      botId,
+      config,
+      effectiveConfig,
+      event: enrichedEvent,
+      participants,
+      matchedMode,
+      substituteTrigger,
+      thread,
+      threadId,
+      replyMessageId,
+      createThreadOnReply,
+      now,
+      substituteTaskId,
+      internal,
+    });
+  }
+
+  private async dispatchIncomingMessage(input: {
+    botId: string;
+    config: StoredLarkChannelConfig;
+    effectiveConfig: StoredLarkChannelConfig;
+    event: NormalizedLarkMessageEvent;
+    participants: LarkMessageParticipants;
+    matchedMode: MatchedLarkSubstituteMode | null;
+    substituteTrigger: LarkSubstituteTrigger | null;
+    thread: ResolvedLarkThread;
+    threadId: string;
+    replyMessageId: string;
+    createThreadOnReply: boolean;
+    now: number;
+    substituteTaskId: string | null;
+    internal: LarkIncomingEventInternalOptions;
+  }): Promise<void> {
+    const {
+      botId,
+      config,
+      effectiveConfig,
+      event,
+      participants,
+      matchedMode,
+      substituteTrigger,
+      thread,
+      threadId,
+      replyMessageId,
+      createThreadOnReply,
+      now,
+      substituteTaskId,
+      internal,
+    } = input;
+    const nowIso = new Date(event.createTime ?? now).toISOString();
     const supplementalEvents = getSupplementalEvents(internal);
-    const existing = this.store.findConversationByThread(botId, enrichedEvent.chatId, threadId);
+    // 按人独立会话 lane：解析 principal 并 admission；未配置 lanesPath 时返回 null，逻辑整体跳过。
+    const lane = await this.admitLarkLane({
+      botId,
+      chatId: event.chatId,
+      threadId,
+      appId: effectiveConfig.appId ?? "",
+      participants,
+      event,
+    });
+    const existing = this.store.findConversationByThread(botId, event.chatId, threadId);
     try {
+      // lane 已绑定 agent 且该 agent 仍存在：按人/按策略复用，是最终路由事实源。
+      if (
+        await this.relayToLaneBoundAgent({
+          lane,
+          existing,
+          botId,
+          config: effectiveConfig,
+          event,
+          participants,
+          threadId,
+          replyMessageId,
+          nowIso,
+          supplementalEvents,
+          substituteTaskId,
+          createThreadOnReply,
+        })
+      ) {
+        return;
+      }
+
+      // per-person 下 conversation 只按 thread 记录，不能跨 principal 复用；
+      // shared（默认）下保持现状：一个 thread 一个 conversation/agent。
       const reusableAgent = await this.resolveReusableSubstituteAgent({
-        existing,
+        existing: lane?.policy === "per-person" ? null : existing,
         matchedMode,
-        chatId: enrichedEvent.chatId,
+        chatId: event.chatId,
       });
       if (substituteTaskId)
         this.requireSubstituteTaskBot(substituteTaskId, botId, effectiveConfig.appId);
       if (reusableAgent) {
+        // 复用已存在 agent 时，把当前 lane 也绑定到该 agent（尚未绑定时才写入）。
+        if (lane && !lane.agentId) {
+          this.laneService?.bindAgent(lane.laneId, reusableAgent.agentId);
+        }
         await this.relayToExistingAgent({
           botId,
           config: effectiveConfig,
-          event: enrichedEvent,
+          event,
           participants,
           threadId,
           replyMessageId,
@@ -2120,14 +2383,14 @@ export class LarkChannelService {
 
       const firstTopicThread = await this.acknowledgeFirstTopicMention({
         config: effectiveConfig,
-        event: enrichedEvent,
+        event,
         thread,
         substituteTrigger,
       });
       await this.createTopicAgent({
         botId,
         config: effectiveConfig,
-        event: enrichedEvent,
+        event,
         participants,
         threadId: firstTopicThread.threadId,
         replyMessageId: firstTopicThread.replyMessageId,
@@ -2136,6 +2399,7 @@ export class LarkChannelService {
         supplementalEvents,
         substituteTaskId,
         createThreadOnReply: firstTopicThread.createThreadOnReply,
+        laneId: lane?.laneId ?? null,
       });
     } catch (error) {
       const message = formatLarkProcessingError(error);
@@ -2433,6 +2697,7 @@ export class LarkChannelService {
     await this.autoArchiveSubstituteAgent(input.prepared.taskId, input.prepared.agentId);
   }
 
+  // oxlint-disable-next-line complexity
   private async enqueueGroupMessageProcessorEvents(
     botId: string,
     event: NormalizedLarkMessageEvent,
@@ -2490,6 +2755,9 @@ export class LarkChannelService {
           messageId: event.messageId,
           senderOpenId: event.openId,
           senderName: event.displayName || null,
+          senderKind: resolveLarkGroupMessageProcessorSenderKind(event),
+          senderAppId: event.senderAppId?.trim() || null,
+          senderUnionId: event.unionId?.trim() || null,
           content: event.text,
           rawMessage: event.rawMessage,
           scheduledAt: delayMs > 0 ? new Date(now.getTime() + delayMs).toISOString() : null,
@@ -3869,6 +4137,69 @@ export class LarkChannelService {
     return agentId ? { agentId, previousMentionAt: null } : null;
   }
 
+  /** 按人/按策略 admission lane；未配置 lanesPath 时返回 null，调用方整体跳过 lane 逻辑。 */
+  private async admitLarkLane(input: {
+    botId: string;
+    chatId: string;
+    threadId: string;
+    appId: string;
+    participants: LarkMessageParticipants;
+    event: NormalizedLarkMessageEvent;
+  }): Promise<LarkLaneBinding | null> {
+    if (!this.laneService) return null;
+    return this.laneService.admit({
+      botId: input.botId,
+      chatId: input.chatId,
+      threadId: input.threadId,
+      actor: {
+        principal: resolveLarkLanePrincipal({
+          unionId: input.participants.userUnionId,
+          openId: input.participants.mentionUserOpenId ?? input.event.openId,
+          appId: input.appId,
+          kind: input.participants.senderBot ? "bot" : "human",
+        }),
+        displayName: input.participants.userName,
+      },
+    });
+  }
+
+  /** lane 已绑定 agent 且该 agent 仍存在时复用并 relay；返回是否已处理。 */
+  private async relayToLaneBoundAgent(input: {
+    lane: LarkLaneBinding | null;
+    existing: LarkChannelConversation | null;
+    botId: string;
+    config: StoredLarkChannelConfig;
+    event: NormalizedLarkMessageEvent;
+    participants: LarkMessageParticipants;
+    threadId: string;
+    replyMessageId: string;
+    nowIso: string;
+    supplementalEvents: NormalizedLarkMessageEvent[];
+    substituteTaskId: string | null;
+    createThreadOnReply: boolean;
+  }): Promise<boolean> {
+    if (!input.lane?.agentId) return false;
+    const boundAgentId = (await this.agentStorage.get(input.lane.agentId))
+      ? input.lane.agentId
+      : null;
+    if (!boundAgentId) return false;
+    await this.relayToExistingAgent({
+      botId: input.botId,
+      config: input.config,
+      event: input.event,
+      participants: input.participants,
+      threadId: input.threadId,
+      replyMessageId: input.replyMessageId,
+      agentId: boundAgentId,
+      previousMentionAt: input.existing?.lastInboundAt ?? null,
+      nowIso: input.nowIso,
+      supplementalEvents: input.supplementalEvents,
+      substituteTaskId: input.substituteTaskId,
+      createThreadOnReply: input.createThreadOnReply,
+    });
+    return true;
+  }
+
   private async relayToExistingAgent(input: RelayToExistingAgentInput): Promise<void> {
     await this.prepareRelay(input.agentId, async () => {
       // If the agent is still answering a previous question, queue this message
@@ -4056,6 +4387,7 @@ export class LarkChannelService {
     supplementalEvents: NormalizedLarkMessageEvent[];
     substituteTaskId: string | null;
     createThreadOnReply: boolean;
+    laneId?: string | null;
   }): Promise<void> {
     const { prompt, invocationContext } = await this.formatEventPromptWithHistory({
       botId: input.botId,
@@ -4113,6 +4445,10 @@ export class LarkChannelService {
       notifyOnFinish: false,
       promptFailure: "throw",
     });
+    // 新 Agent 创建后立即绑定到当前 lane（幂等覆盖写入并持久化）。
+    if (input.laneId) {
+      this.laneService?.bindAgent(input.laneId, snapshot.id);
+    }
     await this.prepareRelay(snapshot.id, async () => {
       if (!input.createThreadOnReply) {
         await this.store.recordThreadConversation(input.botId, {

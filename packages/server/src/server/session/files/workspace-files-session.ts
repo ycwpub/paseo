@@ -85,6 +85,11 @@ export class WorkspaceFilesSession {
     this.daemonState = options.daemonState;
   }
 
+  dispose(): void {
+    // File subscriptions and uploads are owned by the session's SessionDelivery,
+    // which the session closes separately; the shared file observer is not disposed here.
+  }
+
   private reachesDaemonState(cwd: string, relativePath: string): boolean {
     return this.daemonState.reachesDaemonState({ cwd, relativePath });
   }

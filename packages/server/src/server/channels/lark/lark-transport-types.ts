@@ -14,7 +14,7 @@ export interface LarkDeliveryTarget {
 }
 
 export interface LarkMessagePayload {
-  msgType: "text" | "interactive";
+  msgType: "text" | "interactive" | "audio" | "file";
   content: string;
   replyMessageId?: string;
 }
@@ -22,12 +22,24 @@ export interface LarkMessagePayload {
 export interface LarkSendMessageInput extends LarkMessagePayload {
   chatId: string;
   uuid: string;
+  signal?: AbortSignal;
+}
+
+/** 上传文件到飞书 IM 的输入；file_type 与 SDK im.v1.file.create 保持一致。 */
+export interface LarkUploadFileInput {
+  fileType: "opus" | "mp4" | "pdf" | "doc" | "xls" | "ppt" | "stream";
+  fileName: string;
+  file: Buffer;
+  duration?: number;
+  signal?: AbortSignal;
 }
 
 export interface LarkCardAction {
   appId: string;
   chatId: string;
   userOpenId: string;
+  /** Trusted only from the official callback operator, never from a button value. */
+  userUnionId?: string | null;
   messageId: string;
   value: Record<string, unknown>;
   formValue: Record<string, unknown>;
@@ -53,15 +65,27 @@ export interface LarkTransportClientFeatures {
     config: StoredLarkChannelConfig,
     input: LarkSendMessageInput,
   ): Promise<LarkThreadReplyResult>;
+  /** 上传文件到飞书 IM，返回 file_key；未实现时渠道语音总结不可用。 */
+  uploadFile?(config: StoredLarkChannelConfig, input: LarkUploadFileInput): Promise<string>;
   deleteMessage?(config: StoredLarkChannelConfig, messageId: string): Promise<void>;
-  patchCard?(config: StoredLarkChannelConfig, messageId: string, card: unknown): Promise<void>;
-  createCard?(config: StoredLarkChannelConfig, card: unknown): Promise<string>;
+  patchCard?(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    card: unknown,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  createCard?(
+    config: StoredLarkChannelConfig,
+    card: unknown,
+    signal?: AbortSignal,
+  ): Promise<string>;
   streamCardContent?(
     config: StoredLarkChannelConfig,
     cardId: string,
     text: string,
     sequence: number,
     uuid: string,
+    signal?: AbortSignal,
   ): Promise<void>;
   finalizeCard?(
     config: StoredLarkChannelConfig,
@@ -69,6 +93,7 @@ export interface LarkTransportClientFeatures {
     sequence: number,
     uuid: string,
     summary: string,
+    signal?: AbortSignal,
   ): Promise<void>;
 }
 

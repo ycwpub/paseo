@@ -34,7 +34,7 @@ import xterm from "@xterm/headless";
 import { delimiter, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
-import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
+import { setImmediate as waitForImmediate } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 
 const hasZsh = existsSync("/bin/zsh");
@@ -130,6 +130,138 @@ if (isPlatform("win32") && !process.env.ComSpec && !process.env.COMSPEC) {
 const sessions: TerminalSession[] = [];
 const temporaryDirs: string[] = [];
 
+it.skipIf(process.platform === "win32")(
+  "native shutdown joins real shell after ineffective TERM and physical KILL exit",
+  async () => {
+    const spawn = pty.spawn;
+    let native!: pty.IPty;
+    const observer = vi.spyOn(pty, "spawn").mockImplementation((...args) => {
+      native = spawn(...args);
+      return native;
+    });
+    let session: TerminalSession | undefined;
+    let signalObserver: ReturnType<typeof vi.spyOn> | undefined;
+    let nativeExited = false;
+    try {
+      session = await createTerminal({
+        cwd: realpathSync(tmpdir()),
+        workspaceId: "native-escalation",
+        name: "owned-shell",
+        command: "/bin/sh",
+        args: ["-c", "trap '' TERM; echo ready; while :; do :; done"],
+      });
+      native.onExit(() => {
+        nativeExited = true;
+      });
+      await waitForState(session, (state) => getLines(state).join("\n").includes("ready"));
+      signalObserver = vi.spyOn(native, "kill");
+      const stopping = session.killAndWait({ gracefulTimeoutMs: 20, forceTimeoutMs: 1000 });
+      expect(session.killAndWait()).toBe(stopping);
+      await stopping;
+      expect(signalObserver.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+        "SIGTERM",
+        "SIGKILL",
+      ]);
+      expect(nativeExited).toBe(true);
+      expect(() => process.kill(native.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      console.log(
+        JSON.stringify({
+          event: "native-escalation-product-stop",
+          executorPid: process.pid,
+          childPid: native.pid,
+          nativeExited,
+          childState: "ESRCH",
+        }),
+      );
+    } finally {
+      if (native && !nativeExited) native.kill("SIGKILL");
+      try {
+        await session?.killAndWait();
+      } finally {
+        signalObserver?.mockRestore();
+        observer.mockRestore();
+      }
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "native shutdown rejects force-still-LIVE without synthetic exit and then joins real exit",
+  async () => {
+    const spawn = pty.spawn;
+    let native!: pty.IPty;
+    const observer = vi.spyOn(pty, "spawn").mockImplementation((...args) => {
+      native = spawn(...args);
+      return native;
+    });
+    let session: TerminalSession | undefined;
+    let suppress: ReturnType<typeof vi.spyOn> | undefined;
+    let nativeExited = false;
+    try {
+      session = await createTerminal({
+        cwd: realpathSync(tmpdir()),
+        workspaceId: "native-shutdown",
+        name: "owned-shell",
+        command: "/bin/sh",
+        args: ["-c", "while :; do :; done"],
+      });
+      native.onExit(() => {
+        nativeExited = true;
+      });
+      const signals: (string | undefined)[] = [];
+      suppress = vi.spyOn(native, "kill").mockImplementation((signal) => {
+        signals.push(signal);
+      });
+      const physicalExit = Reflect.get(session, "processExit") as Promise<void> | undefined;
+      let physicalExitSettled = false;
+      void physicalExit?.then(() => {
+        physicalExitSettled = true;
+        return physicalExitSettled;
+      });
+      expect(physicalExit).toBeInstanceOf(Promise);
+      const outcome = await session.killAndWait({ gracefulTimeoutMs: 20, forceTimeoutMs: 20 }).then(
+        () => null,
+        (error: Error) => error,
+      );
+      process.kill(native.pid, 0);
+      console.log(
+        JSON.stringify({
+          event: "native-product-stop-rejected",
+          executorPid: process.pid,
+          childPid: native.pid,
+          childState: "LIVE",
+          nativeExited,
+          exitInfo: session.getExitInfo(),
+          signals,
+          outcome: outcome?.message ?? "resolved",
+        }),
+      );
+      expect(outcome).toBeInstanceOf(Error);
+      expect(outcome?.message).toMatch(/exit|alive/i);
+      expect(nativeExited).toBe(false);
+      expect(physicalExitSettled).toBe(false);
+      expect(session.getExitInfo()).toBeNull();
+      expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally {
+      suppress?.mockRestore();
+      if (native && !nativeExited) native.kill("SIGKILL");
+      await vi.waitFor(() => expect(nativeExited).toBe(true));
+      await session?.killAndWait();
+      expect(() => process.kill(native.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      console.log(
+        JSON.stringify({
+          event: "native-fixture-teardown",
+          executorPid: process.pid,
+          childPid: native.pid,
+          nativeExited,
+          childState: "ESRCH",
+        }),
+      );
+      observer.mockRestore();
+    }
+  },
+);
+
 /**
  * `kill()` only signals; the shell exits asynchronously and keeps writing on
  * the way out (zsh drops a history file and a compdump into `$ZDOTDIR`).
@@ -146,14 +278,7 @@ const temporaryDirs: string[] = [];
  * cleanup error still fails the test that owns the directory.
  */
 async function waitForSessionExit(session: TerminalSession): Promise<void> {
-  const exited = new Promise<void>((resolve) => {
-    const dispose = session.onExit(() => {
-      dispose();
-      resolve();
-    });
-    session.kill();
-  });
-  await Promise.race([exited, delay(2_000)]);
+  await session.killAndWait();
 }
 
 afterEach(async () => {

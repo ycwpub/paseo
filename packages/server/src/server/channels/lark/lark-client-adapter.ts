@@ -34,6 +34,7 @@ import type {
   LarkTransportClientFeatures,
   LarkCardEventHandlers,
   LarkSendMessageInput,
+  LarkUploadFileInput,
 } from "./lark-transport-types.js";
 
 export interface LarkChannelBotInfo {
@@ -438,15 +439,23 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
   async deleteMessage(config: StoredLarkChannelConfig, messageId: string): Promise<void> {
     return new LarkSdkTransport(createClient(config)).delete(messageId);
   }
+  async uploadFile(config: StoredLarkChannelConfig, input: LarkUploadFileInput): Promise<string> {
+    return new LarkSdkTransport(createClient(config)).uploadFile(input);
+  }
   async patchCard(
     config: StoredLarkChannelConfig,
     messageId: string,
     card: unknown,
+    signal?: AbortSignal,
   ): Promise<void> {
-    return new LarkSdkTransport(createClient(config)).patch(messageId, card);
+    return new LarkSdkTransport(createClient(config)).patch(messageId, card, signal);
   }
-  async createCard(config: StoredLarkChannelConfig, card: unknown): Promise<string> {
-    return new LarkSdkTransport(createClient(config)).create(card);
+  async createCard(
+    config: StoredLarkChannelConfig,
+    card: unknown,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return new LarkSdkTransport(createClient(config)).create(card, signal);
   }
   async streamCardContent(
     config: StoredLarkChannelConfig,
@@ -454,8 +463,9 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     text: string,
     sequence: number,
     uuid: string,
+    signal?: AbortSignal,
   ): Promise<void> {
-    return new LarkSdkTransport(createClient(config)).content(cardId, text, sequence, uuid);
+    return new LarkSdkTransport(createClient(config)).content(cardId, text, sequence, uuid, signal);
   }
   async finalizeCard(
     config: StoredLarkChannelConfig,
@@ -463,8 +473,15 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
     sequence: number,
     uuid: string,
     summary: string,
+    signal?: AbortSignal,
   ): Promise<void> {
-    return new LarkSdkTransport(createClient(config)).finalize(cardId, sequence, uuid, summary);
+    return new LarkSdkTransport(createClient(config)).finalize(
+      cardId,
+      sequence,
+      uuid,
+      summary,
+      signal,
+    );
   }
 
   async listChatBots(config: StoredLarkChannelConfig, chatId: string): Promise<LarkChatBot[]> {

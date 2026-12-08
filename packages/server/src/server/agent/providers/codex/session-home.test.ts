@@ -1,7 +1,12 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { CodexAppServerAgentClient } from "../codex-app-server-agent.js";
+import { createFakeCodexAppServer } from "./test-utils/fake-app-server.js";
+import { createTestLogger } from "../../../../test-utils/test-logger.js";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 
 import { resolveCodexSessionHome } from "./session-home.js";
 
@@ -28,6 +33,81 @@ afterEach(async () => {
 });
 
 describe("resolveCodexSessionHome", () => {
+  test.each(["process", "runtime-home", "launch-home", "runtime-codex", "launch-codex", "actual"])(
+    "S1 resume fallback uses effective %s home with spawn precedence",
+    async (source) => {
+      const root = await createTemporaryHome();
+      const processHome = path.join(root, "process");
+      const runtimeHome = path.join(root, "runtime");
+      const launchHome = path.join(root, "launch");
+      const runtimeCodex = path.join(root, "runtime-codex");
+      const launchCodex = path.join(root, "launch-codex");
+      const actual = path.join(root, "actual");
+      const threadId = "s1-home-thread";
+      for (const home of [
+        path.join(processHome, ".codex"),
+        path.join(runtimeHome, ".codex"),
+        path.join(launchHome, ".codex"),
+        runtimeCodex,
+        launchCodex,
+        actual,
+      ]) {
+        await writeRollout(home, "sessions", threadId);
+      }
+      vi.stubEnv("HOME", processHome);
+      vi.stubEnv("CODEX_HOME", undefined);
+      const runtime: ProviderRuntimeSettings = { env: {} };
+      const launch: Record<string, string> = {};
+      if (source !== "process") runtime.env = { HOME: runtimeHome };
+      if (["launch-home", "launch-codex", "actual"].includes(source)) launch.HOME = launchHome;
+      if (["runtime-codex", "launch-codex", "actual"].includes(source))
+        runtime.env!.CODEX_HOME = runtimeCodex;
+      if (["launch-codex", "actual"].includes(source)) launch.CODEX_HOME = launchCodex;
+      const expected = {
+        process: path.join(processHome, ".codex"),
+        "runtime-home": path.join(runtimeHome, ".codex"),
+        "launch-home": path.join(launchHome, ".codex"),
+        "runtime-codex": runtimeCodex,
+        "launch-codex": launchCodex,
+        actual,
+      }[source];
+      const appServer = createFakeCodexAppServer({
+        initialize: () => ({ codexHome: expected }),
+      });
+      const provider = new CodexAppServerAgentClient(createTestLogger(), runtime);
+      const internals = provider as unknown as {
+        goalsEnabledPromise: Promise<boolean>;
+        autoReviewEnabledPromise: Promise<boolean>;
+        spawnAppServer: (env?: Record<string, string>) => Promise<ChildProcessWithoutNullStreams>;
+      };
+      internals.goalsEnabledPromise = Promise.resolve(false);
+      internals.autoReviewEnabledPromise = Promise.resolve(false);
+      const spawn = vi.fn(async () => appServer.child);
+      internals.spawnAppServer = spawn;
+      let session;
+      try {
+        session = await provider.resumeSession(
+          {
+            sessionId: threadId,
+            metadata: { cwd: root, ...(source === "actual" ? { codexHome: actual } : {}) },
+          },
+          undefined,
+          { agentId: "s1-home-agent", env: launch },
+        );
+        expect(spawn.mock.calls[0]?.[0]).toMatchObject({ CODEX_HOME: expected });
+        expect(session.describePersistence()).toMatchObject({
+          nativeHandle: threadId,
+          metadata: { codexHome: expected },
+        });
+        expect(appServer.requests().filter((r) => r.method === "thread/start")).toEqual([]);
+      } finally {
+        await session?.close();
+        appServer.disconnect();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   test("finds an active rollout in the Aiden Codex home", async () => {
     const homeDir = await createTemporaryHome();
     const codexHome = path.join(homeDir, ".codex", "aiden-app-home");

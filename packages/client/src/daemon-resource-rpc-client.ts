@@ -49,6 +49,9 @@ import type {
   DeleteLarkGroupMessageProcessorOptions,
   DeleteLarkGroupMessageProcessorTasksOptions,
   GetLarkBotApplicationOptions,
+  GetLarkAnswerEvaluationOptions,
+  GetLarkHandoffOptions,
+  LarkLaneQueryOptions,
   ListLarkSubstituteTasksOptions,
   ListLarkGroupMessageProcessorTasksOptions,
   LarkChannelRequestOptions,
@@ -71,6 +74,7 @@ import type {
   RevokeLarkUserOptions,
   SetLarkChannelEnabledOptions,
   SetLarkReminderEnabledOptions,
+  SetLarkLanePolicyOptions,
   SetLarkSubstituteModeEnabledOptions,
   PauseLarkSubstituteTasksOptions,
   RetryLarkSubstituteTasksOptions,
@@ -83,8 +87,15 @@ import type {
   SetLarkGroupMessageProcessorEnabledOptions,
   PauseLarkGroupMessageProcessorTasksOptions,
   RetryLarkGroupMessageProcessorTasksOptions,
+  GetWecomConfigOptions,
+  SetWecomConfigOptions,
 } from "./daemon-client.js";
 import type { CloudKnowledgeScope } from "@getpaseo/protocol/knowledge/cloud-cache-rpc-schemas";
+import {
+  LarkVoiceSummaryRpcClient,
+  type ListLarkVoiceSummariesOptions,
+  type LarkVoiceSummaryRequestOptions,
+} from "./lark-voice-summary-rpc-client.js";
 
 type ResponsePayload<TType extends SessionOutboundMessage["type"]> =
   Extract<SessionOutboundMessage, { type: TType }> extends { payload: infer TPayload }
@@ -100,10 +111,23 @@ export type FeatureRpcRequest = (params: {
   message: { type: SessionInboundMessage["type"] } & Record<string, unknown>;
   responseType: Extract<SessionOutboundMessage, { payload: { requestId: string } }>["type"];
   timeout?: number;
+  signal?: AbortSignal;
 }) => Promise<unknown>;
 
 export class DaemonResourceRpcClient {
   constructor(private readonly sendRequest: FeatureRpcRequest) {}
+
+  listLarkVoiceSummaries(options?: ListLarkVoiceSummariesOptions) {
+    return new LarkVoiceSummaryRpcClient(this.sendRequest).list(options);
+  }
+
+  getLarkVoiceSummary(actionId: string, options?: LarkVoiceSummaryRequestOptions) {
+    return new LarkVoiceSummaryRpcClient(this.sendRequest).get(actionId, options);
+  }
+
+  cancelLarkVoiceSummary(actionId: string, options?: LarkVoiceSummaryRequestOptions) {
+    return new LarkVoiceSummaryRpcClient(this.sendRequest).cancel(actionId, options);
+  }
 
   private request<TType extends Parameters<FeatureRpcRequest>[0]["responseType"]>(params: {
     requestId?: string;
@@ -843,6 +867,23 @@ export class DaemonResourceRpcClient {
     });
   }
 
+  getWecomConfig(options?: GetWecomConfigOptions) {
+    return this.request({
+      requestId: options?.requestId,
+      message: { type: "channel.wecom.get_config.request" },
+      responseType: "channel.wecom.get_config.response",
+    });
+  }
+
+  setWecomConfig(options: SetWecomConfigOptions) {
+    const { requestId, ...messageOptions } = options;
+    return this.request({
+      requestId,
+      message: { type: "channel.wecom.set_config.request", ...messageOptions },
+      responseType: "channel.wecom.set_config.response",
+    });
+  }
+
   applyLarkBot(options: ApplyLarkBotOptions = {}) {
     return this.request({
       requestId: options.requestId,
@@ -1175,6 +1216,82 @@ export class DaemonResourceRpcClient {
         reminderId: options.reminderId,
       },
       responseType: "channel.lark.reminder.delete.response",
+    });
+  }
+
+  listLarkAnswerEvaluations(requestId?: string) {
+    return this.request({
+      requestId,
+      message: { type: "channel.lark.evaluation.list.request" },
+      responseType: "channel.lark.evaluation.list.response",
+    });
+  }
+
+  getLarkAnswerEvaluation(options: GetLarkAnswerEvaluationOptions) {
+    return this.request({
+      requestId: options.requestId,
+      message: {
+        type: "channel.lark.evaluation.get.request",
+        carrierId: options.carrierId,
+      },
+      responseType: "channel.lark.evaluation.get.response",
+    });
+  }
+
+  listLarkHandoffs(requestId?: string) {
+    return this.request({
+      requestId,
+      message: { type: "channel.lark.handoff.list.request" },
+      responseType: "channel.lark.handoff.list.response",
+    });
+  }
+
+  getLarkHandoff(options: GetLarkHandoffOptions) {
+    return this.request({
+      requestId: options.requestId,
+      message: {
+        type: "channel.lark.handoff.get.request",
+        handoffId: options.handoffId,
+      },
+      responseType: "channel.lark.handoff.get.response",
+    });
+  }
+
+  getLarkLanePolicy(options: LarkLaneQueryOptions) {
+    return this.request({
+      requestId: options.requestId,
+      message: {
+        type: "channel.lark.lane.get_policy.request",
+        botId: options.botId,
+        chatId: options.chatId,
+      },
+      responseType: "channel.lark.lane.get_policy.response",
+    });
+  }
+
+  setLarkLanePolicy(options: SetLarkLanePolicyOptions) {
+    return this.request({
+      requestId: options.requestId,
+      message: {
+        type: "channel.lark.lane.set_policy.request",
+        botId: options.botId,
+        chatId: options.chatId,
+        policy: options.policy,
+        directoryPolicy: options.directoryPolicy,
+      },
+      responseType: "channel.lark.lane.set_policy.response",
+    });
+  }
+
+  listLarkLaneBindings(options: LarkLaneQueryOptions) {
+    return this.request({
+      requestId: options.requestId,
+      message: {
+        type: "channel.lark.lane.list_bindings.request",
+        botId: options.botId,
+        chatId: options.chatId,
+      },
+      responseType: "channel.lark.lane.list_bindings.response",
     });
   }
 

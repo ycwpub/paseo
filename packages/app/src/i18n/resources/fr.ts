@@ -2784,6 +2784,8 @@ export const fr: TranslationResources = {
       addRoute: "Ajouter une route",
       activeRoute: "Active",
     },
+    lark: en.settings.lark,
+    wecom: en.settings.wecom,
     layout: en.settings.layout,
     editor: {
       title: "Éditeur",
@@ -2868,6 +2870,9 @@ export const fr: TranslationResources = {
       workspaces: "Espaces de travail",
       providers: "Fournisseurs",
       usage: "Utilisation",
+      modelApi: "Model API",
+      executionProfile: "Execution profile",
+      externalSession: "External sessions",
       terminals: "Terminaux",
       plugins: "Plugins",
       host: "Aperçu",

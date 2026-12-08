@@ -30,6 +30,22 @@ const ProcessorTimeRangeSchema = LarkSubstituteTimeRangeSchema.refine(
   { message: "请输入有效时区，例如 Asia/Shanghai", path: ["timezone"] },
 );
 
+export const LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS = ["human", "bot", "app"] as const;
+export type LarkGroupMessageProcessorSenderKind =
+  (typeof LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS)[number];
+
+export const LarkGroupMessageProcessorSourcePolicySchema = z.object({
+  kinds: z
+    .array(z.enum(LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS))
+    .min(1)
+    .max(LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS.length)
+    .default(["human"]),
+  senderIds: z.array(z.string().trim().min(1).max(200)).max(200).default([]),
+});
+export type LarkGroupMessageProcessorSourcePolicy = z.infer<
+  typeof LarkGroupMessageProcessorSourcePolicySchema
+>;
+
 export const LarkGroupMessageProcessorRealtimeSchema = z.object({
   enabled: z.boolean().default(true),
   delaySeconds: z
@@ -121,6 +137,10 @@ export const LarkGroupMessageProcessorSchema = z.object({
   ...LarkPromptSettingsShape,
   // Optional for older callers and persisted processors; runtime consumers fall back to ten rounds.
   maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),
+  source: LarkGroupMessageProcessorSourcePolicySchema.default({
+    kinds: ["human"],
+    senderIds: [],
+  }),
   autoArchiveAgent: z.boolean().default(true),
   target: LarkChannelTargetSchema,
   createdAt: z.string(),
@@ -183,6 +203,9 @@ export const LarkGroupMessageProcessorTaskSchema = z.object({
   messageId: z.string().min(1),
   senderOpenId: z.string().nullable(),
   senderName: z.string().nullable(),
+  senderKind: z.enum(LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS).nullable().default(null),
+  senderAppId: z.string().nullable().default(null),
+  senderUnionId: z.string().nullable().default(null),
   content: z.string(),
   rawMessage: z.record(z.string(), z.unknown()).nullable().optional(),
   status: LarkGroupMessageProcessorTaskStatusSchema,

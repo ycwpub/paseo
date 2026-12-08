@@ -30,6 +30,7 @@ const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
   "revertFiles",
   "revertBoth",
   "tryHandleOutOfBand",
+  "startRecoveryTurn",
 ] as const satisfies readonly OptionalAgentSessionMethodName[];
 
 type MissingOptionalAgentSessionMethod = Exclude<
@@ -185,6 +186,31 @@ async function* emptyHistory(): AsyncGenerator<AgentStreamEvent> {
 }
 
 describe("wrapSessionProvider", () => {
+  test("forwards the runtime-only recovery seam without fabricating unsupported proof", async () => {
+    const session = new FakeSession();
+    expect(wrapSessionProvider("custom-claude", session).startRecoveryTurn).toBeUndefined();
+    const context = {
+      signal: new AbortController().signal,
+      assertCurrent: () => {},
+      submitted: (_turnId: string) => {},
+    };
+    const capable: AgentSession = Object.assign(session, {
+      async startRecoveryTurn(prompt: AgentPromptInput, options: unknown, authority: unknown) {
+        expect(this).toBe(session);
+        expect(prompt).toBe("original");
+        expect(options).toEqual({ clientMessageId: "actor" });
+        expect(authority).toBe(context);
+        return { turnId: "local", nativeReplyId: "unit-only-proof" };
+      },
+    });
+    expect(
+      await wrapSessionProvider("custom-claude", capable).startRecoveryTurn?.(
+        "original",
+        { clientMessageId: "actor" },
+        context,
+      ),
+    ).toEqual({ turnId: "local", nativeReplyId: "unit-only-proof" });
+  });
   test("forwards every optional AgentSession method", async () => {
     const session = new FakeSession();
     const wrapped = wrapSessionProvider("custom-claude", session);

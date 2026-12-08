@@ -1,13 +1,30 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { ClientAccessStore } from "./client-access-store.js";
 import * as privateFiles from "./private-files.js";
 
 const temporaryDirectories: string[] = [];
+const timers: ReturnType<typeof setInterval>[] = [];
+const scheduledCallbacks: (() => void | Promise<void>)[] = [];
+const periods: (number | undefined)[] = [];
+const stores: ClientAccessStore[] = [];
+let restoreIntervals = () => {};
+
+beforeEach(() => {
+  const set = global.setInterval;
+  const observer = vi.spyOn(global, "setInterval").mockImplementation((callback, ms, ...args) => {
+    const timer = set(callback, ms, ...args);
+    timers.push(timer);
+    scheduledCallbacks.push(() => callback(...args));
+    periods.push(ms);
+    return timer;
+  });
+  restoreIntervals = () => observer.mockRestore();
+});
 
 function createStore() {
   const directory = mkdtempSync(join(tmpdir(), "paseo-client-access-"));
@@ -17,13 +34,23 @@ function createStore() {
     info: vi.fn(),
     warn: vi.fn(),
   };
+  const store = new ClientAccessStore(logger as never, join(directory, "client-access.json"));
+  stores.push(store);
   return {
     filePath: join(directory, "client-access.json"),
-    store: new ClientAccessStore(logger as never, join(directory, "client-access.json")),
+    store,
   };
 }
 
 afterEach(() => {
+  for (const store of stores.splice(0)) {
+    (store as ClientAccessStore & { dispose?: () => void }).dispose?.();
+  }
+  // Explicit fixture cleanup also handles RED owners with no dispose implementation.
+  for (const timer of timers.splice(0)) clearInterval(timer);
+  scheduledCallbacks.splice(0);
+  periods.splice(0);
+  restoreIntervals();
   vi.restoreAllMocks();
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
@@ -55,6 +82,7 @@ describe("ClientAccessStore", () => {
       warn: vi.fn(),
     };
     const reloaded = new ClientAccessStore(logger as never, filePath);
+    stores.push(reloaded);
 
     expect(await reloaded.isApproved("client-1")).toBe(true);
     expect(await reloaded.listApproved()).toEqual([
@@ -103,6 +131,7 @@ describe("ClientAccessStore", () => {
       warn: vi.fn(),
     };
     const reloaded = new ClientAccessStore(logger as never, filePath);
+    stores.push(reloaded);
     expect(await reloaded.isPaused("client-2")).toBe(true);
     expect((await reloaded.get("client-2"))?.clientName).toBe("Paseo Desktop · workstation");
     expect((await reloaded.get("client-2"))?.clientHostname).toBe("workstation");
@@ -137,6 +166,7 @@ describe("ClientAccessStore", () => {
       warn: vi.fn(),
     };
     const reloaded = new ClientAccessStore(logger as never, filePath);
+    stores.push(reloaded);
     expect(await reloaded.listHistory()).toEqual([
       expect.objectContaining({
         id: historyId,
@@ -237,6 +267,111 @@ describe("ClientAccessStore", () => {
     await store.endConnection(historyId, "2000-01-02T00:00:00.000Z");
     expect(await store.listHistory()).toEqual([]);
     expect(JSON.parse(await readFile(filePath, "utf8")).history).toEqual([]);
+  });
+
+  test("dispose synchronously destroys its real timer, is idempotent, and blocks stale writes", async () => {
+    const { filePath, store } = createStore();
+    expect(periods).toEqual([3600000]);
+    const at = new Date().toISOString();
+    const id = await store.startConnection(
+      {
+        clientId: "disposed-history",
+        clientName: null,
+        clientHostname: null,
+        clientType: "cli",
+        appVersion: null,
+        remoteAddress: null,
+        remotePort: null,
+        transport: "direct",
+        peer: "loopback",
+      },
+      at,
+    );
+    await store.endConnection(id, at);
+    const before = readFileSync(filePath);
+    const timer = timers[timers.length - 1];
+    const clear = vi.spyOn(global, "clearInterval");
+    let clock: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      expect(store.dispose).toBeTypeOf("function");
+      store.dispose();
+      store.dispose();
+      expect(clear.mock.calls.filter(([handle]) => handle === timer)).toHaveLength(1);
+      expect((timer as unknown as { _destroyed: boolean })._destroyed).toBe(true);
+      clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 86400000);
+      await scheduledCallbacks[0]();
+      const after = readFileSync(filePath);
+      console.log(
+        JSON.stringify({
+          event: "resource-store-dispose",
+          pid: process.pid,
+          timer: Number(timer),
+          destroyed: (timer as unknown as { _destroyed: boolean })._destroyed,
+          callbackMode: "actual retained callback +31d Date.now, not wall-clock",
+          physicalHistory: {
+            path: filePath,
+            beforeBase64: before.toString("base64"),
+            afterBase64: after.toString("base64"),
+          },
+        }),
+      );
+      expect(after).toEqual(before);
+      // Manual public queries still keep their original retention semantics.
+      expect(await store.listHistory()).toEqual([]);
+      expect(JSON.parse(readFileSync(filePath, "utf8")).history).toEqual([]);
+    } finally {
+      clock?.mockRestore();
+      clear.mockRestore();
+    }
+  });
+
+  test("scheduled pruning retains 30 days and public connection cleanup works after dispose", async () => {
+    const { filePath, store } = createStore();
+    expect(periods).toEqual([3600000]);
+    const callback = scheduledCallbacks[0];
+    const now = Date.now();
+    const record = {
+      clientId: "normal-history",
+      clientName: null,
+      clientHostname: null,
+      clientType: "cli" as const,
+      appVersion: null,
+      remoteAddress: null,
+      remotePort: null,
+      transport: "direct" as const,
+      peer: "loopback" as const,
+    };
+    const old = await store.startConnection(record, new Date(now).toISOString());
+    await store.endConnection(old, new Date(now).toISOString());
+    const active = await store.startConnection(record);
+    let clock: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      clock = vi.spyOn(Date, "now").mockReturnValue(now + 30 * 86400000);
+      await callback();
+      expect(JSON.parse(readFileSync(filePath, "utf8")).history).toHaveLength(2);
+      clock.mockReturnValue(now + 31 * 86400000);
+      await callback();
+      expect(
+        JSON.parse(readFileSync(filePath, "utf8")).history.map((x: { id: string }) => x.id),
+      ).toEqual([active]);
+      clock.mockRestore();
+      clock = undefined;
+      expect(store.dispose).toBeTypeOf("function");
+      store.dispose();
+      expect(await store.endConnection(active)).toBe(true);
+      expect(await store.endConnection(active)).toBe(false);
+      expect(JSON.parse(readFileSync(filePath, "utf8")).history[0].disconnectedAt).toBeTypeOf(
+        "string",
+      );
+      expect(await store.deleteHistory(active)).toBe(true);
+      expect(await store.listHistory()).toEqual([]);
+      await store.approve({ ...record, requestedAt: new Date().toISOString() });
+      expect(await store.markConnected(record.clientId)).not.toBeNull();
+      expect(await store.listApproved()).toHaveLength(1);
+      expect(await store.delete(record.clientId)).toBe(true);
+    } finally {
+      clock?.mockRestore();
+    }
   });
 });
 

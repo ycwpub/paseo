@@ -67,7 +67,7 @@ describe("foreground cleanup after accounting failure", () => {
           .catch((reason: unknown) => reason);
         expect(error).toBeInstanceOf(Error);
         expect(error).toBe(admissionError);
-        expect(failed).toHaveBeenCalledWith(expect.any(String), false);
+        expect(failed).toHaveBeenCalledWith(expect.any(String), false, expect.any(Array));
         await expect(failed.mock.results[0]!.value).rejects.toThrow("无法读取调用账本");
         expect(starts).toBe(0);
         expect(finalize).toHaveBeenCalledOnce();

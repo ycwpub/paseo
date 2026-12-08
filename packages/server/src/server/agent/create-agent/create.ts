@@ -191,10 +191,6 @@ interface ResolvedCreateAgent {
   runOptions?: AgentRunOptions;
   promptFailure: CreateAgentPromptFailureMode;
   promptLogger?: Logger;
-  sessionResourceSelection?: {
-    selectedMcpServerIds?: readonly string[];
-    selectedSkillIds?: readonly string[];
-  };
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
@@ -299,10 +295,7 @@ async function applyProjectNetworkEnvironment(
       "agent_process",
     )) ?? {};
   if (Object.keys(networkEnvironment).length === 0) return;
-  resolved.createOptions.env = {
-    ...resolved.createOptions.env,
-    ...networkEnvironment,
-  };
+  resolved.createOptions.launchEnvOverlay = networkEnvironment;
 }
 
 async function resolveSessionCreateAgent(
@@ -352,6 +345,8 @@ async function resolveSessionCreateAgent(
       metadata: input.metadata,
       initialPrompt: trimmedPrompt,
       env: input.env,
+      selectedMcpServerIds: input.selectedMcpServerIds,
+      selectedSkillIds: input.selectedSkillIds,
       initialTitle: input.provisionalTitle,
       // Paseo never persists an internal agent, so nothing could resume its
       // provider session either. Same as the daemon's own ephemeral helpers.
@@ -368,13 +363,6 @@ async function resolveSessionCreateAgent(
     promptLogger: dependencies.logger.child({
       clientMessageId: resolveClientMessageId(input.clientMessageId),
     }),
-    sessionResourceSelection:
-      input.selectedMcpServerIds !== undefined || input.selectedSkillIds !== undefined
-        ? {
-            selectedMcpServerIds: input.selectedMcpServerIds,
-            selectedSkillIds: input.selectedSkillIds,
-          }
-        : undefined,
   };
 }
 
@@ -561,12 +549,6 @@ async function sendInitialPrompt(
   snapshot: ManagedAgent,
 ): Promise<{ started: boolean; liveSnapshot: ManagedAgent; error?: unknown }> {
   try {
-    if (resolved.sessionResourceSelection) {
-      await dependencies.agentManager.applySessionResourceSelection(
-        snapshot.id,
-        resolved.sessionResourceSelection,
-      );
-    }
     const prompt = resolved.prompt;
     if (prompt === undefined) {
       return {

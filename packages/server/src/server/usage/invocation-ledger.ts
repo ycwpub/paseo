@@ -16,6 +16,39 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { writePrivateFileAtomic } from "../private-files.js";
 import { ensurePrivateDirectoryAsync } from "../private-directory.js";
+import { normalizeNativeUsage, markNativeCoverageUnknown } from "./native-usage-normalizer.js";
+import {
+  NativeAccountingSchema,
+  NativeUsageCursorSchema,
+  NativeUsageSampleSchema,
+  NATIVE_CURSOR_LIMIT,
+} from "./native-usage-sample.js";
+import {
+  analyzeUsage,
+  INVOCATION_ROW_LIMIT,
+  type UsageQuery,
+  type UsageReport,
+} from "./usage-analytics.js";
+import {
+  AccountedContributionSchema,
+  CostTrackingSchema,
+  MonthlyAggregateSchema,
+  accountInvocationCost,
+  prepareMonthlyAccounting,
+  monthlyBudgetView,
+  type MonthlyBudgetView,
+  MonthlyBudgetSchema,
+  BudgetAlertSchema,
+  BUDGET_ALERT_LIMIT,
+  recordBudgetAlerts,
+  claimBudgetAlert,
+  markBudgetAlert,
+  type BudgetAlert,
+  type MonthlyBudget,
+  BUDGET_THRESHOLD_HISTORY_LIMIT,
+  BudgetThresholdHistoryLimitError,
+  utcMonth,
+} from "./monthly-budget.js";
 
 const identity = z.string().min(1).max(512);
 export const InvocationScopeSchema = z.enum(["agent", "session", "bot", "user", "workspace"]);
@@ -35,6 +68,7 @@ const attributionSchema = z.object({
   invocationId: identity,
   agentId: identity,
   provider: identity,
+  model: identity.optional(),
   sessionId: identity.optional(),
   botId: identity.optional(),
   userId: identity.optional(),
@@ -46,16 +80,20 @@ export type InvocationAttribution = z.infer<typeof attributionSchema>;
 const usageSchema = z.object({
   inputTokens: z.number().nonnegative().optional(),
   cachedInputTokens: z.number().nonnegative().optional(),
+  cachedWriteTokens: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),
   totalCostUsd: z.number().nonnegative().optional(),
 });
+export type InvocationUsage = z.infer<typeof usageSchema>;
 const rowSchema = attributionSchema.extend({
   startedAt: z.number(),
   completedAt: z.number().optional(),
   turnId: identity.optional(),
   status: z.enum(["started", "completed", "failed", "canceled", "rejected"]),
   usage: usageSchema.optional(),
+  nativeAccounting: NativeAccountingSchema.optional(),
   rejection: z.string().optional(),
+  accountedContribution: AccountedContributionSchema.optional(),
   reservations: z
     .array(
       z.object({
@@ -82,8 +120,20 @@ const stateSchema = z.object({
   limits: z.array(limitSchema).max(256),
   counters: z.array(counterSchema).max(256),
   rows: z.array(rowSchema).max(5000),
+  retention: z.object({ evictedRows: z.number().int().nonnegative().nullable() }).optional(),
+  costTracking: CostTrackingSchema.optional(),
+  monthlyAggregates: z.array(MonthlyAggregateSchema).max(24).optional(),
+  monthlyBudget: MonthlyBudgetSchema.optional(),
+  budgetAlerts: z.array(BudgetAlertSchema).max(BUDGET_ALERT_LIMIT).optional(),
+  nativeUsageCursors: z.array(NativeUsageCursorSchema).max(NATIVE_CURSOR_LIMIT).optional(),
 });
 export type InvocationLedgerSnapshot = z.infer<typeof stateSchema>;
+export {
+  attributionSchema as InvocationAttributionSchema,
+  usageSchema as InvocationUsageSchema,
+  rowSchema as InvocationRowSchema,
+  stateSchema as InvocationLedgerStateSchema,
+};
 
 export class InvocationLimitError extends Error {
   constructor(readonly limit: InvocationLimit) {
@@ -138,7 +188,7 @@ export class InvocationLedger {
       return stateSchema.parse(JSON.parse(await readFile(this.file, "utf8")));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return { version: 1, limits: [], counters: [], rows: [] };
+        return { version: 1, limits: [], counters: [], rows: [], retention: { evictedRows: 0 } };
       }
       throw new Error("无法读取调用账本；已阻止调用以保护限额", { cause: error });
     }
@@ -216,7 +266,9 @@ export class InvocationLedger {
       await this.removeRecoveryGuard(path, owner);
     }
   }
-  private async transaction<T>(mutate: (state: InvocationLedgerSnapshot) => T): Promise<T> {
+  private async transaction<T>(
+    mutate: (state: InvocationLedgerSnapshot, now: number) => T,
+  ): Promise<T> {
     await this.initializeDirectory();
     const deadline = Date.now() + 5000;
     let handle;
@@ -234,9 +286,12 @@ export class InvocationLedger {
     }
     try {
       const state = await this.read();
+      const now = this.now();
       // Legacy reservations have no proven generation and must not refund a migrated counter.
       for (const counter of state.counters) counter.generation ??= randomUUID();
-      const result = mutate(state);
+      prepareMonthlyAccounting(state, now);
+      const result = mutate(state, now);
+      recordBudgetAlerts(state, now);
       await writePrivateFileAtomic(this.file, JSON.stringify(stateSchema.parse(state)));
       return result;
     } finally {
@@ -246,6 +301,45 @@ export class InvocationLedger {
   }
   snapshot(): Promise<InvocationLedgerSnapshot> {
     return this.read();
+  }
+  async report(query: UsageQuery): Promise<UsageReport> {
+    return analyzeUsage(await this.read(), query);
+  }
+  getBudget(): Promise<MonthlyBudgetView> {
+    return this.transaction((state, now) => monthlyBudgetView(state, now));
+  }
+  setBudget(value: MonthlyBudget): Promise<void> {
+    const budget = MonthlyBudgetSchema.parse(value);
+    budget.thresholds.sort((a, b) => a - b);
+    return this.transaction((state, now) => {
+      const period = utcMonth(now);
+      const month = state.monthlyAggregates!.find((entry) => entry.period === period);
+      const thresholds = new Set([...(month?.crossedThresholds ?? []), ...budget.thresholds]);
+      // Reject configuration, never erase dedupe evidence or block ordinary accounting writes.
+      if (thresholds.size > BUDGET_THRESHOLD_HISTORY_LIMIT)
+        throw new BudgetThresholdHistoryLimitError(period);
+      state.monthlyBudget = budget;
+      if (month) month.budgetPolicy = budget;
+    });
+  }
+  clearBudget(): Promise<void> {
+    return this.transaction((state, now) => {
+      delete state.monthlyBudget;
+      const month = state.monthlyAggregates!.find((entry) => entry.period === utcMonth(now));
+      if (month) month.budgetPolicy = null;
+    });
+  }
+  getBudgetAlerts(): Promise<BudgetAlert[]> {
+    return this.transaction((state) => state).then((state) => state.budgetAlerts!);
+  }
+  claimBudgetAlert(id: string): Promise<BudgetAlert | null> {
+    return this.transaction((state, now) => claimBudgetAlert(state, id, now));
+  }
+  markBudgetAlertPresented(id: string): Promise<void> {
+    return this.transaction((state, now) => markBudgetAlert(state, id, "presented", now));
+  }
+  markBudgetAlertUnknown(id: string): Promise<void> {
+    return this.transaction((state, now) => markBudgetAlert(state, id, "unknown", now));
   }
   setLimit(value: InvocationLimit): Promise<void> {
     const limit = limitSchema.parse(value);
@@ -266,7 +360,7 @@ export class InvocationLedger {
   }
   async begin(value: InvocationAttribution): Promise<void> {
     const input = attributionSchema.parse(value);
-    const rejection = await this.transaction((state) => {
+    const rejection = await this.transaction((state, now) => {
       const existing = state.rows.find((row) => row.invocationId === input.invocationId);
       if (existing) {
         if (existing.agentId !== input.agentId) throw new Error("调用 ID 已属于另一个 Agent");
@@ -274,7 +368,6 @@ export class InvocationLedger {
           ? limitSchema.parse(JSON.parse(existing.rejection!))
           : null;
       }
-      const now = this.now();
       const counters = state.limits
         .filter((limit) => subjectFor(limit.scope, input) === limit.subject)
         .map((limit) => {
@@ -314,12 +407,15 @@ export class InvocationLedger {
           : {}),
       };
       // Preserve active calls. Completed rows are retained up to the documented audit bound.
-      if (state.rows.length >= 5000) {
+      if (state.rows.length >= INVOCATION_ROW_LIMIT) {
         const removable = state.rows.findIndex((entry) => entry.status !== "started");
         if (removable < 0) throw new Error("调用账本活跃调用过多");
         state.rows.splice(removable, 1);
+        state.retention ??= { evictedRows: null };
+        if (state.retention.evictedRows !== null) state.retention.evictedRows++;
       }
       state.rows.push(row);
+      accountInvocationCost(state, row);
       if (!rejected) {
         for (const { limit, counter } of counters) {
           counter.used++;
@@ -333,18 +429,70 @@ export class InvocationLedger {
   }
   update(
     invocationId: string,
-    patch: { turnId?: string; sessionId?: string; usage?: z.infer<typeof usageSchema> },
+    patch: {
+      turnId?: string;
+      sessionId?: string;
+      model?: string;
+      usage?: z.infer<typeof usageSchema>;
+    },
   ): Promise<void> {
     return this.transaction((state) => {
       const row = state.rows.find((entry) => entry.invocationId === invocationId);
       if (!row || row.status === "rejected") return;
       if (patch.turnId) row.turnId = identity.parse(patch.turnId);
       if (patch.sessionId) row.sessionId = identity.parse(patch.sessionId);
+      if (patch.model !== undefined) row.model = identity.parse(patch.model);
       if (patch.usage) row.usage = usageSchema.parse(patch.usage);
+      accountInvocationCost(state, row);
+    });
+  }
+  recordSample(
+    invocationId: string,
+    sample: unknown,
+    association?: { turnId: string; sessionId?: string },
+  ): Promise<void> {
+    // Parse now so callers cannot mutate a sample while its write waits for the lock.
+    const parsed = NativeUsageSampleSchema.safeParse(sample);
+    const frozen = parsed.success ? parsed.data : null;
+    const scope = association ? { ...association } : undefined;
+    return this.transaction((state, now) => {
+      const row = state.rows.find((entry) => entry.invocationId === invocationId);
+      if (!row || row.status !== "started") return;
+      if (scope) {
+        row.turnId ??= identity.parse(scope.turnId);
+        if (scope.sessionId) row.sessionId ??= identity.parse(scope.sessionId);
+      }
+      normalizeNativeUsage(state, row, frozen, now);
+      accountInvocationCost(state, row);
+    });
+  }
+  recordContextExclusion(
+    invocationId: string,
+    association?: { turnId: string; sessionId?: string },
+  ): Promise<void> {
+    return this.transaction((state) => {
+      const row = state.rows.find((entry) => entry.invocationId === invocationId);
+      if (!row || row.status !== "started") return;
+      if (
+        association &&
+        (row.turnId !== association.turnId ||
+          (row.sessionId && association.sessionId && row.sessionId !== association.sessionId))
+      )
+        return;
+      row.nativeAccounting ??= { observations: [], unknownCoverage: false };
+      row.nativeAccounting.contextExcluded = true;
+    });
+  }
+  markCoverageUnknown(invocationId: string): Promise<void> {
+    return this.transaction((state) => {
+      const row = state.rows.find((entry) => entry.invocationId === invocationId);
+      if (!row || row.status !== "started") return;
+      markNativeCoverageUnknown(row);
+      accountInvocationCost(state, row);
     });
   }
   releaseAdmission(invocationId: string): Promise<void> {
-    return this.transaction((state) => {
+    return this.transaction((state, now) => {
       const row = state.rows.find((entry) => entry.invocationId === invocationId);
       if (!row || row.status !== "started") return;
       for (const reservation of row.reservations ?? []) {
@@ -359,7 +507,7 @@ export class InvocationLedger {
         if (counter) counter.used = Math.max(0, counter.used - 1);
       }
       row.status = "canceled";
-      row.completedAt = this.now();
+      row.completedAt = now;
       row.reservations = [];
     });
   }
@@ -368,12 +516,13 @@ export class InvocationLedger {
     status: "completed" | "failed" | "canceled",
     usage?: z.infer<typeof usageSchema>,
   ): Promise<void> {
-    return this.transaction((state) => {
+    return this.transaction((state, now) => {
       const row = state.rows.find((entry) => entry.invocationId === invocationId);
       if (!row || row.status !== "started") return;
       row.status = status;
-      row.completedAt = this.now();
+      row.completedAt = now;
       if (usage) row.usage = usageSchema.parse(usage);
+      accountInvocationCost(state, row);
     });
   }
 }

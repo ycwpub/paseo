@@ -84,12 +84,14 @@ function createFakeTurnDetectionProvider(session: FakeTurnDetectionSession): Tur
 function createFakeSttProvider(
   sessions: FakeSttSession[],
   captureLanguage?: (language: string | undefined) => void,
+  configureSession?: (session: FakeSttSession) => void,
 ): SpeechToTextProvider {
   return {
     id: "local",
     createSession(params) {
       captureLanguage?.(params.language);
       const session = new FakeSttSession();
+      configureSession?.(session);
       sessions.push(session);
       return session;
     },
@@ -102,13 +104,20 @@ async function settleSerialQueue(): Promise<void> {
   await Promise.resolve();
 }
 
-function createControllerHarness(options?: { sttLanguage?: string }) {
+function createControllerHarness(options?: {
+  sttLanguage?: string;
+  configureSttSession?: (session: FakeSttSession) => void;
+}) {
   const detector = new FakeTurnDetectionSession();
   const sttSessions: FakeSttSession[] = [];
   let lastSttLanguage: string | undefined;
-  const stt = createFakeSttProvider(sttSessions, (language) => {
-    lastSttLanguage = language;
-  });
+  const stt = createFakeSttProvider(
+    sttSessions,
+    (language) => {
+      lastSttLanguage = language;
+    },
+    options?.configureSttSession,
+  );
   const onSpeechStarted = vi.fn(async () => {});
   const onSpeechStopped = vi.fn(async () => {});
   const onPartialTranscript = vi.fn(
@@ -153,7 +162,166 @@ function createControllerHarness(options?: { sttLanguage?: string }) {
   };
 }
 
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 describe("voice turn controller", () => {
+  it.each([false, true])(
+    "B14 LC2 stop joins failed reconnect and releases the untransferred owner once (close throws=%s)",
+    async (closeThrows) => {
+      const entered = deferred();
+      const release = deferred();
+      const failure = new Error("reconnect failed");
+      let created = 0;
+      const harness = createControllerHarness({
+        configureSttSession: (session) => {
+          if (++created === 2) {
+            vi.spyOn(session, "close").mockImplementation(() => {
+              session.closeCount += 1;
+              session.removeAllListeners();
+              if (closeThrows) {
+                throw new Error("session close failed");
+              }
+            });
+            vi.spyOn(session, "connect").mockImplementation(async () => {
+              entered.resolve();
+              await release.promise;
+              throw failure;
+            });
+          }
+        },
+      });
+      const detectorConnect = vi.spyOn(harness.detector, "connect");
+      const detectorClose = vi.spyOn(harness.detector, "close");
+      await harness.controller.start();
+      harness.sttSessions[0].emitError(new Error("stream failed"));
+      await entered.promise;
+      let stopped = false;
+      const stopping = harness.controller.stop().then(() => {
+        stopped = true;
+        return undefined;
+      });
+      const stoppingAgain = harness.controller.stop();
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(stopped).toBe(false);
+        expect(harness.sttSessions[1].closeCount).toBe(0);
+        release.resolve();
+        await Promise.all([stopping, stoppingAgain]);
+        expect(harness.sttSessions.map((session) => session.closeCount)).toEqual([1, 1]);
+        expect(harness.onError).toHaveBeenCalledWith(failure);
+        expect(harness.sttSessions[1].eventNames()).toEqual([]);
+        expect(detectorClose).toHaveBeenCalledTimes(1);
+        expect(detectorConnect).toHaveBeenCalledTimes(1);
+        await harness.controller.stop();
+        await harness.controller.start();
+        harness.detector.emit("speech_started");
+        await settleSerialQueue();
+        expect(harness.sttSessions).toHaveLength(2);
+        expect(harness.sttSessions[1].closeCount).toBe(1);
+        expect(harness.onSpeechStarted).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await stopping;
+        await harness.controller.stop();
+      }
+    },
+  );
+
+  it.each(["stt", "detector"] as const)(
+    "B14 QUALITY-02 stop joins held %s connect before closing owned sessions",
+    async (held) => {
+      const entered = deferred();
+      const release = deferred();
+      const holdConnect = async () => {
+        entered.resolve();
+        await release.promise;
+      };
+      const harness = createControllerHarness({
+        configureSttSession: (session) => {
+          if (held === "stt") vi.spyOn(session, "connect").mockImplementation(holdConnect);
+        },
+      });
+      const detectorConnect = vi.spyOn(harness.detector, "connect");
+      if (held === "detector") detectorConnect.mockImplementation(holdConnect);
+      const detectorClose = vi.spyOn(harness.detector, "close");
+      const starting = harness.controller.start();
+      await entered.promise;
+      let stopped = false;
+      const stopping = harness.controller.stop().then(() => {
+        stopped = true;
+        return undefined;
+      });
+      const stoppingAgain = harness.controller.stop();
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(stopped).toBe(false);
+        expect(harness.sttSessions[0].closeCount).toBe(0);
+        expect(detectorClose).not.toHaveBeenCalled();
+        release.resolve();
+        await Promise.all([starting, stopping, stoppingAgain]);
+        expect(detectorConnect).toHaveBeenCalledTimes(held === "stt" ? 0 : 1);
+        expect(harness.sttSessions[0].closeCount).toBe(1);
+        expect(detectorClose).toHaveBeenCalledTimes(1);
+        await harness.controller.stop();
+        await harness.controller.start();
+        expect(harness.sttSessions).toHaveLength(1);
+        expect(detectorClose).toHaveBeenCalledTimes(1);
+        harness.detector.emit("speech_started");
+        await settleSerialQueue();
+        expect(harness.onSpeechStarted).not.toHaveBeenCalled();
+      } finally {
+        release.resolve();
+        await Promise.all([starting, stopping, stoppingAgain]);
+        await harness.controller.stop();
+      }
+    },
+  );
+
+  it.each(["stt", "detector"] as const)(
+    "B14 QUALITY-02 failed %s start rejects and releases both owned sessions once",
+    async (failed) => {
+      const failure = new Error(`${failed} connect failed`);
+      const harness = createControllerHarness({
+        configureSttSession: (session) => {
+          if (failed === "stt") vi.spyOn(session, "connect").mockRejectedValue(failure);
+        },
+      });
+      const detectorConnect = vi.spyOn(harness.detector, "connect");
+      if (failed === "detector") detectorConnect.mockRejectedValue(failure);
+      const detectorClose = vi.spyOn(harness.detector, "close");
+      try {
+        await expect(harness.controller.start()).rejects.toBe(failure);
+        expect(harness.sttSessions[0].closeCount).toBe(1);
+        expect(detectorClose).toHaveBeenCalledTimes(1);
+        expect(detectorConnect).toHaveBeenCalledTimes(failed === "stt" ? 0 : 1);
+        await Promise.all([harness.controller.stop(), harness.controller.stop()]);
+        expect(harness.sttSessions[0].closeCount).toBe(1);
+        expect(detectorClose).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.controller.stop();
+      }
+    },
+  );
+
+  it("B14 QUALITY-02 repeated start shares one owned connection", async () => {
+    const harness = createControllerHarness();
+    const detectorConnect = vi.spyOn(harness.detector, "connect");
+    try {
+      await Promise.all([harness.controller.start(), harness.controller.start()]);
+      expect(harness.sttSessions).toHaveLength(1);
+      expect(harness.sttSessions[0].connectCount).toBe(1);
+      expect(detectorConnect).toHaveBeenCalledTimes(1);
+    } finally {
+      await harness.controller.stop();
+    }
+  });
+
   it("passes configured language to streaming STT", async () => {
     const harness = createControllerHarness({ sttLanguage: "pt" });
 

@@ -11,6 +11,7 @@ import {
   AgentOptionControlSchema,
   AgentStatusSchema,
 } from "../messages.js";
+import { ensurePrivateDirectory, PRIVATE_FILE_MODE } from "../private-files.js";
 import { toPersistedAgentRecord } from "./persisted-agent-projection.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
@@ -244,7 +245,9 @@ export class AgentStorage {
   constructor(baseDir: string, logger: Logger, options: AgentStorageOptions = {}) {
     this.baseDir = baseDir;
     this.logger = logger.child({ module: "agent", component: "agent-storage" });
-    this.writeJsonFile = options.writeJsonFile ?? writeJsonFileAtomic;
+    this.writeJsonFile =
+      options.writeJsonFile ??
+      ((filePath, record) => writeJsonFileAtomic(filePath, record, undefined, PRIVATE_FILE_MODE));
   }
 
   async initialize(): Promise<void> {
@@ -421,12 +424,13 @@ export class AgentStorage {
     agentId: string,
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
     expectedRecord?: StoredAgentRecord,
+    isCurrent?: () => boolean,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
     const next = prev
       .catch(() => undefined)
       .then(async () => {
-        if (this.deleting.has(agentId)) {
+        if (this.deleting.has(agentId) || (isCurrent && !isCurrent())) {
           return undefined;
         }
 
@@ -455,6 +459,8 @@ export class AgentStorage {
     const nextPath = this.buildRecordPath(record);
     const previousPath = this.pathById.get(agentId);
 
+    ensurePrivateDirectory(this.baseDir);
+    ensurePrivateDirectory(path.dirname(nextPath));
     await this.writeJsonFile(nextPath, record);
     this.addIndexedPath(agentId, nextPath);
 
@@ -533,6 +539,7 @@ export class AgentStorage {
       previousSessions?: StoredPersistenceHandle[];
       launchIdentity?: AgentLaunchIdentity;
       expectedRecord?: StoredAgentRecord;
+      isCurrent?: () => boolean;
     },
   ): Promise<void> {
     await this.load();
@@ -554,6 +561,7 @@ export class AgentStorage {
               options,
             }),
       options?.expectedRecord,
+      options?.isCurrent,
     );
   }
 

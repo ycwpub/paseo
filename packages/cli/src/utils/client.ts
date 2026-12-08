@@ -228,7 +228,7 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
   });
   try {
     await client.connect();
-    return client;
+    return client as DaemonClient;
   } catch (error) {
     await client.close();
     throw error;

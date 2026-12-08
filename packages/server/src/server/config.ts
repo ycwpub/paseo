@@ -26,6 +26,7 @@ import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostnames.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
 import { resolveLegacyRelaySummary, resolveRelayConfig } from "./config/relay-config.js";
+import { ModelApiConfigSchema, type ModelApiConfig, type ModelGrant } from "./model-api/config.js";
 
 export {
   loadPersistedConfig,
@@ -338,6 +339,40 @@ function resolveWebUiConfig(
   };
 }
 
+function parseModelApiGrants(raw: string | undefined): ModelGrant[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .flatMap((entry) => {
+      const separator = entry.indexOf("=");
+      if (separator <= 0) return [];
+      const alias = entry.slice(0, separator).trim();
+      const model = entry.slice(separator + 1).trim();
+      return alias && model ? [{ alias, model }] : [];
+    });
+}
+
+/**
+ * B17 loopback 模型 API 的 Host 配置注入。仅环境变量提供，token 或 grants 缺失时不启用
+ * （返回 undefined，bootstrap 因此不注册 route）。schema 校验失败同样视为未提供。
+ */
+export function resolveModelApiConfig(env: NodeJS.ProcessEnv): ModelApiConfig | undefined {
+  const clientToken = env.PASEO_MODEL_API_CLIENT_TOKEN?.trim();
+  const grants = parseModelApiGrants(env.PASEO_MODEL_API_GRANTS);
+  if (!clientToken || grants.length === 0) return undefined;
+  const parsed = ModelApiConfigSchema.safeParse({
+    clientToken,
+    grants,
+    maxBodyBytes: parsePositiveIntegerEnv(env.PASEO_MODEL_API_MAX_BODY_BYTES) ?? 1_000_000,
+    maxConcurrency: parsePositiveIntegerEnv(env.PASEO_MODEL_API_MAX_CONCURRENCY) ?? 4,
+    defaultDeadlineMs: parsePositiveIntegerEnv(env.PASEO_MODEL_API_DEFAULT_DEADLINE_MS) ?? 300_000,
+    provider: env.PASEO_MODEL_API_PROVIDER?.trim(),
+  });
+  return parsed.success ? parsed.data : undefined;
+}
+
 function resolveVoiceLlmConfig(
   env: NodeJS.ProcessEnv,
   persisted: ReturnType<typeof loadPersistedConfig>,
@@ -616,6 +651,7 @@ export function resolveConfigFromPersisted(
     lanRelay: relay.local,
     serviceProxy,
     webUi,
+    modelApi: resolveModelApiConfig(env),
     appBaseUrl,
     auth: resolveAuthConfig(env, persisted),
     openai,

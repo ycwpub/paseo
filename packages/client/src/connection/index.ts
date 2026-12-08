@@ -131,6 +131,7 @@ export class ConnectionSubscriptions extends OwnedSubscriptions {
 // Protocol support belongs to the installed client. Browser hosting and frame
 // codecs need resources supplied by the caller. Keep this exhaustive.
 export const DEFAULT_CLIENT_CAPABILITIES = {
+  [CLIENT_CAPS.runLiveness]: true,
   [CLIENT_CAPS.agentActiveTurnBehaviors]: true,
   [CLIENT_CAPS.terminalChunkedReplay]: true,
   [CLIENT_CAPS.binaryChunkingV1]: true,

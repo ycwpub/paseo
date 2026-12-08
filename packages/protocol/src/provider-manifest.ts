@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentMode } from "./agent-types.js";
+import { registerDoubaoProviderDefinition } from "./doubao-provider-definition.js";
 
 export type AgentModeColorTier = "safe" | "moderate" | "dangerous" | "planning" | `#${string}`;
 // Open string by design: the client looks icons up in a registry and falls back
@@ -267,14 +268,8 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
     defaultModeId: "full",
     modes: OMP_MODES,
   },
-  {
-    id: "doubao",
-    label: "Doubao",
-    description: "Doubao CLI 原生会话、流式输出与工具展示；交互审批和 MCP 注入暂不支持",
-    defaultModeId: "ask_risky",
-    modes: [],
-  },
 ];
+registerDoubaoProviderDefinition(AGENT_PROVIDER_DEFINITIONS);
 
 export const DEV_AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
   {

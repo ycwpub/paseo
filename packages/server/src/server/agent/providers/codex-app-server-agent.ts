@@ -2,6 +2,7 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
+import { copyAgentStreamEvent, hideAgentStreamMetadata } from "../stream-metadata.js";
 import {
   type CodexPromptInput,
   type CodexSkillPromptBlock,
@@ -39,6 +40,7 @@ import {
   type SteerResult,
   type AgentSlashCommand,
   type AgentStreamEvent,
+  type AgentTurnStart,
   type AgentTimelineItem,
   type ToolCallTimelineItem,
   type AgentUsage,
@@ -56,12 +58,22 @@ import {
   type ConversationRewindResult,
   RewindNotAppliedError,
 } from "../agent-sdk-types.js";
+import { codexProviderWait } from "../native-wait.js";
+import { assertRecoveryStart, awaitRecoveryStart } from "../recovery-native-ack.js";
+import type { RecoveryStartContext } from "../agent-sdk-types.js";
+import {
+  NativeResponseHistory,
+  type NativeResponseMembership,
+} from "../native-response-history.js";
+import { NativeProgressClock } from "../run-progress.js";
 import {
   readProjectDirectoryAgentConfig,
   type ProjectAwareAgentSessionConfig,
 } from "../project-directory-agent-config.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
 import { isDefaultAgentCreateConfigUnattended } from "../create-agent-mode.js";
+import { CodexNativeAccounting } from "../../usage/codex-native-accounting.js";
+import type { NativeUsageSample } from "../../usage/native-usage-sample.js";
 import { runProviderRefreshActivity } from "../provider-refresh-deadline.js";
 import type { Logger } from "pino";
 
@@ -908,10 +920,36 @@ async function listCodexCustomPrompts(codexHome: string): Promise<AgentSlashComm
   return commands.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+interface CodexNativeSkillRule {
+  path?: string;
+  name?: string;
+  enabled: boolean;
+}
+
+function readCodexNativeSkillRule(value: unknown): CodexNativeSkillRule {
+  const entry = toObjectRecord(value);
+  if (!entry || typeof entry.enabled !== "boolean") {
+    throw new Error("Invalid Codex native skills.config enablement");
+  }
+  if (typeof entry.path === "string" && entry.name === undefined && path.isAbsolute(entry.path)) {
+    return { path: entry.path, enabled: entry.enabled };
+  }
+  if (typeof entry.name === "string" && entry.path === undefined && entry.name.trim()) {
+    return { name: entry.name.trim(), enabled: entry.enabled };
+  }
+  throw new Error("Invalid Codex native skills.config selector");
+}
+
 export async function listCodexSkills(
   cwd: string,
   codexHome: string,
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">,
+  discovery?: {
+    homeDir?: string;
+    codexHome?: string;
+    disabledSkillPaths?: readonly string[];
+    nativeSkillRules?: readonly CodexNativeSkillRule[];
+  },
 ): Promise<AgentSlashCommand[]> {
   const candidates: string[] = [];
   candidates.push(path.join(cwd, ".codex", "skills"));
@@ -924,8 +962,27 @@ export async function listCodexSkills(
     candidates.push(path.join(repoRoot, ".codex", "skills"));
   }
 
-  candidates.push(path.join(os.homedir(), ".agents", "skills"));
+  candidates.push(path.join(discovery?.homeDir ?? os.homedir(), ".agents", "skills"));
   candidates.push(path.join(codexHome, "skills"));
+  const disabledPaths = new Set(
+    await Promise.all(
+      (discovery?.disabledSkillPaths ?? []).map((skillPath) =>
+        fs.realpath(skillPath).catch(() => path.resolve(skillPath)),
+      ),
+    ),
+  );
+  const nativeRules: CodexNativeSkillRule[] = [];
+  for (const rule of discovery?.nativeSkillRules ?? []) {
+    const resolved = rule.path
+      ? { ...rule, path: await fs.realpath(rule.path).catch(() => path.resolve(rule.path!)) }
+      : rule;
+    // Native configuration retains only the last occurrence of each selector.
+    const previous = nativeRules.findIndex(
+      (entry) => entry.path === resolved.path && entry.name === resolved.name,
+    );
+    if (previous >= 0) nativeRules.splice(previous, 1);
+    nativeRules.push(resolved);
+  }
 
   const candidateReads = await Promise.all(
     candidates.map(async (dir) => {
@@ -941,7 +998,17 @@ export async function listCodexSkills(
           const skillDir = path.join(dir, entry.name);
           const skillPath = path.join(skillDir, "SKILL.md");
           try {
-            return await fs.readFile(skillPath, "utf8");
+            const identity = await fs.realpath(skillPath);
+            if (disabledPaths.has(identity)) return null;
+            const content = await fs.readFile(skillPath, "utf8");
+            const name = parseFrontMatter(content).frontMatter.name;
+            let enabled = true;
+            for (const rule of nativeRules) {
+              if (rule.path === identity || (rule.name !== undefined && rule.name === name)) {
+                enabled = rule.enabled;
+              }
+            }
+            return enabled ? content : null;
           } catch {
             return null;
           }
@@ -2735,6 +2802,8 @@ const ItemLifecycleNotificationSchema = z
   .object({
     threadId: z.string().optional(),
     turnId: z.string().optional(),
+    startedAtMs: z.number().int().nonnegative().safe().optional(),
+    completedAtMs: z.number().int().nonnegative().safe().optional(),
     item: z
       .object({
         id: z.string().optional(),
@@ -2983,6 +3052,7 @@ type ParsedCodexNotification =
       errorMessage: string | null;
       threadId: string | null;
       items?: Array<{ id?: string; type?: string; [key: string]: unknown }>;
+      accountingIdentity?: { threadId: string; turnId: string };
     }
   | {
       kind: "provider_error";
@@ -3034,6 +3104,7 @@ type ParsedCodexNotification =
   | {
       kind: "item_completed";
       source: "item" | "codex_event";
+      progressAtMs?: number;
       threadId: string | null;
       turnId: string | null;
       item: { id?: string; type?: string; [key: string]: unknown };
@@ -3041,6 +3112,7 @@ type ParsedCodexNotification =
   | {
       kind: "item_started";
       source: "item" | "codex_event";
+      progressAtMs?: number;
       threadId: string | null;
       turnId: string | null;
       item: { id?: string; type?: string; [key: string]: unknown };
@@ -3407,6 +3479,7 @@ const CodexNotificationSchema = z.union([
       ({ params }): ParsedCodexNotification => ({
         kind: "item_completed",
         source: "item",
+        progressAtMs: params.completedAtMs,
         threadId: params.threadId ?? null,
         turnId: params.turnId ?? null,
         item: params.item,
@@ -3425,6 +3498,7 @@ const CodexNotificationSchema = z.union([
       ({ params }): ParsedCodexNotification => ({
         kind: "item_started",
         source: "item",
+        progressAtMs: params.startedAtMs,
         threadId: params.threadId ?? null,
         turnId: params.turnId ?? null,
         item: params.item,
@@ -3819,6 +3893,7 @@ const CodexNotificationSchema = z.union([
 async function readCodexConfiguredDefaults(
   client: CodexAppServerClientLike,
   logger: Logger,
+  assertCurrent: () => void = () => {},
 ): Promise<CodexConfiguredDefaults> {
   let savedConfigDefaults: CodexConfiguredDefaults = {};
   try {
@@ -3834,6 +3909,7 @@ async function readCodexConfiguredDefaults(
   } catch (error) {
     logger.debug({ error }, "Failed to read Codex saved config defaults");
   }
+  assertCurrent();
 
   if (savedConfigDefaults.model && savedConfigDefaults.thinkingOptionId) {
     return savedConfigDefaults;
@@ -3853,6 +3929,7 @@ async function readCodexConfiguredDefaults(
   } catch (error) {
     logger.debug({ error }, "Failed to read Codex config defaults");
   }
+  assertCurrent();
 
   return mergeCodexConfiguredDefaults(savedConfigDefaults, configReadDefaults);
 }
@@ -4069,7 +4146,40 @@ interface CodexPendingPermissionHandler {
   plan?: { text: string; turnId: string | undefined };
 }
 
+interface CodexNativeOwner {
+  client: CodexAppServerClient;
+  threadId: string | null;
+  logicalTurnId: string;
+  acquisition: object;
+}
+
+interface CodexRecoveryOwner extends CodexNativeOwner {
+  threadId: string;
+  nativeTurnId: string | null;
+  configRevision: number;
+}
+
+interface CodexManualCompaction {
+  client: CodexAppServerClient;
+  threadId: string;
+  acquisition: object;
+  foregroundTurnId: string | null;
+  canIdentify: boolean;
+  expiresAt: number;
+  nativeId?: string;
+  itemId?: string;
+  loading: boolean;
+  completed: boolean;
+  terminal: boolean;
+  triggerPending: boolean;
+  usage?: AgentUsage;
+}
+
+const MANUAL_COMPACTION_EVIDENCE_TTL_MS = 60_000;
+const MAX_MANUAL_COMPACTION_IDENTITIES = 128;
+
 interface AutomaticCompactionWaiter {
+  owner: CodexRecoveryOwner;
   promise: Promise<boolean>;
   resolve: (completed: boolean) => void;
   timer: NodeJS.Timeout | null;
@@ -4119,6 +4229,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private supportsInstructionSnapshots = false;
   private readonly asyncQuestions: CodexAsyncQuestions;
   private codexHome: string;
+  private configRevision = 0;
   private currentMode: string;
   private hasWorkflowModeOverride: boolean;
   private providerOptions: CodexRuntimeOptions;
@@ -4154,11 +4265,28 @@ export class CodexAppServerAgentSession implements AgentSession {
   private activeForegroundTurnId: string | null = null;
   private readonly foregroundTurnIdByNativeTurnId = new Map<string, string>();
   private readonly lastCompletedRootTurnIdByThreadId = new Map<string, string>();
+  private compactionNativeOwner: (CodexNativeOwner & { nativeTurnId: string }) | null = null;
+  private confirmedNativeFailure:
+    | (CodexNativeOwner & {
+        nativeTurnId: string;
+        code?: string;
+      })
+    | null = null;
+  private manualCompaction: CodexManualCompaction | null = null;
+  private readonly manualCompactionOwners = new Map<string, CodexManualCompaction>();
+  private readonly manualNativeIds = new Set<string>();
+  private readonly observedNativeIds = new Set<string>();
+  private readonly nativeResponseHistory = new NativeResponseHistory();
+  private readonly nativeLaunchResponses = new NativeResponseHistory();
+  private readonly unidentifiedNativeLaunches = new Set<CodexNativeOwner>();
+  private manualIdentityAmbiguous = false;
   private notificationForegroundTurnId: string | null | undefined;
+  private notificationLivenessEligible: boolean | undefined;
   private activeClientMessageId: string | null = null;
   private activeTurnStartParams: Record<string, unknown> | null = null;
   private maxOutputTokensContinuationAttempts = 0;
   private maxOutputTokensRecoveryInProgress = false;
+  private maxOutputTokensRecoveryOwner: CodexRecoveryOwner | null = null;
   private readonly maxOutputTokensRecoveryTurnIds = new Set<string>();
   private automaticCompactionWaiter: AutomaticCompactionWaiter | null = null;
   private pendingAutomaticCompactionStarts = 0;
@@ -4174,12 +4302,19 @@ export class CodexAppServerAgentSession implements AgentSession {
   private historySubagentEvents: AgentStreamEvent[] | null = null;
   // A resumed thread's earlier turns and sub-agents are known only after reading its history.
   private historyIndexed = true;
+  private loadingPersistedHistory = false;
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
   private resolvedPermissionRequests = new Set<string>();
   private pendingAgentMessages = new Map<string, string>();
   private pendingReasoning = new Map<string, string[]>();
+  private progressBufferOwner?: {
+    acquisition: object;
+    threadId: string | null;
+    turnId: string;
+    logicalTurnId: string | null;
+  };
   private agentMessagePhaseByItemId = new Map<string, CodexAgentMessagePhase>();
   private readonly commandStates = new CodexCommandLedger();
   private readonly commandTurnCompletions = new CodexCommandTurnCompletions<CodexTurnCompletion>(
@@ -4211,6 +4346,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private emittedExecCommandStartedCallIds = new Set<string>();
   private emittedExecCommandCompletedCallIds = new Set<string>();
   private emittedItemStartedIds = new Set<string>();
+  private readonly livenessProgress = new NativeProgressClock();
   private emittedItemCompletedIds = new Set<string>();
   private emittedProviderSubagentUserMessageKeys = new Set<string>();
   private subAgentCallsByCallId = new Map<string, CodexSubAgentCallState>();
@@ -4221,6 +4357,23 @@ export class CodexAppServerAgentSession implements AgentSession {
   private warnedInvalidNotificationPayloads = new Set<string>();
   private warnedIncompleteEditToolCallIds = new Set<string>();
   private latestUsage: AgentUsage | undefined;
+  private readonly nativeAccounting = new CodexNativeAccounting();
+  private nativeAccountingAcquisition: object = {};
+  private unprovenOrdinaryContinuation?: CodexNativeOwner & {
+    previousNativeIds: NativeResponseMembership;
+    configRevision: number;
+  };
+  private pendingNativeAccountingStart?: {
+    client: CodexAppServerClient;
+    acquisition: object;
+    logicalTurnId: string;
+    threadId: string | null;
+    previousNativeIds: NativeResponseMembership;
+    notifications: ParsedCodexNotification[];
+    overflow: boolean;
+    ordinaryContinuation: boolean;
+    configRevision: number;
+  };
   private latestPlanResult: { callId: string; text: string; turnId: string | null } | null = null;
   private readonly userMessageTurnIndexes = new Map<string, number>();
   private readonly userMessageTurnIds: string[] = [];
@@ -4289,6 +4442,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     private readonly initialResumePurpose: "interactive" | "history" = "interactive",
     private readonly projectToolAuditHook?: AgentLaunchContext["projectToolAuditHook"],
     private readonly configuredAgentHooks?: AgentLaunchContext["configuredAgentHooks"],
+    private readonly skillDiscovery?: {
+      homeDir?: string;
+      codexHome?: string;
+      disabledSkillPaths?: readonly string[];
+    },
   ) {
     this.logger = logger.child({
       module: "agent",
@@ -4378,14 +4536,25 @@ export class CodexAppServerAgentSession implements AgentSession {
       await client.dispose();
       throw this.createClosedError();
     }
+    this.cancelManualCompaction();
     this.client = client;
     // Resume can emit autonomous commands before connection setup finishes. Their
     // ownership must live for the whole connection, including startup notifications.
     this.background.start({ client, thread: null });
+    this.manualCompactionOwners.clear();
+    this.manualNativeIds.clear();
+    this.observedNativeIds.clear();
+    this.unidentifiedNativeLaunches.clear();
+    this.manualIdentityAmbiguous = false;
+    if (this.currentThreadId) this.acquireNativeAccounting(this.currentThreadId);
     client.setUnexpectedTerminationHandler((error) => {
-      this.pendingNotifications = this.queueUnexpectedTermination(error);
+      if (this.client === client && !this.closed) {
+        this.pendingNotifications = this.queueUnexpectedTermination(error);
+      }
     });
-    client.setNotificationHandler((method, params) => this.handleNotification(method, params));
+    client.setNotificationHandler((method, params) => {
+      if (this.client === client && !this.closed) this.handleNotification(method, params);
+    });
     this.registerRequestHandlers();
 
     try {
@@ -4499,6 +4668,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private handleUnexpectedTermination(error: Error): void {
+    this.cancelAutomaticRecovery();
     this.commandTurnCompletions.clearPending();
     this.maxOutputTokensRecoveryTurnIds.clear();
     this.connectionState = "disconnected";
@@ -4512,6 +4682,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "turn_failed",
         provider: CODEX_PROVIDER,
         error: error.message,
+        accountingSample: this.nativeAccounting.abandon(),
       });
     }
     this.activeForegroundTurnId = null;
@@ -5011,6 +5182,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           codexConfig.model_provider = provider;
         }
         const response = await this.client.request("thread/resume", params);
+        this.acquireNativeAccounting(this.currentThreadId);
         this.rememberResolvedSandboxPolicy(response);
         this.rememberRestoredCollaborationMode(response);
       }
@@ -5026,6 +5198,7 @@ export class CodexAppServerAgentSession implements AgentSession {
           }
         }
         const response = await this.client.request("thread/resume", params);
+        this.acquireNativeAccounting(threadId);
         this.rememberResolvedSandboxPolicy(response);
         this.rememberRestoredCollaborationMode(response);
         this.logger.info({ threadId }, "Unarchived Codex thread to restore active Paseo agent");
@@ -5141,7 +5314,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     hasDeveloperInstructions: boolean;
     hasCodexConfig: boolean;
   }> {
+    const resolvedDefault = this.config.model ? undefined : await this.resolveModelAndThinking();
+    resolvedDefault?.assertCurrent();
     const input = await this.buildUserInput(prompt);
+    resolvedDefault?.assertCurrent();
     const preset = MODE_PRESETS[this.currentMode] ?? MODE_PRESETS[DEFAULT_CODEX_MODE_ID];
     const params: Record<string, unknown> = {
       threadId: this.currentThreadId,
@@ -5149,9 +5325,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
     const { approvalPolicy, sandboxPolicyType } = this.applyTurnWorkflowPolicy(params, preset);
 
-    if (this.config.model) {
-      params.model = this.config.model;
-    }
+    // Omitting model on a live thread inherits its last override, not the provider default.
+    const model = this.config.model ?? resolvedDefault?.model;
+    if (model) params.model = model;
     const thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (thinkingOptionId) {
       params.effort = thinkingOptionId;
@@ -5160,7 +5336,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.resolvedCollaborationMode) {
       params.collaborationMode = {
         mode: this.resolvedCollaborationMode.mode,
-        settings: this.resolvedCollaborationMode.settings,
+        settings: {
+          ...this.resolvedCollaborationMode.settings,
+          ...(resolvedDefault ? { model } : {}),
+        },
       };
     }
     if (this.config.cwd) {
@@ -5312,10 +5491,31 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  async startTurn(
+  async startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentTurnStart> {
+    const { turnId, invocationMetadata } = await this.startTurnInternal(prompt, options);
+    return { turnId, invocationMetadata };
+  }
+
+  async startRecoveryTurn(
+    prompt: AgentPromptInput,
+    options: AgentRunOptions | undefined,
+    context: RecoveryStartContext,
+  ) {
+    const result = await this.startTurnInternal(prompt, options, context);
+    if (!result.nativeReplyId) throw new Error("Codex returned no native reply proof");
+    return {
+      turnId: result.turnId,
+      nativeReplyId: result.nativeReplyId,
+      invocationMetadata: result.invocationMetadata,
+    };
+  }
+
+  private async startTurnInternal(
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
-  ): Promise<{ turnId: string }> {
+    recovery?: RecoveryStartContext,
+  ): Promise<AgentTurnStart & { nativeReplyId?: string }> {
+    assertRecoveryStart(recovery);
     if (this.activeForegroundTurnId || this.pendingForegroundStart) {
       throw new Error("A foreground turn is already active");
     }
@@ -5329,12 +5529,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       cancelRequested: false,
     };
     this.pendingForegroundStart = pendingStart;
+    this.cancelManualCompaction();
 
     this.dismissPendingPlanApprovals("Dismissed by a new prompt");
 
     try {
-      await this.pendingNotifications;
-      await this.connect();
+      await awaitRecoveryStart(
+        this.pendingNotifications.then(() => this.connect()),
+        recovery,
+      );
       if (!this.client) {
         throw new Error("Codex client not initialized");
       }
@@ -5347,22 +5550,33 @@ export class CodexAppServerAgentSession implements AgentSession {
 
       let effectivePrompt: CodexPromptInput = prompt;
       if (!isLiteralFollowUp) {
-        const slashCommand = await this.resolveSlashCommandInvocation(prompt);
+        const slashCommand = await awaitRecoveryStart(
+          this.resolveSlashCommandInvocation(prompt),
+          recovery,
+        );
         effectivePrompt = slashCommand
-          ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
-          : (await this.resolveMentionedSkills(prompt)).prompt;
+          ? await awaitRecoveryStart(
+              this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args),
+              recovery,
+            )
+          : (await awaitRecoveryStart(this.resolveMentionedSkills(prompt), recovery)).prompt;
       }
 
       if (this.currentThreadId) {
-        await this.ensureThreadLoaded();
-        await this.ensureHistoryIndexed();
+        await awaitRecoveryStart(this.ensureThreadLoaded(), recovery);
+        await awaitRecoveryStart(this.ensureHistoryIndexed(), recovery);
       } else {
-        await this.ensureThread();
+        await awaitRecoveryStart(this.ensureThread(), recovery);
       }
 
-      const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
+      const turnStart = await awaitRecoveryStart(
+        this.buildTurnStartParams(effectivePrompt, options),
+        recovery,
+      );
+      assertRecoveryStart(recovery);
       const turnId = this.createTurnId();
       this.activeForegroundTurnId = turnId;
+      this.nativeAccounting.begin(turnId);
       this.activeTurnStartParams = turnStart.params;
       this.maxOutputTokensContinuationAttempts = 0;
       this.maxOutputTokensRecoveryInProgress = false;
@@ -5395,9 +5609,19 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
-      await this.client.request("turn/start", turnStart.params, TURN_START_TIMEOUT_MS);
-      return { turnId };
+      recovery?.submitted(turnId);
+      const model = nonEmptyString(turnStart.params.model);
+      const sessionId = nonEmptyString(turnStart.params.threadId);
+      const invocationMetadata = model && sessionId ? { model, sessionId } : undefined;
+      const nativeReplyId = await this.requestNativeAccountingTurnStart(
+        turnStart.params,
+        turnId,
+        undefined,
+        recovery,
+      );
+      return { turnId, nativeReplyId, invocationMetadata };
     } catch (error) {
+      this.nativeAccounting.abandon();
       this.pendingForegroundTurnIdentification?.resolve(null);
       this.pendingForegroundTurnIdentification = null;
       this.activeForegroundTurnId = null;
@@ -5648,6 +5872,8 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   async setMode(modeId: string): Promise<void | AgentProviderNotice> {
     validateCodexMode(modeId);
+    this.retireOrdinaryContinuation("mode changed");
+    this.configRevision += 1;
     this.currentMode = modeId;
     this.hasWorkflowModeOverride = true;
     this.config.modeId = modeId;
@@ -5658,6 +5884,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<void> {
+    this.retireOrdinaryContinuation("model changed");
+    this.configRevision += 1;
     this.config.model = modelId ?? undefined;
     this.refreshResolvedCollaborationMode();
     this.cachedRuntimeInfo = null;
@@ -5684,6 +5912,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void | AgentProviderNotice> {
+    this.retireOrdinaryContinuation("thinking changed");
+    this.configRevision += 1;
     this.config.thinkingOptionId = normalizeCodexThinkingOptionId(thinkingOptionId);
     this.refreshResolvedCollaborationMode();
     this.cachedRuntimeInfo = null;
@@ -6078,6 +6308,7 @@ export class CodexAppServerAgentSession implements AgentSession {
             this.supportsInstructionSnapshots,
           );
           this.currentThreadId = threadId;
+          this.acquireNativeAccounting(threadId);
           this.runningShellTurnIds.clear();
           // Codex writes a forked thread's rollout when it forks it, even before any turn.
           this.savedThreadId = threadId;
@@ -6107,6 +6338,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       pendingStart.cancelRequested = true;
       await pendingStart.promise;
     }
+    if (await this.interruptOutOfBandCompaction()) return;
     if (!this.client || !this.currentThreadId) {
       if (
         !this.activeForegroundTurnId &&
@@ -6119,24 +6351,28 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     let turnId = this.currentTurnId;
     const foregroundTurnId = this.activeForegroundTurnId;
+    const client = this.client;
+    const threadId = this.currentThreadId;
+    const acquisition = this.nativeAccountingAcquisition;
+    const recoveryOwner = this.maxOutputTokensRecoveryOwner;
+    const ownsInterrupt = () =>
+      !this.closed &&
+      this.client === client &&
+      this.currentThreadId === threadId &&
+      this.nativeAccountingAcquisition === acquisition &&
+      this.activeForegroundTurnId === foregroundTurnId;
     const pendingIdentification = this.pendingForegroundTurnIdentification;
     // turn/start is accepted before Codex publishes the native turn id. Keep the
     // interrupt attached to this foreground turn until that ordered notification arrives.
-    if (
-      !turnId &&
-      foregroundTurnId &&
-      pendingIdentification?.foregroundTurnId === foregroundTurnId
-    ) {
+    if (!turnId && pendingIdentification?.foregroundTurnId === foregroundTurnId) {
       turnId = await pendingIdentification.promise;
     }
     if (!turnId && !this.activeForegroundTurnId && !this.currentTurnId) {
       return;
     }
-    if (!turnId || (foregroundTurnId && this.activeForegroundTurnId !== foregroundTurnId)) {
+    if (!turnId || !ownsInterrupt()) {
       throw new Error("Cannot interrupt Codex before turn/started identifies the active turn");
     }
-    const client = this.client;
-    const threadId = this.currentThreadId;
     const interruptRequest = client.request(
       "turn/interrupt",
       {
@@ -6156,11 +6392,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     );
     try {
       await interruptRequest;
+      this.cancelAutomaticRecovery(recoveryOwner);
     } catch (error) {
       if (!isCodexAlreadyIdleInterrupt(error)) {
         throw error;
       }
+      if (!ownsInterrupt()) return;
+      this.cancelAutomaticRecovery(recoveryOwner);
       this.activeForegroundTurnId = null;
+      this.nativeAccounting.abandon();
       this.activeClientMessageId = null;
       this.currentTurnId = null;
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -6336,10 +6576,61 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  private async interruptOutOfBandCompaction(): Promise<boolean> {
+    return (await this.interruptManualCompaction()) || (await this.interruptOrdinaryContinuation());
+  }
+
+  private async interruptOrdinaryContinuation(): Promise<boolean> {
+    if (
+      !this.currentTurnId &&
+      (this.maxOutputTokensRecoveryOwner || this.unprovenOrdinaryContinuation)
+    ) {
+      this.retireOrdinaryContinuation("interrupted");
+      return true;
+    }
+    if (this.unprovenOrdinaryContinuation && this.currentTurnId && this.client) {
+      const client = this.client;
+      const threadId = this.currentThreadId;
+      const turnId = this.currentTurnId;
+      this.retireOrdinaryContinuation("interrupted");
+      try {
+        await client.request("turn/interrupt", { threadId, turnId }, INTERRUPT_TIMEOUT_MS);
+      } catch (error) {
+        if (!isCodexAlreadyIdleInterrupt(error)) throw error;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private async interruptManualCompaction(): Promise<boolean> {
+    const operation = this.manualCompaction;
+    if (!operation || operation.foregroundTurnId || !this.ownsManualCompaction(operation))
+      return false;
+    if (operation.nativeId && !operation.terminal) {
+      try {
+        await operation.client.request(
+          "turn/interrupt",
+          { threadId: operation.threadId, turnId: operation.nativeId },
+          INTERRUPT_TIMEOUT_MS,
+        );
+      } catch (error) {
+        if (!this.ownsManualCompaction(operation)) return true;
+        if (!isCodexAlreadyIdleInterrupt(error)) throw error;
+      }
+    }
+    this.cancelManualCompaction(operation);
+    return true;
+  }
+
   async close(): Promise<void> {
+    this.cancelManualCompaction();
+    this.cancelAutomaticRecovery();
+    this.unprovenOrdinaryContinuation = undefined;
     this.closed = true;
     this.startupAbort.abort(this.createClosedError());
     this.background.stop();
+    this.nativeAccounting.abandon();
     this.clearPendingPermissions();
     this.pendingToolCallDetails.clear();
     this.pendingSubAgentNotificationsByThreadId.clear();
@@ -6356,6 +6647,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingRootCompactionItemIds.clear();
     this.pendingAnonymousRootCompactions = 0;
     this.foregroundTurnIdByNativeTurnId.clear();
+    this.compactionNativeOwner = null;
     this.commandStates.clear();
     this.commandTurnCompletions.clear();
     this.notificationForegroundTurnId = undefined;
@@ -6383,6 +6675,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async disposeClient(): Promise<void> {
+    this.cancelManualCompaction();
+    this.cancelAutomaticRecovery();
+    this.unprovenOrdinaryContinuation = undefined;
+    this.nativeAccounting.abandon();
     this.commandTurnCompletions.clearPending();
     this.maxOutputTokensRecoveryTurnIds.clear();
     this.background.stop();
@@ -6411,7 +6707,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     }));
     const fallbackSkills =
       this.cachedSkills === null
-        ? await listCodexSkills(this.config.cwd, this.codexHome, this.deps.workspaceGitService)
+        ? await listCodexSkills(this.config.cwd, this.codexHome, this.deps.workspaceGitService, {
+            ...this.skillDiscovery,
+            nativeSkillRules: await this.readNativeSkillRules(),
+          })
         : [];
     const builtin: AgentSlashCommand[] = [
       {
@@ -6434,6 +6733,30 @@ export class CodexAppServerAgentSession implements AgentSession {
     );
   }
 
+  private async readNativeSkillRules(): Promise<CodexNativeSkillRule[]> {
+    if (!this.client) throw new Error("Codex native config requires a connected app-server");
+    const response = toObjectRecord(
+      await this.client.request("config/read", { cwd: this.config.cwd, includeLayers: true }),
+    );
+    if (!Array.isArray(response?.layers)) {
+      throw new Error("Codex native config/read did not return configuration layers");
+    }
+    const layers = response.layers.map(toObjectRecord);
+    const rules: CodexNativeSkillRule[] = [];
+    // Only user (including its selected profile) and sessionFlags contribute native
+    // enablement rules. Session flags have higher priority regardless of wire order.
+    for (const type of ["user", "sessionFlags"]) {
+      for (const layer of layers) {
+        if (toObjectRecord(layer?.name)?.type !== type || layer?.disabledReason) continue;
+        const skills = toObjectRecord(toObjectRecord(layer?.config)?.skills);
+        if (!skills || skills.config === undefined) continue;
+        if (!Array.isArray(skills.config)) throw new Error("Invalid Codex native skills.config");
+        rules.push(...skills.config.map(readCodexNativeSkillRule));
+      }
+    }
+    return rules;
+  }
+
   tryHandleOutOfBand(
     prompt: AgentPromptInput,
   ): { run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void> } | null {
@@ -6445,11 +6768,14 @@ export class CodexAppServerAgentSession implements AgentSession {
       return {
         run: async ({ emit }) => {
           const error = await this.executeCompactCommand();
-          if (error) {
+          if (error && (!error.owner || this.ownsManualCompaction(error.owner))) {
             emit({
               type: "timeline",
               provider: CODEX_PROVIDER,
-              item: { type: "assistant_message", text: formatOutOfBandStatusMessage(error) },
+              item: {
+                type: "assistant_message",
+                text: formatOutOfBandStatusMessage(error.message),
+              },
             });
           }
         },
@@ -6471,7 +6797,11 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
-  private async executeCompactCommand(): Promise<string | null> {
+  private async executeCompactCommand(): Promise<{
+    message: string;
+    owner?: CodexManualCompaction;
+  } | null> {
+    let operation: CodexManualCompaction | undefined;
     try {
       await this.connect();
       if (this.currentThreadId) {
@@ -6484,28 +6814,253 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (!this.client || !this.currentThreadId) {
         throw new Error("Codex thread is not available");
       }
+      this.cancelManualCompaction();
+      operation = {
+        client: this.client,
+        threadId: this.currentThreadId,
+        acquisition: this.nativeAccountingAcquisition,
+        foregroundTurnId: this.activeForegroundTurnId,
+        // compact/start has no observed response turn ID. Only an unambiguous
+        // captured launch followed by a NEW native turn/started proves identity.
+        canIdentify:
+          !this.activeForegroundTurnId &&
+          !this.currentTurnId &&
+          !this.pendingForegroundStart &&
+          !this.manualIdentityAmbiguous &&
+          this.observedNativeIds.size < MAX_MANUAL_COMPACTION_IDENTITIES &&
+          this.unidentifiedNativeLaunches.size === 0,
+        expiresAt: Date.now() + MANUAL_COMPACTION_EVIDENCE_TTL_MS,
+        loading: false,
+        completed: false,
+        terminal: false,
+        triggerPending: true,
+      };
+      this.manualCompaction = operation;
       this.pendingManualCompactionStarts += 1;
+      this.nativeAccounting.invalidate();
       try {
-        await this.client.request("thread/compact/start", {
-          threadId: this.currentThreadId,
+        await operation.client.request("thread/compact/start", {
+          threadId: operation.threadId,
         });
       } catch (error) {
-        this.pendingManualCompactionStarts = Math.max(0, this.pendingManualCompactionStarts - 1);
+        if (!this.ownsManualCompaction(operation) || operation.completed || operation.terminal)
+          return null;
+        operation.canIdentify = false;
+        operation.terminal = true;
+        this.consumeManualCompactionTrigger(operation);
         throw error;
       }
+      if (!this.ownsManualCompaction(operation)) return null;
       return null;
     } catch (error) {
+      if (this.closed || (operation && this.manualCompaction !== operation)) return null;
       const message = error instanceof Error ? error.message : "unknown error";
-      return `Failed to compact context: ${message}`;
+      return { message: `Failed to compact context: ${message}`, owner: operation };
     }
   }
 
-  private async runAutomaticCompaction(reason: "max_output_tokens"): Promise<boolean> {
-    if (!this.client || !this.currentThreadId) {
+  private ownsManualCompaction(operation: CodexManualCompaction): boolean {
+    return (
+      this.manualCompaction === operation &&
+      !this.closed &&
+      this.connectionState === "connected" &&
+      this.client === operation.client &&
+      this.currentThreadId === operation.threadId &&
+      this.nativeAccountingAcquisition === operation.acquisition &&
+      this.activeForegroundTurnId === operation.foregroundTurnId &&
+      Date.now() <= operation.expiresAt
+    );
+  }
+
+  private consumeManualCompactionTrigger(operation: CodexManualCompaction): void {
+    if (!operation.triggerPending) return;
+    operation.triggerPending = false;
+    this.pendingManualCompactionStarts = Math.max(0, this.pendingManualCompactionStarts - 1);
+  }
+
+  private cancelManualCompaction(operation = this.manualCompaction): void {
+    if (!operation || this.manualCompaction !== operation) return;
+    // An unidentified displaced launch may still publish a new ID later.
+    // Never let another uncorrelated manual launch adopt it by arrival time.
+    if (!operation.nativeId) this.manualIdentityAmbiguous = true;
+    this.consumeManualCompactionTrigger(operation);
+    this.manualCompaction = null;
+  }
+
+  private rememberObservedNativeId(nativeId: string): void {
+    this.nativeResponseHistory.add(nativeId);
+    if (this.observedNativeIds.has(nativeId)) return;
+    if (this.observedNativeIds.size >= MAX_MANUAL_COMPACTION_IDENTITIES) {
+      this.manualIdentityAmbiguous = true;
+      return;
+    }
+    this.observedNativeIds.add(nativeId);
+  }
+
+  private dispatchManualCompaction(parsed: ParsedCodexNotification): boolean {
+    const nativeId = getCodexNotificationTurnId(parsed);
+    if (!nativeId) return false;
+    const now = Date.now();
+    for (const [id, retained] of this.manualCompactionOwners) {
+      if (now > retained.expiresAt) this.manualCompactionOwners.delete(id);
+    }
+    let operation = this.manualCompactionOwners.get(nativeId);
+    if (!operation && this.manualNativeIds.has(nativeId)) return true;
+    const current = this.manualCompaction;
+    if (!operation && current && parsed.kind === "turn_started") {
+      if (
+        !this.ownsManualCompaction(current) ||
+        !current.canIdentify ||
+        current.nativeId ||
+        parsed.threadId !== current.threadId ||
+        this.observedNativeIds.has(nativeId) ||
+        this.manualIdentityAmbiguous
+      )
+        return !this.activeForegroundTurnId;
+      current.nativeId = nativeId;
+      this.rememberObservedNativeId(nativeId);
+      this.manualNativeIds.add(nativeId);
+      this.manualCompactionOwners.set(nativeId, current);
+      operation = current;
+      this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER, turnId: nativeId });
+      return true;
+    }
+    if (!operation) return !!current && !this.activeForegroundTurnId;
+    // Retained identities suppress duplicate channels and displaced terminals,
+    // but only the exact current operation may mutate anything.
+    if (
+      !this.ownsManualCompaction(operation) ||
+      getCodexNotificationThreadId(parsed) !== operation.threadId ||
+      operation.terminal
+    )
+      return true;
+    this.handleManualCompactionNotification(operation, nativeId, parsed);
+    return true;
+  }
+
+  private handleManualCompactionNotification(
+    operation: CodexManualCompaction,
+    nativeId: string,
+    parsed: ParsedCodexNotification,
+  ): void {
+    if (!this.ownsManualCompaction(operation)) return;
+    if (parsed.kind === "token_usage_updated") {
+      operation.usage = toAgentUsage(parsed.tokenUsage);
+      if (operation.usage)
+        this.emitEvent({
+          type: "usage_updated",
+          provider: CODEX_PROVIDER,
+          turnId: nativeId,
+          usage: operation.usage,
+          accountingUsageKind: "context-only",
+        });
+      return;
+    }
+    if (
+      (parsed.kind === "item_started" || parsed.kind === "item_completed") &&
+      this.isContextCompactionItem(parsed.item)
+    ) {
+      if (operation.itemId && operation.itemId !== parsed.item.id) return;
+      operation.itemId = parsed.item.id;
+      if (parsed.kind === "item_started") {
+        if (operation.loading || operation.completed) return;
+        operation.loading = true;
+        this.emitManualCompactionRow(operation, nativeId, "loading");
+      } else this.completeManualCompaction(operation, nativeId);
+    } else if (parsed.kind === "context_compacted") {
+      this.completeManualCompaction(operation, nativeId);
+    } else if (parsed.kind === "turn_completed") {
+      if (operation.loading && !operation.completed)
+        this.completeManualCompaction(operation, nativeId);
+      if (!this.ownsManualCompaction(operation)) return;
+      operation.terminal = true;
+      operation.expiresAt = Date.now() + MANUAL_COMPACTION_EVIDENCE_TTL_MS;
+      this.consumeManualCompactionTrigger(operation);
+      this.emitManualCompactionTerminal(operation, nativeId, parsed);
+    }
+  }
+
+  private completeManualCompaction(operation: CodexManualCompaction, nativeId: string): void {
+    if (!this.ownsManualCompaction(operation) || operation.completed) return;
+    operation.completed = true;
+    operation.expiresAt = Date.now() + MANUAL_COMPACTION_EVIDENCE_TTL_MS;
+    this.emitManualCompactionRow(operation, nativeId, "completed");
+  }
+
+  private emitManualCompactionRow(
+    operation: CodexManualCompaction,
+    nativeId: string,
+    status: "loading" | "completed",
+  ): void {
+    if (!this.ownsManualCompaction(operation)) return;
+    this.consumeManualCompactionTrigger(operation);
+    this.emitEvent({
+      type: "timeline",
+      provider: CODEX_PROVIDER,
+      turnId: nativeId,
+      item: { type: "compaction", status, trigger: "manual" },
+    });
+  }
+
+  private emitManualCompactionTerminal(
+    operation: CodexManualCompaction,
+    nativeId: string,
+    parsed: CodexTurnCompletion,
+  ): void {
+    if (!this.ownsManualCompaction(operation)) return;
+    if (parsed.status === "failed")
+      this.emitEvent({
+        type: "turn_failed",
+        provider: CODEX_PROVIDER,
+        turnId: nativeId,
+        error: parsed.errorMessage ?? "Codex compaction failed",
+      });
+    else if (parsed.status === "interrupted")
+      this.emitEvent({
+        type: "turn_canceled",
+        provider: CODEX_PROVIDER,
+        turnId: nativeId,
+        reason: "interrupted",
+      });
+    else
+      this.emitEvent({
+        type: "turn_completed",
+        provider: CODEX_PROVIDER,
+        turnId: nativeId,
+        usage: operation.usage,
+      });
+  }
+
+  private rememberNativeLaunchResponse(
+    owner: CodexNativeOwner,
+    nativeId: string | undefined,
+  ): void {
+    if (!nativeId || this.closed || this.client !== owner.client) return;
+    this.rememberObservedNativeId(nativeId);
+    this.unidentifiedNativeLaunches.delete(owner);
+  }
+
+  private rememberIdentifiedNativeLaunch(owner: CodexNativeOwner, nativeId: string): void {
+    if (this.ownsNativeOwner(owner) && this.nativeAccounting.owns(owner.threadId, nativeId))
+      this.unidentifiedNativeLaunches.delete(owner);
+  }
+
+  private rememberUnidentifiedNativeLaunch(owner: CodexNativeOwner): void {
+    if (this.unidentifiedNativeLaunches.size < 64) this.unidentifiedNativeLaunches.add(owner);
+    else this.manualIdentityAmbiguous = true;
+  }
+
+  private async runAutomaticCompaction(
+    reason: "max_output_tokens",
+    owner: CodexRecoveryOwner,
+  ): Promise<boolean> {
+    if (!this.ownsAutomaticRecovery(owner)) {
       return false;
     }
     if (this.automaticCompactionWaiter) {
-      return await this.automaticCompactionWaiter.promise;
+      return this.automaticCompactionWaiter.owner === owner
+        ? await this.automaticCompactionWaiter.promise
+        : false;
     }
 
     let resolveCompletion!: (completed: boolean) => void;
@@ -6513,50 +7068,54 @@ export class CodexAppServerAgentSession implements AgentSession {
       resolveCompletion = resolve;
     });
     const waiter: AutomaticCompactionWaiter = {
+      owner,
       promise,
       resolve: resolveCompletion,
       timer: null,
     };
     this.automaticCompactionWaiter = waiter;
     waiter.timer = setTimeout(() => {
-      if (this.automaticCompactionWaiter !== waiter) {
+      if (this.automaticCompactionWaiter !== waiter || !this.ownsAutomaticRecovery(owner)) {
         return;
       }
       this.logger.warn(
-        { threadId: this.currentThreadId, reason },
+        { threadId: owner.threadId, reason },
         "Timed out waiting for automatic Codex compaction; continuing the task",
       );
-      this.finishAutomaticCompaction(false);
+      this.finishAutomaticCompaction(false, waiter);
     }, AUTOMATIC_COMPACTION_TIMEOUT_MS);
 
     this.pendingAutomaticCompactionStarts += 1;
-    void this.client
+    this.nativeAccounting.invalidate();
+    void owner.client
       .request(
         "thread/compact/start",
         {
-          threadId: this.currentThreadId,
+          threadId: owner.threadId,
         },
         AUTOMATIC_COMPACTION_TIMEOUT_MS,
       )
       .catch((error) => {
-        if (this.automaticCompactionWaiter !== waiter) {
+        if (this.automaticCompactionWaiter !== waiter || !this.ownsAutomaticRecovery(owner)) {
           return;
         }
         this.logger.warn(
-          { err: error, threadId: this.currentThreadId, reason },
+          { err: error, threadId: owner.threadId, reason },
           "Automatic Codex compaction request failed; continuing the task",
         );
-        this.finishAutomaticCompaction(false);
+        this.finishAutomaticCompaction(false, waiter);
       });
 
     const completed = await promise;
-    this.settleActiveContextCompaction();
+    if (this.ownsAutomaticRecovery(owner)) this.settleActiveContextCompaction();
     return completed;
   }
 
-  private finishAutomaticCompaction(completed: boolean): void {
-    const waiter = this.automaticCompactionWaiter;
-    if (!waiter) {
+  private finishAutomaticCompaction(
+    completed: boolean,
+    waiter = this.automaticCompactionWaiter,
+  ): void {
+    if (!waiter || this.automaticCompactionWaiter !== waiter) {
       return;
     }
     this.automaticCompactionWaiter = null;
@@ -6622,15 +7181,38 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async resolveModelAndThinking(): Promise<{
     model: string;
     thinkingOptionId: string | undefined;
+    assertCurrent: () => void;
   }> {
     if (!this.client) {
       throw new Error("Codex client is not initialized");
     }
+    const client = this.client;
+    const threadId = this.currentThreadId;
+    const acquisition = this.nativeAccountingAcquisition;
+    const pendingStart = this.pendingForegroundStart;
+    const foregroundTurnId = this.activeForegroundTurnId;
+    const revision = this.configRevision;
+    const assertCurrent = () => {
+      if (
+        this.closed ||
+        this.client !== client ||
+        this.currentThreadId !== threadId ||
+        this.nativeAccountingAcquisition !== acquisition ||
+        this.pendingForegroundStart !== pendingStart ||
+        pendingStart?.cancelRequested ||
+        this.activeForegroundTurnId !== foregroundTurnId ||
+        this.configRevision !== revision
+      ) {
+        throw new Error("Codex model resolution was superseded");
+      }
+    };
+    assertCurrent();
     let configuredDefaults: CodexConfiguredDefaults = {};
     let model = this.config.model;
     let thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (!model || !thinkingOptionId) {
-      configuredDefaults = await readCodexConfiguredDefaults(this.client, this.logger);
+      configuredDefaults = await readCodexConfiguredDefaults(client, this.logger, assertCurrent);
+      assertCurrent();
     }
     if (!model) {
       model = configuredDefaults.model;
@@ -6640,7 +7222,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
 
     if (!model || !thinkingOptionId) {
-      const modelResponse = toObjectRecord(await this.client.request("model/list", {}));
+      const modelResponse = toObjectRecord(await client.request("model/list", {}));
+      assertCurrent();
       const modelData = Array.isArray(modelResponse?.data) ? modelResponse.data : [];
       const models = modelData
         .map((m) => {
@@ -6672,7 +7255,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!model) {
       throw new Error("Unable to resolve Codex model");
     }
-    return { model, thinkingOptionId };
+    return { model, thinkingOptionId, assertCurrent };
   }
 
   // A session without a model or effort runs on Codex's configured defaults, whether its
@@ -6714,6 +7297,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     this.currentThreadId = threadId;
     this.instructionSnapshot.recordNewThread(threadId);
+    this.acquireNativeAccounting(threadId, true);
   }
 
   private async buildThreadStartRequest(model: string): Promise<{
@@ -6752,6 +7336,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     return { params, approvalPolicy, sandbox };
   }
 
+  // oxlint-disable-next-line complexity
   private async buildCodexInnerConfig(): Promise<Record<string, unknown> | null> {
     // Leave compact_prompt unset by default so Codex uses the same context
     // reconstruction strategy as its first-party app. Explicit user overrides
@@ -6761,6 +7346,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     Object.assign(innerConfig, codexConfig);
     if (this.deps.customCodexConfig) {
       Object.assign(innerConfig, this.deps.customCodexConfig);
+    }
+    if (this.skillDiscovery?.disabledSkillPaths?.length) {
+      const skills = toObjectRecord(innerConfig.skills) ?? {};
+      innerConfig.skills = {
+        ...skills,
+        config: [
+          ...(Array.isArray(skills.config) ? skills.config : []),
+          ...this.skillDiscovery.disabledSkillPaths.map((skillPath) => ({
+            path: skillPath,
+            enabled: false,
+          })),
+        ],
+      };
     }
     if (this.config.readOnlyProjectDirectories?.length) {
       innerConfig.sandbox_mode = "workspace-write";
@@ -6843,6 +7441,44 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.notifySubscribers(event);
   }
 
+  private emitNativeProgress(
+    event: Extract<AgentStreamEvent, { type: "timeline" }>,
+    advances: boolean,
+    progressAtMs?: number,
+    lifecycle?: object,
+  ): void {
+    this.emitEvent(
+      this.notificationLivenessEligible === true
+        ? this.livenessProgress.tag(
+            event,
+            advances,
+            progressAtMs !== undefined && this.currentTurnId
+              ? { turnId: this.currentTurnId, atMs: progressAtMs, lifecycle }
+              : undefined,
+          )
+        : event,
+    );
+  }
+
+  private emitCompactionProgress(
+    status: "loading" | "completed",
+    itemId?: string,
+    progressAtMs?: number,
+  ): void {
+    const event = {
+      type: "timeline" as const,
+      provider: CODEX_PROVIDER,
+      item: this.createContextCompactionTimelineItem(status, itemId),
+      livenessEligible: this.notificationLivenessEligible === true && !!this.currentTurnId,
+    };
+    this.emitEvent(
+      this.notificationLivenessEligible === true && this.currentTurnId
+        ? this.livenessProgress.tagCompaction(event, this.currentTurnId, itemId, progressAtMs)
+        : event,
+    );
+  }
+
+  // oxlint-disable-next-line complexity
   private notifySubscribers(event: AgentStreamEvent): void {
     const eventTurnId = getAgentStreamEventTurnId(event);
     const hasExplicitTurnRoute =
@@ -6869,7 +7505,23 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.runningShellTurnIds.delete(callId);
       }
     }
-    const tagged = turnId ? { ...event, turnId } : event;
+    const tagged = copyAgentStreamEvent(event, {
+      ...(turnId ? { turnId } : {}),
+      ...(event.type === "timeline" && this.notificationLivenessEligible !== undefined
+        ? { livenessEligible: event.livenessEligible ?? this.notificationLivenessEligible }
+        : {}),
+    });
+    if (tagged.type === "timeline" && tagged.item.type === "error") {
+      hideAgentStreamMetadata(tagged, ["livenessEligible"]);
+    }
+    if (
+      tagged.type === "timeline" &&
+      (tagged.item.type === "compaction" ||
+        tagged.item.type === "reasoning" ||
+        tagged.item.type === "assistant_message")
+    ) {
+      hideAgentStreamMetadata(tagged, ["livenessEligible", "livenessProgressOrdinal"]);
+    }
     if (this.startupEvents) {
       this.startupEvents.push(tagged);
       return;
@@ -6958,19 +7610,91 @@ export class CodexAppServerAgentSession implements AgentSession {
     return null;
   }
 
+  private ownsCompactionNotification(parsed: ParsedCodexNotification): boolean {
+    const compactionTurnId = getCodexNotificationTurnId(parsed);
+    if (!compactionTurnId) return true;
+    // UI fallback routing is not proof for explicit compaction IDs. Fence before
+    // routing can opportunistically associate an unknown ID with a new turn.
+    const owner = this.compactionNativeOwner;
+    const recovery = this.maxOutputTokensRecoveryOwner;
+    return (
+      !!owner &&
+      owner.nativeTurnId === compactionTurnId &&
+      this.ownsNativeOwner(owner) &&
+      getCodexNotificationThreadId(parsed) === owner.threadId &&
+      (!recovery ||
+        (this.ownsAutomaticRecovery(recovery) && recovery.nativeTurnId === compactionTurnId))
+    );
+  }
+
+  private isNotificationLivenessEligible(parsed: ParsedCodexNotification): boolean {
+    return (
+      this.nativeAccounting.owns(
+        getCodexNotificationThreadId(parsed) ?? null,
+        getCodexNotificationTurnId(parsed) ?? null,
+      ) && !this.loadingPersistedHistory
+    );
+  }
+
   private async dispatchRootNotification(parsed: ParsedCodexNotification): Promise<void> {
+    if (this.dispatchManualCompaction(parsed)) return;
+    if (!this.admitsOrdinaryContinuationNotification(parsed)) return;
+    const isCompaction =
+      parsed.kind === "context_compacted" ||
+      ((parsed.kind === "item_started" || parsed.kind === "item_completed") &&
+        this.isContextCompactionItem(parsed.item));
+    if (isCompaction && !this.ownsCompactionNotification(parsed)) return;
+    const pending = this.pendingNativeAccountingStart;
+    if (
+      pending &&
+      (!getCodexNotificationThreadId(parsed) ||
+        getCodexNotificationThreadId(parsed) === pending.threadId) &&
+      ["turn_started", "token_usage_updated", "turn_completed", "provider_error"].includes(
+        parsed.kind,
+      )
+    ) {
+      if (pending.notifications.length >= 64) {
+        pending.notifications.shift();
+        pending.overflow = true;
+      }
+      pending.notifications.push(parsed);
+      if (parsed.kind !== "turn_started") return;
+    }
+    if (parsed.kind === "turn_completed" && parsed.threadId && parsed.turnId)
+      parsed = {
+        ...parsed,
+        accountingIdentity: { threadId: parsed.threadId, turnId: parsed.turnId },
+      };
     if (parsed.kind === "turn_completed" && !parsed.turnId) {
       const resolved = this.resolveTurnlessRootCompletion(parsed);
       if (!resolved) return;
       parsed = resolved;
     }
     const previousForegroundTurnId = this.notificationForegroundTurnId;
+    const previousLivenessEligible = this.notificationLivenessEligible;
+    this.notificationLivenessEligible = this.isNotificationLivenessEligible(parsed);
     this.notificationForegroundTurnId = this.resolveNotificationForegroundTurnId(parsed);
     try {
       await this.dispatchParsedNotification(parsed);
     } finally {
       this.notificationForegroundTurnId = previousForegroundTurnId;
+      this.notificationLivenessEligible = previousLivenessEligible;
     }
+  }
+
+  private admitsOrdinaryContinuationNotification(parsed: ParsedCodexNotification): boolean {
+    const pending = this.pendingNativeAccountingStart;
+    const owner = pending?.ordinaryContinuation ? pending : this.unprovenOrdinaryContinuation;
+    if (!owner) return true;
+    if (!this.ownsNativeOwner(owner) || owner.configRevision !== this.configRevision) return false;
+    const threadId = getCodexNotificationThreadId(parsed);
+    if (threadId && threadId !== owner.threadId) return false;
+    const nativeId = getCodexNotificationTurnId(parsed);
+    if (!nativeId) return true;
+    if (owner.previousNativeIds.mayHaveSeen(nativeId)) return false;
+    if (this.currentTurnId && this.currentTurnId !== nativeId) return false;
+    // An arbitrary terminal cannot identify an omitted response on behalf of a launch.
+    return parsed.kind !== "turn_completed" || nativeId === this.currentTurnId;
   }
 
   private resolveTurnlessRootCompletion(parsed: CodexTurnCompletion): CodexTurnCompletion | null {
@@ -7438,15 +8162,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     return true;
   }
 
-  private handleCompletedContextCompactionItem(item: {
-    id?: string;
-    type?: string;
-    [key: string]: unknown;
-  }): boolean {
+  private handleCompletedContextCompactionItem(
+    item: {
+      id?: string;
+      type?: string;
+      [key: string]: unknown;
+    },
+    progressAtMs?: number,
+  ): boolean {
     if (!this.isContextCompactionItem(item)) {
       return false;
     }
-    this.finishAutomaticCompaction(true);
     const consumedPendingCompaction = this.consumePendingRootCompaction(item.id);
     const hasDifferentPendingCompaction =
       this.pendingRootCompactionItemIds.size > 0 || this.pendingAnonymousRootCompactions > 0;
@@ -7457,15 +8183,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (isLateCompletionForOlderItem) {
       return true;
     }
+    this.finishAutomaticCompaction(true);
     if (this.unpairedCompactionNotificationCompletions > 0) {
       this.unpairedCompactionNotificationCompletions -= 1;
       return true;
     }
-    this.emitEvent({
-      type: "timeline",
-      provider: CODEX_PROVIDER,
-      item: this.createContextCompactionTimelineItem("completed", item.id),
-    });
+    this.nativeAccounting.invalidate();
+    this.emitCompactionProgress("completed", item.id, progressAtMs);
     this.unpairedCompactionItemCompletions += 1;
     return true;
   }
@@ -7487,7 +8211,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return true;
     }
     return (
-      this.handleCompletedContextCompactionItem(parsed.item) ||
+      this.handleCompletedContextCompactionItem(parsed.item, parsed.progressAtMs) ||
       this.handleRegisteredSubAgentActivity(parsed.item)
     );
   }
@@ -7497,6 +8221,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     subAgentCallId: string | null,
     childThreadId?: string | null,
     foregroundTurnId?: string | null,
+    nativeProgress?: boolean,
+    progressAtMs?: number,
+    lifecycle?: object,
   ): void {
     if (!subAgentCallId) {
       const previousForegroundTurnId = this.notificationForegroundTurnId;
@@ -7504,7 +8231,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.notificationForegroundTurnId = foregroundTurnId;
       }
       try {
-        this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
+        const event = { type: "timeline" as const, provider: CODEX_PROVIDER, item: timelineItem };
+        if (nativeProgress !== undefined)
+          this.emitNativeProgress(event, nativeProgress, progressAtMs, lifecycle);
+        else this.emitEvent(event);
       } finally {
         this.notificationForegroundTurnId = previousForegroundTurnId;
       }
@@ -7699,20 +8429,19 @@ export class CodexAppServerAgentSession implements AgentSession {
     return true;
   }
 
-  private handleStartedContextCompactionItem(item: {
-    id?: string;
-    type?: string;
-    [key: string]: unknown;
-  }): boolean {
+  private handleStartedContextCompactionItem(
+    item: {
+      id?: string;
+      type?: string;
+      [key: string]: unknown;
+    },
+    progressAtMs?: number,
+  ): boolean {
     if (!this.isContextCompactionItem(item)) {
       return false;
     }
     this.trackPendingRootCompaction(item.id);
-    this.emitEvent({
-      type: "timeline",
-      provider: CODEX_PROVIDER,
-      item: this.createContextCompactionTimelineItem("loading", item.id),
-    });
+    this.emitCompactionProgress("loading", item.id, progressAtMs);
     return true;
   }
 
@@ -7780,6 +8509,20 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleAgentMessageDelta(
     parsed: Extract<CodexDeltaNotification, { kind: "agent_message_delta" }>,
   ): void {
+    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    if (
+      !subAgentCallId &&
+      this.notificationLivenessEligible !== true &&
+      (this.nativeAccounting.hasOwnedNativeTurn() || this.loadingPersistedHistory)
+    ) {
+      this.emitEvent({
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: { type: "assistant_message", messageId: parsed.itemId, text: parsed.delta },
+      });
+      return;
+    }
+    this.bindProgressBuffers();
     if (this.agentMessagePhaseByItemId.get(parsed.itemId) === "commentary") {
       this.handleReasoningDelta({ ...parsed, kind: "reasoning_delta" });
       return;
@@ -7787,7 +8530,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     const prev = this.pendingAgentMessages.get(parsed.itemId) ?? "";
     const text = prev + parsed.delta;
     this.pendingAgentMessages.set(parsed.itemId, text);
-    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (subAgentCallId) {
       if (parsed.threadId) {
         this.emitProviderSubagentTimeline(parsed.threadId, {
@@ -7800,18 +8542,23 @@ export class CodexAppServerAgentSession implements AgentSession {
       return;
     }
     const isFirstDeltaForItem = prev.length === 0;
-    this.emitEvent({
-      type: "timeline",
-      provider: CODEX_PROVIDER,
-      item: {
-        type: "assistant_message",
-        messageId: parsed.itemId,
-        text:
-          isFirstDeltaForItem && this.pendingAssistantMessageBoundary
-            ? `${ASSISTANT_MESSAGE_BOUNDARY_MARKDOWN}${parsed.delta}`
-            : parsed.delta,
+    this.emitNativeProgress(
+      {
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: {
+          type: "assistant_message",
+          messageId: parsed.itemId,
+          text:
+            isFirstDeltaForItem && this.pendingAssistantMessageBoundary
+              ? `${ASSISTANT_MESSAGE_BOUNDARY_MARKDOWN}${parsed.delta}`
+              : parsed.delta,
+        },
       },
-    });
+      !!parsed.delta.trim() &&
+        !prev.includes(parsed.delta) &&
+        !this.emittedItemCompletedIds.has(parsed.itemId),
+    );
     if (isFirstDeltaForItem) {
       this.pendingAssistantMessageBoundary = false;
     }
@@ -7820,10 +8567,27 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleReasoningDelta(
     parsed: Extract<CodexDeltaNotification, { kind: "reasoning_delta" }>,
   ): void {
+    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    if (
+      !subAgentCallId &&
+      this.notificationLivenessEligible !== true &&
+      (this.nativeAccounting.hasOwnedNativeTurn() || this.loadingPersistedHistory)
+    ) {
+      this.emitEvent({
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: { type: "reasoning", text: parsed.delta },
+      });
+      return;
+    }
+    this.bindProgressBuffers();
     const prev = this.pendingReasoning.get(parsed.itemId) ?? [];
+    const advances =
+      !!parsed.delta.trim() &&
+      !prev.join("").includes(parsed.delta) &&
+      !this.emittedItemCompletedIds.has(parsed.itemId);
     prev.push(parsed.delta);
     this.pendingReasoning.set(parsed.itemId, prev);
-    const subAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (subAgentCallId) {
       if (parsed.threadId) {
         this.emitProviderSubagentTimeline(parsed.threadId, {
@@ -7834,11 +8598,68 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emitSubAgentActivityUpdate(subAgentCallId, "running");
       return;
     }
-    this.emitEvent({
-      type: "timeline",
-      provider: CODEX_PROVIDER,
-      item: { type: "reasoning", text: parsed.delta },
-    });
+    this.emitNativeProgress(
+      {
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: { type: "reasoning", text: parsed.delta },
+      },
+      advances,
+    );
+  }
+
+  private bindProgressBuffers(): void {
+    if (this.notificationLivenessEligible !== true || !this.currentTurnId) return;
+    const owner = this.progressBufferOwner;
+    if (
+      owner?.acquisition === this.nativeAccountingAcquisition &&
+      owner.threadId === this.currentThreadId &&
+      owner.turnId === this.currentTurnId &&
+      owner.logicalTurnId === this.activeForegroundTurnId
+    )
+      return;
+    // Legacy presentation buffers are never evidence for a newly acquired native owner.
+    this.pendingAgentMessages.clear();
+    this.pendingReasoning.clear();
+    this.emittedItemStartedIds.clear();
+    this.emittedItemCompletedIds.clear();
+    this.agentMessagePhaseByItemId.clear();
+    this.pendingAssistantMessageBoundary = false;
+    this.progressBufferOwner = {
+      acquisition: this.nativeAccountingAcquisition,
+      threadId: this.currentThreadId,
+      turnId: this.currentTurnId,
+      logicalTurnId: this.activeForegroundTurnId,
+    };
+  }
+
+  private prepareItemLifecycle(
+    parsed: Extract<ParsedCodexNotification, { kind: "item_started" | "item_completed" }>,
+    childSubAgentCallId: string | null,
+  ): { item: typeof parsed.item; isolateRootLifecycle: boolean } {
+    const isolateRootLifecycle =
+      !childSubAgentCallId &&
+      this.notificationLivenessEligible !== true &&
+      (this.nativeAccounting.hasOwnedNativeTurn() || this.loadingPersistedHistory);
+    if (isolateRootLifecycle) return { item: parsed.item, isolateRootLifecycle };
+    if (!childSubAgentCallId) this.bindProgressBuffers();
+    if (parsed.kind === "item_started") {
+      this.trackAgentMessagePhase(parsed.item);
+      return { item: parsed.item, isolateRootLifecycle };
+    }
+    return { item: this.consumeTrackedAgentMessagePhase(parsed.item).item, isolateRootLifecycle };
+  }
+
+  private emitIneligibleRootItem(
+    timelineItem: AgentTimelineItem,
+    registeredChildThreadIds: string[],
+    imageItems: AgentTimelineItem[] = [],
+  ): void {
+    // Preserve stale/legacy presentation without consuming current-owner evidence.
+    this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
+    for (const imageItem of imageItems)
+      this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: imageItem });
+    this.replayPendingSubAgentNotifications(registeredChildThreadIds);
   }
 
   private handleThreadStartedNotification(
@@ -7869,6 +8690,20 @@ export class CodexAppServerAgentSession implements AgentSession {
     ) {
       return;
     }
+    if (
+      this.nativeAccounting.hasOwnedNativeTurn() &&
+      !this.nativeAccounting.owns(parsed.threadId, parsed.turnId)
+    )
+      return;
+    if (!this.pendingNativeAccountingStart && !this.unprovenOrdinaryContinuation)
+      this.nativeAccounting.ownNativeTurn(parsed.threadId, parsed.turnId);
+    if (this.nativeAccounting.owns(parsed.threadId, parsed.turnId)) {
+      for (const launch of this.unidentifiedNativeLaunches) {
+        if (this.ownsNativeOwner(launch)) this.unidentifiedNativeLaunches.delete(launch);
+      }
+    }
+    this.rememberObservedNativeId(parsed.turnId);
+    this.rememberCompactionNativeOwner(parsed.threadId, parsed.turnId);
     this.markCurrentThreadSaved(parsed.threadId);
     this.currentTurnId = parsed.turnId;
     this.commandStates.attachTurn(parsed.threadId ?? this.currentThreadId, parsed.turnId);
@@ -7963,6 +8798,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (completedThreadId && parsed.turnId) {
       this.lastCompletedRootTurnIdByThreadId.set(completedThreadId, parsed.turnId);
     }
+    if (this.isUnownedAccountingTerminal(parsed)) return;
     const ownsActiveTurn = this.isActiveRootTurnCompletion(parsed);
     if (
       ownsActiveTurn &&
@@ -7970,28 +8806,47 @@ export class CodexAppServerAgentSession implements AgentSession {
       isMaxOutputTokensError(parsed.errorMessage) &&
       this.tryRecoverAfterMaxOutputTokens(parsed.turnId)
     ) {
+      this.finishNativeAccounting(parsed, ownsActiveTurn, true);
       return;
     }
+    const failureCode = this.ownedNativeFailureCode(parsed);
+    const accountingSample = this.finishNativeAccounting(parsed, ownsActiveTurn);
     if (ownsActiveTurn) this.completePendingRootCompactions();
     // What a turn that was not interrupted leaves running, it left on purpose; no later
     // interrupt may end it.
     if (parsed.status !== "interrupted" && this.currentTurnId) {
       this.terminalProcessIdsByTurnId.delete(this.currentTurnId);
     }
-    this.emitRootTurnTerminal(parsed, ownsActiveTurn);
+    this.emitRootTurnTerminal(parsed, ownsActiveTurn, failureCode, accountingSample);
     if (!ownsActiveTurn) return;
     this.resetCompletedRootTurn();
   }
 
-  private emitRootTurnTerminal(parsed: CodexTurnCompletion, ownsActiveTurn: boolean): void {
+  private emitRootTurnTerminal(
+    parsed: CodexTurnCompletion,
+    ownsActiveTurn: boolean,
+    failureCode: string | undefined,
+    accountingSample: NativeUsageSample | undefined,
+  ): void {
     if (parsed.status === "failed") {
       const error = parsed.errorMessage ?? "Codex turn failed";
       this.settleStreamRetry({ status: "failed", error });
-      this.emitEvent({ type: "turn_failed", provider: CODEX_PROVIDER, error });
+      this.emitEvent({
+        type: "turn_failed",
+        provider: CODEX_PROVIDER,
+        error,
+        ...(failureCode ? { code: failureCode } : {}),
+        accountingSample,
+      });
     } else if (parsed.status === "interrupted") {
       this.settleStreamRetry({ status: "canceled" });
       this.dismissInterruptedAsyncQuestions();
-      this.emitEvent({ type: "turn_canceled", provider: CODEX_PROVIDER, reason: "interrupted" });
+      this.emitEvent({
+        type: "turn_canceled",
+        provider: CODEX_PROVIDER,
+        reason: "interrupted",
+        accountingSample,
+      });
     } else {
       this.settleStreamRetry({ status: "completed" });
       if (ownsActiveTurn && this.planModeEnabled && this.latestPlanResult?.text) {
@@ -8001,11 +8856,15 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "turn_completed",
         provider: CODEX_PROVIDER,
         usage: ownsActiveTurn ? this.latestUsage : undefined,
+        accountingSample,
       });
     }
   }
 
   private resetCompletedRootTurn(): void {
+    this.confirmedNativeFailure = null;
+    this.cancelAutomaticRecovery();
+    this.unprovenOrdinaryContinuation = undefined;
     this.activeForegroundTurnId = null;
     this.activeClientMessageId = null;
     this.currentTurnId = null;
@@ -8016,6 +8875,35 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.pendingForegroundTurnIdentification = null;
     this.pendingSubAgentNotificationsByThreadId.clear();
     this.resetTurnTrackingState();
+  }
+
+  private isUnownedAccountingTerminal(parsed: CodexTurnCompletion): boolean {
+    return !!(
+      this.nativeAccounting.hasOwnedNativeTurn() &&
+      parsed.accountingIdentity &&
+      (!this.notificationForegroundTurnId ||
+        this.notificationForegroundTurnId === this.activeForegroundTurnId) &&
+      !this.nativeAccounting.owns(
+        parsed.accountingIdentity.threadId,
+        parsed.accountingIdentity.turnId,
+      )
+    );
+  }
+
+  private finishNativeAccounting(
+    parsed: CodexTurnCompletion,
+    ownsActiveTurn: boolean,
+    continuing = false,
+  ) {
+    if (!ownsActiveTurn) return;
+    if (this.unprovenOrdinaryContinuation)
+      return this.nativeAccounting.finishNative(null, null, parsed.status === "interrupted");
+    return this.nativeAccounting.finishNative(
+      parsed.accountingIdentity?.threadId ?? null,
+      parsed.accountingIdentity?.turnId ?? null,
+      parsed.status === "interrupted",
+      continuing,
+    );
   }
 
   private isActiveRootTurnCompletion(parsed: CodexTurnCompletion): boolean {
@@ -8055,11 +8943,23 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private handleProviderErrorNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "provider_error" }>,
+    responseOwned = true,
   ): void {
     if (!parsed.willRetry) {
-      // Codex follows this notification with turn/completed. Waiting for that
-      // terminal preserves the authoritative provider error and avoids
-      // emitting duplicate turn_failed events.
+      const owner = this.confirmedNativeFailure;
+      if (
+        responseOwned &&
+        owner &&
+        this.ownsNativeOwner(owner) &&
+        !this.loadingPersistedHistory &&
+        this.nativeAccounting.owns(parsed.threadId ?? null, parsed.turnId ?? null) &&
+        parsed.threadId === owner.threadId &&
+        parsed.turnId === owner.nativeTurnId
+      ) {
+        owner.code = codexProviderWait(parsed.error.codexErrorInfo)?.code;
+      }
+      // Nonretry evidence belongs on the exact authoritative failed terminal,
+      // not a retry timeline or an active provider wait.
       return;
     }
     if (!parsed.error.additionalDetails?.includes("x-aiden-error-code")) {
@@ -8075,6 +8975,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.emitEvent({
       type: "timeline",
       provider: CODEX_PROVIDER,
+      ...(responseOwned &&
+      this.nativeAccounting.owns(parsed.threadId ?? null, parsed.turnId ?? null) &&
+      this.activeForegroundTurnId
+        ? {
+            turnId: this.activeForegroundTurnId,
+            providerWait: codexProviderWait(parsed.error.codexErrorInfo),
+          }
+        : {}),
       item: {
         type: "error",
         message: formatCodexProviderRetryMessage(parsed.error),
@@ -8082,12 +8990,28 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
+  private ownedNativeFailureCode(parsed: CodexTurnCompletion): string | undefined {
+    const owner = this.confirmedNativeFailure;
+    if (
+      parsed.status === "failed" &&
+      owner &&
+      this.ownsNativeOwner(owner) &&
+      !this.loadingPersistedHistory &&
+      parsed.accountingIdentity?.threadId === owner.threadId &&
+      parsed.accountingIdentity?.turnId === owner.nativeTurnId &&
+      this.nativeAccounting.owns(owner.threadId, owner.nativeTurnId)
+    )
+      return owner.code;
+  }
+
   private tryRecoverAfterMaxOutputTokens(nativeTurnId: string | null): boolean {
+    if (this.unprovenOrdinaryContinuation) return false;
     if (this.maxOutputTokensRecoveryInProgress) {
       return true;
     }
     if (
       !this.client ||
+      !this.currentThreadId ||
       !this.activeForegroundTurnId ||
       !this.activeTurnStartParams ||
       this.maxOutputTokensContinuationAttempts >= MAX_OUTPUT_TOKENS_CONTINUATION_LIMIT
@@ -8098,6 +9022,15 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     this.maxOutputTokensContinuationAttempts += 1;
     this.maxOutputTokensRecoveryInProgress = true;
+    const owner: CodexRecoveryOwner = {
+      client: this.client,
+      threadId: this.currentThreadId,
+      logicalTurnId: this.activeForegroundTurnId,
+      acquisition: this.nativeAccountingAcquisition,
+      nativeTurnId,
+      configRevision: this.configRevision,
+    };
+    this.maxOutputTokensRecoveryOwner = owner;
     this.currentTurnId = null;
     const retryParams = {
       ...this.activeTurnStartParams,
@@ -8112,37 +9045,282 @@ export class CodexAppServerAgentSession implements AgentSession {
       },
       "Codex reached max_output_tokens; compacting and continuing the logical turn automatically",
     );
-    void this.recoverAfterMaxOutputTokens(retryParams);
+    void this.recoverAfterMaxOutputTokens(retryParams, owner);
     return true;
   }
 
-  private async recoverAfterMaxOutputTokens(retryParams: Record<string, unknown>): Promise<void> {
+  private ownsAutomaticRecovery(owner: CodexRecoveryOwner): boolean {
+    return (
+      this.maxOutputTokensRecoveryOwner === owner &&
+      owner.configRevision === this.configRevision &&
+      this.ownsNativeOwner(owner)
+    );
+  }
+
+  private retireOrdinaryContinuation(reason: string): void {
+    if (!this.maxOutputTokensRecoveryOwner && !this.unprovenOrdinaryContinuation) return;
+    const turnId = this.activeForegroundTurnId;
+    this.cancelAutomaticRecovery();
+    this.unprovenOrdinaryContinuation = undefined;
+    const accountingSample = this.nativeAccounting.abandon();
+    this.pendingForegroundTurnIdentification?.resolve(null);
+    this.pendingForegroundTurnIdentification = null;
+    this.activeForegroundTurnId = null;
+    this.activeClientMessageId = null;
+    this.currentTurnId = null;
+    this.activeTurnStartParams = null;
+    this.maxOutputTokensContinuationAttempts = 0;
+    this.resetTurnTrackingState();
+    if (turnId)
+      this.emitEvent({
+        type: "turn_canceled",
+        provider: CODEX_PROVIDER,
+        turnId,
+        reason,
+        accountingSample,
+      });
+  }
+
+  private ownsNativeOwner(owner: CodexNativeOwner): boolean {
+    return (
+      !this.closed &&
+      this.connectionState === "connected" &&
+      this.client === owner.client &&
+      this.currentThreadId === owner.threadId &&
+      this.activeForegroundTurnId === owner.logicalTurnId &&
+      this.nativeAccountingAcquisition === owner.acquisition
+    );
+  }
+
+  private cancelAutomaticRecovery(owner = this.maxOutputTokensRecoveryOwner): void {
+    if (!owner || this.maxOutputTokensRecoveryOwner !== owner) return;
+    if (this.ownsAutomaticRecovery(owner)) this.settleActiveContextCompaction();
+    if (this.automaticCompactionWaiter?.owner === owner)
+      this.finishAutomaticCompaction(false, this.automaticCompactionWaiter);
+    if (
+      this.pendingNativeAccountingStart?.logicalTurnId === owner.logicalTurnId &&
+      this.pendingNativeAccountingStart.client === owner.client &&
+      this.pendingNativeAccountingStart.acquisition === owner.acquisition
+    )
+      this.pendingNativeAccountingStart = undefined;
+    const binding = this.compactionNativeOwner;
+    if (
+      binding?.client === owner.client &&
+      binding.threadId === owner.threadId &&
+      binding.acquisition === owner.acquisition &&
+      binding.logicalTurnId === owner.logicalTurnId
+    )
+      this.compactionNativeOwner = null;
+    this.maxOutputTokensRecoveryOwner = null;
+    this.maxOutputTokensRecoveryInProgress = false;
+  }
+
+  private acquireNativeAccounting(threadId: string, fresh = false): void {
+    this.cancelManualCompaction();
+    this.cancelAutomaticRecovery();
+    this.unprovenOrdinaryContinuation = undefined;
+    this.nativeAccountingAcquisition = {};
+    this.compactionNativeOwner = null;
+    this.confirmedNativeFailure = null;
+    this.nativeAccounting.acquire(threadId, fresh);
+  }
+
+  private rememberCompactionNativeOwner(threadId: string | null, nativeId: string): void {
+    if (
+      !this.client ||
+      !this.activeForegroundTurnId ||
+      !this.nativeAccounting.owns(threadId, nativeId)
+    )
+      return;
+    this.compactionNativeOwner = {
+      client: this.client,
+      threadId,
+      logicalTurnId: this.activeForegroundTurnId,
+      acquisition: this.nativeAccountingAcquisition,
+      nativeTurnId: nativeId,
+    };
+  }
+
+  private async recoverAfterMaxOutputTokens(
+    retryParams: Record<string, unknown>,
+    owner: CodexRecoveryOwner,
+  ): Promise<void> {
     try {
+      if (!this.ownsAutomaticRecovery(owner)) return;
       // A max-output failure can arrive before Codex closes its compaction item.
       // Clear that stale loading marker, then start a fresh explicit compaction.
       this.settleActiveContextCompaction();
-      await this.runAutomaticCompaction("max_output_tokens");
-      if (!this.client || !this.activeForegroundTurnId) {
-        return;
-      }
-      await this.client.request("turn/start", retryParams, TURN_START_TIMEOUT_MS);
-      this.maxOutputTokensRecoveryInProgress = false;
+      await this.runAutomaticCompaction("max_output_tokens", owner);
+      if (!this.ownsAutomaticRecovery(owner)) return;
+      await this.requestNativeAccountingTurnStart(retryParams, owner.logicalTurnId, owner);
     } catch (error) {
+      if (!this.ownsAutomaticRecovery(owner)) return;
       const message = error instanceof Error ? error.message : String(error);
       this.finishAutomaticCompaction(false);
       this.settleActiveContextCompaction();
       this.emitEvent({
         type: "turn_failed",
         provider: CODEX_PROVIDER,
+        turnId: owner.logicalTurnId,
         error: `Codex automatic recovery failed: ${message}`,
+        accountingSample: this.nativeAccounting.abandon(),
       });
       this.activeForegroundTurnId = null;
+      this.activeClientMessageId = null;
+      this.currentTurnId = null;
+      this.pendingForegroundTurnIdentification?.resolve(null);
+      this.pendingForegroundTurnIdentification = null;
       this.activeTurnStartParams = null;
       this.maxOutputTokensContinuationAttempts = 0;
       this.maxOutputTokensRecoveryInProgress = false;
+      this.maxOutputTokensRecoveryOwner = null;
       this.pendingSubAgentNotificationsByThreadId.clear();
       this.resetTurnTrackingState();
     }
+  }
+
+  private async requestNativeAccountingTurnStart(
+    params: Record<string, unknown>,
+    logicalTurnId: string,
+    recoveryOwner?: CodexRecoveryOwner,
+    recoveryContext?: RecoveryStartContext,
+  ): Promise<string | undefined> {
+    assertRecoveryStart(recoveryContext);
+    if (!this.client) throw new Error("Codex client not initialized");
+    if (recoveryOwner && !this.ownsAutomaticRecovery(recoveryOwner)) return;
+    const pending = {
+      client: this.client,
+      acquisition: this.nativeAccountingAcquisition,
+      logicalTurnId,
+      threadId: this.currentThreadId,
+      previousNativeIds: this.nativeResponseHistory.snapshot(),
+      notifications: [] as ParsedCodexNotification[],
+      overflow: false,
+      ordinaryContinuation: !!recoveryOwner,
+      configRevision: this.configRevision,
+    };
+    // Retained native IDs still route history, but cannot authorize compaction
+    // once a successor launch is issued, even while its response is pending.
+    this.compactionNativeOwner = null;
+    this.confirmedNativeFailure = null;
+    this.nativeAccounting.awaitingNativeStart();
+    this.pendingNativeAccountingStart = pending;
+    this.rememberUnidentifiedNativeLaunch(pending);
+    try {
+      const nativeId = await awaitRecoveryStart(
+        pending.client.request("turn/start", params, TURN_START_TIMEOUT_MS).then((raw) => {
+          const response = toObjectRecord(raw);
+          const turn = toObjectRecord(response?.turn);
+          const foreign =
+            (turn?.threadId !== undefined && turn.threadId !== pending.threadId) ||
+            (response?.threadId !== undefined && response.threadId !== pending.threadId);
+          const omitted =
+            !!response &&
+            (!Object.hasOwn(response, "turn") || (!!turn && !Object.hasOwn(turn, "id")));
+          if (omitted && !foreign && !recoveryContext) return undefined;
+          return this.acknowledgeNativeStart(pending, turn?.id, recoveryContext, foreign);
+        }),
+        recoveryContext,
+      );
+      if (
+        this.pendingNativeAccountingStart !== pending ||
+        !this.ownsNativeOwner(pending) ||
+        (recoveryOwner && !this.ownsAutomaticRecovery(recoveryOwner))
+      )
+        throw new Error("Codex native start acknowledgement ownership expired");
+      this.pendingNativeAccountingStart = undefined;
+      if (pending.overflow) this.nativeAccounting.invalidate();
+      if (!nativeId) {
+        if (recoveryOwner) {
+          this.nativeAccounting.unprovenNativeStart();
+          this.unprovenOrdinaryContinuation = pending;
+          this.maxOutputTokensRecoveryOwner = null;
+          this.maxOutputTokensRecoveryInProgress = false;
+        }
+        for (const parsed of pending.notifications)
+          this.replayNativeStartNotification(parsed, pending, undefined);
+        return;
+      }
+      this.confirmedNativeFailure = {
+        client: pending.client,
+        threadId: pending.threadId,
+        logicalTurnId: pending.logicalTurnId,
+        acquisition: pending.acquisition,
+        nativeTurnId: nativeId,
+      };
+      this.rememberCompactionNativeOwner(pending.threadId, nativeId);
+      this.rememberForegroundTurnId(nativeId, pending.logicalTurnId);
+      this.currentTurnId = nativeId;
+      // Retire the captured recovery before replay: the accepted native turn
+      // can itself fail and create a different recovery during buffered delivery.
+      if (recoveryOwner) {
+        this.maxOutputTokensRecoveryOwner = null;
+        this.maxOutputTokensRecoveryInProgress = false;
+      }
+      // Notifications can precede their RPC response, but arrival is not launch ownership.
+      for (const parsed of pending.notifications) {
+        this.replayNativeStartNotification(parsed, pending, nativeId);
+      }
+      return nativeId;
+    } finally {
+      if (this.pendingNativeAccountingStart === pending)
+        this.pendingNativeAccountingStart = undefined;
+    }
+  }
+
+  private acknowledgeNativeStart(
+    pending: CodexNativeOwner & { previousNativeIds: NativeResponseMembership },
+    value: unknown,
+    recoveryContext?: RecoveryStartContext,
+    foreign = false,
+  ): string {
+    const historicalResponse =
+      typeof value === "string" && this.nativeLaunchResponses.mayHaveSeen(value);
+    // Displaced responses remain history, not ownership. Unlike started
+    // notifications, a prior RPC response arriving during this await is reuse.
+    if (typeof value === "string" && value && value.trim() === value) {
+      this.nativeLaunchResponses.add(value);
+      this.nativeResponseHistory.add(value);
+    }
+    assertRecoveryStart(recoveryContext);
+    if (
+      this.pendingNativeAccountingStart !== pending ||
+      !this.ownsNativeOwner(pending) ||
+      foreign ||
+      typeof value !== "string" ||
+      !value ||
+      value.trim() !== value ||
+      pending.previousNativeIds.mayHaveSeen(value) ||
+      historicalResponse
+    )
+      throw new Error("Codex returned an invalid native start acknowledgement");
+    this.nativeAccounting.ownNativeTurn(pending.threadId, value, pending.logicalTurnId);
+    if (!this.nativeAccounting.owns(pending.threadId, value))
+      throw new Error("Codex native start acknowledgement is not owned");
+    this.rememberNativeLaunchResponse(pending, value);
+    return value;
+  }
+
+  private replayNativeStartNotification(
+    parsed: ParsedCodexNotification,
+    pending: CodexNativeOwner,
+    nativeId: string | undefined,
+  ): void {
+    const notificationId = getCodexNotificationTurnId(parsed);
+    // A buffered error needs the response ID, never notification-arrival ownership.
+    if (
+      parsed.kind === "provider_error" &&
+      (!nativeId || notificationId !== nativeId || parsed.threadId !== pending.threadId)
+    ) {
+      this.handleProviderErrorNotification(parsed, false);
+      return;
+    }
+    if (nativeId && notificationId && notificationId !== nativeId) return;
+    if (parsed.kind === "turn_started" && nativeId) {
+      this.nativeAccounting.ownNativeTurn(parsed.threadId, parsed.turnId);
+      this.rememberIdentifiedNativeLaunch(pending, parsed.turnId);
+      this.rememberCompactionNativeOwner(parsed.threadId, parsed.turnId);
+    } else this.dispatchRootNotification(parsed);
   }
 
   private settleActiveContextCompaction(): void {
@@ -8203,6 +9381,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.emittedProviderSubagentUserMessageKeys.clear();
     this.pendingAgentMessages.clear();
     this.pendingReasoning.clear();
+    this.progressBufferOwner = undefined;
     this.agentMessagePhaseByItemId.clear();
     this.pendingFileChangeOutputDeltas.clear();
     this.pendingToolCallDetails.clear();
@@ -8274,12 +9453,24 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleTokenUsageUpdatedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "token_usage_updated" }>,
   ): void {
+    const accountingSample = this.nativeAccounting.observe(
+      parsed.threadId,
+      parsed.turnId,
+      parsed.tokenUsage,
+    );
+    const accountingUsageKind = this.nativeAccounting.usageKind(
+      parsed.threadId,
+      parsed.turnId,
+      parsed.tokenUsage,
+    );
     this.latestUsage = toAgentUsage(parsed.tokenUsage);
     if (this.latestUsage) {
       this.notifySubscribers({
         type: "usage_updated",
         provider: CODEX_PROVIDER,
         usage: this.latestUsage,
+        accountingSample,
+        ...(accountingUsageKind ? { accountingUsageKind } : {}),
       });
     }
   }
@@ -8293,6 +9484,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     if (this.pendingManualCompactionStarts > 0) {
       this.pendingManualCompactionStarts -= 1;
+      if (this.manualCompaction) this.manualCompaction.triggerPending = false;
       return "manual";
     }
     if (this.pendingAutomaticCompactionStarts > 0) {
@@ -8344,6 +9536,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "timeline",
         provider: CODEX_PROVIDER,
         item: this.createContextCompactionTimelineItem("completed", itemId),
+        livenessEligible: false,
       });
     }
     for (let index = 0; index < this.pendingAnonymousRootCompactions; index += 1) {
@@ -8351,6 +9544,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "timeline",
         provider: CODEX_PROVIDER,
         item: this.createContextCompactionTimelineItem("completed"),
+        livenessEligible: false,
       });
     }
     this.pendingRootCompactionItemIds.clear();
@@ -8393,6 +9587,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleThreadRolledBackNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "thread_rolled_back" }>,
   ): void {
+    this.nativeAccounting.invalidate();
     this.truncateCodexUserMessageTurns(parsed.numTurns);
   }
 
@@ -8407,6 +9602,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.unpairedCompactionItemCompletions -= 1;
       return;
     }
+    this.nativeAccounting.invalidate();
     const pendingItemId = this.consumePendingRootCompaction()?.itemId;
     this.unpairedCompactionNotificationCompletions += 1;
     this.emitEvent({
@@ -8635,12 +9831,13 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.flushPendingCommandTurnCompletions();
       return;
     }
-    const {
-      item: completedItem,
-      itemId,
-      normalizedItemType,
-    } = this.consumeTrackedAgentMessagePhase(parsed.item);
     const childSubAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    const { item: completedItem, isolateRootLifecycle } = this.prepareItemLifecycle(
+      parsed,
+      childSubAgentCallId,
+    );
+    const itemId = completedItem.id;
+    const normalizedItemType = normalizeCodexThreadItemType(completedItem.type);
     const completedParsed = { ...parsed, item: completedItem };
     if (this.handleCompletedSpecialItem(completedParsed, childSubAgentCallId)) {
       return;
@@ -8677,6 +9874,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       childSubAgentCallId,
       itemId,
       normalizedItemType,
+      isolateRootLifecycle,
     });
   }
 
@@ -8689,6 +9887,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     childSubAgentCallId: string | null;
     itemId: string | undefined;
     normalizedItemType: string | undefined;
+    isolateRootLifecycle: boolean;
   }): Promise<void> {
     const {
       parsed,
@@ -8699,12 +9898,17 @@ export class CodexAppServerAgentSession implements AgentSession {
       childSubAgentCallId,
       itemId,
       normalizedItemType,
+      isolateRootLifecycle,
     } = params;
     if (childSubAgentCallId) {
       this.emitCompletedProviderSubagentItem(parsed, timelineItem);
       this.handleSubAgentChildItemCompleted(childSubAgentCallId, itemId, timelineItem);
       this.emitProviderSubagentTimelineItems(parsed.threadId, imageItems);
       await this.replayPendingSubAgentNotifications(registeredChildThreadIds);
+      return;
+    }
+    if (isolateRootLifecycle) {
+      this.emitIneligibleRootItem(timelineItem, registeredChildThreadIds, imageItems);
       return;
     }
     if (this.shouldSkipCompletedThreadItem(timelineItem, normalizedItemType, itemId)) {
@@ -8732,7 +9936,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       this.warnOnIncompleteEditToolCall(timelineItem, "item_completed", completedItem);
     }
-    this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
+    this.emitNativeProgress(
+      { type: "timeline", provider: CODEX_PROVIDER, item: timelineItem },
+      !!itemId,
+    );
     if (timelineItem.type === "assistant_message") {
       this.pendingAssistantMessageBoundary = true;
     }
@@ -8770,6 +9977,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       cwd: this.config.cwd ?? null,
     });
     if (!timelineItem || timelineItem.type !== "tool_call") return;
+    const advances = !state.itemCompleted;
     state.itemCompleted = true;
     const childSubAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
     if (timelineItem.status !== "running") {
@@ -8791,6 +9999,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       !childSubAgentCallId && state.turnId
         ? this.resolveNotificationForegroundTurnId({ ...parsed, turnId: state.turnId })
         : undefined,
+      parsed.progressAtMs === undefined ? undefined : advances,
+      parsed.progressAtMs,
+      state,
     );
   }
 
@@ -8903,8 +10114,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.handleCommandItemStartedNotification(parsed);
       return;
     }
-    this.trackAgentMessagePhase(parsed.item);
     const childSubAgentCallId = this.getSubAgentCallIdForThread(parsed.threadId);
+    const { isolateRootLifecycle } = this.prepareItemLifecycle(parsed, childSubAgentCallId);
     if (
       childSubAgentCallId &&
       parsed.threadId &&
@@ -8917,7 +10128,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     ) {
       return;
     }
-    if (this.handleStartedContextCompactionItem(parsed.item)) {
+    if (this.handleStartedContextCompactionItem(parsed.item, parsed.progressAtMs)) {
       return;
     }
     if (this.handleRegisteredSubAgentActivity(parsed.item)) {
@@ -8945,11 +10156,18 @@ export class CodexAppServerAgentSession implements AgentSession {
       await this.replayPendingSubAgentNotifications(registeredChildThreadIds);
       return;
     }
+    if (isolateRootLifecycle) {
+      this.emitIneligibleRootItem(timelineItem, registeredChildThreadIds);
+      return;
+    }
     if (itemId && this.emittedItemStartedIds.has(itemId)) {
       return;
     }
     this.warnOnIncompleteEditToolCall(timelineItem, "item_started", parsed.item);
-    this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item: timelineItem });
+    this.emitNativeProgress(
+      { type: "timeline", provider: CODEX_PROVIDER, item: timelineItem },
+      !!itemId && !this.emittedItemCompletedIds.has(itemId),
+    );
     if (itemId) {
       this.emittedItemStartedIds.add(itemId);
       this.pendingFileChangeOutputDeltas.delete(itemId);
@@ -8975,6 +10193,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       !childSubAgentCallId && state.turnId
         ? this.resolveNotificationForegroundTurnId({ ...parsed, turnId: state.turnId })
         : undefined,
+      parsed.progressAtMs === undefined ? undefined : true,
+      parsed.progressAtMs,
+      state,
     );
   }
 
@@ -9610,6 +10831,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     model?: string | null;
     wrap?: AgentLaunchContext["wrap"];
     finalizeEnv?: AgentLaunchContext["finalizeEnv"];
+    disabledSkillPaths?: readonly string[];
   }): Promise<() => ChildProcessWithoutNullStreams> {
     const processPort = this.deps.appServerProcess ?? defaultCodexAppServerProcess;
     const launchPrefix = await processPort.resolvePrefix({ runtimeSettings: this.runtimeSettings });
@@ -9618,6 +10840,15 @@ export class CodexAppServerAgentClient implements AgentClient {
       ? applyAidenLauncherModel(launchPrefix.args, options.model)
       : launchPrefix.args;
     const args = [...launcherArgs, "app-server"];
+    if (options.disabledSkillPaths?.length) {
+      // SessionFlags apply canonical document selectors without changing user config.
+      args.push(
+        "-c",
+        `skills.config=[${options.disabledSkillPaths
+          .map((skillPath) => `{path=${JSON.stringify(skillPath)},enabled=false}`)
+          .join(",")}]`,
+      );
+    }
     if (options.goalsEnabled) {
       args.push("--enable", "goals");
     }
@@ -9709,6 +10940,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       model: sessionConfig.model,
       wrap: launchContext?.wrap,
       finalizeEnv: launchContext?.finalizeEnv,
+      disabledSkillPaths: launchContext?.disabledSkillPaths,
     });
     const session = new CodexAppServerAgentSession(
       sessionConfig,
@@ -9727,6 +10959,11 @@ export class CodexAppServerAgentClient implements AgentClient {
       "interactive",
       launchContext?.projectToolAuditHook,
       launchContext?.configuredAgentHooks,
+      {
+        homeDir: environment.HOME,
+        codexHome: environment.CODEX_HOME,
+        disabledSkillPaths: launchContext?.disabledSkillPaths,
+      },
     );
     await session.connect();
     return session;
@@ -9749,6 +10986,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       model: merged.model,
       wrap: launchContext?.wrap,
       finalizeEnv: launchContext?.finalizeEnv,
+      disabledSkillPaths: launchContext?.disabledSkillPaths,
     });
     const session = new CodexAppServerAgentSession(
       merged,
@@ -9767,6 +11005,11 @@ export class CodexAppServerAgentClient implements AgentClient {
       options?.purpose ?? "interactive",
       launchContext?.projectToolAuditHook,
       launchContext?.configuredAgentHooks,
+      {
+        homeDir: environment.HOME,
+        codexHome: environment.CODEX_HOME,
+        disabledSkillPaths: launchContext?.disabledSkillPaths,
+      },
     );
     await session.connect();
     return session;
@@ -9778,11 +11021,14 @@ export class CodexAppServerAgentClient implements AgentClient {
     launchContext: AgentLaunchContext | undefined,
   ): Promise<{ merged: AgentSessionConfig; launchEnv: Record<string, string> | undefined }> {
     const storedConfig = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
-    const persistedCodexHome =
-      nonEmptyString(handle.metadata?.codexHome) ??
-      (await resolveCodexSessionHome(handle.sessionId, {
-        codexHome: launchContext?.env?.CODEX_HOME ?? process.env.CODEX_HOME,
-      }));
+    let persistedCodexHome = nonEmptyString(handle.metadata?.codexHome);
+    if (!persistedCodexHome) {
+      const effectiveEnv = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
+      persistedCodexHome = await resolveCodexSessionHome(handle.sessionId, {
+        codexHome: effectiveEnv.CODEX_HOME,
+        homeDir: effectiveEnv.HOME,
+      });
+    }
     return {
       merged: {
         ...storedConfig,

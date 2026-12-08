@@ -1,5 +1,6 @@
 import type {
   LarkGroupMessageProcessor,
+  LarkGroupMessageProcessorSenderKind,
   LarkDirectory,
   LarkSubstituteAudienceConversationRule,
 } from "@getpaseo/protocol/messages";
@@ -14,6 +15,15 @@ import {
 } from "./lark-message-rule-matcher.js";
 import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
 import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
+
+export function resolveLarkGroupMessageProcessorSenderKind(
+  event: NormalizedLarkMessageEvent,
+): LarkGroupMessageProcessorSenderKind {
+  const senderType = event.senderType?.trim().toLowerCase();
+  if (senderType === "app") return "app";
+  if (senderType === "bot") return "bot";
+  return "human";
+}
 
 export function getLarkGroupMessageProcessorAudience(input: {
   processor: LarkGroupMessageProcessor;

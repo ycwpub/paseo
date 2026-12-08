@@ -156,6 +156,7 @@ export class ClientAccessStore {
   private readonly historyCleanupInterval: ReturnType<typeof setInterval>;
   private operations: Promise<unknown>;
   private readonly ready: Promise<void>;
+  private disposed = false;
 
   constructor(logger: pino.Logger, filePath: string) {
     this.logger = logger.child({ component: "client-access-store" });
@@ -164,13 +165,20 @@ export class ClientAccessStore {
     this.operations = this.ready.catch(() => {});
     this.historyCleanupInterval = setInterval(
       () => {
-        void this.mutate(() => this.pruneHistory()).catch((error) => {
+        if (this.disposed) return;
+        return this.mutate(() => this.pruneHistory()).catch((error) => {
           this.logger.warn({ err: error }, "Failed to prune client access history");
         });
       },
       60 * 60 * 1000,
     );
     this.historyCleanupInterval.unref?.();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearInterval(this.historyCleanupInterval);
   }
 
   isApproved(clientId: string): Promise<boolean> {

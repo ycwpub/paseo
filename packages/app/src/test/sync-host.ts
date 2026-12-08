@@ -49,7 +49,7 @@ export async function connectDaemonClient<TSession>(
     syncBackoff: { initialMs: 20, maxMs: 40 },
   });
   await client.connect();
-  return client;
+  return client as DaemonClient;
 }
 
 /** Lets requests, answers and live updates already in flight land. */

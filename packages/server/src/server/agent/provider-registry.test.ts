@@ -513,6 +513,9 @@ import {
   createAllClients,
 } from "./provider-registry.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
+import { TerminalTuiAgentClient } from "./providers/terminal-tui/terminal-tui-agent.js";
+import { CommandRunnerAgentClient } from "./providers/command-runner/command-runner-agent.js";
+import { RemoteBackendAgentClient } from "./providers/remote-backend/remote-backend-agent.js";
 
 const logger = createTestLogger();
 
@@ -1022,6 +1025,68 @@ test("kimi provider extending acp uses KimiACPAgentClient", () => {
   expect(mockState.constructorArgs.genericAcp).toEqual([]);
 });
 
+test("minimax and atomcode providers extending acp use GenericACPAgentClient", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      minimax: {
+        extends: "acp",
+        label: "MiniMax",
+        command: ["mcode", "acp"],
+      },
+      atomcode: {
+        extends: "acp",
+        label: "AtomCode",
+        command: ["atomcode", "acp"],
+      },
+    },
+  });
+
+  expect(registry.minimax.createClient(logger).provider).toBe("minimax");
+  expect(registry.atomcode.createClient(logger).provider).toBe("atomcode");
+
+  const minimaxArgs = mockState.constructorArgs.genericAcp.filter(
+    (args) => args.providerId === "minimax",
+  );
+  const atomcodeArgs = mockState.constructorArgs.genericAcp.filter(
+    (args) => args.providerId === "atomcode",
+  );
+  expect(minimaxArgs).toEqual([
+    {
+      command: ["mcode", "acp"],
+      env: undefined,
+      providerId: "minimax",
+      label: "MiniMax",
+      providerParams: undefined,
+    },
+    {
+      command: ["mcode", "acp"],
+      env: undefined,
+      providerId: "minimax",
+      label: "MiniMax",
+      providerParams: undefined,
+    },
+  ]);
+  expect(atomcodeArgs).toEqual([
+    {
+      command: ["atomcode", "acp"],
+      env: undefined,
+      providerId: "atomcode",
+      label: "AtomCode",
+      providerParams: undefined,
+    },
+    {
+      command: ["atomcode", "acp"],
+      env: undefined,
+      providerId: "atomcode",
+      label: "AtomCode",
+      providerParams: undefined,
+    },
+  ]);
+  expect(mockState.constructorArgs.cursor).toEqual([]);
+  expect(mockState.constructorArgs.kimi).toEqual([]);
+  expect(mockState.constructorArgs.trae).toEqual([]);
+});
+
 test('extends: "acp" without command throws', () => {
   expect(() =>
     buildProviderRegistry(logger, {
@@ -1033,6 +1098,93 @@ test('extends: "acp" without command throws', () => {
       },
     }),
   ).toThrowError("ACP provider 'my-agent' requires a command");
+});
+
+test('extends: "terminal-tui" derives a TerminalTuiAgentClient without registering other terminal-tui IDs', () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      reasonix: { extends: "terminal-tui", label: "Reasonix" },
+    },
+  });
+
+  expect(registry.reasonix).toBeDefined();
+  expect(registry.reasonix.label).toBe("Reasonix");
+
+  const client = registry.reasonix.createClient(logger);
+  expect(client).toBeInstanceOf(TerminalTuiAgentClient);
+  expect(client.provider).toBe("reasonix");
+
+  for (const id of [
+    "opencode2",
+    "mimocode",
+    "mtr",
+    "antigravity",
+    "dsh-tui",
+    "ebsd",
+    "codem",
+    "zcode",
+    "nca",
+  ]) {
+    expect(registry[id]).toBeUndefined();
+  }
+});
+
+test('extends: "command-runner" derives a CommandRunnerAgentClient without registering other command-runner IDs', () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      mir: { extends: "command-runner", label: "Mir" },
+    },
+  });
+
+  expect(registry.mir).toBeDefined();
+  expect(registry.mir.label).toBe("Mir");
+
+  const client = registry.mir.createClient(logger);
+  expect(client).toBeInstanceOf(CommandRunnerAgentClient);
+  expect(client.provider).toBe("mir");
+
+  for (const id of ["mojo", "dsh"]) {
+    expect(registry[id]).toBeUndefined();
+  }
+});
+
+test('extends: "command-runner" rejects unknown command-runner IDs', () => {
+  expect(() =>
+    buildProviderRegistry(logger, {
+      providerOverrides: {
+        "not-a-runner": { extends: "command-runner", label: "Not a runner" },
+      },
+    }),
+  ).toThrowError("Command-runner provider 'not-a-runner' is not a known command-runner provider");
+});
+
+test('extends: "remote-backend" derives a RemoteBackendAgentClient without registering other remote-backend IDs', () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      mira: { extends: "remote-backend", label: "Mira" },
+    },
+  });
+
+  expect(registry.mira).toBeDefined();
+  expect(registry.mira.label).toBe("Mira");
+
+  const client = registry.mira.createClient(logger);
+  expect(client).toBeInstanceOf(RemoteBackendAgentClient);
+  expect(client.provider).toBe("mira");
+
+  for (const id of ["riff", "remote-runner"]) {
+    expect(registry[id]).toBeUndefined();
+  }
+});
+
+test('extends: "remote-backend" rejects unknown remote-backend IDs', () => {
+  expect(() =>
+    buildProviderRegistry(logger, {
+      providerOverrides: {
+        "not-a-backend": { extends: "remote-backend", label: "Not a backend" },
+      },
+    }),
+  ).toThrowError("Remote-backend provider 'not-a-backend' is not a known remote-backend provider");
 });
 
 test("custom provider without label throws", () => {

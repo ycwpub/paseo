@@ -1,3 +1,5 @@
+// oxlint-disable-next-line typescript-eslint/triple-slash-reference -- ambient `which` types must travel with this source file when tsgo resolves server source cross-package
+/// <reference path="./which.d.ts" />
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, resolve } from "node:path";

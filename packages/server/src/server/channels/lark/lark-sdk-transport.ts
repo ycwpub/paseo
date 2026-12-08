@@ -6,13 +6,14 @@ import type {
   LarkCardAction,
   LarkCardActionResult,
   LarkMessageDeletedEvent,
+  LarkUploadFileInput,
 } from "./lark-transport-types.js";
 import type { LarkThreadReplyResult } from "./lark-client-adapter.js";
 
 interface ApiResult {
   code?: number;
   msg?: string;
-  data?: { message_id?: string; thread_id?: string; card_id?: string };
+  data?: { message_id?: string; thread_id?: string; card_id?: string; file_key?: string };
 }
 export class LarkSdkTransport {
   constructor(private readonly client: lark.Client) {}
@@ -21,18 +22,26 @@ export class LarkSdkTransport {
     url: string,
     data?: unknown,
     params?: unknown,
+    signal?: AbortSignal,
+    headers?: Record<string, string>,
   ): Promise<ApiResult> {
-    return withLarkRateLimitRetry(async () => {
-      const result = await this.client.request<ApiResult>({
-        method,
-        url,
-        ...(data ? { data } : {}),
-        ...(params ? { params } : {}),
-      });
-      const error = larkApiResultError(result);
-      if (error) throw error;
-      return result;
-    }).catch((error) => {
+    return withLarkRateLimitRetry(
+      async () => {
+        signal?.throwIfAborted();
+        const result = await this.client.request<ApiResult>({
+          method,
+          url,
+          ...(data ? { data } : {}),
+          ...(params ? { params } : {}),
+          ...(headers ? { headers } : {}),
+          ...(signal ? { signal, timeout: 60_000, maxBodyLength: 20 * 1024 * 1024 } : {}),
+        });
+        const error = larkApiResultError(result);
+        if (error) throw error;
+        return result;
+      },
+      signal ? { maxAttempts: 1 } : {},
+    ).catch((error) => {
       throw safeLarkTransportError(error);
     });
   }
@@ -49,27 +58,76 @@ export class LarkSdkTransport {
         ...(input.replyMessageId ? { reply_in_thread: true } : { receive_id: input.chatId }),
       },
       input.replyMessageId ? undefined : { receive_id_type: "chat_id" },
+      input.signal,
     );
     if (!result.data?.message_id) throw new Error("Lark message response is missing message_id");
     return { messageId: result.data.message_id, threadId: result.data.thread_id ?? null };
   }
+  async uploadFile(input: LarkUploadFileInput): Promise<string> {
+    if (input.signal) {
+      const result = await this.request(
+        "POST",
+        "/open-apis/im/v1/files",
+        {
+          file_type: input.fileType,
+          file_name: input.fileName,
+          file: input.file,
+          ...(input.duration !== undefined ? { duration: input.duration } : {}),
+        },
+        undefined,
+        input.signal,
+        { "Content-Type": "multipart/form-data" },
+      );
+      if (!result.data?.file_key) throw new Error("Lark file upload response is missing file_key");
+      return result.data.file_key;
+    }
+    const result = await this.client.im.v1.file.create({
+      data: {
+        file_type: input.fileType,
+        file_name: input.fileName,
+        ...(input.duration !== undefined ? { duration: input.duration } : {}),
+        file: input.file,
+      },
+    });
+    const fileKey = result?.file_key;
+    if (!fileKey) throw new Error("Lark file upload response is missing file_key");
+    return fileKey;
+  }
   async delete(messageId: string): Promise<void> {
     await this.request("DELETE", `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`);
   }
-  async patch(messageId: string, card: unknown): Promise<void> {
-    await this.request("PATCH", `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`, {
-      content: JSON.stringify(card),
-    });
+  async patch(messageId: string, card: unknown, signal?: AbortSignal): Promise<void> {
+    await this.request(
+      "PATCH",
+      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
+      {
+        content: JSON.stringify(card),
+      },
+      undefined,
+      signal,
+    );
   }
-  async create(card: unknown): Promise<string> {
-    const result = await this.request("POST", "/open-apis/cardkit/v1/cards", {
-      type: "card_json",
-      data: JSON.stringify(card),
-    });
+  async create(card: unknown, signal?: AbortSignal): Promise<string> {
+    const result = await this.request(
+      "POST",
+      "/open-apis/cardkit/v1/cards",
+      {
+        type: "card_json",
+        data: JSON.stringify(card),
+      },
+      undefined,
+      signal,
+    );
     if (!result.data?.card_id) throw new Error("Lark CardKit response is missing card_id");
     return result.data.card_id;
   }
-  async content(cardId: string, text: string, sequence: number, uuid: string): Promise<void> {
+  async content(
+    cardId: string,
+    text: string,
+    sequence: number,
+    uuid: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     await this.request(
       "PUT",
       `/open-apis/cardkit/v1/cards/${encodeURIComponent(cardId)}/elements/answer/content`,
@@ -78,9 +136,17 @@ export class LarkSdkTransport {
         sequence,
         uuid,
       },
+      undefined,
+      signal,
     );
   }
-  async finalize(cardId: string, sequence: number, uuid: string, summary: string): Promise<void> {
+  async finalize(
+    cardId: string,
+    sequence: number,
+    uuid: string,
+    summary: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     await this.request(
       "PATCH",
       `/open-apis/cardkit/v1/cards/${encodeURIComponent(cardId)}/settings`,
@@ -91,6 +157,8 @@ export class LarkSdkTransport {
           config: { streaming_mode: false, summary: { content: summary } },
         }),
       },
+      undefined,
+      signal,
     );
   }
 }
@@ -110,6 +178,7 @@ export function normalizeLarkCardAction(raw: unknown, appId: string): LarkCardAc
   const context = record(event.context);
   const action = record(event.action);
   const userOpenId = operator.open_id;
+  const userUnionId = operator.union_id;
   const chatId = context.open_chat_id;
   const messageId = context.open_message_id;
   if (
@@ -124,6 +193,7 @@ export function normalizeLarkCardAction(raw: unknown, appId: string): LarkCardAc
   return {
     appId,
     userOpenId,
+    userUnionId: typeof userUnionId === "string" && userUnionId ? userUnionId : null,
     chatId,
     messageId,
     value: record(action.value),

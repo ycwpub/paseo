@@ -121,6 +121,26 @@ import {
 import { QueuedMessageEditNotice, QueuedMessageList } from "@/composer/queued-message-list";
 import { LarkRelayQueueView } from "@/composer/lark-relay-queue";
 import { useLarkRelayQueueActions } from "@/composer/use-lark-relay-queue-actions";
+import { DaemonQueueControls } from "@/composer/daemon-queue-controls";
+import { useDaemonQueuedInput } from "@/composer/use-daemon-queued-input";
+import type { DaemonQueuedInputEntry } from "@/composer/use-daemon-queued-input";
+import {
+  composerMigrationLedger,
+  enqueueComposerInputToDaemon,
+  isQueuedMessageDaemonOwned,
+} from "@/composer/daemon-queue-enqueue";
+import type { QueuedInputHostIdentity } from "@/composer/queued-input-ownership";
+import {
+  buildFrozenQueuedPrompt,
+  migrateLocalQueueItemsToDaemon,
+  resolveFrozenQueuedResources,
+  type LocalQueuedItemForMigration,
+} from "@/composer/daemon-queue-migrate";
+import { useAssistants } from "@/hooks/use-assistants";
+import { useMcpServers } from "@/hooks/use-mcp-servers";
+import { useSkills } from "@/hooks/use-skills";
+import { generateMessageId } from "@/types/stream";
+import { encodeImages } from "@/utils/encode-images";
 import { useQueuedMessageEdit } from "@/composer/use-queued-message-edit";
 import { usePreviewComposerAttachments } from "@/file-pane/preview-composer-attachments";
 import { DocumentAttachmentPreview } from "@/attachments/document-attachment-preview";
@@ -179,7 +199,10 @@ import type {
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
 import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
-import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
+import {
+  resolveComposerAttachmentSubmitFormat,
+  splitComposerAttachmentsForSubmit,
+} from "@/composer/attachments/submit";
 import { ComposerInputProvider, type ComposerInput } from "@/composer/session";
 import type { ComposerFocusOptions } from "@/composer/model";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -1085,6 +1108,29 @@ function ComposerForgeBinding({
   return null;
 }
 
+type QueuedMessagesMap = Map<
+  string,
+  Array<{ id: string; text: string; attachments: ComposerAttachment[] }>
+>;
+
+function removeQueuedMessageIds(
+  prev: QueuedMessagesMap,
+  agentId: string,
+  ids: ReadonlySet<string>,
+): QueuedMessagesMap {
+  const agentQueue = prev.get(agentId);
+  if (!agentQueue || agentQueue.length === 0) return prev;
+  const next = agentQueue.filter((message) => !ids.has(message.id));
+  if (next.length === agentQueue.length) return prev;
+  const nextMap = new Map(prev);
+  if (next.length === 0) {
+    nextMap.delete(agentId);
+  } else {
+    nextMap.set(agentId, next);
+  }
+  return nextMap;
+}
+
 interface ComposerCancelButtonProps {
   discGlyphSize: number;
   cancelButtonStyle: (state: PressableStateCallbackType) => object[];
@@ -1380,6 +1426,47 @@ function ComposerContentImpl({
     void getHostRuntimeStore().recoverFailedStartupSettings(serverId, agentId, "discard");
   }, [agentId, serverId]);
 
+  // Capability checked once at the owning host entry (frozen server info), so a
+  // supported host's disconnect never silently falls back to the local queue.
+  const supportsDaemonQueue = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.daemonQueuedInput === true,
+  );
+
+  const setQueuedMessages = useSessionStore((state) => state.setQueuedMessages);
+
+  const clientGeneration = useSessionStore(
+    (state) => state.sessions[serverId]?.clientGeneration ?? 0,
+  );
+
+  // Frozen MCP/Skill selection inputs for daemon enqueue + migration. Fetched
+  // only when the host owns daemon delivery, so legacy hosts never pay for them.
+  const assistantsResult = useAssistants(serverId, { enabled: supportsDaemonQueue });
+  const mcpServersResult = useMcpServers(serverId, { enabled: supportsDaemonQueue });
+  const skillsResult = useSkills(serverId, { enabled: supportsDaemonQueue });
+
+  const activeAssistant = useMemo(
+    () => assistantsResult.assistants.find((assistant) => assistant.id === assistantId) ?? null,
+    [assistantsResult.assistants, assistantId],
+  );
+  const selectableMcpServerIds = useMemo(
+    () => mcpServersResult.servers.map((server) => server.id),
+    [mcpServersResult.servers],
+  );
+  const selectableSkillIds = useMemo(
+    () => skillsResult.skills.map((skill) => skill.id),
+    [skillsResult.skills],
+  );
+
+  const resolveQueuedResources = useCallback(
+    (item: LocalQueuedItemForMigration) =>
+      resolveFrozenQueuedResources(item, {
+        assistant: activeAssistant,
+        selectableMcpServerIds,
+        selectableSkillIds,
+      }),
+    [activeAssistant, selectableMcpServerIds, selectableSkillIds],
+  );
+
   const isCompactFormFactor = useIsCompactFormFactor();
   const isCompactLayout = resolveCompactLayout(isCompactLayoutOverride, isCompactFormFactor);
   const controlSizing = controlSizingForLayout(isCompactFormFactor);
@@ -1452,6 +1539,87 @@ function ComposerContentImpl({
   useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
   const autocompleteRef = useRef<ComposerAutocompleteHandle>(null);
   const recall = useMemo(() => new ComposerRecall(), []);
+
+  // Single migration worker for legacy local queue items: runs once when the
+  // host becomes daemon-queue-capable and there are provably-undelivered items,
+  // guarded by an in-flight flag so only one worker runs per queue. No timers or
+  // listeners are created; the bounded ledger freezes host identity and the
+  // daemon store authority makes each enqueue idempotent by stable input id.
+  const migrationInFlightRef = useRef(false);
+
+  const queuedMessages = useSessionStore(
+    (state) => state.sessions[serverId]?.queuedMessages.get(agentId) ?? EMPTY_LOCAL_QUEUE,
+  );
+
+  useEffect(() => {
+    if (!supportsDaemonQueue || !client) return;
+    if (migrationInFlightRef.current) return;
+    const pendingItems = queuedMessages.filter(
+      (message) => !isQueuedMessageDaemonOwned(composerMigrationLedger, message.id),
+    );
+    if (pendingItems.length === 0) return;
+    migrationInFlightRef.current = true;
+    const session = useSessionStore.getState().sessions[serverId];
+    const host: QueuedInputHostIdentity = {
+      serverId,
+      connectionGeneration: String(session?.clientGeneration ?? 0),
+    };
+    const items: LocalQueuedItemForMigration[] = pendingItems.map((message) => ({
+      id: message.id,
+      text: message.text,
+      attachments: message.attachments,
+    }));
+    void (async () => {
+      try {
+        const result = await migrateLocalQueueItemsToDaemon({
+          client,
+          agentId,
+          host,
+          ledger: composerMigrationLedger,
+          items,
+          encodeImages,
+          resolveResources: resolveQueuedResources,
+          attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
+            supportsForgeAttachments: supportsForgeSearch,
+          }),
+        });
+        // Drop only the entries the daemon actually accepted, so a migrated item is
+        // never left local-only and a not-yet-accepted item is never lost.
+        if (result.migratedIds.length > 0) {
+          const accepted = new Set(result.migratedIds);
+          setQueuedMessages(serverId, (prev) => removeQueuedMessageIds(prev, agentId, accepted));
+        }
+      } catch (error) {
+        console.error("[Composer] failed to migrate queued inputs to the daemon", error);
+      } finally {
+        migrationInFlightRef.current = false;
+      }
+    })();
+  }, [
+    supportsDaemonQueue,
+    client,
+    agentId,
+    serverId,
+    queuedMessages,
+    resolveQueuedResources,
+    supportsForgeSearch,
+    setQueuedMessages,
+  ]);
+
+  // Teardown the migration ledger on host change or unmount so a stale response
+  // from a previous host can never move another host's queue.
+  useEffect(() => {
+    if (!supportsDaemonQueue) return;
+    const session = useSessionStore.getState().sessions[serverId];
+    const host: QueuedInputHostIdentity = {
+      serverId,
+      connectionGeneration: String(session?.clientGeneration ?? 0),
+    };
+    return () => {
+      composerMigrationLedger.teardown(host);
+    };
+  }, [supportsDaemonQueue, serverId, clientGeneration]);
+
   const [isProcessing, setIsProcessing] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingFileAttachment[]>([]);
   const nextPendingFileId = useRef(0);
@@ -1500,9 +1668,6 @@ function ComposerContentImpl({
     [onChangeText],
   );
 
-  const queuedMessages = useSessionStore(
-    (state) => state.sessions[serverId]?.queuedMessages.get(agentId) ?? EMPTY_LOCAL_QUEUE,
-  );
   const queueWriter = useMemo<QueueWriter>(
     () => ({
       read: (id) => useSessionStore.getState().sessions[serverId]?.queuedMessages.get(id) ?? [],
@@ -1754,6 +1919,9 @@ function ComposerContentImpl({
         text: string,
         attachments: ComposerAttachment[],
         activeTurnBehavior: "interrupt" | "steer",
+        messageId?: string,
+        selectedMcpServerIds?: string[],
+        selectedSkillIds?: string[],
       ) => Promise<void>)
     | null
   >(null);
@@ -1824,6 +1992,9 @@ function ComposerContentImpl({
       text: string,
       submitAttachments: ComposerAttachment[],
       activeTurnBehavior?: "interrupt" | "steer",
+      messageId?: string,
+      selectedMcpServerIds?: string[],
+      selectedSkillIds?: string[],
     ) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
@@ -1842,6 +2013,9 @@ function ComposerContentImpl({
         text,
         submitAttachments,
         activeTurnBehavior ?? (appSettings.sendBehavior === "steer" ? "steer" : "interrupt"),
+        messageId,
+        selectedMcpServerIds,
+        selectedSkillIds,
       );
     },
     [appSettings.sendBehavior, cwd, onMessageSent, t],
@@ -1852,11 +2026,15 @@ function ComposerContentImpl({
   }, [agentId]);
 
   useEffect(() => {
+    // oxlint-disable-next-line complexity
     sendAgentMessageRef.current = async (
       targetAgentId: string,
       text: string,
       sendAttachments: ComposerAttachment[],
       activeTurnBehavior: "interrupt" | "steer",
+      messageId?: string,
+      selectedMcpServerIds?: string[],
+      selectedSkillIds?: string[],
     ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1916,6 +2094,9 @@ function ComposerContentImpl({
                   targetAgentId,
                 ).turnId ?? undefined)
               : undefined,
+          ...(messageId ? { clientMessageId: messageId } : {}),
+          ...(selectedMcpServerIds !== undefined ? { selectedMcpServerIds } : {}),
+          ...(selectedSkillIds !== undefined ? { selectedSkillIds } : {}),
         });
       } finally {
         if (stagedProviderSwitch) {
@@ -1956,6 +2137,80 @@ function ComposerContentImpl({
   );
   const hasAgent = agentState.status !== null;
 
+  const daemonQueue = useDaemonQueuedInput({
+    client,
+    agentId,
+    enabled: supportsDaemonQueue,
+  });
+  const {
+    entries: daemonQueueEntries,
+    phase: daemonQueuePhase,
+    error: daemonQueueError,
+    refresh: refreshDaemonQueue,
+    edit: editDaemonEntry,
+    reorder: reorderDaemonEntries,
+    remove: removeDaemonEntry,
+    steer: steerDaemonEntry,
+    reconcile: reconcileDaemonEntry,
+  } = daemonQueue;
+
+  const surfaceQueueError = useCallback(
+    (error: unknown) => {
+      setSendError(error instanceof Error ? error.message : String(error));
+    },
+    [setSendError],
+  );
+
+  const handleEditDaemonEntry = useCallback(
+    (entry: DaemonQueuedInputEntry) => {
+      void editDaemonEntry(entry.inputId, entry.revision, {
+        prompt: entry.prompt,
+        resources: entry.resources,
+      }).catch(surfaceQueueError);
+    },
+    [editDaemonEntry, surfaceQueueError],
+  );
+
+  const handleRemoveDaemonEntry = useCallback(
+    (entry: DaemonQueuedInputEntry) => {
+      void removeDaemonEntry(entry.inputId, entry.revision).catch(surfaceQueueError);
+    },
+    [removeDaemonEntry, surfaceQueueError],
+  );
+
+  const handleReorderDaemonEntries = useCallback(
+    (ordered: readonly DaemonQueuedInputEntry[]) => {
+      void reorderDaemonEntries(
+        ordered.map((entry) => ({ inputId: entry.inputId, revision: entry.revision })),
+      ).catch(surfaceQueueError);
+    },
+    [reorderDaemonEntries, surfaceQueueError],
+  );
+
+  const handleReconcileDaemonEntry = useCallback(
+    (entry: DaemonQueuedInputEntry) => {
+      void reconcileDaemonEntry(entry.inputId).catch(surfaceQueueError);
+    },
+    [reconcileDaemonEntry, surfaceQueueError],
+  );
+
+  const handleSteerDaemonEntry = useCallback(
+    async (entry: DaemonQueuedInputEntry) => {
+      const expectedTurnId = selectAgentTurnPresentation(
+        useSessionStore.getState().sessions[serverId],
+        agentId,
+      ).turnId;
+      if (!expectedTurnId) return;
+      try {
+        await steerDaemonEntry(entry.inputId, expectedTurnId);
+        refreshDaemonQueue();
+      } catch (error) {
+        surfaceQueueError(error);
+      }
+    },
+    [agentId, refreshDaemonQueue, serverId, steerDaemonEntry, surfaceQueueError],
+  );
+
   const enqueueMessage = useCallback(
     async (text: string, queuedAttachments: ComposerAttachment[]) => {
       if (!client) {
@@ -1978,6 +2233,52 @@ function ComposerContentImpl({
       });
     },
     [client, serverId, stagedSwitch, supportsForgeSearch, t],
+  );
+
+  const handleEnqueueDaemonInput = useCallback(
+    async (input: { message: string; attachments: ComposerAttachment[] }) => {
+      if (!client) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      const session = useSessionStore.getState().sessions[serverId];
+      const host: QueuedInputHostIdentity = {
+        serverId,
+        connectionGeneration: String(session?.clientGeneration ?? 0),
+      };
+      // Freeze the full submission: a stable input id (generated once per submit
+      // and persisted by the ledger), the prompt with encoded images/attachments,
+      // and the resolved MCP/Skill selection. A lost reply is reconciled by the
+      // SAME id inside the enqueue orchestration — never a fresh-id retry.
+      const inputId = generateMessageId();
+      const wire = splitComposerAttachmentsForSubmit(input.attachments, {
+        format: resolveComposerAttachmentSubmitFormat({
+          supportsForgeAttachments: supportsForgeSearch,
+        }),
+      });
+      const images = (await encodeImages(wire.images)) ?? [];
+      const prompt = buildFrozenQueuedPrompt({
+        text: input.message,
+        images,
+        attachments: wire.attachments,
+      });
+      const result = await enqueueComposerInputToDaemon({
+        client,
+        agentId,
+        inputId,
+        prompt,
+        resources: resolveQueuedResources({
+          id: inputId,
+          text: input.message,
+          attachments: input.attachments,
+        }),
+        host,
+        ledger: composerMigrationLedger,
+      });
+      if (result.status === "failed") {
+        throw new Error(result.error);
+      }
+    },
+    [agentId, client, resolveQueuedResources, serverId, supportsForgeSearch, t],
   );
 
   const sendMessageWithContent = useCallback(
@@ -2003,6 +2304,7 @@ function ComposerContentImpl({
           }
           await enqueueMessage(queuedText, queuedAttachments);
         },
+        enqueueMessage: supportsDaemonQueue ? handleEnqueueDaemonInput : undefined,
         submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
@@ -2034,6 +2336,7 @@ function ComposerContentImpl({
       completeSubmit,
       enqueueMessage,
       getDraftRevision,
+      handleEnqueueDaemonInput,
       hasExternalContent,
       isAgentRunning,
       supportsQueue,
@@ -2042,6 +2345,7 @@ function ComposerContentImpl({
       stagedSwitch,
       submitBehavior,
       submitMessage,
+      supportsDaemonQueue,
       t,
     ],
   );
@@ -2740,7 +3044,7 @@ function ComposerContentImpl({
     ],
   );
   const queueEditNotice =
-    isEditingQueuedMessage || larkQueue.isEditing ? (
+    (isEditingQueuedMessage && !supportsDaemonQueue) || larkQueue.isEditing ? (
       <QueuedMessageEditNotice
         onCancel={isEditingQueuedMessage ? cancelEditingQueuedMessage : larkQueue.cancel}
         disabled={larkQueue.busy}
@@ -2776,26 +3080,61 @@ function ComposerContentImpl({
         agentId,
         messageId,
         queue: queueWriter,
-        submitMessage: ({ text, attachments: queuedAttachments }) =>
-          submitMessage(text, queuedAttachments, "steer"),
+        submitMessage: ({
+          text,
+          attachments: queuedAttachments,
+          messageId: queuedMessageId,
+          selectedMcpServerIds,
+          selectedSkillIds,
+        }) =>
+          submitMessage(
+            text,
+            queuedAttachments,
+            "steer",
+            queuedMessageId,
+            selectedMcpServerIds,
+            selectedSkillIds,
+          ),
         failedToSendMessage: t("composer.errors.failedToSend"),
+        isExcludedFromLocalDispatch: (message) =>
+          isQueuedMessageDaemonOwned(composerMigrationLedger, message.id),
       });
       if (result.status === "failed") setSendError(result.errorMessage);
     },
     [agentId, queueWriter, submitMessage, t],
   );
-  const localQueueList =
-    localQueueEdit.visibleMessages.length > 0 ? (
-      <QueuedMessageList
-        messages={localQueueEdit.visibleMessages}
-        disabled={isEditingQueuedMessage || larkQueue.blocksSubmit}
-        onEdit={localQueueEdit.begin}
-        onMove={handleMoveQueuedMessage}
-        onRemove={handleRemoveQueuedMessage}
-        onReorder={handleReorderQueuedMessages}
-        onSteer={handleSteerQueuedMessage}
-      />
-    ) : null;
+  const localQueueList = (() => {
+    if (supportsDaemonQueue) {
+      return (
+        <DaemonQueueControls
+          entries={daemonQueueEntries}
+          phase={daemonQueuePhase}
+          error={daemonQueueError}
+          disabled={isEditingQueuedMessage}
+          onRefresh={refreshDaemonQueue}
+          onEdit={handleEditDaemonEntry}
+          onRemove={handleRemoveDaemonEntry}
+          onReorder={handleReorderDaemonEntries}
+          onSteer={handleSteerDaemonEntry}
+          onReconcile={handleReconcileDaemonEntry}
+        />
+      );
+    }
+    if (localQueueEdit.visibleMessages.length > 0) {
+      return (
+        <QueuedMessageList
+          messages={localQueueEdit.visibleMessages}
+          disabled={isEditingQueuedMessage || larkQueue.blocksSubmit}
+          onEdit={localQueueEdit.begin}
+          onMove={handleMoveQueuedMessage}
+          onRemove={handleRemoveQueuedMessage}
+          onReorder={handleReorderQueuedMessages}
+          onSteer={handleSteerQueuedMessage}
+        />
+      );
+    }
+    return null;
+  })();
 
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;

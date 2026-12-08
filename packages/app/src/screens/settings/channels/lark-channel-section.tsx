@@ -74,6 +74,10 @@ import { LarkSubstituteTaskListPage } from "./lark-substitute-task-list-page";
 import { LarkGroupMessageProcessorSection } from "./lark-group-message-processor-section";
 import { LarkGroupMessageProcessorEditor } from "./lark-group-message-processor-editor";
 import { LarkGroupMessageProcessorTaskListPage } from "./lark-group-message-processor-task-list-page";
+import { LarkAnswerEvaluationSection } from "./lark-answer-evaluation-section";
+import { LarkVoiceSummarySection } from "./lark-voice-summary-section";
+import { LarkHandoffSection } from "./lark-handoff-section";
+import { LarkLaneSection } from "./lark-lane-section";
 import { LarkUserOAuthCard } from "@/projects/lark/lark-user-oauth-card";
 import { LarkBotListRow } from "./lark-bot-list-row";
 
@@ -1975,6 +1979,10 @@ function LarkChannelLoadedContent({
             onEdit={handleEditReminder}
           />
         </View>
+        <LarkAnswerEvaluationSection serverId={serverId} />
+        <LarkVoiceSummarySection serverId={serverId} />
+        <LarkHandoffSection serverId={serverId} />
+        <LarkLaneSection serverId={serverId} bots={botStatuses} />
       </View>
     ),
     bot: (

@@ -1,3 +1,4 @@
+import { RunLivenessSettings } from "@/agent-stream/wait-state/run-liveness-settings";
 import {
   ArrowDown,
   ArrowUp,
@@ -54,6 +55,10 @@ import {
 } from "@/runtime/host-runtime";
 import { ProviderList, ProviderDetailSheet } from "@/provider-settings";
 import { HostUsageSection } from "@/usage";
+import { UsageScreen } from "@/usage/usage-screen";
+import { ModelApiScreen } from "@/model-api/model-api-screen";
+import { ExecutionProfileScreen } from "@/execution-profile/execution-profile-screen";
+import { ExternalSessionScreen } from "@/external-session/external-session-screen";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { HostResourceSyncEntrySection } from "@/screens/settings/shared/host-resource-sync-entry-section";
@@ -672,6 +677,7 @@ export function HostAgentsPage({ serverId }: { serverId: string }) {
             <InjectPaseoToolsCard serverId={serverId} />
             <BrowserToolsOptInCard serverId={serverId} />
             <AppendSystemPromptCard serverId={serverId} />
+            <RunLivenessSettings serverId={serverId} />
           </SettingsSection>
           <InstructionTemplatesEntrySection serverId={serverId} onOpen={openInstructionTemplates} />
         </>
@@ -744,7 +750,50 @@ export function HostUsagePage({ serverId }: { serverId: string }) {
 
   return (
     <View>
+      <UsageScreen serverId={serverId} />
       <HostUsageSection serverId={serverId} />
+    </View>
+  );
+}
+
+export function HostModelApiPage({ serverId }: { serverId: string }) {
+  const host = useHostProfile(serverId);
+
+  if (!host) {
+    return <HostNotFound />;
+  }
+
+  return (
+    <View>
+      <ModelApiScreen serverId={serverId} />
+    </View>
+  );
+}
+
+export function HostExecutionProfilePage({ serverId }: { serverId: string }) {
+  const host = useHostProfile(serverId);
+
+  if (!host) {
+    return <HostNotFound />;
+  }
+
+  return (
+    <View>
+      <ExecutionProfileScreen serverId={serverId} />
+    </View>
+  );
+}
+
+export function HostExternalSessionPage({ serverId }: { serverId: string }) {
+  const host = useHostProfile(serverId);
+
+  if (!host) {
+    return <HostNotFound />;
+  }
+
+  return (
+    <View>
+      <ExternalSessionScreen serverId={serverId} />
     </View>
   );
 }

@@ -128,6 +128,7 @@ export interface TerminalSession {
 /** A session that owns its PTY in this process, so it knows the program's pid. */
 export interface LocalTerminalSession extends TerminalSession {
   readonly pid: number;
+  readonly processExit: Promise<void>;
   serializeReplay(options?: TerminalReplayOptions): {
     metadata: TerminalReplayMetadata;
     data: Uint8Array;
@@ -725,6 +726,11 @@ export async function createTerminal(
   let exitEmitted = false;
   let processExited = false;
   const processExitWaiters = new Set<() => void>();
+  let processStopPromise: Promise<void> | null = null;
+  let resolveProcessExit!: () => void;
+  const processExit = new Promise<void>((resolve) => {
+    resolveProcessExit = resolve;
+  });
   let exitInfo: TerminalExitInfo | null = null;
   // Recent output is retained as whole chunks plus a running char length so we
   // avoid reallocating a ~16KB string on every pty chunk. We keep enough whole
@@ -1072,6 +1078,7 @@ export async function createTerminal(
       }),
     );
     disposeResources();
+    resolveProcessExit();
   });
 
   async function waitForPtyProcessStart(): Promise<void> {
@@ -1346,17 +1353,24 @@ export async function createTerminal(
     });
   }
 
-  async function killAndWait(killOptions?: {
+  function killAndWait(killOptions?: {
+    gracefulTimeoutMs?: number;
+    forceTimeoutMs?: number;
+  }): Promise<void> {
+    if (processExited) {
+      kill();
+      return Promise.resolve();
+    }
+    processStopPromise ??= stopPtyProcess(killOptions);
+    return processStopPromise;
+  }
+
+  async function stopPtyProcess(killOptions?: {
     gracefulTimeoutMs?: number;
     forceTimeoutMs?: number;
   }): Promise<void> {
     const gracefulTimeoutMs = killOptions?.gracefulTimeoutMs ?? 2000;
     const forceTimeoutMs = killOptions?.forceTimeoutMs ?? 1000;
-
-    if (processExited) {
-      kill();
-      return;
-    }
 
     try {
       // Windows has no graceful signal, and node-pty's exit event there does not prove the
@@ -1376,7 +1390,9 @@ export async function createTerminal(
       } catch {
         // process may already be gone
       }
-      await waitForProcessExit(forceTimeoutMs);
+      if (!(await waitForProcessExit(forceTimeoutMs))) {
+        throw new Error(`Terminal ${id} did not exit after SIGTERM/SIGKILL`);
+      }
     }
 
     // Finalize bookkeeping (idempotent if ptyProcess.onExit already fired).
@@ -1421,5 +1437,6 @@ export async function createTerminal(
     getExitInfo,
     kill,
     killAndWait,
+    processExit,
   };
 }

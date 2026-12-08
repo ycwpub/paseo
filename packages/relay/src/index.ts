@@ -18,13 +18,4 @@ export {
 } from "./encrypted-channel.js";
 export { maxSecuredPlaintextByteLength } from "./secure-channel.js";
 export type { Transport, EncryptedChannelEvents } from "./encrypted-channel.js";
-export { startLocalRelayServer } from "./local-server.js";
-export type {
-  LocalRelayConnectionInfo,
-  LocalRelayConnectionHistoryRecord,
-  LocalRelayConnectionRole,
-  LocalRelayDeviceType,
-  LocalRelayLogger,
-  LocalRelayServerController,
-  LocalRelayStatus,
-} from "./local-server.js";
+export * from "./local-server-exports.js";

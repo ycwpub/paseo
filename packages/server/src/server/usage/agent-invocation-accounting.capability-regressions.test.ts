@@ -6,6 +6,32 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "../agent/agent-manager.js";
 import { createAgentInvocationAccounting } from "./agent-invocation-accounting.js";
+import type { NativeUsageSample } from "./native-usage-sample.js";
+
+function fakeNativeUsage(
+  turnId: string,
+  inputTokens?: number,
+  outputTokens?: number,
+): NativeUsageSample {
+  return {
+    turnId,
+    observations: [
+      ...(inputTokens === undefined ? [] : [{ field: "inputTokens" as const, value: inputTokens }]),
+      ...(outputTokens === undefined
+        ? []
+        : [{ field: "outputTokens" as const, value: outputTokens }]),
+    ].map((field) => ({
+      field: field.field,
+      value: field.value,
+      source: "fixture.turnStats",
+      sequence: 1,
+      basis: "invocation-cumulative",
+      scopeId: turnId,
+      generation: { id: "fixture", ordinal: 1 },
+      coverage: "complete",
+    })),
+  };
+}
 
 describe("invocation accounting at provider admission", () => {
   it("ignores stale completion before start and fills a late native session ID", async () => {
@@ -44,6 +70,7 @@ describe("invocation accounting at provider admission", () => {
         provider: "codex",
         turnId: "new-turn",
         usage: { outputTokens: 3 },
+        accountingSample: fakeNativeUsage("new-turn", undefined, 3),
       });
       await usage.stop();
       expect((await usage.ledger.snapshot()).rows[0]).toMatchObject({
@@ -98,7 +125,30 @@ describe("invocation accounting at provider admission", () => {
       logger,
       invocationAccounting: usage.accounting,
     });
-    usage.attach(manager);
+    usage.attach({
+      getAgent: (id) => manager.getAgent(id),
+      subscribe: (callback, options) =>
+        manager.subscribe((message) => {
+          if (
+            message.type === "agent_stream" &&
+            message.event.type === "turn_completed" &&
+            message.event.turnId
+          ) {
+            const event = message.event;
+            callback({
+              ...message,
+              event: {
+                ...event,
+                accountingSample: fakeNativeUsage(
+                  event.turnId!,
+                  event.usage?.inputTokens,
+                  event.usage?.outputTokens,
+                ),
+              },
+            });
+          } else callback(message);
+        }, options),
+    });
     const agent = await manager.createAgent(
       {
         provider: "codex",

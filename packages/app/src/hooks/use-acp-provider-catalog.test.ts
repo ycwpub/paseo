@@ -47,6 +47,7 @@ describe("ACP provider catalog", () => {
 
   it("uses PATH commands for entries that were binary distributions upstream", () => {
     expect(findProvider("amp-acp").command).toEqual(["amp-acp"]);
+    expect(findProvider("atomcode").command).toEqual(["atomcode", "acp"]);
     expect(findProvider("cursor").command).toEqual(["cursor-agent", "acp"]);
     expect(findProvider("codewhale").command).toEqual(["codewhale", "serve", "--acp"]);
     expect(findProvider("devin").command).toEqual(["devin", "acp"]);
@@ -55,6 +56,7 @@ describe("ACP provider catalog", () => {
     expect(findProvider("fx").command).toEqual(["fx", "acp"]);
     expect(findProvider("junie").command).toEqual(["junie", "--acp", "true"]);
     expect(findProvider("kiro").command).toEqual(["kiro-cli", "acp"]);
+    expect(findProvider("minimax").command).toEqual(["mcode", "acp"]);
     expect(findProvider("poolside").command).toEqual(["pool", "acp"]);
     expect(findProvider("traecli").command).toEqual(["traecli", "acp", "serve"]);
   });

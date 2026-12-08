@@ -1,4 +1,6 @@
 import { execSync } from "child_process";
+import { EventEmitter } from "node:events";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   chmodSync,
   existsSync,
@@ -97,6 +99,9 @@ import {
 } from "../services/github-service.js";
 import type { CheckDetails, ForgeService } from "../services/forge-service.js";
 import type { GitHubPullRequestStatusFacts } from "../services/github-facts.js";
+import { VoiceSession } from "./session/voice/voice-session.js";
+import type { StreamingTranscriptionSession } from "./speech/speech-provider.js";
+import type { TurnDetectionSession } from "./speech/turn-detection-provider.js";
 
 interface SessionHandlerInternals {
   interruptAgentIfRunning(agentId: string): Promise<void>;
@@ -358,6 +363,7 @@ interface SessionForTestOptions {
     getWorkspaceGitMetadata?: ReturnType<typeof vi.fn>;
     getProjectSlug?: ReturnType<typeof vi.fn>;
     registerWorkspace?: ReturnType<typeof vi.fn>;
+    unregisterWorkspace?: ReturnType<typeof vi.fn>;
   };
   workspaceRegistry?: Partial<SessionOptions["workspaceRegistry"]>;
   projectRegistry?: Partial<SessionOptions["projectRegistry"]>;
@@ -368,6 +374,7 @@ interface SessionForTestOptions {
   providerSnapshotManager?: ProviderSnapshotManager;
   hubExecutionAgents?: SessionOptions["hubExecutionAgents"];
   stt?: SessionOptions["stt"];
+  dictation?: SessionOptions["dictation"];
   voice?: SessionOptions["voice"];
   paseoHome?: string;
   serverId?: SessionOptions["serverId"];
@@ -465,7 +472,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listAll: vi.fn().mockResolvedValue([]),
       ...options.agentStorage,
     }),
-    projectRegistry: {
+    projectRegistry: createStub<SessionOptions["projectRegistry"]>({
       list: vi.fn().mockResolvedValue([]),
       get: vi.fn(),
       getOrCreateActiveByRoot: vi.fn(),
@@ -475,8 +482,9 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       remove: vi.fn(),
       initialize: vi.fn(),
       existsOnDisk: vi.fn(),
+      subscribeToMutations: undefined,
       ...options.projectRegistry,
-    },
+    }),
     workspaceRegistry,
     workspaceLabelService: options.workspaceLabelService,
     scheduleService: asScheduleService(),
@@ -504,6 +512,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       onChange: vi.fn(() => () => {}),
     }),
     stt: options.stt ?? null,
+    dictation: options.dictation,
     tts: null,
     pluginRuntime: options.pluginRuntime,
     orchestrationSkills: options.orchestrationSkills,
@@ -526,6 +535,230 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
 }
+
+test.each(["unsubscribe", "unsubscribe-later", "detector", "none"] as const)(
+  "B14 Session cleanup predecessor joins real dictation and later owner (%s)",
+  async (kind) => {
+    const home = mkdtempSync(join(tmpdir(), "b14-session-cleanup-error-source-session-"));
+    const connectEntered = deferred<void>();
+    const connectRelease = deferred<void>();
+    const laterRelease = deferred<void>();
+    const error = new Error("original Session cleanup error");
+    const laterError = new Error("later Session owner error");
+    const counts = { voice: 0, detector: 0, dictation: 0, shared: 0 };
+    const agentId = "11111111-1111-4111-8111-111111111111";
+    class Stt extends EventEmitter implements StreamingTranscriptionSession {
+      readonly requiredSampleRate = 16000;
+      async connect() {}
+      appendPcm16() {}
+      commit() {}
+      clear() {}
+      close() {
+        counts.voice++;
+        this.removeAllListeners();
+      }
+    }
+    class Dictation extends Stt {
+      async connect() {
+        connectEntered.resolve();
+        await connectRelease.promise;
+      }
+      close() {
+        counts.dictation++;
+        this.removeAllListeners();
+      }
+    }
+    class Detector extends EventEmitter implements TurnDetectionSession {
+      readonly requiredSampleRate = 16000;
+      async connect() {}
+      appendPcm16() {}
+      flush() {}
+      reset() {}
+      close() {
+        counts.detector++;
+        this.removeAllListeners();
+        if (kind === "detector") throw error;
+      }
+    }
+    const voice = new Stt();
+    const dictation = new Dictation();
+    const detector = new Detector();
+    const shared = {
+      id: "isolated",
+      createSession: () => voice,
+      close() {
+        counts.shared++;
+      },
+    };
+    const unsubscribe = vi.fn(() => {
+      if (kind.startsWith("unsubscribe")) throw error;
+    });
+    const projectUnsubscribe = vi.fn();
+    const workspaceUnsubscribe = vi.fn();
+    const session = createSessionForTest({
+      paseoHome: home,
+      agentManager: {
+        subscribe: () => unsubscribe,
+        getAgent: () => ({ id: agentId, config: {} }),
+        reloadAgentSession: async () => ({ id: agentId, config: {} }),
+        waitForAgentClose: undefined,
+        hasInFlightRun: () => false,
+      },
+      projectRegistry: { subscribeToMutations: () => projectUnsubscribe },
+      workspaceRegistry: { subscribeToMutations: () => workspaceUnsubscribe },
+      stt: shared,
+      dictation: { stt: { id: "dictation", createSession: () => dictation } },
+      voice: { turnDetection: { id: "detector", createSession: () => detector } },
+    });
+    const owners = asSessionInternalsHelper<{
+      voiceSession: VoiceSession;
+      unsubscribeAgentEvents: (() => void) | null;
+      unsubscribeProjectMutations: (() => void) | null;
+      unsubscribeWorkspaceMutations: (() => void) | null;
+      terminalController: { dispose(): void | Promise<void> };
+      checkoutSession: { cleanup(): void };
+      workspaceGitObserver: { dispose(): void };
+      workspaceFilesSession: { dispose(): void };
+    }>(session);
+    const terminalDispose = owners.terminalController.dispose.bind(owners.terminalController);
+    const terminal = vi.spyOn(owners.terminalController, "dispose").mockImplementation(async () => {
+      await laterRelease.promise;
+      await terminalDispose();
+      if (kind === "unsubscribe-later") throw laterError;
+    });
+    const checkout = vi.spyOn(owners.checkoutSession, "cleanup");
+    const git = vi.spyOn(owners.workspaceGitObserver, "dispose");
+    const files = vi.spyOn(owners.workspaceFilesSession, "dispose");
+    const voiceCleanup = vi.spyOn(owners.voiceSession, "cleanup");
+    let starting: Promise<void> | undefined;
+    let cleaning: Promise<unknown> | undefined;
+    try {
+      expect(owners.voiceSession).toBeInstanceOf(VoiceSession);
+      await session.handleMessage({ type: "set_voice_mode", enabled: true, agentId });
+      starting = session.handleMessage({
+        type: "dictation_stream_start",
+        dictationId: "held",
+        format: "pcm;rate=16000",
+      });
+      await connectEntered.promise;
+      let settled = false;
+      cleaning = session.cleanup().then(
+        () => {
+          settled = true;
+          return undefined;
+        },
+        (reason: unknown) => {
+          settled = true;
+          return reason;
+        },
+      );
+      await nextTurn();
+      console.log(
+        JSON.stringify({
+          boundary: "Session",
+          kind,
+          beforeTeardown: true,
+          phase: "held-connect",
+          settled,
+          counts,
+        }),
+      );
+      expect(settled).toBe(false);
+      expect(counts.dictation).toBe(0);
+      expect(terminal).not.toHaveBeenCalled();
+      connectRelease.resolve();
+      await starting;
+      await nextTurn();
+      expect(voiceCleanup).toHaveBeenCalledOnce();
+      expect(counts).toEqual({ voice: 1, detector: 1, dictation: 1, shared: 0 });
+      expect(terminal).toHaveBeenCalledOnce();
+      expect(checkout).not.toHaveBeenCalled();
+      expect(settled).toBe(false);
+      for (const listenerOwner of [voice, dictation, detector]) {
+        expect(listenerOwner.eventNames()).toEqual([]);
+      }
+      expect(owners.unsubscribeAgentEvents).toBeNull();
+      expect(owners.unsubscribeProjectMutations).toBeNull();
+      expect(owners.unsubscribeWorkspaceMutations).toBeNull();
+      for (const release of [unsubscribe, projectUnsubscribe, workspaceUnsubscribe]) {
+        expect(release).toHaveBeenCalledOnce();
+      }
+      console.log(
+        JSON.stringify({
+          boundary: "Session",
+          kind,
+          beforeTeardown: true,
+          phase: "held-later",
+          settled,
+          counts,
+        }),
+      );
+      laterRelease.resolve();
+      expect(await cleaning).toBe(kind === "none" ? undefined : error);
+      for (const release of [terminal, checkout, git, files])
+        expect(release).toHaveBeenCalledOnce();
+      console.log(
+        JSON.stringify({
+          boundary: "Session",
+          kind,
+          beforeTeardown: true,
+          phase: "joined",
+          counts,
+        }),
+      );
+    } finally {
+      connectRelease.resolve();
+      laterRelease.resolve();
+      await Promise.allSettled([starting, cleaning]);
+      unsubscribe.mockImplementation(() => {});
+      // RED-only teardown is not credited as product cleanup.
+      if (!voiceCleanup.mock.calls.length) await session.cleanup().catch(() => {});
+      vi.restoreAllMocks();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test("B14 E1 Session cleanup releases remaining owners after joined voice rejection", async () => {
+  const session = createSessionForTest();
+  const owners = asSessionInternalsHelper<{
+    voiceSession: { cleanup(): Promise<void> };
+    terminalController: { dispose(): void };
+    checkoutSession: { cleanup(): void };
+    workspaceGitObserver: { dispose(): void };
+    workspaceFilesSession: { dispose(): void };
+  }>(session);
+  const release = deferred<void>();
+  const error = new Error("joined voice failure");
+  const voiceCleanup = vi.spyOn(owners.voiceSession, "cleanup").mockImplementation(async () => {
+    await release.promise;
+    throw error;
+  });
+  const terminal = vi.spyOn(owners.terminalController, "dispose");
+  const checkout = vi.spyOn(owners.checkoutSession, "cleanup");
+  const git = vi.spyOn(owners.workspaceGitObserver, "dispose");
+  const files = vi.spyOn(owners.workspaceFilesSession, "dispose");
+  const cleaning = session.cleanup().catch((reason: unknown) => reason);
+  try {
+    await vi.waitFor(() => expect(voiceCleanup).toHaveBeenCalledTimes(1));
+    expect(terminal).not.toHaveBeenCalled();
+    release.resolve();
+    expect(await cleaning).toBe(error);
+    expect(terminal).toHaveBeenCalledTimes(1);
+    expect(checkout).toHaveBeenCalledTimes(1);
+    expect(git).toHaveBeenCalledTimes(1);
+    expect(files).toHaveBeenCalledTimes(1);
+  } finally {
+    release.resolve();
+    await cleaning;
+    // RED teardown does not count as product disposal.
+    if (!terminal.mock.calls.length) owners.terminalController.dispose();
+    if (!checkout.mock.calls.length) owners.checkoutSession.cleanup();
+    if (!git.mock.calls.length) owners.workspaceGitObserver.dispose();
+    if (!files.mock.calls.length) owners.workspaceFilesSession.dispose();
+    vi.restoreAllMocks();
+  }
+});
 
 describe("Lark substitute mode main Session routing", () => {
   test("routes list, create, update, enable and delete requests to responses", async () => {
@@ -1953,7 +2186,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null, getRelayConfig: () => null },
       agentManager: {
         listProviderAvailability: vi.fn().mockResolvedValue([
           { provider: "claude", available: true },
@@ -1993,7 +2226,7 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       serverId: "srv-test",
       daemonVersion: "9.9.9",
-      daemonRuntimeConfig: { listen: "127.0.0.1:6767", getRelayConfig: () => null },
+      daemonRuntimeConfig: { listen: "127.0.0.1:6767", relay: null, getRelayConfig: () => null },
       agentManager: {
         listProviderAvailability: vi.fn().mockRejectedValue(new Error("provider listing failed")),
       },
@@ -2030,9 +2263,11 @@ describe("daemon status + pairing RPC", () => {
       paseoHome: makeHome(),
       daemonRuntimeConfig: {
         listen: "127.0.0.1:6767",
+        relay: null,
         getRelayConfig: () => ({
           enabled: false,
           endpoints: [],
+          pairingBaseUrls: [],
           local: { enabled: false, listen: "0.0.0.0:6769" },
           endpoint: "relay.paseo.sh:443",
           publicEndpoint: "relay.paseo.sh:443",
@@ -5191,6 +5426,7 @@ describe("schedule dispatch routing", () => {
     const session = createSessionForTest({ messages });
 
     await session.handleMessage(msg);
+    if (!("requestId" in msg)) throw new Error("Expected routed request identity");
 
     const routed = messages
       .filter(

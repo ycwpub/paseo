@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { InvocationLedger, InvocationScopeSchema } from "@getpaseo/server/extensions";
+import { registerUsageAnalytics } from "./usage-analytics.js";
 
 /** Local deterministic administration; defaults to JSON for Unix composition. */
 export function registerUsageTool(tool: Command): void {
@@ -24,6 +25,7 @@ export function registerUsageTool(tool: Command): void {
         );
         process.exitCode = 1;
       });
+  registerUsageAnalytics(usage, ledger, action);
   usage
     .command("ls")
     .description("查看最近 5000 次调用及当前限额")

@@ -13,18 +13,9 @@ export async function persistFailedInvocation(options: {
   logger: Logger;
   agentId: string;
 }): Promise<void> {
-  const {
-    accounting,
-    invocationId,
-    invokedProvider,
-    startedTurnId,
-    stagedEvents,
-    logger,
-    agentId,
-  } = options;
+  const { accounting, invocationId, invokedProvider, stagedEvents, logger, agentId } = options;
   try {
-    if (startedTurnId) await accounting?.failed(invocationId, invokedProvider, stagedEvents);
-    else await accounting?.failed(invocationId, invokedProvider);
+    await accounting?.failed(invocationId, invokedProvider, stagedEvents);
   } catch (err) {
     logger.error({ err, agentId }, "Failed to persist invocation failure");
   }

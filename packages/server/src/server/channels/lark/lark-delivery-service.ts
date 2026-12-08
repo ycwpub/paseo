@@ -41,6 +41,22 @@ type RecalledSource = z.infer<typeof RecalledSourceSchema> & { updatedAt: number
 type Sender = (uuid: string) => Promise<LarkThreadReplyResult>;
 type Remover = (messageId: string) => Promise<void>;
 
+/** Durable preparation failure is not a CardKit capability fallback. */
+export class LarkCardPreparationError extends Error {}
+
+function abortable<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return task;
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      signal.removeEventListener("abort", abort);
+      reject(signal.reason);
+    };
+    void task.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
 function key(target: LarkDeliveryTarget): string {
   return JSON.stringify([target.botId, target.chatId, target.deliveryId]);
 }
@@ -127,6 +143,14 @@ export class LarkDeliveryService {
       if (receipt && receipt.appId !== target.appId) throw new Error("Lark delivery owner changed");
       return receipt ? { ...receipt } : null;
     });
+  }
+
+  /** Synchronous in-memory receipt read for card authorization checks. */
+  peek(target: LarkDeliveryTarget): LarkDeliveryReceipt | null {
+    this.ensureLoaded();
+    const receipt = this.receipts.get(key(target));
+    if (receipt && receipt.appId !== target.appId) throw new Error("Lark delivery owner changed");
+    return receipt ? { ...receipt } : null;
   }
 
   private ensureLoaded(): void {
@@ -279,8 +303,10 @@ export class LarkDeliveryService {
   async prepareCard(
     target: LarkDeliveryTarget,
     create: () => Promise<string | null>,
+    signal?: AbortSignal,
   ): Promise<string | null> {
     const result = await this.operations.run(async () => {
+      signal?.throwIfAborted();
       this.ensureLoaded();
       await this.prune();
       this.assertSourceLive(target);
@@ -303,33 +329,46 @@ export class LarkDeliveryService {
       };
       this.receipts.set(key(target), receipt);
       await this.persist();
-      const task = this.operations.detached(async () => {
-        const cardId = await create();
-        return await this.operations.run(async () => {
-          this.ensureLoaded();
-          const current = this.receipts.get(key(target))!;
-          current.cardId = cardId;
-          current.updatedAt = this.now();
-          await this.persist();
-          return cardId;
-        });
-      });
+      const task = abortable(
+        this.operations.detached(async () => {
+          const cardId = await create();
+          return await this.operations.run(async () => {
+            this.ensureLoaded();
+            const current = this.receipts.get(key(target))!;
+            current.cardId = cardId;
+            current.updatedAt = this.now();
+            await this.persist();
+            return cardId;
+          });
+        }),
+        signal,
+      );
       this.preparing.set(key(target), task);
       void task
         .finally(() => {
-          this.preparing.delete(key(target));
+          if (this.preparing.get(key(target)) === task) this.preparing.delete(key(target));
         })
         .catch(() => {});
       return { task };
     });
-    return result.task;
+    try {
+      return await result.task;
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw new LarkCardPreparationError(
+        error instanceof Error ? error.message : "Lark card preparation failed",
+        { cause: error },
+      );
+    }
   }
 
   async send(
     target: LarkDeliveryTarget,
     payload: LarkMessagePayload,
     send: Sender,
+    signal?: AbortSignal,
   ): Promise<LarkDeliveryReceipt> {
+    signal?.throwIfAborted();
     target = { ...target, sourceMessageId: target.sourceMessageId ?? payload.replyMessageId };
     const result = await this.operations.run(async () => {
       this.ensureLoaded();
@@ -359,7 +398,7 @@ export class LarkDeliveryService {
       receipt.sourceMessageId = target.sourceMessageId;
       this.receipts.set(key(target), receipt);
       await this.persist();
-      return { task: this.performSend(target, receipt, send) };
+      return { task: this.performSend(target, receipt, send, signal) };
     });
     return result.task;
   }
@@ -368,8 +407,9 @@ export class LarkDeliveryService {
     target: LarkDeliveryTarget,
     receipt: LarkDeliveryReceipt,
     send: Sender,
+    signal?: AbortSignal,
   ): Promise<LarkDeliveryReceipt> {
-    const task = this.operations.detached(async () => {
+    const confirmed = this.operations.detached(async () => {
       const result = await send(receipt.uuid);
       if (!result.messageId) throw new Error("Lark delivery is missing message_id");
       return await this.operations.run(async () => {
@@ -383,10 +423,11 @@ export class LarkDeliveryService {
         return { ...current };
       });
     });
+    const task = abortable(confirmed, signal);
     this.sending.set(key(target), task);
     void task
       .finally(() => {
-        this.sending.delete(key(target));
+        if (this.sending.get(key(target)) === task) this.sending.delete(key(target));
       })
       .catch(() => {});
     return task;

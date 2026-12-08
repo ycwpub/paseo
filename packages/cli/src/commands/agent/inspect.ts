@@ -20,6 +20,9 @@ interface AgentInspect {
   Model: string;
   Thinking: string;
   Status: string;
+  WaitState?: AgentSnapshotPayload["waitState"];
+  LastProgressAt?: string;
+  Stalled?: boolean;
   Archived: boolean;
   ArchivedAt: string | null;
   Mode: string;
@@ -116,6 +119,13 @@ function toInspectData(snapshot: AgentSnapshotPayload): AgentInspect {
     Model: resolveDisplayModel(snapshot) ?? "-",
     Thinking: snapshot.effectiveThinkingOptionId ?? "auto",
     Status: snapshot.status,
+    ...(snapshot.waitState ? { WaitState: snapshot.waitState } : {}),
+    ...(snapshot.runLiveness
+      ? {
+          LastProgressAt: snapshot.runLiveness.lastProgressAt,
+          Stalled: snapshot.runLiveness.stalled,
+        }
+      : {}),
     Archived: snapshot.archivedAt != null,
     ArchivedAt: snapshot.archivedAt ?? null,
     Mode: snapshot.currentModeId ?? "default",
@@ -159,6 +169,9 @@ function toInspectRows(agent: AgentInspect): InspectRow[] {
       value: `InputTokens: ${agent.LastUsage.InputTokens}, OutputTokens: ${agent.LastUsage.OutputTokens}, CachedTokens: ${agent.LastUsage.CachedTokens}, CostUsd: ${formatCost(agent.LastUsage.CostUsd)}`,
     });
   }
+  if (agent.WaitState) rows.push({ key: "WaitState", value: JSON.stringify(agent.WaitState) });
+  if (agent.LastProgressAt) rows.push({ key: "LastProgressAt", value: agent.LastProgressAt });
+  if (agent.Stalled !== undefined) rows.push({ key: "Stalled", value: String(agent.Stalled) });
 
   if (agent.Capabilities) {
     rows.push({

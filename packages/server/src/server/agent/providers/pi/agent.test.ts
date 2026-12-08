@@ -1768,6 +1768,8 @@ describe("PiRpcAgentSession", () => {
 
     fakeSession.holdNextPrompt();
     const firstTurn = await session.startTurn("/silent-search");
+    await waitForImmediate();
+    expect(fakeSession.prompts).toHaveLength(1);
     fakeSession.emit({
       type: "extension_ui_request",
       id: "notify-1",
@@ -1777,6 +1779,7 @@ describe("PiRpcAgentSession", () => {
     await session.interrupt();
     const cancellation = await events.nextTurnCancellation();
     await session.startTurn("next request");
+    await waitForImmediate();
     await fakeSession.failHeldPrompt(new Error("Canceled prompt timed out"));
 
     expect(cancellation).toEqual({
@@ -1810,6 +1813,7 @@ describe("PiRpcAgentSession", () => {
     };
 
     const { turnId } = await session.startTurn("stop this turn");
+    await waitForImmediate();
     await session.interrupt();
 
     await expect(events.nextTurnCancellation()).resolves.toEqual({
@@ -1965,6 +1969,7 @@ describe("PiRpcAgentSession", () => {
     fakeSession.abort = async () => {};
 
     const { turnId } = await session.startTurn("stop this turn");
+    await waitForImmediate();
     await session.interrupt();
 
     await expect(events.nextTurnCancellation()).resolves.toEqual({
@@ -3075,6 +3080,7 @@ describe("PiRpcAgentSession", () => {
     };
 
     const { turnId } = await session.startTurn("hello");
+    await flushTurnScheduling();
     scheduler.poll();
     await flushTurnScheduling();
 
@@ -3117,6 +3123,7 @@ describe("PiRpcAgentSession", () => {
     fakeSession.stats = { contextUsage: { contextWindow: 200_000, tokens: 130 } };
 
     await session.startTurn("hello");
+    await flushTurnScheduling();
     scheduler.poll();
     await flushTurnScheduling();
     scheduler.poll();
@@ -3137,6 +3144,7 @@ describe("PiRpcAgentSession", () => {
     fakeSession.getSessionStatsError = new Error("stats unavailable");
 
     const { turnId } = await session.startTurn("hello");
+    await flushTurnScheduling();
     scheduler.poll();
     await flushTurnScheduling();
     expect(events.turnCompletedEvents()).toHaveLength(0);
@@ -3160,12 +3168,14 @@ describe("PiRpcAgentSession", () => {
     fakeSession.stats = { contextUsage: { contextWindow: 200_000, tokens: 130 } };
 
     await session.startTurn("hello");
+    await flushTurnScheduling();
     expect(scheduler.activePollCount()).toBe(1);
     fakeSession.finishTurn();
     await flushTurnScheduling();
     expect(scheduler.activePollCount()).toBe(0);
 
     await session.startTurn("second");
+    await flushTurnScheduling();
     expect(scheduler.activePollCount()).toBe(1);
     await session.close();
     expect(scheduler.activePollCount()).toBe(0);

@@ -245,6 +245,26 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/terminal/index.js")).createTerminalCommand(),
   },
   {
+    name: "external-session",
+    args: [],
+    description: "Take over external native sessions",
+    load: async () =>
+      (await import("./commands/external-session.js")).createExternalSessionCommand(),
+  },
+  {
+    name: "execution-profile",
+    args: [],
+    description: "Save and restore execution profiles",
+    load: async () =>
+      (await import("./commands/execution-profile.js")).createExecutionProfileCommand(),
+  },
+  {
+    name: "model-api",
+    args: [],
+    description: "Show model API configuration status",
+    load: async () => (await import("./commands/model-api.js")).createModelApiCommand(),
+  },
+  {
     name: "script",
     args: [],
     description: "Manage configured workspace scripts",
@@ -271,8 +291,19 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   {
     name: "lark",
     args: [],
-    description: "Read Lark chat history",
-    load: async () => (await import("./commands/lark/history.js")).createLarkHistoryCommand(),
+    description: "Read Lark chat history and manage dispatch/lane settings",
+    load: async () => {
+      const lark = (await import("./commands/lark/history.js")).createLarkHistoryCommand();
+      lark.addCommand((await import("./commands/lark/dispatch.js")).createLarkDispatchCommand());
+      lark.addCommand((await import("./commands/lark/lane.js")).createLarkLaneCommand());
+      return lark;
+    },
+  },
+  {
+    name: "wecom",
+    args: [],
+    description: "Manage WeCom (企业微信) channel configuration",
+    load: async () => (await import("./commands/wecom/wecom.js")).createWecomCommand(),
   },
   {
     name: "workflow",

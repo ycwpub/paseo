@@ -8,6 +8,7 @@ import {
 } from "./lark-message-format.js";
 import {
   matchLarkGroupMessageProcessor,
+  resolveLarkGroupMessageProcessorSenderKind,
   selectLarkGroupMessageProcessorScanChats,
 } from "./lark-group-message-processor-matcher.js";
 
@@ -59,6 +60,15 @@ function event(overrides: Partial<NormalizedLarkMessageEvent> = {}): NormalizedL
     ...overrides,
   };
 }
+
+describe("resolveLarkGroupMessageProcessorSenderKind", () => {
+  test("maps app/bot sender types and defaults the rest to human", () => {
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: "app" }))).toBe("app");
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: "bot" }))).toBe("bot");
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: "user" }))).toBe("human");
+    expect(resolveLarkGroupMessageProcessorSenderKind(event({ senderType: null }))).toBe("human");
+  });
+});
 
 describe("matchLarkGroupMessageProcessor", () => {
   test("provides the same message context to Python user and conversation rules", async () => {
@@ -242,6 +252,13 @@ describe("matchLarkGroupMessageProcessor", () => {
         chatName: "支付研发群",
       }),
     ).toBe(false);
+    expect(
+      await matchLarkGroupMessageProcessor({
+        processor: value,
+        event: event({ senderType: "user" }),
+        chatName: "支付研发群",
+      }),
+    ).toBe(true);
   });
 
   test("accepts explicitly whitelisted bots and still applies bot blacklists", async () => {

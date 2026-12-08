@@ -41,6 +41,10 @@ import {
 } from "./authorization/index.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
 import { createHelperInstallService } from "./project-call-permissions/helper-install/runtime.js";
+import { getUsageLedger } from "./usage/usage-runtime.js";
+import { getModelApiRuntime } from "./model-api/model-api-runtime.js";
+import { getExecutionProfileRuntime } from "./host-execution/execution-profile-runtime.js";
+import { getExternalSessionRuntime } from "../terminal/external-session-runtime.js";
 import {
   decodeHelperInstallFrame,
   HelperInstallOpcode,
@@ -156,6 +160,7 @@ import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import type { ProjectBrowserProxyLeases } from "./project-call-permissions/project-browser-proxy-leases.js";
 import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
 import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
+import type { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
 import type { AssistantStore } from "./assistants/assistant-store.js";
 import type { PaseoMemoryService } from "./memory/memory-service.js";
 import type { CloudDocumentCacheService } from "./knowledge/cloud-cache/service.js";
@@ -638,6 +643,14 @@ const WS_CLOSE_SERVER_SHUTDOWN = 1001;
 const WS_PROTOCOL_VERSION = 1;
 const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
 
+export function canRetainDisconnectedSession(params: {
+  acceptingConnections: boolean;
+  connection: object;
+  currentConnection: object | undefined;
+}): boolean {
+  return params.acceptingConnections && params.currentConnection === params.connection;
+}
+
 export class MissingDaemonVersionError extends Error {
   constructor() {
     super("VoiceAssistantWebSocketServer requires a non-empty daemonVersion.");
@@ -727,6 +740,9 @@ export class VoiceAssistantWebSocketServer {
   private readonly clientAccessHistoryIds = new Map<WebSocketLike, string>();
   private clientAccessOperations: Promise<unknown> = Promise.resolve();
   private readonly externalSessionsByKey: Map<string, TrustedSessionConnection> = new Map();
+  private readonly connectionCleanups = new WeakMap<SessionConnection, Promise<void>>();
+  private readonly socketConnectionCleanups = new WeakMap<WebSocketLike, Promise<void>>();
+  private readonly pendingConnectionCleanups = new Set<Promise<void>>();
   private readonly pluginSocketIds = new WeakMap<WebSocketLike, string>();
   private readonly pluginSocketCleanup = new WeakMap<WebSocketLike, () => void>();
   private readonly implicitlyAllowedClientAccess = new Map<
@@ -807,6 +823,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly browserProxyLeases?: ProjectBrowserProxyLeases;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly larkChannelService: LarkChannelService | null;
+  private readonly wecomChannelStore: WecomChannelStore | null;
   private readonly assistantStore: AssistantStore | null;
   private readonly memoryService: PaseoMemoryService | null;
   private readonly cloudDocumentCacheService: CloudDocumentCacheService | null;
@@ -877,6 +894,7 @@ export class VoiceAssistantWebSocketServer {
     browserToolsBroker?: BrowserToolsBroker | null,
     hubRelationships?: HubRelationshipManagement | null,
     larkChannelService?: LarkChannelService | null,
+    wecomChannelStore?: WecomChannelStore | null,
     assistantStore?: AssistantStore | null,
     teamStore?: TeamStore | null,
     mcpStore?: McpStore | null,
@@ -938,6 +956,7 @@ export class VoiceAssistantWebSocketServer {
     this.browserProxyLeases = wsConfig.browserProxyLeases;
     this.hubRelationships = hubRelationships ?? null;
     this.larkChannelService = larkChannelService ?? null;
+    this.wecomChannelStore = wecomChannelStore ?? null;
     this.assistantStore = assistantStore ?? null;
     this.memoryService = memoryService ?? null;
     this.cloudDocumentCacheService = cloudDocumentCacheService ?? null;
@@ -1714,6 +1733,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   public async close(): Promise<void> {
+    this.clientAccessStore.dispose();
     this.prepareForShutdown();
     this.networkTunnel.close();
     for (const link of this.hostLinks.values()) link.close();
@@ -1761,13 +1781,8 @@ export class VoiceAssistantWebSocketServer {
 
     const cleanupPromises: Promise<void>[] = [];
     for (const connection of uniqueConnections) {
-      if (connection.kind === "trusted" && connection.externalDisconnectCleanupTimeout) {
-        clearTimeout(connection.externalDisconnectCleanupTimeout);
-        connection.externalDisconnectCleanupTimeout = null;
-      }
-
-      cleanupPromises.push(Promise.resolve(connection.session.cleanup()));
-      const sockets = connection.kind === "trusted" ? connection.sockets : [connection.socket];
+      const sockets = connection.kind === "trusted" ? [...connection.sockets] : [connection.socket];
+      cleanupPromises.push(this.cleanupConnection(connection, "Server shutting down"));
       for (const ws of sockets) {
         cleanupPromises.push(
           new Promise<void>((resolve) => {
@@ -1796,7 +1811,21 @@ export class VoiceAssistantWebSocketServer {
       );
     }
 
-    await Promise.all(cleanupPromises);
+    const errors: unknown[] = [];
+    const settled = await Promise.allSettled([
+      ...cleanupPromises,
+      ...this.pendingConnectionCleanups,
+    ]);
+    for (const result of settled) {
+      if (result.status === "rejected") errors.push(result.reason);
+    }
+    const cleanup = async (operation: () => void | Promise<void>) => {
+      try {
+        await operation();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
     await this.clientAccessOperations;
     await Promise.all(
       Array.from(this.clientAccessHistoryIds.values(), (historyId) =>
@@ -1804,29 +1833,30 @@ export class VoiceAssistantWebSocketServer {
       ),
     );
     this.clientAccessHistoryIds.clear();
-    await this.clientAccessStore.close();
-    this.providerSnapshotManager.destroy();
-    this.checkoutDiffManager.dispose();
-    await this.workspaceGitService.dispose();
+    await cleanup(() => this.clientAccessStore.close());
+    await cleanup(() => this.providerSnapshotManager.destroy());
+    await cleanup(() => this.checkoutDiffManager.dispose());
+    await cleanup(() => this.workspaceGitService.dispose());
     this.pendingConnections.clear();
     this.pendingClientAdmissions.clear();
     this.sessions.clear();
     this.socketIdentities.clear();
     this.externalSessionsByKey.clear();
     this.directUpgradeTokens.clear();
-    this.wss.close();
+    await cleanup(() => this.wss.close());
     const directWss = this.directWss;
     this.directWss = null;
     if (directWss) {
-      await new Promise<void>((resolve) => directWss.close(() => resolve()));
+      await cleanup(() => new Promise<void>((resolve) => directWss.close(() => resolve())));
     }
     const directHttpServer = this.directHttpServer;
     this.directHttpServer = null;
     if (directHttpServer) {
-      directHttpServer.closeAllConnections();
-      await new Promise<void>((resolve) => directHttpServer.close(() => resolve()));
+      await cleanup(() => directHttpServer.closeAllConnections());
+      await cleanup(() => new Promise<void>((resolve) => directHttpServer.close(() => resolve())));
     }
     this.directCandidateBaseUrls = [];
+    if (errors.length) throw errors[0];
   }
 
   private sendToClient(ws: WebSocketLike, message: WSOutboundMessage): void {
@@ -1834,11 +1864,16 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private sendMessageToSockets(sockets: Iterable<WebSocketLike>, message: WSOutboundMessage): void {
+    const readiness =
+      message.type === "session" &&
+      message.message.type === "status" &&
+      message.message.payload.status === "server_info";
     const writableSockets = [...sockets].filter(
       (ws) =>
         this.ensureOutboundCapacity(ws, 0) &&
         (message.type !== "session" ||
-          this.sessions.get(ws)?.session.delivery.permits(ws, message.message) !== false),
+          (this.sessions.get(ws)?.session.delivery.permits(ws, message.message) !== false &&
+            (!readiness || this.sessions.get(ws)?.session.isUsageSourceReady(ws) !== false))),
     );
     if (writableSockets.length === 0) {
       return;
@@ -2227,6 +2262,10 @@ export class VoiceAssistantWebSocketServer {
       browserToolsBroker: this.browserToolsBroker,
       canUseProjectBrowserProxy: (source) =>
         this.socketIdentities.get(source as WebSocketLike)?.projectBrowserProxy === true,
+      usageLedger: getUsageLedger(this),
+      modelApi: getModelApiRuntime(this),
+      executionProfile: getExecutionProfileRuntime(this),
+      externalSession: getExternalSessionRuntime(this),
       clientId: options.clientId,
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
@@ -2326,6 +2365,7 @@ export class VoiceAssistantWebSocketServer {
       daemonRuntimeConfig: this.daemonRuntimeConfig,
       getWebSocketRuntimeMetrics: () => this.lastRuntimeMetricsSnapshot,
       larkChannelService: this.larkChannelService,
+      wecomChannelStore: this.wecomChannelStore,
       assistantStore: this.assistantStore,
       memoryService: this.memoryService,
       cloudDocumentCacheService: this.cloudDocumentCacheService,
@@ -2725,7 +2765,9 @@ export class VoiceAssistantWebSocketServer {
       identity.sessionId = existing.session.getSessionId();
       this.connectedClientsNotifier.notify();
       this.sendHelloResponse(ws, existing, message);
-      this.sendDirectConnectionOffer(ws, identity, clientId);
+      this.activateUsageSourceAndSendReady(ws, existing, () =>
+        this.sendDirectConnectionOffer(ws, identity, clientId),
+      );
       baseLogger.info(
         {
           ...toConnectionLogFields(identity),
@@ -2761,7 +2803,9 @@ export class VoiceAssistantWebSocketServer {
     identity.sessionId = connection.session.getSessionId();
     this.connectedClientsNotifier.notify();
     this.sendHelloResponse(ws, connection, message);
-    if (!pluginId) this.sendDirectConnectionOffer(ws, identity, clientId);
+    this.activateUsageSourceAndSendReady(ws, connection, () => {
+      if (!pluginId) this.sendDirectConnectionOffer(ws, identity, clientId);
+    });
     connection.connectionLogger.info(
       {
         ...toConnectionLogFields(identity),
@@ -2770,6 +2814,35 @@ export class VoiceAssistantWebSocketServer {
       },
       "Client connected via hello",
     );
+  }
+
+  private activateUsageSourceAndSendReady(
+    ws: WebSocketLike,
+    connection: SessionConnection,
+    onReady: () => void,
+  ): void {
+    void connection.session
+      .activateUsageSource(ws)
+      .then(() => {
+        if (
+          this.sessions.get(ws) === connection &&
+          ws.readyState === 1 &&
+          this.connectionLifecycle !== "stopping"
+        ) {
+          this.sendToClient(ws, this.createServerInfoMessage());
+          onReady();
+        }
+        return undefined;
+      })
+      .catch((error: unknown) => {
+        if (this.sessions.get(ws) !== connection || ws.readyState !== 1) return;
+        connection.connectionLogger.warn({ error }, "Usage live boundary activation failed");
+        try {
+          ws.close(1011, "Usage live boundary unavailable");
+        } catch {
+          // A concurrently closed socket has no readiness to publish.
+        }
+      });
   }
 
   private sendClientApprovalRequired(ws: WebSocketLike): void {
@@ -2794,6 +2867,7 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
+  // oxlint-disable-next-line complexity
   private buildServerInfoStatusPayload(connection?: SessionConnection): ServerInfoStatusPayload {
     return {
       status: "server_info",
@@ -2887,6 +2961,17 @@ export class VoiceAssistantWebSocketServer {
         providerShownModels: true,
         uploadedImageAttachments: true,
         cliToolCatalog: true,
+        usageAnalytics: getUsageLedger(this) !== undefined,
+        usageLiveAlerts: getUsageLedger(this) !== undefined,
+        modelApi: getModelApiRuntime(this) !== undefined,
+        executionProfile: getExecutionProfileRuntime(this) !== undefined,
+        externalSession: getExternalSessionRuntime(this) !== undefined,
+        runLiveness: true,
+        confirmedRecovery: true,
+        // COMPAT(daemonQueuedInput): added in v0.7. The daemon owns queued-input
+        // delivery once advertised; the App relies on this flag rather than the
+        // legacy local auto-drain.
+        daemonQueuedInput: true,
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
         directorySync: true,
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
@@ -3036,7 +3121,13 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(larkChannel): added in v0.1.108, remove gate after 2027-01-13.
         larkChannel: true,
         ...(this.larkChannelService ? { lark_relay_queue_actions: true } : {}),
+        // COMPAT(wecomChannel): 企业微信（aibot）渠道配置 RPC。
+        wecomChannel: true,
         larkReminders: true,
+        larkAnswerEvaluations: true,
+        larkVoiceSummaries: this.larkChannelService?.supportsVoiceSummaries() === true,
+        larkHandoffs: true,
+        larkLanes: true,
         // COMPAT(larkSubstituteModes): added in v0.7.0, remove gate after 2027-09-04.
         larkSubstituteModes: true,
         // COMPAT(larkMessageRuleInput): added in v0.7.0, remove gate after 2027-06-05.
@@ -3482,17 +3573,19 @@ export class VoiceAssistantWebSocketServer {
       }
     });
 
-    ws.on("close", async (...args: unknown[]) => {
+    ws.on("close", (...args: unknown[]) => {
       if (this.handedOffTunnelSockets.has(ws)) return;
       const code = args[0];
       const reason = args[1];
-      await this.releaseSocket(ws, {
+      void this.releaseSocket(ws, {
         code: typeof code === "number" ? code : undefined,
         reason,
+      }).catch((error: unknown) => {
+        this.logger.error({ err: error }, "Failed to clean up closed client socket");
       });
     });
 
-    ws.on("error", async (...args: unknown[]) => {
+    ws.on("error", (...args: unknown[]) => {
       const error = args[0];
       const err = error instanceof Error ? error : new Error(String(error));
       const active = this.sessions.get(ws);
@@ -3504,7 +3597,9 @@ export class VoiceAssistantWebSocketServer {
         admission?.connectionLogger ??
         this.logger;
       log.error({ err }, "Client error");
-      await this.releaseSocket(ws, { error: err });
+      void this.releaseSocket(ws, { error: err }).catch((cleanupError: unknown) => {
+        log.error({ err: cleanupError }, "Failed to clean up errored client socket");
+      });
     });
   }
 
@@ -3586,19 +3681,27 @@ export class VoiceAssistantWebSocketServer {
         );
         this.socketIdentities.delete(ws);
       }
-      this.finishPluginSocketCleanup(ws);
+      try {
+        await this.socketConnectionCleanups.get(ws);
+      } finally {
+        this.finishPluginSocketCleanup(ws);
+      }
       return;
     }
 
     this.sessions.delete(ws);
+    connection.session.detachUsageSource(ws);
     if (connection.kind === "hub") {
       this.socketIdentities.delete(ws);
       connection.connectionLogger.info(
         { code: details.code, reason: stringifyCloseReason(details.reason) },
         "Hub session disconnected",
       );
-      connection.session.cleanup();
-      this.finishPluginSocketCleanup(ws);
+      try {
+        await this.cleanupConnection(connection, "Hub session disconnected");
+      } finally {
+        this.finishPluginSocketCleanup(ws);
+      }
       return;
     }
     connection.sockets.delete(ws);
@@ -3609,8 +3712,24 @@ export class VoiceAssistantWebSocketServer {
     if (connection.sockets.size === 0) {
       if (connection.ephemeralPluginId) {
         this.pluginSocketIds.delete(ws);
-        await this.cleanupConnection(connection, "Plugin session disconnected");
-        this.finishPluginSocketCleanup(ws);
+        try {
+          await this.cleanupConnection(connection, "Plugin session disconnected");
+        } finally {
+          this.finishPluginSocketCleanup(ws);
+        }
+        return;
+      }
+      if (
+        !canRetainDisconnectedSession({
+          acceptingConnections: this.connectionLifecycle === "accepting",
+          connection,
+          currentConnection: this.externalSessionsByKey.get(connection.clientId),
+        })
+      ) {
+        await this.cleanupConnection(
+          connection,
+          "Client disconnected during shutdown or replacement",
+        );
         return;
       }
       this.incrementRuntimeCounter("sessionDisconnectedWaitingReconnect");
@@ -3663,34 +3782,52 @@ export class VoiceAssistantWebSocketServer {
     resolve();
   }
 
-  private async cleanupConnection(
-    connection: TrustedSessionConnection,
-    logMessage: string,
-  ): Promise<void> {
-    this.incrementRuntimeCounter("sessionCleanup");
-    if (connection.externalDisconnectCleanupTimeout) {
-      clearTimeout(connection.externalDisconnectCleanupTimeout);
-      connection.externalDisconnectCleanupTimeout = null;
-    }
+  private cleanupConnection(connection: SessionConnection, logMessage: string): Promise<void> {
+    const existingCleanup = this.connectionCleanups.get(connection);
+    if (existingCleanup) return existingCleanup;
 
-    for (const socket of connection.sockets) {
+    // Publish ownership before asynchronous cleanup or a socket-close callback can re-enter.
+    const cleanup = Promise.resolve().then(async () => {
+      await connection.session.cleanup();
+      return this.connectedClientsNotifier.notify();
+    });
+    this.connectionCleanups.set(connection, cleanup);
+    this.pendingConnectionCleanups.add(cleanup);
+    const finish = () => this.pendingConnectionCleanups.delete(cleanup);
+    void cleanup.then(finish, finish);
+    this.incrementRuntimeCounter("sessionCleanup");
+
+    const sockets = connection.kind === "trusted" ? connection.sockets : [connection.socket];
+    for (const socket of sockets) {
+      if (this.sessions.get(socket) !== connection) continue;
       this.hostLinks.get(socket)?.close("permission_denied");
       this.hostLinks.delete(socket);
+      connection.session.detachUsageSource(socket);
+      this.socketConnectionCleanups.set(socket, cleanup);
       this.sessions.delete(socket);
       this.socketIdentities.delete(socket);
     }
-    connection.sockets.clear();
-    const existing = this.externalSessionsByKey.get(connection.sessionKey);
-    if (existing === connection) {
-      this.externalSessionsByKey.delete(connection.sessionKey);
+    if (connection.kind === "trusted") {
+      if (connection.externalDisconnectCleanupTimeout) {
+        clearTimeout(connection.externalDisconnectCleanupTimeout);
+        connection.externalDisconnectCleanupTimeout = null;
+      }
+      connection.sockets.clear();
+      if (this.externalSessionsByKey.get(connection.sessionKey) === connection) {
+        this.externalSessionsByKey.delete(connection.sessionKey);
+      }
     }
 
     connection.connectionLogger.trace(
-      { clientId: connection.clientId, totalSessions: this.sessions.size },
+      {
+        ...(connection.kind === "trusted"
+          ? { clientId: connection.clientId }
+          : { daemonId: connection.daemonId }),
+        totalSessions: this.sessions.size,
+      },
       logMessage,
     );
-    await connection.session.cleanup();
-    this.connectedClientsNotifier.notify();
+    return cleanup;
   }
 
   private handleInvalidInboundMessage(args: {
@@ -4117,6 +4254,39 @@ export class VoiceAssistantWebSocketServer {
     return false;
   }
 
+  private dispatchUnavailableVoiceSummary(
+    ws: WebSocketLike,
+    message: SessionInboundMessage,
+  ): boolean {
+    if (this.larkChannelService?.supportsVoiceSummaries() === true) return false;
+    switch (message.type) {
+      case "channel.lark.voice_summary.list.request":
+        this.sendToClient(
+          ws,
+          wrapSessionMessage({
+            type: "channel.lark.voice_summary.list.response",
+            payload: { requestId: message.requestId, jobs: [], error: "capability_unavailable" },
+          }),
+        );
+        return true;
+      case "channel.lark.voice_summary.get.request":
+      case "channel.lark.voice_summary.cancel.request":
+        this.sendToClient(
+          ws,
+          wrapSessionMessage({
+            type:
+              message.type === "channel.lark.voice_summary.get.request"
+                ? "channel.lark.voice_summary.get.response"
+                : "channel.lark.voice_summary.cancel.response",
+            payload: { requestId: message.requestId, job: null, error: "capability_unavailable" },
+          }),
+        );
+        return true;
+      default:
+        return false;
+    }
+  }
+
   private async dispatchSessionMessage(
     ws: WebSocketLike,
     activeConnection: SessionConnection,
@@ -4131,6 +4301,12 @@ export class VoiceAssistantWebSocketServer {
       await activeConnection.session.delivery.request(ws, message.message, () =>
         link.dispatch(message.message),
       );
+      return;
+    }
+    if (
+      activeConnection.kind === "trusted" &&
+      this.dispatchUnavailableVoiceSummary(ws, message.message)
+    ) {
       return;
     }
     if (message.message.type === "browser.proxy.lease.request") {

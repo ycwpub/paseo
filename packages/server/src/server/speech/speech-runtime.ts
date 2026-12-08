@@ -373,7 +373,7 @@ export function createSpeechService(
     modelsDir: string;
     defaultModelIds: LocalSpeechModelId[];
   } | null = null;
-  let localCleanup = () => {};
+  let localCleanup: () => void | Promise<void> = () => {};
   let localVoiceTtsProvider: TextToSpeechProvider | null = null;
 
   let missingLocalModelIds: LocalSpeechModelId[] = [];
@@ -381,8 +381,10 @@ export function createSpeechService(
   let backgroundDownloadPromise: Promise<void> | null = null;
   let backgroundDownloadError: string | null = null;
   let stopped = false;
+  let stopPromise: Promise<void> | null = null;
   let monitorTimeout: ReturnType<typeof setTimeout> | null = null;
   let reconcileQueue: Promise<void> = Promise.resolve();
+  const monitorsInFlight = new Set<Promise<void>>();
   const readinessListeners = new Set<(snapshot: SpeechReadinessSnapshot) => void>();
   let lastReadinessFingerprint: string | null = null;
   let lastPublishedReadinessSnapshot: SpeechReadinessSnapshot | null = null;
@@ -440,6 +442,7 @@ export function createSpeechService(
     });
 
   const publishReadinessIfChanged = (): void => {
+    if (stopped) return;
     const snapshot = computeReadinessSnapshot();
     const fingerprint = readinessFingerprint(snapshot);
     if (fingerprint === lastReadinessFingerprint) {
@@ -488,6 +491,10 @@ export function createSpeechService(
       speechConfig,
       logger,
     });
+    if (stopped) {
+      await nextLocalSpeech.cleanup();
+      return;
+    }
     const nextOpenAiSpeech = initializeOpenAiSpeechServices({
       providers,
       openaiConfig,
@@ -508,7 +515,7 @@ export function createSpeechService(
     localModelConfig = nextLocalSpeech.localModelConfig;
     localVoiceTtsProvider = nextLocalSpeech.localVoiceTtsProvider;
     localCleanup = nextLocalSpeech.cleanup;
-    previousLocalCleanup();
+    await previousLocalCleanup();
 
     await refreshMissingLocalModels();
 
@@ -552,6 +559,7 @@ export function createSpeechService(
   // Reconciles run one after another, and each starts after it was requested, so a
   // reconfigure that lands mid-reconcile is applied instead of joining the stale run.
   const runReconcile = async (): Promise<void> => {
+    if (stopped) return;
     const next = reconcileQueue.catch(() => undefined).then(reconcileServices);
     reconcileQueue = next;
     await next;
@@ -564,7 +572,11 @@ export function createSpeechService(
     }
     monitorTimeout = setTimeout(() => {
       monitorTimeout = null;
-      void runMonitorTick();
+      if (stopped) return;
+      const tick = runMonitorTick().finally(() => {
+        monitorsInFlight.delete(tick);
+      });
+      monitorsInFlight.add(tick);
     }, SPEECH_RUNTIME_MONITOR_INTERVAL_MS);
   };
 
@@ -622,6 +634,7 @@ export function createSpeechService(
     }
     try {
       await refreshMissingLocalModels();
+      if (stopped) return;
       const snapshot = computeReadinessSnapshot();
       if (
         snapshot.voiceFeature.enabled &&
@@ -725,16 +738,46 @@ export function createSpeechService(
     })();
   };
 
-  const stop = async (): Promise<void> => {
+  const stop = (): Promise<void> => {
+    if (stopPromise) return stopPromise;
     stopped = true;
     if (monitorTimeout) {
       clearTimeout(monitorTimeout);
       monitorTimeout = null;
     }
-    localCleanup();
-    await modelLibrary?.stop();
-    await backgroundDownloadPromise?.catch(() => undefined);
-    backgroundDownloadPromise = null;
+    stopPromise = (async () => {
+      const errors: unknown[] = [];
+      const cleanup = async (operation: () => void | Promise<void>) => {
+        try {
+          await operation();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+      await cleanup(() => reconcileQueue);
+      await cleanup(() => localCleanup());
+      turnDetectionService = null;
+      sttService = null;
+      ttsService = null;
+      dictationSttService = null;
+      localVoiceTtsProvider = null;
+      await cleanup(() => modelLibrary?.stop());
+      await cleanup(() => backgroundDownloadPromise ?? undefined);
+      backgroundDownloadPromise = null;
+      await cleanup(async () => {
+        await Promise.all(monitorsInFlight);
+      });
+      if (!readySettled) {
+        readySettled = true;
+        resolveReady();
+      }
+      if (errors.length) throw errors[0];
+    })();
+    // Concurrent callers join this attempt; a failed provider cleanup remains retryable.
+    void stopPromise.catch(() => {
+      stopPromise = null;
+    });
+    return stopPromise;
   };
 
   return {

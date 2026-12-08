@@ -8,8 +8,15 @@ import type { AgentWaitState } from "@getpaseo/protocol/messages";
 
 interface TestSession {
   connectionStatus: string;
-  serverInfo: { features: { agentWaitState?: boolean } };
-  agents: Map<string, { status: string; waitState?: AgentWaitState }>;
+  serverInfo: { features: { agentWaitState?: boolean; runLiveness?: boolean } };
+  agents: Map<
+    string,
+    {
+      status: string;
+      waitState?: AgentWaitState;
+      runLiveness?: import("@getpaseo/protocol/agent-wait-state").AgentRunLiveness;
+    }
+  >;
 }
 const state = vi.hoisted(() => ({ sessions: {} as Record<string, TestSession> }));
 vi.mock("@/stores/session-store", () => ({
@@ -28,6 +35,39 @@ beforeEach(async () => {
   await i18n.changeLanguage("zh-CN");
 });
 describe("visible current wait", () => {
+  it("R1 mounts explicit provider subtype and stalled state only on capable current hosts", () => {
+    const agent = {
+      status: "running",
+      waitState: {
+        reason: "provider" as const,
+        subtype: "capacity" as const,
+        since: new Date().toISOString(),
+      },
+      runLiveness: {
+        runId: "r",
+        runtimeGeneration: 1,
+        lastProgressAt: new Date().toISOString(),
+        stalled: true,
+      },
+    };
+    const session: TestSession = {
+      connectionStatus: "connected",
+      serverInfo: { features: { agentWaitState: true, runLiveness: true } },
+      agents: new Map([["a", agent]]),
+    };
+    state.sessions = { host: session };
+    const view = render(<AgentWaitIndicator serverId="host" agentId="a" />);
+    expect(view.getByTestId("agent-wait-reason").textContent).toContain("Provider capacity");
+    expect(view.getByTestId("agent-wait-reason").textContent).toContain("No new progress");
+    session.serverInfo.features.runLiveness = false;
+    view.rerender(<AgentWaitIndicator serverId="host" agentId="a" />);
+    expect(view.getByTestId("agent-wait-reason").textContent).not.toContain("Provider capacity");
+    expect(view.getByTestId("agent-wait-reason").textContent).not.toContain("No new progress");
+    session.serverInfo.features.runLiveness = true;
+    session.connectionStatus = "disconnected";
+    view.rerender(<AgentWaitIndicator serverId="host" agentId="a" />);
+    expect(view.queryByTestId("agent-wait-reason")).toBeNull();
+  });
   it("ticks from reason entry, resets on transition, and hides disconnected or idle agents", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-01T00:10:00Z"));

@@ -471,6 +471,7 @@ test("advertises client capabilities in hello", async () => {
     protocolVersion: 1,
     capabilities: {
       ...DEFAULT_CLIENT_CAPABILITIES,
+      run_liveness: true,
       compact_provider_snapshots: true,
       custom_mode_icons: true,
       project_updates: true,

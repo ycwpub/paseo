@@ -42,6 +42,9 @@ export interface AgentListItem extends Pick<
   background: boolean;
   labels: Record<string, string>;
   workspaceId: string | null;
+  waitState?: AgentSnapshotPayload["waitState"];
+  lastProgressAt?: string;
+  stalled?: boolean;
 }
 
 /** Helper to get relative time string */
@@ -109,6 +112,13 @@ function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     background: agent.background === true,
     labels: agent.labels,
     workspaceId: agent.workspaceId ?? null,
+    ...(agent.waitState ? { waitState: agent.waitState } : {}),
+    ...(agent.runLiveness
+      ? {
+          lastProgressAt: agent.runLiveness.lastProgressAt,
+          stalled: agent.runLiveness.stalled,
+        }
+      : {}),
   };
 }
 

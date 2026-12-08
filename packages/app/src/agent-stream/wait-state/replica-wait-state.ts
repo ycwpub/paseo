@@ -1,14 +1,15 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { useSessionStore, type Agent } from "@/stores/session-store";
-import { visibleAgentWaitState } from "./visible-wait-state";
+import { visibleAgentWaitState, visibleAgentRunLiveness } from "./visible-wait-state";
 
 export function withReplicaWaitState<T extends Pick<Agent, "status">>(
   agent: T,
   snapshot: AgentSnapshotPayload,
-): T & Pick<Agent, "waitState"> {
+): T & Pick<Agent, "waitState" | "runLiveness"> {
   return {
     ...agent,
     waitState: visibleAgentWaitState(snapshot.status, snapshot.waitState),
+    runLiveness: visibleAgentRunLiveness(snapshot.status, snapshot.runLiveness),
   };
 }
 

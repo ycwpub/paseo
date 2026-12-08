@@ -2,7 +2,15 @@
  * @vitest-environment jsdom
  */
 import React, { type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render as renderComponent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
   LarkBotApplication,
   LarkChannelBotStatus,
@@ -15,6 +23,17 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { LarkChannelSection } from "./lark-channel-section";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+function render(ui: React.ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return renderComponent(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+}
 
 const { theme } = vi.hoisted(() => ({
   theme: {
@@ -78,6 +97,10 @@ const projectRuntime = vi.hoisted(() => ({
   upsertProject: vi.fn(),
   removeProjectFromStore: vi.fn(),
   setHasHydratedWorkspaces: vi.fn(),
+  listLarkAnswerEvaluations: vi.fn(async () => ({ evaluations: [], error: null })),
+  listLarkHandoffs: vi.fn(async () => ({ handoffs: [], error: null })),
+  listLarkVoiceSummaries: vi.fn(async () => ({ jobs: [], error: null })),
+  on: vi.fn(() => () => {}),
 }));
 
 const openConsole = vi.hoisted(() => vi.fn(async (_url: string) => {}));
@@ -151,10 +174,8 @@ vi.mock("@/runtime/host-features", () => ({
 }));
 
 vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: () => ({
-    createDirectorylessProject: projectRuntime.createDirectorylessProject,
-    removeProject: projectRuntime.removeProject,
-  }),
+  useHostRuntimeIsConnected: () => true,
+  useHostRuntimeClient: () => projectRuntime,
 }));
 
 vi.mock("@/hooks/open-project", () => ({
@@ -596,6 +617,7 @@ vi.mock("./lark-group-message-processor-section", () => ({
         realtime: { enabled: true, delaySeconds: 60 },
         scan: { enabled: true, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
         context: { previousMessageCount: 10, followingMessageCount: 10 },
+        source: { kinds: ["human"], senderIds: [] },
         replyPrompt: "回答问题",
         autoArchiveAgent: true,
         target: makeBot().target,
@@ -856,7 +878,7 @@ describe("LarkChannelSection", () => {
 
     expect(screen.getAllByText("袁昌旺的paseo_mac").length).toBeGreaterThan(0);
     expect(screen.getByText(/本地备注：Settlement bot/)).toBeTruthy();
-    expect(screen.getByText("Ops bot")).toBeTruthy();
+    expect(screen.getByText("Ops bot", { selector: "div" })).toBeTruthy();
     expect(screen.getByTestId("host-page-lark-bot-edit-bot-1").getAttribute("data-variant")).toBe(
       "outline",
     );
@@ -1227,6 +1249,18 @@ describe("LarkChannelSection", () => {
     expect(screen.getByRole("button", { name: "创建定时任务" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "编辑定时任务" })).toBeTruthy();
     expect(onDetailNavigationChange).toHaveBeenCalledWith(null);
+  });
+
+  test("shows the actual voice summary section in the existing Lark overview", async () => {
+    channelState.current.status = makeStatus([makeBot()]);
+    render(<LarkChannelSection serverId="server-1" />);
+    expect(screen.getByRole("heading", { name: "Voice summary jobs" })).toBeTruthy();
+    await waitFor(() => expect(projectRuntime.listLarkVoiceSummaries).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("No manageable voice jobs")).toBeTruthy());
+    expect(projectRuntime.on).toHaveBeenCalledWith(
+      "channel.lark.voice_summary.changed",
+      expect.any(Function),
+    );
   });
 
   test("opens group message processor creation, editing, and task pages", () => {

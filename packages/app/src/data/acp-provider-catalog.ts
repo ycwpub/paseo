@@ -35,6 +35,15 @@ const CATALOG_DATA = [
     command: ["amp-acp"],
   },
   {
+    id: "atomcode",
+    title: "AtomCode",
+    description: "Open-source terminal coding agent with native ACP support",
+    version: "manual",
+    iconId: null,
+    installLink: "https://atomcode.atomgit.com/docs/en/getting-started.html",
+    command: ["atomcode", "acp"],
+  },
+  {
     id: "auggie",
     title: "Auggie CLI",
     description:
@@ -297,6 +306,15 @@ const CATALOG_DATA = [
     iconId: "kimi",
     installLink: "https://github.com/MoonshotAI/kimi-code",
     command: ["kimi", "acp"],
+  },
+  {
+    id: "minimax",
+    title: "MiniMax",
+    description: "MiniMax's coding agent with native ACP support",
+    version: "manual",
+    iconId: "minimax-code",
+    installLink: "https://agent.minimax.io",
+    command: ["mcode", "acp"],
   },
   {
     id: "minimax-code",

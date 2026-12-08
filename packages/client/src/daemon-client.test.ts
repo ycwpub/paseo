@@ -201,6 +201,162 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function createVoiceRpcTransport() {
+  const mock = createMockTransport();
+  const transport: DaemonTransport = {
+    ...mock.transport,
+    send(data) {
+      mock.transport.send(data);
+      if (typeof data !== "string") return;
+      const frame = JSON.parse(data);
+      const request = frame.message;
+      if (frame.type !== "session" || !request.type.startsWith("channel.lark.voice_summary.")) {
+        return;
+      }
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: request.type.replace(/\.request$/, ".response"),
+          payload: {
+            requestId: request.requestId,
+            ...(request.type.endsWith(".list.request") ? { jobs: [] } : { job: null }),
+            error: null,
+          },
+        }),
+      );
+    },
+  };
+  return { ...mock, transport };
+}
+
+test.each(["list", "get", "cancel"] as const)(
+  "B14 QUALITY-01 pre-aborted voice %s sends no transport frame",
+  async (operation) => {
+    const mock = createVoiceRpcTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "voice_preabort",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen();
+    await connecting;
+    const abort = new AbortController();
+    abort.abort();
+    const options = { signal: abort.signal, requestId: `voice-preabort-${operation}` };
+    const request = {
+      list: () => client.listLarkVoiceSummaries(options),
+      get: () => client.getLarkVoiceSummary("voice-action", options),
+      cancel: () => client.cancelLarkVoiceSummary("voice-action", options),
+    }[operation]();
+    const result = await request.then(
+      () => null,
+      (error: Error) => error,
+    );
+    expect(mock.sent).toEqual([]);
+    expect(result).toMatchObject({ name: "AbortError" });
+    expect((client as unknown as { waiters: Set<unknown> }).waiters.size).toBe(0);
+  },
+);
+
+test("B14 QUALITY-01 cancelled connecting voice list stays unsent after connection", async () => {
+  const mock = createVoiceRpcTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "voice_connect_abort",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  const abort = new AbortController();
+  const removeListener = vi.spyOn(abort.signal, "removeEventListener");
+  const outcome = client.listLarkVoiceSummaries({ signal: abort.signal }).then(
+    () => null,
+    (error: Error) => error,
+  );
+  abort.abort();
+  mock.triggerOpen();
+  await connecting;
+  const result = await outcome;
+  expect(mock.sent).toEqual([]);
+  expect(result).toMatchObject({ name: "AbortError" });
+  expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
+  expect((client as unknown as { waiters: Set<unknown> }).waiters.size).toBe(0);
+});
+
+test("B14 QUALITY-01 issued voice abort releases waiter and listener without breaking correlation", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "voice_issued_abort",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen();
+  await connecting;
+  const abort = new AbortController();
+  const addListener = vi.spyOn(abort.signal, "addEventListener");
+  const removeListener = vi.spyOn(abort.signal, "removeEventListener");
+  const cancelled = client.listLarkVoiceSummaries({
+    requestId: "voice-cancelled",
+    signal: abort.signal,
+  });
+  const rejection = expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "channel.lark.voice_summary.list.request",
+    requestId: "voice-cancelled",
+  });
+  expect((client as unknown as { waiters: Set<unknown> }).waiters.size).toBe(1);
+  abort.abort();
+  await rejection;
+  expect((client as unknown as { waiters: Set<unknown> }).waiters.size).toBe(0);
+  expect(removeListener).toHaveBeenCalledWith("abort", addListener.mock.calls[0][1]);
+
+  const normalAbort = new AbortController();
+  const normalRemove = vi.spyOn(normalAbort.signal, "removeEventListener");
+  const normal = client.listLarkVoiceSummaries({
+    requestId: "voice-normal",
+    signal: normalAbort.signal,
+    limit: 5,
+  });
+  let resolved = false;
+  void normal.then(() => {
+    resolved = true;
+    return undefined;
+  });
+  const respond = (requestId: string, type = "channel.lark.voice_summary.list.response") =>
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type,
+        payload: {
+          requestId,
+          ...(type.endsWith(".list.response") ? { jobs: [] } : { job: null }),
+          error: null,
+        },
+      }),
+    );
+  respond("voice-cancelled");
+  respond("voice-normal", "channel.lark.voice_summary.get.response");
+  await Promise.resolve();
+  expect(resolved).toBe(false);
+  expect((client as unknown as { waiters: Set<unknown> }).waiters.size).toBe(1);
+  respond("voice-normal");
+  await expect(normal).resolves.toEqual({
+    requestId: "voice-normal",
+    jobs: [],
+    error: null,
+  });
+  expect(normalRemove).toHaveBeenCalledWith("abort", expect.any(Function));
+  expect((client as unknown as { waiters: Set<unknown> }).waiters.size).toBe(0);
+});
+
 test("traces WebSocket frames, message types, and JSON parse duration", async () => {
   const mock = createMockTransport();
   const recorder = createTraceRecorder();
@@ -1325,6 +1481,7 @@ test("advertises client capabilities in hello", async () => {
       explicit_event_subscriptions: true,
       owned_subscriptions: true,
       binary_chunking_v1: true,
+      run_liveness: true,
       compact_provider_snapshots: true,
       custom_mode_icons: true,
       project_updates: true,
@@ -1516,6 +1673,60 @@ test("sends typed browser automation execute responses", async () => {
       result: { command: "list_tabs", tabs: [] },
     },
   });
+});
+
+test("B14 LC3 close settles the original pending connect and prevents late transport revival", async () => {
+  vi.useFakeTimers();
+  const sent: Array<string | Uint8Array | ArrayBuffer> = [];
+  let triggerOpen = () => {};
+  const close = vi.fn();
+  const transport: DaemonTransport = {
+    send: (data) => {
+      sent.push(data);
+    },
+    close,
+    onMessage: () => () => {},
+    onOpen: (handler) => {
+      triggerOpen = handler;
+      return () => {};
+    },
+    onClose: () => () => {},
+    onError: () => () => {},
+  };
+  const factory = vi.fn(() => transport);
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "lc3_pending_close",
+    logger: createMockLogger(),
+    reconnect: { enabled: true },
+    transportFactory: factory,
+  });
+  clients.push(client);
+  let outcome: unknown = "pending";
+  const connecting = client.connect().then(
+    () => {
+      outcome = "resolved";
+      return undefined;
+    },
+    (error: unknown) => {
+      outcome = error;
+      return undefined;
+    },
+  );
+  await Promise.all([client.close(), client.close()]);
+  await Promise.resolve();
+  expect(outcome).toBeInstanceOf(Error);
+  expect((outcome as Error).message).toBe("Daemon client closed");
+  await connecting;
+  expect(vi.getTimerCount()).toBe(0);
+  expect(close).toHaveBeenCalledTimes(1);
+  client.ensureConnected();
+  triggerOpen();
+  await vi.advanceTimersByTimeAsync(15_001);
+  expect(client.getConnectionState().status).toBe("disposed");
+  expect(factory).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test("does not reconnect after close when ensureConnected is called", async () => {

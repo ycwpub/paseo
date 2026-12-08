@@ -140,7 +140,7 @@ describe("LarkChannelService", () => {
       subscribe: vi.fn(() => () => undefined),
       getLastAssistantMessage: vi.fn(async (agentId: string) => lastMessages.get(agentId) ?? null),
       getAgent: vi.fn((agentId: string) => agents.get(agentId) ?? makeAgent(agentId, "idle")),
-      tryRunOutOfBand: vi.fn(() => false),
+      tryRunOutOfBand: vi.fn(async () => false),
       hasInFlightRun: vi.fn(() => false),
       reloadAgentSession: vi.fn(async () => undefined),
       reloadStalePluginSession: vi.fn(async () => undefined),
@@ -159,6 +159,12 @@ describe("LarkChannelService", () => {
         (...[agentId, _prompt, _options, start]: Parameters<AgentManager["streamAgent"]>) =>
           emptyAgentStream(agentId, start),
       ),
+      runAgent: vi.fn(async () => ({
+        sessionId: "session-classifier",
+        finalText: "<paseo-group-category-match/>",
+        timeline: [],
+        canceled: false,
+      })),
     } as unknown as AgentManager;
     const agentStorage = {
       get: vi.fn(async (agentId: string) => {
@@ -678,7 +684,7 @@ describe("LarkChannelService", () => {
     await h.service.stop();
   });
 
-  test("includes the earliest work-order card through user OAuth only as group classification evidence", async () => {
+  test("routes the earliest work-order card through user OAuth to the admission classifier, not the substitute agent", async () => {
     const h = await createHarness();
     await userMentionMode(h, 0, true);
     const event = {
@@ -686,6 +692,9 @@ describe("LarkChannelService", () => {
       threadId: "omt_current",
       rootMessageId: "om_current_root",
     };
+    vi.mocked(h.adapter.listChatMessages).mockRejectedValue(
+      new Error("Bot/User can NOT be out of the chat"),
+    );
     vi.mocked(h.adapter.listChatMessagesAsUser!).mockResolvedValue([
       {
         message_id: "om_first_card",
@@ -703,18 +712,21 @@ describe("LarkChannelService", () => {
       },
     ]);
     await h.service.handleIncomingEvent(h.botId, event);
-    const prompt = vi.mocked(h.agentManager.streamAgent).mock.calls[0]?.[1];
-    expect(prompt).toContain('purpose="group_classification_only"');
-    expect(prompt).toContain("结算 oncall 工单：自动结算延迟");
+    // Group classification runs in a dedicated admission classifier, which receives the
+    // untrusted card evidence read through the user's OAuth identity.
+    const admissionPrompt = vi.mocked(h.agentManager.runAgent).mock.calls[0]?.[1];
+    expect(admissionPrompt).toContain('purpose="group_classification_only"');
+    expect(admissionPrompt).toContain("结算 oncall 工单：自动结算延迟");
     expect(h.adapter.listChatMessagesAsUser).toHaveBeenCalledWith(
       expect.objectContaining({ appId: "cli_test" }),
       event.chatId,
       expect.objectContaining({ pageSize: 50, sortType: "ByCreateTimeAsc" }),
       "u-token",
     );
-    expect(prompt?.split("<lark_substitute_group_category_context")[0]).not.toContain(
-      "om_first_card",
-    );
+    // The substitute agent never sees the classification evidence or card contents.
+    const substitutePrompt = vi.mocked(h.agentManager.streamAgent).mock.calls[0]?.[1];
+    expect(substitutePrompt).not.toContain("om_first_card");
+    expect(substitutePrompt).not.toContain('purpose="group_classification_only"');
     expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
     await h.service.stop();
   });
@@ -799,6 +811,7 @@ describe("LarkChannelService", () => {
       event.messageId,
       "u-token",
     );
+    h.lastMessages.set("agent-created", "retried answer");
     await h.emitAgentState("agent-created", "running");
     await h.emitAgentState("agent-created", "idle");
     expect(h.service.listSubstituteTasks()).toEqual([
@@ -4629,6 +4642,99 @@ describe("LarkChannelService", () => {
       "om_second",
       "【代张三回复】第二个回答",
     );
+  });
+
+  test("reuses the thread-bound Agent for follow-up group message processor questions", async () => {
+    const harness = await createHarness();
+    const processor = await harness.service.createGroupMessageProcessor({
+      name: "研发群自动答疑",
+      enabled: true,
+      botId: harness.botId,
+      realtime: { enabled: true, delaySeconds: 0 },
+      scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+      context: { previousMessageCount: 0, followingMessageCount: 0 },
+      replyPrompt: "直接回答当前问题",
+      autoArchiveAgent: false,
+      target: {
+        kind: "workspace",
+        provider: "claude",
+        model: null,
+        cwd: "/repo",
+        workspaceId: null,
+        projectId: null,
+      },
+    });
+    vi.mocked(harness.adapter.replyToMessageInThread).mockResolvedValueOnce({
+      threadId: "omt_first",
+      messageId: "om_first_reply",
+    });
+
+    const sendQuestion = (
+      messageId: string,
+      text: string,
+      threadId: string | null,
+      rootMessageId: string | null,
+    ) =>
+      harness.service.handleIncomingEvent(harness.botId, {
+        eventId: `evt_${messageId}`,
+        rawMessage: {
+          message_id: messageId,
+          content: JSON.stringify({ text }),
+        },
+        messageId,
+        chatId: "oc_1",
+        chatType: "group",
+        threadId,
+        rootMessageId,
+        openId: "ou_1",
+        unionId: null,
+        senderType: "user",
+        senderAppId: null,
+        displayName: "Alice",
+        topicName: "发布问题",
+        text,
+        createTime: Date.now(),
+        mentions: [],
+      } satisfies NormalizedLarkMessageEvent);
+
+    await sendQuestion("om_first", "第一个问题", null, null);
+    await vi.waitFor(() => expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+    expect(harness.createAgent).toHaveBeenCalledTimes(1);
+
+    const [firstTask] = harness.service.listGroupMessageProcessorTasks(processor.id);
+    harness.lastMessages.set(
+      "agent-created",
+      `第一个回答\n<paseo_group_task_result>${JSON.stringify({
+        taskId: firstTask.id,
+        status: "completed",
+      })}</paseo_group_task_result>`,
+    );
+    await harness.emitAgentState("agent-created", "running");
+    await harness.emitAgentState("agent-created", "idle");
+
+    await sendQuestion("om_second", "第二个问题", "omt_first", "om_first");
+    await vi.waitFor(() => expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(2));
+    expect(harness.createAgent).toHaveBeenCalledTimes(1);
+    expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ messageId: "om_first", agentId: "agent-created" }),
+        expect.objectContaining({ messageId: "om_second", agentId: "agent-created" }),
+      ]),
+    );
+
+    harness.lastMessages.set(
+      "agent-created",
+      `第二个回答\n<paseo_group_task_result>${JSON.stringify({
+        taskId: harness.service
+          .listGroupMessageProcessorTasks(processor.id)
+          .find((task) => task.messageId === "om_second")!.id,
+        status: "completed",
+      })}</paseo_group_task_result>`,
+    );
+    await harness.emitAgentState("agent-created", "running");
+    await harness.emitAgentState("agent-created", "idle");
+
+    await harness.service.stop();
   });
 
   test.each([true, false])(

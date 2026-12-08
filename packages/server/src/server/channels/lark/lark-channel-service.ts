@@ -316,11 +316,15 @@ interface PendingGroupMessageProcessorRelay {
   processorId: string;
   botId: string;
   chatId: string;
+  threadId: string;
+  rootMessageId: string;
   replyMessageId: string;
   sourceMessageId: string;
   createThreadOnReply: boolean;
   lastAssistantMessage: string | null;
   hasSeenRunning: boolean;
+  userId: string;
+  title: string;
 }
 
 interface RelayToExistingAgentInput {
@@ -2696,58 +2700,104 @@ export class LarkChannelService {
       );
       return;
     }
-    const { snapshot } = await this.createAgent({
-      kind: "mcp",
-      provider: target.provider,
-      title: event.topicName,
-      workspaceTitle: event.topicName,
-      config: {
+    await this.dispatchGroupMessageProcessorTask(
+      task,
+      processor,
+      event,
+      bot,
+      target,
+      invocationContext,
+    );
+  }
+
+  private async dispatchGroupMessageProcessorTask(
+    task: LarkGroupMessageProcessorTask,
+    processor: LarkGroupMessageProcessor,
+    event: NormalizedLarkMessageEvent,
+    bot: Pick<StoredLarkChannelBot, "id" | "config">,
+    target: ResolvedLarkTarget,
+    invocationContext: LarkInvocationContext,
+  ): Promise<void> {
+    // 一个飞书话题只绑定一个 agent：若该消息属于已有话题，则复用当初创建该话题的
+    // agent 继续沟通，而不是为每次追问新建 agent。
+    const existingConversation = event.threadId
+      ? this.store.findConversationByThread(processor.botId, event.chatId, event.threadId)
+      : null;
+    let agentId = await this.resolveReusableGroupMessageProcessorAgent(existingConversation, bot);
+    const reusedAgent = agentId !== null;
+    let createdWorkspaceId: string | null = null;
+    if (!agentId) {
+      const { snapshot } = await this.createAgent({
+        kind: "mcp",
+        provider: target.provider,
         title: event.topicName,
-        ...(target.model ? { model: target.model } : {}),
-        ...(target.modeId ? { modeId: target.modeId } : {}),
-        ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
-        systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
-      },
-      cwd: target.cwd,
-      workspaceId: target.workspaceId ?? undefined,
-      projectId: target.projectId ?? undefined,
-      labels: target.labels,
-      background: false,
-      notifyOnFinish: false,
-      promptFailure: "throw",
-    });
-    const lastAssistantMessage = await this.agentManager.getLastAssistantMessage(snapshot.id);
+        workspaceTitle: event.topicName,
+        config: {
+          title: event.topicName,
+          ...(target.model ? { model: target.model } : {}),
+          ...(target.modeId ? { modeId: target.modeId } : {}),
+          ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+          systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
+        },
+        cwd: target.cwd,
+        workspaceId: target.workspaceId ?? undefined,
+        projectId: target.projectId ?? undefined,
+        labels: target.labels,
+        background: false,
+        notifyOnFinish: false,
+        promptFailure: "throw",
+      });
+      agentId = snapshot.id;
+      createdWorkspaceId = target.workspaceId ? null : (snapshot.workspaceId ?? null);
+    }
+    const threadId = event.threadId ?? "";
+    const rootMessageId = event.rootMessageId ?? event.messageId;
+    const userId = `lark-user:${event.openId ?? "unknown"}`;
+    const lastAssistantMessage = await this.agentManager.getLastAssistantMessage(agentId);
     await this.groupMessageProcessorTaskStore.attachAgent(
       task.id,
-      snapshot.id,
+      agentId,
       new Date().toISOString(),
     );
-    this.pendingGroupMessageProcessorRelays.set(snapshot.id, {
+    this.pendingGroupMessageProcessorRelays.set(agentId, {
       taskId: task.id,
-      createdWorkspaceId: target.workspaceId ? null : (snapshot.workspaceId ?? null),
+      createdWorkspaceId: reusedAgent ? null : createdWorkspaceId,
       processorId: processor.id,
       botId: processor.botId,
       chatId: event.chatId,
+      threadId,
+      rootMessageId,
       replyMessageId: event.rootMessageId ?? event.messageId,
       sourceMessageId: event.messageId,
       createThreadOnReply: !event.threadId,
       lastAssistantMessage,
       hasSeenRunning: false,
+      userId,
+      title: event.topicName,
     });
-    const boundContext = await this.invocationContexts.bind(
-      invocationContext,
-      snapshot.id,
-      target.cwd,
-    );
-    if (!this.transport.register(boundContext, event.rootMessageId ?? event.messageId, "oauth")) {
-      this.pendingGroupMessageProcessorRelays.delete(snapshot.id);
+    // 话题已存在时立即登记（或刷新）绑定，后续追问才能复用；首次回复新建话题的情况
+    // 在完成回调拿到真实 threadId 后再登记。
+    if (threadId) {
+      await this.store.recordThreadConversation(processor.botId, {
+        agentId,
+        chatId: event.chatId,
+        threadId,
+        rootMessageId,
+        userId,
+        title: event.topicName,
+        now: new Date().toISOString(),
+      });
+    }
+    const boundContext = await this.invocationContexts.bind(invocationContext, agentId, target.cwd);
+    if (!this.transport.register(boundContext, rootMessageId, "oauth")) {
+      this.pendingGroupMessageProcessorRelays.delete(agentId);
       return;
     }
     await sendPromptToAgent({
       agentManager: this.agentManager,
       agentMessages: this.agentMessages,
       agentStorage: this.agentStorage,
-      agentId: snapshot.id,
+      agentId,
       prompt: target.initialPrompt,
       runOptions: { invocationAttribution: this.invocationAttribution(boundContext) },
       unarchive: true,
@@ -3869,6 +3919,16 @@ export class LarkChannelService {
     return agentId ? { agentId, previousMentionAt: null } : null;
   }
 
+  private async resolveReusableGroupMessageProcessorAgent(
+    existing: LarkChannelConversation | null,
+    bot: Pick<StoredLarkChannelBot, "id" | "config">,
+  ): Promise<string | null> {
+    if (!existing) return null;
+    const record = await this.agentStorage.get(existing.agentId);
+    if (!record || !hasLarkAgentBotBinding(record.labels ?? {}, bot)) return null;
+    return existing.agentId;
+  }
+
   private async relayToExistingAgent(input: RelayToExistingAgentInput): Promise<void> {
     await this.prepareRelay(input.agentId, async () => {
       // If the agent is still answering a previous question, queue this message
@@ -4910,6 +4970,7 @@ export class LarkChannelService {
           )
         : delivered;
     await this.transport.release(agent.id, relay.sourceMessageId);
+    await this.recordGroupMessageProcessorThread(relay, agent, sent);
     const completion = resolveLarkGroupTaskCompletion(result, Boolean(sent));
     await this.groupMessageProcessorTaskStore.markCompleted(
       relay.taskId,
@@ -4924,6 +4985,25 @@ export class LarkChannelService {
         agent.id,
         relay.createdWorkspaceId,
       );
+  }
+
+  private async recordGroupMessageProcessorThread(
+    relay: PendingGroupMessageProcessorRelay,
+    agent: ManagedAgent,
+    sent: SentLarkThreadMessage | null | undefined,
+  ): Promise<void> {
+    const resolvedThreadId = sent?.threadId ?? relay.threadId;
+    if (sent && relay.createThreadOnReply && resolvedThreadId) {
+      await this.store.recordThreadConversation(relay.botId, {
+        agentId: agent.id,
+        chatId: relay.chatId,
+        threadId: resolvedThreadId,
+        rootMessageId: relay.rootMessageId,
+        userId: relay.userId,
+        title: relay.title,
+        now: new Date().toISOString(),
+      });
+    }
   }
 
   private async autoArchiveGroupMessageProcessorAgent(

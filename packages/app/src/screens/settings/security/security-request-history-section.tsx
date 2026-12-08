@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-jsx-as-prop -- History rows bind selection and rule actions to their request identity. */
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -31,7 +32,7 @@ export interface SecurityRequestHistorySectionProps {
 
 function formatTimestamp(value: string): string {
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  return Number.isNaN(parsed.getTime()) ? value : formatSystemDateTime(parsed);
 }
 
 function HistoryCheckbox(props: {

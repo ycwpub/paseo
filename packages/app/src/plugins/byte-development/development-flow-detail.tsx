@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import {
@@ -41,7 +42,7 @@ interface DevelopmentStage {
 }
 
 function formatDate(value: string | null | undefined): string {
-  return value ? new Date(value).toLocaleString() : "—";
+  return value ? formatSystemDateTime(value) : "—";
 }
 
 function stageStatusLabel(status: DevelopmentStageCollaboration["status"]): string {

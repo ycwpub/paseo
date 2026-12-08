@@ -3,12 +3,15 @@ import type {
   LarkChannelTarget,
   LarkGroupMessageProcessor,
   LarkGroupMessageProcessorCreateInput,
+  LarkGroupMessageProcessorProcessingType,
   LarkPromptVariable,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import {
   DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
   DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
+  LARK_GROUP_PROCESSOR_BASH_RULE_ERROR,
+  hasLarkGroupProcessorBashCompatibleRules,
 } from "@getpaseo/protocol/messages";
 import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
@@ -42,6 +45,8 @@ export interface ProcessorForm extends ProcessorRuleFields {
   scanExcludeRecentMinutes: string;
   previousMessageCount: string;
   followingMessageCount: string;
+  processingType: LarkGroupMessageProcessorProcessingType;
+  bashScript: string;
   replyPrompt: string;
   includeCurrentMessage: boolean;
   includeInvocationContext: boolean;
@@ -64,6 +69,7 @@ export type TextFormField =
   | "scanExcludeRecentMinutes"
   | "previousMessageCount"
   | "followingMessageCount"
+  | "bashScript"
   | "replyPrompt"
   | "maxBotDialogueRounds"
   | "cwd"
@@ -115,6 +121,8 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     scanExcludeRecentMinutes: "10",
     previousMessageCount: "10",
     followingMessageCount: "10",
+    processingType: "ai",
+    bashScript: "",
     replyPrompt: DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
     includeCurrentMessage: true,
     includeInvocationContext: true,
@@ -146,6 +154,8 @@ function storedProcessorForm(
     scanExcludeRecentMinutes: String(processor.scan.excludeRecentMinutes),
     previousMessageCount: String(processor.context.previousMessageCount),
     followingMessageCount: String(processor.context.followingMessageCount),
+    processingType: processor.processingType ?? "ai",
+    bashScript: processor.bashScript ?? "",
     replyPrompt: processor.replyPrompt,
     includeCurrentMessage: processor.includeCurrentMessage ?? true,
     includeInvocationContext: processor.includeInvocationContext ?? true,
@@ -208,13 +218,23 @@ function buildTarget(input: {
 export function validateProcessorForm(
   form: ProcessorForm,
   projectMode: LarkProjectBindingMode,
+  supportsBash = true,
 ): {
   scan: LarkGroupMessageProcessorCreateInput["scan"];
   context: LarkGroupMessageProcessorCreateInput["context"];
 } {
   if (!form.name.trim()) throw new Error("请输入处理器名称");
   if (!form.botId) throw new Error("请选择飞书机器人");
-  if (!form.provider.trim()) throw new Error("请选择模型提供方");
+  if (form.processingType === "bash" && !supportsBash) {
+    throw new Error("更新宿主后可使用 Bash 处理");
+  }
+  validateProcessingFields(form);
+  if (!hasLarkGroupProcessorBashCompatibleRules(form)) {
+    throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
+  }
+  if (form.processingType !== "bash" && !form.provider.trim()) {
+    throw new Error("请选择模型提供方");
+  }
   if (projectMode === "existing" && !form.cwd.trim()) {
     throw new Error("请选择已有 Project");
   }
@@ -246,6 +266,10 @@ export function buildProcessorInput(input: {
   cwd: string;
   projectId: string | null;
 }): LarkGroupMessageProcessorCreateInput {
+  validateProcessingFields(input.form);
+  if (!hasLarkGroupProcessorBashCompatibleRules(input.form)) {
+    throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
+  }
   return {
     name: input.form.name.trim(),
     enabled: input.form.enabled,
@@ -256,6 +280,8 @@ export function buildProcessorInput(input: {
     },
     scan: input.scan,
     context: input.context,
+    processingType: input.form.processingType,
+    bashScript: input.form.bashScript,
     replyPrompt: input.form.replyPrompt,
     includeCurrentMessage: input.form.includeCurrentMessage,
     includeInvocationContext: input.form.includeInvocationContext,
@@ -274,6 +300,12 @@ export function buildProcessorInput(input: {
       projectId: input.projectId,
     }),
   };
+}
+
+function validateProcessingFields(form: ProcessorForm): void {
+  if (form.processingType === "bash" && !form.bashScript.trim()) {
+    throw new Error("请输入 Bash 脚本");
+  }
 }
 
 function processorRuleFields(

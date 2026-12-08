@@ -12,6 +12,7 @@ import {
 } from "@getpaseo/protocol/messages";
 
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import type { LarkBashResult } from "./lark-group-processor-bash.js";
 
 const STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -22,6 +23,7 @@ const PayloadSchema = z.object({
 type Payload = z.infer<typeof PayloadSchema>;
 
 export interface EnqueueLarkGroupMessageProcessorTaskInput {
+  processingType?: "ai" | "bash";
   processorId: string;
   processorName: string;
   botId: string;
@@ -78,7 +80,13 @@ export class LarkGroupMessageProcessorTaskStore {
   private loaded = false;
   private payload: Payload = { version: STORE_VERSION, tasks: [] };
 
-  constructor(paseoHome: string) {
+  constructor(
+    paseoHome: string,
+    private readonly writeFile: (
+      filePath: string,
+      content: string,
+    ) => Promise<void> = writePrivateFileAtomic,
+  ) {
     this.filePath = path.join(paseoHome, "channels", "lark-group-processor-tasks.json");
   }
 
@@ -131,14 +139,44 @@ export class LarkGroupMessageProcessorTaskStore {
     });
   }
 
-  async markRunning(taskId: string, now: string): Promise<LarkGroupMessageProcessorTask | null> {
+  async markRunning(
+    taskId: string,
+    now: string,
+    processingType?: "ai" | "bash",
+    isCurrent: () => boolean = () => true,
+  ): Promise<LarkGroupMessageProcessorTask | null> {
     return await this.operations.run(async () => {
+      if (this.get(taskId)?.status !== "pending" || !isCurrent()) return null;
       return await this.update(taskId, {
         status: "running",
         startedAt: now,
         completedAt: null,
         error: null,
         failureStage: null,
+        updatedAt: now,
+        ...(processingType ? { processingType, bashResult: undefined } : {}),
+      });
+    });
+  }
+
+  async completeBash(
+    taskId: string,
+    result: LarkBashResult,
+    now: string,
+    isCurrent: () => boolean,
+    failureStage: LarkGroupMessageProcessorTaskFailureStage = "processing",
+  ): Promise<LarkGroupMessageProcessorTask | null> {
+    return await this.operations.run(async () => {
+      if (this.get(taskId)?.status !== "running" || !isCurrent()) return null;
+      const failed = result.error !== null || result.exitCode !== 0;
+      return await this.update(taskId, {
+        status: failed ? "failed" : "completed",
+        processingType: "bash",
+        bashResult: { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode },
+        completedAt: now,
+        error:
+          result.error ?? (failed ? `Bash 执行失败（退出码 ${result.exitCode ?? "无"}）` : null),
+        failureStage: failed ? failureStage : null,
         updatedAt: now,
       });
     });
@@ -160,8 +198,10 @@ export class LarkGroupMessageProcessorTaskStore {
     now: string,
     error: string | null = null,
     failureStage: LarkGroupMessageProcessorTaskFailureStage | null = null,
+    isCurrent: () => boolean = () => true,
   ): Promise<LarkGroupMessageProcessorTask | null> {
     return await this.operations.run(async () => {
+      if (!isCurrent()) return null;
       return await this.update(taskId, {
         status,
         completedAt: now,
@@ -239,18 +279,34 @@ export class LarkGroupMessageProcessorTaskStore {
     });
   }
 
-  async pause(taskIds: readonly string[], now: string): Promise<string[]> {
+  async pause(
+    taskIds: readonly string[],
+    now: string,
+    cancelledBashTaskIds: readonly string[] = [],
+  ): Promise<string[]> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
       const requested = new Set(taskIds);
+      const cancelledBash = new Set(cancelledBashTaskIds);
       const pausedTaskIds: string[] = [];
       const tasks = this.payload.tasks.map((task) => {
-        if (!requested.has(task.id) || task.status !== "pending") return task;
+        if (
+          !requested.has(task.id) ||
+          (task.status !== "pending" &&
+            !(
+              task.processingType === "bash" &&
+              (task.status === "running" || cancelledBash.has(task.id))
+            ))
+        )
+          return task;
         pausedTaskIds.push(task.id);
         return LarkGroupMessageProcessorTaskSchema.parse({
           ...task,
           status: "paused",
           scheduledAt: null,
+          completedAt: null,
+          error: null,
+          failureStage: null,
           updatedAt: now,
         });
       });
@@ -288,6 +344,7 @@ export class LarkGroupMessageProcessorTaskStore {
           agentId: null,
           error: null,
           failureStage: null,
+          bashResult: undefined,
           updatedAt: now,
         });
       });
@@ -364,7 +421,7 @@ export class LarkGroupMessageProcessorTaskStore {
       .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
       .slice(-MAX_STORED_TASKS);
     const payload = PayloadSchema.parse({ version: STORE_VERSION, tasks: limited });
-    await writePrivateFileAtomic(this.filePath, JSON.stringify(payload, null, 2));
+    await this.writeFile(this.filePath, JSON.stringify(payload, null, 2));
     this.payload = payload;
     this.loaded = true;
   }

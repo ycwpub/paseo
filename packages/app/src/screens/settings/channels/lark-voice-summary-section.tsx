@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import type { LarkVoiceSummaryRecord } from "@getpaseo/protocol/channel/lark/voice-summary-rpc-schemas";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
@@ -39,7 +40,9 @@ function VoiceSummaryRow({ job, bordered, pending, refresh, cancel }: VoiceSumma
         {t(`${prefix}.turn`, { turnId: job.source.turnId })}
       </Text>
       <Text style={settingsStyles.rowHint}>
-        {t(`${prefix}.updatedAt`, { time: new Date(job.updatedAt).toLocaleString() })}
+        {t(`${prefix}.updatedAt`, {
+          time: formatSystemDateTime(job.updatedAt),
+        })}
       </Text>
       {job.replyMessageId ? (
         <Text style={settingsStyles.rowHint}>

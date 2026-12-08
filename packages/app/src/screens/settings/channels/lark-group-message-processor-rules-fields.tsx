@@ -5,6 +5,7 @@ import type {
   LarkDirectory,
   LarkDirectoryChat,
   LarkDirectoryUser,
+  LarkGroupMessageProcessorProcessingType,
   LarkSubstituteAudienceRuleGroup,
   LarkSubstituteMessageRule,
   LarkSubstituteTimeRange,
@@ -245,7 +246,7 @@ export function LarkGroupMessageProcessorRulesFields(props: RulesFieldsProps) {
   return (
     <View style={styles.section}>
       <Text style={settingsStyles.rowHint}>
-        仅处理机器人已加入群中的人工消息，不处理私聊或机器人消息。
+        仅处理机器人已加入群中符合消息来源和过滤规则的消息，不处理私聊或机器人自身消息。
       </Text>
       {AUDIENCE_FIELDS.map((copy) => (
         <AudienceListField key={copy.field} copy={copy} props={props} />
@@ -275,12 +276,16 @@ export function LarkGroupMessageProcessorRulesFields(props: RulesFieldsProps) {
   );
 }
 
-export function LarkGroupMessageProcessorPromptHelp() {
+export function LarkGroupMessageProcessorPromptHelp({
+  processingType = "ai",
+}: {
+  processingType?: LarkGroupMessageProcessorProcessingType;
+}) {
   return (
     <View style={styles.section}>
       <Text style={settingsStyles.rowHint}>
         {
-          "两种提示词均支持变量：{{message}} 是飞书原始 message 对象的 JSON；{{message_text}} 是归一化消息正文。"
+          "回答提示词和 Bash 脚本均支持变量：{{message}} 是飞书原始 message 对象的 JSON；{{message_text}} 是归一化消息正文。"
         }
       </Text>
       <Text style={settingsStyles.rowHint}>
@@ -288,6 +293,27 @@ export function LarkGroupMessageProcessorPromptHelp() {
           "其他内置变量：{{chat_id}}、{{chat_name}}、{{message_id}}、{{message_time}}、{{sender_open_id}}、{{sender_name}}、{{context}}、{{processor_name}}。"
         }
       </Text>
+      {processingType === "bash" ? (
+        <>
+          <Text style={settingsStyles.rowHint}>
+            Bash 处理仅支持可直接执行的匹配规则。AI 消息规则、问题语义规则和 AI
+            群分类须改为正则、Python 或明确的群范围后才能保存。
+          </Text>
+          <Text style={settingsStyles.rowHint}>
+            占位符不要额外包裹单引号或双引号，也不要用于命令名；宿主将其替换为完整的 Bash
+            字符串字面量。未知变量或数据缺失会使任务失败。
+          </Text>
+          <Text style={settingsStyles.rowHint}>
+            {
+              "使用 name={{变量名}} 普通字符串赋值；含占位符的脚本不支持 declare、typeset、local、readonly、let 或算术写法。"
+            }
+          </Text>
+          <Text style={settingsStyles.rowHint}>
+            stdout/stderr
+            仅记录到任务，不会自动发送到群。需要回复时由脚本显式发送；业务失败应返回非零退出码。
+          </Text>
+        </>
+      ) : null}
       <Text style={settingsStyles.rowHint}>
         {
           "Project 变量支持原始名称和 snake_case 别名，例如 service.owner 可写为 {{service.owner}} 或 {{service_owner}}。内置变量优先。"

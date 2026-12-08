@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Trash2 } from "lucide-react-native";
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
@@ -335,9 +336,9 @@ function LocalRelayHistoryRow({
 }
 
 function formatHistoryTime(record: LocalRelayHistoryRecord, t: TFunction): string {
-  const connectedAt = new Date(record.connectedAt).toLocaleString();
+  const connectedAt = formatSystemDateTime(record.connectedAt);
   const disconnectedAt = record.disconnectedAt
-    ? new Date(record.disconnectedAt).toLocaleString()
+    ? formatSystemDateTime(record.disconnectedAt)
     : t("settings.host.relay.management.stillConnected");
   return `${connectedAt} → ${disconnectedAt}`;
 }

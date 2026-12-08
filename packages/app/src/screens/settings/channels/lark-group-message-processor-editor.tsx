@@ -44,6 +44,7 @@ import {
   type BooleanFormField,
   type TextFormField,
   type ProcessorRuleFields,
+  type ProcessorForm,
 } from "./lark-group-message-processor-form-model";
 import {
   LarkGroupMessageProcessorRulesFields,
@@ -53,6 +54,7 @@ import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
+import { LarkGroupMessageProcessorProcessingFields } from "./lark-group-message-processor-processing-fields";
 
 const sourceKindOptions: {
   value: LarkGroupMessageProcessorSenderKind;
@@ -202,6 +204,7 @@ export function LarkGroupMessageProcessorEditor({
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
+  const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
   const teams = useTeams(serverId, { enabled: supportsTeams });
   const providerSnapshot = useProvidersSnapshot(serverId);
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
@@ -270,6 +273,21 @@ export function LarkGroupMessageProcessorEditor({
   const updateText = useCallback((field: TextFormField, value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
   }, []);
+  const updateProcessingType = useCallback(
+    (processingType: ProcessorForm["processingType"]) => {
+      if (processingType === "bash" && !supportsBash) return;
+      setForm((current) => ({ ...current, processingType }));
+    },
+    [supportsBash],
+  );
+  const updateReplyPrompt = useCallback(
+    (value: string) => updateText("replyPrompt", value),
+    [updateText],
+  );
+  const updateBashScript = useCallback(
+    (value: string) => updateText("bashScript", value),
+    [updateText],
+  );
   const updateBoolean = useCallback((field: BooleanFormField, value: boolean) => {
     setForm((current) => ({ ...current, [field]: value }));
   }, []);
@@ -347,7 +365,7 @@ export function LarkGroupMessageProcessorEditor({
       if (senderIds.some((id) => id.length > 200)) {
         throw new Error("发送人 ID 长度不能超过 200 个字符");
       }
-      const validated = validateProcessorForm(form, projectMode);
+      const validated = validateProcessorForm(form, projectMode, supportsBash);
       const selectedProjectId =
         findLarkProjectIdByCwd(projects, serverId, form.cwd) ??
         (processor?.target.cwd === form.cwd ? (processor.target.projectId ?? null) : null);
@@ -409,6 +427,7 @@ export function LarkGroupMessageProcessorEditor({
     sourceKinds,
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
+    supportsBash,
     upsertProject,
   ]);
   const savePressed = useCallback(() => void save(), [save]);
@@ -431,47 +450,59 @@ export function LarkGroupMessageProcessorEditor({
         <Text style={settingsStyles.rowHint}>
           请先将该机器人手动加入群。处理器只监听并扫描机器人已加入的群。
         </Text>
-        <SelectField
-          label="模型提供方"
-          value={form.provider || null}
-          selectedDisplay={optionDisplay(providerOptions, form.provider || null)}
-          options={providerOptions}
-          onChange={updateProvider}
-          placeholder="选择模型提供方"
-          emptyText="暂无可用模型提供方"
-          searchable
+        <LarkGroupMessageProcessorProcessingFields
+          form={form}
+          supportsBash={supportsBash}
+          disabled={processors.isMutating}
+          onTypeChange={updateProcessingType}
+          onReplyPromptChange={updateReplyPrompt}
+          onBashScriptChange={updateBashScript}
         />
-        <SelectField
-          label="模型（可选）"
-          value={form.model || null}
-          selectedDisplay={optionDisplay(modelOptions, form.model || null)}
-          options={modelOptions}
-          onChange={updateModel}
-          placeholder="选择模型"
-          emptyText="该提供方暂无模型"
-          disabled={!form.provider}
-          searchable
-        />
-        <LarkAgentSettingsFields
-          providerEntry={selectedProvider}
-          model={form.model || null}
-          modeId={form.modeId}
-          thinkingOptionId={form.thinkingOptionId}
-          autoArchiveAgent={form.autoArchiveAgent}
-          onModeChange={updateModeId}
-          onThinkingChange={updateThinkingOptionId}
-          onAutoArchiveChange={updateAutoArchiveAgent}
-        />
-        <SelectField
-          label="助手或团队"
-          value={form.targetSelection}
-          selectedDisplay={optionDisplay(targetOptions, form.targetSelection)}
-          options={targetOptions}
-          onChange={updateTargetSelection}
-          placeholder="选择助手或团队"
-          emptyText="暂无助手或团队"
-          searchable
-        />
+        {form.processingType === "ai" ? (
+          <>
+            <SelectField
+              label="模型提供方"
+              value={form.provider || null}
+              selectedDisplay={optionDisplay(providerOptions, form.provider || null)}
+              options={providerOptions}
+              onChange={updateProvider}
+              placeholder="选择模型提供方"
+              emptyText="暂无可用模型提供方"
+              searchable
+            />
+            <SelectField
+              label="模型（可选）"
+              value={form.model || null}
+              selectedDisplay={optionDisplay(modelOptions, form.model || null)}
+              options={modelOptions}
+              onChange={updateModel}
+              placeholder="选择模型"
+              emptyText="该提供方暂无模型"
+              disabled={!form.provider}
+              searchable
+            />
+            <LarkAgentSettingsFields
+              providerEntry={selectedProvider}
+              model={form.model || null}
+              modeId={form.modeId}
+              thinkingOptionId={form.thinkingOptionId}
+              autoArchiveAgent={form.autoArchiveAgent}
+              onModeChange={updateModeId}
+              onThinkingChange={updateThinkingOptionId}
+              onAutoArchiveChange={updateAutoArchiveAgent}
+            />
+            <SelectField
+              label="助手或团队"
+              value={form.targetSelection}
+              selectedDisplay={optionDisplay(targetOptions, form.targetSelection)}
+              options={targetOptions}
+              onChange={updateTargetSelection}
+              placeholder="选择助手或团队"
+              emptyText="暂无助手或团队"
+              searchable
+            />
+          </>
+        ) : null}
         <LarkProjectBindingFields
           mode={projectMode}
           cwd={form.cwd}
@@ -578,13 +609,6 @@ export function LarkGroupMessageProcessorEditor({
           onChange={updateRules}
         />
         <ProcessorTextField
-          label="回答提示词"
-          field="replyPrompt"
-          value={form.replyPrompt}
-          update={updateText}
-          multiline
-        />
-        <ProcessorTextField
           label="机器人最大对话轮次"
           hint="本机器人每次自动回复计一轮，达到上限后停止；新真人消息可开启新对话。"
           field="maxBotDialogueRounds"
@@ -597,10 +621,16 @@ export function LarkGroupMessageProcessorEditor({
           settings={form}
           onChange={updatePromptSettings}
           disabled={processors.isMutating}
+          showPromptInputs={form.processingType === "ai"}
         />
-        <LarkGroupMessageProcessorPromptHelp />
+        <LarkGroupMessageProcessorPromptHelp processingType={form.processingType} />
         {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
-        <Button variant="default" loading={processors.isMutating} onPress={savePressed}>
+        <Button
+          variant="default"
+          loading={processors.isMutating}
+          disabled={form.processingType === "bash" && !supportsBash}
+          onPress={savePressed}
+        >
           {processor ? "保存修改" : "创建群消息处理器"}
         </Button>
       </View>

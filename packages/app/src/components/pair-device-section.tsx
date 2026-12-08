@@ -1,4 +1,5 @@
 import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { useTranslation } from "react-i18next";
 import { ActivityIndicator, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
@@ -621,7 +622,7 @@ function formatClientAccessDateTime(value: string | null): string | null {
   if (!value) return null;
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return null;
-  return date.toLocaleString();
+  return formatSystemDateTime(date);
 }
 
 function pairingViewStatesEqual(left: PairingViewState, right: PairingViewState): boolean {

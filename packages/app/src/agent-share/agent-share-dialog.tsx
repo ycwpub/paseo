@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import * as Clipboard from "expo-clipboard";
@@ -201,9 +202,7 @@ export function AgentShareControl({ serverId, agentId }: { serverId: string; age
               ) : (
                 <Text style={styles.hint}>图片已生成，可直接复制到剪切板后粘贴。</Text>
               )}
-              <Text style={styles.hint}>
-                创建时间：{new Date(share.createdAt).toLocaleString()}
-              </Text>
+              <Text style={styles.hint}>创建时间：{formatSystemDateTime(share.createdAt)}</Text>
               <View style={styles.actions}>
                 {shareMode === "link" ? (
                   <>

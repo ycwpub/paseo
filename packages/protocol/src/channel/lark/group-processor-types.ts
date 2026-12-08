@@ -105,7 +105,47 @@ export type LarkGroupMessageProcessorContext = z.infer<
   typeof LarkGroupMessageProcessorContextSchema
 >;
 
-export const LarkGroupMessageProcessorSchema = z.object({
+export const LarkGroupMessageProcessorProcessingTypeSchema = z.enum(["ai", "bash"]);
+export type LarkGroupMessageProcessorProcessingType = z.infer<
+  typeof LarkGroupMessageProcessorProcessingTypeSchema
+>;
+
+function hasBashScript(value: {
+  processingType?: LarkGroupMessageProcessorProcessingType;
+  bashScript?: string;
+}): boolean {
+  return value.processingType !== "bash" || Boolean(value.bashScript?.trim());
+}
+
+const bashScriptRequired = { message: "请输入 Bash 脚本", path: ["bashScript"] };
+
+export const LARK_GROUP_PROCESSOR_BASH_RULE_ERROR =
+  "Bash 处理不支持 AI 消息规则、问题语义规则或 AI 群分类；请改用正则、Python 或明确的群范围";
+
+export function hasLarkGroupProcessorBashCompatibleRules(value: {
+  processingType?: string;
+  messageAllowlist?: readonly { type: string }[];
+  messageDenylist?: readonly { type: string }[];
+  questionAllowlist?: readonly unknown[];
+  questionDenylist?: readonly unknown[];
+  audienceAllowRuleGroups?: readonly { conversationRules: readonly { type: string }[] }[];
+  audienceDenyRuleGroups?: readonly { conversationRules: readonly { type: string }[] }[];
+}): boolean {
+  if (value.processingType !== "bash") return true;
+  return (
+    ![...(value.messageAllowlist ?? []), ...(value.messageDenylist ?? [])].some(
+      (rule) => rule.type === "ai",
+    ) &&
+    !(value.questionAllowlist?.length || value.questionDenylist?.length) &&
+    ![...(value.audienceAllowRuleGroups ?? []), ...(value.audienceDenyRuleGroups ?? [])].some(
+      (group) => group.conversationRules.some((rule) => rule.type === "group_ai_category"),
+    )
+  );
+}
+
+const bashRulesRequired = { message: LARK_GROUP_PROCESSOR_BASH_RULE_ERROR };
+
+const LarkGroupMessageProcessorObjectSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
@@ -133,6 +173,9 @@ export const LarkGroupMessageProcessorSchema = z.object({
   questionAllowlist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
   questionDenylist: z.array(LarkSubstituteQuestionRuleSchema).max(200).optional(),
   activeTimeRanges: z.array(ProcessorTimeRangeSchema).max(32).optional(),
+  // Missing on older processors, which continue to use AI.
+  processingType: LarkGroupMessageProcessorProcessingTypeSchema.optional(),
+  bashScript: z.string().optional(),
   replyPrompt: z.string().max(20_000).default(DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT),
   ...LarkPromptSettingsShape,
   // Optional for older callers and persisted processors; runtime consumers fall back to ten rounds.
@@ -146,13 +189,20 @@ export const LarkGroupMessageProcessorSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
 });
+export const LarkGroupMessageProcessorSchema = LarkGroupMessageProcessorObjectSchema.refine(
+  hasBashScript,
+  bashScriptRequired,
+).refine(hasLarkGroupProcessorBashCompatibleRules, bashRulesRequired);
 export type LarkGroupMessageProcessor = z.infer<typeof LarkGroupMessageProcessorSchema>;
 
-export const LarkGroupMessageProcessorCreateInputSchema = LarkGroupMessageProcessorSchema.omit({
-  id: true,
-  createdAt: true,
-  updatedAt: true,
-});
+export const LarkGroupMessageProcessorCreateInputSchema =
+  LarkGroupMessageProcessorObjectSchema.omit({
+    id: true,
+    createdAt: true,
+    updatedAt: true,
+  })
+    .refine(hasBashScript, bashScriptRequired)
+    .refine(hasLarkGroupProcessorBashCompatibleRules, bashRulesRequired);
 export type LarkGroupMessageProcessorCreateInput = z.infer<
   typeof LarkGroupMessageProcessorCreateInputSchema
 >;
@@ -191,6 +241,15 @@ export type LarkGroupMessageProcessorTaskFailureStage = z.infer<
   typeof LarkGroupMessageProcessorTaskFailureStageSchema
 >;
 
+export const LarkGroupMessageProcessorBashResultSchema = z.object({
+  stdout: z.string(),
+  stderr: z.string(),
+  exitCode: z.number().int().nullable(),
+});
+export type LarkGroupMessageProcessorBashResult = z.infer<
+  typeof LarkGroupMessageProcessorBashResultSchema
+>;
+
 export const LarkGroupMessageProcessorTaskSchema = z.object({
   id: z.string().min(1),
   processorId: z.string().min(1),
@@ -198,6 +257,8 @@ export const LarkGroupMessageProcessorTaskSchema = z.object({
   botId: z.string().min(1),
   botAppId: z.string().min(1).optional(),
   source: LarkGroupMessageProcessorTaskSourceSchema,
+  processingType: LarkGroupMessageProcessorProcessingTypeSchema.optional(),
+  bashResult: LarkGroupMessageProcessorBashResultSchema.optional(),
   chatId: z.string().min(1),
   chatName: z.string().nullable(),
   messageId: z.string().min(1),

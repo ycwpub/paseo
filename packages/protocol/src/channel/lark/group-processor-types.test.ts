@@ -8,6 +8,32 @@ import * as groupProcessor from "./group-processor-types.js";
 import * as messages from "../../messages.js";
 
 describe("Lark group message processor types", () => {
+  test.each([
+    { messageAllowlist: [{ id: "a", type: "ai", description: "支付问题" }] },
+    { messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }] },
+    { questionDenylist: [{ id: "q", description: "私人问题" }] },
+    {
+      audienceAllowRuleGroups: [
+        {
+          id: "g",
+          conversationRules: [{ id: "c", type: "group_ai_category", description: "研发群" }],
+          userRules: [{ id: "u", type: "all_users" }],
+        },
+      ],
+    },
+  ])("rejects unexecutable AI rules in Bash: %j", (rules) => {
+    expect(() =>
+      LarkGroupMessageProcessorCreateInputSchema.parse({
+        name: "Bash",
+        enabled: true,
+        botId: "bot",
+        processingType: "bash",
+        bashScript: "true",
+        target: { kind: "workspace", cwd: "/tmp", workspaceId: null },
+        ...rules,
+      }),
+    ).toThrow("Bash 处理");
+  });
   test("applies realtime, scan, context, and archive defaults", () => {
     const processor = LarkGroupMessageProcessorCreateInputSchema.parse({
       name: "研发群自动答疑",
@@ -144,6 +170,32 @@ describe.each([
     { ...legacy, id: "processor", createdAt: "2026-12-04", updatedAt: "2026-12-04" },
   ],
 ])("group processor %s defaults and limits", (_name, schema, input) => {
+  test("keeps legacy processing type optional and leaves the reply prompt unchanged", () => {
+    const parsed = schema.parse(input);
+    expect(parsed.processingType ?? "ai").toBe("ai");
+    expect(parsed).not.toHaveProperty("processingType");
+    expect(parsed.replyPrompt).toBe(input.replyPrompt);
+  });
+
+  test("round trips Bash scripts without trimming or requiring AI configuration", () => {
+    const bashScript = "  message={{message}}\nprintf '%s\\n' \"$message\"\n";
+    expect(
+      schema.parse(JSON.parse(JSON.stringify({ ...input, processingType: "bash", bashScript }))),
+    ).toMatchObject({ processingType: "bash", bashScript });
+  });
+
+  test.each([undefined, "", " \t\n"])("rejects empty Bash script %j", (bashScript) => {
+    const result = schema.safeParse({ ...input, processingType: "bash", bashScript });
+    expect(result.success).toBe(false);
+    if (result.success) throw new Error("empty Bash script accepted");
+    expect(result.error.issues[0]?.path).toEqual(["bashScript"]);
+  });
+
+  test("accepts AI with an empty Bash draft and rejects unknown processing types", () => {
+    expect(schema.safeParse({ ...input, processingType: "ai", bashScript: "" }).success).toBe(true);
+    expect(schema.safeParse({ ...input, processingType: "python" }).success).toBe(false);
+  });
+
   test("retains extracted inputs in whitelist and blacklist configurations", () => {
     const rule = {
       id: "field",
@@ -194,6 +246,57 @@ describe.each([
 
   test.each(["", "自定义回答", "  保留格式\n"])("preserves custom reply prompt %j", (prompt) => {
     expect(schema.parse({ ...input, replyPrompt: prompt }).replyPrompt).toBe(prompt);
+  });
+});
+
+describe("group processor task processing results", () => {
+  const task = {
+    id: "task",
+    processorId: "processor",
+    processorName: "processor",
+    botId: "bot",
+    source: "listener",
+    chatId: "chat",
+    chatName: null,
+    messageId: "message",
+    senderOpenId: null,
+    senderName: null,
+    content: "message",
+    status: "completed",
+    scheduledAt: null,
+    startedAt: null,
+    completedAt: null,
+    agentId: null,
+    error: null,
+    failureStage: null,
+    createdAt: "2026-12-09",
+    updatedAt: "2026-12-09",
+  };
+
+  test("keeps legacy tasks valid without processing fields", () => {
+    const parsed = groupProcessor.LarkGroupMessageProcessorTaskSchema.parse(task);
+    expect(parsed).not.toHaveProperty("processingType");
+    expect(parsed).not.toHaveProperty("bashResult");
+  });
+
+  test.each([0, 7, null])("retains stored Bash output and exit code %j", (exitCode) => {
+    const result = { stdout: " output\n", stderr: " error\n", exitCode };
+    expect(
+      groupProcessor.LarkGroupMessageProcessorTaskSchema.parse({
+        ...task,
+        processingType: "bash",
+        bashResult: result,
+      }),
+    ).toMatchObject({ processingType: "bash", bashResult: result });
+  });
+
+  test.each([undefined, "0", 1.5])("rejects invalid exit code %j", (exitCode) => {
+    expect(
+      groupProcessor.LarkGroupMessageProcessorTaskSchema.safeParse({
+        ...task,
+        bashResult: { stdout: "", stderr: "", exitCode },
+      }).success,
+    ).toBe(false);
   });
 });
 

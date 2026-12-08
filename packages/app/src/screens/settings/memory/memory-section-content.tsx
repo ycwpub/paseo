@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -30,10 +31,10 @@ interface MemorySectionContentProps {
 function extractionStatus(memory: PaseoMemoryState): string {
   const parts = [`${memory.stats.pendingExtractions} 个待处理提取任务`];
   if (memory.stats.lastExtractedAt) {
-    parts.push(`最近学习 ${new Date(memory.stats.lastExtractedAt).toLocaleString()}`);
+    parts.push(`最近学习 ${formatSystemDateTime(memory.stats.lastExtractedAt)}`);
   }
   if (memory.stats.lastConsolidatedAt) {
-    parts.push(`最近整理 ${new Date(memory.stats.lastConsolidatedAt).toLocaleString()}`);
+    parts.push(`最近整理 ${formatSystemDateTime(memory.stats.lastConsolidatedAt)}`);
   }
   return parts.join(" · ");
 }

@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-08 时间显示跟随系统时制
+
+`utils/system-clock.ts` 统一聊天、操作记录、渠道（含回答评估）、工作流、
+请求历史和插件页面的时间显示，时制不再由应用翻译语言决定。桌面通过
+`features/system-clock.ts` 读取系统区域及 macOS 的 12/24 小时覆盖设置，
+preload 首次读取后缓存，窗口重新获得焦点后刷新；移动端使用
+expo-localization 的原生 `uses24hourClock`。浏览器和旧版桌面桥接回退至 Intl。
+24 小时制午夜显示 `00:00`，系统切换为 12 小时制时保留对应时段标记；
+格式化缓存包含当前偏好，避免设置变化后继续使用旧时制。
+
 ## 2026-12-08 botmux capabilities 合并
 
 将 `feat/botmux-capabilities-20261202` 的单一提交合并进 `feature_paseo`，冲突一律以
@@ -797,6 +807,18 @@ for platform support, settings, and limits.
 
 ### Lark Agent settings, automatic reply limits and original messages
 
+群消息处理器支持 AI / Bash 类型，旧配置缺省按 AI 执行。Bash 在所选 Project 目录执行，
+保存脚本原文，变量在执行前替换为完整 Bash 字符串字面量，不二次展开。
+按最终退出码判定结果，空输出且退出码 0 仍成功；任务保存 stdout、stderr、退出码，
+不自动向群回复。执行限 60 秒、每个输出流限 1 MiB，结束与取消时回收所拥有的进程组。
+修改、停用、删除处理器、暂停/删除任务和服务停止均取消 Bash，准备与落盘步骤拒绝迟到结果。
+类型切换保留 AI/Bash 草稿；自定义提取变量为公共字段，Bash 隐藏模型、助手和提示词专有配置。
+旧宿主通过 `larkGroupMessageProcessorBash` 能力门控提示升级并禁止 Bash 保存。
+独立执行器和任务生命周期位于 `lark-group-processor-bash.ts`、
+`lark-group-processor-bash-task.ts`；共享服务只接线，任务存储持久化结果并复核当前状态。
+真实 Bash/任务文件、服务入口与 Chromium 定向验证见
+[群消息自动处理](product-extensions/lark-group-message-processors.md)。
+
 替身与群消息监听共用 `lark-agent-settings-fields.tsx` 的权限级别、智能等级下拉框
 和任务完成后自动归档开关。选项通过 `lark-agent-options.ts` 与机器人编辑页共用，
 两个表单模型加载并保存 target 的 `modeId` / `thinkingOptionId`。切 Provider
@@ -811,7 +833,7 @@ for platform support, settings, and limits.
 默认提示词禁止隐私泄露和代替用户作出承诺，保留用户编辑内容；两个任务列表均可展开
 完整正文并选择复制。计数为 daemon 内存状态，24 小时无活动后过期，重启后重置。
 群消息处理任务列表与替身任务列表复用 `lark-task-selection.tsx`，支持逐项选择、
-全选和取消全选；批量暂停仅处理待执行任务，批量重试仅处理失败任务，批量删除需确认。
+全选和取消全选；批量暂停处理待执行任务和运行中的 Bash 任务，批量重试仅处理失败任务，批量删除需确认。
 任务刷新后移除失效选择，操作成功清空选择，失败保留选择并展示错误。
 
 接线点：`lark-substitute-bot-loop-guard.ts`、`lark-channel-service.ts`、两个协议和表单模型、

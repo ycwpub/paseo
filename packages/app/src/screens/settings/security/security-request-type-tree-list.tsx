@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Tree rows bind expand and rule actions to node identities. */
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { SecurityRequestType, SecurityRequestTypeSummary } from "@getpaseo/protocol/messages";
@@ -31,7 +32,7 @@ export interface SecurityRequestTypeTreeListProps {
 
 function formatTimestamp(value: string): string {
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  return Number.isNaN(parsed.getTime()) ? value : formatSystemDateTime(parsed);
 }
 
 function RequestResult({ allowed }: { allowed: boolean }) {

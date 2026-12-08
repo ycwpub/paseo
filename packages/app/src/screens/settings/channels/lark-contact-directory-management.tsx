@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StyleSheet } from "react-native-unistyles";
@@ -26,7 +27,7 @@ export interface LarkContactDirectoryWriteInput {
 export function formatLarkContactFirstMessageTime(value: string | null | undefined): string {
   if (!value) return "暂无";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatSystemDateTime(date);
 }
 
 export function getLarkContactTitle(user: LarkDirectoryUser): string {

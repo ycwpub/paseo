@@ -37,6 +37,113 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test("Bash rejects semantic rules instead of silently ignoring them", () => {
+    const form = { ...validForm(), processingType: "bash" as const, bashScript: "true" };
+    form.messageDenylist = [{ id: "d", type: "ai", description: "私人问题" }];
+    expect(() => saveForm(form)).toThrow("Bash 处理不支持");
+    form.messageDenylist = [{ id: "d", type: "regex", pattern: "私人" }];
+    expect(saveForm(form).messageDenylist).toEqual(form.messageDenylist);
+  });
+  test("defaults new and legacy processors to AI without discarding the reply prompt", () => {
+    const processor = storedProcessor();
+    delete processor.processingType;
+    for (const stored of [null, processor]) {
+      expect(formFromProcessor(stored, [])).toMatchObject({ processingType: "ai", bashScript: "" });
+    }
+    expect(formFromProcessor(processor, []).replyPrompt).toBe(processor.replyPrompt);
+  });
+
+  test("saves and reopens Bash without provider or model and preserves both drafts", () => {
+    const bashScript = "  message={{message}}\nprintf '%s\\n' \"$message\"\n";
+    const form = {
+      ...validForm(),
+      processingType: "bash" as const,
+      provider: "",
+      model: "",
+      bashScript,
+      replyPrompt: "  AI draft\n",
+    };
+    const saved = saveForm(form);
+    expect(saved).toMatchObject({
+      processingType: "bash",
+      bashScript,
+      replyPrompt: form.replyPrompt,
+      target: {
+        kind: "workspace",
+        provider: null,
+        model: null,
+        cwd: "/repo",
+        projectId: "project",
+      },
+    });
+    const reopened = formFromProcessor({ ...storedProcessor(), ...saved }, []);
+    expect(reopened).toMatchObject({
+      processingType: "bash",
+      bashScript,
+      replyPrompt: form.replyPrompt,
+    });
+    const aiDraft = { ...reopened, processingType: "ai" as const, provider: "codex" };
+    expect(saveForm(aiDraft)).toMatchObject({
+      processingType: "ai",
+      bashScript,
+      replyPrompt: form.replyPrompt,
+    });
+    expect(saveForm({ ...aiDraft, processingType: "bash" })).toMatchObject({
+      processingType: "bash",
+      bashScript,
+    });
+  });
+
+  test.each(["", " \t\n"])(
+    "rejects empty Bash script %j before Project creation and on save",
+    (bashScript) => {
+      const form = { ...validForm(), processingType: "bash" as const, bashScript };
+      expect(() => validateProcessorForm(form, "create")).toThrow("请输入 Bash 脚本");
+      expect(() =>
+        buildProcessorInput({
+          form,
+          ...validateProcessorForm(validForm(), "create"),
+          cwd: "/repo",
+          projectId: null,
+        }),
+      ).toThrow("请输入 Bash 脚本");
+    },
+  );
+
+  test("blocks Bash saves on old hosts while allowing AI and requiring its provider", () => {
+    const form = { ...validForm(), processingType: "bash" as const, bashScript: "true" };
+    expect(() => validateProcessorForm(form, "create", false)).toThrow("更新宿主");
+    expect(() => validateProcessorForm(form, "create", true)).not.toThrow();
+    expect(() => validateProcessorForm(validForm(), "create", false)).not.toThrow();
+    expect(() => validateProcessorForm({ ...validForm(), provider: "" }, "create")).toThrow(
+      "请选择模型提供方",
+    );
+  });
+
+  test("keeps Project, rules, dialogue rounds, and custom extraction common to Bash", () => {
+    const form: ProcessorForm = {
+      ...validForm(),
+      processingType: "bash",
+      bashScript: "printf '%s\\n' {{order_id}}",
+      provider: "",
+      maxBotDialogueRounds: "3",
+      messageAllowlist: [{ id: "rule", type: "regex", pattern: "^order" }],
+      promptVariables: [{ name: "order_id", type: "regex", pattern: "order=(\\w+)" }],
+    };
+    expect(saveForm(form)).toMatchObject({
+      maxBotDialogueRounds: 3,
+      messageAllowlist: form.messageAllowlist,
+      promptVariables: form.promptVariables,
+      target: { cwd: "/repo", projectId: "project" },
+    });
+    expect(() => validateProcessorForm({ ...form, cwd: "" }, "existing")).toThrow(
+      "请选择已有 Project",
+    );
+    expect(() => validateProcessorForm({ ...form, maxBotDialogueRounds: "0" }, "create")).toThrow(
+      "机器人最大对话轮次",
+    );
+  });
+
   test.each([
     [{ name: "context", type: "regex", pattern: "(.*)" }],
     [

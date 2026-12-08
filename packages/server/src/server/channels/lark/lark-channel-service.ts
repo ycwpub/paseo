@@ -154,6 +154,11 @@ import { archiveAgentCommand } from "../../agent/lifecycle-command.js";
 import { LarkGroupMessageProcessorStore } from "./lark-group-message-processor-store.js";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 import {
+  executeLarkGroupProcessorBashTask,
+  getLarkGroupProcessorTemplate,
+  LarkGroupProcessorBashExecutions,
+} from "./lark-group-processor-bash-task.js";
+import {
   larkGroupTaskResultPrompt,
   readLarkGroupTaskResult,
   resolveLarkGroupTaskCompletion,
@@ -760,6 +765,7 @@ export class LarkChannelService {
   >();
   private readonly groupMessageProcessorScans = new Map<string, Promise<void>>();
   private readonly groupMessageProcessorExecutions = new Map<string, Promise<void>>();
+  private readonly groupProcessorBashExecutions = new LarkGroupProcessorBashExecutions();
   private readonly scheduledGroupMessageProcessorTasks = new Map<
     string,
     ReturnType<typeof setTimeout>
@@ -1284,6 +1290,8 @@ export class LarkChannelService {
   }
 
   async start(): Promise<void> {
+    this.voiceStopped = false;
+    this.groupProcessorBashExecutions.start();
     await this.initialize();
     this.reminderService?.start();
     this.reconnectEventCutoff ??= Date.now() - RECONNECT_EVENT_GRACE_MS;
@@ -1313,6 +1321,12 @@ export class LarkChannelService {
 
   async stop(): Promise<void> {
     this.voiceStopped = true;
+    const cancelledBashTasks = this.groupProcessorBashExecutions.stop();
+    await this.groupMessageProcessorTaskStore.pause(
+      cancelledBashTasks,
+      new Date().toISOString(),
+      cancelledBashTasks,
+    );
     const errors: unknown[] = [];
     const closeOwned = (close: () => void) => {
       try {
@@ -1390,11 +1404,7 @@ export class LarkChannelService {
     await this.substituteModeStore.deleteByBotId(botId);
     for (const processor of this.listGroupMessageProcessors()) {
       if (processor.botId !== botId) continue;
-      await this.groupMessageProcessorStore.delete(processor.id);
-      await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
-        processor.id,
-        new Date().toISOString(),
-      );
+      await this.deleteGroupMessageProcessor(processor.id);
     }
     this.emitSubstituteModesChanged();
     this.emitGroupMessageProcessorsChanged();
@@ -1640,51 +1650,69 @@ export class LarkChannelService {
     if (!this.store.getBot(input.botId)) throw new Error("飞书机器人不存在");
     const previous = this.groupMessageProcessorStore.get(processorId);
     if (!previous) throw new Error("群消息处理器不存在");
-    await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+    return await this.groupProcessorBashExecutions.mutate(
       processorId,
-      new Date().toISOString(),
+      this.groupMessageProcessorTaskStore,
+      async () => {
+        await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+          processorId,
+          new Date().toISOString(),
+        );
+        this.clearScheduledGroupMessageProcessorTasks(processorId);
+        const processor = await this.groupMessageProcessorStore.update(
+          processorId,
+          input,
+          new Date().toISOString(),
+        );
+        if (!processor) throw new Error("群消息处理器不存在");
+        this.emitGroupMessageProcessorsChanged();
+        return processor;
+      },
     );
-    this.clearScheduledGroupMessageProcessorTasks(processorId);
-    const processor = await this.groupMessageProcessorStore.update(
-      processorId,
-      input,
-      new Date().toISOString(),
-    );
-    if (!processor) throw new Error("群消息处理器不存在");
-    this.emitGroupMessageProcessorsChanged();
-    return processor;
   }
 
   async setGroupMessageProcessorEnabled(
     processorId: string,
     enabled: boolean,
   ): Promise<LarkGroupMessageProcessor> {
-    if (!enabled) {
-      await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
-        processorId,
-        new Date().toISOString(),
-      );
-      this.clearScheduledGroupMessageProcessorTasks(processorId);
-    }
-    const processor = await this.groupMessageProcessorStore.setEnabled(
+    return await this.groupProcessorBashExecutions.mutate(
       processorId,
-      enabled,
-      new Date().toISOString(),
+      this.groupMessageProcessorTaskStore,
+      async () => {
+        if (!enabled) {
+          await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+            processorId,
+            new Date().toISOString(),
+          );
+          this.clearScheduledGroupMessageProcessorTasks(processorId);
+        }
+        const processor = await this.groupMessageProcessorStore.setEnabled(
+          processorId,
+          enabled,
+          new Date().toISOString(),
+        );
+        if (!processor) throw new Error("群消息处理器不存在");
+        this.emitGroupMessageProcessorsChanged();
+        return processor;
+      },
     );
-    if (!processor) throw new Error("群消息处理器不存在");
-    this.emitGroupMessageProcessorsChanged();
-    return processor;
   }
 
   async deleteGroupMessageProcessor(processorId: string): Promise<boolean> {
-    this.clearScheduledGroupMessageProcessorTasks(processorId);
-    await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+    return await this.groupProcessorBashExecutions.mutate(
       processorId,
-      new Date().toISOString(),
+      this.groupMessageProcessorTaskStore,
+      async () => {
+        this.clearScheduledGroupMessageProcessorTasks(processorId);
+        await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
+          processorId,
+          new Date().toISOString(),
+        );
+        const deleted = await this.groupMessageProcessorStore.delete(processorId);
+        if (deleted) this.emitGroupMessageProcessorsChanged();
+        return deleted;
+      },
     );
-    const deleted = await this.groupMessageProcessorStore.delete(processorId);
-    if (deleted) this.emitGroupMessageProcessorsChanged();
-    return deleted;
   }
 
   async scanGroupMessageProcessorTasksNow(
@@ -1708,7 +1736,14 @@ export class LarkChannelService {
     );
     const scoped = taskIds.filter((taskId) => allowed.has(taskId));
     for (const taskId of scoped) this.cancelScheduledGroupMessageProcessorTask(taskId);
-    return await this.groupMessageProcessorTaskStore.pause(scoped, new Date().toISOString());
+    const cancelled = this.groupProcessorBashExecutions.cancelTasks(scoped);
+    const paused = await this.groupMessageProcessorTaskStore.pause(
+      scoped,
+      new Date().toISOString(),
+      cancelled,
+    );
+    await this.groupProcessorBashExecutions.wait(scoped);
+    return paused;
   }
 
   async retryGroupMessageProcessorTasks(
@@ -1746,7 +1781,10 @@ export class LarkChannelService {
     );
     const scoped = taskIds.filter((taskId) => allowed.has(taskId));
     for (const taskId of scoped) this.cancelScheduledGroupMessageProcessorTask(taskId);
-    return await this.groupMessageProcessorTaskStore.deleteMany(scoped);
+    this.groupProcessorBashExecutions.cancelTasks(scoped);
+    const deleted = await this.groupMessageProcessorTaskStore.deleteMany(scoped);
+    await this.groupProcessorBashExecutions.wait(scoped);
+    return deleted;
   }
 
   async buildSubstituteProjectAgentContext(projectId: string): Promise<string | null> {
@@ -2751,6 +2789,7 @@ export class LarkChannelService {
       const task = await this.groupMessageProcessorTaskStore.enqueue(
         {
           processorId: processor.id,
+          processingType: processor.processingType ?? "ai",
           processorName: processor.name,
           botId,
           botAppId: bot.config.appId ?? undefined,
@@ -2805,6 +2844,10 @@ export class LarkChannelService {
         new Date().toISOString(),
         formatLarkProcessingError(error),
         "processing",
+        () =>
+          ["pending", "running"].includes(
+            this.groupMessageProcessorTaskStore.get(taskId)?.status ?? "",
+          ),
       );
     });
     this.groupMessageProcessorExecutions.set(taskId, execution);
@@ -2821,11 +2864,12 @@ export class LarkChannelService {
   private async prepareGroupMessageProcessorTask(
     task: LarkGroupMessageProcessorTask,
     event: NormalizedLarkMessageEvent,
+    isCurrent?: () => boolean,
   ) {
     const current = this.groupMessageProcessorTaskStore.get(task.id);
     if (!current || current.status !== "pending") return null;
     const processor = this.groupMessageProcessorStore.get(task.processorId);
-    if (!processor) return null;
+    if (!processor || !processor.enabled || (isCurrent && !isCurrent())) return null;
     const bot = requireLarkTaskBotIdentity({
       task,
       configuredBotId: processor.botId,
@@ -2848,13 +2892,18 @@ export class LarkChannelService {
       ) ||
       !(await matchLarkGroupMessageProcessor(ruleInput))
     ) {
+      if (isCurrent && !isCurrent()) return null;
       await this.groupMessageProcessorTaskStore.markCompleted(
         task.id,
         "skipped",
         new Date().toISOString(),
+        null,
+        null,
+        isCurrent,
       );
       return null;
     }
+    if (isCurrent && !isCurrent()) return null;
     if (
       isLarkBotAuthoredMessage(event) &&
       !this.botLoopGuard.claimBotReply(event, Date.now(), {
@@ -2868,6 +2917,8 @@ export class LarkChannelService {
         "skipped",
         new Date().toISOString(),
         "机器人对话已达到最大轮次",
+        null,
+        isCurrent,
       );
       return null;
     }
@@ -2879,15 +2930,90 @@ export class LarkChannelService {
     processor: LarkGroupMessageProcessor,
     event: NormalizedLarkMessageEvent,
   ): Promise<void> {
-    const prepared = await this.prepareGroupMessageProcessorTask(task, event);
+    const isSnapshotCurrent = () =>
+      JSON.stringify(this.groupMessageProcessorStore.get(processor.id)) ===
+        JSON.stringify(processor) &&
+      ["pending", "running"].includes(
+        this.groupMessageProcessorTaskStore.get(task.id)?.status ?? "",
+      );
+    if (!isSnapshotCurrent()) {
+      if (this.groupMessageProcessorTaskStore.get(task.id)?.status === "pending") {
+        await this.groupMessageProcessorTaskStore.pause([task.id], new Date().toISOString());
+      }
+      return;
+    }
+    if (processor.processingType === "bash") {
+      const accepted = await this.groupProcessorBashExecutions.run(
+        task.id,
+        processor.id,
+        async (signal) => {
+          const isCurrent = () => !signal.aborted && !this.voiceStopped && isSnapshotCurrent();
+          try {
+            await this.executeGroupMessageProcessorTaskBody(
+              task,
+              processor,
+              event,
+              signal,
+              isCurrent,
+            );
+          } catch (error) {
+            if (this.groupMessageProcessorTaskStore.get(task.id)?.status === "pending") {
+              await this.groupMessageProcessorTaskStore.markRunning(
+                task.id,
+                new Date().toISOString(),
+                "bash",
+                isCurrent,
+              );
+            }
+            await this.groupMessageProcessorTaskStore.completeBash(
+              task.id,
+              {
+                stdout: "",
+                stderr: "",
+                exitCode: null,
+                error: formatLarkProcessingError(error),
+              },
+              new Date().toISOString(),
+              isCurrent,
+            );
+          }
+        },
+      );
+      if (!accepted)
+        await this.groupMessageProcessorTaskStore.pause([task.id], new Date().toISOString());
+      return;
+    }
+    return await this.executeGroupMessageProcessorTaskBody(
+      task,
+      processor,
+      event,
+      undefined,
+      isSnapshotCurrent,
+    );
+  }
+
+  private async executeGroupMessageProcessorTaskBody(
+    task: LarkGroupMessageProcessorTask,
+    processor: LarkGroupMessageProcessor,
+    event: NormalizedLarkMessageEvent,
+    signal?: AbortSignal,
+    isCurrent?: () => boolean,
+  ): Promise<void> {
+    const prepared = await this.prepareGroupMessageProcessorTask(task, event, isCurrent);
     if (!prepared) return;
     processor = prepared.processor;
     const { bot, chatName, ruleInput } = prepared;
-    await this.groupMessageProcessorTaskStore.markRunning(task.id, new Date().toISOString());
+    const running = await this.groupMessageProcessorTaskStore.markRunning(
+      task.id,
+      new Date().toISOString(),
+      processor.processingType ?? "ai",
+      isCurrent,
+    );
+    if (!running || (signal && isCurrent && !isCurrent())) return;
     let supplementalEvents: NormalizedLarkMessageEvent[] = [];
     try {
       supplementalEvents = shouldCollectLarkPromptContext(
-        processor.replyPrompt,
+        getLarkGroupProcessorTemplate(processor),
         processor.context.previousMessageCount,
         processor.context.followingMessageCount,
       )
@@ -2908,6 +3034,21 @@ export class LarkChannelService {
         { err: error, processorId: processor.id, messageId: event.messageId },
         "Failed to collect group message processor context",
       );
+      if (signal && isCurrent) {
+        await this.groupMessageProcessorTaskStore.completeBash(
+          task.id,
+          {
+            stdout: "",
+            stderr: "",
+            exitCode: null,
+            error: formatLarkProcessingError(error),
+          },
+          new Date().toISOString(),
+          isCurrent,
+          "context",
+        );
+        return;
+      }
       await this.groupMessageProcessorTaskStore.markCompleted(
         task.id,
         "failed",
@@ -2916,6 +3057,20 @@ export class LarkChannelService {
         "context",
       );
       return;
+    }
+    if (signal && isCurrent) {
+      return await executeLarkGroupProcessorBashTask({
+        taskId: task.id,
+        processor,
+        event,
+        supplementalEvents,
+        chatName,
+        signal,
+        isCurrent,
+        paseoHome: this.paseoHome,
+        logger: this.logger,
+        tasks: this.groupMessageProcessorTaskStore,
+      });
     }
     const formattedPrompt =
       (await formatLarkGroupMessageProcessorPrompt({

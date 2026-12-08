@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- History rows bind selection to record identities. */
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -42,7 +43,7 @@ export interface SecurityRequestHistoryPageProps {
 
 function formatTimestamp(value: string): string {
   const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+  return Number.isNaN(parsed.getTime()) ? value : formatSystemDateTime(parsed);
 }
 
 function shouldIncludeRequestContent(kind: SecurityRequestHistoryKind, supported: boolean) {

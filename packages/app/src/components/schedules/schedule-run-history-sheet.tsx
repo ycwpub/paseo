@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -29,7 +30,7 @@ function formatDateTime(value: string | null): string {
   if (Number.isNaN(date.getTime())) {
     return value;
   }
-  return date.toLocaleString();
+  return formatSystemDateTime(date);
 }
 
 function formatRunDuration(run: ScheduleRun): string {

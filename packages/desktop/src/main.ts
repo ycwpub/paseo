@@ -20,9 +20,11 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
   webContents,
 } from "electron";
 import { inheritLoginShellEnv } from "./login-shell-env.js";
+import { registerSystemClockHandlers } from "./features/system-clock.js";
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
@@ -451,6 +453,11 @@ let pendingAgentNavigation = parseInternalLinkFromArgv(process.argv);
 
 ipcMain.on("paseo:get-device-name", (event) => {
   event.returnValue = getSystemHostname();
+});
+registerSystemClockHandlers(ipcMain, {
+  platform: process.platform,
+  getSystemLocale: () => app.getSystemLocale(),
+  getUserDefault: (key, type) => systemPreferences.getUserDefault(key, type),
 });
 
 if (PASEO_DEBUG) {

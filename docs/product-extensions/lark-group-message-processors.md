@@ -1,6 +1,51 @@
 # 群消息自动处理
 
-在「设置 → Channels → 飞书」创建或编辑群消息处理器，选择机器人、模型和 Project。机器人需要先加入目标群。
+在「设置 → Channels → 飞书」创建或编辑群消息处理器，选择机器人、处理类型和 Project。机器人需要先加入目标群。
+
+## AI / Bash 处理类型
+
+默认“AI处理”沿用模型、助手或团队及回答提示词；未设置处理类型的旧配置继续执行 AI。
+“Bash处理”显示多行 Bash 脚本输入框，不要求模型，不创建 Agent。
+切换类型保留两种输入草稿，保存后重新打开仍保留脚本原文和换行。
+宿主通过 `larkGroupMessageProcessorBash` 声明支持；旧宿主提示升级并禁止保存 Bash 配置。
+
+Bash 在所选 Project 的目录执行；没有根目录的 Project 使用其托管目录。
+Project 的目录更新会在下一次执行生效。执行环境使用当前 daemon 的配套 Paseo CLI。
+脚本执行前替换下文的内置、Project 和自定义变量：
+
+```bash
+message={{message}}
+message_text={{message_text}}
+printf '%s\n' "$message_text"
+```
+
+占位符替换为经过转义的完整 Bash 字符串字面量，不要额外包裹引号、拼接其他字符或用作命令名。
+消息中的单引号、双引号、换行、美元符号和反引号保留为数据，不进行命令展开或二次模板替换。
+模板包含占位符时不支持 here-document、ANSI-C/本地化特殊引号、反引号或算术上下文；请先赋给普通字符串，再使用 Bash 变量。
+包含占位符的脚本也不支持 `declare`、`typeset`、`local`、`readonly`、`let`；
+这些命令可能设置整数/数组属性或隐式进行算术求值，字符串转义无法阻止数据被再次解释。
+使用示例中的普通字符串赋值；不要把消息数据传给 `eval`、整数变量或作为待执行脚本。
+未知变量、原始数据缺失或不支持的模板写法产生失败任务。
+
+| 执行结果                                 | 任务状态                               |
+| ---------------------------------------- | -------------------------------------- |
+| 最终退出码 0，包括空 stdout/stderr       | 成功                                   |
+| 非零退出码、启动失败、超时或输出超限     | 失败，可重试                           |
+| 暂停任务、修改/停用/删除处理器或关闭服务 | 取消执行，任务暂停；删除任务则移除记录 |
+
+任务保存退出码、stdout 和 stderr，可在列表中展开查看；输出不自动发送到群。
+需要回复时由脚本显式调用消息发送能力。业务失败应主动返回非零退出码。
+遵循 Bash 的最终退出码，不隐式添加 `set -e`；例如 `false; true` 成功，`exit 7` 失败。
+脚本需要中间命令失败即退出时可自行添加 `set -e`。
+默认执行期限 60 秒，stdout/stderr 各限 1 MiB。执行结束及取消时回收所拥有的进程树，
+取消后的迟到结果不会覆盖任务状态。Bash 不使用 AI 的结构化完成标记和 Agent 归档流程。
+
+实时监听、扫描和失败重试共用同一执行入口。重试重新读取原消息和当前处理器配置，
+清除上次运行结果；非 AI 的群、发送者、消息匹配规则和生效时间段沿用原配置。
+AI 消息规则、问题语义规则和 AI 群分类需要模型判定，Bash 配置包含这些规则时明确报错，
+请改用正则、Python 或明确的群范围。处理器修改期间新入队但未获执行的任务记为暂停。
+
+## AI 处理
 
 替身和群消息监听的编辑页均提供“权限级别”和“智能等级”下拉列表，分别使用所选 Provider 的权限模式和模型的思考强度选项。“默认”沿用 Provider 设置。切换 Provider 会清除旧模型及两个等级，切换模型只清除智能等级；已有配置在编辑和保存时保留。设置作用于随后新建的任务 Agent，已运行或复用的 Agent 保持原配置。
 
@@ -88,6 +133,22 @@ Python 匹配脚本在消息、用户和群范围中均可直接使用：
 修改配置会暂停待处理任务。失败任务可在原记录上重试，重试重新读取原始飞书消息及当前配置；已完成消息继续按处理器和消息 ID 去重。
 
 ## 开发验证
+
+Bash 的定向验证：
+
+```sh
+# packages/server
+npx vitest run src/server/channels/lark/lark-group-processor-bash.test.ts \
+  src/server/channels/lark/lark-group-processor-bash-task.test.ts \
+  src/server/channels/lark/lark-channel-service.bash.test.ts --bail=1
+# packages/app
+npx vitest run src/screens/settings/channels/lark-group-message-processor-processing-fields.browser.test.tsx \
+  --project browser --bail=1
+```
+
+服务端测试执行真实 Bash，检查实际任务文件、Project 工作目录、监听/扫描/重试、
+取消及进程组回收；浏览器测试检查类型切换、双草稿、空脚本错误、保存回显、旧宿主提示和输出展示。
+测试使用临时目录和注入的飞书边界，不执行用户配置脚本或向真实群发送消息。
 
 从 `packages/app` 运行控件交互测试：
 

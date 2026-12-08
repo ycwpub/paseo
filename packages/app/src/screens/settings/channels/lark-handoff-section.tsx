@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { formatSystemDateTime } from "@/utils/system-clock";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkHandoffRecord } from "@getpaseo/protocol/messages";
@@ -28,7 +29,7 @@ function statusKey(status: LarkHandoffRecord["status"]): string {
 
 function formatTime(updatedAt: number): string {
   const date = new Date(updatedAt);
-  return Number.isNaN(date.getTime()) ? String(updatedAt) : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? String(updatedAt) : formatSystemDateTime(date);
 }
 
 export function LarkHandoffSection({ serverId }: { serverId: string }) {

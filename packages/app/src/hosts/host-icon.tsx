@@ -4,12 +4,9 @@ import { Text, View } from "react-native";
 import { Globe, Monitor, Network, Terminal, Waypoints } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TailscaleIcon } from "@/components/icons/tailscale-icon";
-import {
-  describeActiveConnection,
-  describeHostConnection,
-  type HostConnectionKind,
-} from "@/hosts/connection-display";
+import { describeHostConnection, type HostConnectionKind } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
+import { describeRuntimeConnection } from "@/hosts/runtime-connection-display";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -95,6 +92,7 @@ export function HostConnectionLine({ serverId }: { serverId: string }): ReactEle
   const localServerId = useLocalDaemonServerId();
   const hosts = useHosts();
   const activeConnection = snapshot?.activeConnection ?? null;
+  const transport = snapshot?.transport ?? null;
   const hostProfile = useMemo(
     () => hosts.find((candidate) => candidate.serverId === serverId),
     [hosts, serverId],
@@ -105,15 +103,15 @@ export function HostConnectionLine({ serverId }: { serverId: string }): ReactEle
   );
 
   const described = useMemo(() => {
-    const options = { isLocalHost: serverId === localServerId };
+    const options = { isLocalHost: serverId === localServerId, transport };
     if (activeConnection) {
-      return describeActiveConnection(activeConnection, options);
+      return describeRuntimeConnection(activeConnection, options);
     }
     if (fallbackConnection) {
       return describeHostConnection(fallbackConnection, options);
     }
     return null;
-  }, [activeConnection, fallbackConnection, localServerId, serverId]);
+  }, [activeConnection, fallbackConnection, localServerId, serverId, transport]);
 
   if (!described) {
     return null;

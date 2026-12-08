@@ -211,6 +211,20 @@ the branch-only scope restrictions and injected MCP capability cases into
 `agent/provider-snapshot-manager.mcp-capability-regressions.test.ts`. Their upstream test files
 remain unchanged; the two repaid paths offset the secure transport import/export fix.
 
+LAN direct upgrades reuse the shared endpoint-security ingress used by Relay, including the
+runtime protected-security policy, handshake timeout and negotiated security metadata. The
+single-use offer token remains bound to the Relay client's identity. Upgrades never lower the
+client's learned security floor. Host connection labels use the current runtime transport and
+endpoint, so a successful upgrade shows direct and a reconnect through Relay shows Relay.
+Local socket/pipe, SSH and routed connection labels retain their own semantics.
+`daemon-e2e/lan-direct-upgrade.e2e.test.ts` verifies protected upgrade, RPC continuity and Relay
+fallback, token replay rejection and the original client identity binding;
+`hosts/runtime-connection-display.test.ts` and
+`settings/host-transport-labels.test.tsx` verify the corresponding labels and actual components.
+The two UI integration paths are offset by moving the existing model API provider and archive
+retention regressions into feature-owned sibling tests, preserving their assertions and restoring
+the upstream test files. The frozen 435-path ceiling remains unchanged.
+
 - Put most business implementation, state, tests, and documentation for a branch feature in new
   feature-owned files.
 - Keep upstream-owned files as stable, auditable thin imports, exports, route entries,

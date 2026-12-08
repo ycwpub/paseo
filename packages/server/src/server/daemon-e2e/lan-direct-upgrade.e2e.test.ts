@@ -67,23 +67,13 @@ describe("Relay to LAN direct E2EE upgrade", () => {
     relay = null;
   });
 
-  test("upgrades an approved Relay client to direct E2EE and falls back to Relay", async () => {
+  test("preserves protected security while upgrading to direct E2EE and falling back to Relay", async () => {
     relay = await startLocalRelayServer({ listen: "127.0.0.1:0" });
     daemon = await createTestPaseoDaemon({
       relayEnabled: true,
       relayEndpoint: relay.connectEndpoint,
       relayUseTls: false,
     });
-
-    const admin = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      clientId: "lan-direct-admin",
-      clientType: "cli",
-      webSocketFactory: createNodeWebSocketFactory(),
-      reconnect: { enabled: false },
-    });
-    clients.push(admin);
-    await admin.connect();
 
     const pairing = await generateLocalPairingOffer({
       paseoHome: daemon.paseoHome,
@@ -96,8 +86,10 @@ describe("Relay to LAN direct E2EE upgrade", () => {
     if (!offer) throw new Error("Pairing offer was not generated");
     const relayEndpoint = getConnectionOfferRelays(offer)[0]!;
     let directSocket: WebSocket | null = null;
+    let directCandidate: string | null = null;
     let allowDirect = true;
     const remoteFactory: WebSocketFactory = (url, options) => {
+      if (new URL(url).searchParams.has("directToken")) directCandidate = url;
       if (new URL(url).searchParams.has("directToken") && !allowDirect) {
         throw new Error("Direct path intentionally disabled");
       }
@@ -106,6 +98,7 @@ describe("Relay to LAN direct E2EE upgrade", () => {
       })(url, options);
     };
     const remoteClientId = `lan-direct-client-${Date.now()}`;
+    const securityModes: string[] = [];
     const remote = new DaemonClient({
       url: buildRelayWebSocketUrl({
         endpoint: relayEndpoint.endpoint,
@@ -119,6 +112,8 @@ describe("Relay to LAN direct E2EE upgrade", () => {
       e2ee: {
         enabled: true,
         daemonPublicKeyB64: offer.daemonPublicKeyB64,
+        minimumMode: "protected",
+        onSecurityMode: (mode) => securityModes.push(mode),
       },
       reconnect: {
         enabled: true,
@@ -128,9 +123,7 @@ describe("Relay to LAN direct E2EE upgrade", () => {
     });
     clients.push(remote);
 
-    await expect(remote.connect()).rejects.toThrow("无权限，联系服务端通过连接申请");
-    const approved = await admin.approveDaemonClientAccess(remoteClientId);
-    expect(approved.client?.clientId).toBe(remoteClientId);
+    await remote.connect();
 
     await waitFor(
       () =>
@@ -149,8 +142,18 @@ describe("Relay to LAN direct E2EE upgrade", () => {
       "Relay continued carrying the upgraded client connection",
     );
     await expect(remote.getDaemonStatus()).resolves.toBeDefined();
+    expect(securityModes.length).toBeGreaterThanOrEqual(2);
+    expect(securityModes.every((mode) => mode === "protected")).toBe(true);
+
+    const replayed = new WebSocket(directCandidate!);
+    const replayClose = await new Promise<{ code: number; reason: string }>((resolve, reject) => {
+      replayed.once("error", reject);
+      replayed.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+    });
+    expect(replayClose).toEqual({ code: 4403, reason: "Direct upgrade denied" });
 
     allowDirect = false;
+    directCandidate = null;
     directSocket!.terminate();
 
     await waitFor(
@@ -165,5 +168,26 @@ describe("Relay to LAN direct E2EE upgrade", () => {
       e2ee: true,
     });
     await expect(remote.getDaemonStatus()).resolves.toBeDefined();
+    expect(securityModes.length).toBeGreaterThanOrEqual(3);
+    expect(securityModes.every((mode) => mode === "protected")).toBe(true);
+
+    await waitFor(
+      () => directCandidate !== null && new URL(directCandidate).searchParams.has("directToken"),
+      "Relay fallback did not offer a direct candidate",
+    );
+    const mismatchedClient = new DaemonClient({
+      url: directCandidate!,
+      clientId: "different-direct-client",
+      clientType: "cli",
+      webSocketFactory: createNodeWebSocketFactory(),
+      e2ee: {
+        enabled: true,
+        daemonPublicKeyB64: offer.daemonPublicKeyB64,
+        minimumMode: "protected",
+      },
+      reconnect: { enabled: false },
+    });
+    clients.push(mismatchedClient);
+    await expect(mismatchedClient.connect()).rejects.toThrow("Direct upgrade client mismatch");
   }, 30_000);
 });

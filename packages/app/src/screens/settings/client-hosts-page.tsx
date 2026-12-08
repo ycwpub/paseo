@@ -23,7 +23,8 @@ import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
-import { describeActiveConnection, describeHostConnection } from "@/hosts/connection-display";
+import { describeHostConnection } from "@/hosts/connection-display";
+import { describeRuntimeConnection } from "@/hosts/runtime-connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { useHostMutations, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
@@ -100,6 +101,7 @@ function ClientHostListRow({
 
   const status = snapshot?.connectionStatus;
   const activeConnection = snapshot?.activeConnection ?? null;
+  const transport = snapshot?.transport;
   const activeConnectionId = snapshot?.activeConnectionId;
   const activeProbe = activeConnectionId
     ? snapshot?.probeByConnectionId.get(activeConnectionId)
@@ -119,7 +121,7 @@ function ClientHostListRow({
   const hint = useMemo(() => {
     let described: ReturnType<typeof describeHostConnection> | null = null;
     if (activeConnection) {
-      described = describeActiveConnection(activeConnection, { isLocalHost });
+      described = describeRuntimeConnection(activeConnection, { isLocalHost, transport });
     } else if (fallbackConnection) {
       described = describeHostConnection(fallbackConnection, { isLocalHost });
     }
@@ -139,7 +141,7 @@ function ClientHostListRow({
       parts.push(formatLatency(latencyMs));
     }
     return parts.join(" · ") || undefined;
-  }, [activeConnection, fallbackConnection, hosts, isLocalHost, latencyMs, t]);
+  }, [activeConnection, fallbackConnection, hosts, isLocalHost, latencyMs, t, transport]);
 
   let summary: string | undefined;
   if (status === "online") {

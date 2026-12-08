@@ -82,35 +82,6 @@ describe("server config", () => {
     expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(false);
   });
 
-  test("defaults model API provider to mir", async () => {
-    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-model-api-provider-"));
-    roots.push(paseoHome);
-
-    const config = loadConfig(paseoHome, {
-      env: {
-        PASEO_MODEL_API_CLIENT_TOKEN: "secret-token",
-        PASEO_MODEL_API_GRANTS: "gpt-4=gpt-4-real",
-      },
-    });
-
-    expect(config.modelApi?.provider).toBe("mir");
-  });
-
-  test("passes through an explicit model API provider", async () => {
-    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-model-api-provider-"));
-    roots.push(paseoHome);
-
-    const config = loadConfig(paseoHome, {
-      env: {
-        PASEO_MODEL_API_CLIENT_TOKEN: "secret-token",
-        PASEO_MODEL_API_GRANTS: "gpt-4=gpt-4-real",
-        PASEO_MODEL_API_PROVIDER: "mojo",
-      },
-    });
-
-    expect(config.modelApi?.provider).toBe("mojo");
-  });
-
   test("loads the provider catalog refresh timeout", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-provider-timeout-"));
     roots.push(paseoHome);

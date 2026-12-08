@@ -177,7 +177,7 @@ import {
   ClientAccessStore,
   type ApprovedClientAccessRecord,
 } from "./client-access-store.js";
-import { wrapDaemonEncryptedWebSocket } from "./encrypted-websocket.js";
+import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
   ApplicationSocketLease,
@@ -1234,27 +1234,22 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
-    try {
-      const encryptedSocket = await wrapDaemonEncryptedWebSocket(
-        socket,
-        this.daemonKeyPair,
-        this.logger.child({ module: "lan-direct", clientId: grant.clientId }),
-      );
-      await this.attachSocket(encryptedSocket, request, {
-        transport: "direct_e2ee",
-        directUpgradeClientId: grant.clientId,
-      });
-    } catch (error) {
-      this.logger.warn(
-        { err: error, clientId: grant.clientId },
-        "LAN direct E2EE handshake failed",
-      );
-      try {
-        socket.close(1011, "E2EE handshake failed");
-      } catch {
-        // ignore
-      }
-    }
+    await admitSecuredRelaySocket(
+      socket,
+      {
+        daemonKeyPair: this.daemonKeyPair,
+        logger: this.logger.child({ module: "lan-direct", clientId: grant.clientId }),
+        requireProtectedMode: () =>
+          this.daemonRuntimeConfig?.relay?.requireProtectedSecurity !== false,
+      },
+      async ({ socket: securedSocket, securityMode }) => {
+        await this.attachSocket(securedSocket, request, {
+          transport: "direct_e2ee",
+          securityMode,
+          directUpgradeClientId: grant.clientId,
+        });
+      },
+    );
   }
 
   private consumeDirectUpgradeToken(

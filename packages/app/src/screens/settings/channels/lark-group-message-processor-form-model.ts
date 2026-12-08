@@ -6,6 +6,7 @@ import type {
   LarkGroupMessageProcessorProcessingType,
   LarkPromptVariable,
   LarkSubstituteTimeRange,
+  LarkTaskListScope,
 } from "@getpaseo/protocol/messages";
 import {
   DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
@@ -36,6 +37,7 @@ export type ProcessorRuleFields = Pick<
 export interface ProcessorForm extends ProcessorRuleFields {
   name: string;
   enabled: boolean;
+  taskListScope: LarkTaskListScope;
   botId: string;
   realtimeEnabled: boolean;
   delaySeconds: string;
@@ -112,6 +114,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
   return {
     name: "",
     enabled: true,
+    taskListScope: "processed",
     botId,
     realtimeEnabled: true,
     delaySeconds: "60",
@@ -145,6 +148,7 @@ function storedProcessorForm(
   return {
     name: processor.name,
     enabled: processor.enabled,
+    taskListScope: processor.taskListScope ?? "processed",
     botId: processor.botId,
     realtimeEnabled: processor.realtime.enabled,
     delaySeconds: String(processor.realtime.delaySeconds),
@@ -265,6 +269,7 @@ export function buildProcessorInput(input: {
   context: LarkGroupMessageProcessorCreateInput["context"];
   cwd: string;
   projectId: string | null;
+  supportsTaskListScope?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   validateProcessingFields(input.form);
   if (!hasLarkGroupProcessorBashCompatibleRules(input.form)) {
@@ -273,6 +278,7 @@ export function buildProcessorInput(input: {
   return {
     name: input.form.name.trim(),
     enabled: input.form.enabled,
+    ...(input.supportsTaskListScope !== false ? { taskListScope: input.form.taskListScope } : {}),
     botId: input.form.botId,
     realtime: {
       enabled: input.form.realtimeEnabled,

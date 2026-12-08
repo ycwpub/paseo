@@ -7,6 +7,7 @@ import type {
   LarkSubstituteMode,
   LarkSubstituteModeCreateInput,
   LarkSubstituteTimeRange,
+  LarkTaskListScope,
 } from "@getpaseo/protocol/messages";
 import {
   DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
@@ -38,6 +39,7 @@ export const TARGET_TEAM_PREFIX = "team:";
 export interface LarkSubstituteModeFormState {
   name: string;
   enabled: boolean;
+  taskListScope: LarkTaskListScope;
   botId: string | null;
   groupScanEnabled: boolean;
   groupScanIntervalMinutes: string;
@@ -130,6 +132,7 @@ function createDefaultFormState(
   return {
     name: "",
     enabled: true,
+    taskListScope: "processed",
     botId: initialBot?.id ?? null,
     groupScanEnabled: true,
     groupScanIntervalMinutes: String(DEFAULT_LARK_SUBSTITUTE_GROUP_SCAN_INTERVAL_MINUTES),
@@ -173,10 +176,11 @@ function createDefaultFormState(
 function createModeIdentityFields(
   mode: LarkSubstituteMode,
   initialBot: LarkChannelBotStatus | null,
-): Pick<LarkSubstituteModeFormState, "name" | "enabled" | "botId"> {
+): Pick<LarkSubstituteModeFormState, "name" | "enabled" | "botId" | "taskListScope"> {
   return {
     name: mode.name,
     enabled: mode.enabled,
+    taskListScope: mode.taskListScope ?? "processed",
     botId: initialBot?.id ?? null,
   };
 }
@@ -416,6 +420,7 @@ export function buildSubstituteModeInput(input: {
   return {
     name: form.name.trim(),
     enabled: form.enabled,
+    taskListScope: form.taskListScope,
     botId: form.botId as string,
     groupScan: {
       enabled: form.groupScanEnabled,

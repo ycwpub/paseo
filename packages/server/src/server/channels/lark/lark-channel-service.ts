@@ -81,6 +81,12 @@ import {
 } from "./lark-directory-identity.js";
 import { buildLarkDirectoryUserSeeds } from "./lark-directory-user-seeds.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
+import {
+  evaluateLarkMessageAudienceRules,
+  evaluateLarkMessageRules,
+  resolveLarkMessageRuleDecision,
+} from "./lark-message-rule-matcher.js";
+import { shouldRecordLarkWhitelistTask } from "./lark-task-list-scope.js";
 import { LarkSubstituteModeStore } from "./lark-substitute-mode-store.js";
 import { archiveLarkSubstituteAgentForTask } from "./lark-substitute-agent-archive.js";
 import { findReusableLarkSubstituteAgentId } from "./lark-substitute-agent-session.js";
@@ -110,6 +116,7 @@ import {
 import {
   getLarkSubstituteConversationRules,
   getLarkSubstituteRuleLists,
+  resolveMessageRuleLists,
 } from "./lark-substitute-rule-lists.js";
 import { LarkSubstituteReplySender } from "./lark-substitute-reply-sender.js";
 import {
@@ -170,6 +177,7 @@ import {
 import {
   getLarkGroupMessageProcessorAudience,
   matchLarkGroupMessageProcessor,
+  evaluateLarkGroupMessageProcessor,
   resolveLarkGroupMessageProcessorSenderKind,
   selectLarkGroupMessageProcessorScanChats,
 } from "./lark-group-message-processor-matcher.js";
@@ -641,6 +649,39 @@ function resolveCompletedRelayText(
   // Agent 完成但没有产出新的文本（例如仅执行工具调用）时，不创建话题也不发送占位兜底。
   if (!message || message === previousMessage) return null;
   return message.trim() === LARK_SUBSTITUTE_SKIP_ANSWER ? null : message;
+}
+
+function isNewSkipAnswer(message: string | null, previousMessage: string | null): boolean {
+  return message !== previousMessage && message?.trim() === LARK_SUBSTITUTE_SKIP_ANSWER;
+}
+
+function taskMessageEvent(
+  task: Pick<
+    LarkSubstituteTask,
+    "messageId" | "chatId" | "senderOpenId" | "senderName" | "content" | "rawMessage" | "createdAt"
+  >,
+): NormalizedLarkMessageEvent {
+  const event = normalizeLarkApiMessage(task.rawMessage, task.chatId) ?? {
+    eventId: task.messageId,
+    messageId: task.messageId,
+    chatId: task.chatId,
+    chatType: "group",
+    threadId: null,
+    rootMessageId: null,
+    openId: task.senderOpenId,
+    unionId: null,
+    displayName: task.senderName ?? "",
+    topicName: "",
+    text: task.content,
+    rawMessage: task.rawMessage ?? undefined,
+    createTime: Date.parse(task.createdAt),
+  };
+  return {
+    ...event,
+    openId: task.senderOpenId,
+    displayName: task.senderName ?? event.displayName,
+    text: task.content,
+  };
 }
 
 function canProcessLarkMessageParticipant(
@@ -2221,6 +2262,9 @@ export class LarkChannelService {
       substituteTrigger,
     } = prepared;
     if (
+      !internal.substituteTaskId &&
+      !enrichedEvent.eventId.startsWith("group-scan:") &&
+      !enrichedEvent.eventId.startsWith("private-scan:") &&
       !enrichedEvent.eventId.startsWith("user-mention:") &&
       (await this.enqueueGroupMessageProcessorEvents(botId, enrichedEvent, "listener"))
     ) {
@@ -2484,6 +2528,7 @@ export class LarkChannelService {
     )
       return true;
     if (
+      !substituteTrigger &&
       !internal.bypassEventDedupe &&
       !(await this.store.claimIncomingEvent(
         botId,
@@ -2769,22 +2814,22 @@ export class LarkChannelService {
         processor.enabled &&
         (source === "listener" ? processor.realtime.enabled : processor.scan.enabled),
     );
-    const processors: LarkGroupMessageProcessor[] = [];
+    const processors: { processor: LarkGroupMessageProcessor; reason: string | null }[] = [];
     for (const processor of candidates) {
-      if (
-        await matchLarkGroupMessageProcessor({
-          processor,
-          event,
-          chatName,
-          appId: bot.config.appId,
-          directory: this.directoryService?.getState() ?? null,
-        })
-      )
-        processors.push(processor);
+      const decision = await evaluateLarkGroupMessageProcessor({
+        processor,
+        event,
+        chatName,
+        appId: bot.config.appId,
+        directory: this.directoryService?.getState() ?? null,
+      });
+      if (decision.proceed || decision.recordRejected)
+        processors.push({ processor, reason: decision.reason });
     }
-    for (const processor of processors) {
+    for (const { processor, reason } of processors) {
       if (this.groupMessageProcessorTaskStore.hasMessage(processor.id, event.messageId)) continue;
-      const delayMs = source === "listener" ? processor.realtime.delaySeconds * 1_000 : 0;
+      const delayMs =
+        !reason && source === "listener" ? processor.realtime.delaySeconds * 1_000 : 0;
       const now = new Date();
       const task = await this.groupMessageProcessorTaskStore.enqueue(
         {
@@ -2807,7 +2852,9 @@ export class LarkChannelService {
           scheduledAt: delayMs > 0 ? new Date(now.getTime() + delayMs).toISOString() : null,
         },
         now.toISOString(),
+        reason ?? undefined,
       );
+      if (reason) continue;
       if (delayMs > 0) {
         this.scheduleGroupMessageProcessorTask(task, processor, event, delayMs);
       } else {
@@ -2817,7 +2864,7 @@ export class LarkChannelService {
         );
       }
     }
-    return processors.length > 0;
+    return processors.some(({ reason }) => reason === null);
   }
 
   private scheduleGroupMessageProcessorTask(
@@ -3265,7 +3312,8 @@ export class LarkChannelService {
     if (
       !current?.enabled ||
       !current.scan.enabled ||
-      !isLarkMessageActiveTime(current.activeTimeRanges ?? [], new Date())
+      ((!current.taskListScope || current.taskListScope === "processed") &&
+        !isLarkMessageActiveTime(current.activeTimeRanges ?? [], new Date()))
     )
       return;
     const scan = this.runGroupMessageProcessorScan(current, scanRange);
@@ -3454,7 +3502,10 @@ export class LarkChannelService {
       botId,
       appId: config.appId,
       event: enrichedEvent,
+      substituteTaskId: internal.substituteTaskId,
     });
+    if (await this.finalizeUnmatchedSubstituteRetry(matchedMode, internal.substituteTaskId))
+      return null;
     if (enrichedEvent.eventId.startsWith("user-mention:") && !matchedMode) return null;
     if (matchedMode && !internal.substituteTaskId) {
       const admission = await this.claimSubstituteSource(
@@ -3530,9 +3581,9 @@ export class LarkChannelService {
     matchedMode: MatchedLarkSubstituteMode;
     internal: LarkIncomingEventInternalOptions;
   } | null> {
-    const existing = this.listSubstituteTasks(matchedMode.mode.id).find(
-      (task) => task.messageId === event.messageId,
-    );
+    const existing = this.substituteTaskStore.getForMessage(matchedMode.mode.id, event.messageId);
+    if (existing && this.substituteTaskStore.isRecordingOnly(existing.id))
+      return { matchedMode, internal };
     if (!existing) {
       return (await this.store.claimIncomingEvent(
         botId,
@@ -3555,6 +3606,21 @@ export class LarkChannelService {
       },
       internal: { ...internal, substituteTaskId: existing.id, bypassEventDedupe: true },
     };
+  }
+
+  private async finalizeUnmatchedSubstituteRetry(
+    matchedMode: MatchedLarkSubstituteMode | null,
+    taskId: string | undefined,
+  ): Promise<boolean> {
+    if (matchedMode || !taskId) return false;
+    if (!this.substituteTaskStore.isRecordingOnly(taskId))
+      await this.substituteTaskStore.markRejected(
+        taskId,
+        new Date().toISOString(),
+        "当前替身规则未通过",
+        false,
+      );
+    return true;
   }
 
   private observeIncomingMessageContext(
@@ -3616,6 +3682,7 @@ export class LarkChannelService {
     botId: string;
     appId: string | null;
     event: NormalizedLarkMessageEvent;
+    substituteTaskId?: string;
   }): Promise<MatchedLarkSubstituteMode | null> {
     const oauthStatus = input.appId ? this.userOAuthService?.getStatus(input.appId) : null;
     const authorizedUser =
@@ -3640,6 +3707,7 @@ export class LarkChannelService {
         directory: this.directoryService?.getState() ?? null,
         authorizedUser,
         conversationContext,
+        onRejected: (matched, reason) => this.recordRejectedSubstituteTask(input, matched, reason),
       });
     const matched = input.modeId
       ? await match([this.requireSubstituteMode(input.modeId)])
@@ -3652,7 +3720,11 @@ export class LarkChannelService {
         input.appId,
         input.event,
       );
-      if (!admitted) return null;
+      if (!admitted) {
+        if (matched.recordOnRejection)
+          await this.recordRejectedSubstituteTask(input, matched, "AI 群分类未通过");
+        return null;
+      }
       // Classification moved out of the substitute agent: clear the ai rules so the
       // substitute prompt no longer asks the substitute agent to re-classify the group.
       return {
@@ -3662,6 +3734,41 @@ export class LarkChannelService {
       };
     }
     return matched;
+  }
+
+  private async recordRejectedSubstituteTask(
+    input: { botId: string; event: NormalizedLarkMessageEvent; substituteTaskId?: string },
+    matched: MatchedLarkSubstituteMode,
+    reason: string,
+  ): Promise<void> {
+    if (input.substituteTaskId) {
+      await this.substituteTaskStore.markRejected(
+        input.substituteTaskId,
+        new Date().toISOString(),
+        reason,
+        true,
+      );
+      return;
+    }
+    const event = input.event;
+    await this.substituteTaskStore.enqueue(
+      {
+        modeId: matched.mode.id,
+        modeName: matched.mode.name,
+        botId: input.botId,
+        source: getLarkSubstituteTaskSource(event),
+        chatId: event.chatId,
+        chatName: matched.groupContext?.name ?? event.topicName ?? null,
+        messageId: event.messageId,
+        senderOpenId: event.openId,
+        senderName: event.displayName || null,
+        content: event.text,
+        rawMessage: event.rawMessage,
+        scheduledAt: null,
+      },
+      new Date().toISOString(),
+      reason,
+    );
   }
 
   private requireSubstituteMode(modeId: string): LarkSubstituteMode {
@@ -3938,6 +4045,98 @@ export class LarkChannelService {
       error,
       failureStage,
     );
+  }
+
+  private async rejectSemanticSubstituteAnswer(
+    taskId: string | null,
+    trigger: LarkSubstituteTrigger | null,
+    message: string | null,
+    previousMessage: string | null,
+  ): Promise<boolean> {
+    if (
+      !taskId ||
+      !trigger ||
+      !isNewSkipAnswer(message, previousMessage) ||
+      ![
+        trigger.messageAllowRules,
+        trigger.messageDenyRules,
+        trigger.groupAllowRules,
+        trigger.groupDenyRules,
+      ].some((rules) => Boolean(rules?.length))
+    )
+      return false;
+    const task = this.substituteTaskStore.get(taskId);
+    const mode = task ? this.substituteModeStore.get(task.modeId) : null;
+    if (!task || !mode) return false;
+    const event = taskMessageEvent(task);
+    const rules = getLarkSubstituteRuleLists(mode);
+    const config = this.store.getBot(task.botId)?.config ?? null;
+    const audience = await evaluateLarkMessageAudienceRules(
+      rules,
+      event,
+      this.directoryService?.getState() ?? null,
+      config?.appId ?? null,
+      undefined,
+      this.buildSubstituteConversationContext(config),
+      true,
+    );
+    const evaluation = await evaluateLarkMessageRules(
+      rules.messageAllowlist,
+      rules.messageDenylist,
+      task.content,
+      undefined,
+      task.rawMessage ?? undefined,
+    );
+    await this.substituteTaskStore.markRejected(
+      taskId,
+      new Date().toISOString(),
+      "AI 语义规则未通过",
+      shouldRecordLarkWhitelistTask(mode.taskListScope, audience, evaluation),
+    );
+    return true;
+  }
+
+  private async rejectSemanticProcessorAnswer(
+    taskId: string,
+    processor: LarkGroupMessageProcessor | null,
+  ): Promise<boolean> {
+    const task = this.groupMessageProcessorTaskStore.get(taskId);
+    if (!task || !processor) return false;
+    const event = taskMessageEvent(task);
+    const appId = this.store.getBot(task.botId)?.config.appId;
+    const audience = await getLarkGroupMessageProcessorAudience({
+      processor,
+      event,
+      chatName: task.chatName,
+      appId,
+      directory: this.directoryService?.getState() ?? null,
+      trackWhitelistProgress: true,
+    });
+    const { allow, deny } = resolveMessageRuleLists(processor);
+    const message = await evaluateLarkMessageRules(
+      allow,
+      deny,
+      task.content,
+      undefined,
+      task.rawMessage ?? undefined,
+    );
+    const decision = resolveLarkMessageRuleDecision(message);
+    if (
+      !(
+        decision.aiAllowRules.length ||
+        decision.aiDenyRules.length ||
+        audience.groupAllowRules.length ||
+        audience.groupDenyRules.length
+      )
+    )
+      return false;
+    await this.groupMessageProcessorTaskStore.markRejected(
+      taskId,
+      new Date().toISOString(),
+      "AI 语义规则未通过",
+      shouldRecordLarkWhitelistTask(processor.taskListScope, audience, message),
+    );
+    return true;
   }
 
   private async autoArchiveSubstituteAgent(taskId: string | null, agentId: string): Promise<void> {
@@ -5430,17 +5629,21 @@ export class LarkChannelService {
     }
     this.pendingGroupMessageProcessorRelays.delete(agent.id);
     const processor = this.groupMessageProcessorStore.get(relay.processorId);
-    const text = resolveCompletedRelayText(
-      await this.agentManager.getLastAssistantMessage(agent.id),
-      relay.lastAssistantMessage,
-    );
+    const message = await this.agentManager.getLastAssistantMessage(agent.id);
+    const text = resolveCompletedRelayText(message, relay.lastAssistantMessage);
     if (!text) {
       await this.transport.discard(agent.id, false, relay.sourceMessageId);
-      await this.groupMessageProcessorTaskStore.markCompleted(
-        relay.taskId,
-        "skipped",
-        new Date().toISOString(),
-      );
+      if (
+        !(
+          isNewSkipAnswer(message, relay.lastAssistantMessage) &&
+          (await this.rejectSemanticProcessorAnswer(relay.taskId, processor))
+        )
+      )
+        await this.groupMessageProcessorTaskStore.markCompleted(
+          relay.taskId,
+          "skipped",
+          new Date().toISOString(),
+        );
       await this.autoArchiveGroupMessageProcessorAgent(
         processor,
         agent.id,
@@ -5562,21 +5765,37 @@ export class LarkChannelService {
     await this.transport.release(agent.id, relay.sourceMessageId);
   }
 
+  private async completeSilentAgentRelay(
+    agent: ManagedAgent,
+    relay: PendingRelay,
+    message: string | null,
+  ): Promise<void> {
+    await this.transport.discard(agent.id, false, relay.sourceMessageId);
+    if (
+      !(await this.rejectSemanticSubstituteAnswer(
+        relay.substituteTaskId,
+        relay.substituteTrigger,
+        message,
+        relay.lastAssistantMessage,
+      ))
+    )
+      await this.completeSubstituteTask(relay.substituteTaskId, "skipped");
+    await this.store.markConversationOutbound(
+      relay.botId,
+      agent.id,
+      relay.chatId,
+      relay.threadId,
+      new Date().toISOString(),
+    );
+    await this.autoArchiveSubstituteAgent(relay.substituteTaskId, agent.id);
+  }
+
   private async handleCompletedAgentRelay(agent: ManagedAgent, relay: PendingRelay): Promise<void> {
     this.pendingRelays.delete(agent.id);
     const message = await this.agentManager.getLastAssistantMessage(agent.id);
     const text = resolveCompletedRelayText(message, relay.lastAssistantMessage);
     if (!text) {
-      await this.transport.discard(agent.id, false, relay.sourceMessageId);
-      await this.completeSubstituteTask(relay.substituteTaskId, "skipped");
-      await this.store.markConversationOutbound(
-        relay.botId,
-        agent.id,
-        relay.chatId,
-        relay.threadId,
-        new Date().toISOString(),
-      );
-      await this.autoArchiveSubstituteAgent(relay.substituteTaskId, agent.id);
+      await this.completeSilentAgentRelay(agent, relay, message);
       return;
     }
     const { substituteReply, mentionUserOpenId } = this.formatRelayReply(text, relay);

@@ -1,6 +1,13 @@
 import type { SettingsView } from "@/navigation/settings-feature-navigation";
 import type { HostSectionSlug } from "@/utils/host-feature-routes";
 
+const HOST_SECTION_ENTRIES: Partial<Record<HostSectionSlug, HostSectionSlug>> = {
+  relay: "connections",
+  daemon: "host",
+  "agent-profiles": "agents",
+  "pair-device": "devices",
+};
+
 export function getSettingsViewServerId(view: SettingsView): string | null {
   switch (view.kind) {
     case "host":
@@ -26,7 +33,7 @@ export function getSettingsViewServerId(view: SettingsView): string | null {
 
 export function getHostSectionAfterHostSwitch(view: SettingsView): HostSectionSlug | null {
   if (view.kind === "host") {
-    return view.section === "relay" ? "connections" : view.section;
+    return HOST_SECTION_ENTRIES[view.section] ?? view.section;
   }
   if (
     view.kind === "project" ||

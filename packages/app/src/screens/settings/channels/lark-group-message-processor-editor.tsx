@@ -54,6 +54,7 @@ import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { LarkGroupMessageProcessorProcessingFields } from "./lark-group-message-processor-processing-fields";
+import { LarkTaskListScopeField } from "./lark-task-list-scope-field";
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -161,6 +162,7 @@ export function LarkGroupMessageProcessorEditor({
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
+  const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
   const teams = useTeams(serverId, { enabled: supportsTeams });
   const providerSnapshot = useProvidersSnapshot(serverId);
@@ -241,6 +243,9 @@ export function LarkGroupMessageProcessorEditor({
   );
   const updateBoolean = useCallback((field: BooleanFormField, value: boolean) => {
     setForm((current) => ({ ...current, [field]: value }));
+  }, []);
+  const updateTaskListScope = useCallback((taskListScope: ProcessorForm["taskListScope"]) => {
+    setForm((current) => ({ ...current, taskListScope }));
   }, []);
   const updateRules = useCallback((fields: ProcessorRuleFields) => {
     setForm((current) => ({ ...current, ...fields }));
@@ -334,6 +339,7 @@ export function LarkGroupMessageProcessorEditor({
         context: validated.context,
         cwd: resolvedCwd,
         projectId: resolvedProjectId,
+        supportsTaskListScope,
       });
       if (processor) await processors.update(processor.id, input);
       else await processors.create(input);
@@ -362,6 +368,7 @@ export function LarkGroupMessageProcessorEditor({
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
+    supportsTaskListScope,
     supportsBash,
     upsertProject,
   ]);
@@ -457,6 +464,11 @@ export function LarkGroupMessageProcessorEditor({
           field="enabled"
           value={form.enabled}
           update={updateBoolean}
+        />
+        <LarkTaskListScopeField
+          value={form.taskListScope}
+          onChange={updateTaskListScope}
+          supported={supportsTaskListScope}
         />
         <ProcessorSwitchRow
           label="实时监听"

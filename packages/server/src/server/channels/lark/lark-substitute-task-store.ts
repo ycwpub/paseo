@@ -14,10 +14,14 @@ import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-fi
 
 const LARK_SUBSTITUTE_TASK_STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
+const StoredTaskSchema = LarkSubstituteTaskSchema.extend({
+  recordingOnly: z.boolean().optional(),
+  hidden: z.boolean().optional(),
+});
 
 const LarkSubstituteTaskStorePayloadSchema = z.object({
   version: z.literal(LARK_SUBSTITUTE_TASK_STORE_VERSION),
-  tasks: z.array(LarkSubstituteTaskSchema),
+  tasks: z.array(StoredTaskSchema),
   deliveryAuthorities: z
     .record(
       z.string(),
@@ -110,6 +114,7 @@ export class LarkSubstituteTaskStore {
   list(): LarkSubstituteTask[] {
     this.ensureLoaded();
     return this.payload.tasks
+      .filter((task) => !task.hidden)
       .map(cloneTask)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
@@ -120,11 +125,24 @@ export class LarkSubstituteTaskStore {
     return task ? cloneTask(task) : null;
   }
 
+  getForMessage(modeId: string, messageId: string): LarkSubstituteTask | null {
+    this.ensureLoaded();
+    const task = this.payload.tasks.find(
+      (entry) => entry.modeId === modeId && entry.messageId === messageId,
+    );
+    return task ? cloneTask(task) : null;
+  }
+
   hasMessage(modeId: string, messageId: string): boolean {
     this.ensureLoaded();
     return this.payload.tasks.some(
-      (task) => task.modeId === modeId && task.messageId === messageId,
+      (task) => task.modeId === modeId && task.messageId === messageId && !task.recordingOnly,
     );
+  }
+
+  isRecordingOnly(taskId: string): boolean {
+    this.ensureLoaded();
+    return this.payload.tasks.some((task) => task.id === taskId && task.recordingOnly);
   }
 
   async bindDeliveryAuthority(
@@ -136,6 +154,7 @@ export class LarkSubstituteTaskStore {
       this.ensureLoaded();
       const task = this.get(taskId);
       if (!task || task.messageId !== messageId) throw new Error("替身任务发送身份与源消息不匹配");
+      if (this.isRecordingOnly(taskId)) throw new Error("仅记录的替身任务不能绑定发送身份");
       this.payload.deliveryAuthorities[taskId] = { messageId, ...authority };
       await this.persistTasks(this.payload.tasks);
     });
@@ -152,9 +171,20 @@ export class LarkSubstituteTaskStore {
     return identity;
   }
 
-  async enqueue(input: EnqueueLarkSubstituteTaskInput, now: string): Promise<LarkSubstituteTask> {
+  async enqueue(
+    input: EnqueueLarkSubstituteTaskInput,
+    now: string,
+    skipReason?: string,
+  ): Promise<LarkSubstituteTask> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
+      const recorded = this.payload.tasks.find(
+        (task) => task.modeId === input.modeId && task.messageId === input.messageId,
+      );
+      if (skipReason && recorded) {
+        if (recorded.recordingOnly) await this.markRejected(recorded.id, now, skipReason, true);
+        return this.get(recorded.id)!;
+      }
       const existingIndex = this.payload.tasks.findIndex(
         (task) =>
           task.modeId === input.modeId &&
@@ -162,7 +192,7 @@ export class LarkSubstituteTaskStore {
           task.source === input.source &&
           task.status === "pending",
       );
-      if (existingIndex >= 0) {
+      if (existingIndex >= 0 && !skipReason) {
         const current = this.payload.tasks[existingIndex]!;
         const updated = LarkSubstituteTaskSchema.parse({
           ...current,
@@ -174,18 +204,36 @@ export class LarkSubstituteTaskStore {
         });
         const tasks = [...this.payload.tasks];
         tasks[existingIndex] = updated;
-        await this.persistTasks(tasks);
+        await this.persistTasks(
+          recorded?.recordingOnly ? tasks.filter((task) => task.id !== recorded.id) : tasks,
+        );
         return cloneTask(updated);
       }
-      const task = LarkSubstituteTaskSchema.parse({
+      if (recorded?.recordingOnly && !skipReason) {
+        const promoted = LarkSubstituteTaskSchema.parse({
+          ...recorded,
+          ...input,
+          status: "pending",
+          startedAt: null,
+          completedAt: null,
+          error: null,
+          failureStage: null,
+          updatedAt: now,
+        });
+        const tasks = this.payload.tasks.map((task) => (task.id === recorded.id ? promoted : task));
+        await this.persistTasks(tasks);
+        return cloneTask(promoted);
+      }
+      const task = StoredTaskSchema.parse({
         ...input,
         rawMessage: structuredClone(input.rawMessage),
         id: randomUUID(),
-        status: "pending",
+        status: skipReason ? "skipped" : "pending",
+        recordingOnly: skipReason ? true : undefined,
         startedAt: null,
-        completedAt: null,
+        completedAt: skipReason ? now : null,
         agentId: null,
-        error: null,
+        error: skipReason ?? null,
         failureStage: null,
         createdAt: now,
         updatedAt: now,
@@ -229,6 +277,31 @@ export class LarkSubstituteTaskStore {
         error,
         failureStage: status === "failed" ? (failureStage ?? "processing") : null,
       });
+    });
+  }
+
+  async markRejected(taskId: string, now: string, reason: string, retain: boolean): Promise<void> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const tasks = this.payload.tasks.flatMap((task) => {
+        if (task.id !== taskId) return [task];
+        return [
+          StoredTaskSchema.parse({
+            ...task,
+            status: "skipped",
+            recordingOnly: true,
+            hidden: retain ? undefined : true,
+            scheduledAt: null,
+            startedAt: null,
+            completedAt: now,
+            agentId: null,
+            error: reason,
+            failureStage: null,
+            updatedAt: now,
+          }),
+        ];
+      });
+      await this.persistTasks(tasks);
     });
   }
 
@@ -414,7 +487,7 @@ export class LarkSubstituteTaskStore {
     this.ensureLoaded();
     const index = this.payload.tasks.findIndex((task) => task.id === taskId);
     if (index < 0) return null;
-    const updated = LarkSubstituteTaskSchema.parse({
+    const updated = StoredTaskSchema.parse({
       ...this.payload.tasks[index],
       ...patch,
     });
@@ -475,7 +548,10 @@ export class LarkSubstituteTaskStore {
       deliveryAuthorities: Object.fromEntries(
         limited.flatMap((task) => {
           const authority = this.payload.deliveryAuthorities[task.id];
-          return authority?.messageId === task.messageId ? [[task.id, authority]] : [];
+          return !("recordingOnly" in task && task.recordingOnly) &&
+            authority?.messageId === task.messageId
+            ? [[task.id, authority]]
+            : [];
         }),
       ),
     });

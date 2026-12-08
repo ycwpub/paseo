@@ -37,6 +37,25 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test("defaults new and legacy task lists to processed messages", () => {
+    for (const processor of [null, storedProcessor()]) {
+      expect(formFromProcessor(processor, [])).toMatchObject({ taskListScope: "processed" });
+    }
+  });
+
+  test.each([
+    "processed",
+    "group_whitelist",
+    "group_user_whitelist",
+    "group_user_message_whitelist",
+  ] as const)("round trips task list scope %s", (taskListScope) => {
+    const saved = saveForm({ ...validForm(), taskListScope });
+    expect(saved).toMatchObject({ taskListScope });
+    expect(formFromProcessor({ ...storedProcessor(), ...saved }, [])).toMatchObject({
+      taskListScope,
+    });
+  });
+
   test("Bash rejects semantic rules instead of silently ignoring them", () => {
     const form = { ...validForm(), processingType: "bash" as const, bashScript: "true" };
     form.messageDenylist = [{ id: "d", type: "ai", description: "私人问题" }];

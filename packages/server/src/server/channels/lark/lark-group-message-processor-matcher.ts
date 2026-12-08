@@ -15,6 +15,10 @@ import {
 } from "./lark-message-rule-matcher.js";
 import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
 import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
+import {
+  getLarkMessageRejectionReason,
+  shouldRecordLarkWhitelistTask,
+} from "./lark-task-list-scope.js";
 
 export function resolveLarkGroupMessageProcessorSenderKind(
   event: NormalizedLarkMessageEvent,
@@ -32,6 +36,7 @@ export function getLarkGroupMessageProcessorAudience(input: {
   directory?: LarkDirectory | null;
   appId?: string | null;
   python?: LarkPythonPredicate;
+  trackWhitelistProgress?: boolean;
 }) {
   const { processor, event } = input;
   const appId = input.appId ?? "";
@@ -71,6 +76,8 @@ export function getLarkGroupMessageProcessorAudience(input: {
     resolvedDirectory,
     appId,
     input.python ?? evaluateLarkPythonPredicate,
+    undefined,
+    input.trackWhitelistProgress,
   );
 }
 
@@ -79,7 +86,7 @@ function isBotMessage(event: NormalizedLarkMessageEvent): boolean {
   return senderType === "app" || senderType === "bot";
 }
 
-export async function matchLarkGroupMessageProcessor(input: {
+export async function evaluateLarkGroupMessageProcessor(input: {
   processor: LarkGroupMessageProcessor;
   event: NormalizedLarkMessageEvent;
   chatName: string | null;
@@ -87,27 +94,52 @@ export async function matchLarkGroupMessageProcessor(input: {
   appId?: string | null;
   now?: Date;
   python?: LarkPythonPredicate;
-}): Promise<boolean> {
+}): Promise<{ proceed: boolean; recordRejected: boolean; reason: string | null }> {
   if (
     !input.processor.enabled ||
     input.event.chatType?.trim().toLowerCase() === "p2p" ||
-    (isBotMessage(input.event) && input.processor.audienceAllowRuleGroups === undefined) ||
-    !isLarkMessageActiveTime(input.processor.activeTimeRanges ?? [], input.now ?? new Date()) ||
-    !(await getLarkGroupMessageProcessorAudience(input)).passes
+    (isBotMessage(input.event) && input.processor.audienceAllowRuleGroups === undefined)
   ) {
-    return false;
+    return { proceed: false, recordRejected: false, reason: null };
   }
-  const { allow, deny } = resolveMessageRuleLists(input.processor);
-  const decision = resolveLarkMessageRuleDecision(
-    await evaluateLarkMessageRules(
-      allow,
-      deny,
-      input.event.text,
-      input.python ?? evaluateLarkPythonPredicate,
-      input.event.rawMessage,
-    ),
+  const trackWhitelistProgress =
+    input.processor.taskListScope !== undefined && input.processor.taskListScope !== "processed";
+  const active = isLarkMessageActiveTime(
+    input.processor.activeTimeRanges ?? [],
+    input.now ?? new Date(),
   );
-  return decision.proceed;
+  if (!active && !trackWhitelistProgress)
+    return { proceed: false, recordRejected: false, reason: null };
+  const audience = await getLarkGroupMessageProcessorAudience({ ...input, trackWhitelistProgress });
+  if (!audience.passes && !trackWhitelistProgress)
+    return { proceed: false, recordRejected: false, reason: null };
+  const { allow, deny } = resolveMessageRuleLists(input.processor);
+  const evaluation = await evaluateLarkMessageRules(
+    allow,
+    deny,
+    input.event.text,
+    input.python ?? evaluateLarkPythonPredicate,
+    input.event.rawMessage,
+  );
+  const decision = resolveLarkMessageRuleDecision(evaluation);
+  const reason = getLarkMessageRejectionReason({
+    active,
+    audiencePasses: audience.passes,
+    messagePasses: decision.proceed,
+  });
+  return {
+    proceed: reason === null,
+    recordRejected:
+      reason !== null &&
+      shouldRecordLarkWhitelistTask(input.processor.taskListScope, audience, evaluation),
+    reason,
+  };
+}
+
+export async function matchLarkGroupMessageProcessor(
+  input: Parameters<typeof evaluateLarkGroupMessageProcessor>[0],
+): Promise<boolean> {
+  return (await evaluateLarkGroupMessageProcessor(input)).proceed;
 }
 
 function matchesScanChat(
@@ -140,6 +172,7 @@ export function selectLarkGroupMessageProcessorScanChats<
       !allow.some((group) => group.conversationRules.some((rule) => matchesScanChat(rule, chat)))
     )
       return false;
+    if (processor.taskListScope && processor.taskListScope !== "processed") return true;
     // Sender-specific denies must be evaluated per message, never per chat.
     return !(processor.audienceDenyRuleGroups ?? []).some(
       (group) =>

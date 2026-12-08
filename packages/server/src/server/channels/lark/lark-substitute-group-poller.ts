@@ -39,7 +39,6 @@ export class LarkSubstituteGroupPoller {
     { timer: ReturnType<typeof setInterval>; fingerprint: string }
   >();
   private readonly running = new Set<string>();
-  private readonly observed = new Set<string>();
   private readonly now: () => Date;
 
   constructor(private readonly options: LarkSubstituteGroupPollerOptions) {
@@ -77,16 +76,12 @@ export class LarkSubstituteGroupPoller {
     for (const scheduled of this.timers.values()) clearInterval(scheduled.timer);
     this.timers.clear();
     this.running.clear();
-    this.observed.clear();
   }
 
   deleteMode(modeId: string): void {
     const scheduled = this.timers.get(modeId);
     if (scheduled) clearInterval(scheduled.timer);
     this.timers.delete(modeId);
-    for (const key of this.observed) {
-      if (key.startsWith(`${modeId}:`)) this.observed.delete(key);
-    }
   }
 
   async runMode(mode: LarkSubstituteMode, scanRange?: LarkSubstituteTaskScanRange): Promise<void> {
@@ -163,11 +158,10 @@ export class LarkSubstituteGroupPoller {
     event: NormalizedLarkMessageEvent,
     authorizedUserOpenId: string,
   ): Promise<void> {
-    const key = `${mode.id}:${event.messageId}`;
     if (
-      this.observed.has(key) ||
       this.options.hasTask(mode.id, event.messageId) ||
-      !mentionsUser(event, authorizedUserOpenId)
+      ((!mode.taskListScope || mode.taskListScope === "processed") &&
+        !mentionsUser(event, authorizedUserOpenId))
     ) {
       return;
     }
@@ -181,7 +175,6 @@ export class LarkSubstituteGroupPoller {
         },
         mode.id,
       );
-      this.observed.add(key);
     } catch (error) {
       await this.reportScanFailure({
         mode,
@@ -204,6 +197,10 @@ export class LarkSubstituteGroupPoller {
   }
 
   private fingerprint(mode: LarkSubstituteMode): string {
-    return JSON.stringify({ botId: mode.botId, scan: getLarkSubstituteGroupScan(mode) });
+    return JSON.stringify({
+      botId: mode.botId,
+      scan: getLarkSubstituteGroupScan(mode),
+      taskListScope: mode.taskListScope ?? "processed",
+    });
   }
 }

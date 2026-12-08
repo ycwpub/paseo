@@ -285,6 +285,15 @@ authorization URLs and consumed Lark OAuth callbacks survive reconnects so the s
 finish on the current connection. Ownership lives in `use-host-authorization-connection.ts`
 and the existing bytedcli/Lark authorization monitors, with focused reconnect regressions.
 
+### Settings entry points and usage
+
+智能体、概览、设备分别合并原「智能体配置文件」「守护进程」「配对设备」入口；
+各页原有功能与旧链接保留，旧链接使用合并后的标题及侧栏选中项。
+侧栏恢复用量摘要与窗口入口，无报告时仍可通过图标打开用量窗口。
+套餐用量报告与用量分析使用各自的请求命名空间；模型 API 的状态查询能力不依赖推理服务启用。
+本轮实现与隔离验收见
+[设置整理验收](superpowers/specs/2026-12-09-settings-consolidation-verification.md)。
+
 ### Miniapp contacts
 
 The Channels “通讯录” card includes an independent “小程序联系人” entry beside Feishu
@@ -837,6 +846,8 @@ for platform support, settings, and limits.
 群消息处理任务列表与替身任务列表复用 `lark-task-selection.tsx`，支持逐项选择、
 全选和取消全选；批量暂停处理待执行任务和运行中的 Bash 任务，批量重试仅处理失败任务，批量删除需确认。
 任务刷新后移除失效选择，操作成功清空选择，失败保留选择并展示错误。
+两个编辑器提供四档任务列表范围；提前保留的白名单消息继续经过处理规则，
+拒绝时保存跳过原因。协议字段缺省为最终处理范围，编辑通过 `larkTaskListScope` 门控。
 
 接线点：`lark-substitute-bot-loop-guard.ts`、`lark-channel-service.ts`、两个协议和表单模型、
 `lark-task-message-content.tsx`、`lark-task-message-body.ts` 与对应任务列表；验收见

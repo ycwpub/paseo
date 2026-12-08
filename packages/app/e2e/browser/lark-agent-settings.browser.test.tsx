@@ -28,6 +28,7 @@ const runtime = vi.hoisted(() => ({
   update: vi.fn(async (_id: string, input: unknown) => input),
   onSaved: vi.fn(),
   promptSettingsSupported: true,
+  taskListScopeSupported: true,
 }));
 
 const entries: ProviderSnapshotEntry[] = [
@@ -84,8 +85,11 @@ vi.mock("@/hooks/use-teams", () => ({ useTeams: () => ({ teams: [] }) }));
 vi.mock("@/hooks/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
 vi.mock("@/hooks/open-project", () => ({ registerProjectDescriptor: vi.fn() }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: (_serverId: string, feature: string) =>
-    feature === "larkPromptSettings" ? runtime.promptSettingsSupported : true,
+  useHostFeature: (_serverId: string, feature: string) => {
+    if (feature === "larkPromptSettings") return runtime.promptSettingsSupported;
+    if (feature === "larkTaskListScope") return runtime.taskListScopeSupported;
+    return true;
+  },
 }));
 vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeClient: () => null }));
 vi.mock("@/stores/session-store", () => ({
@@ -209,7 +213,59 @@ afterEach(() => {
   container = null;
   vi.clearAllMocks();
   runtime.promptSettingsSupported = true;
+  runtime.taskListScopeSupported = true;
 });
+
+test.each(["group", "substitute"] as const)(
+  "%s editor selects and reopens all task list stages without changing processing rules",
+  async (kind) => {
+    const original = kind === "group" ? group : substitute;
+    mount(kind, original);
+    let currentLabel = "仅最终处理的消息（默认）";
+    for (const [taskListScope, label] of [
+      ["group_whitelist", "命中群白名单即展示"],
+      ["group_user_whitelist", "命中群/用户白名单即展示"],
+      ["group_user_message_whitelist", "命中群/用户/消息白名单即展示"],
+      ["processed", "仅最终处理的消息（默认）"],
+    ] as const) {
+      await page
+        .getByRole("button", { name: `任务列表范围 (${currentLabel})`, exact: true })
+        .click();
+      await page.getByRole("button", { name: label, exact: true }).click();
+      await save();
+      expect(payload()).toMatchObject({
+        taskListScope,
+        audienceAllowRuleGroups: original.audienceAllowRuleGroups,
+        audienceDenyRuleGroups: original.audienceDenyRuleGroups,
+        messageAllowlist: original.messageAllowlist,
+        messageDenylist: original.messageDenylist,
+      });
+      mount(kind, { ...original, ...(payload() as object) });
+      await expect
+        .element(page.getByRole("button", { name: `任务列表范围 (${label})`, exact: true }))
+        .toBeVisible();
+      currentLabel = label;
+    }
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s editor disables task list scope on an old host while allowing other settings to save",
+  async (kind) => {
+    runtime.taskListScopeSupported = false;
+    mount(kind, kind === "group" ? group : substitute);
+    await expect
+      .element(
+        page.getByRole("button", { name: "任务列表范围 (仅最终处理的消息（默认）)", exact: true }),
+      )
+      .toBeDisabled();
+    await expect
+      .element(page.getByText("当前主机尚未支持任务列表范围，请升级 daemon 后修改。"))
+      .toBeVisible();
+    await save();
+    expect(payload()).not.toHaveProperty("taskListScope");
+  },
+);
 
 test.each(["group", "substitute"] as const)(
   "%s editor gates only new prompt controls on old hosts and preserves saved settings",

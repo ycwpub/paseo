@@ -35,6 +35,7 @@ describe("integrated host settings routes", () => {
     "agents",
     "host",
     "devices",
+    "pair-device",
     "daemon",
     "agent-profiles",
     "voice",

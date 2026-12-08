@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { LarkChannelTargetSchema } from "./types.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
+import { LarkTaskListScopeSchema } from "./task-list-scope.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import {
   LarkBotDialogueRoundsSchema,
@@ -138,6 +139,8 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
   botId: z.string().trim().min(1),
+  // COMPAT(larkTaskListScope): added in v0.19.2, remove fallback after 2027-12-09.
+  taskListScope: LarkTaskListScopeSchema.optional(),
   realtime: LarkGroupMessageProcessorRealtimeSchema.default({
     enabled: true,
     delaySeconds: DEFAULT_LARK_GROUP_PROCESSOR_DELAY_SECONDS,

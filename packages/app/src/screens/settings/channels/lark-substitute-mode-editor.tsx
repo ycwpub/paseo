@@ -58,6 +58,7 @@ import {
 import { findLarkProjectIdByCwd } from "./lark-project-binding";
 import { useLarkSubstituteModes } from "./use-lark-substitute-modes";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
+import { LarkTaskListScopeField } from "./lark-task-list-scope-field";
 import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
@@ -161,6 +162,10 @@ function useSubstituteModeForm(
   );
   const setName = useCallback((value: string) => updateField("name", value), [updateField]);
   const setEnabled = useCallback((value: boolean) => updateField("enabled", value), [updateField]);
+  const setTaskListScope = useCallback(
+    (value: LarkSubstituteModeFormState["taskListScope"]) => updateField("taskListScope", value),
+    [updateField],
+  );
   const setBotId = useCallback((value: string) => updateField("botId", value), [updateField]);
   const setGroupScanEnabled = useCallback(
     (value: boolean) => updateField("groupScanEnabled", value),
@@ -323,6 +328,7 @@ function useSubstituteModeForm(
     setPrivatePreviousMessageCount,
     setGroupPreviousMessageCount,
     setGroupFollowingMessageCount,
+    setTaskListScope,
     setAutoArchiveAgent,
     setGroupCategoryAutoArchiveAgent,
     setWeekdays,
@@ -376,6 +382,7 @@ export function LarkSubstituteModeEditor({
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
+  const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const teams = useTeams(serverId, { enabled: supportsTeams });
   const providers = useProvidersSnapshot(serverId);
@@ -431,6 +438,7 @@ export function LarkSubstituteModeEditor({
         selectedBot,
         mode,
       });
+      if (!supportsTaskListScope) delete baseInput.taskListScope;
       const selectedProjectId =
         findLarkProjectIdByCwd(projects, serverId, form.cwd) ??
         (mode?.target.cwd === form.cwd ? (mode.target.projectId ?? null) : null);
@@ -495,6 +503,7 @@ export function LarkSubstituteModeEditor({
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
+    supportsTaskListScope,
     upsertProject,
   ]);
   const handleNameChange = useCallback(
@@ -557,6 +566,11 @@ export function LarkSubstituteModeEditor({
             onChange={controller.setBotId}
             placeholder="选择飞书机器人"
             emptyText="暂无可用飞书机器人"
+          />
+          <LarkTaskListScopeField
+            value={form.taskListScope}
+            onChange={controller.setTaskListScope}
+            supported={supportsTaskListScope}
           />
           <Field
             label="回答身份"

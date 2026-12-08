@@ -320,11 +320,14 @@ async function evaluateRuleGroups(
   appId: string | null,
   python: LarkPythonPredicate,
   context?: LarkConversationRuleContext,
-): Promise<{ hasStaticMatch: boolean; aiRules: string[] }> {
+  trackConversationProgress = false,
+): Promise<{ hasStaticMatch: boolean; aiRules: string[]; conversationMatch: boolean }> {
   let hasStaticMatch = false;
+  let conversationMatch = false;
   const aiRules: string[] = [];
   for (const group of groups) {
-    if (!(await matchesRuleGroupUser(group, event, directory, appId, python))) continue;
+    const userMatches = await matchesRuleGroupUser(group, event, directory, appId, python);
+    if (!userMatches && !trackConversationProgress) continue;
     const conversation = await evaluateRuleGroupConversation(
       group,
       event,
@@ -333,10 +336,21 @@ async function evaluateRuleGroups(
       python,
       context,
     );
-    hasStaticMatch ||= conversation.staticMatch;
-    aiRules.push(...conversation.aiRules);
+    conversationMatch ||= conversation.staticMatch;
+    if (userMatches) {
+      hasStaticMatch ||= conversation.staticMatch;
+      aiRules.push(...conversation.aiRules);
+    }
   }
-  return { hasStaticMatch, aiRules };
+  return { hasStaticMatch, aiRules, conversationMatch };
+}
+
+export interface LarkAudienceRuleEvaluation {
+  passes: boolean;
+  groupAllowRules: string[];
+  groupDenyRules: string[];
+  groupWhitelistMatched: boolean;
+  groupUserWhitelistMatched: boolean;
 }
 
 export async function evaluateLarkMessageAudienceRules(
@@ -349,7 +363,8 @@ export async function evaluateLarkMessageAudienceRules(
   appId: string | null,
   python: LarkPythonPredicate = evaluateLarkPythonPredicate,
   context?: LarkConversationRuleContext,
-): Promise<{ passes: boolean; groupAllowRules: string[]; groupDenyRules: string[] }> {
+  trackWhitelistProgress = false,
+): Promise<LarkAudienceRuleEvaluation> {
   const deny = await evaluateRuleGroups(
     rules.audienceDenyRuleGroups,
     event,
@@ -358,8 +373,14 @@ export async function evaluateLarkMessageAudienceRules(
     python,
     context,
   );
-  if (deny.hasStaticMatch) {
-    return { passes: false, groupAllowRules: [], groupDenyRules: [] };
+  if (deny.hasStaticMatch && !trackWhitelistProgress) {
+    return {
+      passes: false,
+      groupAllowRules: [],
+      groupDenyRules: [],
+      groupWhitelistMatched: false,
+      groupUserWhitelistMatched: false,
+    };
   }
   const allow = await evaluateRuleGroups(
     rules.audienceAllowRuleGroups,
@@ -368,13 +389,19 @@ export async function evaluateLarkMessageAudienceRules(
     appId,
     python,
     context,
+    trackWhitelistProgress,
   );
-  if (!allow.hasStaticMatch && allow.aiRules.length === 0) {
-    return { passes: false, groupAllowRules: [], groupDenyRules: [] };
+  const progress = {
+    groupWhitelistMatched: allow.conversationMatch,
+    groupUserWhitelistMatched: allow.hasStaticMatch,
+  };
+  if (deny.hasStaticMatch || (!allow.hasStaticMatch && allow.aiRules.length === 0)) {
+    return { passes: false, groupAllowRules: [], groupDenyRules: [], ...progress };
   }
   return {
     passes: true,
     groupAllowRules: allow.hasStaticMatch ? [] : Array.from(new Set(allow.aiRules)),
     groupDenyRules: Array.from(new Set(deny.aiRules)),
+    ...progress,
   };
 }

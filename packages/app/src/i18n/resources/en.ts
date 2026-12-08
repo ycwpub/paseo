@@ -2867,6 +2867,14 @@ export const en = {
       secretMasked: "••••••••••••••••",
       secretKeepHint: "Configured. Leave blank to keep the existing secret.",
       save: "Save",
+      addTitle: "Add WeCom bot",
+      editTitle: "Edit WeCom bot",
+      botTitle: "WeCom bot",
+      empty: "No WeCom bot added yet.",
+      edit: "Edit",
+      saveChanges: "Save changes",
+      botIdRequired: "Enter the WeCom bot ID",
+      secretRequired: "Enter the WeCom bot secret",
     },
     layout: {
       openInSidePane: {

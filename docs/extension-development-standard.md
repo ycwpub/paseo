@@ -195,10 +195,14 @@ modal and scan lifecycle; consolidated cleanup must repay this debt:
 - `packages/app/src/hosts/add-host/internal/pair-scan-model.ts`
 - `packages/app/src/hosts/add-host/internal/scan.tsx`
 
-The checker uses 384 as the temporary hard non-growth ceiling while continuing to report the
+On 2026-12-08, the owner explicitly authorized freezing the inherited `feature_paseo` HEAD debt
+at 435 after the channel UI commit was blocked by the previous ceiling. Both the existing HEAD
+and the staged channel changes contain 435 upstream-owned changed paths; this change adds none.
+
+The checker uses 435 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
-be offset by extraction or restoration. Reduce the ceiling toward 381, 360, 358, 273, then 100, as that debt
-is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
+be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360, 358, 273, then 100,
+as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.
 All pre-commit checks remain enabled.
 
 - Put most business implementation, state, tests, and documentation for a branch feature in new

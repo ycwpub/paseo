@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  LEGACY_CONFLICT_FILE_CEILING,
   UPSTREAM_BASELINE_SHA,
   collectUpstreamOwnedChanges,
   excludeEquivalentRestoredDeletions,
@@ -49,7 +48,7 @@ test("defaults to the fixed feature branch upstream baseline", () => {
   assert.deepEqual(parseFileBudgetArguments([]), {
     upstream: UPSTREAM_BASELINE_SHA,
     maxModified: 100,
-    legacyCeiling: LEGACY_CONFLICT_FILE_CEILING,
+    legacyCeiling: 435,
     cached: false,
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { useRouter } from "expo-router";
@@ -277,9 +277,38 @@ export function HostChannelsPage({
 }) {
   return (
     <HostResourcePage serverId={serverId}>
-      <LarkChannelSection serverId={serverId} onDetailNavigationChange={onDetailNavigationChange} />
-      <WecomChannelSection serverId={serverId} />
+      <HostChannelsContent
+        key={serverId}
+        serverId={serverId}
+        onDetailNavigationChange={onDetailNavigationChange}
+      />
     </HostResourcePage>
+  );
+}
+
+function HostChannelsContent({
+  serverId,
+  onDetailNavigationChange,
+}: {
+  serverId: string;
+  onDetailNavigationChange?: (navigation: LarkChannelDetailNavigation | null) => void;
+}) {
+  const [larkNavigation, setLarkNavigation] = useState<LarkChannelDetailNavigation | null>(null);
+  const [wecomNavigation, setWecomNavigation] = useState<LarkChannelDetailNavigation | null>(null);
+  const navigation = wecomNavigation ?? larkNavigation;
+  useEffect(() => {
+    onDetailNavigationChange?.(navigation);
+    return () => onDetailNavigationChange?.(null);
+  }, [navigation, onDetailNavigationChange]);
+  return (
+    <>
+      {!wecomNavigation && (
+        <LarkChannelSection serverId={serverId} onDetailNavigationChange={setLarkNavigation} />
+      )}
+      {!larkNavigation && (
+        <WecomChannelSection serverId={serverId} onDetailNavigationChange={setWecomNavigation} />
+      )}
+    </>
   );
 }
 

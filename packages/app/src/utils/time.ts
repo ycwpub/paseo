@@ -1,5 +1,7 @@
 import { formatSystemTime } from "./system-clock";
 
+export { formatMessageTimestamp } from "./message-timestamp";
+
 /**
  * How often a relative label can change, which is all a caller needs to know to keep it honest.
  * `static` means it never will again.
@@ -105,45 +107,9 @@ export function localCalendarDaysBetween(earlier: Date, later: Date): number {
   return (calendarDay(later) - calendarDay(earlier)) / DAY_MS;
 }
 
-function isSameLocalDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
-}
-
 /** A clock time in the device's 12h/24h preference: "3:00 PM" or "15:00". */
 export function formatTimeOfDay(date: Date): string {
   return formatSystemTime(date);
-}
-
-/**
- * Format a chat-message timestamp for hover-revealed UI.
- * - Same day: "10:11 PM" or "22:11" depending on user preference
- * - Within ~6 days: "Wednesday 10:11 PM"
- * - Older: "14 May 2026, 10:11 PM"
- */
-export function formatMessageTimestamp(date: Date, now: Date = new Date()): string {
-  const time = formatTimeOfDay(date);
-
-  if (isSameLocalDay(date, now)) {
-    return time;
-  }
-
-  const diffMs = now.getTime() - date.getTime();
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-  if (diffDays >= 0 && diffDays < 7) {
-    const weekday = date.toLocaleDateString(undefined, { weekday: "long" });
-    return `${weekday} ${time}`;
-  }
-
-  const dateLabel = date.toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-  return `${dateLabel}, ${time}`;
 }
 
 /**

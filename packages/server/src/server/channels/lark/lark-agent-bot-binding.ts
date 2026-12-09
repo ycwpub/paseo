@@ -1,5 +1,5 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { lstat, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, platform, tmpdir } from "node:os";
 import path from "node:path";
 import type { PluginSessionsRuntime } from "../../plugins/agent-tools.js";
 import type { StoredLarkChannelBot } from "./lark-channel-store.js";
@@ -59,8 +59,47 @@ interface LarkTaskCliUser {
   userOpenId: string;
 }
 
-async function findLarkTaskCliUsers(appId: string): Promise<LarkTaskCliUser[]> {
-  const credentialDir = path.join(homedir(), "Library", "Application Support", "lark-cli");
+async function larkTaskCliCredentialDir(env: NodeJS.ProcessEnv): Promise<string> {
+  const home = env.HOME || homedir();
+  if (platform() !== "linux") {
+    return path.join(home, "Library", "Application Support", "lark-cli");
+  }
+  const fallback = path.join(home, ".local", "share", "lark-cli");
+  const dataDir = env.LARKSUITE_CLI_DATA_DIR;
+  // Match native CLI StorageDir / SafeEnvDirPath, including accepted tabs/newlines
+  // and nearest-existing-ancestor symlink resolution. XDG_DATA_HOME is not used.
+  const hasInvalidChars = Array.from(dataDir ?? "").some((char) => {
+    const code = char.codePointAt(0)!;
+    return (
+      (code < 0x20 && code !== 0x09 && code !== 0x0a) ||
+      code === 0x7f ||
+      (code >= 0x200b && code <= 0x200d) ||
+      code === 0xfeff ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069)
+    );
+  });
+  if (!dataDir || !path.isAbsolute(dataDir) || hasInvalidChars) return fallback;
+  let ancestor = path.normalize(dataDir);
+  const tail: string[] = [];
+  while (!(await lstat(ancestor).catch(() => null))) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return path.join(ancestor, ...tail, "lark-cli");
+    tail.unshift(path.basename(ancestor));
+    ancestor = parent;
+  }
+  try {
+    return path.join(await realpath(ancestor), ...tail, "lark-cli");
+  } catch {
+    return fallback;
+  }
+}
+
+async function findLarkTaskCliUsers(
+  appId: string,
+  env: NodeJS.ProcessEnv,
+): Promise<LarkTaskCliUser[]> {
+  const credentialDir = await larkTaskCliCredentialDir(env);
   const userOpenIds: string[] = [];
   try {
     const entries = await readdir(credentialDir, { withFileTypes: true });
@@ -108,9 +147,10 @@ export function withLarkAgentBotSessions(
       const opened = await runtime.openSession(request);
       if (!appId) return opened;
       const bot = resolveBot();
+      const cliEnv = { ...process.env, ...opened.env };
       const dir = await mkdtemp(path.join(tmpdir(), "paseo-lark-cli-"));
       try {
-        const users = await findLarkTaskCliUsers(appId);
+        const users = await findLarkTaskCliUsers(appId, cliEnv);
         const secretFile = path.join(dir, "app-secret");
         await writeFile(secretFile, bot.config.appSecret!, { mode: 0o600 });
         await writeFile(
@@ -140,6 +180,8 @@ export function withLarkAgentBotSessions(
           ],
           env: {
             ...opened.env,
+            HOME: cliEnv.HOME || homedir(),
+            LARKSUITE_CLI_DATA_DIR: cliEnv.LARKSUITE_CLI_DATA_DIR ?? "",
             ...Object.fromEntries(LARK_TASK_CLI_ENV_KEYS.map((key) => [key, ""])),
             LARKSUITE_CLI_CONFIG_DIR: dir,
             LARKSUITE_CLI_PROFILE: appId,

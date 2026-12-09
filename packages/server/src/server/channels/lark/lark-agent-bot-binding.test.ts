@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { AgentManager } from "../../agent/agent-manager.js";
@@ -14,6 +14,11 @@ import {
   hasLarkAgentBotBinding,
   withLarkAgentBotSessions,
 } from "./lark-agent-bot-binding.js";
+
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:os")>()),
+  platform: vi.fn(() => process.platform),
+}));
 
 function bot(id = "bot-a", appId = "cli_a", appSecret = "secret-a") {
   return {
@@ -73,17 +78,41 @@ async function credentialProfile(env: Record<string, string> | undefined) {
   };
 }
 
-describe("Lark Agent bot binding", () => {
+describe.each(["darwin", "linux"] as const)("Lark Agent bot binding on %s", (testPlatform) => {
   let userHome: string;
   let credentialDir: string;
   beforeEach(async () => {
+    vi.mocked(platform).mockReturnValue(testPlatform);
     userHome = await mkdtemp(path.join(tmpdir(), "paseo-lark-user-home-"));
-    credentialDir = path.join(userHome, "Library", "Application Support", "lark-cli");
+    credentialDir =
+      testPlatform === "linux"
+        ? path.join(userHome, ".local", "share", "lark-cli")
+        : path.join(userHome, "Library", "Application Support", "lark-cli");
     vi.stubEnv("HOME", userHome);
+    vi.stubEnv("LARKSUITE_CLI_DATA_DIR", "");
   });
   afterEach(async () => {
     vi.unstubAllEnvs();
     await rm(userHome, { recursive: true, force: true });
+  });
+
+  test("registers Linux native users from ~/.local/share/lark-cli instead of the macOS directory", async () => {
+    vi.mocked(platform).mockReturnValue("linux");
+    const linuxDir = path.join(userHome, ".local", "share", "lark-cli");
+    await mkdir(linuxDir, { recursive: true });
+    await writeFile(path.join(linuxDir, "cli_a_ou_linux.enc"), "opaque-linux");
+    const macDir = path.join(userHome, "Library", "Application Support", "lark-cli");
+    await mkdir(macDir, { recursive: true });
+    await writeFile(path.join(macDir, "cli_a_ou_mac.enc"), "opaque-mac");
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    try {
+      const opened = await sessions.openSession(request(createLarkAgentBotLabels(bot())));
+      expect((await credentialProfile(opened.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_linux" },
+      ]);
+    } finally {
+      sessions.closeSession("agent-a");
+    }
   });
 
   test("includes the task application's native authorized user in its on-disk CLI profile", async () => {
@@ -426,5 +455,171 @@ describe("Lark Agent bot binding", () => {
     expect(hasLarkAgentBotBinding({}, bot())).toBe(false);
     expect(hasLarkAgentBotBinding(labels, bot("bot-b", "cli_a"))).toBe(false);
     expect(hasLarkAgentBotBinding(labels, bot("bot-a", "cli_b"))).toBe(false);
+  });
+});
+
+describe("Lark CLI Linux data directory", () => {
+  let userHome: string;
+  let defaultDir: string;
+  let dataDir: string;
+  beforeEach(async () => {
+    vi.mocked(platform).mockReturnValue("linux");
+    userHome = await mkdtemp(path.join(tmpdir(), "paseo-lark-linux-home-"));
+    defaultDir = path.join(userHome, ".local", "share", "lark-cli");
+    dataDir = path.join(userHome, "custom-data");
+    vi.stubEnv("HOME", userHome);
+    vi.stubEnv("LARKSUITE_CLI_DATA_DIR", "");
+    await mkdir(defaultDir, { recursive: true });
+    await writeFile(path.join(defaultDir, "cli_a_ou_default.enc"), "opaque-default");
+    await mkdir(path.join(dataDir, "lark-cli"), { recursive: true });
+    await writeFile(path.join(dataDir, "cli_a_ou_wronglevel.enc"), "opaque-root");
+    await writeFile(path.join(dataDir, "lark-cli", "cli_a_ou_custom.enc"), "opaque-custom");
+    await writeFile(path.join(dataDir, "lark-cli", "cli_b_ou_other.enc"), "opaque-other");
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(userHome, { recursive: true, force: true });
+  });
+
+  async function openProfile(env: Record<string, string> = {}) {
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    try {
+      const opened = await sessions.openSession({
+        ...request(createLarkAgentBotLabels(bot())),
+        env,
+      });
+      const profile = await credentialProfile(opened.env);
+      return { users: profile.config.apps[0].users, env: opened.env };
+    } finally {
+      sessions.closeSession("agent-a");
+    }
+  }
+
+  test("inherits host DATA_DIR and scans its lark-cli child with strict app matching", async () => {
+    vi.stubEnv("LARKSUITE_CLI_DATA_DIR", dataDir);
+    const opened = await openProfile();
+    expect(opened.users).toEqual([{ userOpenId: "ou_custom" }]);
+    expect(opened.env.LARKSUITE_CLI_DATA_DIR).toBe(dataDir);
+  });
+
+  test("uses DATA_DIR returned by plugin hooks instead of the inherited directory", async () => {
+    vi.stubEnv("LARKSUITE_CLI_DATA_DIR", path.join(userHome, "wrong-host-data"));
+    const plugins = runtime();
+    plugins.openSession.mockImplementation(async (input) => ({
+      ...input,
+      env: { ...input.env, LARKSUITE_CLI_DATA_DIR: dataDir },
+      tools: [],
+      mcpServerOwners: {},
+    }));
+    const sessions = withLarkAgentBotSessions(plugins, () => bot());
+    try {
+      const opened = await sessions.openSession(request(createLarkAgentBotLabels(bot())));
+      expect((await credentialProfile(opened.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_custom" },
+      ]);
+      expect(opened.env.LARKSUITE_CLI_DATA_DIR).toBe(dataDir);
+    } finally {
+      sessions.closeSession("agent-a");
+    }
+  });
+
+  test.each(["", "relative/data", "~/data", "/bad\u0000data", "/bad\u200bdata", "/bad\u202edata"])(
+    "falls back for empty or invalid DATA_DIR %j without reusing the inherited value",
+    async (value) => {
+      vi.stubEnv("LARKSUITE_CLI_DATA_DIR", dataDir);
+      const opened = await openProfile({ LARKSUITE_CLI_DATA_DIR: value });
+      expect(opened.users).toEqual([{ userOpenId: "ou_default" }]);
+      expect(opened.env.LARKSUITE_CLI_DATA_DIR).toBe(value);
+    },
+  );
+
+  test("uses the session HOME for defaults and retains it in the launch environment", async () => {
+    const sessionHome = path.join(userHome, "session-home");
+    const sessionDir = path.join(sessionHome, ".local", "share", "lark-cli");
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(path.join(sessionDir, "cli_a_ou_session.enc"), "opaque-session");
+    const opened = await openProfile({ HOME: sessionHome });
+    expect(opened.users).toEqual([{ userOpenId: "ou_session" }]);
+    expect(opened.env.HOME).toBe(sessionHome);
+  });
+
+  test("ignores XDG_DATA_HOME as the native CLI does", async () => {
+    const opened = await openProfile({ XDG_DATA_HOME: dataDir });
+    expect(opened.users).toEqual([{ userOpenId: "ou_default" }]);
+  });
+
+  test("keeps users empty for a valid custom directory without matching credentials", async () => {
+    await rm(path.join(dataDir, "lark-cli", "cli_a_ou_custom.enc"));
+    expect((await openProfile({ LARKSUITE_CLI_DATA_DIR: dataDir })).users).toEqual([]);
+  });
+
+  test("keeps users empty for a valid missing custom directory instead of scanning defaults", async () => {
+    expect(
+      (await openProfile({ LARKSUITE_CLI_DATA_DIR: path.join(userHome, "missing", "data") })).users,
+    ).toEqual([]);
+  });
+
+  test("resolves custom directory symlinks before appending lark-cli", async () => {
+    const link = path.join(userHome, "linked-data");
+    await symlink(dataDir, link);
+    expect((await openProfile({ LARKSUITE_CLI_DATA_DIR: link })).users).toEqual([
+      { userOpenId: "ou_custom" },
+    ]);
+  });
+
+  test("resolves a missing tail through a symlinked ancestor before scanning", async () => {
+    const link = path.join(userHome, "linked-home");
+    await symlink(userHome, link);
+    expect(
+      (await openProfile({ LARKSUITE_CLI_DATA_DIR: path.join(link, "missing", "data") })).users,
+    ).toEqual([]);
+  });
+
+  test("falls back when DATA_DIR contains a dangling symlink as native validation does", async () => {
+    const link = path.join(userHome, "dangling-data");
+    await symlink(path.join(userHome, "not-created"), link);
+    expect((await openProfile({ LARKSUITE_CLI_DATA_DIR: link })).users).toEqual([
+      { userOpenId: "ou_default" },
+    ]);
+  });
+
+  test("preserves errors scanning the selected custom directory", async () => {
+    await rm(path.join(dataDir, "lark-cli"), { recursive: true });
+    await writeFile(path.join(dataDir, "lark-cli"), "not-a-directory");
+    await expect(openProfile({ LARKSUITE_CLI_DATA_DIR: dataDir })).rejects.toMatchObject({
+      code: "ENOTDIR",
+    });
+  });
+
+  test("rescans the current DATA_DIR on session resume", async () => {
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    const input = request(createLarkAgentBotLabels(bot()));
+    try {
+      const first = await sessions.openSession(input);
+      expect((await credentialProfile(first.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_default" },
+      ]);
+      sessions.sessionLaunched(input.agentId);
+      const resumed = await sessions.openSession({
+        ...input,
+        reason: "resume",
+        env: { LARKSUITE_CLI_DATA_DIR: dataDir },
+      });
+      expect((await credentialProfile(resumed.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_custom" },
+      ]);
+    } finally {
+      sessions.closeSession(input.agentId);
+    }
+  });
+
+  test("macOS keeps its native directory even when DATA_DIR is configured", async () => {
+    vi.mocked(platform).mockReturnValue("darwin");
+    const macDir = path.join(userHome, "Library", "Application Support", "lark-cli");
+    await mkdir(macDir, { recursive: true });
+    await writeFile(path.join(macDir, "cli_a_ou_mac.enc"), "opaque-mac");
+    expect((await openProfile({ LARKSUITE_CLI_DATA_DIR: dataDir })).users).toEqual([
+      { userOpenId: "ou_mac" },
+    ]);
   });
 });

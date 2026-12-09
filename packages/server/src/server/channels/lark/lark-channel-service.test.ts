@@ -120,6 +120,137 @@ describe("LarkChannelService", () => {
     }
   });
 
+  test.each(["p2p", "group"])(
+    "unnamed %s messages automatically refresh history names and notify clients",
+    async (chatType) => {
+      const h = await createHarness({ withDirectory: true });
+      try {
+        vi.mocked(h.adapter.listChatMessages!).mockResolvedValue([
+          {
+            message_id: "om_old",
+            chat_id: "oc_names",
+            chat_type: chatType,
+            create_time: "1796817600000",
+            sender: {
+              id: "ou_peer",
+              id_type: "open_id",
+              sender_type: "user",
+              sender_name: "历史发送人",
+            },
+            body: { content: JSON.stringify({ text: "历史消息" }) },
+          },
+        ]);
+        const host = asInternals<{ host: { emitStatusChanged: ReturnType<typeof vi.fn> } }>(
+          h.service,
+        ).host;
+        host.emitStatusChanged.mockClear();
+        const config = h.store.getBots()[0]!.config;
+        await asInternals<{
+          observeDirectoryParticipants: (
+            botConfig: typeof config,
+            event: NormalizedLarkMessageEvent,
+          ) => Promise<void>;
+        }>(h.service).observeDirectoryParticipants(config, {
+          messageId: "om_new",
+          chatId: "oc_names",
+          chatType,
+          threadId: null,
+          rootMessageId: null,
+          openId: "ou_peer",
+          displayName: "",
+          text: "无姓名消息",
+          mentions: [],
+          createTime: 1796817600000,
+        });
+        await vi.waitFor(() => {
+          expect(h.directoryStore.findUser("cli_test", "ou_peer")?.displayName).toBe("历史发送人");
+          expect(host.emitStatusChanged).toHaveBeenCalledWith(
+            expect.objectContaining({
+              directory: expect.objectContaining({
+                users: expect.arrayContaining([
+                  expect.objectContaining({ openId: "ou_peer", displayName: "历史发送人" }),
+                ]),
+              }),
+            }),
+          );
+        });
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
+
+  test("group scans publish filled contact names to connected clients", async () => {
+    const h = await createHarness({ withDirectory: true });
+    try {
+      await h.directoryStore.observeUser(
+        "cli_test",
+        { openId: "ou_scan", email: "scan@example.com" },
+        "2026-12-09T00:00:00Z",
+      );
+      vi.mocked(h.adapter.listChatMessages!).mockResolvedValue([
+        {
+          message_id: "om_scan",
+          chat_id: "oc_scan",
+          chat_type: "group",
+          create_time: "1796817600000",
+          sender: {
+            id: "ou_scan",
+            id_type: "open_id",
+            sender_type: "user",
+            sender_name: "扫描姓名",
+          },
+          body: { content: JSON.stringify({ text: "群聊消息" }) },
+        },
+      ]);
+      const host = asInternals<{ host: { emitStatusChanged: ReturnType<typeof vi.fn> } }>(
+        h.service,
+      ).host;
+      host.emitStatusChanged.mockClear();
+      await h.service.scanDirectoryGroupUsers("cli_test", "oc_scan", {
+        lookbackMinutes: 30,
+        startTime: 1796817000,
+        endTime: 1796818000,
+      });
+      expect(host.emitStatusChanged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          directory: expect.objectContaining({
+            users: expect.arrayContaining([
+              expect.objectContaining({ openId: "ou_scan", displayName: "扫描姓名" }),
+            ]),
+          }),
+        }),
+      );
+    } finally {
+      await h.service.stop();
+    }
+  });
+
+  test("startup enrichment includes contacts with email but missing names", async () => {
+    const h = await createHarness({ withDirectory: true });
+    try {
+      await h.directoryStore.observeUser(
+        "cli_test",
+        { openId: "ou_unnamed", email: "known@example.com" },
+        "2026-12-09T00:00:00Z",
+      );
+      h.adapter.resolveUserByOpenId = vi.fn(async (_config, openId) => ({
+        openId,
+        email: null,
+        displayName: "补齐姓名",
+      }));
+      await asInternals<{
+        refreshDirectoryUsers: (bots: ReturnType<LarkChannelStore["getBots"]>) => Promise<void>;
+      }>(h.service).refreshDirectoryUsers(h.store.getBots());
+      expect(h.directoryStore.findUser("cli_test", "ou_unnamed")).toMatchObject({
+        displayName: "补齐姓名",
+        email: "known@example.com",
+      });
+    } finally {
+      await h.service.stop();
+    }
+  });
+
   async function createHarness(
     options: {
       withDirectory?: boolean;

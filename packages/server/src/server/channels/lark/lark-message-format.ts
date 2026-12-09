@@ -1,5 +1,6 @@
 import { parseLarkInteractiveCardText } from "./lark-interactive-card-text.js";
 import type { LarkHistoryAnchor } from "./lark-invocation-context.js";
+import { normalizeLarkDirectoryDisplayName } from "./lark-directory-identity.js";
 
 export interface NormalizedLarkMessageEvent {
   eventId: string;
@@ -551,15 +552,17 @@ function getSenderParts(root: Record<string, unknown>): {
   return {
     senderId: getRecord(sender, "sender_id") ?? getRecord(sender, "senderId") ?? {},
     senderType: getStringByKeys(sender, ["sender_type", "senderType"]),
-    displayName: getStringByKeys(sender, ["sender_name", "senderName"]) ?? "Lark user",
+    displayName: getApiSenderDisplayName(root),
   };
 }
 
 function getApiSenderDisplayName(message: Record<string, unknown>): string {
   const sender = getRecord(message, "sender") ?? {};
   return (
-    getStringByKeys(message, ["sender_name", "senderName"]) ??
-    getStringByKeys(sender, ["sender_name", "senderName", "name"]) ??
+    normalizeLarkDirectoryDisplayName(getStringByKeys(message, ["sender_name", "senderName"])) ??
+    normalizeLarkDirectoryDisplayName(
+      getStringByKeys(sender, ["sender_name", "senderName", "name"]),
+    ) ??
     "Lark user"
   );
 }

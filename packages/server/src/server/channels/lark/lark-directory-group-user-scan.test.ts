@@ -29,6 +29,44 @@ function groupMessage(input: {
 }
 
 describe("collectLarkGroupDirectoryUsers", () => {
+  it.each([false, true])("retains the latest real name regardless of API order (%s)", (reverse) => {
+    const messages = ["旧姓名", " 新姓名 ", "Lark user", "", "飞书用户"].map((displayName, index) =>
+      groupMessage({
+        messageId: `om_${index}`,
+        openId: "ou_alice",
+        displayName,
+        createTime: 1_760_000_000_000 + index * 1_000,
+        text: `消息${index}`,
+      }),
+    );
+    const result = collectLarkGroupDirectoryUsers({
+      appId: "cli_test",
+      rawMessages: reverse ? messages.toReversed() : messages,
+    });
+    expect(result.candidates).toEqual([
+      expect.objectContaining({
+        displayName: "新姓名",
+        latestMessageContent: "消息4",
+        messageCount: 5,
+      }),
+    ]);
+  });
+
+  it("leaves an all-generic sender unnamed", () => {
+    const result = collectLarkGroupDirectoryUsers({
+      appId: "cli_test",
+      rawMessages: [
+        groupMessage({
+          messageId: "om_1",
+          openId: "ou_alice",
+          displayName: "Feishu user",
+          createTime: 1_760_000_000_000,
+        }),
+      ],
+    });
+    expect(result.candidates[0]?.displayName).toBeNull();
+  });
+
   it("deduplicates human speakers and keeps their newest name and message", () => {
     expect(
       collectLarkGroupDirectoryUsers({

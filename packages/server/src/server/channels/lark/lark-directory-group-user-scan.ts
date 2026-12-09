@@ -1,5 +1,6 @@
 import { normalizeLarkApiMessage } from "./lark-message-format.js";
 import { toLarkDirectoryMessageTime } from "./lark-directory-message.js";
+import { normalizeLarkDirectoryDisplayName } from "./lark-directory-identity.js";
 
 export interface LarkGroupDirectoryCandidate {
   openId: string;
@@ -17,7 +18,10 @@ export function collectLarkGroupDirectoryUsers(input: {
   scannedMessageCount: number;
 } {
   void input.appId;
-  const identities = new Map<string, LarkGroupDirectoryCandidate & { createTime: number }>();
+  const identities = new Map<
+    string,
+    LarkGroupDirectoryCandidate & { createTime: number; nameTime: number }
+  >();
   let scannedMessageCount = 0;
 
   for (const rawMessage of input.rawMessages) {
@@ -33,13 +37,14 @@ export function collectLarkGroupDirectoryUsers(input: {
     }
     const createTime = event.createTime ?? 0;
     const existing = identities.get(event.openId);
-    const displayName = event.displayName?.trim() || null;
+    const displayName = normalizeLarkDirectoryDisplayName(event.displayName);
     const latestMessageContent = event.text.trim() || "（无文本内容）";
     const latestMessageAt = toLarkDirectoryMessageTime(event.createTime, new Date(0).toISOString());
     if (!existing) {
       identities.set(event.openId, {
         openId: event.openId,
         displayName,
+        nameTime: displayName ? createTime : -1,
         createTime,
         latestMessageContent,
         latestMessageAt,
@@ -47,24 +52,22 @@ export function collectLarkGroupDirectoryUsers(input: {
       });
       continue;
     }
-    if (createTime >= existing.createTime) {
-      identities.set(event.openId, {
-        openId: event.openId,
-        displayName: displayName ?? existing.displayName,
-        createTime,
-        latestMessageContent,
-        latestMessageAt,
-        messageCount: existing.messageCount + 1,
-      });
-    } else {
-      existing.messageCount += 1;
+    if (displayName && createTime >= existing.nameTime) {
+      existing.displayName = displayName;
+      existing.nameTime = createTime;
     }
+    if (createTime >= existing.createTime) {
+      existing.createTime = createTime;
+      existing.latestMessageContent = latestMessageContent;
+      existing.latestMessageAt = latestMessageAt;
+    }
+    existing.messageCount += 1;
   }
 
   return {
     scannedMessageCount,
     candidates: [...identities.values()]
       .sort((left, right) => right.createTime - left.createTime)
-      .map(({ createTime: _createTime, ...candidate }) => candidate),
+      .map(({ createTime: _createTime, nameTime: _nameTime, ...candidate }) => candidate),
   };
 }

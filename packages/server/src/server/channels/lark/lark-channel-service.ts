@@ -46,6 +46,7 @@ import {
   type LarkChannelClientAdapter,
   type LarkChannelEventSubscription,
 } from "./lark-client-adapter.js";
+import type { LarkDirectoryMessageContext } from "./lark-directory-message-name-refresh.js";
 import {
   LarkChannelStore,
   type ConfigureLarkChannelStoreInput,
@@ -87,6 +88,7 @@ import type { LarkReminderService } from "./lark-reminder-service.js";
 import type { LarkDirectoryService } from "./lark-directory-service.js";
 import {
   normalizeLarkDirectoryEmail,
+  normalizeLarkDirectoryDisplayName,
   pickLarkDirectoryDisplayName,
 } from "./lark-directory-identity.js";
 import { buildLarkDirectoryUserSeeds } from "./lark-directory-user-seeds.js";
@@ -1127,7 +1129,9 @@ export class LarkChannelService {
 
   async scanRecentDirectoryPrivateUsers(appId: string, range: LarkDirectoryPrivateUserScanRange) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
-    return this.directoryService.scanRecentPrivateUsers(appId, range);
+    const candidates = await this.directoryService.scanRecentPrivateUsers(appId, range);
+    await this.emitStatusChanged();
+    return candidates;
   }
 
   async scanDirectoryGroupUsers(
@@ -1136,7 +1140,9 @@ export class LarkChannelService {
     range: LarkDirectoryGroupUserScanRange,
   ) {
     if (!this.directoryService) throw new Error("Lark directory is unavailable");
-    return this.directoryService.scanGroupUsers(appId, chatId, range);
+    const result = await this.directoryService.scanGroupUsers(appId, chatId, range);
+    await this.emitStatusChanged();
+    return result;
   }
 
   async addRecentDirectoryPrivateUser(
@@ -6493,7 +6499,11 @@ export class LarkChannelService {
         content: event.text,
         createTime: event.createTime,
       });
-      void this.refreshDirectoryUser(config.appId, event.openId);
+      void this.refreshDirectoryUser(config.appId, event.openId, {
+        chatId: event.chatId,
+        chatType: event.chatType,
+        threadId: event.threadId,
+      });
     }
     if (event.chatType?.toLowerCase() !== "p2p") {
       void this.refreshDirectoryChat(config.appId, event.chatId);
@@ -6513,7 +6523,9 @@ export class LarkChannelService {
         ...bot.authorizedUsers.map((user) => user.openId),
         ...bot.pendingPairings.map((user) => user.openId),
         ...directory.users
-          .filter((user) => user.appId === appId && !user.email)
+          .filter(
+            (user) => user.appId === appId && !normalizeLarkDirectoryDisplayName(user.displayName),
+          )
           .map((user) => user.openId),
       ];
       for (const openId of openIds) {
@@ -6562,17 +6574,21 @@ export class LarkChannelService {
     );
   }
 
-  private async refreshDirectoryUser(appId: string, openId: string): Promise<void> {
+  private async refreshDirectoryUser(
+    appId: string,
+    openId: string,
+    messageContext?: LarkDirectoryMessageContext,
+  ): Promise<void> {
     if (!this.directoryService) return;
     try {
-      const user = await this.directoryService.refreshUserByOpenId(appId, openId);
-      if (user?.email) {
+      const user = await this.directoryService.refreshUserByOpenId(appId, openId, messageContext);
+      if (user?.email || normalizeLarkDirectoryDisplayName(user?.displayName)) {
         await this.emitStatusChanged();
       }
     } catch (error) {
       this.logger.debug(
         { err: error, appId, openId },
-        "Unable to refresh Lark user email from Open ID",
+        "Unable to refresh Lark user identity from Open ID",
       );
     }
   }

@@ -2732,6 +2732,7 @@ export const zhCN: TranslationResources = {
       },
       answerEvaluations: {
         title: "飞书回答评价",
+        open: "查看评价",
         titleWithCount: "飞书回答评价（{{count}}）",
         hint: "展示最终回答评价卡片收集的反馈，用于改进后续回答。",
         loading: "正在加载回答评价…",

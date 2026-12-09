@@ -331,6 +331,15 @@ Feature-owned implementations are `lark-bot-console-action.tsx`, `lark-bot-list-
 `lark-task-workspace-action.tsx`; the Channels page and both task lists supply minimal wiring.
 Focused list/component tests and the Lark navigation Chromium fixture cover these entry points.
 
+### 飞书回答评价二级页面
+
+渠道概览只保留评价数量和「查看评价」入口，完整列表在独立二级页面展示，
+返回后恢复渠道概览。`lark-answer-evaluation-section.tsx` 复用现有评价查询，
+保留评价、原因、补充、更新时间、加载、空列表、错误及 Host 能力门控。
+`lark-channel-section.tsx` 只接入页面状态、标题和返回导航；后端评价数据不变。
+渠道与通讯录导航定向测试及 Chromium 组件测试覆盖入口、返回和缓存刷新，
+并以真实 RPC 评价快照核对完整记录展示。
+
 ### Alert task authorization and recovery
 
 Task recovery keeps the original Agent, Workspace, provider persistence, claim, and evidence.

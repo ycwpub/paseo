@@ -34,6 +34,7 @@ vi.mock("./use-lark-channel", () => ({
   useLarkChannel: () => ({ isLoading: state.larkLoading, error: state.larkError, status: null }),
 }));
 vi.mock("expo-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: vi.fn(async () => {}) }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/components/settings/headings/settings-section", () => ({
   SettingsSection: ({ title, children }: { title: string; children: ReactNode }) => (
@@ -87,7 +88,10 @@ vi.mock("./lark-group-message-processor-editor", () => ({
 vi.mock("./lark-group-message-processor-task-list-page", () => ({
   LarkGroupMessageProcessorTaskListPage: () => null,
 }));
-vi.mock("./lark-answer-evaluation-section", () => ({ LarkAnswerEvaluationSection: () => null }));
+vi.mock("./lark-answer-evaluation-section", () => ({
+  LarkAnswerEvaluationEntry: () => null,
+  LarkAnswerEvaluationSection: () => null,
+}));
 vi.mock("./lark-voice-summary-section", () => ({ LarkVoiceSummarySection: () => null }));
 vi.mock("./lark-handoff-section", () => ({ LarkHandoffSection: () => null }));
 vi.mock("./lark-lane-section", () => ({ LarkLaneSection: () => null }));

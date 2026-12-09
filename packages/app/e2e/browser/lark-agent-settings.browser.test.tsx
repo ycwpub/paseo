@@ -27,14 +27,21 @@ import {
 const runtime = vi.hoisted(() => ({
   create: vi.fn(async (input: unknown) => input),
   update: vi.fn(async (_id: string, input: unknown) => {
-    const archive = input as { autoArchiveAgent: boolean; autoArchiveDays?: number };
+    const archive = input as {
+      autoArchiveAgent: boolean;
+      autoDeleteAgent?: boolean;
+      autoArchiveDays?: number;
+    };
     runtime.archive = {
-      enabled: archive.autoArchiveAgent,
+      enabled: archive.autoArchiveAgent || archive.autoDeleteAgent === true,
+      action: archive.autoDeleteAgent ? "delete" : "archive",
       days: archive.autoArchiveDays ?? runtime.archive?.days ?? 1,
     };
     return input;
   }),
-  archive: { enabled: false, days: 1 } as { enabled: boolean; days: number } | undefined,
+  archive: { enabled: false, days: 1 } as
+    | { enabled: boolean; days: number; action?: "archive" | "delete" }
+    | undefined,
   readProjectConfig: vi.fn(async () => ({
     ok: true as const,
     config: { project: { directoryMode: "multiple", autoArchive: runtime.archive } },
@@ -56,6 +63,7 @@ const runtime = vi.hoisted(() => ({
   removeProject: vi.fn(async () => ({ removedWorkspaceIds: [] })),
   onSaved: vi.fn(),
   archiveSupported: true,
+  deleteSupported: true,
   promptSettingsSupported: true,
   taskListScopeSupported: true,
   bashAgentSupported: true,
@@ -169,6 +177,7 @@ vi.mock("@/runtime/host-features", () => ({
     if (feature === "larkPromptSettings") return runtime.promptSettingsSupported;
     if (feature === "larkTaskListScope") return runtime.taskListScopeSupported;
     if (feature === "projectAutoArchive") return runtime.archiveSupported;
+    if (feature === "projectAutoDelete") return runtime.deleteSupported;
     if (feature === "larkGroupMessageProcessorBashAgent") return runtime.bashAgentSupported;
     return true;
   },
@@ -315,6 +324,7 @@ afterEach(() => {
   vi.clearAllMocks();
   runtime.archive = { enabled: false, days: 1 };
   runtime.archiveSupported = true;
+  runtime.deleteSupported = true;
   runtime.promptSettingsSupported = true;
   runtime.taskListScopeSupported = true;
   runtime.bashAgentSupported = true;
@@ -395,12 +405,102 @@ test("old host blocks Bash semantic rules without discarding Agent inputs", asyn
 });
 
 test.each(["group", "substitute"] as const)(
+  "%s delete draft survives a failed save and retries with the same policy",
+  async (kind) => {
+    runtime.archive = { enabled: true, days: 7 };
+    runtime.update.mockRejectedValueOnce(new Error("stale_project_config"));
+    mount(kind, kind === "group" ? group : substitute);
+    const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
+    const deletion = page.getByRole("checkbox", { name: "自动删除", exact: true });
+    await expect.element(days).toHaveValue("7");
+    await deletion.click();
+    await days.fill("0");
+    await page.getByRole("button", { name: "保存修改", exact: true }).click();
+    await expect.element(page.getByText("stale_project_config", { exact: true })).toBeVisible();
+    await expect.element(days).toHaveValue("0");
+    await expect.element(deletion).toHaveAttribute("aria-checked", "true");
+    expect(runtime.onSaved).not.toHaveBeenCalled();
+    await save();
+    expect(payload()).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    });
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s deletion switches exclusively, retains days when off, saves and reopens Project policy",
+  async (kind) => {
+    runtime.archive = { enabled: true, days: 7 };
+    mount(kind, kind === "group" ? group : substitute);
+    const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
+    const archive = page.getByRole("checkbox", { name: "自动归档", exact: true });
+    const deletion = page.getByRole("checkbox", { name: "自动删除", exact: true });
+    await expect.element(days).toHaveValue("7");
+    await deletion.click();
+    await expect.element(archive).toHaveAttribute("aria-checked", "false");
+    await expect.element(days).toHaveValue("7");
+    await days.fill("0");
+    await save();
+    expect(payload()).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    });
+    mount(kind, kind === "group" ? group : substitute);
+    await expect.element(deletion).toHaveAttribute("aria-checked", "true");
+    await expect.element(days).toHaveValue("0");
+    await page
+      .getByTestId("auto-archive-fields")
+      .screenshot({ path: `/tmp/session-retention-ui-${kind}.png` });
+    await deletion.click();
+    await save();
+    expect(payload()).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: false,
+      autoArchiveDays: 0,
+    });
+    await archive.click();
+    await save();
+    expect(payload()).toMatchObject({
+      autoArchiveAgent: true,
+      autoDeleteAgent: false,
+      autoArchiveDays: 0,
+    });
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s old host preserves a delete draft and blocks save until archive is selected",
+  async (kind) => {
+    runtime.deleteSupported = false;
+    runtime.archive = { enabled: true, days: 7, action: "delete" };
+    mount(kind, kind === "group" ? group : substitute);
+    const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
+    await expect.element(days).toHaveValue("7");
+    await expect
+      .element(page.getByRole("checkbox", { name: "自动删除", exact: true }))
+      .toHaveAttribute("aria-checked", "true");
+    await expect
+      .element(page.getByRole("button", { name: "保存修改", exact: true }))
+      .toBeDisabled();
+    await expect.element(page.getByText(/更新宿主后可使用自动删除/u)).toBeVisible();
+    await days.fill("3");
+    await page.getByRole("checkbox", { name: "自动归档", exact: true }).click();
+    await save();
+    expect(payload()).toMatchObject({ autoArchiveAgent: true, autoArchiveDays: 3 });
+    expect(payload()).not.toHaveProperty("autoDeleteAgent");
+  },
+);
+
+test.each(["group", "substitute"] as const)(
   "%s archive reads Project, omits untouched days, saves zero and reopens",
   async (kind) => {
     runtime.archive = { enabled: true, days: 7 };
     mount(kind, { ...(kind === "group" ? group : substitute), autoArchiveAgent: false });
     const checkbox = page.getByRole("checkbox", { name: "自动归档", exact: true });
-    const days = page.getByRole("textbox", { name: "归档天数", exact: true });
+    const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
     await expect.element(days).toHaveValue("7");
     await expect.element(checkbox).toHaveAttribute("aria-checked", "true");
     await save();
@@ -434,7 +534,7 @@ test.each(["group", "substitute"] as const)(
   async (kind) => {
     runtime.archive = { enabled: true, days: 7 };
     mount(kind, kind === "group" ? group : substitute);
-    const days = page.getByRole("textbox", { name: "归档天数", exact: true });
+    const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
     await expect.element(days).toHaveValue("7");
     await days.fill("0");
     runtime.archive = { enabled: false, days: 3 };
@@ -473,7 +573,7 @@ test.each(["group", "substitute"] as const)(
     await page.getByRole("button", { name: "Codex", exact: true }).click();
     await page.getByRole("button", { name: /^模型(?:（可选）)? \(选择模型\)$/u }).click();
     await page.getByRole("button", { name: "GPT", exact: true }).click();
-    const days = page.getByRole("textbox", { name: "归档天数", exact: true });
+    const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
     await expect.element(days).toHaveValue("1");
     await page
       .getByRole("button", {

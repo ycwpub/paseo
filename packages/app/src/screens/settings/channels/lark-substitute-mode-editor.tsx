@@ -64,6 +64,7 @@ import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
+import { channelAutoArchiveDraftToForm } from "@/projects/config/project-auto-archive";
 import { useProjectAutoArchive } from "@/projects/config/use-project-auto-archive";
 
 const EMPTY_USERS: LarkDirectoryUser[] = [];
@@ -401,6 +402,7 @@ export function LarkSubstituteModeEditor({
     projectId: selectedProjectId,
     creatingProject: projectMode === "create",
     initialEnabled: form.autoArchiveAgent,
+    initialDeleteAgent: form.autoDeleteAgent,
   });
   const upsertProject = useSessionStore((state) => state.upsertProject);
   const removeProject = useSessionStore((state) => state.removeProject);
@@ -445,8 +447,7 @@ export function LarkSubstituteModeEditor({
       const baseInput = buildSubstituteModeInput({
         form: {
           ...form,
-          autoArchiveAgent: archive.value.enabled,
-          autoArchiveDays: archive.value.days,
+          ...channelAutoArchiveDraftToForm(archive.value),
         },
         selectedBot,
         mode,
@@ -454,6 +455,7 @@ export function LarkSubstituteModeEditor({
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
       if (!archive.supported) delete baseInput.autoArchiveDays;
+      if (!archive.deleteSupported) delete baseInput.autoDeleteAgent;
       const project = await resolveSubstituteModeProject({
         name: newProjectName,
         cwd: form.cwd,
@@ -478,12 +480,16 @@ export function LarkSubstituteModeEditor({
           projectId: project.createdProjectId,
         });
         const resolvedInput = buildSubstituteModeInput({
-          form: { ...form, autoArchiveAgent: value.enabled, autoArchiveDays: value.days },
+          form: {
+            ...form,
+            ...channelAutoArchiveDraftToForm(value),
+          },
           selectedBot,
           mode,
           archiveEdited: archive.dirty,
         });
         baseInput.autoArchiveAgent = resolvedInput.autoArchiveAgent;
+        if (archive.deleteSupported) baseInput.autoDeleteAgent = resolvedInput.autoDeleteAgent;
         if (archive.supported && resolvedInput.autoArchiveDays !== undefined) {
           baseInput.autoArchiveDays = resolvedInput.autoArchiveDays;
         }
@@ -904,7 +910,8 @@ export function LarkSubstituteModeEditor({
             onNewProjectNameChange={handleNewProjectNameChange}
           />
           <AutoArchiveFields
-            supported={archive.supported}
+            supported={archive.fieldsSupported}
+            deleteSupported={archive.deleteSupported}
             value={archive.value}
             onChange={archive.onChange}
             disabled={isSaving || modes.isMutating}

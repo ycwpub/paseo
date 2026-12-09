@@ -220,6 +220,32 @@ describe("substitute dialogue limits and editable prompts", () => {
 });
 
 describe("createSubstituteModeFormState", () => {
+  test("round trips delete independently of archive and keeps shared days", () => {
+    const saved = saveForm({
+      ...validForm(),
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: "0",
+    });
+    expect(saved).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    });
+    expect(createSubstituteModeFormState({ ...storedMode(), ...saved }, [testBot])).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+    });
+  });
+  test("rejects simultaneous retention actions", () => {
+    expect(() =>
+      saveForm({
+        ...validForm(),
+        autoArchiveAgent: true,
+        autoDeleteAgent: true,
+      }),
+    ).toThrow("互斥");
+  });
   test("sends default archive days for a new channel", () => {
     expect(saveForm(validForm())).toHaveProperty("autoArchiveDays", 1);
   });
@@ -252,7 +278,7 @@ describe("createSubstituteModeFormState", () => {
   );
 
   test.each(["", "-1", "1.5", "Infinity"])("rejects invalid archive days %j", (autoArchiveDays) => {
-    expect(() => saveForm({ ...validForm(), autoArchiveDays })).toThrow("归档天数");
+    expect(() => saveForm({ ...validForm(), autoArchiveDays })).toThrow("归档 / 删除时间");
   });
 
   test("uses the substitute mode defaults for new modes", () => {

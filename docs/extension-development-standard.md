@@ -1,5 +1,20 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-09 会话自动归档与自动删除
+
+Project、替身和群机器人配置共用 Project 权威策略，自动归档与自动删除互斥，
+共用天数（默认 1，0 表示成功完成后立即处理），按会话最后更新时间计算。
+切换动作或关闭策略保留天数；旧策略没有 action 时仍解释为归档。
+归档保留可恢复历史；删除仅清理目标成功会话及关联历史，不删除 Project、
+外部源目录或其他会话。运行中、等待授权/回答、关联活跃子会话或待处理输入
+均阻止自动删除；删除提交与新输入互斥，关闭或落库失败保留可重试状态。
+不支持删除能力的宿主阻止保存删除策略并保留草稿。
+实现由 `projects/config/auto-archive-fields.tsx`、`project-auto-archive.ts`、
+`use-project-auto-archive.ts` 和服务端 `project/project-auto-archive-service.ts`
+统一承载，协议、bootstrap、Agent manager 和三处编辑页仅接入对应策略。
+验收见 `docs/superpowers/plans/2026-12-09-session-retention-actions.md`；
+必须分别验证 Chromium 页面、隔离 daemon RPC、JSON 与 SQLite 物理清理。
+
 ## 2026-12-09 项目归档与删除
 
 项目菜单拆分为归档和删除。归档保留项目托管文件，将项目和关联工作区移入历史；

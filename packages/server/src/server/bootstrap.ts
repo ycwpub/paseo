@@ -3,6 +3,7 @@ import {
   withProjectTerminalAdmission,
 } from "./project/project-lifecycle-admission.js";
 import express from "express";
+import { removeProjectAgentRecordFiles } from "./project/project-lifecycle-resources.js";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants, existsSync, unlinkSync } from "fs";
 import { mkdir, open, rm, stat } from "fs/promises";
@@ -3088,6 +3089,10 @@ async function assemblePaseoDaemon({
     },
     isProtected: protectedFromProjectArchive,
     archive: (record, revalidate) => agentManager.archiveAgentIfUnchanged(record, revalidate),
+    remove: (record, revalidate) =>
+      agentManager.deleteAgentIfUnchanged(record, revalidate, () =>
+        removeProjectAgentRecordFiles(config.paseoHome, record.id),
+      ),
     afterArchive: (record) => larkChannelService.archiveProjectTaskWorkspace(record),
     logger,
   });

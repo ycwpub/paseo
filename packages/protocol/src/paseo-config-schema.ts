@@ -257,6 +257,7 @@ export const PaseoProjectConfigSchema = z
       .object({
         enabled: z.boolean(),
         days: z.number().int().min(0),
+        action: z.enum(["archive", "delete"]).optional(),
       })
       .passthrough()
       .optional(),

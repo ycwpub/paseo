@@ -1544,6 +1544,8 @@ export class AgentManager {
     { readonly openedAt: number }
   >();
   private readonly collectingRuntimes = new Set<string>();
+  private readonly retentionDeletingAgents = new Set<string>();
+  private readonly queuedInputAdmissions = new Map<string, number>();
   private readonly activeProviderSwitches = new Map<
     string,
     Set<{ handedOff: boolean; waitPromise: Promise<void>; resolveWait: () => void }>
@@ -1758,12 +1760,27 @@ export class AgentManager {
     const service = this.getQueuedInputService();
     if (!service) return undefined;
     context.assertAuthorized();
-    const receipt = await service.enqueue(agentId, input, context.actor);
-    const agent = this.getAgent(agentId);
-    if (agent && !agent.activeForegroundTurnId && !this.runs.hasRun(agentId)) {
-      this.trackBackgroundTask(this.drainQueuedInputs(agentId));
+    if (this.retentionDeletingAgents.has(agentId)) {
+      throw new Error(`Agent '${agentId}' is being deleted`);
     }
-    return receipt;
+    // Register before the first await so automatic deletion cannot overtake durable acceptance.
+    this.queuedInputAdmissions.set(agentId, (this.queuedInputAdmissions.get(agentId) ?? 0) + 1);
+    try {
+      if (!this.getAgent(agentId) && !(await this.registry?.get(agentId))) {
+        throw new Error(`Unknown agent '${agentId}'`);
+      }
+      context.assertAuthorized();
+      const receipt = await service.enqueue(agentId, input, context.actor);
+      const agent = this.getAgent(agentId);
+      if (agent && !agent.activeForegroundTurnId && !this.runs.hasRun(agentId)) {
+        this.trackBackgroundTask(this.drainQueuedInputs(agentId));
+      }
+      return receipt;
+    } finally {
+      const pending = (this.queuedInputAdmissions.get(agentId) ?? 1) - 1;
+      if (pending) this.queuedInputAdmissions.set(agentId, pending);
+      else this.queuedInputAdmissions.delete(agentId);
+    }
   }
 
   async drainQueuedInputs(agentId: string): Promise<void> {
@@ -4558,9 +4575,34 @@ export class AgentManager {
     expected: StoredAgentRecord,
     revalidate: () => Promise<boolean>,
   ): Promise<boolean> {
+    return this.retainAgentIfUnchanged(expected, revalidate, "archive");
+  }
+
+  /** Deletes only an unchanged completed session, in the same lane as resume and archive. */
+  async deleteAgentIfUnchanged(
+    expected: StoredAgentRecord,
+    revalidate: () => Promise<boolean>,
+    removeRecordFiles?: () => Promise<void>,
+  ): Promise<boolean> {
+    return this.retainAgentIfUnchanged(expected, revalidate, "delete", removeRecordFiles);
+  }
+
+  private async retainAgentIfUnchanged(
+    expected: StoredAgentRecord,
+    revalidate: () => Promise<boolean>,
+    action: "archive" | "delete",
+    removeRecordFiles?: () => Promise<void>,
+  ): Promise<boolean> {
     const agentId = expected.id;
     if (this.collectingRuntimes.has(agentId)) return false;
     this.collectingRuntimes.add(agentId);
+    const closedIsUnchanged = (closed: ManagedAgentClosed) =>
+      closed.updatedAt.toISOString() === expected.updatedAt &&
+      closed.workspaceId === expected.workspaceId &&
+      isProjectArchiveEligible({
+        ...toStoredAgentRecord(closed, { title: closed.config.title ?? null }),
+        lastTurnOutcome: closed.lastTurnOutcome ?? expected.lastTurnOutcome,
+      });
     try {
       return await this.runLifecycleMutation(agentId, async () => {
         const eligible = async () => {
@@ -4570,6 +4612,15 @@ export class AgentManager {
             !isProjectArchiveEligible(record) ||
             record.updatedAt !== expected.updatedAt ||
             record.workspaceId !== expected.workspaceId
+          )
+            return false;
+          if (
+            (await this.listQueuedInputs(agentId)).some(
+              (input) =>
+                input.status === "queued" ||
+                input.status === "delivering" ||
+                input.status === "unknown",
+            )
           )
             return false;
           const live = this.agents.get(agentId);
@@ -4597,7 +4648,76 @@ export class AgentManager {
         const session = this.agents.get(agentId)?.session;
         if (session && !(await this.canStopPluginSession(agentId, session))) return false;
         if (!(await eligible()) || !(await revalidate()) || !(await eligible())) return false;
-        await this.archiveAgentUnlocked(agentId);
+        if (action === "archive") {
+          await this.archiveAgentUnlocked(agentId);
+        } else {
+          const storage = this.requireRegistry();
+          storage.beginDelete(agentId);
+          let closed: ManagedAgentClosed | null = null;
+          const abandon = async () => {
+            await this.drainSessionEvents(agentId);
+            storage.abandonDelete(agentId);
+            const snapshot = closed ?? this.agents.get(agentId);
+            if (!snapshot) return;
+            const current = await storage.get(agentId);
+            if (
+              current?.updatedAt === expected.updatedAt &&
+              current.workspaceId === expected.workspaceId
+            ) {
+              await this.persistSnapshot(snapshot, { expectedRecord: current });
+            }
+            const retained = await storage.get(agentId);
+            if (retained) this.dispatchStoredAgentState(retained);
+          };
+          try {
+            this.confirmedRecovery.invalidate(agentId);
+            await this.closeOriginalRecoveryCandidate(agentId);
+            if (this.agents.has(agentId)) {
+              closed = await this.closeAgentRuntime(
+                agentId,
+                () => {
+                  const live = this.agents.get(agentId);
+                  return Boolean(
+                    live &&
+                    this.runtimeHasNoPendingWork(live) &&
+                    live.updatedAt.toISOString() === expected.updatedAt,
+                  );
+                },
+                { emitState: false },
+              );
+            }
+            // The fence suppresses snapshots during close. Inspect the captured runtime too,
+            // so output received during provider shutdown cannot disappear behind stale storage.
+            if (closed && !closedIsUnchanged(closed)) {
+              await abandon();
+              return false;
+            }
+            // Do not flush manager background work inside this lane: queued delivery can await
+            // this same lane. Only timeline/storage writes precede the destructive commit.
+            await this.timeline.settled({ agentId });
+            await storage.flush();
+            // From here through removal, no new input may be accepted. An admission already
+            // writing its durable receipt wins and makes this deletion attempt yield.
+            this.retentionDeletingAgents.add(agentId);
+            if (this.queuedInputAdmissions.has(agentId)) {
+              await abandon();
+              return false;
+            }
+            if (!(await eligible()) || !(await revalidate()) || !(await eligible())) {
+              await abandon();
+              return false;
+            }
+            await this.deleteAgentState(agentId);
+            await removeRecordFiles?.();
+            await storage.remove(agentId);
+            this.notifyAgentRemoved(expected);
+          } catch (error) {
+            await abandon();
+            throw error;
+          } finally {
+            this.retentionDeletingAgents.delete(agentId);
+          }
+        }
         return true;
       });
     } finally {

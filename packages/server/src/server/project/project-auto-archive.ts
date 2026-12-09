@@ -8,6 +8,7 @@ import {
 export interface ProjectArchivePolicy {
   enabled: boolean;
   days: number;
+  action?: "archive" | "delete";
 }
 const DEFAULT_POLICY: Readonly<ProjectArchivePolicy> = Object.freeze({ enabled: false, days: 1 });
 
@@ -49,7 +50,7 @@ export class ProjectAutoArchiveSettings {
   /** Serialize channel-originated changes and never overwrite unrelated Project fields. */
   save<T>(
     projectId: string,
-    policy: ProjectArchivePolicy,
+    policy: ProjectArchivePolicy | ((current: ProjectArchivePolicy) => ProjectArchivePolicy),
     persistChannel: () => Promise<T>,
   ): Promise<T> {
     const previous = this.writes.get(projectId) ?? Promise.resolve();
@@ -64,6 +65,10 @@ export class ProjectAutoArchiveSettings {
         });
         if (!current.ok) throw new Error(`无法读取 Project 自动归档配置：${current.error.code}`);
         const original: PaseoConfigRaw = current.config ?? {};
+        const resolved =
+          typeof policy === "function"
+            ? policy(original.project?.autoArchive ?? DEFAULT_POLICY)
+            : policy;
         const written = await writeProjectConfigForProject({
           paseoHome: this.options.paseoHome,
           project,
@@ -72,14 +77,14 @@ export class ProjectAutoArchiveSettings {
             ...original,
             project: {
               ...original.project,
-              autoArchive: { ...original.project?.autoArchive, ...policy },
+              autoArchive: { ...original.project?.autoArchive, ...resolved },
             },
           },
         });
         if (!written.ok) throw new Error(`无法保存 Project 自动归档配置：${written.error.code}`);
         try {
           const value = await persistChannel();
-          this.cache.set(projectId, { ...policy });
+          this.cache.set(projectId, { ...resolved });
           return value;
         } catch (error) {
           const rollback = await writeProjectConfigForProject({

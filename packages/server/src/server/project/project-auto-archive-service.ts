@@ -23,6 +23,7 @@ interface Options {
   readPolicy(projectId: string): Promise<ProjectArchivePolicy>;
   isProtected(agentId: string): boolean;
   archive(record: StoredAgentRecord, revalidate: () => Promise<boolean>): Promise<boolean>;
+  remove?(record: StoredAgentRecord, revalidate: () => Promise<boolean>): Promise<boolean>;
   afterArchive?(record: StoredAgentRecord): Promise<void>;
   now?: () => number;
   logger: Pick<Logger, "warn">;
@@ -61,19 +62,29 @@ export function createProjectAutoArchive(options: Options) {
           policy = options.readPolicy(projectId);
           policies.set(projectId, policy);
         }
-        if (!due(record, await policy)) continue;
+        const snapshot = await policy;
+        if (!due(record, snapshot)) continue;
+        const action = snapshot.action ?? "archive";
+        if (action !== "archive" && action !== "delete") continue;
         const revalidate = async () => {
           if (stopped || options.isProtected(record.id)) return false;
+          const current = await options.readPolicy(projectId);
           return (
-            due(record, await options.readPolicy(projectId)) &&
+            due(record, current) &&
+            (current.action ?? "archive") === action &&
+            current.days === snapshot.days &&
             !stopped &&
             !options.isProtected(record.id) &&
             (await options.projectFor(record)) === projectId
           );
         };
-        if (await options.archive(record, revalidate)) await options.afterArchive?.(record);
+        if (action === "delete") {
+          await options.remove?.(record, revalidate);
+        } else if (await options.archive(record, revalidate)) {
+          await options.afterArchive?.(record);
+        }
       } catch (err) {
-        options.logger.warn({ err, agentId: record.id }, "Project auto archive failed");
+        options.logger.warn({ err, agentId: record.id }, "Project automatic retention failed");
       }
     }
   }

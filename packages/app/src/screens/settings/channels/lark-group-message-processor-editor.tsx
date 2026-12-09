@@ -56,6 +56,7 @@ import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { LarkGroupMessageProcessorProcessingFields } from "./lark-group-message-processor-processing-fields";
 import { LarkTaskListScopeField } from "./lark-task-list-scope-field";
 import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
+import { channelAutoArchiveDraftToForm } from "@/projects/config/project-auto-archive";
 import { useProjectAutoArchive } from "@/projects/config/use-project-auto-archive";
 
 function optionDisplay<T extends string>(
@@ -206,6 +207,7 @@ export function LarkGroupMessageProcessorEditor({
     projectId: selectedProjectId,
     creatingProject: projectMode === "create",
     initialEnabled: form.autoArchiveAgent,
+    initialDeleteAgent: form.autoDeleteAgent,
   });
   const upsertProject = useSessionStore((state) => state.upsertProject);
   const removeProject = useSessionStore((state) => state.removeProject);
@@ -338,8 +340,7 @@ export function LarkGroupMessageProcessorEditor({
       assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
       const archiveForm = {
         ...form,
-        autoArchiveAgent: archive.value.enabled,
-        autoArchiveDays: archive.value.days,
+        ...channelAutoArchiveDraftToForm(archive.value),
       };
       const validated = validateProcessorForm(
         archiveForm,
@@ -372,8 +373,7 @@ export function LarkGroupMessageProcessorEditor({
       const input = buildProcessorInput({
         form: {
           ...form,
-          autoArchiveAgent: archiveValue.enabled,
-          autoArchiveDays: archiveValue.days,
+          ...channelAutoArchiveDraftToForm(archiveValue),
         },
         scan: validated.scan,
         context: validated.context,
@@ -384,6 +384,7 @@ export function LarkGroupMessageProcessorEditor({
         archiveEdited: archive.dirty,
       });
       if (!archive.supported) delete input.autoArchiveDays;
+      if (!archive.deleteSupported) delete input.autoDeleteAgent;
       if (processor) await processors.update(processor.id, input);
       else await processors.create(input);
       await archive.invalidate();
@@ -512,7 +513,8 @@ export function LarkGroupMessageProcessorEditor({
           onNewProjectNameChange={updateNewProjectName}
         />
         <AutoArchiveFields
-          supported={archive.supported}
+          supported={archive.fieldsSupported}
+          deleteSupported={archive.deleteSupported}
           value={archive.value}
           onChange={archive.onChange}
           disabled={isSaving || processors.isMutating}

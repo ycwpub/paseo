@@ -15,10 +15,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
-import {
-  channelAutoArchiveInput,
-  parseAutoArchiveDays,
-} from "@/projects/config/project-auto-archive";
+import { channelAutoArchiveInput } from "@/projects/config/project-auto-archive";
 import {
   questionRulesToMessageRules,
   validateSubstituteRuleFormLists,
@@ -58,6 +55,7 @@ export interface ProcessorForm extends ProcessorRuleFields {
   promptVariables: LarkPromptVariable[];
   maxBotDialogueRounds: string;
   autoArchiveAgent: boolean;
+  autoDeleteAgent: boolean;
   autoArchiveDays: string;
   cwd: string;
   provider: string;
@@ -83,7 +81,12 @@ export type TextFormField =
   | "model"
   | "targetSelection";
 
-export type BooleanFormField = "enabled" | "realtimeEnabled" | "scanEnabled" | "autoArchiveAgent";
+export type BooleanFormField =
+  | "enabled"
+  | "realtimeEnabled"
+  | "scanEnabled"
+  | "autoArchiveAgent"
+  | "autoDeleteAgent";
 
 function toInteger(value: string, label: string, min: number, max: number): number {
   const number = Number(value.trim());
@@ -136,6 +139,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     promptVariables: [],
     maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     autoArchiveAgent: true,
+    autoDeleteAgent: false,
     autoArchiveDays: "1",
     ...targetFormValues(target),
     audienceAllowRuleGroups: [],
@@ -173,6 +177,7 @@ function storedProcessorForm(
       processor.maxBotDialogueRounds ?? DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
     ),
     autoArchiveAgent: processor.autoArchiveAgent,
+    autoDeleteAgent: processor.autoDeleteAgent === true,
     autoArchiveDays: "1",
     ...targetFormValues(target),
     ...storedProcessorRuleFields(processor),
@@ -240,7 +245,7 @@ export function validateProcessorForm(
     throw new Error("更新宿主后可使用 Bash 处理");
   }
   validateProcessingFields(form);
-  parseAutoArchiveDays(form.autoArchiveDays);
+  channelAutoArchiveInput(form, true);
   if (
     form.processingType === "bash" &&
     larkGroupProcessorRequiresRuleAgent(form) &&

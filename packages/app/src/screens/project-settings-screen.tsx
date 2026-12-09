@@ -66,6 +66,7 @@ import { ProjectDirectoryListSection } from "@/projects/config/project-directory
 import { ProjectAutoArchiveGroup } from "@/projects/config/auto-archive-fields";
 import {
   autoArchiveDraftError,
+  autoArchiveFieldsSupported,
   type AutoArchiveDraft,
 } from "@/projects/config/project-auto-archive";
 import { invalidateProjectAutoArchiveQueries } from "@/projects/config/use-project-auto-archive";
@@ -585,6 +586,7 @@ function ProjectConfigForm({
   const securityHistoryFeature = useHostFeature(serverId, "securityRequestHistory");
   const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
   const autoArchiveSupported = useHostFeature(serverId, "projectAutoArchive");
+  const autoDeleteSupported = useHostFeature(serverId, "projectAutoDelete");
   const httpPermissionAvailability = useMemo(
     () =>
       resolveProjectHttpPermissionAvailability({
@@ -595,6 +597,10 @@ function ProjectConfigForm({
   );
 
   const [draft, setDraft] = useState<ProjectConfigDraft>(() => configToDraft(baseConfig));
+  const retentionFieldsSupported = autoArchiveFieldsSupported(
+    draft.projectAutoArchive,
+    autoArchiveSupported,
+  );
   const [writeError, setWriteError] = useState<ProjectConfigRpcError | null>(null);
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null);
   const [securityRequestPage, setSecurityRequestPage] = useState<
@@ -654,7 +660,8 @@ function ProjectConfigForm({
     if (
       saveMutation.isPending ||
       writeError?.code === "stale_project_config" ||
-      (autoArchiveSupported && autoArchiveDraftError(draft.projectAutoArchive))
+      (retentionFieldsSupported &&
+        autoArchiveDraftError(draft.projectAutoArchive, autoDeleteSupported))
     )
       return;
     const config = applyDraftToConfig({
@@ -666,7 +673,16 @@ function ProjectConfigForm({
       config,
       expectedRevision: revision,
     });
-  }, [draft, baseConfig, revision, writeError, saveMutation, autoArchiveSupported]);
+  }, [
+    draft,
+    baseConfig,
+    revision,
+    writeError,
+    saveMutation,
+    autoArchiveSupported,
+    autoDeleteSupported,
+    retentionFieldsSupported,
+  ]);
 
   const handleReload = useCallback(() => {
     setWriteError(null);
@@ -901,8 +917,11 @@ function ProjectConfigForm({
   );
   const projectValidation = useMemo(() => validateProjectConfiguration(draft, t), [draft, t]);
   const archiveValidationError = useMemo(
-    () => (autoArchiveSupported ? autoArchiveDraftError(draft.projectAutoArchive) : null),
-    [autoArchiveSupported, draft.projectAutoArchive],
+    () =>
+      retentionFieldsSupported
+        ? autoArchiveDraftError(draft.projectAutoArchive, autoDeleteSupported)
+        : null,
+    [retentionFieldsSupported, autoDeleteSupported, draft.projectAutoArchive],
   );
 
   const scriptsTrailing = useMemo(
@@ -998,7 +1017,8 @@ function ProjectConfigForm({
   return (
     <View>
       <ProjectAutoArchiveGroup
-        supported={autoArchiveSupported}
+        supported={retentionFieldsSupported}
+        deleteSupported={autoDeleteSupported}
         value={draft.projectAutoArchive}
         onChange={handleAutoArchiveChange}
         disabled={saveMutation.isPending}

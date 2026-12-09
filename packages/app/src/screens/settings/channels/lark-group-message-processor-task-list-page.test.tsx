@@ -195,6 +195,27 @@ afterEach(() => {
 });
 
 describe("群消息处理任务批量选择", () => {
+  test("选中暂停任务后可重试，混合选择只提交失败和暂停任务", async () => {
+    taskState.tasks = [
+      task("paused", "paused"),
+      task("failed", "failed"),
+      task("pending", "pending"),
+      task("running", "running"),
+      task("completed", "completed"),
+      task("skipped", "skipped"),
+    ];
+    render(page());
+    const retry = screen.getByRole("button", { name: "重试任务" }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择群消息任务 paused" }));
+    expect(retry.disabled).toBe(false);
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择全部群消息任务" }));
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(taskState.retryTasks).toHaveBeenCalledExactlyOnceWith(["paused", "failed"]),
+    );
+  });
+
   test("opens the task Agent workspace on the current host and disables unassigned tasks", () => {
     taskState.tasks = [
       { ...task("completed", "completed"), agentId: "agent-completed" },

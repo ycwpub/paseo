@@ -1913,8 +1913,14 @@ export class LarkChannelService {
         .filter((task): task is LarkGroupMessageProcessorTask => Boolean(task))
         .map((task) => [task.id, task]),
     );
+    // A paused Bash task may still own its canceled process. Let that attempt
+    // settle before reusing the task ID and resetting its execution state.
+    const retryable = [...original.values()].filter(
+      (task) => task.status === "failed" || task.status === "paused",
+    );
+    await Promise.all(retryable.map((task) => this.groupMessageProcessorExecutions.get(task.id)));
     const retried = await this.groupMessageProcessorTaskStore.resetFailedForRetry(
-      scoped,
+      retryable.map((task) => task.id),
       new Date().toISOString(),
     );
     for (const taskId of retried) {
@@ -3035,8 +3041,9 @@ export class LarkChannelService {
   ) {
     const current = this.groupMessageProcessorTaskStore.get(task.id);
     if (!current || current.status !== "pending") return null;
-    const processor = this.groupMessageProcessorStore.get(task.processorId);
-    if (!processor || !processor.enabled || (isCurrent && !isCurrent())) return null;
+    const storedProcessor = this.groupMessageProcessorStore.get(task.processorId);
+    if (!storedProcessor || !storedProcessor.enabled || (isCurrent && !isCurrent())) return null;
+    const processor = this.projectArchiveProjection(storedProcessor);
     const bot = requireLarkTaskBotIdentity({
       task,
       configuredBotId: processor.botId,
@@ -3097,12 +3104,18 @@ export class LarkChannelService {
     processor: LarkGroupMessageProcessor,
     event: NormalizedLarkMessageEvent,
   ): Promise<void> {
-    const isSnapshotCurrent = () =>
-      JSON.stringify(this.groupMessageProcessorStore.get(processor.id)) ===
-        JSON.stringify(processor) &&
-      ["pending", "running"].includes(
-        this.groupMessageProcessorTaskStore.get(task.id)?.status ?? "",
+    const isSnapshotCurrent = () => {
+      const current = this.groupMessageProcessorStore.get(processor.id);
+      // Compare current effective policy to the captured snapshot. Re-projecting
+      // the snapshot here would hide Project policy changes after task admission.
+      return (
+        current !== null &&
+        JSON.stringify(this.projectArchiveProjection(current)) === JSON.stringify(processor) &&
+        ["pending", "running"].includes(
+          this.groupMessageProcessorTaskStore.get(task.id)?.status ?? "",
+        )
       );
+    };
     if (!isSnapshotCurrent()) {
       if (this.groupMessageProcessorTaskStore.get(task.id)?.status === "pending") {
         await this.groupMessageProcessorTaskStore.pause([task.id], new Date().toISOString());
@@ -3143,6 +3156,13 @@ export class LarkChannelService {
               new Date().toISOString(),
               isCurrent,
             );
+          } finally {
+            // A Project policy change can invalidate a running attempt without
+            // a processor mutation canceling it. Do not leave its task running
+            // after the owned execution has settled.
+            if (!isCurrent()) {
+              await this.groupMessageProcessorTaskStore.pause([task.id], new Date().toISOString());
+            }
           }
         },
       );
@@ -3533,8 +3553,9 @@ export class LarkChannelService {
   }
 
   private async retryGroupMessageProcessorTask(task: LarkGroupMessageProcessorTask): Promise<void> {
-    const processor = this.groupMessageProcessorStore.get(task.processorId);
-    if (!processor?.enabled) throw new Error("群消息处理器不存在或已停用");
+    const storedProcessor = this.groupMessageProcessorStore.get(task.processorId);
+    if (!storedProcessor?.enabled) throw new Error("群消息处理器不存在或已停用");
+    const processor = this.projectArchiveProjection(storedProcessor);
     const bot = requireLarkTaskBotIdentity({
       task,
       configuredBotId: processor.botId,

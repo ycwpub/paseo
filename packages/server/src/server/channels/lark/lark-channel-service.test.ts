@@ -39,6 +39,8 @@ import type { LarkSubstituteDebouncer } from "./lark-substitute-debounce.js";
 import type { LarkVoicePreparation, LarkVoiceSummaryJob } from "./lark-voice-summary-service.js";
 import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-service.js";
 import { voiceSummarySource } from "./lark-voice-summary-projection.js";
+import { FileBackedProjectRegistry } from "../../workspace-registry.js";
+import { ProjectAutoArchiveSettings } from "../../project/project-auto-archive.js";
 
 function makeAgent(
   id: string,
@@ -77,6 +79,10 @@ function botMention(openId = "ou_bot"): NonNullable<NormalizedLarkMessageEvent["
       idType: "open_id",
     },
   ];
+}
+
+function keepChannelConfiguration(): Promise<void> {
+  return Promise.resolve();
 }
 
 describe("LarkChannelService", () => {
@@ -2367,6 +2373,66 @@ describe("LarkChannelService", () => {
         ...overrides,
       });
     }
+
+    test.each(["listener", "paused-retry"] as const)(
+      "AI %s dispatches with legacy fields and effective Project deletion policy",
+      async (source) => {
+        const projects = new FileBackedProjectRegistry(
+          path.join(paseoHome, "projects/projects.json"),
+          harness.logger,
+        );
+        const project = await projects.createForRoot({
+          rootPath: paseoHome,
+          kind: "non_git",
+          displayName: "暂停修复验收",
+          timestamp: new Date().toISOString(),
+        });
+        const settings = new ProjectAutoArchiveSettings({ paseoHome, projects });
+        asInternals<{ projectArchiveSettings: ProjectAutoArchiveSettings }>(
+          harness.service,
+        ).projectArchiveSettings = settings;
+        const processor = await createProcessor({
+          target: {
+            kind: "workspace",
+            provider: "claude",
+            cwd: paseoHome,
+            projectId: project.projectId,
+            workspaceId: null,
+          },
+          realtime: { enabled: true, delaySeconds: source === "paused-retry" ? 60 : 0 },
+        });
+        await settings.save(
+          project.projectId,
+          { enabled: true, days: 7, action: "delete" },
+          keepChannelConfiguration,
+        );
+        await harness.service.handleIncomingEvent(harness.botId, incoming());
+        const task = harness.service.listGroupMessageProcessorTasks(processor.id)[0]!;
+        if (source === "paused-retry") {
+          expect(
+            await harness.service.pauseGroupMessageProcessorTasks(processor.id, [task.id]),
+          ).toEqual([task.id]);
+          vi.mocked(harness.adapter.getMessage!).mockResolvedValue(apiMessage(task.messageId));
+          expect(
+            await harness.service.retryGroupMessageProcessorTasks(processor.id, [task.id]),
+          ).toEqual([task.id]);
+        }
+        await advanceProcessorTimers(0);
+        expect(harness.createAgent).toHaveBeenCalledTimes(1);
+        expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+        expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual([
+          expect.objectContaining({ id: task.id, status: "running", agentId: "agent-created" }),
+        ]);
+        const persisted = JSON.parse(
+          await readFile(path.join(paseoHome, "channels/lark-group-processor-tasks.json"), "utf8"),
+        );
+        expect(persisted.tasks[0]).toMatchObject({
+          id: task.id,
+          status: "running",
+          agentId: "agent-created",
+        });
+      },
+    );
 
     function incoming(
       overrides: Partial<NormalizedLarkMessageEvent> = {},

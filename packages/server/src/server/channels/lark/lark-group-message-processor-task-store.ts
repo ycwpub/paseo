@@ -381,7 +381,7 @@ export class LarkGroupMessageProcessorTaskStore {
       const requested = new Set(taskIds);
       const retriedTaskIds: string[] = [];
       const tasks = this.payload.tasks.map((task) => {
-        if (!requested.has(task.id) || task.status !== "failed") return task;
+        if (!requested.has(task.id) || !["failed", "paused"].includes(task.status)) return task;
         retriedTaskIds.push(task.id);
         return LarkGroupMessageProcessorTaskSchema.parse({
           ...task,

@@ -866,6 +866,10 @@ AI 黑白名单由所选模型、权限级别、智能等级、助手或团队�
 独立执行器和任务生命周期位于 `lark-group-processor-bash.ts`、
 `lark-group-processor-bash-task.ts`、`lark-group-processor-rule-agent.ts`；共享服务接线 Agent 创建、
 调用归属、取消及归档，任务存储持久化结果并复核当前状态。
+群消息任务的入队、执行准备与重试统一使用关联 Project 的生效归档/删除配置；
+旧记录缺少可选字段不会造成误暂停，入队后的配置变化仍使旧快照失效。
+任务页支持对失败或暂停任务显式重试，保留任务 ID 并重新读取原消息和当前配置；
+并发重试只恢复一次，暂停的 Bash 先等待旧执行退出，执行中配置变化在退出后收敛为暂停。
 真实 Bash/任务文件、服务入口与 Chromium 定向验证见
 [群消息自动处理](product-extensions/lark-group-message-processors.md)。
 

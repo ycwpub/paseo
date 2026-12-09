@@ -37,6 +37,48 @@ afterEach(() => {
 });
 
 describe("LarkGroupMessageProcessorTaskStore raw message", () => {
+  it.each(["ai", "bash"] as const)(
+    "resumes paused %s tasks once and persists the reset",
+    async (processingType) => {
+      const { home, store } = await setup();
+      const task = await store.enqueue({ ...input, rawMessage, processingType }, now);
+      await store.pause([task.id], now);
+      const attempts = await Promise.all([
+        store.resetFailedForRetry([task.id], now),
+        store.resetFailedForRetry([task.id], now),
+      ]);
+      expect(attempts.flat()).toEqual([task.id]);
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "channels/lark-group-processor-tasks.json"), "utf8"),
+        ).tasks[0],
+      ).toMatchObject({
+        id: task.id,
+        status: "pending",
+        scheduledAt: null,
+        startedAt: null,
+        completedAt: null,
+        agentId: null,
+        error: null,
+        failureStage: null,
+        rawMessage,
+      });
+    },
+  );
+
+  it.each(["pending", "running", "completed", "skipped"] as const)(
+    "does not retry %s tasks",
+    async (status) => {
+      const { store } = await setup();
+      const task = await store.enqueue({ ...input, processingType: "bash" }, now);
+      if (status === "running") await store.markRunning(task.id, now);
+      if (status === "completed" || status === "skipped")
+        await store.markCompleted(task.id, status, now);
+      expect(await store.resetFailedForRetry([task.id], now)).toEqual([]);
+      expect(store.get(task.id)?.status).toBe(status);
+    },
+  );
+
   it.each(["completed", "failed", "skipped"] as const)(
     "keeps %s tasks terminal when cancellation arrives during Agent cleanup",
     async (status) => {

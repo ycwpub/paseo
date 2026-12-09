@@ -74,13 +74,13 @@ export interface ExternalSessionAdapter {
   sendInput(endpoint: string, input: string): Promise<void>;
 }
 
-/** ps 列集：pid、启动时间（lstart）、命令名、uid、控制 tty。macOS 与 Linux 通用。 */
-const PS_LSTART_ARGS = ["-axo", "pid=,lstart=,comm=,uid=,tty="];
+/** comm 放在最后并启用无限宽度，避免 macOS 把可执行路径截成 15 个字符。 */
+const PS_LSTART_ARGS = ["-axwwo", "pid=,lstart=,uid=,tty=,comm="];
 /**
  * lstart 不可用平台的回退列集：etimes（已运行秒数）+ now() 反推 startTime。
  * 用于 lstart 列被 ps 拒绝、或 lstart 文本在非英文 locale 下无法被 Date.parse 解析时。
  */
-const PS_ETIMES_ARGS = ["-axo", "pid=,etimes=,comm=,uid=,tty="];
+const PS_ETIMES_ARGS = ["-axwwo", "pid=,etimes=,uid=,tty=,comm="];
 
 const DEFAULT_MAX_BUFFER = 16 * 1024 * 1024;
 
@@ -156,9 +156,9 @@ function parseUid(raw: string): number | null {
 /**
  * 解析单行 ps 输出为 ProcessSnapshot；失败返回 null（由上层过滤）。
  *
- * 列集为 pid lstart|etimes comm uid tty。lstart 按 POSIX %c 口径固定 5 个空白分隔 token
- * （weekday month day time year），comm 可能含空格，故从两端定位：首 token 为 pid，末两个
- * token 为 uid、tty，中间除时间列外的部分为 comm。comm 即进程命令名（argv[0] 的口径由 ps
+ * 列集为 pid lstart|etimes uid tty comm。lstart 按 POSIX %c 口径固定 5 个空白分隔 token
+ * （weekday month day time year），comm 可能含空格，固定前列后把剩余 token 作为完整路径。
+ * comm 即进程命令名（argv[0] 的口径由 ps
  * 的 comm 列给出，本 adapter 不再另取 argv）。
  */
 function parsePsLine(
@@ -181,9 +181,9 @@ function parsePsLine(
     if (!Number.isInteger(startTime) || startTime <= 0) {
       return null;
     }
-    const uidRaw = tokens[tokens.length - 2];
-    const ttyRaw = tokens[tokens.length - 1];
-    const executable = tokens.slice(6, tokens.length - 2).join(" ");
+    const uidRaw = tokens[6];
+    const ttyRaw = tokens[7];
+    const executable = tokens.slice(8).join(" ");
     return normalizeProcessIdentity({
       pid,
       startTime,
@@ -210,9 +210,9 @@ function parsePsLine(
   if (!Number.isInteger(startTime) || startTime <= 0) {
     return null;
   }
-  const uidRaw = tokens[tokens.length - 2];
-  const ttyRaw = tokens[tokens.length - 1];
-  const executable = tokens.slice(2, tokens.length - 2).join(" ");
+  const uidRaw = tokens[2];
+  const ttyRaw = tokens[3];
+  const executable = tokens.slice(4).join(" ");
   return normalizeProcessIdentity({
     pid,
     startTime,

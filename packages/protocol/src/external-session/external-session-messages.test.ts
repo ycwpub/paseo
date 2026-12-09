@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { validateWSOutboundMessage } from "../validation/ws-outbound.js";
 import {
   EXTERNAL_SESSION_INPUT_LIMIT,
   ExternalSessionAttachRequestSchema,
@@ -41,6 +42,42 @@ function binding() {
 }
 
 describe("external-session-messages", () => {
+  it.each([
+    ["externalSession.attach.response", { ok: true, binding: binding() }],
+    ["externalSession.attach.response", { ok: false, reason: "isolation-refused" }],
+    ["externalSession.send.response", { ok: true, binding: binding() }],
+    ["externalSession.send.response", { ok: false, reason: "stale-identity" }],
+  ])("generated wire validator accepts %s with outcome %j", (type, outcome) => {
+    const envelope = {
+      type: "session",
+      message: { type, payload: { requestId: "r", outcome } },
+    };
+    expect(validateWSOutboundMessage(envelope)).toEqual({
+      success: true,
+      data: envelope,
+      skipped: [],
+    });
+  });
+
+  it.each(["externalSession.attach.response", "externalSession.send.response"])(
+    "generated wire validator rejects invalid outcomes in %s",
+    (type) => {
+      for (const outcome of [
+        { ok: "true", binding: binding() },
+        { ok: "false", reason: "isolation-refused" },
+        { ok: true },
+        { ok: false, reason: "unknown-reason" },
+      ]) {
+        expect(
+          validateWSOutboundMessage({
+            type: "session",
+            message: { type, payload: { requestId: "r", outcome } },
+          }).success,
+        ).toBe(false);
+      }
+    },
+  );
+
   it("discover request/response 只含脱敏会话，拒绝 input 字段", () => {
     const descriptor = { identity: identity(), exclusiveLease: true, shared: false };
     expect(ExternalSessionDescriptorSchema.parse(descriptor)).toEqual(descriptor);

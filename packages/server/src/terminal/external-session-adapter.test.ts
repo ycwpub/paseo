@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { execFile as nodeExecFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import {
   createExternalSessionAdapter,
   type EndpointHandle,
@@ -50,12 +52,38 @@ function makeHandle(content: string): {
 }
 
 describe("external session adapter — listProcesses", () => {
+  it.skipIf(process.platform !== "darwin")(
+    "preserves the full executable of a real macOS process",
+    async () => {
+      const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+        stdio: "ignore",
+      });
+      try {
+        const { stdout } = await promisify(nodeExecFile)("ps", [
+          "-ww",
+          "-p",
+          String(child.pid),
+          "-o",
+          "comm=",
+        ]);
+        const executable = stdout.trim();
+        expect(executable.length).toBeGreaterThan(15);
+        const processSnapshot = (await createExternalSessionAdapter().listProcesses()).find(
+          (snapshot) => snapshot.pid === child.pid,
+        );
+        expect(processSnapshot?.executable).toBe(executable);
+      } finally {
+        child.kill();
+      }
+    },
+  );
+
   it("macOS：ttysNNN 映射 /dev/ttysNNN，?? 映射 null", async () => {
     const execFile = execFileMock(() =>
       [
-        "100 Fri Dec  4 22:36:45 2026 login 0 ttys000",
-        "101 Fri Dec  4 22:36:45 2026 -bash 501 ttys001",
-        "102 Fri Dec  4 22:36:45 2026 zsh 501 ??",
+        "100 Fri Dec  4 22:36:45 2026 0 ttys000 login",
+        "101 Fri Dec  4 22:36:45 2026 501 ttys001 -bash",
+        "102 Fri Dec  4 22:36:45 2026 501 ?? zsh",
       ].join("\n"),
     );
     const adapter = createExternalSessionAdapter({ execFile, platform: "darwin" });
@@ -78,7 +106,7 @@ describe("external session adapter — listProcesses", () => {
   });
 
   it("Linux：pts/N 映射 /dev/pts/N", async () => {
-    const execFile = execFileMock(() => "200 Fri Dec  4 22:36:45 2026 bash 1000 pts/0\n");
+    const execFile = execFileMock(() => "200 Fri Dec  4 22:36:45 2026 1000 pts/0 bash\n");
     const adapter = createExternalSessionAdapter({ execFile, platform: "linux" });
     const processes = await adapter.listProcesses();
 
@@ -91,9 +119,9 @@ describe("external session adapter — listProcesses", () => {
     const execFile = execFileMock((_file, args) => {
       if (args[1]?.includes("lstart")) {
         // 非英文 locale 的 lstart 无法被 Date.parse 解析，触发 etimes 回退。
-        return "100 五 12月/ 4 22:36:45 2026 bash 501 ttys000\n";
+        return "100 五 12月/ 4 22:36:45 2026 501 ttys000 bash\n";
       }
-      return "100 3600 bash 501 ttys000\n";
+      return "100 3600 501 ttys000 bash\n";
     });
     const adapter = createExternalSessionAdapter({ execFile, platform: "linux", now: () => nowMs });
     const processes = await adapter.listProcesses();
@@ -106,10 +134,10 @@ describe("external session adapter — listProcesses", () => {
   it("过滤 pid<=0、非数字 pid、日期无法解析的非法行", async () => {
     const execFile = execFileMock(() =>
       [
-        "0 Fri Dec  4 22:36:45 2026 bad 501 ttys000",
-        "abc Fri Dec  4 22:36:45 2026 bad 501 ttys000",
-        "300 not-a-date bash 501 ttys000",
-        "301 Fri Dec  4 22:36:45 2026 good 501 ttys001",
+        "0 Fri Dec  4 22:36:45 2026 501 ttys000 bad",
+        "abc Fri Dec  4 22:36:45 2026 501 ttys000 bad",
+        "300 not-a-date 501 ttys000 bash",
+        "301 Fri Dec  4 22:36:45 2026 501 ttys001 good",
       ].join("\n"),
     );
     const adapter = createExternalSessionAdapter({ execFile, platform: "darwin" });
@@ -126,8 +154,8 @@ describe("external session adapter — resolveTtyOwner", () => {
     const execFile = execFileMock((file) => {
       if (file === "ps") {
         return [
-          "100 Fri Dec  4 22:36:45 2026 login 0 ttys000",
-          "101 Fri Dec  4 22:36:45 2026 -bash 501 ttys001",
+          "100 Fri Dec  4 22:36:45 2026 0 ttys000 login",
+          "101 Fri Dec  4 22:36:45 2026 501 ttys001 -bash",
         ].join("\n");
       }
       if (file === "lsof") {
@@ -146,8 +174,8 @@ describe("external session adapter — resolveTtyOwner", () => {
     const execFile = execFileMock((file) => {
       if (file === "ps") {
         return [
-          "100 Fri Dec  4 22:36:45 2026 bash 1000 pts/0",
-          "200 Fri Dec  4 22:36:45 2026 vim 1000 pts/1",
+          "100 Fri Dec  4 22:36:45 2026 1000 pts/0 bash",
+          "200 Fri Dec  4 22:36:45 2026 1000 pts/1 vim",
         ].join("\n");
       }
       if (file === "fuser") {
@@ -164,7 +192,7 @@ describe("external session adapter — resolveTtyOwner", () => {
   it("无持有者（lsof 空输出）返回 []", async () => {
     const execFile = execFileMock((file) => {
       if (file === "ps") {
-        return "100 Fri Dec  4 22:36:45 2026 login 0 ttys000\n";
+        return "100 Fri Dec  4 22:36:45 2026 0 ttys000 login\n";
       }
       return "";
     });

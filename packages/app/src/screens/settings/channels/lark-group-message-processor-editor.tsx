@@ -542,7 +542,7 @@ export function LarkGroupMessageProcessorEditor({
         />
         <ProcessorTextField
           label="机器人最大对话轮次"
-          hint="本机器人每次自动回复计一轮，达到上限后停止；新真人消息可开启新对话。"
+          hint="同一话题内，本机器人每次自动回复计一轮，达到上限后停止；不同话题分别计数，独立消息各自计算。同一话题的新真人消息可开启新对话。"
           field="maxBotDialogueRounds"
           value={form.maxBotDialogueRounds}
           update={updateText}

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -2581,7 +2581,7 @@ describe("LarkChannelService", () => {
       verifyProcessorShutdown,
     );
 
-    test("limits explicitly matched ordinary bot messages before creating agents and resets for a new human", async () => {
+    test("admits independent ordinary bot messages in the same chat with separate dialogue budgets", async () => {
       const processor = await createProcessor({
         maxBotDialogueRounds: 2,
         audienceAllowRuleGroups: [
@@ -2606,12 +2606,11 @@ describe("LarkChannelService", () => {
         );
         await advanceProcessorTimers(0);
       }
-      expect(harness.createAgent).toHaveBeenCalledTimes(2);
-      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ messageId: "bot-msg-2", status: "skipped" }),
-        ]),
-      );
+      expect(harness.createAgent).toHaveBeenCalledTimes(3);
+      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
+      for (const task of harness.service.listGroupMessageProcessorTasks(processor.id)) {
+        expect(task.status).toBe("running");
+      }
       await harness.service.handleIncomingEvent(
         harness.botId,
         incoming({ eventId: "new-human", messageId: "new-human", createTime: Date.now() + 10 }),
@@ -2629,10 +2628,10 @@ describe("LarkChannelService", () => {
         }),
       );
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(4);
+      expect(harness.createAgent).toHaveBeenCalledTimes(5);
     });
 
-    test("scans whitelisted bots with a human blacklist and applies the same round limit", async () => {
+    test("scans independent whitelisted bot messages without sharing a chat dialogue limit", async () => {
       const processor = await createProcessor({
         enabled: false,
         maxBotDialogueRounds: 2,
@@ -2660,16 +2659,107 @@ describe("LarkChannelService", () => {
       vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue(messages);
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(2);
+      expect(harness.createAgent).toHaveBeenCalledTimes(3);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
-      expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toEqual(
-        expect.arrayContaining([expect.objectContaining({ status: "skipped" })]),
-      );
+      for (const task of harness.service.listGroupMessageProcessorTasks(processor.id)) {
+        expect(task.status).toBe("running");
+      }
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(2);
+      expect(harness.createAgent).toHaveBeenCalledTimes(3);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
     });
+
+    test.each(["listener", "scan"] as const)(
+      "enforces the dialogue cap independently per topic through %s and persists skipped tasks",
+      async (source) => {
+        const processor = await createProcessor({
+          enabled: source === "listener",
+          maxBotDialogueRounds: 2,
+          scan: {
+            enabled: source === "scan",
+            intervalMinutes: 1,
+            lookbackMinutes: 60,
+            excludeRecentMinutes: 10,
+          },
+          audienceAllowRuleGroups: [
+            {
+              id: "bots",
+              conversationRules: [{ id: "groups", type: "all_groups" }],
+              userRules: [{ id: "all-bots", type: "all_bots" }],
+            },
+          ],
+        });
+        const messages: Array<
+          ReturnType<typeof apiMessage> & { root_id: string; thread_id: string }
+        > = [];
+        for (const root of ["topic-a", "topic-b"]) {
+          for (let index = 0; index < 3; index++) {
+            messages.push({
+              ...apiMessage(`${root}-${index}`),
+              root_id: root,
+              thread_id: `thread-${root}`,
+              sender: { id: "cli_other", id_type: "app_id", sender_type: "app", name: "Other bot" },
+            });
+          }
+        }
+        if (source === "scan") {
+          await startScanning([processor.id]);
+          vi.mocked(harness.adapter.listBotChats!).mockResolvedValue([
+            { groupId: "group", chatId: "oc_1", name: "研发群" },
+          ]);
+          vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue(messages);
+          await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
+          await advanceProcessorTimers(0);
+        } else {
+          for (const message of messages) {
+            await harness.service.handleIncomingEvent(
+              harness.botId,
+              incoming({
+                eventId: message.message_id,
+                messageId: message.message_id,
+                rootMessageId: message.root_id,
+                threadId: message.thread_id,
+                senderType: "app",
+                senderAppId: "cli_other",
+                openId: null,
+                rawMessage: message,
+              }),
+            );
+            await advanceProcessorTimers(0);
+          }
+        }
+        expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(4);
+        const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
+        expect(tasks).toHaveLength(6);
+        const tasksByMessageId = new Map<string, (typeof tasks)[number]>();
+        for (const task of tasks) tasksByMessageId.set(task.messageId!, task);
+        for (const root of ["topic-a", "topic-b"]) {
+          expect(tasksByMessageId.get(`${root}-2`)).toMatchObject({
+            status: "skipped",
+            source,
+          });
+          for (const index of [0, 1]) {
+            expect(tasksByMessageId.get(`${root}-${index}`)).toMatchObject({
+              status: "running",
+              source,
+            });
+          }
+        }
+        const persisted = JSON.parse(
+          await readFile(
+            path.join(paseoHome, "channels", "lark-group-processor-tasks.json"),
+            "utf8",
+          ),
+        ) as { tasks: Array<{ messageId: string; status: string }> };
+        expect(persisted.tasks).toHaveLength(6);
+        const skippedMessageIds: string[] = [];
+        for (const task of persisted.tasks) {
+          if (task.status === "skipped") skippedMessageIds.push(task.messageId);
+        }
+        expect(skippedMessageIds.sort()).toEqual(["topic-a-2", "topic-b-2"]);
+      },
+    );
 
     test.each(["bot", "app"] as const)(
       "does not enqueue the current bot as %s even with an all-bots whitelist",

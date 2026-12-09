@@ -52,8 +52,8 @@ export function normalizeProcessIdentity(identity: ProcessIdentity): ProcessIden
 }
 
 /**
- * 从进程快照列表发现可接管的外部会话。独占 lease 仅在 sourceEndpoint 非空且唯一归属
- * 一个进程时为 true；否则视为共享输入，不可在严格启动隔离要求下 attach。
+ * 只展示身份完整且有终端端点的外部进程。端点归属统计必须覆盖完整快照列表：
+ * 隐藏的进程仍可能共享终端，不能因展示过滤而误判独占输入。
  */
 export function discoverExternalSessions(
   processes: readonly ProcessSnapshot[],
@@ -69,13 +69,21 @@ export function discoverExternalSessions(
     }
   }
 
-  return normalized.map((process) => {
-    const exclusiveLease =
-      process.sourceEndpoint !== null && endpointOwners.get(process.sourceEndpoint) === 1;
-    return {
-      identity: { ...process },
-      exclusiveLease,
-      shared: !exclusiveLease,
-    };
-  });
+  return normalized
+    .filter(
+      (process) =>
+        isValidProcessIdentity(process) &&
+        process.pid !== 1 &&
+        process.executable.trim().length > 0 &&
+        Boolean(process.sourceEndpoint?.trim()),
+    )
+    .map((process) => {
+      const exclusiveLease =
+        process.sourceEndpoint !== null && endpointOwners.get(process.sourceEndpoint) === 1;
+      return {
+        identity: { ...process },
+        exclusiveLease,
+        shared: !exclusiveLease,
+      };
+    });
 }

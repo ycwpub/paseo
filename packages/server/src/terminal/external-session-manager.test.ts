@@ -38,19 +38,18 @@ function createManager(
 describe("external session discovery", () => {
   it("proves exclusive lease only for a unique non-null source endpoint", () => {
     const processes = [
-      snapshot({ pid: 1, sourceEndpoint: "/dev/ttys001" }),
+      snapshot({ pid: 1001, sourceEndpoint: "/dev/ttys001" }),
       snapshot({ pid: 2, sourceEndpoint: "/dev/ttys002" }),
       snapshot({ pid: 3, sourceEndpoint: null }),
       snapshot({ pid: 4, sourceEndpoint: "/dev/ttys002" }),
     ];
     const discovered = discoverExternalSessions(processes);
     const byPid = new Map(discovered.map((d) => [d.identity.pid, d]));
-    expect(byPid.get(1)?.exclusiveLease).toBe(true);
-    expect(byPid.get(1)?.shared).toBe(false);
+    expect(byPid.get(1001)?.exclusiveLease).toBe(true);
+    expect(byPid.get(1001)?.shared).toBe(false);
     expect(byPid.get(2)?.exclusiveLease).toBe(false);
     expect(byPid.get(4)?.exclusiveLease).toBe(false);
-    expect(byPid.get(3)?.exclusiveLease).toBe(false);
-    expect(byPid.get(3)?.shared).toBe(true);
+    expect(byPid.has(3)).toBe(false);
   });
 
   it("treats pid equality without matching start time as a different process", () => {
@@ -420,10 +419,8 @@ describe("external session manager", () => {
     expect(manager.reconcile([snapshot({ pid: 1 })]).size).toBe(0);
   });
 
-  it("treats an empty-string source endpoint as no exclusive lease", () => {
-    const discovered = discoverExternalSessions([snapshot({ pid: 1, sourceEndpoint: "" })]);
-    expect(discovered[0]?.exclusiveLease).toBe(false);
-    expect(discovered[0]?.shared).toBe(true);
-    expect(discovered[0]?.identity.sourceEndpoint).toBeNull();
+  it("excludes an empty-string source endpoint from terminal discovery", () => {
+    const discovered = discoverExternalSessions([snapshot({ sourceEndpoint: "" })]);
+    expect(discovered).toEqual([]);
   });
 });

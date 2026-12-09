@@ -64,7 +64,6 @@ export interface LarkSubstituteModeFormState {
   autoArchiveAgent: boolean;
   autoDeleteAgent: boolean;
   autoArchiveDays: string;
-  groupCategoryAutoArchiveAgent: boolean;
   weekdays: number[];
   startTime: string;
   endTime: string;
@@ -164,7 +163,6 @@ function createDefaultFormState(
     autoArchiveAgent: false,
     autoDeleteAgent: false,
     autoArchiveDays: "1",
-    groupCategoryAutoArchiveAgent: false,
     weekdays: [1, 2, 3, 4, 5, 6, 7],
     startTime: "",
     endTime: "",
@@ -216,7 +214,6 @@ function createModeBehaviorFields(
   | "groupFollowingMessageCount"
   | "autoArchiveAgent"
   | "autoDeleteAgent"
-  | "groupCategoryAutoArchiveAgent"
   | "audienceAllowRuleGroups"
   | "audienceDenyRuleGroups"
   | "messageAllowlist"
@@ -246,7 +243,6 @@ function createModeBehaviorFields(
     groupFollowingMessageCount: String(messageContext.groupFollowingMessageCount),
     autoArchiveAgent: mode.autoArchiveAgent === true,
     autoDeleteAgent: mode.autoDeleteAgent === true,
-    groupCategoryAutoArchiveAgent: mode.groupCategoryAutoArchiveAgent === true,
     ...createSubstituteRuleFormLists(mode),
   };
 }
@@ -468,7 +464,7 @@ export function buildSubstituteModeInput(input: {
       ),
     },
     ...channelAutoArchiveInput(form, !mode || input.archiveEdited === true),
-    groupCategoryAutoArchiveAgent: form.groupCategoryAutoArchiveAgent,
+    groupCategoryAutoArchiveAgent: false,
     activeTimeRanges: buildActiveTimeRanges(form, mode),
     ...ruleLists,
     audienceAllowlist: [],

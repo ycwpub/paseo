@@ -2875,7 +2875,6 @@ export class LarkChannelService {
           workspaceId: target.workspaceId ?? undefined,
           projectId: target.projectId ?? undefined,
           labels: target.labels,
-          background: true,
           notifyOnFinish: false,
           promptFailure: "throw",
         });
@@ -4195,6 +4194,7 @@ export class LarkChannelService {
       ...createLarkAgentBotLabels({ id: botId, config }),
       "lark.chatId": event.chatId,
       "lark.substitute.classification": "group_category",
+      "lark.substituteModeId": matched.mode.id,
     };
     const target = this.resolveTarget(config, event, "", baseLabels);
     if (!target) {
@@ -4232,6 +4232,7 @@ export class LarkChannelService {
       notifyOnFinish: false,
       promptFailure: "throw",
     });
+    await this.markCreatedTaskWorkspace(snapshot, target.workspaceId);
     if (initialPromptError) {
       this.logger.warn(
         { err: initialPromptError, agentId: snapshot.id, modeId: matched.mode.id },
@@ -4250,23 +4251,7 @@ export class LarkChannelService {
       );
       return false;
     } finally {
-      if (matched.mode.groupCategoryAutoArchiveAgent) {
-        try {
-          await archiveAgentCommand(
-            {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              logger: this.logger,
-            },
-            snapshot.id,
-          );
-        } catch (error) {
-          this.logger.warn(
-            { err: error, agentId: snapshot.id, modeId: matched.mode.id },
-            "Failed to auto-archive group-category admission agent",
-          );
-        }
-      }
+      this.requestProjectArchiveSweep?.();
     }
   }
 
@@ -5266,7 +5251,7 @@ export class LarkChannelService {
         workspaceId: target.workspaceId ?? undefined,
         projectId: target.projectId ?? undefined,
         labels: target.labels,
-        background: true,
+        ...(!input.participants.substituteTrigger ? { background: true } : {}),
         notifyOnFinish: false,
         promptFailure: "throw",
       }),

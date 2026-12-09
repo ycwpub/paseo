@@ -258,21 +258,20 @@ describe("createSubstituteModeFormState", () => {
   });
 
   test.each([0, 1, 7])(
-    "sends explicitly edited archive days %s independently of category archive",
+    "sends explicitly edited retention days %s and clears legacy category archive",
     (days) => {
-      const mode = storedMode();
+      const mode = { ...storedMode(), groupCategoryAutoArchiveAgent: true };
       const form = {
         ...validForm(),
         autoArchiveDays: String(days),
         autoArchiveAgent: false,
-        groupCategoryAutoArchiveAgent: true,
       };
       expect(
         buildSubstituteModeInput({ form, selectedBot: testBot, mode, archiveEdited: true }),
       ).toMatchObject({
         autoArchiveDays: days,
         autoArchiveAgent: false,
-        groupCategoryAutoArchiveAgent: true,
+        groupCategoryAutoArchiveAgent: false,
       });
     },
   );

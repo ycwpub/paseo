@@ -1289,6 +1289,45 @@ describe("LarkChannelService", () => {
     await h.service.stop();
   });
 
+  test.each([
+    { autoArchiveAgent: true, autoDeleteAgent: false, autoArchiveDays: 7 },
+    { autoArchiveAgent: false, autoDeleteAgent: true, autoArchiveDays: 0 },
+    { autoArchiveAgent: false, autoDeleteAgent: false, autoArchiveDays: 1 },
+  ])("uses unified retention for group-category classification: %j", async (retention) => {
+    const h = await createHarness();
+    const mode = await userMentionMode(h, 0, true);
+    await h.service.updateSubstituteMode(mode.id, {
+      ...mode,
+      ...retention,
+      groupCategoryAutoArchiveAgent: true,
+    });
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    const classifier = vi.mocked(h.createAgent).mock.calls[0]![0];
+    expect(classifier.labels).toMatchObject({
+      "lark.substitute.classification": "group_category",
+      "lark.substituteModeId": mode.id,
+    });
+    expect(classifier.background).toBe(true);
+    expect(h.agentManager.archiveAgentForClient).not.toHaveBeenCalled();
+    const policy = h.service.resolveTaskRetentionPolicy(
+      {
+        id: "classifier",
+        labels: classifier.labels!,
+      } as StoredAgentRecord,
+      mode.target.projectId!,
+    );
+    if (retention.autoArchiveAgent || retention.autoDeleteAgent) {
+      expect(policy).toMatchObject({
+        enabled: true,
+        days: retention.autoArchiveDays,
+        action: retention.autoDeleteAgent ? "delete" : "archive",
+      });
+    } else {
+      expect(policy).toBeNull();
+    }
+    await h.service.stop();
+  });
+
   test("routes the earliest work-order card through user OAuth to the admission classifier, not the substitute agent", async () => {
     const h = await createHarness();
     await userMentionMode(h, 0, true);
@@ -1482,6 +1521,7 @@ describe("LarkChannelService", () => {
       text: "help",
       mentions: [],
     });
+    expect(vi.mocked(h.createAgent).mock.calls[0]![0]).not.toHaveProperty("background");
     vi.mocked(h.adapter.listChatBots).mockRejectedValue(new Error("not a group"));
     vi.mocked(h.adapter.addBotToChat).mockRejectedValue(new Error("not a group"));
     h.lastMessages.set("agent-created", "accepted private answer");
@@ -4548,6 +4588,7 @@ describe("LarkChannelService", () => {
     const scan = privatePoller.runMode({ ...storedMode, enabled: true });
 
     await vi.waitFor(() => expect(harness.createAgent).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(harness.createAgent).mock.calls[0]![0]).not.toHaveProperty("background");
     expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
     expect(harness.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(harness.adapter.sendTextWithResult).not.toHaveBeenCalled();
@@ -5864,6 +5905,7 @@ describe("LarkChannelService", () => {
           }),
         }),
       );
+      expect(vi.mocked(harness.createAgent).mock.calls[0]![0]).not.toHaveProperty("background");
       expect(harness.adapter.addBotToChat).not.toHaveBeenCalled();
       expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
       expect(harness.adapter.replyInThread).not.toHaveBeenCalled();

@@ -292,9 +292,8 @@ const LarkSubstituteModeObjectSchema = z.object({
   // Optional for callers predating Project archive settings; absence never writes Project policy.
   autoArchiveDays: z.number().int().min(0).optional(),
   /**
-   * Independent auto-archive toggle for the group-category classification agent
-   * spawned during pre-admission. Defaults to false so classification sessions
-   * are kept for review unless explicitly configured.
+   * @deprecated Retained for older clients and stored modes. Group-category
+   * classification now uses the mode's unified retention policy.
    */
   groupCategoryAutoArchiveAgent: z.boolean().default(false),
   activeTimeRanges: z.array(LarkSubstituteTimeRangeSchema).max(32).default([]),

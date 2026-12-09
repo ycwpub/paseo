@@ -17,6 +17,7 @@ export function AutoArchiveFields({
   onRetry,
   supported = true,
   deleteSupported = true,
+  taskPolicy = false,
 }: {
   value: AutoArchiveDraft;
   onChange: (value: AutoArchiveDraft) => void;
@@ -26,6 +27,7 @@ export function AutoArchiveFields({
   onRetry?: () => void;
   supported?: boolean;
   deleteSupported?: boolean;
+  taskPolicy?: boolean;
 }) {
   const toggleArchive = useCallback(
     () =>
@@ -46,9 +48,17 @@ export function AutoArchiveFields({
     [onChange, value],
   );
   const changeDays = useCallback((days: string) => onChange({ ...value, days }), [onChange, value]);
+  const disabledHint = taskPolicy
+    ? "两项均不勾选时继承 Project 的策略。"
+    : "两项均不勾选表示关闭。";
   if (!supported) return null;
   return (
     <View style={styles.content} testID="auto-archive-fields">
+      {taskPolicy ? (
+        <Text style={settingsStyles.rowHint}>
+          开启自动归档或自动删除时，使用本任务的动作和天数，覆盖 Project 的策略。
+        </Text>
+      ) : null}
       <CheckboxRow
         checked={value.enabled && value.action !== "delete"}
         onToggle={toggleArchive}
@@ -58,9 +68,7 @@ export function AutoArchiveFields({
       >
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowTitle}>自动归档</Text>
-          <Text style={settingsStyles.rowHint}>
-            与关联 Project 共用配置。仅成功完成的会话自动归档，归档仍可恢复。
-          </Text>
+          <Text style={settingsStyles.rowHint}>仅成功完成的会话自动归档，归档仍可恢复。</Text>
         </View>
       </CheckboxRow>
       <CheckboxRow
@@ -79,7 +87,7 @@ export function AutoArchiveFields({
       </CheckboxRow>
       <Field
         label="归档 / 删除时间（天）"
-        hint="默认 1 天，0 表示成功完成后立即执行所选动作。时间从会话最后更新时间起算，继续使用会话会延后截止时间。切换动作或关闭均保留天数；两项均不勾选表示关闭。"
+        hint={`默认 1 天，0 表示成功完成后立即执行所选动作。时间从会话最后更新时间起算，继续使用会话会延后截止时间。切换动作或关闭均保留天数；${disabledHint}`}
         error={autoArchiveDraftError(value, deleteSupported)}
       >
         <FormTextInput

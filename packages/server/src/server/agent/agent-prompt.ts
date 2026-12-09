@@ -597,6 +597,16 @@ export async function sendPromptToAgent(
 export async function sendPreparedPromptToAgent(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
 ): Promise<PromptDispatchResult> {
+  const workspaceId =
+    params.agentManager.getAgent(params.agentId)?.workspaceId ??
+    (await params.agentStorage.get(params.agentId))?.workspaceId;
+  const run = () => sendPreparedPromptToAgentWithActivity(params);
+  return workspaceId ? params.agentManager.withWorkspaceActivity(workspaceId, run) : run();
+}
+
+async function sendPreparedPromptToAgentWithActivity(
+  params: Omit<SendPromptToAgentParams, "source" | "messageId">,
+): Promise<PromptDispatchResult> {
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);

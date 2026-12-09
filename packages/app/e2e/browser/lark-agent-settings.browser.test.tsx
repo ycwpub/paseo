@@ -26,19 +26,7 @@ import {
 
 const runtime = vi.hoisted(() => ({
   create: vi.fn(async (input: unknown) => input),
-  update: vi.fn(async (_id: string, input: unknown) => {
-    const archive = input as {
-      autoArchiveAgent: boolean;
-      autoDeleteAgent?: boolean;
-      autoArchiveDays?: number;
-    };
-    runtime.archive = {
-      enabled: archive.autoArchiveAgent || archive.autoDeleteAgent === true,
-      action: archive.autoDeleteAgent ? "delete" : "archive",
-      days: archive.autoArchiveDays ?? runtime.archive?.days ?? 1,
-    };
-    return input;
-  }),
+  update: vi.fn(async (_id: string, input: unknown) => input),
   archive: { enabled: false, days: 1 } as
     | { enabled: boolean; days: number; action?: "archive" | "delete" }
     | undefined,
@@ -409,7 +397,7 @@ test.each(["group", "substitute"] as const)(
   async (kind) => {
     runtime.archive = { enabled: true, days: 7 };
     runtime.update.mockRejectedValueOnce(new Error("stale_project_config"));
-    mount(kind, kind === "group" ? group : substitute);
+    mount(kind, { ...(kind === "group" ? group : substitute), autoArchiveDays: 7 });
     const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
     const deletion = page.getByRole("checkbox", { name: "自动删除", exact: true });
     await expect.element(days).toHaveValue("7");
@@ -430,10 +418,10 @@ test.each(["group", "substitute"] as const)(
 );
 
 test.each(["group", "substitute"] as const)(
-  "%s deletion switches exclusively, retains days when off, saves and reopens Project policy",
+  "%s deletion switches exclusively, retains days when off, saves and reopens task policy",
   async (kind) => {
     runtime.archive = { enabled: true, days: 7 };
-    mount(kind, kind === "group" ? group : substitute);
+    mount(kind, { ...(kind === "group" ? group : substitute), autoArchiveDays: 7 });
     const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
     const archive = page.getByRole("checkbox", { name: "自动归档", exact: true });
     const deletion = page.getByRole("checkbox", { name: "自动删除", exact: true });
@@ -448,7 +436,7 @@ test.each(["group", "substitute"] as const)(
       autoDeleteAgent: true,
       autoArchiveDays: 0,
     });
-    mount(kind, kind === "group" ? group : substitute);
+    mount(kind, { ...(kind === "group" ? group : substitute), ...(payload() as object) });
     await expect.element(deletion).toHaveAttribute("aria-checked", "true");
     await expect.element(days).toHaveValue("0");
     await page
@@ -468,6 +456,8 @@ test.each(["group", "substitute"] as const)(
       autoDeleteAgent: false,
       autoArchiveDays: 0,
     });
+    expect(runtime.archive).toEqual({ enabled: true, days: 7 });
+    expect(runtime.writeProjectConfig).not.toHaveBeenCalled();
   },
 );
 
@@ -476,7 +466,12 @@ test.each(["group", "substitute"] as const)(
   async (kind) => {
     runtime.deleteSupported = false;
     runtime.archive = { enabled: true, days: 7, action: "delete" };
-    mount(kind, kind === "group" ? group : substitute);
+    mount(kind, {
+      ...(kind === "group" ? group : substitute),
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 7,
+    });
     const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
     await expect.element(days).toHaveValue("7");
     await expect
@@ -495,22 +490,29 @@ test.each(["group", "substitute"] as const)(
 );
 
 test.each(["group", "substitute"] as const)(
-  "%s archive reads Project, omits untouched days, saves zero and reopens",
+  "%s archive retains task days, omits untouched days, saves zero and reopens",
   async (kind) => {
     runtime.archive = { enabled: true, days: 7 };
-    mount(kind, { ...(kind === "group" ? group : substitute), autoArchiveAgent: false });
+    mount(kind, {
+      ...(kind === "group" ? group : substitute),
+      autoArchiveAgent: false,
+      autoArchiveDays: 3,
+    });
     const checkbox = page.getByRole("checkbox", { name: "自动归档", exact: true });
     const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
-    await expect.element(days).toHaveValue("7");
-    await expect.element(checkbox).toHaveAttribute("aria-checked", "true");
+    await expect.element(days).toHaveValue("3");
+    await expect.element(checkbox).toHaveAttribute("aria-checked", "false");
+    await expect.element(page.getByText(/两项均不勾选时继承 Project 的策略/u)).toBeVisible();
+    expect(runtime.readProjectConfig).not.toHaveBeenCalled();
     await save();
     expect(payload()).not.toHaveProperty("autoArchiveDays");
-    expect(payload()).toMatchObject({ autoArchiveAgent: true });
+    expect(payload()).toMatchObject({ autoArchiveAgent: false });
     await days.fill("0");
+    await checkbox.click();
     await checkbox.click();
     await save();
     expect(payload()).toMatchObject({ autoArchiveAgent: false, autoArchiveDays: 0 });
-    mount(kind, kind === "group" ? group : substitute);
+    mount(kind, { ...(kind === "group" ? group : substitute), ...(payload() as object) });
     await expect.element(days).toHaveValue("0");
     await expect.element(checkbox).toHaveAttribute("aria-checked", "false");
     await page.getByTestId("auto-archive-fields").screenshot({
@@ -530,23 +532,28 @@ test.each(["group", "substitute"] as const)(
 );
 
 test.each(["group", "substitute"] as const)(
-  "%s archive rebind discards the previous Project draft and uses the new Project",
+  "%s archive rebind keeps its edited task policy on the new Project",
   async (kind) => {
     runtime.archive = { enabled: true, days: 7 };
-    mount(kind, kind === "group" ? group : substitute);
+    mount(kind, {
+      ...(kind === "group" ? group : substitute),
+      autoArchiveAgent: true,
+      autoArchiveDays: 7,
+    });
     const days = page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
     await expect.element(days).toHaveValue("7");
     await days.fill("0");
     runtime.archive = { enabled: false, days: 3 };
     await page.getByRole("button", { name: /^已有项目 \(/u }).click();
     await page.getByRole("button", { name: "Other Project", exact: true }).click();
-    await expect.element(days).toHaveValue("3");
+    await expect.element(days).toHaveValue("0");
     await save();
     expect(payload()).toMatchObject({
       target: { cwd: "/other", projectId: "other" },
-      autoArchiveAgent: false,
+      autoArchiveAgent: true,
+      autoArchiveDays: 0,
     });
-    expect(payload()).not.toHaveProperty("autoArchiveDays");
+    expect(runtime.writeProjectConfig).not.toHaveBeenCalled();
   },
 );
 
@@ -564,9 +571,9 @@ test.each(["group", "substitute"] as const)(
 );
 
 test.each(["group", "substitute"] as const)(
-  "%s new Project preserves the channel's existing archive defaults when unconfigured",
+  "%s new Project never replaces the task's unedited archive defaults with Project policy",
   async (kind) => {
-    runtime.archive = undefined;
+    runtime.archive = { enabled: kind !== "group", days: 9, action: "delete" };
     mount(kind);
     await page.getByRole("textbox").nth(0).fill("New channel");
     await page.getByRole("button", { name: /^模型提供方 \(/u }).click();
@@ -587,7 +594,8 @@ test.each(["group", "substitute"] as const)(
       autoArchiveDays: 1,
       target: { cwd: "/created", projectId: "created" },
     });
-    expect(runtime.readProjectConfig).toHaveBeenCalled();
+    expect(runtime.readProjectConfig).not.toHaveBeenCalled();
+    expect(runtime.writeProjectConfig).not.toHaveBeenCalled();
   },
 );
 

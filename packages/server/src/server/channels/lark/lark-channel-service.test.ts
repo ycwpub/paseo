@@ -5,7 +5,8 @@ import { Readable } from "node:stream";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
-import type { AgentStorage } from "../../agent/agent-storage.js";
+import type { AgentStorage, StoredAgentRecord } from "../../agent/agent-storage.js";
+import type { LarkTaskWorkspaceArchiveHost } from "./lark-task-workspace-archive.js";
 import { AgentRunState, type ForegroundPromptStart } from "../../agent/agent-run-state.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import { asInternals } from "../../test-utils/class-mocks.js";
@@ -2511,6 +2512,47 @@ describe("LarkChannelService", () => {
     afterEach(async () => {
       await harness.service.stop();
     });
+
+    test.each(["unarchive", "update", "generation"] as const)(
+      "retention workspace checks the committed archive after a concurrent %s",
+      async (change) => {
+        const expected: StoredAgentRecord = {
+          id: "archive-task",
+          provider: "codex",
+          cwd: paseoHome,
+          workspaceId: "ws-task",
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:01:00.000Z",
+          lastStatus: "idle",
+          lastTurnOutcome: "completed",
+          labels: { "lark.taskWorkspaceId": "ws-task" },
+          metadata: {},
+          config: {},
+        };
+        let committed = { ...expected, archivedAt: "2026-12-04T12:00:00.000Z" as string | null };
+        vi.mocked(harness.agentStorage.get).mockResolvedValue(committed);
+        const archiveWorkspace = vi.fn().mockResolvedValue(undefined);
+        asInternals<{ taskWorkspaceArchiveHost: LarkTaskWorkspaceArchiveHost }>(
+          harness.service,
+        ).taskWorkspaceArchiveHost = {
+          getWorkspace: async () => ({ archivedAt: null, pinnedAt: null, kind: "directory" }),
+          listLiveAgents: () => [],
+          listStoredAgents: async () => [{ id: expected.id }],
+          hasResources: async () => {
+            if (change === "unarchive") committed = { ...committed, archivedAt: null };
+            if (change === "update")
+              committed = { ...committed, updatedAt: "2026-12-04T12:01:00.000Z" };
+            if (change === "generation")
+              committed = { ...committed, archivedAt: "2026-12-04T12:02:00.000Z" };
+            vi.mocked(harness.agentStorage.get).mockResolvedValue(committed);
+            return false;
+          },
+          archiveWorkspace,
+        };
+        await harness.service.archiveProjectTaskWorkspace(expected);
+        expect(archiveWorkspace).not.toHaveBeenCalled();
+      },
+    );
 
     async function advanceProcessorTimers(milliseconds: number, waitForScans = true) {
       await vi.advanceTimersByTimeAsync(milliseconds);

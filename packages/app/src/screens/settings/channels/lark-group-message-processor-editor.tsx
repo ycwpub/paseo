@@ -203,11 +203,9 @@ export function LarkGroupMessageProcessorEditor({
   const selectedProjectId = resolveLarkProjectId(projects, serverId, form.cwd, processor?.target);
   const archive = useProjectAutoArchive({
     serverId,
-    cwd: form.cwd,
-    projectId: selectedProjectId,
-    creatingProject: projectMode === "create",
     initialEnabled: form.autoArchiveAgent,
     initialDeleteAgent: form.autoDeleteAgent,
+    initialDays: processor?.autoArchiveDays,
   });
   const upsertProject = useSessionStore((state) => state.upsertProject);
   const removeProject = useSessionStore((state) => state.removeProject);
@@ -367,13 +365,10 @@ export function LarkGroupMessageProcessorEditor({
       const resolvedCwd = createdProject?.cwd ?? form.cwd.trim();
       const resolvedProjectId = createdProject?.projectId ?? selectedProjectId;
       createdProjectId = createdProject?.projectId ?? null;
-      const archiveValue = createdProject
-        ? await archive.readCreatedProject(createdProject)
-        : archive.value;
       const input = buildProcessorInput({
         form: {
           ...form,
-          ...channelAutoArchiveDraftToForm(archiveValue),
+          ...channelAutoArchiveDraftToForm(archive.value),
         },
         scan: validated.scan,
         context: validated.context,
@@ -513,14 +508,12 @@ export function LarkGroupMessageProcessorEditor({
           onNewProjectNameChange={updateNewProjectName}
         />
         <AutoArchiveFields
+          taskPolicy
           supported={archive.fieldsSupported}
           deleteSupported={archive.deleteSupported}
           value={archive.value}
           onChange={archive.onChange}
           disabled={isSaving || processors.isMutating}
-          loading={archive.loading}
-          loadError={archive.loadError}
-          onRetry={archive.retry}
         />
         <ProcessorSwitchRow
           label="启用处理器"

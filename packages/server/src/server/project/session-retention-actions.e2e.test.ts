@@ -517,11 +517,12 @@ it("applies a persisted deletion deadline after restarting only the disposable d
   }
 });
 
-it("synchronizes archive/delete and shared days across all three configurations through RPC", async () => {
+it("keeps task archive/delete overrides independent of Project through RPC", async () => {
   const cwd = await mkdtemp(path.join(tmpdir(), "retention-channel-cwd-"));
   const ctx = await createDaemonTestContext({ mcpEnabled: false });
   try {
     const { projectId } = await prepare(ctx, cwd);
+    await policy(ctx, cwd, projectId, false, 9, "archive");
     const target = {
       kind: "workspace" as const,
       cwd,
@@ -549,7 +550,7 @@ it("synchronizes archive/delete and shared days across all three configurations 
     const group = await ctx.client.createLarkGroupMessageProcessor(groupInput);
     if (!group.processor) throw new Error("Group save failed");
     expect(await ctx.client.readProjectConfig(cwd, undefined, projectId)).toMatchObject({
-      config: { project: { autoArchive: { enabled: true, days: 3, action: "delete" } } },
+      config: { project: { autoArchive: { enabled: false, days: 9, action: "archive" } } },
     });
     const input = LarkSubstituteModeCreateInputSchema.parse({
       name: "Archive substitute",
@@ -564,28 +565,28 @@ it("synchronizes archive/delete and shared days across all three configurations 
     const mode = await ctx.client.createLarkSubstituteMode(input);
     if (!mode.mode) throw new Error("Substitute save failed");
     expect((await ctx.client.listLarkGroupMessageProcessors()).processors[0]).toMatchObject({
-      autoArchiveAgent: true,
-      autoDeleteAgent: false,
-      autoArchiveDays: 5,
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 3,
     });
     await policy(ctx, cwd, projectId, true, 7, "delete");
     expect((await ctx.client.listLarkSubstituteModes()).modes[0]).toMatchObject({
-      autoArchiveAgent: false,
-      autoDeleteAgent: true,
-      autoArchiveDays: 7,
+      autoArchiveAgent: true,
+      autoDeleteAgent: false,
+      autoArchiveDays: 5,
     });
     await ctx.client.updateLarkSubstituteMode({
       modeId: mode.mode.id,
       mode: { ...input, autoArchiveAgent: false, autoDeleteAgent: false, autoArchiveDays: 7 },
     });
     expect(await ctx.client.readProjectConfig(cwd, undefined, projectId)).toMatchObject({
-      config: { project: { autoArchive: { enabled: false, days: 7, action: "delete" } } },
+      config: { project: { autoArchive: { enabled: true, days: 7, action: "delete" } } },
     });
     console.info(
       "RETENTION_CONFIG_EVIDENCE",
       JSON.stringify({
         isolatedPort: ctx.daemon.port,
-        threeConfigurationsSynced: true,
+        threeConfigurationsIndependent: true,
         disabledDaysRetained: true,
         noLarkMessagesSent: true,
       }),

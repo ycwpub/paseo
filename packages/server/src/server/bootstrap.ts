@@ -3083,17 +3083,37 @@ async function assemblePaseoDaemon({
       const project = await projectRegistry.get(workspace.projectId);
       return project && !project.archivedAt ? project.projectId : null;
     },
-    readPolicy: async (projectId) => {
+    readPolicy: async (projectId, record) => {
+      const current = await agentStorage.get(record.id);
+      if (!current) return { enabled: false, days: 1 };
+      if (current.background && !larkChannelService.isTaskBackgroundEligible(current))
+        return { enabled: false, days: 1 };
+      const taskPolicy = larkChannelService.resolveTaskRetentionPolicy(current, projectId);
+      if (taskPolicy) return taskPolicy;
       const policy = await projectArchiveSettings.read(projectId);
-      return projectArchiveSettings.isSaving(projectId) ? { ...policy, enabled: false } : policy;
+      return {
+        ...policy,
+        enabled: policy.enabled && !projectArchiveSettings.isSaving(projectId),
+        source: `project:${projectId}`,
+      };
     },
     isProtected: protectedFromProjectArchive,
-    archive: (record, revalidate) => agentManager.archiveAgentIfUnchanged(record, revalidate),
-    remove: (record, revalidate) =>
-      agentManager.deleteAgentIfUnchanged(record, revalidate, () =>
-        removeProjectAgentRecordFiles(config.paseoHome, record.id),
+    isTaskBackgroundEligible: (record) => larkChannelService.isTaskBackgroundEligible(record),
+    archive: (record, revalidate) =>
+      agentManager.archiveAgentIfUnchanged(
+        record,
+        revalidate,
+        larkChannelService.isTaskBackgroundEligible(record),
       ),
-    afterArchive: (record) => larkChannelService.archiveProjectTaskWorkspace(record),
+    remove: (record, revalidate) =>
+      agentManager.deleteAgentIfUnchanged(
+        record,
+        revalidate,
+        () => removeProjectAgentRecordFiles(config.paseoHome, record.id),
+        larkChannelService.isTaskBackgroundEligible(record),
+      ),
+    afterArchive: (record, revalidate) =>
+      larkChannelService.archiveProjectTaskWorkspace(record, revalidate),
     logger,
   });
   const unsubscribeProjectArchiveAgents = agentManager.subscribe(

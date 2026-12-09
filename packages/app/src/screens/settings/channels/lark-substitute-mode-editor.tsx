@@ -398,11 +398,9 @@ export function LarkSubstituteModeEditor({
   const selectedProjectId = resolveLarkProjectId(projects, serverId, form.cwd, mode?.target);
   const archive = useProjectAutoArchive({
     serverId,
-    cwd: form.cwd,
-    projectId: selectedProjectId,
-    creatingProject: projectMode === "create",
     initialEnabled: form.autoArchiveAgent,
     initialDeleteAgent: form.autoDeleteAgent,
+    initialDays: mode?.autoArchiveDays,
   });
   const upsertProject = useSessionStore((state) => state.upsertProject);
   const removeProject = useSessionStore((state) => state.removeProject);
@@ -474,26 +472,6 @@ export function LarkSubstituteModeEditor({
       });
       createdProjectId = project.createdProjectId;
       createdProjectCwd = project.createdProjectId ? project.cwd : null;
-      if (project.createdProjectId) {
-        const value = await archive.readCreatedProject({
-          cwd: project.cwd,
-          projectId: project.createdProjectId,
-        });
-        const resolvedInput = buildSubstituteModeInput({
-          form: {
-            ...form,
-            ...channelAutoArchiveDraftToForm(value),
-          },
-          selectedBot,
-          mode,
-          archiveEdited: archive.dirty,
-        });
-        baseInput.autoArchiveAgent = resolvedInput.autoArchiveAgent;
-        if (archive.deleteSupported) baseInput.autoDeleteAgent = resolvedInput.autoDeleteAgent;
-        if (archive.supported && resolvedInput.autoArchiveDays !== undefined) {
-          baseInput.autoArchiveDays = resolvedInput.autoArchiveDays;
-        }
-      }
       await persistMode(modes, mode, {
         ...baseInput,
         target: {
@@ -910,14 +888,12 @@ export function LarkSubstituteModeEditor({
             onNewProjectNameChange={handleNewProjectNameChange}
           />
           <AutoArchiveFields
+            taskPolicy
             supported={archive.fieldsSupported}
             deleteSupported={archive.deleteSupported}
             value={archive.value}
             onChange={archive.onChange}
             disabled={isSaving || modes.isMutating}
-            loading={archive.loading}
-            loadError={archive.loadError}
-            onRetry={archive.retry}
           />
           {formError ? <Text style={settingsStyles.rowError}>{formError}</Text> : null}
           <Button

@@ -3,11 +3,16 @@ import type { StoredAgentRecord } from "../agent/agent-storage.js";
 import type { ProjectArchivePolicy } from "./project-auto-archive.js";
 
 const DAY_MS = 86_400_000;
-export function isProjectArchiveEligible(record: StoredAgentRecord): boolean {
+export function isProjectArchiveEligible(
+  record: StoredAgentRecord,
+  allowTaskBackground = false,
+): boolean {
   return (
     !record.archivedAt &&
     !record.internal &&
-    !record.background &&
+    (!record.background ||
+      allowTaskBackground ||
+      Boolean(record.labels["lark.substituteModeId"])) &&
     record.lastTurnOutcome === "completed" &&
     (record.lastStatus === "idle" || record.lastStatus === "closed") &&
     !record.lastError &&
@@ -17,14 +22,20 @@ export function isProjectArchiveEligible(record: StoredAgentRecord): boolean {
   );
 }
 
+export interface EffectiveArchivePolicy extends ProjectArchivePolicy {
+  /** Runtime provenance, never persisted into Project configuration. */
+  source?: string;
+}
+
 interface Options {
   records(): Promise<StoredAgentRecord[]>;
   projectFor(record: StoredAgentRecord): Promise<string | null>;
-  readPolicy(projectId: string): Promise<ProjectArchivePolicy>;
+  readPolicy(projectId: string, record: StoredAgentRecord): Promise<EffectiveArchivePolicy>;
   isProtected(agentId: string): boolean;
+  isTaskBackgroundEligible?(record: StoredAgentRecord): boolean;
   archive(record: StoredAgentRecord, revalidate: () => Promise<boolean>): Promise<boolean>;
   remove?(record: StoredAgentRecord, revalidate: () => Promise<boolean>): Promise<boolean>;
-  afterArchive?(record: StoredAgentRecord): Promise<void>;
+  afterArchive?(record: StoredAgentRecord, revalidate: () => Promise<boolean>): Promise<void>;
   now?: () => number;
   logger: Pick<Logger, "warn">;
   schedule?: (tick: () => void, intervalMs: number) => () => void;
@@ -50,29 +61,29 @@ export function createProjectAutoArchive(options: Options) {
   async function collect() {
     if (stopped) return;
     const records = await options.records();
-    const policies = new Map<string, Promise<ProjectArchivePolicy>>();
     for (const record of records) {
       if (stopped) break;
-      if (!isProjectArchiveEligible(record) || options.isProtected(record.id)) continue;
+      if (
+        !isProjectArchiveEligible(record, options.isTaskBackgroundEligible?.(record)) ||
+        options.isProtected(record.id)
+      )
+        continue;
       try {
         const projectId = await options.projectFor(record);
         if (!projectId) continue;
-        let policy = policies.get(projectId);
-        if (!policy) {
-          policy = options.readPolicy(projectId);
-          policies.set(projectId, policy);
-        }
-        const snapshot = await policy;
+        // Different tasks within a Project can own different deadlines and actions.
+        const snapshot = await options.readPolicy(projectId, record);
         if (!due(record, snapshot)) continue;
         const action = snapshot.action ?? "archive";
         if (action !== "archive" && action !== "delete") continue;
         const revalidate = async () => {
           if (stopped || options.isProtected(record.id)) return false;
-          const current = await options.readPolicy(projectId);
+          const current = await options.readPolicy(projectId, record);
           return (
             due(record, current) &&
             (current.action ?? "archive") === action &&
             current.days === snapshot.days &&
+            current.source === snapshot.source &&
             !stopped &&
             !options.isProtected(record.id) &&
             (await options.projectFor(record)) === projectId
@@ -81,7 +92,7 @@ export function createProjectAutoArchive(options: Options) {
         if (action === "delete") {
           await options.remove?.(record, revalidate);
         } else if (await options.archive(record, revalidate)) {
-          await options.afterArchive?.(record);
+          await options.afterArchive?.(record, revalidate);
         }
       } catch (err) {
         options.logger.warn({ err, agentId: record.id }, "Project automatic retention failed");

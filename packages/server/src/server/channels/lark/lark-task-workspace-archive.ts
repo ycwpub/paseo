@@ -21,6 +21,7 @@ export async function archiveLarkTaskWorkspace(input: {
   createdWorkspaceId: string | null;
   host?: LarkTaskWorkspaceArchiveHost;
   logger: Logger;
+  revalidate?: () => Promise<boolean>;
 }): Promise<void> {
   const { createdWorkspaceId: workspaceId, host, agentId } = input;
   if (!workspaceId || !host) return;
@@ -58,6 +59,7 @@ export async function archiveLarkTaskWorkspace(input: {
       if (!current || current.archivedAt || current.pinnedAt || current.kind !== "directory")
         return;
       if (signal?.aborted) return;
+      if (input.revalidate && !(await input.revalidate())) return;
       await host.archiveWorkspace(workspaceId, signal);
     };
     if (host.withArchiveGuard) await host.withArchiveGuard(workspaceId, run);

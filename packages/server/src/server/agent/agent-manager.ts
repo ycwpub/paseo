@@ -4574,8 +4574,15 @@ export class AgentManager {
   async archiveAgentIfUnchanged(
     expected: StoredAgentRecord,
     revalidate: () => Promise<boolean>,
+    allowTaskBackground = false,
   ): Promise<boolean> {
-    return this.retainAgentIfUnchanged(expected, revalidate, "archive");
+    return this.retainAgentIfUnchanged(
+      expected,
+      revalidate,
+      "archive",
+      undefined,
+      allowTaskBackground,
+    );
   }
 
   /** Deletes only an unchanged completed session, in the same lane as resume and archive. */
@@ -4583,8 +4590,15 @@ export class AgentManager {
     expected: StoredAgentRecord,
     revalidate: () => Promise<boolean>,
     removeRecordFiles?: () => Promise<void>,
+    allowTaskBackground = false,
   ): Promise<boolean> {
-    return this.retainAgentIfUnchanged(expected, revalidate, "delete", removeRecordFiles);
+    return this.retainAgentIfUnchanged(
+      expected,
+      revalidate,
+      "delete",
+      removeRecordFiles,
+      allowTaskBackground,
+    );
   }
 
   private async retainAgentIfUnchanged(
@@ -4592,6 +4606,7 @@ export class AgentManager {
     revalidate: () => Promise<boolean>,
     action: "archive" | "delete",
     removeRecordFiles?: () => Promise<void>,
+    allowTaskBackground = false,
   ): Promise<boolean> {
     const agentId = expected.id;
     if (this.collectingRuntimes.has(agentId)) return false;
@@ -4599,17 +4614,20 @@ export class AgentManager {
     const closedIsUnchanged = (closed: ManagedAgentClosed) =>
       closed.updatedAt.toISOString() === expected.updatedAt &&
       closed.workspaceId === expected.workspaceId &&
-      isProjectArchiveEligible({
-        ...toStoredAgentRecord(closed, { title: closed.config.title ?? null }),
-        lastTurnOutcome: closed.lastTurnOutcome ?? expected.lastTurnOutcome,
-      });
+      isProjectArchiveEligible(
+        {
+          ...toStoredAgentRecord(closed, { title: closed.config.title ?? null }),
+          lastTurnOutcome: closed.lastTurnOutcome ?? expected.lastTurnOutcome,
+        },
+        allowTaskBackground,
+      );
     try {
       return await this.runLifecycleMutation(agentId, async () => {
         const eligible = async () => {
           const record = await this.registry?.get(agentId);
           if (
             !record ||
-            !isProjectArchiveEligible(record) ||
+            !isProjectArchiveEligible(record, allowTaskBackground) ||
             record.updatedAt !== expected.updatedAt ||
             record.workspaceId !== expected.workspaceId
           )

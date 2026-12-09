@@ -28,6 +28,14 @@ test("archives a task-created workspace through the normal workspace archive ent
   expect(host.archiveWorkspace).toHaveBeenCalledWith("task-workspace", undefined);
 });
 
+test("retains a workspace when the task policy changes after agent archival", async () => {
+  const { host, input } = harness();
+  const revalidate = vi.fn(async () => false);
+  await archiveLarkTaskWorkspace({ ...input, revalidate });
+  expect(revalidate).toHaveBeenCalledOnce();
+  expect(host.archiveWorkspace).not.toHaveBeenCalled();
+});
+
 test("does not archive a workspace the processor was explicitly bound to", async () => {
   const { host, input } = harness();
   await archiveLarkTaskWorkspace({ ...input, createdWorkspaceId: null });

@@ -90,6 +90,7 @@ import {
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
+import { isProjectArchiveEligible } from "../project/project-auto-archive-service.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
@@ -923,6 +924,7 @@ interface ManagedAgentBase {
   pendingReplacement: boolean;
   persistence: AgentPersistenceHandle | null;
   lastUserMessageAt: Date | null;
+  lastTurnOutcome?: StoredAgentRecord["lastTurnOutcome"];
   activeTurnId: string | null;
   activeTurnStartedAt: Date | null;
   providerWait?: {
@@ -4533,6 +4535,58 @@ export class AgentManager {
     });
   }
 
+  /** Automatic archive never interrupts a run or wins over a newer conversation update. */
+  async archiveAgentIfUnchanged(
+    expected: StoredAgentRecord,
+    revalidate: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const agentId = expected.id;
+    if (this.collectingRuntimes.has(agentId)) return false;
+    this.collectingRuntimes.add(agentId);
+    try {
+      return await this.runLifecycleMutation(agentId, async () => {
+        const eligible = async () => {
+          const record = await this.registry?.get(agentId);
+          if (
+            !record ||
+            !isProjectArchiveEligible(record) ||
+            record.updatedAt !== expected.updatedAt ||
+            record.workspaceId !== expected.workspaceId
+          )
+            return false;
+          const live = this.agents.get(agentId);
+          if (
+            live &&
+            (!this.runtimeHasNoPendingWork(live) ||
+              live.updatedAt.toISOString() !== expected.updatedAt ||
+              live.waitState?.reason === "question" ||
+              live.waitState?.reason === "permission")
+          )
+            return false;
+          // Do not let the normal archive cascade interrupt a dependent session.
+          const children = (await this.registry?.listActive()) ?? [];
+          if (children.some((child) => child.labels?.[PARENT_AGENT_ID_LABEL] === agentId))
+            return false;
+          if (
+            Array.from(this.agents.values()).some(
+              (child) => getParentAgentIdFromLabels(child.labels) === agentId,
+            )
+          )
+            return false;
+          return true;
+        };
+        if (!(await eligible()) || !(await revalidate())) return false;
+        const session = this.agents.get(agentId)?.session;
+        if (session && !(await this.canStopPluginSession(agentId, session))) return false;
+        if (!(await eligible()) || !(await revalidate()) || !(await eligible())) return false;
+        await this.archiveAgentUnlocked(agentId);
+        return true;
+      });
+    } finally {
+      this.collectingRuntimes.delete(agentId);
+    }
+  }
+
   private async runAgentArchive(
     agentId: string,
     requestedArchivedAt: string | undefined,
@@ -6665,6 +6719,7 @@ export class AgentManager {
     const pendingRun = this.runs.createPendingRun(agentId, {
       notificationOnly: isNotificationOnlyPrompt(prompt),
     });
+    agent.lastTurnOutcome = "running";
     const composer = this.promptContextComposer;
     agent.pendingForegroundTurn = pendingRun;
     this.emitPendingRunState(agent, options);
@@ -6817,6 +6872,7 @@ export class AgentManager {
     const pendingRun = this.runs.createPendingRun(agentId, {
       notificationOnly: isNotificationOnlyPrompt(prompt),
     });
+    agent.lastTurnOutcome = "running";
     const composer = this.promptContextComposer;
     void pendingRun.settledPromise
       .then(() => composer?.discardTurn?.(agentId, pendingRun.token, "canceled"))
@@ -7700,6 +7756,7 @@ export class AgentManager {
         { agentId, kind: run.kind },
         "cancelAgentRun: acknowledged pending turn still active after timeout, clearing it",
       );
+      agent.lastTurnOutcome = "canceled";
       this.runs.settleForegroundRun(agentId, run.token);
       if (!agent.pendingReplacement) {
         agent.lifecycle = "idle";
@@ -9475,6 +9532,7 @@ export class AgentManager {
           event,
           eventTurnId,
           terminalDisposition,
+          options,
         });
         return undefined;
       case "turn_failed":
@@ -9497,7 +9555,7 @@ export class AgentManager {
         });
         return undefined;
       case "turn_started":
-        this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
+        this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags, options });
         return undefined;
       case "permission_requested":
         return this.onStreamPermissionRequested({ agent, event, options, flags });
@@ -9568,8 +9626,9 @@ export class AgentManager {
     event: Extract<AgentStreamEvent, { type: "turn_completed" }>;
     eventTurnId: string | undefined;
     terminalDisposition: ActiveTurnTerminalDisposition;
+    options?: { fromHistory?: boolean };
   }): void {
-    const { agent, event, eventTurnId, terminalDisposition } = params;
+    const { agent, event, eventTurnId, terminalDisposition, options } = params;
     this.logger.trace(
       {
         agentId: agent.id,
@@ -9582,6 +9641,7 @@ export class AgentManager {
       "agent.manager.turn.completed",
     );
     if (terminalDisposition === "stale") return;
+    if (!options?.fromHistory) agent.lastTurnOutcome = "completed";
     if (event.usage) {
       agent.lastUsage = { ...agent.lastUsage, ...event.usage };
     }
@@ -9617,6 +9677,7 @@ export class AgentManager {
       "handleStreamEvent: turn_failed",
     );
     if (terminalDisposition === "stale") return;
+    if (!options?.fromHistory) agent.lastTurnOutcome = "failed";
     if (!isForegroundEvent && !agent.activeForegroundTurnId) {
       agent.lifecycle = "error";
     }
@@ -9656,6 +9717,7 @@ export class AgentManager {
       "agent.manager.turn.canceled",
     );
     if (terminalDisposition === "stale") return;
+    if (!options?.fromHistory) agent.lastTurnOutcome = "canceled";
     if (!isForegroundEvent && !agent.activeForegroundTurnId && !agent.pendingReplacement) {
       agent.lifecycle = agent.historySaveError ? "error" : "idle";
     }
@@ -9668,8 +9730,11 @@ export class AgentManager {
     eventTurnId: string | undefined;
     isForegroundEvent: boolean;
     flags: StreamEventFlags;
+    options?: { fromHistory?: boolean };
   }): void {
-    const { agent, eventTurnId, isForegroundEvent, flags } = params;
+    const { agent, eventTurnId, isForegroundEvent, flags, options } = params;
+    if (!options?.fromHistory && (isForegroundEvent || !agent.activeForegroundTurnId))
+      agent.lastTurnOutcome = "running";
     this.logger.trace(
       {
         agentId: agent.id,

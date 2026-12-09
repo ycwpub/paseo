@@ -17,6 +17,10 @@ import {
 import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
 import {
+  channelAutoArchiveInput,
+  parseAutoArchiveDays,
+} from "@/projects/config/project-auto-archive";
+import {
   questionRulesToMessageRules,
   validateSubstituteRuleFormLists,
 } from "./lark-substitute-rule-form-model";
@@ -55,6 +59,7 @@ export interface ProcessorForm extends ProcessorRuleFields {
   promptVariables: LarkPromptVariable[];
   maxBotDialogueRounds: string;
   autoArchiveAgent: boolean;
+  autoArchiveDays: string;
   cwd: string;
   provider: string;
   model: string;
@@ -132,6 +137,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     promptVariables: [],
     maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
     autoArchiveAgent: true,
+    autoArchiveDays: "1",
     ...targetFormValues(target),
     audienceAllowRuleGroups: [],
     audienceDenyRuleGroups: [],
@@ -168,6 +174,7 @@ function storedProcessorForm(
       processor.maxBotDialogueRounds ?? DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
     ),
     autoArchiveAgent: processor.autoArchiveAgent,
+    autoArchiveDays: "1",
     ...targetFormValues(target),
     ...storedProcessorRuleFields(processor),
   };
@@ -233,6 +240,7 @@ export function validateProcessorForm(
     throw new Error("更新宿主后可使用 Bash 处理");
   }
   validateProcessingFields(form);
+  parseAutoArchiveDays(form.autoArchiveDays);
   if (!hasLarkGroupProcessorBashCompatibleRules(form)) {
     throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
   }
@@ -270,6 +278,8 @@ export function buildProcessorInput(input: {
   cwd: string;
   projectId: string | null;
   supportsTaskListScope?: boolean;
+  isEditing?: boolean;
+  archiveEdited?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   validateProcessingFields(input.form);
   if (!hasLarkGroupProcessorBashCompatibleRules(input.form)) {
@@ -293,7 +303,7 @@ export function buildProcessorInput(input: {
     includeInvocationContext: input.form.includeInvocationContext,
     promptVariables: validateLarkPromptVariables(input.form.promptVariables),
     maxBotDialogueRounds: toInteger(input.form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100),
-    autoArchiveAgent: input.form.autoArchiveAgent,
+    ...channelAutoArchiveInput(input.form, !input.isEditing || input.archiveEdited === true),
     ...validateProcessorRuleFields(input.form),
     target: buildTarget({
       targetSelection: input.form.targetSelection,

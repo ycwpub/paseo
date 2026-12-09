@@ -172,6 +172,8 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
   // Optional for older callers and persisted processors; runtime consumers fall back to ten rounds.
   maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),
   autoArchiveAgent: z.boolean().default(true),
+  // Optional for callers predating Project archive settings; absence never writes Project policy.
+  autoArchiveDays: z.number().int().min(0).optional(),
   target: LarkChannelTargetSchema,
   createdAt: z.string(),
   updatedAt: z.string(),

@@ -252,6 +252,14 @@ export const PaseoProjectLarkGroupSchema = z
 
 export const PaseoProjectConfigSchema = z
   .object({
+    // Optional on the wire so older Project configs and app/daemon pairs remain readable.
+    autoArchive: z
+      .object({
+        enabled: z.boolean(),
+        days: z.number().int().min(0),
+      })
+      .passthrough()
+      .optional(),
     directoryMode: z.enum(["single", "multiple"]).optional(),
     directories: PaseoProjectDirectoriesSchema.optional(),
     knowledge: PaseoProjectKnowledgeSchema.optional(),

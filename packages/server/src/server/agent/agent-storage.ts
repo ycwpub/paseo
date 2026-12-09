@@ -69,6 +69,10 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   updatedAt: z.string(),
   lastActivityAt: z.string().optional(),
   lastUserMessageAt: z.string().nullable().optional(),
+  // Durable completion evidence for automatic archive; cancellation is not success.
+  lastTurnOutcome: z.enum(["running", "completed", "failed", "canceled"]).optional(),
+  larkReplyFailed: z.boolean().optional(),
+  larkReplyFailures: z.record(z.string(), z.string()).optional(),
   title: z.string().nullable().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: z.record(z.string(), z.custom<JsonValue>()).default({}),
@@ -197,6 +201,9 @@ function mergeStoredAgentSnapshot(
   },
 ): StoredAgentRecord {
   const record = toPersistedAgentRecord(agent, resolveSnapshotFields(agent, existing, overrides));
+  record.lastTurnOutcome = agent.lastTurnOutcome ?? existing?.lastTurnOutcome;
+  record.larkReplyFailed = existing?.larkReplyFailed;
+  record.larkReplyFailures = existing?.larkReplyFailures;
   record.launchIdentity = preserveAgentLaunchIdentity(
     record,
     existing,
@@ -376,6 +383,26 @@ export class AgentStorage {
   async settled(agentId: string): Promise<void> {
     await this.load();
     await (this.pendingWrites.get(agentId) ?? Promise.resolve());
+  }
+
+  async setLarkReplyFailed(
+    agentId: string,
+    failed: boolean,
+    deliveryId = "legacy",
+    attemptId = "legacy",
+  ): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(agentId, (record) => {
+      if (!record) return null;
+      const failures = { ...record.larkReplyFailures };
+      if (failed) failures[deliveryId] = attemptId;
+      else if (failures[deliveryId] === attemptId) delete failures[deliveryId];
+      return {
+        ...record,
+        larkReplyFailures: failures,
+        larkReplyFailed: Object.keys(failures).length > 0,
+      };
+    });
   }
 
   async listByProviderSession(

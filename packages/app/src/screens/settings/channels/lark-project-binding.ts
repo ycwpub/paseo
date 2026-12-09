@@ -53,6 +53,17 @@ export function findLarkProjectIdByCwd(
   );
 }
 
+export function resolveLarkProjectId(
+  projects: readonly LarkProjectBindingCandidate[],
+  serverId: string,
+  cwd: string,
+  target: { cwd: string | null; projectId?: string | null } | null | undefined,
+): string | null {
+  const projectId = findLarkProjectIdByCwd(projects, serverId, cwd);
+  if (projectId) return projectId;
+  return target?.cwd === cwd ? (target.projectId ?? null) : null;
+}
+
 export async function createLarkProjectBinding(input: {
   name: string;
   supportsDirectorylessProjects: boolean;

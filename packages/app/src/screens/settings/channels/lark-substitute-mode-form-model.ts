@@ -31,6 +31,7 @@ import {
   validateSubstituteRuleFormLists,
 } from "./lark-substitute-rule-form-model";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
+import { channelAutoArchiveInput } from "@/projects/config/project-auto-archive";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
@@ -61,6 +62,7 @@ export interface LarkSubstituteModeFormState {
   groupPreviousMessageCount: string;
   groupFollowingMessageCount: string;
   autoArchiveAgent: boolean;
+  autoArchiveDays: string;
   groupCategoryAutoArchiveAgent: boolean;
   weekdays: number[];
   startTime: string;
@@ -120,6 +122,7 @@ export function createSubstituteModeFormState(
   return {
     ...createModeIdentityFields(mode, initialBot),
     ...createModeBehaviorFields(mode),
+    autoArchiveDays: "1",
     ...createTimeFields(mode.activeTimeRanges[0]),
     ...createTargetFields(initialTarget),
   };
@@ -158,6 +161,7 @@ function createDefaultFormState(
     groupPreviousMessageCount: String(DEFAULT_LARK_SUBSTITUTE_GROUP_PREVIOUS_MESSAGE_COUNT),
     groupFollowingMessageCount: String(DEFAULT_LARK_SUBSTITUTE_GROUP_FOLLOWING_MESSAGE_COUNT),
     autoArchiveAgent: false,
+    autoArchiveDays: "1",
     groupCategoryAutoArchiveAgent: false,
     weekdays: [1, 2, 3, 4, 5, 6, 7],
     startTime: "",
@@ -382,6 +386,7 @@ export function buildSubstituteModeInput(input: {
   form: LarkSubstituteModeFormState;
   selectedBot: LarkChannelBotStatus | null;
   mode?: LarkSubstituteMode | null;
+  archiveEdited?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { form, selectedBot, mode } = input;
   validateRequiredFields(form, selectedBot);
@@ -458,7 +463,7 @@ export function buildSubstituteModeInput(input: {
         "群聊下文消息数",
       ),
     },
-    autoArchiveAgent: form.autoArchiveAgent,
+    ...channelAutoArchiveInput(form, !mode || input.archiveEdited === true),
     groupCategoryAutoArchiveAgent: form.groupCategoryAutoArchiveAgent,
     activeTimeRanges: buildActiveTimeRanges(form, mode),
     ...ruleLists,

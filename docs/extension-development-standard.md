@@ -967,10 +967,11 @@ and the settings entry. Implementation lives in protocol/server `tools/` and app
 
 Conversation message timestamps always show the local month, day and time, such as
 “12月1日 16:03”; timestamps from another year include that year. Preserve the user's existing
-local timezone and 12h/24h time preference. The shared `packages/app/src/utils/time.ts`
-formatter is consumed by the user-message footer and assistant turn-completion timestamp in
-`packages/app/src/components/message.tsx`; its colocated regression tests cover same-day,
-recent, older and cross-year dates.
+local timezone and 12h/24h time preference. Keep one formatter in
+`packages/app/src/utils/message-timestamp.ts`, re-exported through `utils/time.ts` for the
+user-message footer and assistant turn-completion timestamp in
+`packages/app/src/components/message.tsx`. Both import paths must retain the same month/day
+format; a separate weekday formatter previously left these footers displaying English weekdays.
 
 ### Agent provider lifecycle
 

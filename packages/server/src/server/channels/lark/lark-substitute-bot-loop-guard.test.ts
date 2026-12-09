@@ -84,7 +84,7 @@ describe("LarkSubstituteBotLoopGuard", () => {
     expect(guard.claimBotReply(event(), 10)).toMatchObject({ allowed: true, count: 1 });
   });
 
-  test("limits ordinary bot conversations even when every message has a new id", () => {
+  test("gives independent ordinary bot messages their own dialogue budget in the same chat", () => {
     const guard = new LarkSubstituteBotLoopGuard();
     const ordinary = { rootMessageId: null, threadId: null };
     for (let index = 0; index < 3; index++) {
@@ -92,15 +92,96 @@ describe("LarkSubstituteBotLoopGuard", () => {
         guard.claimBotReply(event({ ...ordinary, messageId: `ordinary-${index}` }), index, {
           botId: "receiver-a",
           maxReplies: 3,
-        }).allowed,
-      ).toBe(true);
+        }),
+      ).toMatchObject({ allowed: true, count: 1, maxReplies: 3 });
     }
     expect(
       guard.claimBotReply(event({ ...ordinary, messageId: "ordinary-overflow" }), 4, {
         botId: "receiver-a",
         maxReplies: 3,
       }),
-    ).toMatchObject({ allowed: false, count: 3, maxReplies: 3 });
+    ).toMatchObject({ allowed: true, count: 1, maxReplies: 3 });
+  });
+
+  test("shares a root message budget with its topic replies without blocking a new topic", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const options = { botId: "receiver-a", maxReplies: 2 };
+    expect(
+      guard.claimBotReply(
+        event({ messageId: "topic-root", rootMessageId: null, threadId: null }),
+        1,
+        options,
+      ),
+    ).toMatchObject({ allowed: true, count: 1 });
+    expect(
+      guard.claimBotReply(
+        event({ messageId: "topic-reply", rootMessageId: "topic-root" }),
+        2,
+        options,
+      ),
+    ).toMatchObject({ allowed: true, count: 2 });
+    expect(
+      guard.claimBotReply(
+        event({ messageId: "topic-overflow", rootMessageId: "topic-root" }),
+        3,
+        options,
+      ),
+    ).toMatchObject({ allowed: false, count: 2 });
+    expect(
+      guard.claimBotReply(
+        event({ messageId: "another-reply", rootMessageId: "another-root" }),
+        4,
+        options,
+      ),
+    ).toMatchObject({ allowed: true, count: 1 });
+  });
+
+  test("isolates thread-only topics and deduplicates retries within each topic", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const options = { maxReplies: 1, claimId: "task-a" };
+    const threadOnly = event({ rootMessageId: null });
+    expect(guard.claimBotReply(threadOnly, 1, options)).toMatchObject({ allowed: true, count: 1 });
+    expect(guard.claimBotReply(threadOnly, 2, options)).toMatchObject({ allowed: true, count: 1 });
+    expect(
+      guard.claimBotReply({ ...threadOnly, messageId: "overflow" }, 3, {
+        ...options,
+        claimId: "task-b",
+      }),
+    ).toMatchObject({ allowed: false, count: 1 });
+    expect(guard.claimBotReply({ ...threadOnly, threadId: "omt-other" }, 4, options)).toMatchObject(
+      { allowed: true, count: 1 },
+    );
+  });
+
+  test("does not reset another topic when a human posts in the same chat", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const options = { maxReplies: 1 };
+    guard.claimBotReply(event(), 1, options);
+    for (const scope of [
+      { rootMessageId: "other-root", threadId: "other-thread" },
+      { rootMessageId: null, threadId: null },
+    ]) {
+      guard.resetForHumanMessage(
+        event({
+          ...scope,
+          messageId: `human-${scope.rootMessageId}`,
+          senderType: "user",
+          createTime: 10,
+        }),
+        10,
+      );
+      expect(
+        guard.claimBotReply(event({ messageId: `blocked-${scope.rootMessageId}` }), 11, options),
+      ).toMatchObject({ allowed: false, count: 1 });
+    }
+    guard.resetForHumanMessage(
+      event({ messageId: "human-in-topic", senderType: "user", createTime: 20 }),
+      20,
+    );
+    expect(guard.claimBotReply(event({ messageId: "after-human" }), 21, options)).toMatchObject({
+      allowed: true,
+      count: 1,
+    });
   });
 
   test("keeps bot pairs and receiving identities separate while sharing duplicate claims", () => {
@@ -138,8 +219,6 @@ describe("LarkSubstituteBotLoopGuard", () => {
       expect(
         guard.claimBotReply(
           event({
-            rootMessageId: null,
-            threadId: null,
             messageId: `alternating-${index}`,
             senderAppId: `cli_${source}`,
           }),
@@ -152,8 +231,6 @@ describe("LarkSubstituteBotLoopGuard", () => {
       expect(
         guard.claimBotReply(
           event({
-            rootMessageId: null,
-            threadId: null,
             messageId: `over-${source}`,
             senderAppId: `cli_${source}`,
           }),

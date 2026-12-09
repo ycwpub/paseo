@@ -40,7 +40,8 @@ export function isLarkMessageFromCurrentBot(
 }
 
 function getConversationScope(event: NormalizedLarkMessageEvent): string {
-  return event.rootMessageId?.trim() || event.threadId?.trim() || "chat";
+  // An independent message starts its own topic; replies carry this ID as their root.
+  return event.rootMessageId?.trim() || event.threadId?.trim() || event.messageId;
 }
 
 function getBotReplyChainKey(event: NormalizedLarkMessageEvent, botId: string): string {
@@ -89,7 +90,7 @@ export class LarkSubstituteBotLoopGuard {
     for (const [chainKey, state] of this.chains) {
       if (
         state.chatId === event.chatId &&
-        (state.scope === scope || state.scope === "chat") &&
+        state.scope === scope &&
         (event.createTime == null || event.createTime > state.lastEventTime)
       ) {
         this.chains.delete(chainKey);

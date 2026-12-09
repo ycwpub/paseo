@@ -1220,6 +1220,15 @@ an isolated home; historical replay is distinct from a new live Feishu request.
   or unreadable first messages fail closed. The fetcher is injected as `conversationContext`
   through the audience matcher so the rule stays testable without a network boundary.
 
+## Aiden Codex home configuration
+
+Codex validates every custom provider in its home config, even when the selected model uses
+another provider. The Aiden compatibility patch must therefore supply a nonempty name when
+creating an auth-only provider section, repair blank names, and preserve existing names and
+other provider settings. A malformed unused Aiden entry can otherwise prevent Ferry tasks
+from starting. Keep this behavior in the owned `aiden/codex-home.ts` module and verify both
+generated config files and real Codex startup.
+
 ## Aiden Codex retry notification contract
 
 Codex app-server `error` notifications describe model-request failures, not Paseo transport

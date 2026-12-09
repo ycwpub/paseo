@@ -145,6 +145,7 @@ describe("Aiden runtime compatibility", () => {
     const source = `model = "[custom]gpt-5.6"
 
 [model_providers.aiden_aiproxy]
+name = "Aiden AIProxy"
 env_key = "AIDEN_X_LOCAL_GATEWAY_API_KEY"
 wire_api = "responses"
 
@@ -155,6 +156,7 @@ command = "aiden"
 
 [model_providers.aiden_aiproxy]
 requires_openai_auth = false
+name = "Aiden AIProxy"
 wire_api = "responses"
 
 [model_providers.aiden_aiproxy.auth]
@@ -179,7 +181,7 @@ command = "aiden"
     const patched = patchAidenCodexConfigToml(source);
     expect(patched).not.toContain("env_key");
     expect(patched).toContain(
-      "[model_providers.aiden_aiproxy]\r\nrequires_openai_auth = false\r\n",
+      '[model_providers.aiden_aiproxy]\r\nname = "Aiden AIProxy"\r\nrequires_openai_auth = false\r\n',
     );
     expect(patched).toContain('[model_providers.aiden_aiproxy.auth]\r\ncommand = "aiden"\r\n');
   });

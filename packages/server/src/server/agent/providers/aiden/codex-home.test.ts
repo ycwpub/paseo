@@ -6,6 +6,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { createAidenRuntimeEnvOverlay } from "./runtime-compat.js";
 import {
   prepareAidenCodexHome,
+  ensureAidenCodexHomeConfig,
+  patchAidenCodexConfigToml,
   resolveAidenCodexHome,
   type AidenCodexHomeFallback,
 } from "./codex-home.js";
@@ -26,6 +28,38 @@ afterEach(() => {
 });
 
 describe("Aiden Codex home selection", () => {
+  test.each([
+    "",
+    'model_provider = "ferry"\n[model_providers.ferry]\nname = "Ferry"\n',
+    "[model_providers.aiden_aiproxy]\nrequires_openai_auth = false\n",
+    '[model_providers.aiden_aiproxy]\nname = ""\n',
+    "[model_providers.aiden_aiproxy]\r\nname = '   '\r\n",
+  ])(
+    "creates or repairs a provider name so unrelated Codex models can load config %j",
+    async (source) => {
+      const home = temporaryDirectory("paseo-aiden-valid-provider-");
+      const configPath = path.join(home, "config.toml");
+      fs.writeFileSync(configPath, source, { mode: 0o600 });
+      await ensureAidenCodexHomeConfig(home);
+      const patched = fs.readFileSync(configPath, "utf8");
+      expect(patched).toContain('name = "Aiden AIProxy"');
+      expect(patched).toContain("requires_openai_auth = false");
+      if (source.includes("ferry")) {
+        expect(patched).toContain(source);
+      }
+      expect(patchAidenCodexConfigToml(patched)).toBe(patched);
+    },
+  );
+
+  test("preserves a configured provider name and its connection settings", () => {
+    const source =
+      '[model_providers.aiden_aiproxy]\nname = "企业代理"\nbase_url = "https://proxy.example/v1"\n';
+    const patched = patchAidenCodexConfigToml(source);
+    expect(patched).toContain('name = "企业代理"');
+    expect(patched).toContain('base_url = "https://proxy.example/v1"');
+    expect(patched).not.toContain('name = "Aiden AIProxy"');
+  });
+
   test("preserves an explicitly configured writable home", async () => {
     const root = temporaryDirectory("paseo-aiden-home-explicit-");
     const configuredHome = path.join(root, "configured");

@@ -141,7 +141,7 @@ describe("Lark substitute private compensation scan", () => {
       }),
     );
     expect(vi.getTimerCount()).toBe(0);
-    poller.stop();
+    await poller.stop();
   });
 
   test("uses the latest message when another message arrives before the wait expires", async () => {
@@ -170,7 +170,7 @@ describe("Lark substitute private compensation scan", () => {
         event: expect.objectContaining({ messageId: "om_latest" }),
       }),
     );
-    poller.stop();
+    await poller.stop();
   });
 
   test("moves the pending scan to the latest message eligibility time", async () => {
@@ -199,7 +199,7 @@ describe("Lark substitute private compensation scan", () => {
         event: expect.objectContaining({ messageId: "om_latest" }),
       }),
     );
-    poller.stop();
+    await poller.stop();
   });
 
   test("cancels a pending scan when the mode is disabled", async () => {

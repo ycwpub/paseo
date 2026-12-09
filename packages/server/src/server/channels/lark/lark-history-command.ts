@@ -15,7 +15,10 @@ import {
   type LarkHistoryMessage,
   type LarkHistoryAttachment,
 } from "./lark-invocation-history.js";
-import { createLarkHistoryTransport } from "./lark-history-transport.js";
+import {
+  createLarkHistoryTransport,
+  resolveLarkHistoryUserAccessToken,
+} from "./lark-history-transport.js";
 
 const QuerySchema = z.object({
   paseoHome: z.string().min(1),
@@ -47,6 +50,7 @@ export async function runLocalLarkHistory(
   input: LarkHistoryQuery,
   transportFactory: (
     config: StoredLarkChannelConfig,
+    userAccessToken?: string,
   ) => LarkHistoryTransport = createLarkHistoryTransport,
 ): Promise<LarkHistoryCommandResult> {
   const query = QuerySchema.parse(input);
@@ -71,7 +75,18 @@ export async function runLocalLarkHistory(
   if (!receiving || !history) {
     throw new Error("Lark invocation bot is unavailable; refusing unrelated bot fallback");
   }
-  const reader = new LarkInvocationHistoryReader(context, transportFactory(history.config));
+  const transport =
+    context.historyUserOpenId === undefined
+      ? transportFactory(history.config)
+      : transportFactory(
+          history.config,
+          await resolveLarkHistoryUserAccessToken(
+            query.paseoHome,
+            history,
+            context.historyUserOpenId,
+          ),
+        );
+  const reader = new LarkInvocationHistoryReader(context, transport);
   switch (query.operation) {
     case "index":
       return { context, index: await reader.index({ limit: query.limit, cursor: query.cursor }) };

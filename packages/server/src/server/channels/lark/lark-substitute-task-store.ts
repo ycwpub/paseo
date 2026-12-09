@@ -254,6 +254,26 @@ export class LarkSubstituteTaskStore {
     });
   }
 
+  async updateSourceMessage(
+    taskId: string,
+    source: {
+      messageId: string;
+      chatId: string;
+      content: string;
+      rawMessage: LarkSubstituteTask["rawMessage"];
+    },
+  ): Promise<LarkSubstituteTask | null> {
+    return await this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task || task.messageId !== source.messageId || task.chatId !== source.chatId)
+        throw new Error("替身任务源消息身份不匹配");
+      return await this.update(taskId, {
+        content: source.content,
+        rawMessage: structuredClone(source.rawMessage),
+      });
+    });
+  }
+
   async attachAgent(
     taskId: string,
     agentId: string,

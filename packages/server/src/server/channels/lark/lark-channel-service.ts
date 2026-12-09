@@ -1,7 +1,6 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { Readable } from "node:stream";
-import { drainTasks, writePrivateBinaryAtomic } from "../async-storage.js";
+import { drainTasks } from "../async-storage.js";
 import { safeLarkTransportError } from "./lark-sdk-logger.js";
 import { LARK_RELAY_DISPATCH_TIMEOUT_MS } from "@getpaseo/client";
 import { PromptAdmission } from "../../agent/prompt-admission.js";
@@ -70,11 +69,20 @@ import {
   routeLarkReplyBotMentions,
   splitLarkText,
   type LarkAddressedBot,
-  type LarkAttachmentHint,
   type LarkChatBot,
   type LarkSubstituteTrigger,
   type NormalizedLarkMessageEvent,
 } from "./lark-message-format.js";
+import {
+  prepareLarkSourceAttachments,
+  withLarkImagePrompt,
+  type PreparedLarkSourceAttachments,
+} from "./lark-source-attachments.js";
+import { createLarkHistoryTransport } from "./lark-history-transport.js";
+import {
+  LarkHistoryAuthorizationError,
+  type LarkHistoryTransport,
+} from "./lark-invocation-history.js";
 import type { LarkReminderService } from "./lark-reminder-service.js";
 import type { LarkDirectoryService } from "./lark-directory-service.js";
 import {
@@ -248,7 +256,6 @@ import type { StoredAgentRecord } from "../../agent/agent-storage.js";
 const PAIRING_TTL_MS = 15 * 60 * 1000;
 const RECONNECT_EVENT_GRACE_MS = 5 * 60 * 1000;
 const THREAD_ACK_TEXT = "收到消息，处理中";
-const MAX_LARK_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const LARK_CHANNEL_SYSTEM_PROMPT = [
   "You are responding through Paseo's Lark channel.",
   "A user turn may contain an application-authored <lark_substitute_trigger> marker.",
@@ -262,52 +269,6 @@ function formatLarkProcessingError(error: unknown): string {
     return error.message;
   }
   return String(error);
-}
-
-function sniffImageMimeType(bytes: Buffer): string | undefined {
-  if (
-    bytes.length >= 8 &&
-    bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-  ) {
-    return "image/png";
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "image/jpeg";
-  }
-  if (bytes.length >= 6 && ["GIF87a", "GIF89a"].includes(bytes.toString("ascii", 0, 6))) {
-    return "image/gif";
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes.toString("ascii", 0, 4) === "RIFF" &&
-    bytes.toString("ascii", 8, 12) === "WEBP"
-  ) {
-    return "image/webp";
-  }
-  return undefined;
-}
-
-function safeLarkAttachmentFileName(name: string, key: string): string {
-  const sanitized = path
-    .basename(name)
-    .replace(/[\\/:*?"<>|\p{Cc}]/gu, "_")
-    .slice(0, 120)
-    .trim();
-  return sanitized || `${key}.bin`;
-}
-
-async function readLarkAttachmentStream(stream: Readable): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
-    size += bytes.byteLength;
-    if (size > MAX_LARK_ATTACHMENT_BYTES) {
-      throw new Error(`Lark attachment exceeds the ${MAX_LARK_ATTACHMENT_BYTES} byte limit`);
-    }
-    chunks.push(bytes);
-  }
-  return Buffer.concat(chunks);
 }
 
 export type LarkChannelRequest = Extract<
@@ -445,6 +406,8 @@ interface LarkEventPromptInput {
   previousMentionAt: string | null;
   participants: LarkMessageParticipants;
   supplementalEvents: NormalizedLarkMessageEvent[];
+  sourceUserOpenId?: string;
+  sourceTaskId?: string;
 }
 
 function getSupplementalEvents(
@@ -2745,15 +2708,18 @@ export class LarkChannelService {
         userUnionId: input.event.unionId,
         substituteTrigger: trigger,
       };
-      const { prompt, invocationContext } = await this.formatEventPromptWithHistory({
-        botId: input.botId,
-        config,
-        event: input.event,
-        threadId: "",
-        previousMentionAt: null,
-        participants,
-        supplementalEvents: input.supplementalEvents,
-      });
+      const { prompt, invocationContext, sourceAttachments } =
+        await this.formatEventPromptWithHistory({
+          botId: input.botId,
+          config,
+          event: input.event,
+          threadId: "",
+          previousMentionAt: null,
+          participants,
+          supplementalEvents: input.supplementalEvents,
+          sourceUserOpenId: input.matchedMode.substituteUser.openId,
+          sourceTaskId: taskId,
+        });
       const target = this.resolveTarget(config, input.event, prompt, {
         channel: "lark",
         ...createLarkAgentBotLabels(requireOriginalBot()),
@@ -2817,7 +2783,8 @@ export class LarkChannelService {
         agentMessages: this.agentMessages,
         agentStorage: this.agentStorage,
         agentId,
-        prompt: target.initialPrompt,
+        prompt: withLarkImagePrompt(target.initialPrompt, sourceAttachments.images),
+        uploadedImages: sourceAttachments.uploadedImages,
         runOptions: { invocationAttribution: this.invocationAttribution(boundContext) },
         unarchive: true,
         logger: this.logger,
@@ -2837,6 +2804,8 @@ export class LarkChannelService {
         agentId,
         text: substituteReply,
         trigger,
+        attachments: sourceAttachments.attachments,
+        source: sourceAttachments.event,
       };
     } catch (error) {
       const failure = formatLarkProcessingError(error);
@@ -4973,7 +4942,7 @@ export class LarkChannelService {
       userId: input.participants.userId,
       title: input.event.topicName,
     };
-    const { prompt, invocationContext } = await admission.wait(
+    const { prompt, invocationContext, sourceAttachments } = await admission.wait(
       this.formatEventPromptWithHistory({
         botId: input.botId,
         config: input.config,
@@ -5014,7 +4983,8 @@ export class LarkChannelService {
         agentMessages: this.agentMessages,
         agentStorage: this.agentStorage,
         agentId: input.agentId,
-        prompt,
+        prompt: withLarkImagePrompt(prompt, sourceAttachments.images),
+        uploadedImages: sourceAttachments.uploadedImages,
         ...(steer ? { activeTurnBehavior: "steer" as const } : {}),
         runOptions: { invocationAttribution: this.invocationAttribution(boundContext) },
         unarchive: true,
@@ -5093,15 +5063,16 @@ export class LarkChannelService {
     createThreadOnReply: boolean;
     laneId?: string | null;
   }): Promise<void> {
-    const { prompt, invocationContext } = await this.formatEventPromptWithHistory({
-      botId: input.botId,
-      config: input.config,
-      event: input.event,
-      threadId: input.threadId,
-      previousMentionAt: input.previousMentionAt,
-      participants: input.participants,
-      supplementalEvents: input.supplementalEvents,
-    });
+    const { prompt, invocationContext, sourceAttachments } =
+      await this.formatEventPromptWithHistory({
+        botId: input.botId,
+        config: input.config,
+        event: input.event,
+        threadId: input.threadId,
+        previousMentionAt: input.previousMentionAt,
+        participants: input.participants,
+        supplementalEvents: input.supplementalEvents,
+      });
     if (this.transport.sourceRevoked(invocationContext)) return;
     const baseLabels = {
       channel: "lark",
@@ -5208,7 +5179,8 @@ export class LarkChannelService {
         agentMessages: this.agentMessages,
         agentStorage: this.agentStorage,
         agentId: snapshot.id,
-        prompt: target.initialPrompt,
+        prompt: withLarkImagePrompt(target.initialPrompt, sourceAttachments.images),
+        uploadedImages: sourceAttachments.uploadedImages,
         runOptions: { invocationAttribution: this.invocationAttribution(boundContext) },
         unarchive: true,
         logger: this.logger,
@@ -5420,53 +5392,21 @@ export class LarkChannelService {
     }
   }
 
-  private async downloadLarkEventAttachments(
+  private async requireLarkSourceUserToken(
     config: StoredLarkChannelConfig,
-    event: NormalizedLarkMessageEvent,
-  ): Promise<LarkAttachmentHint[]> {
-    const resources = event.resources ?? [];
-    if (resources.length === 0 || !this.adapter.downloadResource) return [];
-    const directory = path.join(
-      this.paseoHome,
-      "cache",
-      "lark-attachments",
-      config.appId ?? "unknown",
-      event.messageId,
-    );
-    const attachments: LarkAttachmentHint[] = [];
-    for (const resource of resources) {
-      try {
-        const apiType = resource.type === "video" ? "file" : resource.type;
-        const stream = await this.adapter.downloadResource(
-          config,
-          event.messageId,
-          resource.key,
-          apiType,
-        );
-        const bytes = await readLarkAttachmentStream(stream);
-        const filePath = path.join(
-          directory,
-          safeLarkAttachmentFileName(resource.name, resource.key),
-        );
-        await writePrivateBinaryAtomic(filePath, bytes);
-        attachments.push({
-          type: resource.type,
-          path: filePath,
-          mimeType: resource.type === "image" ? sniffImageMimeType(bytes) : undefined,
-        });
-      } catch (error) {
-        this.logger.info(
-          {
-            messageId: event.messageId,
-            key: resource.key,
-            type: resource.type,
-            err: formatLarkProcessingError(error),
-          },
-          "Lark attachment download failed",
-        );
-      }
-    }
-    return attachments;
+    openId: string,
+  ): Promise<string> {
+    const service = this.userOAuthService;
+    if (!config.appId || !service) throw new Error("飞书源消息的用户授权不可用");
+    const assertIdentity = () => {
+      const status = service.getStatus(config.appId!);
+      if (!status.authorized || status.openId !== openId)
+        throw new Error("飞书源消息的授权用户已变更或授权失效，请重新授权原用户");
+    };
+    assertIdentity();
+    const token = await service.getValidUserAccessToken(config.appId);
+    assertIdentity();
+    return token;
   }
 
   private resolveEventPromptSettings(trigger: LarkSubstituteTrigger | null) {
@@ -5478,26 +5418,125 @@ export class LarkChannelService {
     };
   }
 
-  private async formatEventPromptWithHistory(
+  private async createLarkSourceHistoryTransport(
+    config: StoredLarkChannelConfig,
+    openId: string,
+  ): Promise<LarkHistoryTransport> {
+    const token = await this.requireLarkSourceUserToken(config, openId);
+    const transport = createLarkHistoryTransport(config, token);
+    const read = async <T>(operation: () => Promise<T>): Promise<T> => {
+      const gate = async () => {
+        try {
+          await this.requireLarkSourceUserToken(config, openId);
+        } catch {
+          throw new LarkHistoryAuthorizationError("history_user_identity_changed");
+        }
+      };
+      await gate();
+      const result = await operation();
+      await gate();
+      return result;
+    };
+    return {
+      list: (query) => read(() => transport.list(query)),
+      get: (messageId, userCardContent) => read(() => transport.get(messageId, userCardContent)),
+      resource: (messageId, key, type) => read(() => transport.resource(messageId, key, type)),
+    };
+  }
+
+  private async prepareEventSourceAttachments(
     input: LarkEventPromptInput,
-  ): Promise<{ prompt: string; invocationContext: LarkInvocationContext }> {
+    includeCurrentMessage: boolean,
+  ): Promise<PreparedLarkSourceAttachments> {
+    if (!includeCurrentMessage && !input.sourceUserOpenId)
+      return { event: input.event, attachments: [], images: [], statuses: [], uploadedImages: [] };
+    return prepareLarkSourceAttachments({
+      paseoHome: this.paseoHome,
+      config: input.config,
+      adapter: this.adapter,
+      event: input.event,
+      logger: this.logger,
+      ...(input.sourceUserOpenId
+        ? {
+            userIdentity: {
+              openId: input.sourceUserOpenId,
+              getAccessToken: () =>
+                this.requireLarkSourceUserToken(input.config, input.sourceUserOpenId!),
+            },
+          }
+        : {}),
+      ...(input.sourceTaskId
+        ? {
+            onSourceResolved: async (event: NormalizedLarkMessageEvent) => {
+              await this.substituteTaskStore.updateSourceMessage(input.sourceTaskId!, {
+                messageId: event.messageId,
+                chatId: event.chatId,
+                content: event.text,
+                rawMessage: event.rawMessage,
+              });
+            },
+          }
+        : {}),
+    });
+  }
+
+  private resolveEventHistoryConfig(input: LarkEventPromptInput): StoredLarkChannelConfig | null {
+    const origin = input.event.localRelay;
+    if (!origin) return input.config;
+    return (
+      this.store
+        .getBots()
+        .find((bot) => bot.id === origin.sourceBotId && bot.config.appId === origin.sourceAppId)
+        ?.config ?? null
+    );
+  }
+
+  private async buildEventHistoryPrompt(
+    input: LarkEventPromptInput,
+    historyConfig: StoredLarkChannelConfig | null,
+    historyEvent: NormalizedLarkMessageEvent,
+  ): Promise<string> {
+    return buildLarkEventHistoryPrompt({
+      adapter: this.adapter,
+      config: historyConfig,
+      event: historyEvent,
+      threadId: historyEvent.threadId ?? "",
+      previousMentionAt: input.event.localRelay ? null : input.previousMentionAt,
+      logger: this.logger,
+      ...(input.sourceUserOpenId && historyConfig
+        ? {
+            sourceHistory: await this.createLarkSourceHistoryTransport(
+              historyConfig,
+              input.sourceUserOpenId,
+            ),
+          }
+        : {}),
+    });
+  }
+
+  private async formatEventPromptWithHistory(input: LarkEventPromptInput): Promise<{
+    prompt: string;
+    invocationContext: LarkInvocationContext;
+    sourceAttachments: PreparedLarkSourceAttachments;
+  }> {
     const { includeCurrentMessage, includeInvocationContext } = this.resolveEventPromptSettings(
       input.participants.substituteTrigger,
     );
+    const sourceAttachments = await this.prepareEventSourceAttachments(
+      input,
+      includeCurrentMessage,
+    );
+    input = { ...input, event: sourceAttachments.event };
     const origin = input.event.localRelay;
     const historyBotId = origin?.sourceBotId ?? input.botId;
-    const historyConfig = origin
-      ? (this.store
-          .getBots()
-          .find((bot) => bot.id === origin.sourceBotId && bot.config.appId === origin.sourceAppId)
-          ?.config ?? null)
-      : input.config;
+    const historyConfig = this.resolveEventHistoryConfig(input);
     const historyEvent = resolveLarkHistoryEvent(input.event, input.threadId);
     const invocationContext = await this.invocationContexts.create({
       receivingBotId: input.botId,
       receivingAppId: input.config.appId ?? "",
       historyBotId,
       historyAppId: origin?.sourceAppId ?? input.config.appId ?? "",
+      ...(input.sourceUserOpenId ? { historyUserOpenId: input.sourceUserOpenId } : {}),
       userId: input.participants.userId,
       userOpenId: input.event.openId,
       chatId: historyEvent.chatId,
@@ -5510,14 +5549,7 @@ export class LarkChannelService {
       ...(origin?.historyAnchor ? { historyAnchor: origin.historyAnchor } : {}),
     });
     const historyPrompt = includeCurrentMessage
-      ? await buildLarkEventHistoryPrompt({
-          adapter: this.adapter,
-          config: historyConfig,
-          event: historyEvent,
-          threadId: historyEvent.threadId ?? "",
-          previousMentionAt: origin ? null : input.previousMentionAt,
-          logger: this.logger,
-        })
+      ? await this.buildEventHistoryPrompt(input, historyConfig, historyEvent)
       : "";
     const prompt = await this.buildSubstituteContextPrompt(
       input,
@@ -5525,16 +5557,28 @@ export class LarkChannelService {
       invocationContext,
       historyPrompt,
     );
+    if (input.sourceUserOpenId)
+      await this.requireLarkSourceUserToken(input.config, input.sourceUserOpenId);
     const attachmentsHint = includeCurrentMessage
-      ? formatLarkAttachmentsHint(
-          await this.downloadLarkEventAttachments(input.config, input.event),
-        )
+      ? formatLarkAttachmentsHint(sourceAttachments.attachments)
       : "";
-    const finalPrompt = [this.addCollaborationPrompt(prompt, input), attachmentsHint]
+    const failedAttachments = sourceAttachments.statuses.filter((item) => item.status === "failed");
+    const attachmentStatus =
+      includeCurrentMessage && failedAttachments.length
+        ? `<lark_attachment_status>${JSON.stringify(failedAttachments)}</lark_attachment_status>\nSome attachments could not be read. Report this limitation; do not infer their contents.`
+        : "";
+    const finalPrompt = [
+      this.addCollaborationPrompt(prompt, input),
+      attachmentsHint,
+      attachmentStatus,
+    ]
       .filter(Boolean)
       .join("\n\n");
     return {
       invocationContext,
+      sourceAttachments: includeCurrentMessage
+        ? sourceAttachments
+        : { ...sourceAttachments, images: [], uploadedImages: [] },
       prompt: includeInvocationContext
         ? this.invocationContexts.appendPrompt(finalPrompt, invocationContext)
         : finalPrompt,
@@ -5575,8 +5619,31 @@ export class LarkChannelService {
           latestEvent: input.event,
           bufferedEvents: [],
           limits: limits!,
-          listChatMessages: async (window) =>
-            this.listChatMessages(input.botId, input.event.chatId, window),
+          listChatMessages: async (window) => {
+            if (!input.sourceUserOpenId)
+              return this.listChatMessages(input.botId, input.event.chatId, window);
+            if (!this.adapter.listChatMessagesAsUser)
+              throw new Error("飞书源消息的用户历史读取不可用");
+            const token = await this.requireLarkSourceUserToken(
+              input.config,
+              input.sourceUserOpenId,
+            );
+            const messages = await this.adapter.listChatMessagesAsUser(
+              input.config,
+              input.event.chatId,
+              {
+                startTime: Math.floor(window.start.getTime() / 1000),
+                endTime: Math.ceil(window.end.getTime() / 1000),
+                pageSize: 0,
+              },
+              token,
+            );
+            await this.requireLarkSourceUserToken(input.config, input.sourceUserOpenId);
+            return messages.flatMap((message) => {
+              const event = normalizeLarkApiMessage(message, input.event.chatId);
+              return event ? [event] : [];
+            });
+          },
         });
       }
       const variables = await buildLarkPromptVariables({

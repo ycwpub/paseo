@@ -105,3 +105,46 @@ test("unresolved parent identity is disclosed in the invocation prompt", async (
   });
   expect(store.appendPrompt("Question", context)).toContain("history_scope_unresolved");
 });
+
+test("source authorized user binding is immutable, survives reload, and never derives from sender", async () => {
+  const store = await LarkInvocationContextStore.open(home);
+  const input = {
+    receivingBotId: "bot-receiving",
+    receivingAppId: "cli_receiving",
+    historyBotId: "bot-source",
+    historyAppId: "cli_source",
+    userId: "ou_sender",
+    userOpenId: "ou_sender",
+    historyUserOpenId: "ou_authorized",
+    chatId: "oc_private",
+    messageId: "om_current",
+    threadId: null,
+    rootMessageId: null,
+    quotedMessageId: null,
+    beforeTime: 1000,
+    userAccessToken: "NEVER_PERSIST_TOKEN",
+  };
+  const context = await store.create(input);
+  expect(context.historyUserOpenId).toBe("ou_authorized");
+  expect(Object.isFrozen(context)).toBe(true);
+  const bound = await store.bind(context, "agent-one", home);
+  const recovered = await readLarkInvocationContext({
+    paseoHome: home,
+    invocationId: bound.invocationId,
+    agentId: "agent-one",
+    agentIdentityCredential: await issueAgentLocalIdentityCredential(home, "agent-one"),
+  });
+  expect(recovered.historyUserOpenId).toBe("ou_authorized");
+  expect(Object.isFrozen(recovered)).toBe(true);
+  const serialized = readFileSync(
+    path.join(home, "channels", "lark-invocations", `${bound.invocationId}.json`),
+    "utf8",
+  );
+  expect(serialized).not.toContain("NEVER_PERSIST_TOKEN");
+  expect(store.appendPrompt("Question", bound)).not.toContain("NEVER_PERSIST_TOKEN");
+  const { historyUserOpenId: _binding, ...botInput } = input;
+  expect(await store.create(botInput)).not.toHaveProperty("historyUserOpenId");
+  expect(LarkInvocationContextSchema.safeParse({ ...bound, historyUserOpenId: "" }).success).toBe(
+    false,
+  );
+});

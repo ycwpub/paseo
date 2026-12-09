@@ -157,6 +157,13 @@ export interface LarkChannelClientAdapter extends LarkTransportClientFeatures {
     key: string,
     type: "file" | "image",
   ): Promise<Readable>;
+  downloadResourceAsUser?(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    key: string,
+    type: "file" | "image",
+    userAccessToken: string,
+  ): Promise<Readable>;
   listThreadMessages(
     config: StoredLarkChannelConfig,
     threadId: string,
@@ -204,14 +211,21 @@ function resolveDomain(domain: StoredLarkChannelConfig["domain"]): lark.Domain {
   return domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu;
 }
 
-function createClient(config: StoredLarkChannelConfig): lark.Client {
+function createClient(config: StoredLarkChannelConfig, requestTimeoutMs?: number): lark.Client {
   const credentials = requireCredentials(config);
   return new lark.Client({
     ...credentials,
     appType: lark.AppType.SelfBuild,
     domain: resolveDomain(config.domain),
     logger: createLarkSdkLogger(),
-    httpInstance: createLarkSdkHttp(lark.defaultHttpInstance),
+    httpInstance: createLarkSdkHttp(
+      requestTimeoutMs === undefined
+        ? lark.defaultHttpInstance
+        : {
+            request: (options) =>
+              lark.defaultHttpInstance.request({ ...options, timeout: requestTimeoutMs }),
+          },
+    ),
   });
 }
 
@@ -442,6 +456,20 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
   }
   async uploadFile(config: StoredLarkChannelConfig, input: LarkUploadFileInput): Promise<string> {
     return new LarkSdkTransport(createClient(config)).uploadFile(input);
+  }
+  async uploadImage(config: StoredLarkChannelConfig, input: { image: Buffer }): Promise<string> {
+    const client = createClient(config);
+    let imageKey: string | undefined;
+    try {
+      const result = await client.im.v1.image.create({
+        data: { image_type: "message", image: input.image },
+      });
+      imageKey = result?.image_key;
+    } catch (error) {
+      throw describeLarkError(error);
+    }
+    if (!imageKey) throw new Error("Lark image upload response is missing image_key");
+    return imageKey;
   }
   async patchCard(
     config: StoredLarkChannelConfig,
@@ -918,6 +946,29 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
       params: { type },
     });
     return result.getReadableStream();
+  }
+
+  async downloadResourceAsUser(
+    config: StoredLarkChannelConfig,
+    messageId: string,
+    key: string,
+    type: "file" | "image",
+    userAccessToken: string,
+  ): Promise<Readable> {
+    if (!userAccessToken?.trim()) throw new Error("Lark user access token is required");
+    const client = createClient(config, 15_000);
+    try {
+      const result = await client.im.v1.messageResource.get(
+        {
+          path: { message_id: messageId, file_key: key },
+          params: { type },
+        },
+        lark.withUserAccessToken(userAccessToken),
+      );
+      return result.getReadableStream();
+    } catch (error) {
+      throw describeLarkError(error);
+    }
   }
 
   async listThreadMessages(

@@ -2,7 +2,7 @@ import type {
   LarkSubstituteTask,
   LarkSubstituteTaskFailureStage,
 } from "@getpaseo/protocol/messages";
-import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { normalizeLarkApiMessage, type NormalizedLarkMessageEvent } from "./lark-message-format.js";
 
 export function isLarkSubstituteOperationalFailure(task: LarkSubstituteTask): boolean {
   return (
@@ -14,6 +14,17 @@ export function isLarkSubstituteOperationalFailure(task: LarkSubstituteTask): bo
 export function createLarkSubstituteRetryEvent(
   task: LarkSubstituteTask,
 ): NormalizedLarkMessageEvent {
+  const restored = normalizeLarkApiMessage(task.rawMessage, task.chatId);
+  if (restored?.messageId === task.messageId && restored.chatId === task.chatId) {
+    return {
+      ...restored,
+      eventId: `substitute-retry:${task.id}`,
+      chatType: task.source === "private_scan" ? "p2p" : "group",
+      openId: restored.openId ?? task.senderOpenId,
+      displayName: restored.displayName || task.senderName || "",
+      createTime: restored.createTime ?? Date.parse(task.createdAt),
+    };
+  }
   return {
     eventId: `substitute-retry:${task.id}`,
     messageId: task.messageId,

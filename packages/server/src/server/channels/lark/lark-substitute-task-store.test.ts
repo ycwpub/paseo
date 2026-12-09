@@ -23,6 +23,40 @@ const input = {
 };
 
 describe("LarkSubstituteTaskStore", () => {
+  it("persists hydrated source image metadata without changing task lifecycle or identity", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-image-"));
+    const store = await LarkSubstituteTaskStore.open(home);
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.markRunning(task.id, "2026-09-07T06:01:00.000Z");
+    const rawMessage = { message_id: "om_1", body: { content: '{"image_key":"img_source"}' } };
+    await store.updateSourceMessage(task.id, {
+      messageId: "om_1",
+      chatId: "oc_chat",
+      content: "[图片1]",
+      rawMessage,
+    });
+    expect(store.get(task.id)).toMatchObject({
+      id: task.id,
+      status: "running",
+      content: "[图片1]",
+      rawMessage,
+    });
+    expect((await LarkSubstituteTaskStore.open(home)).get(task.id)).toMatchObject({
+      id: task.id,
+      content: "[图片1]",
+      rawMessage,
+    });
+    await expect(
+      store.updateSourceMessage(task.id, {
+        messageId: "om_other",
+        chatId: "oc_chat",
+        content: "Other",
+        rawMessage,
+      }),
+    ).rejects.toThrow(/源消息/u);
+    expect(store.get(task.id)?.messageId).toBe("om_1");
+  });
+
   it("persists original message JSON across reload and replaces it when pending messages coalesce", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-raw-"));
     const store = await LarkSubstituteTaskStore.open(home);

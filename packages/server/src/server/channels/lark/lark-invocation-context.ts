@@ -43,6 +43,8 @@ export const LarkInvocationContextSchema = z
     receivingAppId: z.string().min(1),
     historyBotId: z.string().min(1),
     historyAppId: z.string().min(1),
+    /** Source application's authorized user, never the message sender or relay operator. */
+    historyUserOpenId: z.string().trim().min(1).max(256).optional(),
     userId: z.string().nullable(),
     userOpenId: z.string().nullable().optional(),
     chatId: z.string().min(1),

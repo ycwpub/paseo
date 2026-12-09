@@ -1,8 +1,39 @@
 import { describe, expect, it } from "vitest";
 import pino from "pino";
-import { createLarkSdkLogger, safeLarkTransportError } from "./lark-sdk-logger.js";
+import {
+  createLarkSdkLogger,
+  safeLarkTransportError,
+  isDefinitiveLarkInvalidChatError,
+} from "./lark-sdk-logger.js";
+import { LarkSdkTransport } from "./lark-sdk-transport.js";
 
 describe("Lark SDK logging isolation", () => {
+  it.each([
+    ["invalid chat_id PRIVATE SECRET", true],
+    ["chat does not exist PRIVATE SECRET", true],
+    ["identity outside chat PRIVATE SECRET", false],
+    ["invalid chat_id or no user authority PRIVATE SECRET", false],
+    ["permission denied PRIVATE SECRET", false],
+  ] as const)(
+    "classifies definitive invalid chats across the SDK boundary: %s",
+    async (msg, expected) => {
+      const transport = new LarkSdkTransport({
+        request: async () => ({ code: 230002, msg }),
+      } as unknown as ConstructorParameters<typeof LarkSdkTransport>[0]);
+      const error = await transport
+        .send({
+          chatId: "oc_cached",
+          msgType: "text",
+          content: '{"text":"hi"}',
+        })
+        .catch((caught: unknown) => caught);
+      expect(isDefinitiveLarkInvalidChatError(error)).toBe(expected);
+      expect(isDefinitiveLarkInvalidChatError(safeLarkTransportError(error))).toBe(expected);
+      expect(JSON.stringify(error)).not.toContain("SECRET");
+      expect(error).not.toHaveProperty("cause");
+    },
+  );
+
   it("preserves safe DNS diagnostics through repeated SDK and adapter wrapping", () => {
     const raw = Object.assign(new Error("getaddrinfo ENOTFOUND secret-host Bearer SECRET"), {
       code: "ENOTFOUND",

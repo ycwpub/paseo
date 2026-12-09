@@ -1,4 +1,6 @@
 import type pino from "pino";
+import { readFile, stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { drainTasks } from "../async-storage.js";
 import {
   getLarkSubstituteMessageContext,
@@ -12,13 +14,22 @@ import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
 import type { LarkChannelStore, StoredLarkChannelConfig } from "./lark-channel-store.js";
 import {
   normalizeLarkApiMessage,
+  type LarkAttachmentHint,
   type LarkSubstituteTrigger,
   type NormalizedLarkMessageEvent,
 } from "./lark-message-format.js";
 import { hasPrivateSubstituteAudienceAllowlist } from "./lark-substitute-audience-policy.js";
-import { LarkSubstitutePrivateRelayStore } from "./lark-substitute-private-relay-store.js";
+import {
+  LarkSubstitutePrivateRelayStore,
+  type LarkPrivateForwardingIdentity,
+  type LarkPrivateForwarding,
+} from "./lark-substitute-private-relay-store.js";
 import { buildLarkSubstituteRelayChatName } from "./lark-substitute-relay-chat-name.js";
-import { buildLarkSubstitutePrivateRelayMessage } from "./lark-substitute-private-relay-message.js";
+import {
+  buildLarkSubstitutePrivateRelayMessage,
+  buildLarkSubstitutePrivateRelayPost,
+} from "./lark-substitute-private-relay-message.js";
+import { createLarkSubstituteRetryEvent } from "./lark-substitute-task-retry.js";
 import { LarkSubstitutePrivateScanScheduler } from "./lark-substitute-private-scan-scheduler.js";
 import {
   matchLarkSubstituteMode,
@@ -26,10 +37,20 @@ import {
 } from "./lark-substitute-rule-matcher.js";
 import { selectLarkSubstituteSupplementalEvents } from "./lark-substitute-message-context.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
+import { isDefinitiveLarkInvalidChatError, safeLarkTransportError } from "./lark-sdk-logger.js";
+
+const PRIVATE_FORWARDING_UUID_WINDOW_MS = 60 * 60 * 1_000;
+const MAX_PRIVATE_RELAY_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_PRIVATE_RELAY_TOTAL_IMAGE_BYTES = 40 * 1024 * 1024;
+const MAX_PRIVATE_RELAY_IMAGES = 16;
 
 interface LarkSubstitutePrivatePollerAdapter extends Pick<
   LarkChannelClientAdapter,
-  "createSubstituteRelayChat" | "searchPrivateMessagesAsUser" | "sendTextWithResult"
+  | "createSubstituteRelayChat"
+  | "searchPrivateMessagesAsUser"
+  | "sendTextWithResult"
+  | "sendMessage"
+  | "uploadImage"
 > {}
 
 export interface LarkPrivateSubstituteReplyPreparationInput {
@@ -37,6 +58,7 @@ export interface LarkPrivateSubstituteReplyPreparationInput {
   botAppId?: string;
   modeId: string;
   taskId?: string;
+  authorizedUserOpenId?: string;
   matchedMode: MatchedLarkSubstituteMode;
   event: NormalizedLarkMessageEvent;
   supplementalEvents: NormalizedLarkMessageEvent[];
@@ -50,6 +72,9 @@ export type LarkPrivateSubstituteReplyPreparation =
       agentId: string;
       text: string;
       trigger: LarkSubstituteTrigger;
+      /** Hydrated source and cached images supplied by the channel service. */
+      source?: NormalizedLarkMessageEvent;
+      attachments?: LarkAttachmentHint[];
     };
 
 export interface LarkPrivateSubstituteReplyDeliveryInput {
@@ -96,6 +121,64 @@ class LarkPrivateSubstituteStageError extends Error {
 function isHumanMessage(event: NormalizedLarkMessageEvent): boolean {
   const senderType = event.senderType?.toLowerCase();
   return senderType !== "app" && senderType !== "bot";
+}
+
+function forwardingIdentity(
+  mode: LarkSubstituteMode,
+  config: StoredLarkChannelConfig,
+  authorizedUserOpenId: string,
+  source: NormalizedLarkMessageEvent,
+): LarkPrivateForwardingIdentity {
+  return {
+    botId: mode.botId,
+    botAppId: config.appId!,
+    authorizedUserOpenId,
+    peerOpenId: source.openId!,
+    sourceChatId: source.chatId,
+    sourceMessageId: source.messageId,
+  };
+}
+
+function processedKey(identity: LarkPrivateForwardingIdentity): string {
+  return JSON.stringify(identity);
+}
+
+function isInvalidRelayChat(error: unknown): boolean {
+  return isDefinitiveLarkInvalidChatError(safeLarkTransportError(error));
+}
+
+function assertForwardingRetryWindow(forwarding: LarkPrivateForwarding, now: number): void {
+  if (
+    !forwarding.messageId &&
+    forwarding.firstSendAttemptAt !== null &&
+    forwarding.sendMethod === "sendTextWithResult"
+  ) {
+    throw new Error(
+      "Uncertain legacy text forwarding cannot carry a retry UUID; reconcile before retrying",
+    );
+  }
+  if (
+    !forwarding.messageId &&
+    forwarding.firstSendAttemptAt !== null &&
+    now - forwarding.firstSendAttemptAt >= PRIVATE_FORWARDING_UUID_WINDOW_MS
+  ) {
+    throw new Error(
+      "Private forwarding is uncertain beyond the one-hour UUID window; reconcile the original send before retrying",
+    );
+  }
+}
+
+async function readPrivateRelayImage(imagePath: string, remainingBytes: number): Promise<Buffer> {
+  const info = await stat(imagePath);
+  if (!info.isFile() || info.size > MAX_PRIVATE_RELAY_IMAGE_BYTES || info.size > remainingBytes) {
+    throw new Error("私聊图片缓存超过读取上限（单个 20 MiB，消息合计 40 MiB）");
+  }
+  const bytes = await readFile(imagePath);
+  if (bytes.length === 0) throw new Error("私聊图片缓存为空，无法转发原始图片");
+  if (bytes.length > MAX_PRIVATE_RELAY_IMAGE_BYTES || bytes.length > remainingBytes) {
+    throw new Error("私聊图片缓存超过读取上限（单个 20 MiB，消息合计 40 MiB）");
+  }
+  return bytes;
 }
 
 function getLatestUnansweredMessages(
@@ -183,6 +266,7 @@ export class LarkSubstitutePrivatePoller {
     { timer: ReturnType<typeof setInterval>; fingerprint: string }
   >();
   private readonly running = new Map<string, Promise<void>>();
+  private readonly relaying = new Map<string, Promise<void>>();
   private readonly now: () => Date;
   private readonly eligibilityScheduler: LarkSubstitutePrivateScanScheduler;
 
@@ -235,7 +319,7 @@ export class LarkSubstitutePrivatePoller {
     for (const scheduled of this.timers.values()) clearInterval(scheduled.timer);
     this.timers.clear();
     this.eligibilityScheduler.clear();
-    await drainTasks(this.running.values());
+    await drainTasks([...this.running.values(), ...this.relaying.values()]);
     this.eligibilityScheduler.clear();
   }
 
@@ -276,7 +360,8 @@ export class LarkSubstitutePrivatePoller {
     try {
       const bot = this.options.channelStore.getBot(mode.botId);
       if (!bot?.config.enabled || !bot.config.appId) return;
-      const oauth = this.options.userOAuthService.getStatus(bot.config.appId);
+      const config = structuredClone(bot.config);
+      const oauth = this.options.userOAuthService.getStatus(config.appId!);
       if (!oauth.authorized || !oauth.openId) {
         await this.reportScanFailure(
           mode,
@@ -288,24 +373,27 @@ export class LarkSubstitutePrivatePoller {
       if (!search) throw new Error("当前飞书连接不支持扫描授权用户私聊消息");
       const now = this.now().getTime();
       const lookbackMinutes = scanRange?.lookbackMinutes ?? mode.privateScan.lookbackMinutes;
+      const token = await this.options.userOAuthService.getValidUserAccessToken(config.appId!);
+      this.assertCurrentIdentity(config, mode.botId, oauth.openId);
       const rawMessages = await search.call(
         this.options.adapter,
-        bot.config,
+        config,
         {
           startTime: Math.floor((now - lookbackMinutes * 60 * 1_000) / 1_000),
           // Include recent messages so a recent reply from the authorized user
           // suppresses an older unanswered candidate.
           endTime: Math.floor(now / 1_000),
         },
-        await this.options.userOAuthService.getValidUserAccessToken(bot.config.appId),
+        token,
       );
+      this.assertCurrentIdentity(config, mode.botId, oauth.openId);
       const events = rawMessages
         .map((message) => normalizeLarkApiMessage(message, ""))
         .filter((event): event is NormalizedLarkMessageEvent => Boolean(event))
         .map((event) => Object.assign(event, { chatType: "p2p" as const }));
-      await this.observePrivateMessages(bot.config, events, oauth.openId);
+      await this.observePrivateMessages(config, events, oauth.openId);
       const nextEligibleAt = await this.processPrivateMessageCandidates({
-        config: bot.config,
+        config,
         mode,
         authorizedUser: {
           openId: oauth.openId,
@@ -339,33 +427,19 @@ export class LarkSubstitutePrivatePoller {
     if (!bot?.config.enabled || !bot.config.appId) {
       throw new Error("替身绑定的飞书机器人不存在或未启用");
     }
-    const oauth = this.options.userOAuthService.getStatus(bot.config.appId);
+    const config = structuredClone(bot.config);
+    const oauth = this.options.userOAuthService.getStatus(config.appId!);
     if (!oauth.authorized || !oauth.openId) {
       throw new Error(
         "飞书用户 OAuth 未授权、已过期或缺少替身私聊扫描、建群所需权限，请点击“立即授权”重新授权。",
       );
     }
     if (!task.senderOpenId) throw new Error("原任务缺少私聊发送者 open_id，无法重试");
-    const event: NormalizedLarkMessageEvent = {
-      eventId: `private-retry:${task.id}`,
-      messageId: task.messageId,
-      chatId: task.chatId,
-      chatType: "p2p",
-      messageType: "text",
-      threadId: null,
-      rootMessageId: null,
-      openId: task.senderOpenId,
-      unionId: null,
-      displayName: task.senderName ?? "",
-      topicName: task.senderName ?? mode.name,
-      text: task.content,
-      createTime: Date.parse(task.createdAt),
-      mentions: [],
-    };
+    const event = createLarkSubstituteRetryEvent(task);
     const matched = await matchLarkSubstituteMode({
       modes: [mode],
       botId: mode.botId,
-      appId: bot.config.appId,
+      appId: config.appId,
       event,
       directory: this.options.getDirectory?.() ?? null,
       authorizedUser: {
@@ -377,7 +451,7 @@ export class LarkSubstitutePrivatePoller {
     });
     if (!matched) throw new Error("原消息不再命中当前替身名单或时间段配置");
     await this.relayPrivateMessage(
-      bot.config,
+      config,
       mode,
       matched,
       oauth.openId,
@@ -414,7 +488,13 @@ export class LarkSubstitutePrivatePoller {
     let nextEligibleAt: number | null = null;
     for (const candidate of getLatestUnansweredMessages(events, authorizedUser.openId)) {
       const candidateTime = candidate.latest.createTime ?? 0;
-      if (this.store.hasProcessed(candidate.latest.messageId) || !candidate.latest.openId) continue;
+      if (!candidate.latest.openId) continue;
+      const identity = forwardingIdentity(mode, config, authorizedUser.openId, candidate.latest);
+      if (
+        this.store.hasProcessed(processedKey(identity)) ||
+        this.store.hasProcessed(candidate.latest.messageId)
+      )
+        continue;
       const matched = await matchLarkSubstituteMode({
         modes: [mode],
         botId: mode.botId,
@@ -442,7 +522,7 @@ export class LarkSubstitutePrivatePoller {
           candidate.latest,
           candidate.context,
         );
-        await this.store.markProcessed(candidate.latest.messageId);
+        await this.store.markProcessed(processedKey(identity));
       } catch (error) {
         const failure = formatPrivateScanFailure(error);
         this.options.logger.warn(
@@ -478,7 +558,42 @@ export class LarkSubstitutePrivatePoller {
     }
   }
 
-  private async relayPrivateMessage(
+  private relayPrivateMessage(
+    config: StoredLarkChannelConfig,
+    mode: LarkSubstituteMode,
+    matchedMode: MatchedLarkSubstituteMode,
+    authorizedUserOpenId: string,
+    authorizedName: string | null,
+    source: NormalizedLarkMessageEvent,
+    context: NormalizedLarkMessageEvent[],
+    taskId?: string,
+  ): Promise<void> {
+    if (!source.openId || !config.appId) return Promise.resolve();
+    const key = processedKey(forwardingIdentity(mode, config, authorizedUserOpenId, source));
+    const previous = this.relaying.get(key) ?? Promise.resolve();
+    const task = previous
+      .catch(() => {})
+      .then(() =>
+        this.relayPrivateMessageInternal(
+          config,
+          mode,
+          matchedMode,
+          authorizedUserOpenId,
+          authorizedName,
+          source,
+          context,
+          taskId,
+        ),
+      );
+    this.relaying.set(key, task);
+    const cleanup = () => {
+      if (this.relaying.get(key) === task) this.relaying.delete(key);
+    };
+    void task.then(cleanup, cleanup);
+    return task;
+  }
+
+  private async relayPrivateMessageInternal(
     config: StoredLarkChannelConfig,
     mode: LarkSubstituteMode,
     matchedMode: MatchedLarkSubstituteMode,
@@ -489,13 +604,17 @@ export class LarkSubstitutePrivatePoller {
     taskId?: string,
   ): Promise<void> {
     if (!source.openId || !config.appId) return;
+    const requireIdentity = () =>
+      this.assertCurrentIdentity(config, mode.botId, authorizedUserOpenId, matchedMode);
     let prepared: LarkPrivateSubstituteReplyPreparation;
     try {
+      requireIdentity();
       prepared = await this.options.prepareReply({
         botId: mode.botId,
         botAppId: config.appId,
         modeId: mode.id,
         ...(taskId ? { taskId } : {}),
+        authorizedUserOpenId,
         matchedMode,
         event: {
           ...source,
@@ -514,61 +633,247 @@ export class LarkSubstitutePrivatePoller {
     if (prepared.kind === "skip") return;
 
     try {
-      const token = await this.options.userOAuthService.getValidUserAccessToken(config.appId);
-      const name = buildLarkSubstituteRelayChatName(authorizedName, source.displayName);
-      let relay = this.store.get(mode.id, source.openId);
-      if (relay && (relay.authorizedUserOpenId !== authorizedUserOpenId || relay.name !== name)) {
-        await this.store.remove(mode.id, source.openId);
-        relay = null;
+      requireIdentity();
+      const hydrated = prepared.source ?? source;
+      if (
+        hydrated.messageId !== source.messageId ||
+        hydrated.chatId !== source.chatId ||
+        hydrated.openId !== source.openId
+      ) {
+        throw new Error("Hydrated private source does not match the scanned message identity");
       }
-      if (!relay) {
-        relay = await this.createRelay(
-          config,
-          mode,
-          authorizedUserOpenId,
-          authorizedName,
+      source = hydrated;
+      const identity = forwardingIdentity(mode, config, authorizedUserOpenId, source);
+      let forwarding = await this.getOrReserveForwarding(
+        config,
+        mode,
+        authorizedUserOpenId,
+        authorizedName,
+        source,
+        requireIdentity,
+      );
+      // Persist the bot's source topic before attempting answer delivery.
+      if (forwarding.messageId) {
+        requireIdentity();
+        await this.options.deliverReply({
+          botId: mode.botId,
+          relayChatId: forwarding.relayChatId,
+          forwardedMessageId: forwarding.messageId,
           source,
-          token,
+          prepared,
+        });
+        await this.store.markForwardingDelivered(identity);
+        return;
+      }
+      assertForwardingRetryWindow(forwarding, this.now().getTime());
+      if (!forwarding.payload) {
+        forwarding = await this.prepareForwarding(
+          config,
+          source,
+          prepared.attachments ?? [],
+          forwarding,
+          requireIdentity,
         );
       }
-      const send = this.options.adapter.sendTextWithResult;
-      if (!send) throw new Error("当前飞书连接不支持创建替身私聊话题");
-      let forwarded;
+      let messageId: string;
       try {
-        forwarded = await send.call(
-          this.options.adapter,
-          config,
-          relay.chatId,
-          buildLarkSubstitutePrivateRelayMessage(source),
-        );
-      } catch {
-        await this.store.remove(mode.id, source.openId);
-        relay = await this.createRelay(
+        messageId = await this.sendForwarding(config, forwarding, requireIdentity);
+      } catch (error) {
+        if (!isInvalidRelayChat(error)) throw error;
+        await this.store.remove(mode.id, identity.peerOpenId);
+        await this.store.removeForwarding(identity);
+        const relay = await this.createRelay(
           config,
           mode,
           authorizedUserOpenId,
           authorizedName,
           source,
-          token,
+          await this.options.userOAuthService.getValidUserAccessToken(config.appId),
+          requireIdentity,
         );
-        forwarded = await send.call(
-          this.options.adapter,
-          config,
-          relay.chatId,
-          buildLarkSubstitutePrivateRelayMessage(source),
-        );
+        const payload = forwarding.payload!;
+        forwarding = await this.store.reserveForwarding({
+          ...identity,
+          modeId: mode.id,
+          relayChatId: relay.chatId,
+        });
+        forwarding = await this.store.saveForwardingPayload(identity, payload);
+        messageId = await this.sendForwarding(config, forwarding, requireIdentity);
       }
-      if (!forwarded.messageId) throw new Error("转发私聊消息后未返回 message_id");
+      await this.store.completeForwarding(identity, messageId);
+      requireIdentity();
       await this.options.deliverReply({
         botId: mode.botId,
-        relayChatId: relay.chatId,
-        forwardedMessageId: forwarded.messageId,
+        relayChatId: forwarding.relayChatId,
+        forwardedMessageId: messageId,
         source,
         prepared,
       });
+      await this.store.markForwardingDelivered(identity);
     } catch (error) {
       throw new LarkPrivateSubstituteStageError("reply", error);
     }
+  }
+
+  private assertCurrentIdentity(
+    config: StoredLarkChannelConfig,
+    botId: string,
+    authorizedUserOpenId: string,
+    matchedMode?: MatchedLarkSubstituteMode,
+  ): void {
+    const bot = this.options.channelStore.getBot(botId);
+    if (!bot?.config.enabled || bot.id !== botId || !isDeepStrictEqual(bot.config, config)) {
+      throw new Error("替身飞书机器人配置或凭据已变更，停止私聊转发");
+    }
+    const oauth = this.options.userOAuthService.getStatus(config.appId!);
+    if (!oauth.authorized || oauth.openId !== authorizedUserOpenId) {
+      throw new Error("飞书授权用户身份已变更或授权已失效，停止私聊转发");
+    }
+    if (
+      matchedMode &&
+      (matchedMode.substituteUser.openId !== authorizedUserOpenId ||
+        matchedMode.mode.botId !== botId)
+    ) {
+      throw new Error("替身匹配的授权用户或机器人身份已变更，停止私聊转发");
+    }
+  }
+
+  private async getOrReserveForwarding(
+    config: StoredLarkChannelConfig,
+    mode: LarkSubstituteMode,
+    authorizedUserOpenId: string,
+    authorizedName: string | null,
+    source: NormalizedLarkMessageEvent,
+    requireIdentity: () => void,
+  ): Promise<LarkPrivateForwarding> {
+    const identity = forwardingIdentity(mode, config, authorizedUserOpenId, source);
+    const existing = this.store.getForwarding(identity);
+    if (existing) return existing;
+    const name = buildLarkSubstituteRelayChatName(authorizedName, source.displayName);
+    let relay = this.store.get(mode.id, identity.peerOpenId);
+    if (
+      relay &&
+      (relay.authorizedUserOpenId !== authorizedUserOpenId ||
+        relay.botId !== mode.botId ||
+        (relay.botAppId !== undefined && relay.botAppId !== config.appId) ||
+        relay.name !== name)
+    ) {
+      await this.store.remove(mode.id, identity.peerOpenId);
+      relay = null;
+    }
+    relay ??= await this.createRelay(
+      config,
+      mode,
+      authorizedUserOpenId,
+      authorizedName,
+      source,
+      await this.options.userOAuthService.getValidUserAccessToken(config.appId!),
+      requireIdentity,
+    );
+    return await this.store.reserveForwarding({
+      ...identity,
+      modeId: mode.id,
+      relayChatId: relay.chatId,
+    });
+  }
+
+  private async prepareForwarding(
+    config: StoredLarkChannelConfig,
+    source: NormalizedLarkMessageEvent,
+    attachments: LarkAttachmentHint[],
+    forwarding: LarkPrivateForwarding,
+    requireIdentity: () => void,
+  ): Promise<LarkPrivateForwarding> {
+    const images = attachments.filter((attachment) => attachment.type === "image");
+    const sourceImages = source.resources?.filter((resource) => resource.type === "image") ?? [];
+    const requiresImages =
+      images.length > 0 ||
+      sourceImages.length > 0 ||
+      source.messageType === "image" ||
+      /\[(?:图片|image)\s*\d*\]/iu.test(source.text);
+    if (!requiresImages) {
+      return await this.store.saveForwardingPayload(forwarding, {
+        msgType: "text",
+        content: JSON.stringify({ text: buildLarkSubstitutePrivateRelayMessage(source) }),
+      });
+    }
+    if (!this.options.adapter.sendMessage || !this.options.adapter.uploadImage) {
+      throw new Error("当前飞书连接不支持私聊图片上传或富文本消息发送");
+    }
+    if (
+      images.length === 0 ||
+      images.length > MAX_PRIVATE_RELAY_IMAGES ||
+      (sourceImages.length > 0 && images.length !== sourceImages.length)
+    ) {
+      throw new Error("私聊图片缓存不完整，无法转发原始图片");
+    }
+    const imageKeys: string[] = [];
+    let totalBytes = 0;
+    for (const [index, image] of images.entries()) {
+      const sourceKey = sourceImages[index]?.key ?? image.path;
+      const uploaded = forwarding.uploadedImages.find((value) => value.sourceKey === sourceKey);
+      if (uploaded) {
+        totalBytes += uploaded.sizeBytes;
+        imageKeys.push(uploaded.imageKey);
+        continue;
+      }
+      requireIdentity();
+      const bytes = await readPrivateRelayImage(
+        image.path,
+        MAX_PRIVATE_RELAY_TOTAL_IMAGE_BYTES - totalBytes,
+      );
+      totalBytes += bytes.length;
+      requireIdentity();
+      const key = await this.options.adapter.uploadImage(config, { image: bytes });
+      requireIdentity();
+      if (!key.trim()) throw new Error("上传私聊图片后未返回 image_key");
+      forwarding = await this.store.saveUploadedImage(forwarding, {
+        sourceKey,
+        imageKey: key,
+        sizeBytes: bytes.length,
+      });
+      imageKeys.push(key);
+    }
+    return await this.store.saveForwardingPayload(forwarding, {
+      msgType: "post",
+      content: buildLarkSubstitutePrivateRelayPost(source, imageKeys),
+    });
+  }
+
+  private async sendForwarding(
+    config: StoredLarkChannelConfig,
+    forwarding: LarkPrivateForwarding,
+    requireIdentity: () => void,
+  ): Promise<string> {
+    requireIdentity();
+    assertForwardingRetryWindow(forwarding, this.now().getTime());
+    forwarding = await this.store.markForwardingSubmitted(
+      forwarding,
+      this.now().getTime(),
+      this.options.adapter.sendMessage ? "sendMessage" : "sendTextWithResult",
+    );
+    requireIdentity();
+    if (forwarding.sendMethod === "sendMessage") {
+      assertForwardingRetryWindow(forwarding, this.now().getTime());
+    }
+    const payload = forwarding.payload!;
+    let result;
+    if (this.options.adapter.sendMessage) {
+      result = await this.options.adapter.sendMessage(config, {
+        chatId: forwarding.relayChatId,
+        uuid: forwarding.uuid,
+        ...payload,
+      });
+    } else {
+      const send = this.options.adapter.sendTextWithResult;
+      if (payload.msgType !== "text" || !send) {
+        throw new Error("当前飞书连接不支持创建替身私聊话题");
+      }
+      const content = JSON.parse(payload.content) as { text: string };
+      result = await send.call(this.options.adapter, config, forwarding.relayChatId, content.text);
+    }
+    if (!result.messageId) throw new Error("转发私聊消息后未返回 message_id");
+    return result.messageId;
   }
 
   private async createRelay(
@@ -578,7 +883,9 @@ export class LarkSubstitutePrivatePoller {
     authorizedName: string | null,
     source: NormalizedLarkMessageEvent,
     token: string,
+    requireIdentity: () => void,
   ) {
+    requireIdentity();
     if (!source.openId || !config.appId || !this.options.adapter.createSubstituteRelayChat) {
       throw new Error("当前飞书连接不支持创建替身私聊转发群");
     }
@@ -593,10 +900,12 @@ export class LarkSubstitutePrivatePoller {
       },
       token,
     );
+    requireIdentity();
     const now = this.now().toISOString();
     const relay = {
       modeId: mode.id,
       botId: mode.botId,
+      botAppId: config.appId,
       authorizedUserOpenId,
       peerOpenId: source.openId,
       chatId,

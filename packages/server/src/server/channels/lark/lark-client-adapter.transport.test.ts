@@ -15,6 +15,7 @@ const sdk = vi.hoisted(() => ({
   chatCreate: vi.fn(),
   chatMembersCreate: vi.fn(),
   fileCreate: vi.fn(),
+  imageCreate: vi.fn(),
 }));
 vi.mock("@larksuiteoapi/node-sdk", () => ({
   withUserAccessToken: (token: string) => ({ userAccessToken: token }),
@@ -32,6 +33,7 @@ vi.mock("@larksuiteoapi/node-sdk", () => ({
           get: sdk.messageResourceGet,
         },
         file: { create: sdk.fileCreate },
+        image: { create: sdk.imageCreate },
       },
     };
     constructor(options: Record<string, unknown>) {
@@ -65,6 +67,7 @@ beforeEach(() => {
   sdk.chatCreate.mockReset().mockResolvedValue({ code: 0, data: { chat_id: "oc-created" } });
   sdk.chatMembersCreate.mockReset().mockResolvedValue({ code: 0 });
   sdk.fileCreate.mockReset().mockResolvedValue({ file_key: "fk-1" });
+  sdk.imageCreate.mockReset().mockResolvedValue({ image_key: "img-bot-owned" });
 });
 function adapter() {
   return new OfficialLarkChannelClientAdapter({ logger: pino({ level: "silent" }) });
@@ -72,6 +75,111 @@ function adapter() {
 afterEach(() => vi.useRealTimers());
 
 describe("Official adapter transport and callback wiring", () => {
+  it.each(["image", "file"] as const)(
+    "downloads a private %s using user auth only",
+    async (type) => {
+      const readable = { destroy: vi.fn() };
+      sdk.messageResourceGet.mockResolvedValue({ getReadableStream: () => readable });
+      expect(
+        await adapter().downloadResourceAsUser(config, "om-private", "key", type, "user-token"),
+      ).toBe(readable);
+      expect(sdk.messageResourceGet).toHaveBeenCalledExactlyOnceWith(
+        { path: { message_id: "om-private", file_key: "key" }, params: { type } },
+        { userAccessToken: "user-token" },
+      );
+      expect(sdk.clients[0]?.appId).toBe(config.appId);
+    },
+  );
+
+  it("does not use bot auth after a denied private resource read and sanitizes diagnostics", async () => {
+    sdk.messageResourceGet.mockRejectedValue({
+      response: { status: 403, data: { code: 99991679, msg: "PRIVATE Authorization TOKEN" } },
+      config: { headers: { Authorization: "TOKEN" } },
+    });
+    const error = await adapter()
+      .downloadResourceAsUser(config, "om-private", "key", "image", "TOKEN")
+      .catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ code: 99991679, httpStatus: 403 });
+    expect(`${String(error)} ${JSON.stringify(error)}`).not.toMatch(/PRIVATE|TOKEN|Authorization/);
+    expect(sdk.messageResourceGet).toHaveBeenCalledTimes(1);
+    expect(sdk.request).not.toHaveBeenCalled();
+  });
+
+  it("bounds the user resource HTTP request to 15 seconds before the stream is returned", async () => {
+    sdk.messageResourceGet.mockImplementation(async () => {
+      const http = sdk.clients[0]?.httpInstance as {
+        request(input: unknown): Promise<unknown>;
+      };
+      await http.request({
+        url: "/open-apis/im/v1/messages/om-private/resources/key",
+        responseType: "stream",
+        timeout: 0,
+      });
+      return { getReadableStream: () => ({ destroy: vi.fn() }) };
+    });
+    await adapter().downloadResourceAsUser(config, "om-private", "key", "image", "user-token");
+    expect(sdk.request).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        responseType: "stream",
+        timeout: 15_000,
+      }),
+    );
+  });
+
+  it.each(["", " "])(
+    "rejects an empty user token before constructing a download client",
+    async (token) => {
+      await expect(
+        adapter().downloadResourceAsUser(config, "om-private", "key", "image", token),
+      ).rejects.toThrow("user access token");
+      expect(sdk.clients).toHaveLength(0);
+    },
+  );
+
+  it("uploads image bytes with bot auth and returns the SDK bot-owned image key", async () => {
+    const image = Buffer.from("image-bytes");
+    expect(await adapter().uploadImage(config, { image })).toBe("img-bot-owned");
+    expect(sdk.imageCreate).toHaveBeenCalledExactlyOnceWith({
+      data: { image_type: "message", image },
+    });
+    expect(sdk.clients[0]?.appId).toBe(config.appId);
+  });
+
+  it("rejects a missing uploaded image key without fabricating one", async () => {
+    sdk.imageCreate.mockResolvedValue({});
+    await expect(adapter().uploadImage(config, { image: Buffer.from("image") })).rejects.toThrow(
+      "missing image_key",
+    );
+  });
+
+  it("sanitizes image upload failures", async () => {
+    sdk.imageCreate.mockRejectedValue({
+      response: { status: 403, data: { code: 99991679, msg: "PRIVATE TOKEN" } },
+    });
+    const error = await adapter()
+      .uploadImage(config, { image: Buffer.from("PRIVATE") })
+      .catch((failure: unknown) => failure);
+    expect(error).toMatchObject({ code: 99991679 });
+    expect(`${String(error)} ${JSON.stringify(error)}`).not.toMatch(/PRIVATE|TOKEN/);
+  });
+
+  it("sends and replies with rich posts while preserving the stable delivery UUID", async () => {
+    const input = {
+      chatId: "oc-relay",
+      msgType: "post" as const,
+      content: JSON.stringify({
+        zh_cn: { content: [[{ tag: "img", image_key: "img-bot-owned" }]] },
+      }),
+      uuid: "stable-image-delivery",
+    };
+    await adapter().sendMessage(config, input);
+    await adapter().sendMessage(config, { ...input, replyMessageId: "om-root" });
+    expect(sdk.request.mock.calls.map((call) => call[0].data)).toEqual([
+      { msg_type: "post", content: input.content, uuid: input.uuid, receive_id: input.chatId },
+      { msg_type: "post", content: input.content, uuid: input.uuid, reply_in_thread: true },
+    ]);
+  });
+
   it.each(["bot", "user"] as const)(
     "loads full scanned cards with the same %s identity and preserves the sender name",
     async (identity) => {

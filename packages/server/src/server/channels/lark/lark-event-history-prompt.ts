@@ -3,6 +3,10 @@ import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import type { LarkHistoryScope } from "./lark-invocation-context.js";
 import {
+  LarkHistoryAuthorizationError,
+  type LarkHistoryTransport,
+} from "./lark-invocation-history.js";
+import {
   formatLarkUserPromptWithTopicHistory,
   type NormalizedLarkMessageEvent,
 } from "./lark-message-format.js";
@@ -17,6 +21,7 @@ interface LarkEventHistoryPromptInput {
   threadId: string;
   previousMentionAt: string | null;
   logger: pino.Logger;
+  sourceHistory?: LarkHistoryTransport;
 }
 
 export function resolveLarkHistoryEvent(
@@ -63,10 +68,12 @@ async function readLarkEventTopicHistory(input: LarkEventHistoryPromptInput): Pr
   messages: unknown[];
   fetchedMessageCount: number;
   failures: string[];
+  hasMore: boolean;
 }> {
   const messages: unknown[] = [];
   const failures: string[] = [];
   let fetchedMessageCount = 0;
+  let hasMore = false;
   if (input.threadId) {
     try {
       if (!input.config) throw new Error("Source bot unavailable");
@@ -74,28 +81,47 @@ async function readLarkEventTopicHistory(input: LarkEventHistoryPromptInput): Pr
         pageSize: LARK_PROMPT_HISTORY_LIMIT,
         sortType: "ByCreateTimeDesc" as const,
       };
-      const page = await input.adapter.listThreadMessages(
-        input.config,
-        input.threadId,
-        listOptions,
-      );
+      const sourcePage = input.sourceHistory
+        ? await input.sourceHistory.list({
+            chatId: input.event.chatId,
+            threadId: input.threadId,
+            beforeTime: input.event.createTime,
+            limit: LARK_PROMPT_HISTORY_LIMIT,
+          })
+        : null;
+      const page =
+        sourcePage?.items ??
+        (await input.adapter.listThreadMessages(input.config, input.threadId, listOptions));
+      hasMore = Boolean(sourcePage?.nextToken);
       fetchedMessageCount = page.length;
       messages.push(...page.slice(0, LARK_PROMPT_HISTORY_LIMIT));
-    } catch {
+    } catch (error) {
+      if (error instanceof LarkHistoryAuthorizationError) throw error;
       failures.push("thread_history_unavailable");
     }
   } else if (input.event.rootMessageId) {
     try {
-      if (!input.config || !input.adapter.listChatMessages) {
+      if (!input.config || (!input.sourceHistory && !input.adapter.listChatMessages)) {
         throw new Error("Source topic history unavailable");
       }
-      const page = await input.adapter.listChatMessages(input.config, input.event.chatId, {
-        pageSize: LARK_PROMPT_HISTORY_LIMIT,
-        sortType: "ByCreateTimeDesc",
-        ...(input.event.createTime !== null
-          ? { endTime: Math.ceil(input.event.createTime / 1000) }
-          : {}),
-      });
+      const sourcePage = input.sourceHistory
+        ? await input.sourceHistory.list({
+            chatId: input.event.chatId,
+            threadId: null,
+            beforeTime: input.event.createTime,
+            limit: LARK_PROMPT_HISTORY_LIMIT,
+          })
+        : null;
+      const page =
+        sourcePage?.items ??
+        (await input.adapter.listChatMessages!(input.config, input.event.chatId, {
+          pageSize: LARK_PROMPT_HISTORY_LIMIT,
+          sortType: "ByCreateTimeDesc",
+          ...(input.event.createTime !== null
+            ? { endTime: Math.ceil(input.event.createTime / 1000) }
+            : {}),
+        }));
+      hasMore = Boolean(sourcePage?.nextToken);
       fetchedMessageCount = page.length;
       // A chat page has no topic guarantee. Require positive root membership,
       // including the root itself, before passing it to the topic renderer.
@@ -110,32 +136,49 @@ async function readLarkEventTopicHistory(input: LarkEventHistoryPromptInput): Pr
           );
         }),
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof LarkHistoryAuthorizationError) throw error;
       failures.push("topic_history_unavailable");
     }
   }
-  return { messages, fetchedMessageCount, failures };
+  return { messages, fetchedMessageCount, failures, hasMore };
 }
 
-export async function buildLarkEventHistoryPrompt(
+async function readLarkQuotedMessages(
   input: LarkEventHistoryPromptInput,
-): Promise<string> {
-  const { messages, failures, fetchedMessageCount } = await readLarkEventTopicHistory(input);
+  failures: string[],
+): Promise<unknown[]> {
   const quotedMessages: unknown[] = [];
   const quote = input.event.quotedMessageId;
   if (quote && quote !== input.event.messageId && quote !== input.event.rootMessageId) {
     if (input.config) {
       const results = await Promise.allSettled([
-        input.adapter.getMessage(input.config, quote),
-        input.adapter.getMessage(input.config, quote, { userCardContent: true }),
+        input.sourceHistory
+          ? input.sourceHistory.get(quote, false)
+          : input.adapter.getMessage(input.config, quote),
+        input.sourceHistory
+          ? input.sourceHistory.get(quote, true)
+          : input.adapter.getMessage(input.config, quote, { userCardContent: true }),
       ]);
       for (const result of results) {
+        if (result.status === "rejected" && result.reason instanceof LarkHistoryAuthorizationError)
+          throw result.reason;
         if (result.status === "fulfilled" && result.value) quotedMessages.push(result.value);
       }
       if (quotedMessages.length === 1) failures.push("quoted_message_representation_unavailable");
     }
     if (!quotedMessages.length) failures.push("quoted_message_unavailable");
   }
+  return quotedMessages;
+}
+
+export async function buildLarkEventHistoryPrompt(
+  input: LarkEventHistoryPromptInput,
+): Promise<string> {
+  const { messages, failures, fetchedMessageCount, hasMore } =
+    await readLarkEventTopicHistory(input);
+  const quotedMessages = await readLarkQuotedMessages(input, failures);
+  const quote = input.event.quotedMessageId;
   input.logger.info(
     {
       threadId: input.threadId,
@@ -167,7 +210,7 @@ export async function buildLarkEventHistoryPrompt(
   const bounded = history.length > MAX_PROMPT_HISTORY_CHARS;
   const notices = [
     ...failures,
-    ...(fetchedMessageCount >= LARK_PROMPT_HISTORY_LIMIT
+    ...(hasMore || fetchedMessageCount >= LARK_PROMPT_HISTORY_LIMIT
       ? [input.threadId ? "thread_history_may_be_truncated" : "topic_history_may_be_truncated"]
       : []),
     ...(bounded ? ["prompt_history_truncated"] : []),

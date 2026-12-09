@@ -1,6 +1,13 @@
 import type { Logger } from "pino";
 import { describeLarkApiError, LarkApiError } from "./lark-api-request.js";
 
+const invalidChatErrors = new WeakSet<LarkApiError>();
+
+/** Preserve only a definitive classification; raw API messages remain private. */
+export function isDefinitiveLarkInvalidChatError(error: unknown): boolean {
+  return error instanceof LarkApiError && invalidChatErrors.has(error);
+}
+
 export function safeLarkTransportError(error: unknown): LarkApiError {
   const described = describeLarkApiError(error);
   const logId =
@@ -14,7 +21,7 @@ export function safeLarkTransportError(error: unknown): LarkApiError {
   }
   const transportDetail =
     transportCode === null ? "" : `: ${transportDescription} (${transportCode})`;
-  return new LarkApiError(
+  const safe = new LarkApiError(
     [
       "Lark request failed",
       transportDetail,
@@ -29,6 +36,20 @@ export function safeLarkTransportError(error: unknown): LarkApiError {
       httpStatus: described.httpStatus,
     },
   );
+  if (
+    isDefinitiveLarkInvalidChatError(error) ||
+    (described.httpStatus !== 401 &&
+      described.httpStatus !== 403 &&
+      ![99991663, 99991668, 99991672, 99991679].includes(described.code ?? 0) &&
+      !/permission|authority|unauthori[sz]ed|forbidden|denied|privilege|outside chat|not (?:in|a member)/iu.test(
+        described.message,
+      ) &&
+      /\binvalid chat_?id\b|\bchat_?id is invalid\b|\bchat (?:does not exist|not found|is dissolved)\b/iu.test(
+        described.message,
+      ))
+  )
+    invalidChatErrors.add(safe);
+  return safe;
 }
 
 /** SDK arguments include Axios requests, headers and raw messages. Never serialize them. */

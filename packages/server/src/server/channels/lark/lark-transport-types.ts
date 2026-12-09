@@ -14,7 +14,7 @@ export interface LarkDeliveryTarget {
 }
 
 export interface LarkMessagePayload {
-  msgType: "text" | "interactive" | "audio" | "file";
+  msgType: "text" | "interactive" | "audio" | "file" | "post";
   content: string;
   replyMessageId?: string;
 }
@@ -61,6 +61,8 @@ export interface LarkMessageDeletedEvent {
 }
 
 export interface LarkTransportClientFeatures {
+  /** Upload with bot authority; the returned key belongs to this application's bot. */
+  uploadImage?(config: StoredLarkChannelConfig, input: { image: Buffer }): Promise<string>;
   sendMessage?(
     config: StoredLarkChannelConfig,
     input: LarkSendMessageInput,

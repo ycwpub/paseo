@@ -8,6 +8,19 @@ const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const LimitSchema = z.number().int().min(1).max(100);
 const CursorSchema = z.object({ invocationId: z.string().uuid(), token: z.string().max(4096) });
 
+export class LarkHistoryAuthorizationError extends Error {
+  constructor(
+    readonly code:
+      | "history_user_authorization_required"
+      | "history_user_identity_changed"
+      | "history_user_access_denied"
+      | "history_user_authorization_unavailable",
+  ) {
+    super(code);
+    this.name = "LarkHistoryAuthorizationError";
+  }
+}
+
 export interface LarkHistoryTransport {
   list(input: {
     chatId: string;
@@ -131,7 +144,9 @@ export class LarkInvocationHistoryReader {
         limit,
         token,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof LarkHistoryAuthorizationError) throw error;
+      // oxlint-disable-next-line preserve-caught-error -- Raw transport causes may contain tokens.
       throw new Error("thread_history_unavailable");
     }
     const messages: LarkHistoryIndex["messages"] = [];
@@ -186,6 +201,11 @@ export class LarkInvocationHistoryReader {
       this.transport.get(messageId, false),
       this.transport.get(messageId, true),
     ]);
+    for (const read of reads) {
+      if (read.status === "rejected" && read.reason instanceof LarkHistoryAuthorizationError) {
+        throw read.reason;
+      }
+    }
     const representations = reads.flatMap((read) =>
       read.status === "fulfilled" && read.value ? [read.value] : [],
     );
@@ -223,7 +243,9 @@ export class LarkInvocationHistoryReader {
     let stream: Readable;
     try {
       stream = await this.transport.resource(messageId, key, attachment.type);
-    } catch {
+    } catch (error) {
+      if (error instanceof LarkHistoryAuthorizationError) throw error;
+      // oxlint-disable-next-line preserve-caught-error -- Raw transport causes may contain tokens.
       throw new Error("attachment_unavailable");
     }
     const timer = setTimeout(() => stream.destroy(new Error("Attachment read timed out")), 15_000);

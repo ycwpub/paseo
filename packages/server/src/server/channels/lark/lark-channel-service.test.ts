@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
@@ -361,6 +362,175 @@ describe("LarkChannelService", () => {
       userOAuthService,
     };
   }
+
+  test.each(["success", "success-context", "denied", "changed-user", "changed-context"] as const)(
+    "private image source reaches native Agent input or fails explicitly: %s",
+    async (outcome) => {
+      const h = await createHarness({ withPrivatePoller: true });
+      const mode = await h.service.createSubstituteMode({
+        name: "Private image",
+        enabled: false,
+        botId: h.botId,
+        privateScan: {
+          enabled: true,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
+        },
+        groupScan: {
+          enabled: false,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
+        },
+        disclosure: { enabled: false, prompt: "" },
+        customPrompt: outcome.includes("context") ? "Context: {{context}}" : "",
+        messageContext: {
+          privatePreviousMessageCount: 2,
+          groupPreviousMessageCount: 0,
+          groupFollowingMessageCount: 0,
+        },
+        delaySeconds: 0,
+        autoArchiveAgent: false,
+        activeTimeRanges: [],
+        allowlist: [],
+        denylist: [],
+        target: {
+          kind: "workspace",
+          provider: "claude",
+          model: null,
+          cwd: paseoHome,
+          workspaceId: null,
+        },
+      });
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const raw = {
+        message_id: "om_private_image",
+        chat_id: "oc_private_images",
+        msg_type: "image",
+        sender: { id: "ou_peer", id_type: "open_id", sender_type: "user" },
+        body: { content: JSON.stringify({ image_key: "img_original" }) },
+      };
+      vi.mocked(h.adapter.getMessageAsUser!).mockResolvedValue(raw);
+      h.adapter.downloadResource = vi.fn(async () => {
+        throw new Error("bot denied");
+      });
+      h.adapter.downloadResourceAsUser = vi.fn(async () => {
+        if (outcome === "denied") throw { code: 99991679, msg: "permission denied" };
+        return Readable.from([png]);
+      });
+      await h.service.start();
+      const originalStatus = h.userOAuthService.getStatus("cli_test");
+      if (outcome === "changed-user")
+        vi.mocked(h.userOAuthService.getStatus).mockReturnValue({
+          ...originalStatus,
+          openId: "ou_other",
+        });
+      if (outcome.includes("context"))
+        vi.mocked(h.adapter.listChatMessagesAsUser!).mockImplementationOnce(async () => {
+          if (outcome === "changed-context")
+            vi.mocked(h.userOAuthService.getStatus).mockReturnValue({
+              ...originalStatus,
+              openId: "ou_other",
+            });
+          return [
+            {
+              message_id: "om_previous_private",
+              chat_id: raw.chat_id,
+              msg_type: "text",
+              create_time: String(Date.now() - 10_000),
+              body: { content: JSON.stringify({ text: "SOURCE_USER_CONTEXT" }) },
+            },
+          ];
+        });
+      const preparing = asInternals<{
+        preparePrivateSubstituteReply(
+          input: LarkPrivateSubstituteReplyPreparationInput,
+        ): Promise<LarkPrivateSubstituteReplyPreparation>;
+      }>(h.service).preparePrivateSubstituteReply({
+        botId: h.botId,
+        modeId: mode.id,
+        matchedMode: {
+          mode,
+          substituteUser: { openId: "ou_substitute", name: "Substitute", email: null },
+          messageAllowRules: [],
+          messageDenyRules: [],
+          groupAllowRules: [],
+          groupDenyRules: [],
+          groupContext: null,
+        },
+        event: {
+          eventId: "private-scan:om_private_image",
+          messageId: raw.message_id,
+          chatId: raw.chat_id,
+          chatType: "p2p",
+          messageType: "image",
+          threadId: null,
+          rootMessageId: null,
+          openId: "ou_peer",
+          unionId: null,
+          displayName: "Peer",
+          topicName: "Image",
+          text: "[图片1]",
+          createTime: Date.now(),
+          mentions: [],
+        },
+        supplementalEvents: [],
+      });
+      try {
+        if (outcome !== "success" && outcome !== "success-context") {
+          await expect(preparing).rejects.toThrow();
+          expect(h.agentManager.streamAgent).not.toHaveBeenCalled();
+          expect(h.adapter.downloadResource).not.toHaveBeenCalled();
+          expect(h.service.listSubstituteTasks(mode.id)[0]).toMatchObject({
+            status: "failed",
+            failureStage: "processing",
+          });
+          if (outcome === "denied")
+            expect(h.service.listSubstituteTasks(mode.id)[0]?.rawMessage).toEqual(raw);
+          return;
+        }
+        await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledOnce());
+        const providerInput = vi.mocked(h.agentManager.streamAgent).mock.calls[0]![1];
+        expect(providerInput).toEqual([
+          expect.objectContaining({
+            type: "text",
+            text: expect.stringContaining("om_private_image"),
+          }),
+          { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+        ]);
+        if (outcome === "success-context") {
+          expect(providerInput[0]).toMatchObject({
+            text: expect.stringContaining("SOURCE_USER_CONTEXT"),
+          });
+          expect(h.adapter.listChatMessagesAsUser).toHaveBeenCalled();
+          expect(h.adapter.listChatMessages).not.toHaveBeenCalled();
+        }
+        const invocation = h.service.getCurrentLarkInvocationContext("agent-created");
+        expect(invocation).toMatchObject({
+          historyAppId: "cli_test",
+          historyUserOpenId: "ou_substitute",
+        });
+        expect(h.service.listSubstituteTasks(mode.id)[0]?.rawMessage).toEqual(raw);
+        h.lastMessages.set("agent-created", "The image contains a pixel.");
+        await h.emitAgentState("agent-created", "running");
+        await h.emitAgentState("agent-created", "idle");
+        const prepared = await preparing;
+        expect(prepared).toMatchObject({
+          kind: "answer",
+          source: { messageId: raw.message_id, messageType: "image" },
+          attachments: [{ type: "image", mimeType: "image/png" }],
+        });
+        if (prepared.kind === "answer")
+          expect(await readFile(prepared.attachments![0]!.path)).toEqual(png);
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
 
   test("B14 E3 stop joins owned preparation and disables every bot after raw subscription throw", async () => {
     const failure = new Error("raw channel subscription failed");

@@ -90,14 +90,14 @@ test("bounded index retains bots and rejects cross-invocation cursors", async ()
   expect(index.messages[0]?.senderType).toBe("app");
   expect(api.list).toHaveBeenCalledWith(expect.objectContaining({ limit: 30, beforeTime: 2000 }));
   expect(index.nextCursor).toBeTruthy();
-  const otherReader = new LarkInvocationHistoryReader(context(), api);
+  const otherReader = new LarkInvocationHistoryReader(await context(), api);
   await expect(otherReader.index({ cursor: index.nextCursor! })).rejects.toThrow("cursor");
   await expect(reader.index({ limit: 101 })).rejects.toThrow();
 });
 
 test("full quote includes both card representations and attachment download validates its key", async () => {
   const api = transport();
-  const reader = new LarkInvocationHistoryReader(context(), api);
+  const reader = new LarkInvocationHistoryReader(await context(), api);
   const quote = await reader.quote();
   expect(quote.messageId).toBe("om_quote");
   expect(quote.representations).toHaveLength(2);
@@ -111,7 +111,7 @@ test("full quote includes both card representations and attachment download vali
 
 test("full message reads deny another chat/topic, and report transport errors without secrets", async () => {
   const api = transport();
-  const reader = new LarkInvocationHistoryReader(context(), api);
+  const reader = new LarkInvocationHistoryReader(await context(), api);
   api.get.mockResolvedValue(message("om_elsewhere", { chat_id: "oc_other" }));
   await expect(reader.message("om_elsewhere")).rejects.toThrow("outside");
   api.get.mockResolvedValue(
@@ -125,7 +125,7 @@ test("full message reads deny another chat/topic, and report transport errors wi
 test("resource streams stop at the byte limit", async () => {
   const api = transport();
   api.resource.mockResolvedValue(Readable.from([Buffer.alloc(20 * 1024 * 1024 + 1)]));
-  const reader = new LarkInvocationHistoryReader(context(), api);
+  const reader = new LarkInvocationHistoryReader(await context(), api);
   await expect(reader.attachment("om_answer", "file_key_1")).rejects.toThrow("size limit");
 });
 

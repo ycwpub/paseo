@@ -85,7 +85,7 @@ export function patchAidenCodexConfigToml(source: string): string {
   const sectionPattern = /^\[model_providers\.aiden_aiproxy\][^\S\r\n]*(?:\r?\n|$)/mu;
   const sectionMatch = sectionPattern.exec(patchedSource);
   if (!sectionMatch) {
-    const providerSection = `[model_providers.aiden_aiproxy]${newline}requires_openai_auth = false${newline}`;
+    const providerSection = `[model_providers.aiden_aiproxy]${newline}name = "Aiden AIProxy"${newline}requires_openai_auth = false${newline}`;
     const commandAuthMatch = commandAuthPattern.exec(patchedSource);
     if (commandAuthMatch) {
       return `${patchedSource.slice(0, commandAuthMatch.index)}${providerSection}${newline}${patchedSource.slice(commandAuthMatch.index)}`;
@@ -102,6 +102,16 @@ export function patchAidenCodexConfigToml(source: string): string {
   let sectionBody = patchedSource.slice(bodyStart, sectionEnd);
   if (hasCommandAuth) {
     sectionBody = sectionBody.replace(/^[\t ]*env_key[\t ]*=.*(?:\r?\n|$)/gmu, "");
+  }
+  // Codex validates every provider, including ones unrelated to the selected model.
+  // Auth-only entries therefore also need a name to keep the shared config usable.
+  if (!/^[\t ]*name[\t ]*=/mu.test(sectionBody)) {
+    sectionBody = `name = "Aiden AIProxy"${newline}${sectionBody}`;
+  } else {
+    sectionBody = sectionBody.replace(
+      /^([\t ]*name[\t ]*=[\t ]*)(?:"[\t ]*"|'[\t ]*')(?=[\t ]*(?:#.*)?\r?$)/mu,
+      '$1"Aiden AIProxy"',
+    );
   }
   const authPattern = /^requires_openai_auth[^\S\r\n]*=.*$/mu;
   if (authPattern.test(sectionBody)) {

@@ -198,8 +198,10 @@ export class LarkGroupMessageProcessorTaskStore {
     taskId: string,
     agentId: string,
     now: string,
+    isCurrent: () => boolean = () => true,
   ): Promise<LarkGroupMessageProcessorTask | null> {
     return await this.operations.run(async () => {
+      if (!isCurrent()) return null;
       return await this.update(taskId, { agentId, updatedAt: now });
     });
   }
@@ -224,9 +226,16 @@ export class LarkGroupMessageProcessorTaskStore {
     });
   }
 
-  async markRejected(taskId: string, now: string, reason: string, retain: boolean): Promise<void> {
+  async markRejected(
+    taskId: string,
+    now: string,
+    reason: string,
+    retain: boolean,
+    isCurrent: () => boolean = () => true,
+  ): Promise<void> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
+      if (!isCurrent()) return;
       await this.persist(
         this.payload.tasks.map((task) =>
           task.id === taskId
@@ -327,6 +336,8 @@ export class LarkGroupMessageProcessorTaskStore {
       const cancelledBash = new Set(cancelledBashTaskIds);
       const pausedTaskIds: string[] = [];
       const tasks = this.payload.tasks.map((task) => {
+        // Execution ownership can outlive completion while its Agent is archived.
+        if (!["pending", "running"].includes(task.status)) return task;
         if (
           !requested.has(task.id) ||
           (task.status !== "pending" &&

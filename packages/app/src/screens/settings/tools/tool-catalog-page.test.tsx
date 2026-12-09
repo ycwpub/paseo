@@ -10,6 +10,12 @@ import type { ToolCatalogStatus } from "./tool-catalog-model";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+const deletion = vi.hoisted(() => ({ confirm: vi.fn(), invalidateQueries: vi.fn() }));
+vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: deletion.confirm }));
+vi.mock("@tanstack/react-query", () => ({
+  useQueryClient: () => ({ invalidateQueries: deletion.invalidateQueries }),
+}));
+
 const state = vi.hoisted(() => ({
   status: "ready" as ToolCatalogStatus,
   tools: [] as CliToolDescriptor[],
@@ -77,6 +83,14 @@ beforeEach(() => {
   navigation.push.mockReset();
   runtime.supported = false;
   runtime.connected = true;
+  runtime.client.inspectCliTool.mockReset().mockResolvedValue({
+    tool: { id: "script", type: "python" },
+    version: "v1",
+    error: null,
+  });
+  runtime.client.deleteCliTool.mockReset().mockResolvedValue({ id: "script", error: null });
+  deletion.confirm.mockReset().mockResolvedValue(true);
+  deletion.invalidateQueries.mockReset().mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 
@@ -98,6 +112,110 @@ describe("ToolCatalogPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit Script" }));
     expect(navigation.push).toHaveBeenCalledWith("/settings/hosts/host-a/tools/edit/script");
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete tool Script" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete tool Print summary" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete tool Update checkout" })).toBeNull();
+  });
+
+  it("cancels deletion, then deletes the inspected version and refreshes only its Host", async () => {
+    runtime.supported = true;
+    state.tools = [{ ...tools[1], id: "script", name: "Script", type: "python" }];
+    render(<ToolCatalogPage serverId="host-a" />);
+    deletion.confirm.mockResolvedValueOnce(false);
+    const button = screen.getByRole("button", { name: "Delete tool Script" });
+    fireEvent.click(button);
+    await waitFor(() => expect(deletion.confirm).toHaveBeenCalledOnce());
+    expect(runtime.client.deleteCliTool).not.toHaveBeenCalled();
+    expect(deletion.invalidateQueries).not.toHaveBeenCalled();
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).not.toBe("true"));
+    fireEvent.click(button);
+    await waitFor(() => expect(deletion.invalidateQueries).toHaveBeenCalledOnce());
+    expect(runtime.client.deleteCliTool).toHaveBeenCalledWith("script", "v1");
+    expect(deletion.confirm).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: "Delete script from this Host? This cannot be undone.",
+        destructive: true,
+      }),
+    );
+    expect(deletion.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ["cli-tool-catalog", "host-a"],
+      exact: true,
+    });
+  });
+
+  it("keeps the row and displays a deletion error so the user can retry", async () => {
+    runtime.supported = true;
+    state.tools = [{ ...tools[1], id: "script", name: "Script", type: "bash" }];
+    runtime.client.deleteCliTool.mockResolvedValueOnce({
+      id: "script",
+      error: "Version conflict",
+    });
+    render(<ToolCatalogPage serverId="host-a" />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete tool Script" }));
+    await screen.findByText("Version conflict");
+    expect(screen.getByText("Script")).toBeTruthy();
+    expect(deletion.invalidateQueries).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Delete tool Script" }));
+    await waitFor(() => expect(deletion.invalidateQueries).toHaveBeenCalledOnce());
+    expect(screen.queryByText("Version conflict")).toBeNull();
+  });
+
+  it("does not delete a missing tool or open a confirmation for it", async () => {
+    runtime.supported = true;
+    state.tools = [{ ...tools[1], id: "script", name: "Script", type: "bash" }];
+    runtime.client.inspectCliTool.mockResolvedValue({ tool: null, version: null, error: null });
+    render(<ToolCatalogPage serverId="host-a" />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete tool Script" }));
+    await screen.findByText("Tool no longer exists");
+    expect(deletion.confirm).not.toHaveBeenCalled();
+    expect(runtime.client.deleteCliTool).not.toHaveBeenCalled();
+  });
+
+  it.each(["switch", "disconnect"] as const)(
+    "does not delete when the Host changes during confirmation: %s",
+    async (change) => {
+      runtime.supported = true;
+      state.tools = [{ ...tools[1], id: "script", name: "Script", type: "python" }];
+      let finishConfirmation!: (confirmed: boolean) => void;
+      deletion.confirm.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            finishConfirmation = resolve;
+          }),
+      );
+      const view = render(<ToolCatalogPage serverId="host-a" />);
+      const button = screen.getByRole("button", { name: "Delete tool Script" });
+      fireEvent.click(button);
+      await waitFor(() => expect(deletion.confirm).toHaveBeenCalledOnce());
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      if (change === "disconnect") runtime.connected = false;
+      view.rerender(<ToolCatalogPage serverId={change === "switch" ? "host-b" : "host-a"} />);
+      finishConfirmation(true);
+      await waitFor(() => expect(deletion.confirm).toHaveResolved());
+      expect(runtime.client.deleteCliTool).not.toHaveBeenCalled();
+    },
+  );
+
+  it("invalidates the original Host after an in-flight deletion completes on another page", async () => {
+    runtime.supported = true;
+    state.tools = [{ ...tools[1], id: "script", name: "Script", type: "python" }];
+    let finishDeletion!: (result: { id: string; error: null }) => void;
+    runtime.client.deleteCliTool.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishDeletion = resolve;
+        }),
+    );
+    const view = render(<ToolCatalogPage serverId="host-a" />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete tool Script" }));
+    await waitFor(() => expect(runtime.client.deleteCliTool).toHaveBeenCalledOnce());
+    view.rerender(<ToolCatalogPage serverId="host-b" />);
+    finishDeletion({ id: "script", error: null });
+    await waitFor(() => expect(deletion.invalidateQueries).toHaveBeenCalledOnce());
+    expect(deletion.invalidateQueries).toHaveBeenCalledWith({
+      queryKey: ["cli-tool-catalog", "host-a"],
+      exact: true,
+    });
   });
 
   it("disables navigation when disconnected and targets the new Host after switching", () => {

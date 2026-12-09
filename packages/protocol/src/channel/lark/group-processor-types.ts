@@ -109,10 +109,9 @@ function hasBashScript(value: {
 const bashScriptRequired = { message: "请输入 Bash 脚本", path: ["bashScript"] };
 
 export const LARK_GROUP_PROCESSOR_BASH_RULE_ERROR =
-  "Bash 处理不支持 AI 消息规则、问题语义规则或 AI 群分类；请改用正则、Python 或明确的群范围";
+  "Bash 的 AI 黑白名单需要可用的 Agent 目标，请配置模型提供方及 Project";
 
-export function hasLarkGroupProcessorBashCompatibleRules(value: {
-  processingType?: string;
+export function larkGroupProcessorRequiresRuleAgent(value: {
   messageAllowlist?: readonly { type: string }[];
   messageDenylist?: readonly { type: string }[];
   questionAllowlist?: readonly unknown[];
@@ -120,19 +119,34 @@ export function hasLarkGroupProcessorBashCompatibleRules(value: {
   audienceAllowRuleGroups?: readonly { conversationRules: readonly { type: string }[] }[];
   audienceDenyRuleGroups?: readonly { conversationRules: readonly { type: string }[] }[];
 }): boolean {
-  if (value.processingType !== "bash") return true;
   return (
-    ![...(value.messageAllowlist ?? []), ...(value.messageDenylist ?? [])].some(
+    [...(value.messageAllowlist ?? []), ...(value.messageDenylist ?? [])].some(
       (rule) => rule.type === "ai",
-    ) &&
-    !(value.questionAllowlist?.length || value.questionDenylist?.length) &&
-    ![...(value.audienceAllowRuleGroups ?? []), ...(value.audienceDenyRuleGroups ?? [])].some(
+    ) ||
+    Boolean(value.questionAllowlist?.length || value.questionDenylist?.length) ||
+    [...(value.audienceAllowRuleGroups ?? []), ...(value.audienceDenyRuleGroups ?? [])].some(
       (group) => group.conversationRules.some((rule) => rule.type === "group_ai_category"),
     )
   );
 }
 
-const bashRulesRequired = { message: LARK_GROUP_PROCESSOR_BASH_RULE_ERROR };
+export function hasLarkGroupProcessorBashCompatibleRules(
+  value: Parameters<typeof larkGroupProcessorRequiresRuleAgent>[0] & {
+    processingType?: string;
+    target?: {
+      provider?: string | null;
+      cwd?: string | null;
+      assistantId?: string | null;
+      teamId?: string | null;
+    };
+  },
+): boolean {
+  if (value.processingType !== "bash" || !larkGroupProcessorRequiresRuleAgent(value)) return true;
+  return Boolean(
+    value.target?.cwd?.trim() &&
+    (value.target.provider?.trim() || value.target.assistantId || value.target.teamId),
+  );
+}
 
 const LarkGroupMessageProcessorObjectSchema = z.object({
   id: z.string().min(1),
@@ -181,7 +195,7 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
 export const LarkGroupMessageProcessorSchema = LarkGroupMessageProcessorObjectSchema.refine(
   hasBashScript,
   bashScriptRequired,
-).refine(hasLarkGroupProcessorBashCompatibleRules, bashRulesRequired);
+);
 export type LarkGroupMessageProcessor = z.infer<typeof LarkGroupMessageProcessorSchema>;
 
 export const LarkGroupMessageProcessorCreateInputSchema =
@@ -189,9 +203,7 @@ export const LarkGroupMessageProcessorCreateInputSchema =
     id: true,
     createdAt: true,
     updatedAt: true,
-  })
-    .refine(hasBashScript, bashScriptRequired)
-    .refine(hasLarkGroupProcessorBashCompatibleRules, bashRulesRequired);
+  }).refine(hasBashScript, bashScriptRequired);
 export type LarkGroupMessageProcessorCreateInput = z.infer<
   typeof LarkGroupMessageProcessorCreateInputSchema
 >;

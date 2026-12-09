@@ -96,10 +96,27 @@ describe("group message processor form", () => {
     });
   });
 
-  test("Bash rejects semantic rules instead of silently ignoring them", () => {
+  test("Bash saves semantic rules with Agent settings and requires a provider for them", () => {
     const form = { ...validForm(), processingType: "bash" as const, bashScript: "true" };
     form.messageDenylist = [{ id: "d", type: "ai", description: "私人问题" }];
-    expect(() => saveForm(form)).toThrow("Bash 处理不支持");
+    form.model = "model";
+    form.modeId = "safe";
+    form.thinkingOptionId = "high";
+    const saved = saveForm(form);
+    expect(saved.target).toMatchObject({
+      provider: "codex",
+      model: "model",
+      modeId: "safe",
+      thinkingOptionId: "high",
+    });
+    expect(formFromProcessor({ ...storedProcessor(), ...saved }, []).messageDenylist).toEqual(
+      form.messageDenylist,
+    );
+    form.provider = "";
+    expect(() => saveForm(form)).toThrow("请选择模型提供方");
+    expect(() =>
+      validateProcessorForm({ ...form, provider: "codex" }, "existing", true, false),
+    ).toThrow("更新宿主");
     form.messageDenylist = [{ id: "d", type: "regex", pattern: "私人" }];
     expect(saveForm(form).messageDenylist).toEqual(form.messageDenylist);
   });

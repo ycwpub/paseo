@@ -21,18 +21,24 @@ describe("Lark group message processor types", () => {
         },
       ],
     },
-  ])("rejects unexecutable AI rules in Bash: %j", (rules) => {
-    expect(() =>
-      LarkGroupMessageProcessorCreateInputSchema.parse({
-        name: "Bash",
-        enabled: true,
-        botId: "bot",
-        processingType: "bash",
-        bashScript: "true",
-        target: { kind: "workspace", cwd: "/tmp", workspaceId: null },
-        ...rules,
+  ])("accepts Bash AI rules on the wire and validates the Agent at save: %j", (rules) => {
+    const input = LarkGroupMessageProcessorCreateInputSchema.parse({
+      name: "Bash",
+      enabled: true,
+      botId: "bot",
+      processingType: "bash",
+      bashScript: "true",
+      target: { kind: "workspace", cwd: "/tmp", workspaceId: null },
+      ...rules,
+    });
+    expect(groupProcessor.larkGroupProcessorRequiresRuleAgent(input)).toBe(true);
+    expect(groupProcessor.hasLarkGroupProcessorBashCompatibleRules(input)).toBe(false);
+    expect(
+      groupProcessor.hasLarkGroupProcessorBashCompatibleRules({
+        ...input,
+        target: { ...input.target, provider: "codex" },
       }),
-    ).toThrow("Bash 处理");
+    ).toBe(true);
   });
   test("applies realtime, scan, context, and archive defaults", () => {
     const processor = LarkGroupMessageProcessorCreateInputSchema.parse({
@@ -173,6 +179,18 @@ describe.each([
     expect(
       schema.parse(JSON.parse(JSON.stringify({ ...input, processingType: "bash", bashScript }))),
     ).toMatchObject({ processingType: "bash", bashScript });
+  });
+
+  test("keeps Bash semantic rules readable even when its Agent target is incomplete", () => {
+    const messageDenylist = [{ id: "d", type: "ai", description: "私人问题" }];
+    expect(
+      schema.parse({
+        ...input,
+        processingType: "bash",
+        bashScript: "true",
+        messageDenylist,
+      }).messageDenylist,
+    ).toEqual(messageDenylist);
   });
 
   test.each([undefined, "", " \t\n"])("rejects empty Bash script %j", (bashScript) => {

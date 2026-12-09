@@ -275,6 +275,7 @@ export {
   LARK_GROUP_MESSAGE_PROCESSOR_SENDER_KINDS,
   LARK_GROUP_PROCESSOR_BASH_RULE_ERROR,
   hasLarkGroupProcessorBashCompatibleRules,
+  larkGroupProcessorRequiresRuleAgent,
   LarkGroupMessageProcessorBashResultSchema,
   LarkGroupMessageProcessorContextSchema,
   LarkGroupMessageProcessorCreateInputSchema,

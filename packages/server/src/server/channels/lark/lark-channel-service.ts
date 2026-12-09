@@ -28,6 +28,7 @@ import {
   type LarkGroupMessageProcessorTaskScanRange,
   type LarkGroupMessageProcessorUpdateInput,
   type SessionInboundMessage,
+  larkGroupProcessorRequiresRuleAgent,
 } from "@getpaseo/protocol/messages";
 import type { AgentManager, AgentManagerEvent, ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentStorage } from "../../agent/agent-storage.js";
@@ -166,6 +167,11 @@ import {
   getLarkGroupProcessorTemplate,
   LarkGroupProcessorBashExecutions,
 } from "./lark-group-processor-bash-task.js";
+import {
+  buildLarkGroupProcessorRulePrompt,
+  LARK_GROUP_PROCESSOR_RULE_SYSTEM_PROMPT,
+  runLarkGroupProcessorRuleAgent,
+} from "./lark-group-processor-rule-agent.js";
 import {
   larkGroupTaskResultPrompt,
   readLarkGroupTaskResult,
@@ -3150,26 +3156,28 @@ export class LarkChannelService {
       processor.processingType ?? "ai",
       isCurrent,
     );
-    if (!running || (signal && isCurrent && !isCurrent())) return;
+    if (!running || (isCurrent && !isCurrent())) return;
     let supplementalEvents: NormalizedLarkMessageEvent[] = [];
     try {
-      supplementalEvents = shouldCollectLarkPromptContext(
-        getLarkGroupProcessorTemplate(processor),
-        processor.context.previousMessageCount,
-        processor.context.followingMessageCount,
-      )
-        ? await collectLarkSubstituteMessageContext({
-            latestEvent: event,
-            bufferedEvents: [],
-            limits: {
-              privatePreviousMessageCount: 0,
-              groupPreviousMessageCount: processor.context.previousMessageCount,
-              groupFollowingMessageCount: processor.context.followingMessageCount,
-            },
-            listChatMessages: async (window) =>
-              this.listChatMessages(processor.botId, event.chatId, window),
-          })
-        : [];
+      supplementalEvents =
+        (processor.processingType === "bash" && larkGroupProcessorRequiresRuleAgent(processor)) ||
+        shouldCollectLarkPromptContext(
+          getLarkGroupProcessorTemplate(processor),
+          processor.context.previousMessageCount,
+          processor.context.followingMessageCount,
+        )
+          ? await collectLarkSubstituteMessageContext({
+              latestEvent: event,
+              bufferedEvents: [],
+              limits: {
+                privatePreviousMessageCount: 0,
+                groupPreviousMessageCount: processor.context.previousMessageCount,
+                groupFollowingMessageCount: processor.context.followingMessageCount,
+              },
+              listChatMessages: async (window) =>
+                this.listChatMessages(processor.botId, event.chatId, window),
+            })
+          : [];
     } catch (error) {
       this.logger.warn(
         { err: error, processorId: processor.id, messageId: event.messageId },
@@ -3200,12 +3208,15 @@ export class LarkChannelService {
       return;
     }
     if (signal && isCurrent) {
-      return await executeLarkGroupProcessorBashTask({
+      return await this.executeGroupProcessorBashWithAdmission({
         taskId: task.id,
+        task,
         processor,
         event,
         supplementalEvents,
         chatName,
+        bot,
+        audience: await getLarkGroupMessageProcessorAudience(ruleInput),
         signal,
         isCurrent,
         paseoHome: this.paseoHome,
@@ -3273,6 +3284,131 @@ export class LarkChannelService {
       target,
       invocationContext,
     );
+  }
+
+  private async executeGroupProcessorBashWithAdmission(
+    input: Parameters<typeof executeLarkGroupProcessorBashTask>[0] & {
+      task: LarkGroupMessageProcessorTask;
+      bot: Pick<StoredLarkChannelBot, "id" | "config">;
+      audience: Awaited<ReturnType<typeof getLarkGroupMessageProcessorAudience>>;
+    },
+  ): Promise<void> {
+    const admission = await this.runGroupProcessorBashAdmission(input);
+    if (!input.isCurrent()) return;
+    if (admission?.proceed === false) {
+      await this.rejectSemanticProcessorAnswer(input.task.id, input.processor, input.isCurrent);
+    } else {
+      await executeLarkGroupProcessorBashTask(input);
+    }
+    const status = input.tasks.get(input.task.id)?.status;
+    if (admission && (status === "completed" || status === "skipped") && !input.signal.aborted) {
+      await this.autoArchiveGroupMessageProcessorAgent(
+        input.processor,
+        admission.agentId,
+        admission.createdWorkspaceId,
+      );
+    }
+  }
+
+  private async runGroupProcessorBashAdmission(input: {
+    task: LarkGroupMessageProcessorTask;
+    processor: LarkGroupMessageProcessor;
+    event: NormalizedLarkMessageEvent;
+    supplementalEvents: readonly NormalizedLarkMessageEvent[];
+    chatName: string | null;
+    bot: Pick<StoredLarkChannelBot, "id" | "config">;
+    audience: Awaited<ReturnType<typeof getLarkGroupMessageProcessorAudience>>;
+    signal: AbortSignal;
+    isCurrent: () => boolean;
+  }) {
+    const prompt = await buildLarkGroupProcessorRulePrompt(input);
+    if (!prompt || !input.isCurrent()) return null;
+    const target = this.resolveTarget(
+      { ...input.bot.config, target: input.processor.target },
+      input.event,
+      prompt,
+      {
+        channel: "lark",
+        ...createLarkAgentBotLabels(input.bot),
+        "lark.chatId": input.event.chatId,
+        "lark.groupProcessorId": input.processor.id,
+        "lark.groupProcessorTaskId": input.task.id,
+        "lark.groupProcessor.classification": "bash_rules",
+      },
+    );
+    if (!target) throw new Error("群消息处理器未配置可用的 Agent 目标");
+    const title = `群消息规则判断：${input.processor.name}`;
+    const { snapshot } = await this.createAgent({
+      kind: "mcp",
+      provider: target.provider,
+      title,
+      workspaceTitle: title,
+      config: {
+        title,
+        ...(target.model ? { model: target.model } : {}),
+        ...(target.modeId ? { modeId: target.modeId } : {}),
+        ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+        systemPrompt: LARK_GROUP_PROCESSOR_RULE_SYSTEM_PROMPT,
+      },
+      cwd: target.cwd,
+      workspaceId: target.workspaceId ?? undefined,
+      projectId: target.projectId ?? undefined,
+      labels: target.labels,
+      background: false,
+      notifyOnFinish: false,
+      promptFailure: "throw",
+    });
+    try {
+      const attached = await this.groupMessageProcessorTaskStore.attachAgent(
+        input.task.id,
+        snapshot.id,
+        new Date().toISOString(),
+        input.isCurrent,
+      );
+      if (!attached || !input.isCurrent()) return null;
+      const context = await this.invocationContexts.create({
+        receivingBotId: input.processor.botId,
+        receivingAppId: input.bot.config.appId ?? "",
+        historyBotId: input.processor.botId,
+        historyAppId: input.bot.config.appId ?? "",
+        userId: input.event.openId,
+        userOpenId: input.event.openId,
+        chatId: input.event.chatId,
+        threadId: input.event.threadId,
+        rootMessageId: input.event.rootMessageId,
+        parentMessageId: input.event.parentMessageId ?? null,
+        messageId: input.event.messageId,
+        quotedMessageId: input.event.quotedMessageId ?? null,
+        beforeTime: input.event.createTime,
+      });
+      const bound = await this.invocationContexts.bind(context, snapshot.id, target.cwd);
+      const proceed = await runLarkGroupProcessorRuleAgent({
+        manager: this.agentManager,
+        agentId: snapshot.id,
+        prompt: target.initialPrompt,
+        signal: input.signal,
+        runOptions: { invocationAttribution: this.invocationAttribution(bound) },
+      });
+      return {
+        proceed,
+        agentId: snapshot.id,
+        createdWorkspaceId: target.workspaceId ? null : (snapshot.workspaceId ?? null),
+      };
+    } finally {
+      // A newly created classifier has no reusable conversation binding.
+      if (!input.isCurrent()) {
+        await archiveAgentCommand(
+          {
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            logger: this.logger,
+          },
+          snapshot.id,
+        ).catch((error) =>
+          this.logger.warn({ err: error }, "Failed to archive cancelled rule Agent"),
+        );
+      }
+    }
   }
 
   private async dispatchGroupMessageProcessorTask(
@@ -4199,6 +4335,7 @@ export class LarkChannelService {
   private async rejectSemanticProcessorAnswer(
     taskId: string,
     processor: LarkGroupMessageProcessor | null,
+    isCurrent: () => boolean = () => true,
   ): Promise<boolean> {
     const task = this.groupMessageProcessorTaskStore.get(taskId);
     if (!task || !processor) return false;
@@ -4235,6 +4372,7 @@ export class LarkChannelService {
       new Date().toISOString(),
       "AI 语义规则未通过",
       shouldRecordLarkWhitelistTask(processor.taskListScope, audience, message),
+      isCurrent,
     );
     return true;
   }

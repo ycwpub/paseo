@@ -70,7 +70,7 @@ export function ScriptToolEditor(props: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const { model, state, save, deleteTool } = useScriptToolFormModel(props);
+  const { model, state, save } = useScriptToolFormModel(props);
   const editing = props.id !== undefined || state.version !== null;
   const copy = useCallback((key: string) => t(`settings.host.tools.script.${key}`), [t]);
   const field = (
@@ -94,31 +94,10 @@ export function ScriptToolEditor(props: {
     (value: ScriptToolFields["type"]) => model.setField("type", value),
     [model],
   );
-  const handleDelete = useCallback(
-    () =>
-      void deleteTool({
-        title: copy("delete"),
-        message: t("settings.host.tools.script.deleteConfirm", { id: state.fields.id }),
-        confirmLabel: copy("delete"),
-        cancelLabel: copy("cancel"),
-        destructive: true,
-      }),
-    [copy, deleteTool, state.fields.id, t],
-  );
   const { onClose } = props;
   const footer = useMemo(
     () => (
       <View style={styles.actions}>
-        {editing ? (
-          <Button
-            variant="destructive"
-            disabled={!state.canDelete}
-            loading={state.busy === "delete"}
-            onPress={handleDelete}
-          >
-            {copy("delete")}
-          </Button>
-        ) : null}
         <Button onPress={onClose}>{copy("cancel")}</Button>
         <Button
           variant="default"
@@ -130,7 +109,7 @@ export function ScriptToolEditor(props: {
         </Button>
       </View>
     ),
-    [copy, editing, state.canDelete, state.canSave, state.busy, onClose, handleDelete, handleSave],
+    [copy, state.canSave, state.busy, onClose, handleSave],
   );
 
   return (

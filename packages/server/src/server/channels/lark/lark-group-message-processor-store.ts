@@ -7,6 +7,8 @@ import {
   LarkGroupMessageProcessorCreateInputSchema,
   LarkGroupMessageProcessorSchema,
   LarkGroupMessageProcessorUpdateInputSchema,
+  hasLarkGroupProcessorBashCompatibleRules,
+  LARK_GROUP_PROCESSOR_BASH_RULE_ERROR,
   type LarkGroupMessageProcessor,
   type LarkGroupMessageProcessorCreateInput,
   type LarkGroupMessageProcessorUpdateInput,
@@ -67,6 +69,8 @@ export class LarkGroupMessageProcessorStore {
   ): Promise<LarkGroupMessageProcessor> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
+      if (!hasLarkGroupProcessorBashCompatibleRules(input))
+        throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
       const processor = LarkGroupMessageProcessorSchema.parse({
         ...LarkGroupMessageProcessorCreateInputSchema.parse(input),
         id: randomUUID(),
@@ -87,6 +91,8 @@ export class LarkGroupMessageProcessorStore {
       this.ensureLoaded();
       const index = this.payload.processors.findIndex((entry) => entry.id === id);
       if (index < 0) return null;
+      if (!hasLarkGroupProcessorBashCompatibleRules(input))
+        throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
       const current = this.payload.processors[index]!;
       const updated = LarkGroupMessageProcessorSchema.parse({
         ...LarkGroupMessageProcessorUpdateInputSchema.parse(input),

@@ -296,8 +296,8 @@ export function LarkGroupMessageProcessorPromptHelp({
       {processingType === "bash" ? (
         <>
           <Text style={settingsStyles.rowHint}>
-            Bash 处理仅支持可直接执行的匹配规则。AI 消息规则、问题语义规则和 AI
-            群分类须改为正则、Python 或明确的群范围后才能保存。
+            Bash 支持 AI 消息规则和 AI 群分类。配置 Agent 后先判断黑白名单，通过后执行脚本；
+            判断失败时任务失败，可重试。仅使用正则或 Python 规则时不创建 Agent。
           </Text>
           <Text style={settingsStyles.rowHint}>
             占位符不要额外包裹单引号或双引号，也不要用于命令名；宿主将其替换为完整的 Bash

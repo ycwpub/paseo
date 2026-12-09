@@ -58,6 +58,7 @@ const runtime = vi.hoisted(() => ({
   archiveSupported: true,
   promptSettingsSupported: true,
   taskListScopeSupported: true,
+  bashAgentSupported: true,
 }));
 
 const entries: ProviderSnapshotEntry[] = [
@@ -168,6 +169,7 @@ vi.mock("@/runtime/host-features", () => ({
     if (feature === "larkPromptSettings") return runtime.promptSettingsSupported;
     if (feature === "larkTaskListScope") return runtime.taskListScopeSupported;
     if (feature === "projectAutoArchive") return runtime.archiveSupported;
+    if (feature === "larkGroupMessageProcessorBashAgent") return runtime.bashAgentSupported;
     return true;
   },
 }));
@@ -315,6 +317,81 @@ afterEach(() => {
   runtime.archiveSupported = true;
   runtime.promptSettingsSupported = true;
   runtime.taskListScopeSupported = true;
+  runtime.bashAgentSupported = true;
+});
+
+test("Bash editor saves and reopens Agent parameters and AI rules together", async () => {
+  await page.viewport(1100, 1400);
+  mount("group", {
+    ...group,
+    processingType: "bash",
+    bashScript: "true",
+    messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+    target: { ...group.target, modeId: "read-only", thinkingOptionId: "high" },
+  });
+  await expect
+    .element(page.getByRole("textbox", { name: "Bash 脚本", exact: true }))
+    .toHaveValue("true");
+  await expect
+    .element(page.getByRole("button", { name: "模型提供方 (Codex)", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "权限级别 (只读)", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "智能等级 (高)", exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: /助手或团队/ })).toBeVisible();
+  await page.getByRole("button", { name: "权限级别 (只读)", exact: true }).click();
+  await page.getByRole("button", { name: "完全访问", exact: true }).click();
+  await save();
+  expect(payload()).toMatchObject({
+    processingType: "bash",
+    messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+    target: { provider: "codex", model: "gpt", modeId: "full-access", thinkingOptionId: "high" },
+  });
+  mount("group", { ...group, ...(payload() as object) });
+  await expect
+    .element(page.getByRole("button", { name: "权限级别 (完全访问)", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "智能等级 (高)", exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "处理类型 (Bash处理)", exact: true }).click();
+  await page.getByRole("button", { name: "AI处理", exact: true }).click();
+  await expect
+    .element(page.getByRole("textbox", { name: "回答提示词", exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "处理类型 (AI处理)", exact: true }).click();
+  await page.getByRole("button", { name: "Bash处理", exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: "权限级别 (完全访问)", exact: true }))
+    .toBeVisible();
+  await page.screenshot({
+    path: "/Users/bytedance/paseo/artifacts/lark-bash-rule-agent-20261209/bash-agent-settings.png",
+    fullPage: true,
+  });
+  await page.viewport(1100, 1000);
+});
+
+test("old host blocks Bash semantic rules without discarding Agent inputs", async () => {
+  await page.viewport(1100, 1400);
+  runtime.bashAgentSupported = false;
+  mount("group", {
+    ...group,
+    processingType: "bash",
+    bashScript: "true",
+    messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+  });
+  await page.getByRole("button", { name: "保存修改", exact: true }).click();
+  await expect
+    .element(page.getByText("更新宿主后可使用 Bash 的 AI 黑白名单", { exact: true }))
+    .toBeVisible();
+  expect(runtime.update).not.toHaveBeenCalled();
+  await expect
+    .element(page.getByRole("button", { name: "模型提供方 (Codex)", exact: true }))
+    .toBeVisible();
+  await page.viewport(1100, 1000);
 });
 
 test.each(["group", "substitute"] as const)(

@@ -18,20 +18,34 @@ import { useToolCatalog } from "./use-tool-catalog";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildScriptToolSettingsRoute } from "@/utils/host-feature-routes";
+import type { ScriptToolGateway } from "./script-tool-form-model";
+import { useScriptToolDeletion } from "./use-script-tool-deletion";
 
 function ToolCatalogRow({
   tool,
   onEdit,
   disabled,
+  serverId,
+  gateway,
 }: {
   tool: CliToolDescriptor;
   onEdit?: (id: string) => void;
   disabled: boolean;
+  serverId: string;
+  gateway: ScriptToolGateway | null;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const deletion = useScriptToolDeletion({
+    serverId,
+    id: tool.id,
+    gateway,
+    enabled: Boolean(onEdit) && !disabled,
+  });
+  const { deleteTool } = deletion;
+  const handleDelete = useCallback(() => void deleteTool(), [deleteTool]);
   const editTool = useCallback(() => onEdit?.(tool.id), [onEdit, tool.id]);
   const copyCommand = useCallback(async () => {
     setCopying(true);
@@ -61,17 +75,34 @@ function ToolCatalogRow({
           <StatusBadge label={t(`settings.host.tools.sources.${tool.source}`)} />
           {tool.type ? <StatusBadge label={tool.type === "bash" ? "Bash" : "Python"} /> : null}
           {onEdit ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={disabled}
-              onPress={editTool}
-              accessibilityLabel={t("settings.host.tools.script.editTool", { name: tool.name })}
-            >
-              {t("settings.host.tools.script.edit")}
-            </Button>
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled || deletion.pending}
+                onPress={editTool}
+                accessibilityLabel={t("settings.host.tools.script.editTool", { name: tool.name })}
+              >
+                {t("settings.host.tools.script.edit")}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={disabled || deletion.pending}
+                loading={deletion.pending}
+                onPress={handleDelete}
+                accessibilityLabel={t("settings.host.tools.script.deleteTool", { name: tool.name })}
+              >
+                {t("settings.host.tools.script.delete")}
+              </Button>
+            </>
           ) : null}
         </View>
+        {deletion.error ? (
+          <Text accessibilityRole="alert" style={settingsStyles.rowError}>
+            {deletion.error}
+          </Text>
+        ) : null}
         <View style={styles.row}>
           <View style={styles.detail}>
             <Text style={settingsStyles.rowHint}>{t("settings.host.tools.command")}</Text>
@@ -232,6 +263,8 @@ function ToolCatalogContent({
               <ToolCatalogRow
                 key={`${tool.id}:${tool.command}`}
                 tool={tool}
+                serverId={serverId}
+                gateway={client}
                 disabled={!connected}
                 onEdit={supported && tool.source === "custom" && tool.type ? editTool : undefined}
               />

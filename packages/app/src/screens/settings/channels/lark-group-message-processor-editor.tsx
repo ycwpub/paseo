@@ -142,6 +142,22 @@ function ProcessorSwitchRow({
   );
 }
 
+function BashRuleAgentHelp({
+  processingType,
+  supported,
+}: {
+  processingType: ProcessorForm["processingType"];
+  supported: boolean;
+}) {
+  if (processingType !== "bash") return null;
+  return (
+    <Text style={settingsStyles.rowHint}>
+      Agent 参数用于 AI 黑白名单判断，通过后执行 Bash。仅使用正则或 Python 规则时可不配置模型。
+      {!supported ? "更新宿主后可使用 Bash 的 AI 黑白名单。" : ""}
+    </Text>
+  );
+}
+
 export function LarkGroupMessageProcessorEditor({
   serverId,
   bots,
@@ -166,6 +182,7 @@ export function LarkGroupMessageProcessorEditor({
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
+  const supportsBashAgent = useHostFeature(serverId, "larkGroupMessageProcessorBashAgent");
   const teams = useTeams(serverId, { enabled: supportsTeams });
   const providerSnapshot = useProvidersSnapshot(serverId);
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
@@ -324,7 +341,12 @@ export function LarkGroupMessageProcessorEditor({
         autoArchiveAgent: archive.value.enabled,
         autoArchiveDays: archive.value.days,
       };
-      const validated = validateProcessorForm(archiveForm, projectMode, supportsBash);
+      const validated = validateProcessorForm(
+        archiveForm,
+        projectMode,
+        supportsBash,
+        supportsBashAgent,
+      );
       const createdProject =
         projectMode === "create"
           ? await createLarkProjectBinding({
@@ -396,6 +418,7 @@ export function LarkGroupMessageProcessorEditor({
     supportsMessageRuleInput,
     supportsTaskListScope,
     supportsBash,
+    supportsBashAgent,
     upsertProject,
   ]);
   const savePressed = useCallback(() => void save(), [save]);
@@ -434,49 +457,46 @@ export function LarkGroupMessageProcessorEditor({
           onReplyPromptChange={updateReplyPrompt}
           onBashScriptChange={updateBashScript}
         />
-        {form.processingType === "ai" ? (
-          <>
-            <SelectField
-              label="模型提供方"
-              value={form.provider || null}
-              selectedDisplay={optionDisplay(providerOptions, form.provider || null)}
-              options={providerOptions}
-              onChange={updateProvider}
-              placeholder="选择模型提供方"
-              emptyText="暂无可用模型提供方"
-              searchable
-            />
-            <SelectField
-              label="模型（可选）"
-              value={form.model || null}
-              selectedDisplay={optionDisplay(modelOptions, form.model || null)}
-              options={modelOptions}
-              onChange={updateModel}
-              placeholder="选择模型"
-              emptyText="该提供方暂无模型"
-              disabled={!form.provider}
-              searchable
-            />
-            <LarkAgentSettingsFields
-              providerEntry={selectedProvider}
-              model={form.model || null}
-              modeId={form.modeId}
-              thinkingOptionId={form.thinkingOptionId}
-              onModeChange={updateModeId}
-              onThinkingChange={updateThinkingOptionId}
-            />
-            <SelectField
-              label="助手或团队"
-              value={form.targetSelection}
-              selectedDisplay={optionDisplay(targetOptions, form.targetSelection)}
-              options={targetOptions}
-              onChange={updateTargetSelection}
-              placeholder="选择助手或团队"
-              emptyText="暂无助手或团队"
-              searchable
-            />
-          </>
-        ) : null}
+        <BashRuleAgentHelp processingType={form.processingType} supported={supportsBashAgent} />
+        <SelectField
+          label="模型提供方"
+          value={form.provider || null}
+          selectedDisplay={optionDisplay(providerOptions, form.provider || null)}
+          options={providerOptions}
+          onChange={updateProvider}
+          placeholder="选择模型提供方"
+          emptyText="暂无可用模型提供方"
+          searchable
+        />
+        <SelectField
+          label="模型（可选）"
+          value={form.model || null}
+          selectedDisplay={optionDisplay(modelOptions, form.model || null)}
+          options={modelOptions}
+          onChange={updateModel}
+          placeholder="选择模型"
+          emptyText="该提供方暂无模型"
+          disabled={!form.provider}
+          searchable
+        />
+        <LarkAgentSettingsFields
+          providerEntry={selectedProvider}
+          model={form.model || null}
+          modeId={form.modeId}
+          thinkingOptionId={form.thinkingOptionId}
+          onModeChange={updateModeId}
+          onThinkingChange={updateThinkingOptionId}
+        />
+        <SelectField
+          label="助手或团队"
+          value={form.targetSelection}
+          selectedDisplay={optionDisplay(targetOptions, form.targetSelection)}
+          options={targetOptions}
+          onChange={updateTargetSelection}
+          placeholder="选择助手或团队"
+          emptyText="暂无助手或团队"
+          searchable
+        />
         <LarkProjectBindingFields
           mode={projectMode}
           cwd={form.cwd}

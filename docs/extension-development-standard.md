@@ -842,10 +842,15 @@ for platform support, settings, and limits.
 按最终退出码判定结果，空输出且退出码 0 仍成功；任务保存 stdout、stderr、退出码，
 不自动向群回复。执行限 60 秒、每个输出流限 1 MiB，结束与取消时回收所拥有的进程组。
 修改、停用、删除处理器、暂停/删除任务和服务停止均取消 Bash，准备与落盘步骤拒绝迟到结果。
-类型切换保留 AI/Bash 草稿；自定义提取变量为公共字段，Bash 隐藏模型、助手和提示词专有配置。
+类型切换保留 AI/Bash 草稿；自定义提取变量和 Agent 参数为公共字段，Bash 仅隐藏回答提示词专有配置。
+AI 黑白名单由所选模型、权限级别、智能等级、助手或团队判断，通过后才执行 Bash；
+静态白名单已命中的类别不再要求 AI 白名单，AI 黑名单仍判断。仅静态规则不创建 Agent。
+规则判断失败可重试，不匹配遵循任务列表展示范围；取消和落盘均受当前任务与配置门控保护。
+`larkGroupMessageProcessorBashAgent` 独立门控新判断能力，旧宿主提示升级。
 旧宿主通过 `larkGroupMessageProcessorBash` 能力门控提示升级并禁止 Bash 保存。
 独立执行器和任务生命周期位于 `lark-group-processor-bash.ts`、
-`lark-group-processor-bash-task.ts`；共享服务只接线，任务存储持久化结果并复核当前状态。
+`lark-group-processor-bash-task.ts`、`lark-group-processor-rule-agent.ts`；共享服务接线 Agent 创建、
+调用归属、取消及归档，任务存储持久化结果并复核当前状态。
 真实 Bash/任务文件、服务入口与 Chromium 定向验证见
 [群消息自动处理](product-extensions/lark-group-message-processors.md)。
 
@@ -950,13 +955,16 @@ model adherence.
 
 Custom Bash/Python tools extend the same Host `tools.json` registry. Settings → Host → Tools
 owns script creation, editing, deletion and saved-version test runs. The add/edit actions open
-separate detail routes; successful save/delete returns to the Host tools list and invalidates only
-that Host's catalog. Definitions include code,
+separate detail routes; successful save returns to the Host tools list. Deletion lives beside Edit
+on custom script list rows, requires confirmation and the inspected version, and keeps failures
+visible for retry. Save/delete invalidates only that Host's catalog, including delayed completion
+after leaving the page. Definitions include code,
 input/output JSON Schema and timeout. `paseo tool <id> --param value` uses the shared interpreter
 runner locally, while an explicit `--host` before the tool name uses Host inspect/run RPC.
 Tool-name suffix flags belong to the tool; built-in commands and argv registrations remain supported.
 Feature code lives in protocol `tools/custom-script-tools.ts`, server `tools/custom-script-tool-*`,
-and app `screens/settings/tools/script-tool-*`. Integration includes the four `cli_tools`
+and app `screens/settings/tools/script-tool-*` and `use-script-tool-deletion.ts`.
+Integration includes the four `cli_tools`
 inspect/save/delete/run operations, `customScriptTools`, DaemonClient methods, CLI dispatch
 and authorization (`daemon.read` for inspect; `daemon.manage` for mutations and execution).
 UI integration includes the `tools/index`, `tools/new`, `tools/edit/[toolId]` leaves, root stack

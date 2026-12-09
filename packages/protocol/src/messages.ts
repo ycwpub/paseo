@@ -5217,6 +5217,8 @@ export const ServerInfoStatusPayloadSchema = z
         larkGroupMessageProcessorBash: z.boolean().optional(),
         // COMPAT(projectAutoArchive): optional for app/daemon pairs predating timed Project archive.
         projectAutoArchive: z.boolean().optional(),
+        // COMPAT(larkGroupMessageProcessorBashAgent): added in v0.19.2, remove gate after 2027-12-09.
+        larkGroupMessageProcessorBashAgent: z.boolean().optional(),
         // COMPAT(larkTaskListScope): added in v0.19.2, remove gate after 2027-12-09.
         larkTaskListScope: z.boolean().optional(),
         // COMPAT(larkDirectory): added in v0.3.2, remove gate after 2027-02-19.

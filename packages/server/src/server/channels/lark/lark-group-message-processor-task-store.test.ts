@@ -37,6 +37,23 @@ afterEach(() => {
 });
 
 describe("LarkGroupMessageProcessorTaskStore raw message", () => {
+  it.each(["completed", "failed", "skipped"] as const)(
+    "keeps %s tasks terminal when cancellation arrives during Agent cleanup",
+    async (status) => {
+      const { home, store } = await setup();
+      const task = await store.enqueue({ ...input, processingType: "bash" }, now);
+      await store.markRunning(task.id, now, "bash");
+      await store.markCompleted(task.id, status, now);
+      expect(await store.pause([task.id], now, [task.id])).toEqual([]);
+      expect(store.get(task.id)?.status).toBe(status);
+      expect(
+        JSON.parse(
+          readFileSync(path.join(home, "channels/lark-group-processor-tasks.json"), "utf8"),
+        ).tasks[0].status,
+      ).toBe(status);
+    },
+  );
+
   it("preserves original card JSON on disk and across reload without replacing the text", async () => {
     const { home, store } = await setup();
     const task = await store.enqueue({ ...input, rawMessage }, now);

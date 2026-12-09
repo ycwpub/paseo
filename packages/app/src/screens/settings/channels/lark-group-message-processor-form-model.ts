@@ -11,8 +11,7 @@ import type {
 import {
   DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
   DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
-  LARK_GROUP_PROCESSOR_BASH_RULE_ERROR,
-  hasLarkGroupProcessorBashCompatibleRules,
+  larkGroupProcessorRequiresRuleAgent,
 } from "@getpaseo/protocol/messages";
 import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
@@ -230,6 +229,7 @@ export function validateProcessorForm(
   form: ProcessorForm,
   projectMode: LarkProjectBindingMode,
   supportsBash = true,
+  supportsBashAgent = true,
 ): {
   scan: LarkGroupMessageProcessorCreateInput["scan"];
   context: LarkGroupMessageProcessorCreateInput["context"];
@@ -241,10 +241,17 @@ export function validateProcessorForm(
   }
   validateProcessingFields(form);
   parseAutoArchiveDays(form.autoArchiveDays);
-  if (!hasLarkGroupProcessorBashCompatibleRules(form)) {
-    throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
+  if (
+    form.processingType === "bash" &&
+    larkGroupProcessorRequiresRuleAgent(form) &&
+    !supportsBashAgent
+  ) {
+    throw new Error("更新宿主后可使用 Bash 的 AI 黑白名单");
   }
-  if (form.processingType !== "bash" && !form.provider.trim()) {
+  if (
+    (form.processingType !== "bash" || larkGroupProcessorRequiresRuleAgent(form)) &&
+    !form.provider.trim()
+  ) {
     throw new Error("请选择模型提供方");
   }
   if (projectMode === "existing" && !form.cwd.trim()) {
@@ -282,8 +289,8 @@ export function buildProcessorInput(input: {
   archiveEdited?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   validateProcessingFields(input.form);
-  if (!hasLarkGroupProcessorBashCompatibleRules(input.form)) {
-    throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
+  if (larkGroupProcessorRequiresRuleAgent(input.form) && !input.form.provider.trim()) {
+    throw new Error("请选择模型提供方");
   }
   return {
     name: input.form.name.trim(),

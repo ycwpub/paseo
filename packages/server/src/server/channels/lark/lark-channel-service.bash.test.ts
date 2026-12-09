@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { describe, expect, test } from "vitest";
-import type { AgentManager } from "../../agent/agent-manager.js";
-import type { AgentStorage } from "../../agent/agent-storage.js";
+import { AgentManager } from "../../agent/agent-manager.js";
+import { AgentStorage } from "../../agent/agent-storage.js";
+import { CodexAppServerAgentClient } from "../../agent/providers/codex-app-server-agent.js";
 import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
@@ -19,8 +20,22 @@ import type {
   LarkGroupMessageProcessor,
   LarkGroupMessageProcessorTask,
 } from "@getpaseo/protocol/messages";
+import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
+import { ProjectAutoArchiveSettings } from "../../project/project-auto-archive.js";
+import { createProjectAutoArchive } from "../../project/project-auto-archive-service.js";
 
-async function fixture(script: string, managed = false) {
+async function fixture(
+  script: string,
+  managed = false,
+  admission?: {
+    run: (prompt: string) => Promise<{ finalText: string; canceled?: boolean }>;
+    cancel?: () => void;
+    manager?: AgentManager;
+    storage?: AgentStorage;
+    create?: BoundCreateAgentCommand;
+    sharedProjectArchive?: boolean;
+  },
+) {
   const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "lark-service-bash-")));
   const logger = pino({ level: "silent" });
   const projects = new FileBackedProjectRegistry(path.join(home, "projects/projects.json"), logger);
@@ -36,6 +51,10 @@ async function fixture(script: string, managed = false) {
         timestamp: new Date().toISOString(),
       });
   const store = await LarkChannelStore.open({ paseoHome: home, logger });
+  const projectArchiveSettings = admission?.sharedProjectArchive
+    ? new ProjectAutoArchiveSettings({ paseoHome: home, projects })
+    : undefined;
+  let projectArchiveService: ReturnType<typeof createProjectAutoArchive> | undefined;
   const bot = await store.configure({
     name: "Bash bot",
     appId: "cli_test",
@@ -46,6 +65,7 @@ async function fixture(script: string, managed = false) {
   const messages = new Map<string, unknown>();
   const sent: string[] = [];
   let agentCreations = 0;
+  const agentInputs: Parameters<BoundCreateAgentCommand>[0][] = [];
   const adapter: LarkChannelClientAdapter = {
     testConnection: async () => ({ openId: "ou_bot", appId: "cli_test" }),
     startEvents: async () => ({ close() {} }),
@@ -72,21 +92,50 @@ async function fixture(script: string, managed = false) {
     store,
     adapter,
     logger,
-    agentManager: {
-      subscribe: () => () => {},
-      getAgent: () => null,
-      getPendingPermissions: () => [],
-    } as unknown as AgentManager,
-    agentStorage: {} as AgentStorage,
+    agentManager:
+      admission?.manager ??
+      ({
+        subscribe: () => () => {},
+        getAgent: () => null,
+        getPendingPermissions: () => [],
+        runAgent: async (_id: string, prompt: string) => admission?.run(prompt),
+        cancelAgentRun: async () => {
+          admission?.cancel?.();
+        },
+      } as unknown as AgentManager),
+    agentStorage: admission?.storage ?? ({} as AgentStorage),
     agentMessages: createAgentMessageDeliveryStub(),
-    createAgent: async () => {
+    createAgent: async (input) => {
       agentCreations++;
+      agentInputs.push(input);
+      if (admission?.create) return await admission.create(input);
+      if (admission)
+        return {
+          snapshot: { id: `filter-${agentCreations}`, workspaceId: null },
+        } as Awaited<ReturnType<BoundCreateAgentCommand>>;
       throw new Error("Bash must not create Agent");
     },
     assistantStore: { initialize: async () => {}, get: () => null } as unknown as AssistantStore,
     teamStore: { initialize: async () => {}, get: () => null } as unknown as TeamStore,
     host: { emitStatusChanged() {} },
+    projectArchiveSettings,
+    requestProjectArchiveSweep: () => projectArchiveService?.requestSweep(),
   });
+  if (projectArchiveSettings && admission?.storage && admission.manager) {
+    const { storage, manager } = admission;
+    projectArchiveService = createProjectAutoArchive({
+      records: async () => {
+        await storage.flush();
+        return storage.listActive();
+      },
+      projectFor: async () => project.projectId,
+      readPolicy: (id) => projectArchiveSettings.read(id),
+      isProtected: (id) => service.isProjectAutoArchiveProtected(id),
+      archive: (record, revalidate) => manager.archiveAgentIfUnchanged(record, revalidate),
+      logger,
+    });
+    projectArchiveService.start();
+  }
   const processor = await service.createGroupMessageProcessor({
     name: "Bash",
     botId: bot.id,
@@ -135,6 +184,7 @@ async function fixture(script: string, managed = false) {
   const taskForMessage = (id: string) => tasks().find((task) => task.messageId === id);
   const taskForId = (id: string) => tasks().find((task) => task.id === id);
   const close = async () => {
+    await projectArchiveService?.close();
     await service.stop();
     await rm(home, { recursive: true, force: true });
   };
@@ -150,10 +200,272 @@ async function fixture(script: string, managed = false) {
     close,
     sent,
     agentCreations: () => agentCreations,
+    agentInputs,
   };
 }
 
 describe("Bash group processor service", () => {
+  test.runIf(process.env.PASEO_REAL_BASH_RULE_AGENT === "1")(
+    "real Codex whitelist and blacklist verdicts gate physical Bash output",
+    async () => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "lark-real-rule-agent-"));
+      const logger = pino({ level: "silent" });
+      const storage = new AgentStorage(path.join(root, "agents"), logger);
+      const manager = new AgentManager({
+        clients: { codex: new CodexAppServerAgentClient(logger) },
+        registry: storage,
+        logger,
+      });
+      const agentIds: string[] = [];
+      const create: BoundCreateAgentCommand = async (input) => {
+        if (input.kind !== "mcp") throw new Error("Unexpected Agent creation");
+        const snapshot = await manager.createAgent(
+          {
+            provider: input.provider!,
+            ...input.config,
+            cwd: input.cwd!,
+          },
+          undefined,
+          {
+            workspaceId: "rule-validation",
+            labels: input.labels,
+            background: input.background,
+          },
+        );
+        agentIds.push(snapshot.id);
+        return { snapshot } as Awaited<ReturnType<BoundCreateAgentCommand>>;
+      };
+      const h = await fixture("printf real-agent-approved > executed", false, {
+        manager,
+        storage,
+        create,
+        sharedProjectArchive: true,
+        run: async () => {
+          throw new Error("Must use real manager");
+        },
+      });
+      try {
+        await h.service.updateGroupMessageProcessor(h.processor.id, {
+          ...h.processor,
+          taskListScope: "group_whitelist",
+          target: { ...h.processor.target, provider: "codex", modeId: "read-only" },
+          messageAllowlist: [
+            {
+              id: "a",
+              type: "ai",
+              description: "正文是英文问候 hello，即使后面有其他字面字符也通过",
+            },
+          ],
+          autoArchiveAgent: true,
+          autoArchiveDays: 0,
+        });
+        await h.send("real-allow");
+        await expect
+          .poll(() => h.taskForMessage("real-allow")?.status, { timeout: 90_000 })
+          .toBe("completed");
+        expect(await readFile(path.join(h.home, "executed"), "utf8")).toBe("real-agent-approved");
+        await expect
+          .poll(async () => Boolean((await storage.get(agentIds[0]!))?.archivedAt))
+          .toBe(true);
+        await storage.flush();
+        expect(
+          (await new AgentStorage(path.join(root, "agents"), logger).get(agentIds[0]!))?.archivedAt,
+        ).toBeTruthy();
+        await rm(path.join(h.home, "executed"));
+        const current = h.service.listGroupMessageProcessors()[0]!;
+        await h.service.updateGroupMessageProcessor(h.processor.id, {
+          ...current,
+          autoArchiveAgent: false,
+          messageDenylist: [
+            {
+              id: "d",
+              type: "ai",
+              description: "正文提及 hello 问候，即使白名单允许 hello 也应拒绝",
+            },
+          ],
+        });
+        await h.send("real-deny");
+        await expect
+          .poll(() => h.taskForMessage("real-deny")?.status, { timeout: 90_000 })
+          .toBe("skipped");
+        await expect(readFile(path.join(h.home, "executed"))).rejects.toThrow();
+        const disk = JSON.parse(
+          await readFile(path.join(h.home, "channels/lark-group-processor-tasks.json"), "utf8"),
+        );
+        expect(disk.tasks.map((task: LarkGroupMessageProcessorTask) => task.status).sort()).toEqual(
+          ["completed", "skipped"],
+        );
+        expect(agentIds).toHaveLength(2);
+        expect((await storage.get(agentIds[1]!))?.archivedAt).toBeFalsy();
+        await storage.flush();
+        expect(
+          (await new AgentStorage(path.join(root, "agents"), logger).get(agentIds[1]!))?.archivedAt,
+        ).toBeFalsy();
+        expect(h.sent).toEqual([]);
+      } finally {
+        await h.close();
+        for (const id of agentIds) await manager.closeAgent(id).catch(() => undefined);
+        await manager.flush();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+    180_000,
+  );
+
+  test.each([
+    ['{"proceed":true}', "completed"],
+    ['{"proceed":false}', "skipped"],
+    ["无法判断", "failed"],
+    ['{"proceed":"true"}', "failed"],
+    ['{"proceed":true} trailing', "failed"],
+  ] as const)("Agent verdict %s gates real Bash and persists %s", async (finalText, status) => {
+    let seenPrompt = "";
+    const h = await fixture("printf executed > executed", false, {
+      run: async (prompt) => {
+        seenPrompt = prompt;
+        return { finalText };
+      },
+    });
+    try {
+      await h.service.updateGroupMessageProcessor(h.processor.id, {
+        ...h.processor,
+        taskListScope: "group_whitelist",
+        target: {
+          ...h.processor.target,
+          provider: "codex",
+          model: "model",
+          modeId: "safe",
+          thinkingOptionId: "high",
+        },
+        messageAllowlist: [{ id: "a", type: "ai", description: "工作问题" }],
+        messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+        autoArchiveAgent: false,
+      });
+      await h.send("semantic");
+      await expect.poll(() => h.taskForMessage("semantic")?.status).toBe(status);
+      expect(seenPrompt).toContain("工作问题");
+      expect(seenPrompt).toContain("私人问题");
+      expect(seenPrompt).toContain("hello ' $HOME");
+      expect(h.agentInputs[0]).toMatchObject({
+        provider: "codex",
+        config: { model: "model", modeId: "safe", thinkingOptionId: "high" },
+      });
+      if (status === "completed") {
+        expect(await readFile(path.join(h.home, "executed"), "utf8")).toBe("executed");
+      } else {
+        await expect(readFile(path.join(h.home, "executed"))).rejects.toThrow();
+      }
+      const disk = JSON.parse(
+        await readFile(path.join(h.home, "channels/lark-group-processor-tasks.json"), "utf8"),
+      );
+      expect(disk.tasks[0].status).toBe(status);
+      expect(h.sent).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("semantic scan failures retry through the Agent and retain configuration on disk", async () => {
+    let fail = true;
+    let calls = 0;
+    const h = await fixture("printf allowed > executed", false, {
+      run: async () => {
+        calls++;
+        if (fail) throw new Error("Provider unavailable");
+        return { finalText: '{"proceed":true}' };
+      },
+    });
+    try {
+      const processor = await h.service.updateGroupMessageProcessor(h.processor.id, {
+        ...h.processor,
+        target: {
+          ...h.processor.target,
+          provider: "codex",
+          modeId: "read-only",
+          thinkingOptionId: "high",
+        },
+        messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+        autoArchiveAgent: false,
+      });
+      const config = JSON.parse(
+        await readFile(path.join(h.home, "channels/lark-group-processors.json"), "utf8"),
+      );
+      expect(config.processors[0]).toMatchObject({
+        processingType: "bash",
+        target: { provider: "codex", modeId: "read-only", thinkingOptionId: "high" },
+        messageDenylist: processor.messageDenylist,
+      });
+      await h.send("scan-source");
+      await expect.poll(() => h.taskForMessage("scan-source")?.status).toBe("failed");
+      const raw = h.messages.get("scan-source") as Record<string, unknown>;
+      h.messages.set("scan-semantic", { ...raw, message_id: "scan-semantic" });
+      await h.service.scanGroupMessageProcessorTasksNow(h.processor.id);
+      await expect.poll(() => h.taskForMessage("scan-semantic")?.status).toBe("failed");
+      const task = h.taskForMessage("scan-semantic")!;
+      expect(task).toMatchObject({
+        source: "scan",
+        failureStage: "processing",
+        error: "Provider unavailable",
+      });
+      await expect(readFile(path.join(h.home, "executed"))).rejects.toThrow();
+      fail = false;
+      await h.service.retryGroupMessageProcessorTasks(h.processor.id, [task.id]);
+      await expect.poll(() => h.taskForId(task.id)?.status).toBe("completed");
+      expect(await readFile(path.join(h.home, "executed"), "utf8")).toBe("allowed");
+      expect(calls).toBe(3);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test.each(["pause", "delete-task", "disable", "edit", "delete-processor", "stop"] as const)(
+    "cancels the filter Agent on %s and never executes Bash after a late verdict",
+    async (action) => {
+      let finish!: (result: { finalText: string }) => void;
+      let cancelled = false;
+      const h = await fixture("printf forbidden > executed", false, {
+        run: () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        cancel: () => {
+          cancelled = true;
+        },
+      });
+      try {
+        const processor = await h.service.updateGroupMessageProcessor(h.processor.id, {
+          ...h.processor,
+          target: { ...h.processor.target, provider: "codex" },
+          messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+          autoArchiveAgent: false,
+        });
+        await h.send("cancel-filter");
+        await expect.poll(() => typeof finish).toBe("function");
+        const task = h.tasks()[0]!;
+        if (action === "pause")
+          await h.service.pauseGroupMessageProcessorTasks(processor.id, [task.id]);
+        if (action === "delete-task")
+          await h.service.deleteGroupMessageProcessorTasks(processor.id, [task.id]);
+        if (action === "disable")
+          await h.service.setGroupMessageProcessorEnabled(processor.id, false);
+        if (action === "edit")
+          await h.service.updateGroupMessageProcessor(processor.id, {
+            ...processor,
+            bashScript: "true",
+          });
+        if (action === "delete-processor")
+          await h.service.deleteGroupMessageProcessor(processor.id);
+        if (action === "stop") await h.service.stop();
+        expect(cancelled).toBe(true);
+        finish({ finalText: '{"proceed":true}' });
+        expect(h.tasks()[0]?.status).toBe(action === "delete-task" ? undefined : "paused");
+        await expect(readFile(path.join(h.home, "executed"))).rejects.toThrow();
+      } finally {
+        await h.close();
+      }
+    },
+  );
+
   test("listener, scan and retry execute Bash and persist real results without Agent or replies", async () => {
     const h = await fixture("message={{message_text}}\nprintf '%s' \"$message\"\npwd");
     try {

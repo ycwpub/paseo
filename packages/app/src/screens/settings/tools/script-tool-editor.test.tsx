@@ -88,17 +88,14 @@ it("keeps edits on the page when save fails", async () => {
   expect(onSaved).not.toHaveBeenCalled();
 });
 
-it("deletes only after confirmation, refreshes and returns using the inspected version", async () => {
+it("keeps deletion on the tools list and only shows cancel and save in the editor", async () => {
   const onClose = vi.fn();
   const onSaved = vi.fn(async () => {});
   render(<ScriptToolEditor serverId="host-a" id="summary" onSaved={onSaved} onClose={onClose} />);
   await screen.findByTestId("script-tool-code");
-  confirm.mockResolvedValueOnce(false);
-  fireEvent.click(screen.getByRole("button", { name: "Delete tool" }));
-  await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  expect(screen.queryByRole("button", { name: "Delete tool" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+  expect(confirm).not.toHaveBeenCalled();
   expect(runtime.client.deleteCliTool).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Delete tool" }));
-  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(runtime.client.deleteCliTool).toHaveBeenCalledWith("summary", "v1");
-  expect(onSaved).toHaveBeenCalledOnce();
 });

@@ -163,6 +163,54 @@ describe("LarkSubstitutePrivatePoller", () => {
     });
   }
 
+  test("carries the prepared task ID through a relay failure", async () => {
+    const h = await relayHarness();
+    h.adapter.createSubstituteRelayChat.mockRejectedValue(new Error("HTTP 503"));
+    const onScanFailure = vi.fn();
+    const poller = await LarkSubstitutePrivatePoller.open({ ...h.options, onScanFailure });
+    await poller.runMode(mode());
+    expect(onScanFailure).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: "task-1",
+        stage: "reply",
+        error: "HTTP 503",
+      }),
+    );
+  });
+
+  test("checks user authorization before starting an Agent on manual retry", async () => {
+    const h = await relayHarness();
+    vi.mocked(h.options.userOAuthService.getValidUserAccessToken).mockRejectedValue(
+      new Error("missing im:chat:create_by_user"),
+    );
+    await expect(
+      h.poller.retryTask(mode(), {
+        id: "retry-1",
+        modeId: "mode-1",
+        modeName: "工作替身",
+        botId: "bot-1",
+        source: "private_scan",
+        chatId: "oc_private",
+        chatName: "咨询用户",
+        messageId: "om_cache",
+        senderOpenId: "ou_peer",
+        senderName: "咨询用户",
+        content: "问题",
+        status: "running",
+        scheduledAt: null,
+        startedAt: null,
+        completedAt: null,
+        agentId: null,
+        error: null,
+        failureStage: null,
+        createdAt: new Date(now).toISOString(),
+        updatedAt: new Date(now).toISOString(),
+      }),
+    ).rejects.toThrow(/im:chat:create_by_user/u);
+    expect(h.options.prepareReply).not.toHaveBeenCalled();
+    expect(h.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
+  });
+
   async function imageHarness() {
     const h = await relayHarness();
     const imagePath = path.join(paseoHome, "private-image.png");
@@ -1203,6 +1251,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     expect(onScanFailure).toHaveBeenCalledWith({
       mode: expect.objectContaining({ id: "mode-1", botId: "bot-1" }),
       event: expect.objectContaining({ messageId: "om_chat_permission" }),
+      taskId: "task-1",
       stage: "reply",
       error: expect.stringContaining(
         "飞书用户 OAuth 缺少 im:chat:create_by_user 权限，无法创建替身私聊转发群",

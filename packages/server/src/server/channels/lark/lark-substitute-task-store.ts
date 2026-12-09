@@ -53,6 +53,7 @@ export interface EnqueueLarkSubstituteTaskInput {
 }
 
 export interface RecordLarkSubstituteTaskFailureInput {
+  taskId?: string;
   modeId: string;
   modeName: string;
   botId: string;
@@ -185,6 +186,7 @@ export class LarkSubstituteTaskStore {
         if (recorded.recordingOnly) await this.markRejected(recorded.id, now, skipReason, true);
         return this.get(recorded.id)!;
       }
+      if (recorded && !recorded.recordingOnly) return cloneTask(recorded);
       const existingIndex = this.payload.tasks.findIndex(
         (task) =>
           task.modeId === input.modeId &&
@@ -243,8 +245,13 @@ export class LarkSubstituteTaskStore {
     });
   }
 
-  async markRunning(taskId: string, now: string): Promise<LarkSubstituteTask | null> {
+  async markRunning(
+    taskId: string,
+    now: string,
+    options?: { onlyIfPending: boolean },
+  ): Promise<LarkSubstituteTask | null> {
     return await this.operations.run(async () => {
+      if (options?.onlyIfPending && this.get(taskId)?.status !== "pending") return null;
       return await this.updateStatus(taskId, "running", now, {
         startedAt: now,
         completedAt: null,
@@ -334,21 +341,7 @@ export class LarkSubstituteTaskStore {
       const chatId = input.chatId?.trim() || `${input.source}:${input.modeId}`;
       const messageId =
         input.messageId?.trim() || `${input.source}-failure:${input.stage}:${chatId}`;
-      const messageTask = input.messageId
-        ? this.payload.tasks.find(
-            (task) => task.modeId === input.modeId && task.messageId === messageId,
-          )
-        : null;
-      const existing =
-        messageTask ??
-        this.payload.tasks.find(
-          (task) =>
-            task.modeId === input.modeId &&
-            task.source === input.source &&
-            task.chatId === chatId &&
-            task.failureStage === input.stage &&
-            task.status === "failed",
-        );
+      const existing = this.findFailureTask(input, chatId, messageId);
       if (existing) {
         const updated = await this.update(existing.id, {
           modeName: input.modeName,
@@ -399,6 +392,43 @@ export class LarkSubstituteTaskStore {
       await this.persistTasks([...this.payload.tasks, task]);
       return cloneTask(task);
     });
+  }
+
+  private findFailureTask(
+    input: RecordLarkSubstituteTaskFailureInput,
+    chatId: string,
+    messageId: string,
+  ): LarkSubstituteTask | undefined {
+    if (input.taskId) {
+      const ownedTask = this.payload.tasks.find((task) => task.id === input.taskId);
+      if (
+        !ownedTask ||
+        ownedTask.modeId !== input.modeId ||
+        ownedTask.botId !== input.botId ||
+        ownedTask.source !== input.source ||
+        ownedTask.messageId !== messageId ||
+        ownedTask.chatId !== chatId
+      ) {
+        throw new Error("替身失败任务与源消息身份不匹配");
+      }
+      return ownedTask;
+    }
+    const messageTask = input.messageId
+      ? this.payload.tasks.find(
+          (task) => task.modeId === input.modeId && task.messageId === messageId,
+        )
+      : undefined;
+    return (
+      messageTask ??
+      this.payload.tasks.find(
+        (task) =>
+          task.modeId === input.modeId &&
+          task.source === input.source &&
+          task.chatId === chatId &&
+          task.failureStage === input.stage &&
+          task.status === "failed",
+      )
+    );
   }
 
   async recordPrivateScanFailure(

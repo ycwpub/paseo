@@ -102,6 +102,7 @@ interface LarkSubstitutePrivatePollerOptions {
   deliverReply: (input: LarkPrivateSubstituteReplyDeliveryInput) => Promise<void>;
   onScanFailure?: (input: {
     mode: LarkSubstituteMode;
+    taskId?: string;
     event?: NormalizedLarkMessageEvent;
     stage: LarkSubstituteTaskFailureStage;
     error: string;
@@ -109,10 +110,11 @@ interface LarkSubstitutePrivatePollerOptions {
   now?: () => Date;
 }
 
-class LarkPrivateSubstituteStageError extends Error {
+export class LarkPrivateSubstituteStageError extends Error {
   constructor(
     readonly stage: Extract<LarkSubstituteTaskFailureStage, "processing" | "reply">,
     cause: unknown,
+    readonly taskId?: string,
   ) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
   }
@@ -536,7 +538,13 @@ export class LarkSubstitutePrivatePoller {
           "Failed to process scanned Lark private message for substitute mode",
         );
         const stage = error instanceof LarkPrivateSubstituteStageError ? error.stage : "processing";
-        await this.reportScanFailure(mode, failure, candidate.latest, stage);
+        await this.reportScanFailure(
+          mode,
+          failure,
+          candidate.latest,
+          stage,
+          error instanceof LarkPrivateSubstituteStageError ? error.taskId : undefined,
+        );
       }
     }
     return nextEligibleAt;
@@ -547,9 +555,16 @@ export class LarkSubstitutePrivatePoller {
     error: string,
     event?: NormalizedLarkMessageEvent,
     stage: LarkSubstituteTaskFailureStage = "private_scan",
+    taskId?: string,
   ): Promise<void> {
     try {
-      await this.options.onScanFailure?.({ mode, event, stage, error });
+      await this.options.onScanFailure?.({
+        mode,
+        event,
+        stage,
+        error,
+        ...(taskId ? { taskId } : {}),
+      });
     } catch (recordError) {
       this.options.logger.warn(
         { err: recordError, modeId: mode.id, botId: mode.botId },
@@ -607,6 +622,12 @@ export class LarkSubstitutePrivatePoller {
     const requireIdentity = () =>
       this.assertCurrentIdentity(config, mode.botId, authorizedUserOpenId, matchedMode);
     let prepared: LarkPrivateSubstituteReplyPreparation;
+    if (taskId) {
+      // Manual retries bypass scanning, so validate the same user grant before Agent work.
+      requireIdentity();
+      await this.options.userOAuthService.getValidUserAccessToken(config.appId);
+      requireIdentity();
+    }
     try {
       requireIdentity();
       prepared = await this.options.prepareReply({
@@ -628,7 +649,8 @@ export class LarkSubstitutePrivatePoller {
         }),
       });
     } catch (error) {
-      throw new LarkPrivateSubstituteStageError("processing", error);
+      if (error instanceof LarkPrivateSubstituteStageError) throw error;
+      throw new LarkPrivateSubstituteStageError("processing", error, taskId);
     }
     if (prepared.kind === "skip") return;
 
@@ -711,7 +733,7 @@ export class LarkSubstitutePrivatePoller {
       });
       await this.store.markForwardingDelivered(identity);
     } catch (error) {
-      throw new LarkPrivateSubstituteStageError("reply", error);
+      throw new LarkPrivateSubstituteStageError("reply", error, prepared.taskId);
     }
   }
 

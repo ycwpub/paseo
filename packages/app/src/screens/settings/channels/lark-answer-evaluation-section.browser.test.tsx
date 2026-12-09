@@ -147,7 +147,7 @@ test("keeps only the count and entry on overview, opens every record and returns
   await expect.element(page.getByTestId("evaluation-detail")).toBeVisible();
   const detail = container?.textContent ?? "";
   for (const record of records) {
-    expect(detail).toContain(`Chat ${record.source.chatId}`);
+    expect(detail).toContain(`会话 ${record.source.chatId}`);
     expect(detail).toContain(`Agent ${record.agentId}`);
     if (record.reason) expect(detail).toContain(record.reason);
     if (record.comment) expect(detail).toContain(record.comment);
@@ -163,7 +163,7 @@ test("retains ratings, reasons, comments and refreshes through replica invalidat
   runtime.listLarkAnswerEvaluations.mockResolvedValue({ evaluations: [fixture], error: null });
   mount(<NavigationHarness />);
   await page.getByRole("button", { name: "查看评价", exact: true }).click();
-  await expect.element(page.getByText("好评", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("好评", { exact: true }).last()).toBeVisible();
   await expect.element(page.getByText("原因： 问题已解决", { exact: true })).toBeVisible();
   await expect.element(page.getByText("补充： 步骤清楚", { exact: true })).toBeVisible();
   const query = queryClient.getQueryCache().find({
@@ -180,9 +180,88 @@ test("retains ratings, reasons, comments and refreshes through replica invalidat
   await queryClient.invalidateQueries({
     queryKey: larkAnswerEvaluationsQueryKey("evaluation-host"),
   });
-  await expect.element(page.getByText("差评", { exact: true })).toBeVisible();
+  await expect
+    .element(
+      page.getByTestId("evaluation-record-evaluation-carrier").getByText("差评", { exact: true }),
+    )
+    .toBeVisible();
   await expect.element(page.getByText("补充： 还需要补充", { exact: true })).toBeVisible();
-  await expect.element(page.getByText("好评", { exact: true })).not.toBeInTheDocument();
+  await expect
+    .element(
+      page.getByTestId("evaluation-record-evaluation-carrier").getByText("好评", { exact: true }),
+    )
+    .not.toBeInTheDocument();
+});
+
+test("refreshes feedback while the detail page stays open without a push event", async () => {
+  runtime.listLarkAnswerEvaluations.mockResolvedValue({ evaluations: [fixture], error: null });
+  mount(<LarkAnswerEvaluationSection serverId="evaluation-host" />);
+  await expect
+    .element(
+      page.getByTestId("evaluation-record-evaluation-carrier").getByText("好评", { exact: true }),
+    )
+    .toBeVisible();
+  runtime.listLarkAnswerEvaluations.mockResolvedValue({
+    evaluations: [{ ...fixture, rating: "negative", comment: "自动刷新后的反馈" }],
+    error: null,
+  });
+  await vi.waitFor(
+    () => {
+      expect(runtime.listLarkAnswerEvaluations).toHaveBeenCalledTimes(2);
+    },
+    { timeout: 20_000, interval: 100 },
+  );
+  await expect.element(page.getByText("补充： 自动刷新后的反馈", { exact: true })).toBeVisible();
+}, 25_000);
+
+test("explains the card flow and distinguishes delivery facts from unrated legacy answers", async () => {
+  runtime.listLarkAnswerEvaluations.mockResolvedValue({
+    evaluations: [
+      { ...fixture, carrierId: "legacy", rating: null, reason: null, comment: null },
+      {
+        ...fixture,
+        carrierId: "rejected",
+        rating: null,
+        updatedAt: fixture.updatedAt + 2,
+        policySnapshot: {
+          larkAnswerPreview: "新版卡片投递验证",
+          larkEvaluationCard: { status: "failed", errorCode: 99991679 },
+        },
+      },
+      {
+        ...fixture,
+        carrierId: "sent",
+        rating: null,
+        updatedAt: fixture.updatedAt + 1,
+        policySnapshot: {
+          larkEvaluationCard: { status: "sent", expiresAt: Date.now() + 600000 },
+        },
+      },
+      {
+        ...fixture,
+        carrierId: "expired",
+        rating: null,
+        policySnapshot: { larkEvaluationCard: { status: "sent", expiresAt: 1 } },
+      },
+    ],
+    error: null,
+  });
+  mount(<LarkAnswerEvaluationSection serverId="evaluation-host" />);
+  await expect.element(page.getByText("如何评价", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("卡片发送失败", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("卡片已发送，等待评价", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("卡片已过期", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("卡片发送状态未确认", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("新版卡片投递验证", { exact: true })).toBeVisible();
+  expect(container?.textContent).toContain("99991679");
+  expect(container?.textContent).toContain("只有发起人");
+  const rows = container?.querySelectorAll('[data-testid^="evaluation-record-"]');
+  expect(rows?.[0]?.getAttribute("data-testid")).toBe("evaluation-record-rejected");
+  await page.screenshot({ path: "/tmp/paseo-answer-feedback-desktop.png", fullPage: true });
+  await page.viewport(390, 844);
+  await expect.element(page.getByText("如何评价", { exact: true })).toBeVisible();
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: "/tmp/paseo-answer-feedback-mobile.png", fullPage: true });
 });
 
 test("shows loading and empty states on the detail page", async () => {

@@ -20,6 +20,8 @@ export function useLarkAnswerEvaluations(
   const query = useReplicaQuery({
     queryKey,
     pushEvent: "channel.lark.evaluation.changed",
+    // The host currently has no evaluation push publisher. Refresh while this view is observed.
+    refetchInterval: 15_000,
     enabled: enabled && connected && Boolean(client),
     queryFn: async () => {
       if (!client) throw new Error("Host is disconnected");

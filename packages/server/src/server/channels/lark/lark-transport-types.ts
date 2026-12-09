@@ -47,6 +47,8 @@ export interface LarkCardAction {
 
 export interface LarkCardActionResult {
   toast: { type: "success" | "error" | "info"; content: string };
+  /** Official callback response updates the original message card in place. */
+  card?: { type: "raw"; data: Record<string, unknown> };
 }
 
 export interface LarkCardEventHandlers {

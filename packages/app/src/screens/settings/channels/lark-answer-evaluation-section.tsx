@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkAnswerEvaluationRecord } from "@getpaseo/protocol/messages";
@@ -25,6 +26,26 @@ function ratingKey(rating: LarkAnswerEvaluationRecord["rating"]): string {
 function formatTime(updatedAt: number): string {
   const date = new Date(updatedAt);
   return Number.isNaN(date.getTime()) ? String(updatedAt) : formatSystemDateTime(date);
+}
+
+function deliveryInfo(
+  record: LarkAnswerEvaluationRecord,
+  now: number,
+): Record<string, unknown> & { status: string } {
+  const value = record.policySnapshot.larkEvaluationCard;
+  const card =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  let status = "unknown";
+  if (card.status === "failed" || card.status === "unavailable" || card.status === "sending")
+    status = card.status;
+  if (card.status === "sent") {
+    status = record.rating ? "sent" : "waiting";
+    if (!record.rating && typeof card.expiresAt === "number" && card.expiresAt <= now)
+      status = "expired";
+  }
+  return { ...card, status };
 }
 
 export function LarkAnswerEvaluationEntry({
@@ -71,6 +92,12 @@ export function LarkAnswerEvaluationSection({ serverId }: { serverId: string }) 
   const { t } = useTranslation();
   const supported = useHostFeature(serverId, "larkAnswerEvaluations");
   const evaluations = useLarkAnswerEvaluations(serverId, supported);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  const records = [...evaluations.evaluations].sort((a, b) => b.updatedAt - a.updatedAt);
 
   if (!supported) {
     return (
@@ -97,32 +124,91 @@ export function LarkAnswerEvaluationSection({ serverId }: { serverId: string }) 
         <Text style={settingsStyles.rowError}>{evaluations.error.message}</Text>
       ) : null}
       <View style={settingsStyles.card}>
-        {evaluations.evaluations.length > 0 ? (
-          evaluations.evaluations.map((record, index) => (
-            <View key={record.carrierId} style={index === 0 ? undefined : settingsStyles.rowBorder}>
-              <View style={styles.row}>
-                <Text style={settingsStyles.rowTitle}>{t(ratingKey(record.rating))}</Text>
-                <Text style={settingsStyles.rowHint}>
-                  {[`Chat ${record.source.chatId}`, `Agent ${record.agentId}`].join(" · ")}
-                </Text>
-                {record.reason ? (
-                  <Text style={settingsStyles.rowHint}>
-                    {t("settings.lark.answerEvaluations.reason")} {record.reason}
-                  </Text>
-                ) : null}
-                {record.comment ? (
-                  <Text style={settingsStyles.rowHint}>
-                    {t("settings.lark.answerEvaluations.comment")} {record.comment}
-                  </Text>
-                ) : null}
-                <Text style={styles.meta}>
-                  {t("settings.lark.answerEvaluations.updatedAt", {
-                    time: formatTime(record.updatedAt),
-                  })}
-                </Text>
-              </View>
+        <View style={styles.row}>
+          <Text style={settingsStyles.rowTitle}>{t("settings.lark.answerEvaluations.howTo")}</Text>
+          <Text style={settingsStyles.rowHint}>
+            {t("settings.lark.answerEvaluations.instructions")}
+          </Text>
+          <View style={styles.preview}>
+            <Text style={settingsStyles.rowTitle}>
+              {t("settings.lark.answerEvaluations.preview")}
+            </Text>
+            <Text style={settingsStyles.rowHint}>
+              {t("settings.lark.answerEvaluations.question")}
+            </Text>
+            <View style={styles.ratings}>
+              {(["positive", "progress", "negative"] as const).map((rating) => (
+                <View key={rating} style={styles.rating}>
+                  <Text style={settingsStyles.rowHint}>{t(ratingKey(rating))}</Text>
+                </View>
+              ))}
             </View>
-          ))
+          </View>
+          <Text style={settingsStyles.rowHint}>
+            {t("settings.lark.answerEvaluations.missingCard")}
+          </Text>
+        </View>
+      </View>
+      <View style={settingsStyles.card}>
+        {records.length > 0 ? (
+          records.map((record, index) => {
+            const card = deliveryInfo(record, now);
+            const preview = record.policySnapshot.larkAnswerPreview;
+            return (
+              <View
+                key={record.carrierId}
+                testID={`evaluation-record-${record.carrierId}`}
+                style={index === 0 ? undefined : settingsStyles.rowBorder}
+              >
+                <View style={styles.row}>
+                  <Text style={settingsStyles.rowTitle}>{t(ratingKey(record.rating))}</Text>
+                  <Text
+                    style={
+                      card.status === "failed" ? settingsStyles.rowError : settingsStyles.rowHint
+                    }
+                  >
+                    {t(`settings.lark.answerEvaluations.delivery.${card.status}`)}
+                  </Text>
+                  {typeof preview === "string" && preview ? (
+                    <Text style={settingsStyles.rowHint}>{preview}</Text>
+                  ) : null}
+                  <Text style={settingsStyles.rowHint}>
+                    {[
+                      `${t("settings.lark.answerEvaluations.chat")} ${record.source.chatId}`,
+                      `Agent ${record.agentId}`,
+                    ].join(" · ")}
+                  </Text>
+                  {typeof card.errorCode === "number" && Number.isFinite(card.errorCode) ? (
+                    <Text style={settingsStyles.rowError}>
+                      {t("settings.lark.answerEvaluations.errorCode", { code: card.errorCode })}
+                    </Text>
+                  ) : null}
+                  {card.status === "waiting" && typeof card.expiresAt === "number" ? (
+                    <Text style={styles.meta}>
+                      {t("settings.lark.answerEvaluations.expiresAt", {
+                        time: formatTime(card.expiresAt),
+                      })}
+                    </Text>
+                  ) : null}
+                  {record.reason ? (
+                    <Text style={settingsStyles.rowHint}>
+                      {t("settings.lark.answerEvaluations.reason")} {record.reason}
+                    </Text>
+                  ) : null}
+                  {record.comment ? (
+                    <Text style={settingsStyles.rowHint}>
+                      {t("settings.lark.answerEvaluations.comment")} {record.comment}
+                    </Text>
+                  ) : null}
+                  <Text style={styles.meta}>
+                    {t("settings.lark.answerEvaluations.updatedAt", {
+                      time: formatTime(record.updatedAt),
+                    })}
+                  </Text>
+                </View>
+              </View>
+            );
+          })
         ) : (
           <View style={settingsStyles.row}>
             <Text style={settingsStyles.rowHint}>
@@ -146,5 +232,20 @@ const styles = StyleSheet.create((theme) => ({
   meta: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  preview: {
+    gap: theme.spacing[2],
+    padding: theme.spacing[3],
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.md,
+  },
+  ratings: { flexDirection: "row", gap: theme.spacing[2], flexWrap: "wrap" },
+  rating: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.sm,
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1],
   },
 }));

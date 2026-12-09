@@ -29,6 +29,15 @@ export interface LarkAnswerBinding {
 
 export type LarkAnswerRating = "positive" | "progress" | "negative";
 
+export interface LarkEvaluationCardDelivery {
+  status: "sending" | "sent" | "failed" | "unknown" | "unavailable";
+  deliveryId: string;
+  messageId: string | null;
+  expiresAt: number;
+  updatedAt: number;
+  errorCode: number | null;
+}
+
 export interface LarkAnswerEvaluationInput {
   /** Trusted operator identity from the official callback, never from a button value. */
   operatorId: string;
@@ -201,6 +210,26 @@ export class LarkAnswerEvaluationService {
     candidate.set(carrierId, updated);
     this.commit(candidate);
     return { ...updated };
+  }
+
+  recordCardDelivery(
+    carrierId: string,
+    delivery: LarkEvaluationCardDelivery,
+    answerPreview: string,
+  ): void {
+    const record = this.records.get(carrierId);
+    if (!record) throw new Error("Lark answer evaluation target not found");
+    const candidate = new Map(this.records);
+    candidate.set(carrierId, {
+      ...record,
+      policySnapshot: {
+        ...record.policySnapshot,
+        larkAnswerPreview: answerPreview.slice(0, 240),
+        larkEvaluationCard: { ...delivery },
+      },
+      updatedAt: this.now(),
+    });
+    this.commit(candidate);
   }
 
   get(carrierId: string): LarkAnswerEvaluationRecord | null {

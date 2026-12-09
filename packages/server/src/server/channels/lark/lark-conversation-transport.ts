@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { LarkRecoveryCards, type LarkRecoveryManager } from "./lark-recovery-cards.js";
 import {
   LarkAnswerEvaluationCards,
+  type LarkAnswerCardBinding,
   type LarkAnswerEvaluationTarget,
 } from "./lark-answer-evaluation-cards.js";
 import {
@@ -241,6 +242,7 @@ export class LarkConversationTransport {
               appId: binding.appId,
               chatId: binding.chatId,
               sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+              sourceChatId: binding.sourceChatId,
               deliveryId,
             };
             if (this.isSourceRevoked(target)) return false;
@@ -257,6 +259,7 @@ export class LarkConversationTransport {
                 appId: binding.appId,
                 chatId: binding.chatId,
                 sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+                sourceChatId: binding.sourceChatId,
                 deliveryId,
               },
               config,
@@ -601,7 +604,7 @@ export class LarkConversationTransport {
 
   /** 由渠道层在最终回答投递成功后调用，发布评价卡片；未启用或失败时保持静默。 */
   publishAnswerEvaluation(
-    binding: LarkConversationBinding,
+    binding: LarkAnswerCardBinding,
     answer: LarkAnswerEvaluationTarget,
   ): Promise<void> {
     if (!this.answers) return Promise.resolve();

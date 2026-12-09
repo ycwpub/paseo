@@ -559,7 +559,7 @@ export class LarkChannelTransport {
     return first ?? null;
   }
 
-  /** 最终回答投递成功后发布评价卡片；字段缺失或发布失败一律静默跳过。 */
+  /** 最终回答投递成功后发布评价卡片；发送失败记录安全错误供诊断。 */
   private async publishAnswerEvaluation(
     reply: InvocationReply,
     delivery: { messageId: string; cardId: string | null; threadId: string | null },
@@ -578,7 +578,8 @@ export class LarkChannelTransport {
           userOpenId,
           botId: context.receivingBotId,
           appId: context.receivingAppId,
-          chatId: context.chatId,
+          chatId: reply.deliveryChatId ?? context.chatId,
+          sourceChatId: context.chatId,
           agentId: context.agentId,
           replyMessageId: reply.replyMessageId,
           sourceMessageId: context.messageId,
@@ -592,9 +593,9 @@ export class LarkChannelTransport {
           answerText: text,
         },
       );
-    } catch {
+    } catch (error) {
       this.options.logger.warn(
-        { agentId: context.agentId },
+        { agentId: context.agentId, error: safeLarkTransportError(error) },
         "Lark answer evaluation card unavailable",
       );
     }

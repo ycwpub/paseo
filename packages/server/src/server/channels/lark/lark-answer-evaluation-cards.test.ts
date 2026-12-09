@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LarkAnswerEvaluationService } from "./lark-answer-evaluation-service.js";
+import { LarkApiError } from "./lark-api-request.js";
 import {
   LarkAnswerEvaluationCards,
   type LarkAnswerCardBinding,
@@ -97,6 +98,7 @@ function harness(
     authorized?: boolean;
     getVoiceBinding?: (actionId: string) => LarkVoiceSummaryBinding | null;
     voiceJob?: LarkVoiceSummaryJob | null;
+    sendError?: unknown;
   } = {},
 ) {
   const filePath = options.filePath ?? storePath();
@@ -113,6 +115,7 @@ function harness(
     isAuthorized: () => authorized,
     send: async (_binding, card) => {
       sent.push({ card: card as Record<string, unknown> });
+      if (options.sendError) throw options.sendError;
       return { messageId: "card-msg" };
     },
     publishVoice,
@@ -368,7 +371,7 @@ function findBehaviorValue(card: Record<string, unknown>, rating: string): Recor
     for (const child of Object.values(record)) walk(child);
   };
   walk(card);
-  return found[0]!;
+  return found.find((value) => value.operation === "submit") ?? found[0]!;
 }
 
 function findVoiceValue(card: Record<string, unknown>): Record<string, unknown> {
@@ -438,7 +441,7 @@ describe("LarkAnswerEvaluationCards", () => {
       });
       blocked = blockLedger(filePath);
       now = 2000;
-      expect(await h.cards.handleAction("bot", action)).toEqual({
+      expect(await h.cards.handleAction("bot", action)).toMatchObject({
         toast: { type: "error", content: "评价提交失败，请稍后重试" },
       });
       expect(h.evaluationService.get(carrierId)).toEqual(before);
@@ -448,7 +451,7 @@ describe("LarkAnswerEvaluationCards", () => {
       blocked.restore();
       expect(readFileSync(filePath)).toEqual(blocked.disk);
       now = 3000;
-      expect(await h.cards.handleAction("bot", action)).toEqual({
+      expect(await h.cards.handleAction("bot", action)).toMatchObject({
         toast: { type: "success", content: "感谢你的反馈" },
       });
       const committed = h.evaluationService.get(carrierId);
@@ -594,7 +597,7 @@ describe("LarkAnswerEvaluationCards", () => {
       "bot",
       cardAction({ userUnionId: "on-union", value }),
     );
-    expect(result).toEqual({ toast: { type: "success", content: "感谢你的反馈" } });
+    expect(result).toMatchObject({ toast: { type: "success", content: "感谢你的反馈" } });
     expect(h.evaluationService.get(carrierId)).toMatchObject({
       rating: "positive",
       operatorId: "on-union",
@@ -627,12 +630,17 @@ describe("LarkAnswerEvaluationCards", () => {
   it("collects negative reason and comment from the submitted form", async () => {
     const h = harness();
     await h.cards.publish(binding(), target());
-    const value = findBehaviorValue(h.sent[0]!.card, "negative");
+    const opened = await h.cards.handleAction(
+      "bot",
+      cardAction({ value: findBehaviorValue(h.sent[0]!.card, "negative") }),
+    );
+    expect(opened).toHaveProperty("card");
+    const value = findBehaviorValue(opened.card!.data, "negative");
     const result = await h.cards.handleAction(
       "bot",
       cardAction({ value, formValue: { reason: "答非所问", comment: "请重新回答" } }),
     );
-    expect(result).toEqual({ toast: { type: "success", content: "感谢你的反馈" } });
+    expect(result).toMatchObject({ toast: { type: "success", content: "感谢你的反馈" } });
     expect(h.evaluationService.get(carrierId)).toMatchObject({
       rating: "negative",
       operatorId: "ou-user",
@@ -641,20 +649,97 @@ describe("LarkAnswerEvaluationCards", () => {
     });
   });
 
-  it("renders a form_submit negative button with reason and comment inputs", async () => {
+  it("opens a valid Card 2 form without committing a negative rating", async () => {
     const h = harness();
     await h.cards.publish(binding(), target());
-    const body = h.sent[0]!.card["body"] as Record<string, unknown>;
+    expect(JSON.stringify(h.sent[0].card)).not.toContain('"tag":"form"');
+    const opened = await h.cards.handleAction(
+      "bot",
+      cardAction({ value: findBehaviorValue(h.sent[0].card, "negative") }),
+    );
+    expect(h.evaluationService.get(carrierId)?.rating).toBeNull();
+    const body = opened.card!.data["body"] as Record<string, unknown>;
     const elements = body["elements"] as Array<Record<string, unknown>>;
     const form = elements.find((element) => element["tag"] === "form");
     expect(form).toBeTruthy();
     const fields = form!["elements"] as Array<Record<string, unknown>>;
     expect(fields.map((field) => field["name"])).toEqual(["reason", "comment", "submit"]);
-    const negative = fields.find((field) => field["action_type"] === "form_submit");
+    expect(fields[1]).toMatchObject({ tag: "input", input_type: "multiline_text", width: "fill" });
+    const negative = fields.find((field) => field["form_action_type"] === "submit");
     const value = (negative!["behaviors"] as Array<Record<string, unknown>>)[0]!["value"] as {
       rating: string;
     };
     expect(value.rating).toBe("negative");
+  });
+
+  it("persists confirmed card delivery, summary and deadline independently of a rating", async () => {
+    const h = harness({ now: () => 1000 });
+    await h.cards.publish(binding(), target());
+    const persisted = JSON.parse(readFileSync(h.filePath, "utf8")).records[0];
+    expect(persisted.policySnapshot).toMatchObject({
+      larkAnswerPreview: "final answer text",
+      larkEvaluationCard: {
+        status: "sent",
+        messageId: "card-msg",
+        expiresAt: 601000,
+        updatedAt: 1000,
+      },
+    });
+    expect(persisted.rating).toBeNull();
+    expect(persisted.revision).toBe(0);
+  });
+
+  it.each([
+    [
+      new LarkApiError("permission denied", { code: 99991679, logId: null, retryAfterMs: null }),
+      "failed",
+    ],
+    [new Error("network timeout with private content"), "unknown"],
+    [new LarkApiError("internal", { code: 2200, logId: null, retryAfterMs: null }), "unknown"],
+    [
+      new LarkApiError("unrecognized", { code: 123456, logId: null, retryAfterMs: null }),
+      "unknown",
+    ],
+    [new LarkApiError("invalid card", { code: 230099, logId: null, retryAfterMs: null }), "failed"],
+  ])(
+    "records safe delivery failure without mistaking uncertainty for rejection",
+    async (error, status) => {
+      const h = harness({ sendError: error });
+      await expect(h.cards.publish(binding(), target())).rejects.toBe(error);
+      const metadata = h.evaluationService.get(carrierId)?.policySnapshot.larkEvaluationCard;
+      expect(metadata).toMatchObject({ status, messageId: null });
+      expect(readFileSync(h.filePath, "utf8")).not.toContain("private content");
+      if (status === "unknown") {
+        await h.cards.publish(binding(), target());
+        expect(h.sent).toHaveLength(1);
+      }
+    },
+  );
+
+  it("returns a confirmation card with no rating buttons after committing feedback", async () => {
+    const h = harness();
+    await h.cards.publish(binding(), target());
+    const response = await h.cards.handleAction(
+      "bot",
+      cardAction({ value: findBehaviorValue(h.sent[0].card, "positive") }),
+    );
+    expect(response.card?.type).toBe("raw");
+    expect(JSON.stringify(response.card?.data)).toContain("已收到你的好评");
+    expect(JSON.stringify(response.card?.data)).not.toContain('"kind":"paseo_answer"');
+    expect(JSON.stringify(response.card?.data)).toContain('"kind":"paseo_voice"');
+  });
+
+  it("shows a delivered card as unavailable after the bot connection closes", async () => {
+    const h = harness();
+    await h.cards.publish(binding(), target());
+    h.cards.closeBot("bot");
+    expect(h.cards.listEvaluations()[0].policySnapshot.larkEvaluationCard).toMatchObject({
+      status: "unavailable",
+      messageId: "card-msg",
+    });
+    expect(h.evaluationService.get(carrierId)?.policySnapshot.larkEvaluationCard).toMatchObject({
+      status: "sent",
+    });
   });
 
   it("rejects an unknown nonce", async () => {
@@ -692,7 +777,7 @@ describe("LarkAnswerEvaluationCards", () => {
     await h.cards.publish(binding(), target());
     const value = findBehaviorValue(h.sent[0]!.card, "positive");
     const first = await h.cards.handleAction("bot", cardAction({ userUnionId: "on-union", value }));
-    expect(first).toEqual({ toast: { type: "success", content: "感谢你的反馈" } });
+    expect(first).toMatchObject({ toast: { type: "success", content: "感谢你的反馈" } });
     const second = await h.cards.handleAction(
       "bot",
       cardAction({ userUnionId: "on-union", value }),
@@ -731,9 +816,7 @@ describe("LarkAnswerEvaluationCards", () => {
     await h.cards.publish(binding(), target());
     const body = h.sent[0]!.card["body"] as Record<string, unknown>;
     const elements = body["elements"] as Array<Record<string, unknown>>;
-    const voice = elements.find(
-      (element) => (element as Record<string, unknown>)["text"] !== undefined,
-    );
+    const voice = elements.find((element) => element.tag === "button");
     const text = voice!["text"] as Record<string, unknown>;
     expect(text["content"]).toBe("生成朗读摘要");
     expect(voice!["type"]).toBe("default");
@@ -787,7 +870,9 @@ describe("LarkAnswerEvaluationCards", () => {
       toast: { type: "error" },
     });
     expect(h.publishVoice).not.toHaveBeenCalled();
-    expect(h.evaluationService.get(carrierId)?.policySnapshot).toEqual({});
+    expect(h.evaluationService.get(carrierId)?.policySnapshot).not.toHaveProperty(
+      "larkVoiceExpiresAt",
+    );
   });
 
   it("does not extend the original voice action expiry when an answer card is republished", async () => {

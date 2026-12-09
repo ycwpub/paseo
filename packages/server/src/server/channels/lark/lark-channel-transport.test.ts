@@ -484,6 +484,30 @@ describe("Lark channel transport lifecycle", () => {
     await h.bridge.close();
   });
 
+  it("binds evaluation callbacks to the actual relay chat and retains the original source chat", async () => {
+    const h = await harness(true);
+    const evaluate = vi.spyOn(h.bridge.conversation, "publishAnswerEvaluation");
+    h.bridge.register(h.context(), "root", "oauth");
+    await h.bridge.handleAgentEvent({
+      type: "agent_stream",
+      agentId: "agent",
+      event: { type: "turn_started", provider: "claude", turnId: "turn" },
+    });
+    await h.bridge.complete("agent", "answer", "source", {
+      chatId: "relay",
+      replyMessageId: "forwarded",
+    });
+    expect(evaluate.mock.calls[0]?.[0]).toMatchObject({
+      chatId: "relay",
+      sourceChatId: "chat",
+      sourceMessageId: "source",
+    });
+    expect(
+      h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")?.source.chatId,
+    ).toBe("chat");
+    await h.bridge.close();
+  });
+
   it.each(["turn", "replacement"])(
     "recalling response chunk two stops multipart delivery with a %s turn guard",
     async (activeTurn) => {

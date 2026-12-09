@@ -17,6 +17,36 @@ import {
 } from "./lark-message-format.js";
 
 describe("lark-message-format", () => {
+  test("uses real sender names across live and history formats despite generic top-level names", () => {
+    const sender = {
+      sender_type: "user",
+      sender_id: { open_id: "ou_alice" },
+      name: " 张三 ",
+    };
+    const message = {
+      message_id: "om_name",
+      chat_id: "oc_group",
+      chat_type: "group",
+      message_type: "text",
+      content: JSON.stringify({ text: "消息" }),
+    };
+    expect(
+      normalizeLarkMessageEvent({ sender_name: "Lark user", sender, message })?.displayName,
+    ).toBe("张三");
+    expect(
+      normalizeLarkApiMessage(
+        {
+          ...message,
+          sender_name: "Feishu user",
+          sender,
+          msg_type: "text",
+          body: { content: message.content },
+        },
+        "",
+      )?.displayName,
+    ).toBe("张三");
+  });
+
   function normalizePostPair(content: unknown, mentions?: unknown[]) {
     const message = {
       message_id: "om_post",

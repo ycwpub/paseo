@@ -1,6 +1,7 @@
 import type { LarkDirectory, LarkDirectoryRecentPrivateUser } from "@getpaseo/protocol/messages";
 import { normalizeLarkApiMessage, type NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { toLarkDirectoryMessageTime } from "./lark-directory-message.js";
+import { normalizeLarkDirectoryDisplayName } from "./lark-directory-identity.js";
 
 function isHumanPrivateMessage(event: NormalizedLarkMessageEvent): boolean {
   const senderType = event.senderType?.toLowerCase();
@@ -60,7 +61,7 @@ export function collectRecentLarkPrivateUsers(input: {
       peerEvent = {
         ...event,
         openId: knownPeer.openId,
-        displayName: knownPeer.displayName,
+        displayName: "",
       };
     }
     if (!peerEvent.openId) continue;
@@ -78,11 +79,15 @@ export function collectRecentLarkPrivateUsers(input: {
       const existing = input.directory.users.find(
         (user) => user.appId === input.appId && user.openId === openId,
       );
+      const displayName = peerEvents.reduce<string | null>(
+        (name, event) => normalizeLarkDirectoryDisplayName(event.displayName) ?? name,
+        null,
+      );
       return [
         {
           appId: input.appId,
           openId,
-          displayName: last.displayName.trim() || first.displayName.trim() || null,
+          displayName,
           firstMessageContent: first.text,
           firstMessageAt: toLarkDirectoryMessageTime(first.createTime, input.now),
           lastMessageContent: last.text,

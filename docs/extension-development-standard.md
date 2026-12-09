@@ -1143,6 +1143,34 @@ Local Workflow and Hub Workflow are intentionally distinct:
 
 The app label must say **本地工作流 / Local workflows** wherever the local editor is opened.
 
+## Lark contact names from message scans
+
+The Lark channel OAuth inventory includes contact names from private-message scans and
+bot-authorized group history. Contact profile scopes can be absent even when message history
+includes a sender name; adding a scanned contact must therefore complete without a profile lookup.
+Scans fill existing unnamed contacts, including contacts with a known email, while new speakers
+remain candidates until selected. Group scans only cover users who spoke. Private scans take
+peer names from incoming messages and do not infer a peer from outgoing-only history.
+
+Identity remains scoped to App ID plus open_id. Blank and generic names are missing data.
+Manual names survive automatic updates and reload; legacy valid names without provenance are
+conservatively retained. Hidden email alone does not trigger automatic profile lookup. Optional
+profile refreshes queue per application and cool down for ten minutes, including app-wide
+permission denial; explicit lookup keeps its visible permission failure.
+Unnamed received contacts also trigger bounded reads of the current bot's thread and recent
+chat history before optional profiles. Group history retains that bot identity; private history
+may use the same chat's existing user authorization only after checking its required scopes.
+Read failures remain errors rather than empty history. Conversation caches separate credentials
+and reading identities, merge concurrent requests, expire after ten minutes, and have a capacity
+limit. User reads recheck the grant after history returns. Late history and optional profile results
+must not overwrite manual edits, recreate deleted contacts, or survive bot credential changes.
+Profile writes check these guards inside the serialized store operation, and expired profile
+cooldown records are pruned with a capacity limit.
+Preserve the directory store/service, message-name-refresh module, scan collectors,
+live/history sender normalization and channel status refresh integration.
+Verification needs physical JSON and reload evidence from
+an isolated home; historical replay is distinct from a new live Feishu request.
+
 ## Lark substitute scanning safeguards
 
 - Private-message processing requires an audience allow list containing `private` in its

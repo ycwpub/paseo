@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -19,6 +19,89 @@ describe("LarkDirectoryStore", () => {
 
   afterEach(async () => {
     await rm(paseoHome, { recursive: true, force: true });
+  });
+
+  test("protects manual names against observations and lookups after reopening the store", async () => {
+    await store.observeUser(
+      "cli_test",
+      { openId: "ou_alice", displayName: "扫描姓名" },
+      "2026-12-09T00:00:00Z",
+    );
+    await store.updateUser(
+      "cli_test",
+      "ou_alice",
+      { displayName: "我的备注", email: null },
+      "2026-12-09T00:01:00Z",
+    );
+    store = await LarkDirectoryStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    await store.observeUser(
+      "cli_test",
+      { openId: "ou_alice", displayName: "新扫描姓名" },
+      "2026-12-09T00:02:00Z",
+    );
+    await store.upsertResolvedUsers(
+      "cli_test",
+      [{ openId: "ou_alice", displayName: "通讯录姓名", email: "alice@example.com" }],
+      "2026-12-09T00:03:00Z",
+    );
+    expect(store.findUser("cli_test", "ou_alice")).toMatchObject({
+      displayName: "我的备注",
+      email: "alice@example.com",
+    });
+    const payload = JSON.parse(
+      await readFile(path.join(paseoHome, "channels", "lark-directory.json"), "utf8"),
+    );
+    expect(payload.users[0]).toMatchObject({
+      displayName: "我的备注",
+      displayNameSource: "manual",
+    });
+    expect(store.getState().users[0]).not.toHaveProperty("displayNameSource");
+  });
+
+  test("manual creation protects names but clearing a name allows later automatic fill", async () => {
+    await store.createUser(
+      "cli_test",
+      "ou_alice",
+      { displayName: "我的备注", email: null },
+      "2026-12-09T00:00:00Z",
+    );
+    await store.observeUser(
+      "cli_test",
+      { openId: "ou_alice", displayName: "扫描姓名" },
+      "2026-12-09T00:01:00Z",
+    );
+    expect(store.findUser("cli_test", "ou_alice")?.displayName).toBe("我的备注");
+    await store.updateUser(
+      "cli_test",
+      "ou_alice",
+      { displayName: null, email: null },
+      "2026-12-09T00:02:00Z",
+    );
+    await store.observeUser(
+      "cli_test",
+      { openId: "ou_alice", displayName: "扫描姓名" },
+      "2026-12-09T00:03:00Z",
+    );
+    expect(store.findUser("cli_test", "ou_alice")?.displayName).toBe("扫描姓名");
+  });
+
+  test("preserves legacy named contacts when name provenance is unavailable", async () => {
+    await store.observeUser(
+      "cli_test",
+      { openId: "ou_alice", displayName: "旧备注" },
+      "2026-12-09T00:00:00Z",
+    );
+    const filePath = path.join(paseoHome, "channels", "lark-directory.json");
+    const payload = JSON.parse(await readFile(filePath, "utf8"));
+    delete payload.users[0].displayNameSource;
+    await writeFile(filePath, JSON.stringify(payload));
+    store = await LarkDirectoryStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    await store.observeUser(
+      "cli_test",
+      { openId: "ou_alice", displayName: "新姓名" },
+      "2026-12-09T00:01:00Z",
+    );
+    expect(store.findUser("cli_test", "ou_alice")?.displayName).toBe("旧备注");
   });
 
   test("persists user relations and isolates them by App ID", async () => {

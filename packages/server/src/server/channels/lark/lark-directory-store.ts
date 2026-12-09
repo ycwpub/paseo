@@ -15,21 +15,48 @@ import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-fi
 import {
   inferLarkGroupId,
   normalizeLarkDirectoryEmail,
+  normalizeLarkDirectoryDisplayName,
   pickLarkDirectoryDisplayName,
 } from "./lark-directory-identity.js";
 
 const LARK_DIRECTORY_STORE_VERSION = 1;
 
+// Provenance stays local: older clients only need the resulting display name.
+const StoredLarkDirectoryUserSchema = LarkDirectoryUserSchema.extend({
+  displayNameSource: z.enum(["manual", "automatic"]).optional(),
+});
+type StoredLarkDirectoryUser = z.infer<typeof StoredLarkDirectoryUserSchema>;
+
 const LarkDirectoryStorePayloadSchema = z.object({
   version: z.literal(LARK_DIRECTORY_STORE_VERSION),
-  users: z.array(LarkDirectoryUserSchema),
+  users: z.array(StoredLarkDirectoryUserSchema),
   chats: z.array(LarkDirectoryChatSchema),
 });
 
 type LarkDirectoryStorePayload = z.infer<typeof LarkDirectoryStorePayloadSchema>;
 
+export interface LarkDirectoryUserWriteOptions {
+  fillMissingNamesOnly?: boolean;
+  requireExistingUser?: boolean;
+  canWrite?: () => boolean;
+}
+
 function cloneDirectory(payload: LarkDirectoryStorePayload): LarkDirectory {
   return LarkDirectorySchema.parse(JSON.parse(JSON.stringify(payload)));
+}
+
+function automaticUserName(
+  incoming: string | null | undefined,
+  existing: StoredLarkDirectoryUser | undefined,
+): Pick<StoredLarkDirectoryUser, "displayName" | "displayNameSource"> {
+  // Existing files predate provenance; keep any valid name rather than risk losing a note.
+  const protectedName =
+    existing?.displayNameSource !== "automatic" &&
+    normalizeLarkDirectoryDisplayName(existing?.displayName);
+  return {
+    displayName: protectedName || pickLarkDirectoryDisplayName(incoming, existing?.displayName),
+    displayNameSource: protectedName ? "manual" : "automatic",
+  };
 }
 
 export class LarkDirectoryStore {
@@ -70,9 +97,10 @@ export class LarkDirectoryStore {
 
   findUser(appId: string, openId: string): LarkDirectoryUser | null {
     this.ensureLoaded();
-    return (
-      this.payload.users.find((entry) => entry.appId === appId && entry.openId === openId) ?? null
+    const user = this.payload.users.find(
+      (entry) => entry.appId === appId && entry.openId === openId,
     );
+    return user ? LarkDirectoryUserSchema.parse(user) : null;
   }
 
   findChat(appId: string, chatId: string): LarkDirectoryChat | null {
@@ -86,25 +114,37 @@ export class LarkDirectoryStore {
     appId: string,
     users: readonly { email?: string | null; openId: string; displayName?: string | null }[],
     now: string,
+    options: LarkDirectoryUserWriteOptions = {},
   ): Promise<LarkDirectoryUser[]> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
+      if (options.canWrite && !options.canWrite()) return [];
       const next = structuredClone(this.payload);
       const result: LarkDirectoryUser[] = [];
       for (const user of users) {
         const openId = user.openId.trim();
         if (!openId) continue;
+        if (
+          options.requireExistingUser &&
+          !next.users.some((entry) => entry.appId === appId && entry.openId === openId)
+        )
+          continue;
         const email = normalizeLarkDirectoryEmail(user.email);
         const existing = next.users.find(
           (entry) =>
             entry.appId === appId &&
             (entry.openId === openId || (email !== null && entry.email === email)),
         );
-        const record = LarkDirectoryUserSchema.parse({
+        const record = StoredLarkDirectoryUserSchema.parse({
           appId,
           email: email ?? existing?.email ?? null,
           openId,
-          displayName: pickLarkDirectoryDisplayName(user.displayName, existing?.displayName),
+          ...automaticUserName(
+            options.fillMissingNamesOnly
+              ? pickLarkDirectoryDisplayName(existing?.displayName, user.displayName)
+              : user.displayName,
+            existing,
+          ),
           firstMessageContent: existing?.firstMessageContent ?? null,
           firstMessageAt: existing?.firstMessageAt ?? null,
           updatedAt: now,
@@ -115,7 +155,7 @@ export class LarkDirectoryStore {
             (entry.openId !== openId && (email === null || entry.email !== email)),
         );
         next.users.push(record);
-        result.push(record);
+        result.push(LarkDirectoryUserSchema.parse(record));
       }
       await this.persist(next);
       return result;
@@ -135,12 +175,16 @@ export class LarkDirectoryStore {
   ): Promise<LarkDirectoryUser> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
-      const existing = this.findUser(appId, input.openId);
-      const record = LarkDirectoryUserSchema.parse({
+      const openId = input.openId.trim();
+      if (!openId) throw new Error("飞书联系人 Open ID 不能为空");
+      const existing = this.payload.users.find(
+        (entry) => entry.appId === appId && entry.openId === openId,
+      );
+      const record = StoredLarkDirectoryUserSchema.parse({
         appId,
         email: normalizeLarkDirectoryEmail(input.email) ?? existing?.email ?? null,
-        openId: input.openId,
-        displayName: pickLarkDirectoryDisplayName(input.displayName, existing?.displayName),
+        openId,
+        ...automaticUserName(input.displayName, existing),
         firstMessageContent: existing?.firstMessageContent ?? input.firstMessageContent ?? null,
         firstMessageAt: existing?.firstMessageAt ?? input.firstMessageAt ?? null,
         updatedAt: now,
@@ -148,13 +192,42 @@ export class LarkDirectoryStore {
       await this.persist({
         ...this.payload,
         users: [
-          ...this.payload.users.filter(
-            (entry) => entry.appId !== appId || entry.openId !== input.openId,
-          ),
+          ...this.payload.users.filter((entry) => entry.appId !== appId || entry.openId !== openId),
           record,
         ],
       });
-      return record;
+      return LarkDirectoryUserSchema.parse(record);
+    });
+  }
+
+  async fillMissingUserNames(
+    appId: string,
+    users: readonly { openId: string; displayName: string | null }[],
+    now: string,
+  ): Promise<LarkDirectoryUser[]> {
+    return await this.operations.run(async () => {
+      this.ensureLoaded();
+      const names = new Map(
+        users.flatMap((user) => {
+          const name = normalizeLarkDirectoryDisplayName(user.displayName);
+          return name ? [[user.openId, name] as const] : [];
+        }),
+      );
+      const filled: LarkDirectoryUser[] = [];
+      const records = this.payload.users.map((user) => {
+        const name = user.appId === appId ? names.get(user.openId) : null;
+        if (!name || normalizeLarkDirectoryDisplayName(user.displayName)) return user;
+        const record = StoredLarkDirectoryUserSchema.parse({
+          ...user,
+          displayName: name,
+          displayNameSource: "automatic",
+          updatedAt: now,
+        });
+        filled.push(LarkDirectoryUserSchema.parse(record));
+        return record;
+      });
+      if (filled.length > 0) await this.persist({ ...this.payload, users: records });
+      return filled;
     });
   }
 
@@ -168,10 +241,13 @@ export class LarkDirectoryStore {
       this.ensureLoaded();
       const existing = this.findUser(appId, openId);
       if (!existing) return null;
-      const record = LarkDirectoryUserSchema.parse({
+      const record = StoredLarkDirectoryUserSchema.parse({
         ...existing,
         email: normalizeLarkDirectoryEmail(input.email),
         displayName: input.displayName?.trim() || null,
+        displayNameSource: normalizeLarkDirectoryDisplayName(input.displayName)
+          ? "manual"
+          : "automatic",
         updatedAt: now,
       });
       await this.persist({
@@ -180,7 +256,7 @@ export class LarkDirectoryStore {
           entry.appId === appId && entry.openId === openId ? record : entry,
         ),
       });
-      return record;
+      return LarkDirectoryUserSchema.parse(record);
     });
   }
 
@@ -200,17 +276,20 @@ export class LarkDirectoryStore {
       if (this.findUser(normalizedAppId, normalizedOpenId)) {
         throw new Error(`联系人已存在：${normalizedOpenId}`);
       }
-      const record = LarkDirectoryUserSchema.parse({
+      const record = StoredLarkDirectoryUserSchema.parse({
         appId: normalizedAppId,
         openId: normalizedOpenId,
         email: normalizeLarkDirectoryEmail(input.email),
         displayName: input.displayName?.trim() || null,
+        displayNameSource: normalizeLarkDirectoryDisplayName(input.displayName)
+          ? "manual"
+          : "automatic",
         firstMessageContent: null,
         firstMessageAt: null,
         updatedAt: now,
       });
       await this.persist({ ...this.payload, users: [...this.payload.users, record] });
-      return record;
+      return LarkDirectoryUserSchema.parse(record);
     });
   }
 
@@ -243,7 +322,7 @@ export class LarkDirectoryStore {
           return entry;
         }
         clearedCount += 1;
-        return LarkDirectoryUserSchema.parse({
+        return StoredLarkDirectoryUserSchema.parse({
           ...entry,
           firstMessageContent: null,
           updatedAt: now,

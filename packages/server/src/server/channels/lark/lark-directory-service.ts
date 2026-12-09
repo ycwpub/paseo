@@ -14,14 +14,22 @@ import {
   PASEO_LARK_PRIVATE_MESSAGE_SCAN_USER_SCOPES,
   PASEO_LARK_USER_LOOKUP_USER_SCOPES,
 } from "./lark-bot-capability-requirements.js";
-import { hasCompleteLarkDirectoryUser } from "./lark-directory-identity.js";
+import {
+  hasCompleteLarkDirectoryUser,
+  normalizeLarkDirectoryDisplayName,
+} from "./lark-directory-identity.js";
 import { collectRecentLarkPrivateUsers } from "./lark-directory-private-user-scan.js";
 import { collectLarkGroupDirectoryUsers } from "./lark-directory-group-user-scan.js";
 import { normalizeLarkApiMessage } from "./lark-message-format.js";
 import { resolveLarkDirectoryPrivateUserScanRange } from "./lark-directory-private-user-scan-range.js";
-import type { LarkDirectoryStore } from "./lark-directory-store.js";
+import type { LarkDirectoryStore, LarkDirectoryUserWriteOptions } from "./lark-directory-store.js";
 import { toLarkDirectoryMessageTime } from "./lark-directory-message.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
+import { LarkApiError } from "./lark-api-request.js";
+import {
+  LarkDirectoryMessageNameRefresh,
+  type LarkDirectoryMessageContext,
+} from "./lark-directory-message-name-refresh.js";
 
 function uniqueQueries(emails: readonly string[]): string[] {
   const unique = new Map<string, string>();
@@ -33,14 +41,23 @@ function uniqueQueries(emails: readonly string[]): string[] {
 }
 
 const DIRECTORY_CHAT_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const DIRECTORY_USER_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+const DIRECTORY_USER_REFRESH_CACHE_LIMIT = 512;
 
 export class LarkDirectoryService {
+  private readonly userRefreshes = new Map<string, Promise<LarkDirectoryUser | null>>();
+  private readonly userRefreshQueues = new Map<string, Promise<LarkDirectoryUser | null>>();
+  private readonly userRefreshAfter = new Map<string, number>();
+  private readonly messageNameRefresh: LarkDirectoryMessageNameRefresh;
+
   constructor(
     private readonly channelStore: LarkChannelStore,
     private readonly store: LarkDirectoryStore,
     private readonly adapter: LarkChannelClientAdapter,
     private readonly userOAuthService: LarkUserOAuthService,
-  ) {}
+  ) {
+    this.messageNameRefresh = new LarkDirectoryMessageNameRefresh(adapter, userOAuthService);
+  }
 
   getState(): LarkDirectory {
     return this.store.getState();
@@ -128,6 +145,14 @@ export class LarkDirectoryService {
   }
 
   async resolveUserByOpenId(appId: string, openId: string): Promise<LarkDirectoryUser> {
+    return await this.lookupUserByOpenId(appId, openId);
+  }
+
+  private async lookupUserByOpenId(
+    appId: string,
+    openId: string,
+    options: LarkDirectoryUserWriteOptions = {},
+  ): Promise<LarkDirectoryUser> {
     const normalizedOpenId = openId.trim();
     if (!normalizedOpenId) {
       throw new Error("A Lark user Open ID is required");
@@ -149,7 +174,7 @@ export class LarkDirectoryService {
       );
     }
     const user = (
-      await this.store.upsertResolvedUsers(appId, [resolved], new Date().toISOString())
+      await this.store.upsertResolvedUsers(appId, [resolved], new Date().toISOString(), options)
     )[0];
     if (!user) {
       throw new Error(`无法保存飞书联系人：${normalizedOpenId}`);
@@ -157,23 +182,110 @@ export class LarkDirectoryService {
     return user;
   }
 
-  async refreshUserByOpenId(appId: string, openId: string): Promise<LarkDirectoryUser | null> {
+  async refreshUserByOpenId(
+    appId: string,
+    openId: string,
+    messageContext?: LarkDirectoryMessageContext,
+  ): Promise<LarkDirectoryUser | null> {
     const normalizedOpenId = openId.trim();
     if (!normalizedOpenId) {
       return null;
     }
     const existing = this.store.findUser(appId, normalizedOpenId);
-    if (existing && hasCompleteLarkDirectoryUser(existing)) {
+    // A message-derived name is enough for automatic contacts; hidden email is normal.
+    if (normalizeLarkDirectoryDisplayName(existing?.displayName)) {
       return existing;
+    }
+    if (messageContext) {
+      const config = this.requireConfig(appId);
+      const name = await this.messageNameRefresh.findName(config, normalizedOpenId, messageContext);
+      const currentConfig = this.requireConfig(appId);
+      if (currentConfig.credentialRevision !== config.credentialRevision) {
+        return this.store.findUser(appId, normalizedOpenId);
+      }
+      if (name) {
+        await this.store.fillMissingUserNames(
+          appId,
+          [{ openId: normalizedOpenId, displayName: name }],
+          new Date().toISOString(),
+        );
+        return this.store.findUser(appId, normalizedOpenId);
+      }
+      // A contact deleted while the request was running must not be recreated by a profile lookup.
+      if (existing && !this.store.findUser(appId, normalizedOpenId)) return null;
     }
     if (!this.adapter.resolveUserByOpenId) {
       return existing;
     }
-    try {
-      return await this.resolveUserByOpenId(appId, normalizedOpenId);
-    } catch {
+    const config = this.requireConfig(appId);
+    const appKey = `${appId}:${config.credentialRevision ?? ""}`;
+    const key = `${appKey}:${normalizedOpenId}`;
+    this.pruneUserRefreshAfter();
+    const pending = this.userRefreshes.get(key);
+    if (pending) return pending;
+    if (
+      Date.now() < (this.userRefreshAfter.get(key) ?? 0) ||
+      Date.now() < (this.userRefreshAfter.get(appKey) ?? 0)
+    )
       return existing;
+    // Probe one user at a time per application, so a missing app-wide scope stops the batch.
+    const refresh = (this.userRefreshQueues.get(appKey) ?? Promise.resolve(null))
+      .then(async () => {
+        const current = this.store.findUser(appId, normalizedOpenId);
+        if (existing && !current) return null;
+        const canWrite = () =>
+          this.channelStore
+            .getBots()
+            .some(
+              (bot) =>
+                bot.config.appId === appId &&
+                bot.config.credentialRevision === config.credentialRevision,
+            );
+        if (
+          !canWrite() ||
+          normalizeLarkDirectoryDisplayName(current?.displayName) ||
+          Date.now() < (this.userRefreshAfter.get(appKey) ?? 0)
+        )
+          return current;
+        this.setUserRefreshAfter(key);
+        return await this.lookupUserByOpenId(appId, normalizedOpenId, {
+          fillMissingNamesOnly: true,
+          requireExistingUser: Boolean(current),
+          canWrite,
+        });
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof LarkApiError &&
+          (error.httpStatus === 403 ||
+            [99991663, 99991668, 99991672, 99991679].includes(error.code ?? 0))
+        )
+          this.setUserRefreshAfter(appKey);
+        return this.store.findUser(appId, normalizedOpenId);
+      })
+      .finally(() => {
+        this.userRefreshes.delete(key);
+        if (this.userRefreshQueues.get(appKey) === refresh) this.userRefreshQueues.delete(appKey);
+      });
+    this.userRefreshes.set(key, refresh);
+    this.userRefreshQueues.set(appKey, refresh);
+    return await refresh;
+  }
+
+  private pruneUserRefreshAfter(): void {
+    for (const [key, expiresAt] of this.userRefreshAfter) {
+      if (expiresAt <= Date.now()) this.userRefreshAfter.delete(key);
     }
+  }
+
+  private setUserRefreshAfter(key: string): void {
+    this.pruneUserRefreshAfter();
+    this.userRefreshAfter.delete(key);
+    if (this.userRefreshAfter.size >= DIRECTORY_USER_REFRESH_CACHE_LIMIT) {
+      const oldestKey = this.userRefreshAfter.keys().next().value;
+      if (oldestKey) this.userRefreshAfter.delete(oldestKey);
+    }
+    this.userRefreshAfter.set(key, Date.now() + DIRECTORY_USER_REFRESH_INTERVAL_MS);
   }
 
   async resolveChats(appId: string, query: string): Promise<LarkDirectoryChat[]> {
@@ -216,13 +328,14 @@ export class LarkDirectoryService {
       scanRange,
       userAccessToken,
     );
-    return collectRecentLarkPrivateUsers({
+    const candidates = collectRecentLarkPrivateUsers({
       appId,
       rawMessages,
       currentUserOpenId: oauth.openId,
       directory: this.store.getState(),
       now: now.toISOString(),
     });
+    return await this.enrichScanNames(appId, candidates, now.toISOString());
   }
 
   async scanGroupUsers(
@@ -299,12 +412,31 @@ export class LarkDirectoryService {
       appId,
       rawMessages: [...messagesById.values()],
     });
-    const candidates = collected.candidates.map((candidate) => ({
+    const candidates = await this.enrichScanNames(
       appId,
-      ...candidate,
-      inDirectory: this.store.findUser(appId, candidate.openId) !== null,
-    }));
+      collected.candidates.map((candidate) => ({
+        appId,
+        ...candidate,
+        inDirectory: this.store.findUser(appId, candidate.openId) !== null,
+      })),
+      now.toISOString(),
+    );
     return { users: [], candidates, scannedMessageCount: collected.scannedMessageCount };
+  }
+
+  private async enrichScanNames<T extends { openId: string; displayName: string | null }>(
+    appId: string,
+    candidates: readonly T[],
+    now: string,
+  ): Promise<T[]> {
+    await this.store.fillMissingUserNames(appId, candidates, now);
+    return candidates.map((candidate) => ({
+      ...candidate,
+      displayName:
+        normalizeLarkDirectoryDisplayName(
+          this.store.findUser(appId, candidate.openId)?.displayName,
+        ) ?? candidate.displayName,
+    }));
   }
 
   async addRecentPrivateUser(
@@ -317,7 +449,7 @@ export class LarkDirectoryService {
     },
   ): Promise<LarkDirectoryUser> {
     this.requireConfig(appId);
-    const observed = await this.store.observeUser(
+    return await this.store.observeUser(
       appId,
       {
         openId: input.openId.trim(),
@@ -327,7 +459,6 @@ export class LarkDirectoryService {
       },
       new Date().toISOString(),
     );
-    return (await this.refreshUserByOpenId(appId, observed.openId)) ?? observed;
   }
 
   async refreshChatById(

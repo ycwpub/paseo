@@ -24,6 +24,41 @@ function privateMessage(
 }
 
 describe("collectRecentLarkPrivateUsers", () => {
+  test("keeps the newest real peer name across blank and generic messages", () => {
+    const users = collectRecentLarkPrivateUsers({
+      appId: "cli_test",
+      rawMessages: [
+        privateMessage("om_1", "ou_alice", "", "第一条", 1_788_768_000_000),
+        privateMessage("om_2", "ou_alice", " 张三 ", "有姓名", 1_788_768_010_000),
+        privateMessage("om_3", "ou_alice", "Feishu user", "最新消息", 1_788_768_020_000),
+      ],
+      currentUserOpenId: "ou_owner",
+      directory: { users: [], chats: [] },
+      now: "2026-09-07T08:30:00.000Z",
+    });
+    expect(users[0]).toMatchObject({ displayName: "张三", lastMessageContent: "最新消息" });
+  });
+
+  test("does not borrow the current user's name for an unnamed peer or outgoing-only chat", () => {
+    const incoming = privateMessage("om_1", "ou_alice", "飞书用户", "对方", 1_788_768_000_000);
+    const outgoing = privateMessage("om_2", "ou_owner", "自己的姓名", "回复", 1_788_768_010_000);
+    outgoing.chat_id = incoming.chat_id;
+    const users = collectRecentLarkPrivateUsers({
+      appId: "cli_test",
+      rawMessages: [
+        incoming,
+        outgoing,
+        privateMessage("om_3", "ou_owner", "自己的姓名", "单向消息", 1_788_768_020_000),
+      ],
+      currentUserOpenId: "ou_owner",
+      directory: { users: [], chats: [] },
+      now: "2026-09-07T08:30:00.000Z",
+    });
+    expect(users).toEqual([
+      expect.objectContaining({ openId: "ou_alice", displayName: null, messageCount: 2 }),
+    ]);
+  });
+
   test("treats message details without chat_type as private search results", () => {
     const message = privateMessage(
       "om_without_chat_type",

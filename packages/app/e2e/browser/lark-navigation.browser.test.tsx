@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   workspaceNavigation: vi.fn(() => "/workspace"),
   hostNavigation: vi.fn(),
   groupTasks: [] as LarkGroupMessageProcessorTask[],
+  retryGroupTasks: vi.fn(async (_ids: string[]) => [] as LarkGroupMessageProcessorTask[]),
   substituteTasks: [] as LarkSubstituteTask[],
   agents: new Map<string, { workspaceId: string }>(),
   agentDetails: new Map<string, { workspaceId: string }>(),
@@ -58,6 +59,7 @@ vi.mock("@/screens/settings/channels/use-lark-group-message-processor-tasks", ()
     isMutating: false,
     isScanning: false,
     error: null,
+    retryTasks: state.retryGroupTasks,
   }),
 }));
 vi.mock("@/screens/settings/channels/use-lark-substitute-tasks", () => ({
@@ -218,6 +220,28 @@ test("console shows pending, failure and retry with the real button on a narrow 
   await page.getByTestId("navigation-preview").screenshot({
     path: "/Users/bytedance/paseo/artifacts/lark-navigation-20261206/bot-console.png",
   });
+});
+
+test.each([390, 1280])("paused group tasks can be retried at %s px", async (width) => {
+  await page.viewport(width, 900);
+  state.groupTasks = [
+    { ...groupTask, id: "paused-task", status: "paused", agentId: null },
+    { ...groupTask, id: "failed-task", status: "failed", agentId: null },
+    { ...groupTask, id: "completed-task" },
+  ];
+  mount(<LarkGroupMessageProcessorTaskListPage serverId="host-browser" processor={processor} />);
+  const retry = page.getByRole("button", { name: "重试任务", exact: true });
+  await expect.element(retry).toBeDisabled();
+  await page.getByRole("checkbox", { name: "选择群消息任务 paused-task", exact: true }).click();
+  await expect.element(retry).toBeEnabled();
+  await page.getByRole("checkbox", { name: "选择全部群消息任务", exact: true }).click();
+  await page.getByTestId("navigation-preview").screenshot({
+    path: `/Users/bytedance/paseo/artifacts/lark-paused-task-fix-20261209/paused-retry-${width}.png`,
+  });
+  await retry.click();
+  expect(state.retryGroupTasks).toHaveBeenCalledExactlyOnceWith(["paused-task", "failed-task"]);
+  await expect.element(page.getByText("共 3 项", { exact: true })).toBeVisible();
+  await expect.element(retry).toBeDisabled();
 });
 
 test("console identifies whitespace-only App IDs and uses the international Lark domain", async () => {

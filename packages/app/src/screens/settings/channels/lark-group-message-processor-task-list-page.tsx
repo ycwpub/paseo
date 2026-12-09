@@ -130,7 +130,9 @@ export function LarkGroupMessageProcessorTaskListPage({
       });
   }, [selectedTasks, state]);
   const retry = useCallback(() => {
-    const ids = selectedTasks.filter((task) => task.status === "failed").map((task) => task.id);
+    const ids = selectedTasks
+      .filter((task) => task.status === "failed" || task.status === "paused")
+      .map((task) => task.id);
     if (ids.length === 0) return;
     setError(null);
     void state
@@ -219,7 +221,10 @@ export function LarkGroupMessageProcessorTaskListPage({
           <Button
             size="sm"
             variant="outline"
-            disabled={isBusy || !selectedTasks.some((task) => task.status === "failed")}
+            disabled={
+              isBusy ||
+              !selectedTasks.some((task) => task.status === "failed" || task.status === "paused")
+            }
             onPress={retry}
           >
             重试任务

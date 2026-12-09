@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -10,7 +10,7 @@ import type { AssistantStore } from "../../assistants/assistant-store.js";
 import type { TeamStore } from "../../team/team-store.js";
 import { createAgentMessageDeliveryStub } from "../../test-utils/session-stubs.js";
 import { asInternals } from "../../test-utils/class-mocks.js";
-import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { normalizeLarkApiMessage, type NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { LarkChannelService } from "./lark-channel-service.js";
 import { LarkChannelStore } from "./lark-channel-store.js";
 import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
@@ -35,6 +35,7 @@ async function fixture(
     create?: BoundCreateAgentCommand;
     sharedProjectArchive?: boolean;
   },
+  sharedProjectArchive = false,
 ) {
   const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "lark-service-bash-")));
   const logger = pino({ level: "silent" });
@@ -51,9 +52,10 @@ async function fixture(
         timestamp: new Date().toISOString(),
       });
   const store = await LarkChannelStore.open({ paseoHome: home, logger });
-  const projectArchiveSettings = admission?.sharedProjectArchive
-    ? new ProjectAutoArchiveSettings({ paseoHome: home, projects })
-    : undefined;
+  const projectArchiveSettings =
+    admission?.sharedProjectArchive || sharedProjectArchive
+      ? new ProjectAutoArchiveSettings({ paseoHome: home, projects })
+      : undefined;
   let projectArchiveService: ReturnType<typeof createProjectAutoArchive> | undefined;
   const bot = await store.configure({
     name: "Bash bot",
@@ -201,10 +203,241 @@ async function fixture(
     sent,
     agentCreations: () => agentCreations,
     agentInputs,
+    projectArchiveSettings,
+    projectId: project.projectId,
   };
 }
 
 describe("Bash group processor service", () => {
+  test.each([false, true])(
+    "running Bash settles paused after Project policy changes (enabled=%s)",
+    async (enabled) => {
+      const h = await fixture(
+        "printf ready > started\nwhile [ ! -f continue ]; do sleep 0.02; done\nprintf output > result",
+        false,
+        undefined,
+        true,
+      );
+      try {
+        await h.projectArchiveSettings!.save(
+          h.projectId,
+          { enabled, days: 1, action: "delete" },
+          async () => {},
+        );
+        await h.send("running-policy");
+        await expect
+          .poll(async () => {
+            try {
+              return await readFile(path.join(h.home, "started"), "utf8");
+            } catch {
+              return "";
+            }
+          })
+          .toBe("ready");
+        const task = h.taskForMessage("running-policy")!;
+        expect(task.status).toBe("running");
+        await h.projectArchiveSettings!.save(
+          h.projectId,
+          { enabled, days: 2, action: "delete" },
+          async () => {},
+        );
+        await writeFile(path.join(h.home, "continue"), "");
+        await expect
+          .poll(
+            () =>
+              asInternals<{ groupMessageProcessorExecutions: Map<string, Promise<void>> }>(
+                h.service,
+              ).groupMessageProcessorExecutions.size,
+          )
+          .toBe(0);
+        expect(await readFile(path.join(h.home, "result"), "utf8")).toBe("output");
+        expect(h.taskForId(task.id)?.status).toBe("paused");
+        const persisted = JSON.parse(
+          await readFile(path.join(h.home, "channels/lark-group-processor-tasks.json"), "utf8"),
+        );
+        expect(persisted.tasks[0]).toMatchObject({ id: task.id, status: "paused" });
+        expect(await h.service.retryGroupMessageProcessorTasks(h.processor.id, [task.id])).toEqual([
+          task.id,
+        ]);
+        await expect.poll(() => h.taskForId(task.id)?.status).toBe("completed");
+      } finally {
+        await h.close();
+      }
+    },
+  );
+
+  test("waits for a paused Bash execution to drain before resuming the same task", async () => {
+    const h = await fixture(
+      'if [ -f first ]; then printf resumed > paused-output; else touch first; trap "" TERM; printf "%s" $$ > bash.pid; sleep 10 & wait; fi',
+    );
+    try {
+      await h.send("draining");
+      await expect
+        .poll(async () => {
+          try {
+            return await readFile(path.join(h.home, "bash.pid"), "utf8");
+          } catch {
+            return "";
+          }
+        })
+        .not.toBe("");
+      const task = h.taskForMessage("draining")!;
+      const pausing = h.service.pauseGroupMessageProcessorTasks(h.processor.id, [task.id]);
+      await expect.poll(() => h.taskForId(task.id)?.status, { interval: 1 }).toBe("paused");
+      const retrying = h.service.retryGroupMessageProcessorTasks(h.processor.id, [task.id]);
+      expect(await pausing).toEqual([task.id]);
+      expect(await retrying).toEqual([task.id]);
+      await expect.poll(() => h.taskForId(task.id)?.status).toBe("completed");
+      expect(await readFile(path.join(h.home, "paused-output"), "utf8")).toBe("resumed");
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("a changed Project policy still pauses a captured delayed snapshot", async () => {
+    const h = await fixture("printf stale > must-not-run", false, undefined, true);
+    try {
+      await h.projectArchiveSettings!.save(
+        h.projectId,
+        { enabled: true, days: 7, action: "delete" },
+        async () => {},
+      );
+      await h.service.updateGroupMessageProcessor(h.processor.id, {
+        ...h.processor,
+        realtime: { enabled: true, delaySeconds: 60 },
+      });
+      await h.send("policy-change");
+      const snapshot = h.service.listGroupMessageProcessors()[0]!;
+      await h.projectArchiveSettings!.save(
+        h.projectId,
+        { enabled: true, days: 8, action: "delete" },
+        async () => {},
+      );
+      await asInternals<{
+        executeGroupMessageProcessorTask(
+          task: LarkGroupMessageProcessorTask,
+          processor: LarkGroupMessageProcessor,
+          event: NormalizedLarkMessageEvent,
+        ): Promise<void>;
+      }>(h.service).executeGroupMessageProcessorTask(
+        h.taskForMessage("policy-change")!,
+        snapshot,
+        normalizeLarkApiMessage(h.messages.get("policy-change"), "chat")!,
+      );
+      expect(h.taskForMessage("policy-change")?.status).toBe("paused");
+      await expect(readFile(path.join(h.home, "must-not-run"), "utf8")).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await h.close();
+    }
+  });
+
+  test.each(["listener", "scan", "failed-retry"] as const)(
+    "%s uses effective Project retention with legacy processor fields",
+    async (source) => {
+      const h = await fixture(
+        "printf '%s' {{message_text}} > effective-policy",
+        false,
+        undefined,
+        true,
+      );
+      try {
+        await h.projectArchiveSettings!.save(
+          h.projectId,
+          { enabled: true, action: "delete", days: 7 },
+          async () => {},
+        );
+        const internals = asInternals<{
+          groupMessageProcessorTaskStore: LarkGroupMessageProcessorTaskStore;
+          groupMessageProcessorStore: { get(id: string): LarkGroupMessageProcessor | null };
+        }>(h.service);
+        expect(
+          internals.groupMessageProcessorStore.get(h.processor.id)?.autoDeleteAgent,
+        ).toBeUndefined();
+        expect(h.service.listGroupMessageProcessors()[0]).toMatchObject({
+          autoArchiveAgent: false,
+          autoDeleteAgent: true,
+          autoArchiveDays: 7,
+        });
+        if (source === "failed-retry") {
+          // Seed a failure using the same original message and identity as listener tasks.
+          await h.service.updateGroupMessageProcessor(h.processor.id, {
+            ...h.processor,
+            bashScript: "exit 1",
+          });
+          await h.send(source);
+          await expect.poll(() => h.taskForMessage(source)?.status).toBe("failed");
+          await h.service.updateGroupMessageProcessor(h.processor.id, {
+            ...h.processor,
+            bashScript: "printf retried > effective-policy",
+          });
+          expect(
+            await h.service.retryGroupMessageProcessorTasks(h.processor.id, [
+              h.taskForMessage(source)!.id,
+            ]),
+          ).toEqual([h.taskForMessage(source)!.id]);
+        } else {
+          if (source === "scan") {
+            await h.service.updateGroupMessageProcessor(h.processor.id, {
+              ...h.processor,
+              realtime: { enabled: false, delaySeconds: 0 },
+            });
+          }
+          await h.send(source);
+          if (source === "scan") {
+            expect(h.tasks()).toEqual([]);
+            await h.service.scanGroupMessageProcessorTasksNow(h.processor.id);
+          }
+        }
+        await expect.poll(() => h.taskForMessage(source)?.status).toBe("completed");
+        expect(await readFile(path.join(h.home, "effective-policy"), "utf8")).toBe(
+          source === "failed-retry" ? "retried" : "hello ' $HOME $(touch injected)",
+        );
+        expect(h.sent).toEqual([]);
+        expect(h.agentCreations()).toBe(0);
+      } finally {
+        await h.close();
+      }
+    },
+  );
+
+  test("retries a paused delayed task once with the latest effective Project policy", async () => {
+    const h = await fixture("printf resumed >> paused-output", false, undefined, true);
+    try {
+      await h.projectArchiveSettings!.save(
+        h.projectId,
+        { enabled: true, days: 7, action: "delete" },
+        async () => {},
+      );
+      await h.service.updateGroupMessageProcessor(h.processor.id, {
+        ...h.processor,
+        realtime: { enabled: true, delaySeconds: 60 },
+      });
+      await h.send("paused");
+      const task = h.taskForMessage("paused")!;
+      expect(task.status).toBe("pending");
+      expect(await h.service.pauseGroupMessageProcessorTasks(h.processor.id, [task.id])).toEqual([
+        task.id,
+      ]);
+      const results = await Promise.all([
+        h.service.retryGroupMessageProcessorTasks(h.processor.id, [task.id]),
+        h.service.retryGroupMessageProcessorTasks(h.processor.id, [task.id]),
+      ]);
+      expect(results.flat()).toEqual([task.id]);
+      await expect.poll(() => h.taskForId(task.id)?.status).toBe("completed");
+      expect(await readFile(path.join(h.home, "paused-output"), "utf8")).toBe("resumed");
+      const persisted = JSON.parse(
+        await readFile(path.join(h.home, "channels/lark-group-processor-tasks.json"), "utf8"),
+      );
+      expect(persisted.tasks).toEqual([
+        expect.objectContaining({ id: task.id, status: "completed" }),
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+
   test.runIf(process.env.PASEO_REAL_BASH_RULE_AGENT === "1")(
     "real Codex whitelist and blacklist verdicts gate physical Bash output",
     async () => {

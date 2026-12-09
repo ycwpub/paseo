@@ -4515,6 +4515,90 @@ describe("LarkChannelService", () => {
     });
   });
 
+  test("keeps a failed private scan as one task and allows explicit retry", async () => {
+    const h = await createHarness({ withPrivatePoller: true });
+    try {
+      const originalMode = await userMentionMode(h);
+      const mode = await h.service.updateSubstituteMode(originalMode.id, {
+        ...originalMode,
+        enabled: false,
+        privateScan: { ...originalMode.privateScan, enabled: true },
+        target: {
+          kind: "workspace",
+          provider: "aiden_codex",
+          model: "gpt-5.5",
+          cwd: "/repo",
+          workspaceId: null,
+        },
+        audienceAllowlist: [
+          { id: "peer", type: "user", openId: "ou_peer", name: "Peer", email: null },
+        ],
+      });
+      h.adapter.searchPrivateMessagesAsUser = vi.fn(async () => [
+        {
+          message_id: "om_repeat",
+          chat_id: "oc_private",
+          create_time: String(Date.now() - 30 * 60_000),
+          sender: { id: "ou_peer", id_type: "open_id", sender_type: "user", sender_name: "Peer" },
+          body: { content: JSON.stringify({ text: "主要看一下是不是能用" }) },
+        },
+      ]);
+      h.adapter.createSubstituteRelayChat = vi.fn(async () => {
+        throw new Error("missing im:chat:create_by_user (code: 99991679)");
+      });
+      const poller = asInternals<{
+        substitutePrivatePoller: LarkSubstitutePrivatePoller;
+      }>(h.service).substitutePrivatePoller;
+      const scan = poller.runMode({ ...mode, enabled: true });
+      await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+      h.lastMessages.set("agent-created", "可以使用");
+      await h.emitAgentState("agent-created", "running");
+      await h.emitAgentState("agent-created", "idle");
+      await scan;
+      const failed = h.service.listSubstituteTasks(mode.id)[0]!;
+      expect(failed).toMatchObject({ status: "failed", failureStage: "reply" });
+      let repeatFinished = false;
+      const repeat = poller.runMode({ ...mode, enabled: true }).then(() => {
+        repeatFinished = true;
+        return undefined;
+      });
+      await vi.waitFor(() =>
+        expect(repeatFinished || vi.mocked(h.agentManager.streamAgent).mock.calls.length > 1).toBe(
+          true,
+        ),
+      );
+      if (!repeatFinished) {
+        h.lastMessages.set("agent-created", "第二次回答");
+        await h.emitAgentState("agent-created", "running");
+        await h.emitAgentState("agent-created", "idle");
+      }
+      await repeat;
+      expect(h.service.listSubstituteTasks(mode.id)).toEqual([failed]);
+      expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+      expect(h.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
+
+      h.adapter.createSubstituteRelayChat = vi.fn(async () => "oc_relay");
+      h.adapter.sendTextWithResult = vi.fn(async () => ({
+        threadId: null,
+        messageId: "om_forward",
+      }));
+      await h.service.updateSubstituteMode(mode.id, { ...mode, enabled: true });
+      expect(await h.service.retrySubstituteTasks([failed.id], mode.id)).toEqual([failed.id]);
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(2));
+      h.lastMessages.set("agent-created", "重试回答");
+      await h.emitAgentState("agent-created", "running");
+      await h.emitAgentState("agent-created", "idle");
+      await vi.waitFor(() =>
+        expect(h.service.listSubstituteTasks(mode.id)).toEqual([
+          expect.objectContaining({ id: failed.id, status: "completed" }),
+        ]),
+      );
+    } finally {
+      await h.service.stop();
+    }
+  });
+
   test("generates a private substitute answer before forwarding and replying in the relay group", async () => {
     const harness = await createHarness({ withPrivatePoller: true });
     const createTime = Date.now() - 20 * 60 * 1_000;

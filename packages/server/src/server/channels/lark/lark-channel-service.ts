@@ -138,6 +138,7 @@ import {
 } from "./lark-substitute-rule-lists.js";
 import { LarkSubstituteReplySender } from "./lark-substitute-reply-sender.js";
 import {
+  LarkPrivateSubstituteStageError,
   LarkSubstitutePrivatePoller,
   type LarkPrivateSubstituteReplyDeliveryInput,
   type LarkPrivateSubstituteReplyPreparation,
@@ -1064,17 +1065,18 @@ export class LarkChannelService {
               await this.observeDirectoryParticipants(config, event),
             prepareReply: async (input) => this.preparePrivateSubstituteReply(input),
             deliverReply: async (input) => this.deliverPrivateSubstituteReply(input),
-            onScanFailure: async ({ mode, event, stage, error }) => {
+            onScanFailure: async ({ mode, event, stage, error, taskId }) => {
               const now = new Date().toISOString();
               await this.substituteTaskStore.recordOperationalFailure(
                 {
+                  taskId,
                   modeId: mode.id,
                   modeName: mode.name,
                   botId: mode.botId,
                   source: "private_scan",
                   stage,
                   chatId: event?.chatId,
-                  chatName: event ? "授权用户私聊" : "授权用户私聊扫描",
+                  chatName: event?.topicName ?? "授权用户私聊扫描",
                   messageId: event?.messageId,
                   senderOpenId: event?.openId,
                   senderName: event?.displayName,
@@ -2852,7 +2854,10 @@ export class LarkChannelService {
         createLarkSubstituteScanDispatchOptions(input.modeId),
         input.botAppId ?? storedBot.config.appId,
       ));
-    await this.substituteTaskStore.markRunning(taskId, new Date().toISOString());
+    const running = await this.substituteTaskStore.markRunning(taskId, new Date().toISOString(), {
+      onlyIfPending: !input.taskId,
+    });
+    if (!running) return { kind: "skip" };
     let pendingAgentId: string | null = null;
     let answerPromise: Promise<PreparedLarkPrivateSubstituteAnswer> | null = null;
     try {
@@ -2981,7 +2986,7 @@ export class LarkChannelService {
       }
       void answerPromise?.catch(() => undefined);
       await this.completeSubstituteTask(taskId, "failed", failure, "processing");
-      throw error;
+      throw new LarkPrivateSubstituteStageError("processing", error, taskId);
     }
   }
 
@@ -4421,7 +4426,7 @@ export class LarkChannelService {
       },
       now.toISOString(),
     );
-    if (appId)
+    if (appId && !this.substituteTaskStore.getDeliveryAuthority(task.id))
       await this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
         appId,
         openId: matchedMode.substituteUser.openId,

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -23,6 +23,89 @@ const input = {
 };
 
 describe("LarkSubstituteTaskStore", () => {
+  it("promotes a recording-only message when it becomes eligible", async () => {
+    const store = await createStore();
+    const recorded = await store.enqueue(input, "2026-09-07T06:00:00.000Z", "rule rejected");
+    expect(store.isRecordingOnly(recorded.id)).toBe(true);
+    const promoted = await store.enqueue(input, "2026-09-07T06:01:00.000Z");
+    expect(promoted).toMatchObject({ id: recorded.id, status: "pending", error: null });
+    expect(store.isRecordingOnly(recorded.id)).toBe(false);
+    expect(store.list()).toEqual([promoted]);
+  });
+
+  it("coalesces an eligible recording-only message into another pending conversation task", async () => {
+    const store = await createStore();
+    const pending = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const next = { ...input, messageId: "om_next", content: "next question" };
+    const recorded = await store.enqueue(next, "2026-09-07T06:01:00.000Z", "rule rejected");
+    const promoted = await store.enqueue(next, "2026-09-07T06:02:00.000Z");
+    expect(promoted).toMatchObject({ id: pending.id, messageId: "om_next", status: "pending" });
+    expect(store.get(recorded.id)).toBeNull();
+    expect(store.isRecordingOnly(promoted.id)).toBe(false);
+    expect(store.list()).toEqual([promoted]);
+  });
+
+  it.each(["pending", "running", "failed", "completed", "skipped", "paused"] as const)(
+    "keeps one task for repeated delivery of a %s message",
+    async (status) => {
+      const store = await createStore();
+      const first = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+      if (status === "running") await store.markRunning(first.id, "2026-09-07T06:01:00.000Z");
+      else if (status === "paused") await store.pause([first.id], "2026-09-07T06:01:00.000Z");
+      else if (status !== "pending")
+        await store.markCompleted(first.id, status, "2026-09-07T06:01:00.000Z", "original");
+      const original = store.get(first.id);
+      const repeated = await Promise.all(
+        Array.from({ length: 4 }, () =>
+          store.enqueue({ ...input, content: "replayed" }, "2026-09-07T06:02:00.000Z"),
+        ),
+      );
+      expect(repeated).toEqual(Array(4).fill(original));
+      expect(store.list()).toEqual([original]);
+    },
+  );
+
+  it("claims a pending task only once under concurrent scan execution", async () => {
+    const store = await createStore();
+    const task = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    const claims = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        store.markRunning(task.id, "2026-09-07T06:01:00.000Z", { onlyIfPending: true }),
+      ),
+    );
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(store.get(task.id)?.status).toBe("running");
+  });
+
+  it("writes a failure to its exact task when legacy duplicate messages exist", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-duplicate-"));
+    const store = await LarkSubstituteTaskStore.open(home);
+    const old = await store.enqueue(input, "2026-09-07T06:00:00.000Z");
+    await store.markCompleted(old.id, "failed", "2026-09-07T06:01:00.000Z", "old failure");
+    const file = path.join(home, "channels", "lark-substitute-tasks.json");
+    const payload = JSON.parse(readFileSync(file, "utf8"));
+    payload.tasks.push({ ...payload.tasks[0], id: "new-task", status: "completed" });
+    writeFileSync(file, JSON.stringify(payload));
+    const reopened = await LarkSubstituteTaskStore.open(home);
+    await reopened.recordOperationalFailure(
+      { ...input, taskId: "new-task", stage: "reply", error: "new failure" },
+      "2026-09-07T06:02:00.000Z",
+    );
+    expect(reopened.get(old.id)?.error).toBe("old failure");
+    expect(reopened.get("new-task")).toMatchObject({
+      status: "failed",
+      failureStage: "reply",
+      error: "new failure",
+    });
+    await expect(
+      reopened.recordOperationalFailure(
+        { ...input, taskId: old.id, messageId: "wrong-message", stage: "reply", error: "wrong" },
+        "2026-09-07T06:03:00.000Z",
+      ),
+    ).rejects.toThrow(/身份/u);
+    expect(reopened.get(old.id)?.error).toBe("old failure");
+  });
+
   it("persists hydrated source image metadata without changing task lifecycle or identity", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-image-"));
     const store = await LarkSubstituteTaskStore.open(home);

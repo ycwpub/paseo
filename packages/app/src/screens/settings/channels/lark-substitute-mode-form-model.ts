@@ -62,6 +62,7 @@ export interface LarkSubstituteModeFormState {
   groupPreviousMessageCount: string;
   groupFollowingMessageCount: string;
   autoArchiveAgent: boolean;
+  autoDeleteAgent: boolean;
   autoArchiveDays: string;
   groupCategoryAutoArchiveAgent: boolean;
   weekdays: number[];
@@ -161,6 +162,7 @@ function createDefaultFormState(
     groupPreviousMessageCount: String(DEFAULT_LARK_SUBSTITUTE_GROUP_PREVIOUS_MESSAGE_COUNT),
     groupFollowingMessageCount: String(DEFAULT_LARK_SUBSTITUTE_GROUP_FOLLOWING_MESSAGE_COUNT),
     autoArchiveAgent: false,
+    autoDeleteAgent: false,
     autoArchiveDays: "1",
     groupCategoryAutoArchiveAgent: false,
     weekdays: [1, 2, 3, 4, 5, 6, 7],
@@ -213,6 +215,7 @@ function createModeBehaviorFields(
   | "groupPreviousMessageCount"
   | "groupFollowingMessageCount"
   | "autoArchiveAgent"
+  | "autoDeleteAgent"
   | "groupCategoryAutoArchiveAgent"
   | "audienceAllowRuleGroups"
   | "audienceDenyRuleGroups"
@@ -242,6 +245,7 @@ function createModeBehaviorFields(
     groupPreviousMessageCount: String(messageContext.groupPreviousMessageCount),
     groupFollowingMessageCount: String(messageContext.groupFollowingMessageCount),
     autoArchiveAgent: mode.autoArchiveAgent === true,
+    autoDeleteAgent: mode.autoDeleteAgent === true,
     groupCategoryAutoArchiveAgent: mode.groupCategoryAutoArchiveAgent === true,
     ...createSubstituteRuleFormLists(mode),
   };

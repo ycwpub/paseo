@@ -269,6 +269,7 @@ export function applyDraftToConfig(input: {
       ...(input.draft.projectConfigBase?.autoArchive as Record<string, unknown> | undefined),
       enabled: input.draft.projectAutoArchive.enabled,
       days: parseAutoArchiveDays(input.draft.projectAutoArchive.days),
+      action: input.draft.projectAutoArchive.action ?? "archive",
     };
   }
   nextProject.directoryMode = input.draft.projectDirectoryMode;

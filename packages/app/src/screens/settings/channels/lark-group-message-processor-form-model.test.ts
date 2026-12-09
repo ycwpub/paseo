@@ -37,6 +37,35 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test("round trips delete independently of archive and keeps shared days", () => {
+    const saved = saveForm({
+      ...validForm(),
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: "0",
+    });
+    expect(saved).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    });
+    expect(formFromProcessor({ ...storedProcessor(), ...saved }, [])).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+    });
+  });
+  test("rejects simultaneous retention actions before creating a Project", () => {
+    expect(() =>
+      validateProcessorForm(
+        {
+          ...validForm(),
+          autoArchiveAgent: true,
+          autoDeleteAgent: true,
+        },
+        "create",
+      ),
+    ).toThrow("互斥");
+  });
   test("sends default archive days for a new channel", () => {
     expect(saveForm(validForm())).toHaveProperty("autoArchiveDays", 1);
   });
@@ -72,7 +101,7 @@ describe("group message processor form", () => {
     "rejects invalid archive days %j before Project creation",
     (autoArchiveDays) => {
       expect(() => validateProcessorForm({ ...validForm(), autoArchiveDays }, "create")).toThrow(
-        "归档天数",
+        "归档 / 删除时间",
       );
     },
   );

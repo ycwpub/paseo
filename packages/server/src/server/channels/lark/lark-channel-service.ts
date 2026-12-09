@@ -1695,29 +1695,49 @@ export class LarkChannelService {
     T extends {
       target: LarkGroupMessageProcessor["target"];
       autoArchiveAgent: boolean;
+      autoDeleteAgent?: boolean;
       autoArchiveDays?: number;
     },
   >(value: T): T {
     const projectId = resolveLarkTargetProjectId(value.target, this.paseoHome);
     if (!this.projectArchiveSettings || !projectId) return value;
     const policy = this.projectArchiveSettings.get(projectId);
-    return { ...value, autoArchiveAgent: policy.enabled, autoArchiveDays: policy.days };
+    return {
+      ...value,
+      autoArchiveAgent: policy.enabled && (policy.action ?? "archive") === "archive",
+      ...(policy.action === "delete" || value.autoDeleteAgent !== undefined
+        ? { autoDeleteAgent: policy.enabled && policy.action === "delete" }
+        : {}),
+      autoArchiveDays: policy.days,
+    };
   }
 
   private async saveProjectArchiveSettings<T>(
     input: {
       target: LarkGroupMessageProcessor["target"];
       autoArchiveAgent?: boolean;
+      autoDeleteAgent?: boolean;
       autoArchiveDays?: number;
     },
     persist: () => Promise<T>,
   ): Promise<T> {
     if (!this.projectArchiveSettings || input.autoArchiveDays === undefined) return persist();
+    if (input.autoArchiveAgent && input.autoDeleteAgent)
+      throw new Error("自动归档与自动删除只能选择一个");
     const projectId = resolveLarkTargetProjectId(input.target, this.paseoHome);
     if (!projectId) throw new Error("请先关联 Project，再保存自动归档设置");
     return this.projectArchiveSettings.save(
       projectId,
-      { enabled: input.autoArchiveAgent === true, days: input.autoArchiveDays },
+      (previous) => {
+        let action = previous.action;
+        if (input.autoDeleteAgent) action = "delete";
+        else if (input.autoArchiveAgent) action = "archive";
+        return {
+          enabled: input.autoArchiveAgent === true || input.autoDeleteAgent === true,
+          days: input.autoArchiveDays!,
+          ...(action ? { action } : {}),
+        };
+      },
       persist,
     );
   }
@@ -1826,7 +1846,7 @@ export class LarkChannelService {
         );
         if (!processor) throw new Error("群消息处理器不存在");
         this.emitGroupMessageProcessorsChanged();
-        return processor;
+        return this.projectArchiveProjection(processor);
       },
     );
   }
@@ -2326,7 +2346,7 @@ export class LarkChannelService {
       await this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
     }
     this.emitSubstituteModesChanged();
-    return mode;
+    return this.projectArchiveProjection(mode);
   }
 
   async deleteSubstituteMode(modeId: string): Promise<boolean> {

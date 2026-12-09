@@ -5,6 +5,7 @@ import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   autoArchiveDraftError,
+  autoArchiveFieldsSupported,
   projectAutoArchiveToDraft,
   type AutoArchiveDraft,
 } from "./project-auto-archive";
@@ -27,15 +28,20 @@ export function useProjectAutoArchive({
   projectId,
   creatingProject,
   initialEnabled,
+  initialAction,
+  initialDeleteAgent = false,
 }: {
   serverId: string;
   cwd: string;
   projectId: string | null;
   creatingProject: boolean;
   initialEnabled: boolean;
+  initialAction?: "archive" | "delete";
+  initialDeleteAgent?: boolean;
 }) {
   const client = useHostRuntimeClient(serverId);
   const supported = useHostFeature(serverId, "projectAutoArchive");
+  const deleteSupported = useHostFeature(serverId, "projectAutoDelete");
   const queryClient = useQueryClient();
   const scope = JSON.stringify([serverId, supported, creatingProject, cwd.trim(), projectId]);
   const [draft, setDraft] = useState<{ scope: string; value: AutoArchiveDraft } | null>(null);
@@ -55,21 +61,30 @@ export function useProjectAutoArchive({
   // A draft belongs to one binding. Query results never replace explicit edits,
   // and a late response for an old binding stays in that binding's cache.
   const dirty = draft?.scope === scope;
+  const initialValue = useMemo<AutoArchiveDraft>(
+    () => ({
+      enabled: initialEnabled || initialDeleteAgent,
+      days: "1",
+      ...(initialAction ? { action: initialAction } : {}),
+      ...(initialDeleteAgent ? { action: "delete" } : {}),
+    }),
+    [initialEnabled, initialDeleteAgent, initialAction],
+  );
   const value = useMemo(() => {
-    if (!supported) return { enabled: initialEnabled, days: "1" };
     if (draft?.scope === scope) return draft.value;
+    if (!supported) return initialValue;
     if (!creatingProject && query.data) {
       return projectAutoArchiveToDraft(query.data.config ?? {});
     }
-    return { enabled: creatingProject ? initialEnabled : false, days: "1" };
-  }, [supported, initialEnabled, draft, scope, creatingProject, query.data]);
+    return { ...initialValue, enabled: creatingProject && initialValue.enabled };
+  }, [supported, initialValue, draft, scope, creatingProject, query.data]);
   const loading = supported && !creatingProject && query.isFetching;
   const loadError = useMemo(() => {
     if (!supported || creatingProject) return null;
     if (!cwd.trim() && !projectId) return "请选择已有 Project";
     return query.error?.message ?? null;
   }, [supported, creatingProject, cwd, projectId, query.error]);
-  const validationError = autoArchiveDraftError(value);
+  const validationError = autoArchiveDraftError(value, deleteSupported);
   const onChange = useCallback(
     (next: AutoArchiveDraft) => setDraft({ scope, value: next }),
     [scope],
@@ -82,11 +97,15 @@ export function useProjectAutoArchive({
       if (!client) throw new Error("主机未连接");
       const result = await client.readProjectConfig(created.cwd, undefined, created.projectId);
       if (!result.ok) throw new Error(`无法读取 Project 配置（${result.error.code}）`);
-      return !dirty && result.config?.project?.autoArchive
-        ? projectAutoArchiveToDraft(result.config)
-        : value;
+      const next =
+        !dirty && result.config?.project?.autoArchive
+          ? projectAutoArchiveToDraft(result.config)
+          : value;
+      const error = autoArchiveDraftError(next, deleteSupported);
+      if (error) throw new Error(error);
+      return next;
     },
-    [client, dirty, supported, value],
+    [client, deleteSupported, dirty, supported, value],
   );
   const invalidate = useCallback(async () => {
     await invalidateProjectAutoArchiveQueries(queryClient, serverId);
@@ -94,6 +113,8 @@ export function useProjectAutoArchive({
   return {
     value,
     supported,
+    fieldsSupported: autoArchiveFieldsSupported(value, supported),
+    deleteSupported,
     dirty,
     onChange,
     loading,

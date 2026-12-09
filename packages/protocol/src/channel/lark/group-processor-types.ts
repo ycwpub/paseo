@@ -186,6 +186,7 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
   // Optional for older callers and persisted processors; runtime consumers fall back to ten rounds.
   maxBotDialogueRounds: LarkBotDialogueRoundsSchema.optional(),
   autoArchiveAgent: z.boolean().default(true),
+  autoDeleteAgent: z.boolean().optional(),
   // Optional for callers predating Project archive settings; absence never writes Project policy.
   autoArchiveDays: z.number().int().min(0).optional(),
   target: LarkChannelTargetSchema,
@@ -195,7 +196,10 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
 export const LarkGroupMessageProcessorSchema = LarkGroupMessageProcessorObjectSchema.refine(
   hasBashScript,
   bashScriptRequired,
-);
+).refine((value) => !(value.autoArchiveAgent && value.autoDeleteAgent), {
+  message: "自动归档与自动删除只能选择一个",
+  path: ["autoDeleteAgent"],
+});
 export type LarkGroupMessageProcessor = z.infer<typeof LarkGroupMessageProcessorSchema>;
 
 export const LarkGroupMessageProcessorCreateInputSchema =
@@ -203,7 +207,12 @@ export const LarkGroupMessageProcessorCreateInputSchema =
     id: true,
     createdAt: true,
     updatedAt: true,
-  }).refine(hasBashScript, bashScriptRequired);
+  })
+    .refine(hasBashScript, bashScriptRequired)
+    .refine((value) => !(value.autoArchiveAgent && value.autoDeleteAgent), {
+      message: "自动归档与自动删除只能选择一个",
+      path: ["autoDeleteAgent"],
+    });
 export type LarkGroupMessageProcessorCreateInput = z.infer<
   typeof LarkGroupMessageProcessorCreateInputSchema
 >;

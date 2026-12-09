@@ -148,7 +148,11 @@ describe("Project auto archive with a real isolated daemon", () => {
       if (!group.processor) throw new Error("Group config failed");
       let config = await ctx.client.readProjectConfig(cwd, undefined, projectId);
       if (!config.ok) throw new Error("Project read failed");
-      expect(config.config?.project?.autoArchive).toEqual({ enabled: true, days: 3 });
+      expect(config.config?.project?.autoArchive).toEqual({
+        enabled: true,
+        days: 3,
+        action: "archive",
+      });
       const substitute = await ctx.client.createLarkSubstituteMode(
         LarkSubstituteModeCreateInputSchema.parse({
           name: "Archive substitute",

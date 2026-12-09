@@ -257,7 +257,7 @@ export function getLarkSubstituteGroupScan(
   return LarkSubstituteGroupScanSchema.parse(mode.groupScan ?? {});
 }
 
-export const LarkSubstituteModeSchema = z.object({
+const LarkSubstituteModeObjectSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
@@ -288,6 +288,7 @@ export const LarkSubstituteModeSchema = z.object({
    */
   messageContext: LarkSubstituteMessageContextSchema.optional(),
   autoArchiveAgent: z.boolean().default(false),
+  autoDeleteAgent: z.boolean().optional(),
   // Optional for callers predating Project archive settings; absence never writes Project policy.
   autoArchiveDays: z.number().int().min(0).optional(),
   /**
@@ -316,17 +317,26 @@ export const LarkSubstituteModeSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
 });
+export const LarkSubstituteModeSchema = LarkSubstituteModeObjectSchema.refine(
+  (value) => !(value.autoArchiveAgent && value.autoDeleteAgent),
+  { message: "自动归档与自动删除只能选择一个", path: ["autoDeleteAgent"] },
+);
 export type LarkSubstituteMode = z.infer<typeof LarkSubstituteModeSchema>;
 
-export const LarkSubstituteModeCreateInputSchema = LarkSubstituteModeSchema.omit({
+export const LarkSubstituteModeCreateInputSchema = LarkSubstituteModeObjectSchema.omit({
   id: true,
   createdAt: true,
   updatedAt: true,
-}).extend({
-  // Keep the request field optional for older app/daemon pairs. The persisted
-  // mode schema applies the default so runtime consumers always receive false.
-  autoArchiveAgent: z.boolean().optional(),
-});
+})
+  .extend({
+    // Keep the request field optional for older app/daemon pairs. The persisted
+    // mode schema applies the default so runtime consumers always receive false.
+    autoArchiveAgent: z.boolean().optional(),
+  })
+  .refine((value) => !(value.autoArchiveAgent && value.autoDeleteAgent), {
+    message: "自动归档与自动删除只能选择一个",
+    path: ["autoDeleteAgent"],
+  });
 export type LarkSubstituteModeCreateInput = z.infer<typeof LarkSubstituteModeCreateInputSchema>;
 
 export const LarkSubstituteModeUpdateInputSchema = LarkSubstituteModeCreateInputSchema;

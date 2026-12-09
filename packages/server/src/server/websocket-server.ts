@@ -3147,6 +3147,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(larkGroupMessageProcessorBash): added in v0.19.2, remove gate after 2027-12-09.
         larkGroupMessageProcessorBash: true,
         projectAutoArchive: true,
+        projectAutoDelete: true,
         larkGroupMessageProcessorBashAgent: true,
         // COMPAT(larkTaskListScope): added in v0.19.2, remove gate after 2027-12-09.
         larkTaskListScope: true,

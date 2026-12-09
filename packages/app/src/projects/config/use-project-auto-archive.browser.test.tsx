@@ -16,13 +16,15 @@ type ReadResult =
   | { ok: false; error: { code: string } };
 const runtime = vi.hoisted(() => ({
   supported: true,
+  deleteSupported: true,
   read: vi.fn<(...args: unknown[]) => Promise<ReadResult>>(),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => ({ readProjectConfig: runtime.read }),
 }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: () => runtime.supported,
+  useHostFeature: (_serverId: string, feature: string) =>
+    feature === "projectAutoDelete" ? runtime.deleteSupported : runtime.supported,
 }));
 
 let root: Root | null = null;
@@ -30,7 +32,13 @@ let container: HTMLDivElement | null = null;
 let client: QueryClient;
 let archive: ReturnType<typeof useProjectAutoArchive>;
 
-function Harness({ creatingProject = false }: { creatingProject?: boolean }) {
+function Harness({
+  creatingProject = false,
+  initialDeleteAgent = false,
+}: {
+  creatingProject?: boolean;
+  initialDeleteAgent?: boolean;
+}) {
   const [projectId, setProjectId] = useState("a");
   const bindB = useCallback(() => setProjectId("b"), []);
   archive = useProjectAutoArchive({
@@ -39,6 +47,7 @@ function Harness({ creatingProject = false }: { creatingProject?: boolean }) {
     projectId,
     creatingProject,
     initialEnabled: true,
+    initialDeleteAgent,
   });
   return (
     <>
@@ -51,6 +60,7 @@ function Harness({ creatingProject = false }: { creatingProject?: boolean }) {
         loading={archive.loading}
         loadError={archive.loadError}
         onRetry={archive.retry}
+        deleteSupported={archive.deleteSupported}
       />
       <button type="button" disabled={archive.blocked}>
         Save
@@ -59,7 +69,7 @@ function Harness({ creatingProject = false }: { creatingProject?: boolean }) {
   );
 }
 
-function mount(creatingProject = false) {
+function mount(creatingProject = false, initialDeleteAgent = false) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -67,12 +77,12 @@ function mount(creatingProject = false) {
   flushSync(() =>
     root!.render(
       <QueryClientProvider client={client}>
-        <Harness creatingProject={creatingProject} />
+        <Harness creatingProject={creatingProject} initialDeleteAgent={initialDeleteAgent} />
       </QueryClientProvider>,
     ),
   );
 }
-const days = () => page.getByRole("textbox", { name: "归档天数", exact: true });
+const days = () => page.getByRole("textbox", { name: "归档 / 删除时间（天）", exact: true });
 const checkbox = () => page.getByRole("checkbox", { name: "自动归档", exact: true });
 function response(enabled: boolean, archiveDays: number): ReadResult {
   return { ok: true, config: { project: { autoArchive: { enabled, days: archiveDays } } } };
@@ -92,6 +102,7 @@ afterEach(() => {
   root = null;
   container = null;
   runtime.supported = true;
+  runtime.deleteSupported = true;
   runtime.read.mockReset();
 });
 
@@ -197,4 +208,54 @@ test("invalidates Project config aliases and both channel caches on the same hos
   for (const key of keys) expect(cache.getQueryState(key)?.isInvalidated).toBe(true);
   expect(cache.getQueryState(["project-config", "other", "a"])?.isInvalidated).toBe(false);
   cache.clear();
+});
+
+test("exclusive actions share days, retain them while off and explain deletion scope", async () => {
+  runtime.read.mockResolvedValue(response(true, 7));
+  mount();
+  await expect.element(days()).toHaveValue("7");
+  const deletion = page.getByRole("checkbox", { name: "自动删除", exact: true });
+  await deletion.click();
+  await expect.element(checkbox()).toHaveAttribute("aria-checked", "false");
+  await expect.element(deletion).toHaveAttribute("aria-checked", "true");
+  await expect.element(days()).toHaveValue("7");
+  await deletion.click();
+  expect(archive.value).toEqual({ enabled: false, days: "7", action: "delete" });
+  await checkbox().click();
+  expect(archive.value).toEqual({ enabled: true, days: "7", action: "archive" });
+  await expect.element(page.getByText(/会话和历史不可恢复/u)).toBeVisible();
+  await expect.element(page.getByText(/不删除 Project/u)).toBeVisible();
+});
+
+test("old hosts block a delete draft without changing it and recover on archive selection", async () => {
+  runtime.deleteSupported = false;
+  runtime.read.mockResolvedValue({
+    ok: true,
+    config: { project: { autoArchive: { enabled: true, days: 3, action: "delete" } } },
+  });
+  mount();
+  await expect.element(days()).toHaveValue("3");
+  await expect.element(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  await expect.element(page.getByText(/更新宿主后可使用自动删除/u)).toBeVisible();
+  expect(archive.value).toEqual({ enabled: true, days: "3", action: "delete" });
+  await checkbox().click();
+  await expect.element(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect.element(days()).toHaveValue("3");
+});
+
+test("a host without retention support honors edits to its initial delete draft", async () => {
+  runtime.supported = false;
+  runtime.deleteSupported = false;
+  mount(false, true);
+  await expect.element(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  const deletion = page.getByRole("checkbox", { name: "自动删除", exact: true });
+  await expect.element(deletion).toHaveAttribute("aria-checked", "true");
+  await deletion.click();
+  await expect.element(deletion).toHaveAttribute("aria-checked", "false");
+  expect(archive.value).toEqual({ enabled: false, action: "delete", days: "1" });
+  await days().fill("0");
+  await checkbox().click();
+  await expect.element(page.getByRole("button", { name: "Save" })).toBeEnabled();
+  expect(archive.value).toEqual({ enabled: true, action: "archive", days: "0" });
+  expect(runtime.read).not.toHaveBeenCalled();
 });

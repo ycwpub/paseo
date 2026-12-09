@@ -1,5 +1,14 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-09 替身回答工作区可见性
+
+私聊扫描、实时私聊与群聊替身回答创建 Agent 时不再传入 `background: true`，
+新建 Agent 与工作区默认可见，并保留配置的 Project 归属。
+普通飞书会话和内部群分类 Agent 仍使用后台标记；历史后台记录不自动迁移。
+接入点为 `lark-channel-service.ts` 的私聊扫描创建与 `createTopicAgent`，
+回归覆盖三条替身路径及内部分类；验收还需核对隔离 daemon 的默认工作区列表
+与 Agent、工作区 JSON 实际落盘标记。
+
 ## 2026-12-09 会话自动归档与自动删除
 
 Project 提供默认策略，替身和群消息处理器各自保存可选覆盖，不再读写同步 Project。

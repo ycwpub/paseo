@@ -292,6 +292,20 @@ describe("LarkChannelService", () => {
         initialPromptError: null,
       };
     }) as unknown as BoundCreateAgentCommand;
+    // Seeded conversations represent real, correctly bound persisted Agents.
+    const recordConversation = store.recordThreadConversation.bind(store);
+    vi.spyOn(store, "recordThreadConversation").mockImplementation(async (botId, input) => {
+      if (!agents.has(input.agentId)) {
+        const existing = makeAgent(input.agentId, "idle");
+        existing.labels = {
+          "lark.botId": botId!,
+          "paseo.lark.botId": botId!,
+          "paseo.lark.appId": store.getBot(botId)?.config.appId ?? "",
+        };
+        agents.set(existing.id, existing);
+      }
+      await recordConversation(botId, input);
+    });
     const assistantStore = {
       initialize: vi.fn(async () => {}),
       get: vi.fn(() => null),

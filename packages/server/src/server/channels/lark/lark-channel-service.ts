@@ -769,6 +769,8 @@ export class LarkChannelService {
   private readonly pendingRelays = new Map<string, PendingRelay>();
   private readonly replyDeliveries = new Map<string, number>();
   private readonly relayPreparations = new Map<string, Promise<unknown>>();
+  private readonly topicAgentPreparations = new Map<string, Promise<void>>();
+  private readonly topicAgentAdmissions = new Set<PromptAdmission>();
   private readonly queuedRelays = new Map<string, RelayToExistingAgentInput[]>();
   private readonly relayQueueActions: LarkRelayQueueActions<RelayToExistingAgentInput>;
   private readonly pendingGroupMessageProcessorRelays = new Map<
@@ -1343,6 +1345,8 @@ export class LarkChannelService {
 
   async stop(): Promise<void> {
     this.voiceStopped = true;
+    for (const admission of this.topicAgentAdmissions)
+      admission.abort(new Error("Lark channel stopped during topic preparation"));
     const cancelledBashTasks = this.groupProcessorBashExecutions.stop();
     await this.groupMessageProcessorTaskStore.pause(
       cancelledBashTasks,
@@ -1393,6 +1397,7 @@ export class LarkChannelService {
     this.stopGroupMessageProcessorPolling();
     await drainTasks([
       ...this.groupMessageProcessorExecutions.values(),
+      ...this.topicAgentPreparations.values(),
       ...this.relayPreparations.values(),
     ]);
     try {
@@ -2477,9 +2482,54 @@ export class LarkChannelService {
     substituteTaskId: string | null;
     internal: LarkIncomingEventInternalOptions;
   }): Promise<void> {
+    // Keep the key stable across policy changes; admit the current lane only after
+    // waiting, so no invalidated lane snapshot can revive an old Agent.
+    const key = JSON.stringify([input.botId, input.event.chatId, input.threadId]);
+    const previous = this.topicAgentPreparations.get(key) ?? Promise.resolve();
+    const current = previous
+      .catch(() => {})
+      .then(async () => {
+        if (this.voiceStopped) return undefined;
+        const admission = new PromptAdmission(LARK_RELAY_DISPATCH_TIMEOUT_MS);
+        this.topicAgentAdmissions.add(admission);
+        try {
+          const lane = await admission.wait(
+            this.admitLarkLane({
+              botId: input.botId,
+              chatId: input.event.chatId,
+              threadId: input.threadId,
+              appId: input.effectiveConfig.appId ?? "",
+              participants: input.participants,
+              event: input.event,
+            }),
+          );
+          return await admission.wait(
+            this.dispatchAdmittedTopicMessage({ ...input, lane, admission }),
+          );
+        } catch (error) {
+          if (!this.voiceStopped) await this.reportTopicDispatchError(input, error);
+          return undefined;
+        } finally {
+          admission.dispose();
+          this.topicAgentAdmissions.delete(admission);
+        }
+      });
+    this.topicAgentPreparations.set(key, current);
+    try {
+      await current;
+    } finally {
+      if (this.topicAgentPreparations.get(key) === current) this.topicAgentPreparations.delete(key);
+    }
+  }
+
+  private async dispatchAdmittedTopicMessage(
+    input: Parameters<LarkChannelService["dispatchIncomingMessage"]>[0] & {
+      lane: LarkLaneBinding | null;
+      admission: PromptAdmission;
+    },
+  ): Promise<void> {
     const {
       botId,
-      config,
       effectiveConfig,
       event,
       participants,
@@ -2492,21 +2542,21 @@ export class LarkChannelService {
       now,
       substituteTaskId,
       internal,
+      lane,
+      admission,
     } = input;
     const nowIso = new Date(event.createTime ?? now).toISOString();
     const supplementalEvents = getSupplementalEvents(internal);
-    // 按人独立会话 lane：解析 principal 并 admission；未配置 lanesPath 时返回 null，逻辑整体跳过。
-    const lane = await this.admitLarkLane({
-      botId,
-      chatId: event.chatId,
-      threadId,
-      appId: effectiveConfig.appId ?? "",
-      participants,
-      event,
-    });
     const existing = this.store.findConversationByThread(botId, event.chatId, threadId);
     try {
-      // lane 已绑定 agent 且该 agent 仍存在：按人/按策略复用，是最终路由事实源。
+      requireLarkTaskBotIdentity({
+        task: { botId, botAppId: effectiveConfig.appId ?? undefined },
+        configuredBotId: botId,
+        bot: this.store.getBot(botId),
+      });
+      if (substituteTaskId)
+        this.requireSubstituteTaskBot(substituteTaskId, botId, effectiveConfig.appId);
+      // Only a persisted Agent bound to this bot and application can be reused.
       if (
         await this.relayToLaneBoundAgent({
           lane,
@@ -2521,6 +2571,7 @@ export class LarkChannelService {
           supplementalEvents,
           substituteTaskId,
           createThreadOnReply,
+          admission,
         })
       ) {
         return;
@@ -2528,32 +2579,38 @@ export class LarkChannelService {
 
       // per-person 下 conversation 只按 thread 记录，不能跨 principal 复用；
       // shared（默认）下保持现状：一个 thread 一个 conversation/agent。
-      const reusableAgent = await this.resolveReusableSubstituteAgent({
-        existing: lane?.policy === "per-person" ? null : existing,
-        matchedMode,
-        chatId: event.chatId,
-      });
-      if (substituteTaskId)
-        this.requireSubstituteTaskBot(substituteTaskId, botId, effectiveConfig.appId);
+      const reusableAgent =
+        lane?.policy === "per-person"
+          ? null
+          : await this.resolveReusableSubstituteAgent({
+              existing,
+              matchedMode,
+              chatId: event.chatId,
+              bot: { id: botId, config: effectiveConfig },
+            });
+      admission.assertActive();
       if (reusableAgent) {
-        // 复用已存在 agent 时，把当前 lane 也绑定到该 agent（尚未绑定时才写入）。
-        if (lane && !lane.agentId) {
+        // Replace stale lane bindings as well as filling an unbound lane.
+        if (lane && lane.agentId !== reusableAgent.agentId) {
           this.laneService?.bindAgent(lane.laneId, reusableAgent.agentId);
         }
-        await this.relayToExistingAgent({
-          botId,
-          config: effectiveConfig,
-          event,
-          participants,
-          threadId,
-          replyMessageId,
-          agentId: reusableAgent.agentId,
-          previousMentionAt: reusableAgent.previousMentionAt,
-          nowIso,
-          supplementalEvents,
-          substituteTaskId,
-          createThreadOnReply,
-        });
+        await this.relayToExistingAgent(
+          {
+            botId,
+            config: effectiveConfig,
+            event,
+            participants,
+            threadId,
+            replyMessageId,
+            agentId: reusableAgent.agentId,
+            previousMentionAt: reusableAgent.previousMentionAt,
+            nowIso,
+            supplementalEvents,
+            substituteTaskId,
+            createThreadOnReply,
+          },
+          admission,
+        );
         return;
       }
 
@@ -2563,6 +2620,7 @@ export class LarkChannelService {
         thread,
         substituteTrigger,
       });
+      admission.assertActive();
       await this.createTopicAgent({
         botId,
         config: effectiveConfig,
@@ -2576,25 +2634,59 @@ export class LarkChannelService {
         substituteTaskId,
         createThreadOnReply: firstTopicThread.createThreadOnReply,
         laneId: lane?.laneId ?? null,
+        admission,
       });
     } catch (error) {
+      if (admission.signal.aborted) return;
+      throw error;
+    }
+  }
+
+  private async reportTopicDispatchError(
+    input: Parameters<LarkChannelService["dispatchIncomingMessage"]>[0],
+    error: unknown,
+  ): Promise<void> {
+    const {
+      botId,
+      config,
+      threadId,
+      replyMessageId,
+      substituteTaskId,
+      substituteTrigger,
+      participants,
+    } = input;
+    // Reporting needs its own deadline because the dispatch may already have
+    // expired. Stop must also cancel this wait before draining the topic queue.
+    const admission = new PromptAdmission(10_000, "Lark error reporting deadline exceeded");
+    this.topicAgentAdmissions.add(admission);
+    try {
       const message = formatLarkProcessingError(error);
-      await this.completeSubstituteTask(substituteTaskId, "failed", message, "processing");
+      await admission.wait(
+        this.completeSubstituteTask(substituteTaskId, "failed", message, "processing"),
+      );
+      admission.assertActive();
       this.logger.error({ err: error, botId, threadId }, "Failed to process Lark message");
       this.setRuntime(botId, {
         connectionStatus: "error",
         error: message,
         bot: this.ensureRuntime(botId, config).bot,
       });
-      await this.emitStatusChanged();
+      await admission.wait(this.emitStatusChanged());
+      admission.assertActive();
       if (!substituteTrigger)
         await this.sendThreadTextSafe(
           botId,
           config,
           replyMessageId,
           `Paseo failed to process this message: ${message}`,
-          { mention: { openId: participants.mentionUserOpenId } },
+          { mention: { openId: participants.mentionUserOpenId }, admission },
         );
+    } catch (reportError) {
+      if (!admission.signal.aborted) throw reportError;
+      this.logger.warn({ botId, threadId }, "Lark topic error reporting cancelled");
+    } finally {
+      admission.dispose();
+      this.topicAgentAdmissions.delete(admission);
     }
   }
 
@@ -4777,18 +4869,15 @@ export class LarkChannelService {
     existing: LarkChannelConversation | null;
     matchedMode: MatchedLarkSubstituteMode | null;
     chatId: string;
+    bot: Pick<StoredLarkChannelBot, "id" | "config">;
   }): Promise<ReusableLarkSubstituteAgent | null> {
-    const existingBot = input.matchedMode ? this.store.getBot(input.matchedMode.mode.botId) : null;
-    const existingRecord =
-      input.existing && input.matchedMode
-        ? await this.agentStorage.get(input.existing.agentId)
-        : null;
+    const existingRecord = input.existing
+      ? await this.agentStorage.get(input.existing.agentId)
+      : null;
     if (
       input.existing &&
-      (!input.matchedMode ||
-        (existingBot &&
-          existingRecord &&
-          hasLarkAgentBotBinding(existingRecord.labels ?? {}, existingBot)))
+      existingRecord &&
+      hasLarkAgentBotBinding(existingRecord.labels ?? {}, input.bot)
     ) {
       return {
         agentId: input.existing.agentId,
@@ -4826,7 +4915,7 @@ export class LarkChannelService {
     });
   }
 
-  /** lane 已绑定 agent 且该 agent 仍存在时复用并 relay；返回是否已处理。 */
+  /** Reuse a lane Agent only when its persisted bot/application binding matches. */
   private async relayToLaneBoundAgent(input: {
     lane: LarkLaneBinding | null;
     existing: LarkChannelConversation | null;
@@ -4840,26 +4929,34 @@ export class LarkChannelService {
     supplementalEvents: NormalizedLarkMessageEvent[];
     substituteTaskId: string | null;
     createThreadOnReply: boolean;
+    admission: PromptAdmission;
   }): Promise<boolean> {
     if (!input.lane?.agentId) return false;
-    const boundAgentId = (await this.agentStorage.get(input.lane.agentId))
-      ? input.lane.agentId
-      : null;
-    if (!boundAgentId) return false;
-    await this.relayToExistingAgent({
-      botId: input.botId,
-      config: input.config,
-      event: input.event,
-      participants: input.participants,
-      threadId: input.threadId,
-      replyMessageId: input.replyMessageId,
-      agentId: boundAgentId,
-      previousMentionAt: input.existing?.lastInboundAt ?? null,
-      nowIso: input.nowIso,
-      supplementalEvents: input.supplementalEvents,
-      substituteTaskId: input.substituteTaskId,
-      createThreadOnReply: input.createThreadOnReply,
-    });
+    const record = await this.agentStorage.get(input.lane.agentId);
+    input.admission.assertActive();
+    if (
+      !record ||
+      !hasLarkAgentBotBinding(record.labels ?? {}, { id: input.botId, config: input.config })
+    )
+      return false;
+    const boundAgentId = input.lane.agentId;
+    await this.relayToExistingAgent(
+      {
+        botId: input.botId,
+        config: input.config,
+        event: input.event,
+        participants: input.participants,
+        threadId: input.threadId,
+        replyMessageId: input.replyMessageId,
+        agentId: boundAgentId,
+        previousMentionAt: input.existing?.lastInboundAt ?? null,
+        nowIso: input.nowIso,
+        supplementalEvents: input.supplementalEvents,
+        substituteTaskId: input.substituteTaskId,
+        createThreadOnReply: input.createThreadOnReply,
+      },
+      input.admission,
+    );
     return true;
   }
 
@@ -4873,8 +4970,12 @@ export class LarkChannelService {
     return existing.agentId;
   }
 
-  private async relayToExistingAgent(input: RelayToExistingAgentInput): Promise<void> {
+  private async relayToExistingAgent(
+    input: RelayToExistingAgentInput,
+    admission?: PromptAdmission,
+  ): Promise<void> {
     await this.prepareRelay(input.agentId, async () => {
+      admission?.assertActive();
       // If the agent is still answering a previous question, queue this message
       // instead of interrupting the in-flight turn. Dispatch is serialized here
       // so the busy check and the pendingRelays bookkeeping cannot race.
@@ -4882,7 +4983,7 @@ export class LarkChannelService {
         await this.enqueueRelay(input);
         return;
       }
-      await this.dispatchRelayToExistingAgent(input);
+      await this.dispatchRelayToExistingAgent(input, false, admission);
     });
   }
 
@@ -5062,9 +5163,10 @@ export class LarkChannelService {
     substituteTaskId: string | null;
     createThreadOnReply: boolean;
     laneId?: string | null;
+    admission: PromptAdmission;
   }): Promise<void> {
-    const { prompt, invocationContext, sourceAttachments } =
-      await this.formatEventPromptWithHistory({
+    const { prompt, invocationContext, sourceAttachments } = await input.admission.wait(
+      this.formatEventPromptWithHistory({
         botId: input.botId,
         config: input.config,
         event: input.event,
@@ -5072,7 +5174,9 @@ export class LarkChannelService {
         previousMentionAt: input.previousMentionAt,
         participants: input.participants,
         supplementalEvents: input.supplementalEvents,
-      });
+      }),
+    );
+    input.admission.assertActive();
     if (this.transport.sourceRevoked(invocationContext)) return;
     const baseLabels = {
       channel: "lark",
@@ -5100,42 +5204,49 @@ export class LarkChannelService {
       return;
     }
     const title = input.event.topicName;
-    const { snapshot } = await this.createAgent({
-      kind: "mcp",
-      provider: target.provider,
-      title,
-      workspaceTitle: title,
-      config: {
+    const { snapshot } = await input.admission.wait(
+      this.createAgent({
+        kind: "mcp",
+        provider: target.provider,
         title,
-        ...(target.model ? { model: target.model } : {}),
-        ...(target.modeId ? { modeId: target.modeId } : {}),
-        ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
-        systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
-      },
-      cwd: target.cwd,
-      workspaceId: target.workspaceId ?? undefined,
-      projectId: target.projectId ?? undefined,
-      labels: target.labels,
-      background: true,
-      notifyOnFinish: false,
-      promptFailure: "throw",
-    });
+        workspaceTitle: title,
+        config: {
+          title,
+          ...(target.model ? { model: target.model } : {}),
+          ...(target.modeId ? { modeId: target.modeId } : {}),
+          ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+          systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
+        },
+        cwd: target.cwd,
+        workspaceId: target.workspaceId ?? undefined,
+        projectId: target.projectId ?? undefined,
+        labels: target.labels,
+        background: true,
+        notifyOnFinish: false,
+        promptFailure: "throw",
+      }),
+    );
+    input.admission.assertActive();
     // 新 Agent 创建后立即绑定到当前 lane（幂等覆盖写入并持久化）。
     if (input.laneId) {
       this.laneService?.bindAgent(input.laneId, snapshot.id);
     }
     await this.prepareRelay(snapshot.id, async () => {
+      input.admission.assertActive();
       if (!input.createThreadOnReply) {
-        await this.store.recordThreadConversation(input.botId, {
-          agentId: snapshot.id,
-          chatId: input.event.chatId,
-          threadId: input.threadId,
-          rootMessageId: input.event.rootMessageId ?? input.event.messageId,
-          userId: input.participants.userId,
-          title,
-          now: input.nowIso,
-        });
+        await input.admission.wait(
+          this.store.recordThreadConversation(input.botId, {
+            agentId: snapshot.id,
+            chatId: input.event.chatId,
+            threadId: input.threadId,
+            rootMessageId: input.event.rootMessageId ?? input.event.messageId,
+            userId: input.participants.userId,
+            title,
+            now: input.nowIso,
+          }),
+        );
       }
+      input.admission.assertActive();
       const relay: PendingRelay = {
         botId: input.botId,
         agentId: snapshot.id,
@@ -5159,17 +5270,18 @@ export class LarkChannelService {
       };
       this.pendingRelays.set(snapshot.id, relay);
       if (input.substituteTaskId) {
-        await this.substituteTaskStore.attachAgent(
-          input.substituteTaskId,
-          snapshot.id,
-          new Date().toISOString(),
+        await input.admission.wait(
+          this.substituteTaskStore.attachAgent(
+            input.substituteTaskId,
+            snapshot.id,
+            new Date().toISOString(),
+          ),
         );
       }
-      const boundContext = await this.invocationContexts.bind(
-        invocationContext,
-        snapshot.id,
-        target.cwd,
+      const boundContext = await input.admission.wait(
+        this.invocationContexts.bind(invocationContext, snapshot.id, target.cwd),
       );
+      input.admission.assertActive();
       if (!this.registerRelayTransport(boundContext, relay)) {
         this.pendingRelays.delete(snapshot.id);
         return;
@@ -5184,6 +5296,7 @@ export class LarkChannelService {
         runOptions: { invocationAttribution: this.invocationAttribution(boundContext) },
         unarchive: true,
         logger: this.logger,
+        admission: input.admission,
       });
     });
   }
@@ -6654,32 +6767,39 @@ export class LarkChannelService {
       mention?: LarkReplyMentionOptions | null;
       substituteTrigger?: LarkSubstituteTrigger | null;
       createThreadOnFirstReply?: boolean;
+      admission?: PromptAdmission;
     } = {},
   ): Promise<SentLarkThreadMessage | null> {
     const chunks = splitLarkText(text);
     let firstMessage: SentLarkThreadMessage | null = null;
     for (const [index, chunk] of chunks.entries()) {
       try {
+        options.admission?.assertActive();
         const textWithMention =
           index === 0 ? prefixLarkReplyMention(chunk, options.mention ?? null) : chunk;
-        const sent: SentLarkThreadMessage =
+        const sending: Promise<SentLarkThreadMessage> =
           index === 0 && options.createThreadOnFirstReply
-            ? await this.replyToMessageInThreadByIdentity(
+            ? this.replyToMessageInThreadByIdentity(
                 config,
                 replyMessageId,
                 textWithMention,
                 options.substituteTrigger ?? null,
               )
-            : await this.replyInThreadByIdentity(
+            : this.replyInThreadByIdentity(
                 config,
                 firstMessage?.messageId ?? replyMessageId,
                 textWithMention,
                 options.substituteTrigger ?? null,
               );
+        const sent: SentLarkThreadMessage = options.admission
+          ? await options.admission.wait(sending)
+          : await sending;
+        options.admission?.assertActive();
         if (index === 0) {
           firstMessage = sent;
         }
       } catch (error) {
+        if (options.admission?.signal.aborted) return null;
         this.logger.error(
           { err: error, messageId: replyMessageId },
           "Failed to send Lark thread message",

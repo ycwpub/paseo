@@ -2792,6 +2792,7 @@ export const en = {
       },
       answerEvaluations: {
         title: "Lark answer evaluations",
+        open: "View evaluations",
         titleWithCount: "Lark answer evaluations ({{count}})",
         hint: "Feedback collected from final-answer evaluation cards.",
         loading: "Loading answer evaluations…",

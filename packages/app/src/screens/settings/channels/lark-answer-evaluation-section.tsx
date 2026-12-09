@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { LarkAnswerEvaluationRecord } from "@getpaseo/protocol/messages";
 import { useHostFeature } from "@/runtime/host-features";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsDetailRow } from "@/components/settings/detail-row";
 import { settingsStyles } from "@/styles/settings";
 import { useLarkAnswerEvaluations } from "./use-lark-answer-evaluations";
 import { formatSystemDateTime } from "@/utils/system-clock";
@@ -24,6 +25,46 @@ function ratingKey(rating: LarkAnswerEvaluationRecord["rating"]): string {
 function formatTime(updatedAt: number): string {
   const date = new Date(updatedAt);
   return Number.isNaN(date.getTime()) ? String(updatedAt) : formatSystemDateTime(date);
+}
+
+export function LarkAnswerEvaluationEntry({
+  serverId,
+  onOpen,
+}: {
+  serverId: string;
+  onOpen: () => void;
+}) {
+  const { t } = useTranslation();
+  const supported = useHostFeature(serverId, "larkAnswerEvaluations");
+  const evaluations = useLarkAnswerEvaluations(serverId, supported);
+  let hint = t("settings.lark.answerEvaluations.hint");
+  if (!supported) hint = t("settings.lark.answerEvaluations.upgrade");
+  if (evaluations.error) hint = evaluations.error.message;
+  let hintStatus: "pending" | "error" | undefined;
+  if (evaluations.isLoading) hintStatus = "pending";
+  if (evaluations.error) hintStatus = "error";
+  return (
+    <SettingsSection
+      title={
+        supported
+          ? t("settings.lark.answerEvaluations.titleWithCount", {
+              count: evaluations.evaluations.length,
+            })
+          : t("settings.lark.answerEvaluations.title")
+      }
+    >
+      <View style={settingsStyles.card}>
+        <SettingsDetailRow
+          label={t("settings.lark.answerEvaluations.open")}
+          hint={hint}
+          hintStatus={hintStatus}
+          disabled={!supported}
+          onPress={onOpen}
+          testID="host-page-lark-evaluations-open"
+        />
+      </View>
+    </SettingsSection>
+  );
 }
 
 export function LarkAnswerEvaluationSection({ serverId }: { serverId: string }) {
@@ -50,8 +91,8 @@ export function LarkAnswerEvaluationSection({ serverId }: { serverId: string }) 
       title={t("settings.lark.answerEvaluations.titleWithCount", {
         count: evaluations.evaluations.length,
       })}
+      info={t("settings.lark.answerEvaluations.hint")}
     >
-      <Text style={settingsStyles.rowHint}>{t("settings.lark.answerEvaluations.hint")}</Text>
       {evaluations.error ? (
         <Text style={settingsStyles.rowError}>{evaluations.error.message}</Text>
       ) : null}

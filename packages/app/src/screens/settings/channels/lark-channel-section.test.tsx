@@ -18,6 +18,7 @@ import type {
   LarkGroupMessageProcessor,
   LarkReminder,
   LarkSubstituteMode,
+  LarkAnswerEvaluationRecord,
 } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { LarkChannelSection } from "./lark-channel-section";
@@ -97,7 +98,12 @@ const projectRuntime = vi.hoisted(() => ({
   upsertProject: vi.fn(),
   removeProjectFromStore: vi.fn(),
   setHasHydratedWorkspaces: vi.fn(),
-  listLarkAnswerEvaluations: vi.fn(async () => ({ evaluations: [], error: null })),
+  listLarkAnswerEvaluations: vi.fn(
+    async (): Promise<{ evaluations: LarkAnswerEvaluationRecord[]; error: string | null }> => ({
+      evaluations: [],
+      error: null,
+    }),
+  ),
   listLarkHandoffs: vi.fn(async () => ({ handoffs: [], error: null })),
   listLarkVoiceSummaries: vi.fn(async () => ({ jobs: [], error: null })),
   on: vi.fn(() => () => {}),
@@ -469,6 +475,27 @@ vi.mock("@/components/settings/headings/settings-section", () => ({
   ),
 }));
 
+vi.mock("@/components/settings/detail-row", () => ({
+  SettingsDetailRow: ({
+    label,
+    hint,
+    onPress,
+    disabled,
+    testID,
+  }: {
+    label: string;
+    hint?: string;
+    onPress: () => void;
+    disabled?: boolean;
+    testID?: string;
+  }) => (
+    <button type="button" disabled={disabled} data-testid={testID} onClick={onPress}>
+      {label}
+      {hint ? <span>{hint}</span> : null}
+    </button>
+  ),
+}));
+
 vi.mock("./lark-reminder-section", () => ({
   LarkReminderSection: ({
     onCreate,
@@ -818,6 +845,52 @@ describe("LarkChannelSection", () => {
     projectRuntime.upsertProject.mockReset();
     projectRuntime.removeProjectFromStore.mockReset();
     projectRuntime.setHasHydratedWorkspaces.mockReset();
+    projectRuntime.listLarkAnswerEvaluations.mockReset();
+    projectRuntime.listLarkAnswerEvaluations.mockResolvedValue({ evaluations: [], error: null });
+  });
+
+  test("keeps evaluation records on a dedicated secondary page with overview navigation", async () => {
+    channelState.current.status = makeStatus([makeBot()]);
+    const evaluations: LarkAnswerEvaluationRecord[] = Array.from({ length: 11 }, (_, index) => ({
+      agentId: `evaluation-agent-${index}`,
+      sessionId: "session",
+      invocationId: "invocation",
+      turnId: `turn-${index}`,
+      source: { botId: "bot-1", appId: "cli_settle", chatId: "oc_feedback", messageId: "message" },
+      delivery: { messageId: "answer", cardId: "card", threadId: null },
+      carrierId: `carrier-${index}`,
+      policySnapshot: {},
+      rating: index === 0 ? "positive" : null,
+      reason: index === 0 ? "准确解决问题" : null,
+      comment: index === 0 ? "回复很及时" : null,
+      operatorId: null,
+      revision: 1,
+      updatedAt: 1_796_780_000_000,
+    }));
+    projectRuntime.listLarkAnswerEvaluations.mockResolvedValue({ evaluations, error: null });
+    const navigation = vi.fn();
+    render(<LarkChannelSection serverId="server-1" onDetailNavigationChange={navigation} />);
+
+    await waitFor(() => expect(projectRuntime.listLarkAnswerEvaluations).toHaveBeenCalled());
+    expect(screen.queryByText(/evaluation-agent-0/)).toBeNull();
+    expect(screen.queryByText(/准确解决问题/)).toBeNull();
+    fireEvent.click(screen.getByTestId("host-page-lark-evaluations-open"));
+    await waitFor(() => expect(screen.getByText(/evaluation-agent-0/)).toBeTruthy());
+    expect(screen.getByTestId("host-page-channels-answer-evaluations")).toBeTruthy();
+    expect(screen.queryByTestId("host-page-channels")).toBeNull();
+    expect(screen.getByText(/准确解决问题/)).toBeTruthy();
+    expect(screen.getByText(/回复很及时/)).toBeTruthy();
+    expect(navigation).toHaveBeenLastCalledWith({
+      title: "飞书回答评价",
+      onBack: expect.any(Function),
+    });
+    const detail = navigation.mock.lastCall?.[0];
+    act(() => detail.onBack());
+    expect(screen.getByTestId("host-page-channels")).toBeTruthy();
+    expect(screen.queryByText(/evaluation-agent-0/)).toBeNull();
+    expect(navigation).toHaveBeenLastCalledWith(null);
+    fireEvent.click(screen.getByTestId("host-page-lark-evaluations-open"));
+    await waitFor(() => expect(screen.getByText(/evaluation-agent-10/)).toBeTruthy());
   });
 
   test("opens the management console for the selected bot without editing it", async () => {

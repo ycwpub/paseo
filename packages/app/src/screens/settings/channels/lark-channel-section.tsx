@@ -81,7 +81,10 @@ import { LarkSubstituteTaskListPage } from "./lark-substitute-task-list-page";
 import { LarkGroupMessageProcessorSection } from "./lark-group-message-processor-section";
 import { LarkGroupMessageProcessorEditor } from "./lark-group-message-processor-editor";
 import { LarkGroupMessageProcessorTaskListPage } from "./lark-group-message-processor-task-list-page";
-import { LarkAnswerEvaluationSection } from "./lark-answer-evaluation-section";
+import {
+  LarkAnswerEvaluationEntry,
+  LarkAnswerEvaluationSection,
+} from "./lark-answer-evaluation-section";
 import { LarkVoiceSummarySection } from "./lark-voice-summary-section";
 import { LarkHandoffSection } from "./lark-handoff-section";
 import { LarkLaneSection } from "./lark-lane-section";
@@ -184,6 +187,7 @@ type LarkChannelPage =
   | "overview"
   | "bot"
   | "directory"
+  | "answer-evaluations"
   | "contact-edit"
   | "substitute-create"
   | "substitute-edit"
@@ -202,6 +206,7 @@ export interface LarkChannelDetailNavigation {
 const LARK_CHANNEL_PAGE_TITLES: Record<Exclude<LarkChannelPage, "overview">, string> = {
   bot: "编辑飞书机器人",
   directory: "通讯录",
+  "answer-evaluations": "飞书回答评价",
   "contact-edit": "编辑联系人",
   "substitute-create": "创建替身模式",
   "substitute-edit": "编辑替身模式",
@@ -1583,6 +1588,9 @@ function LarkChannelLoadedContent({
     setEditingContact(null);
     setPage("directory");
   }, []);
+  const handleOpenAnswerEvaluations = useCallback(() => {
+    setPage("answer-evaluations");
+  }, []);
   const handleEditContact = useCallback((user: LarkDirectoryUser) => {
     setEditingContact(user);
     setPage("contact-edit");
@@ -1990,10 +1998,15 @@ function LarkChannelLoadedContent({
             onEdit={handleEditReminder}
           />
         </View>
-        <LarkAnswerEvaluationSection serverId={serverId} />
+        <LarkAnswerEvaluationEntry serverId={serverId} onOpen={handleOpenAnswerEvaluations} />
         <LarkVoiceSummarySection serverId={serverId} />
         <LarkHandoffSection serverId={serverId} />
         <LarkLaneSection serverId={serverId} bots={botStatuses} />
+      </View>
+    ),
+    "answer-evaluations": (
+      <View testID="host-page-channels-answer-evaluations">
+        <LarkAnswerEvaluationSection serverId={serverId} />
       </View>
     ),
     bot: (

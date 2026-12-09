@@ -1,5 +1,5 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import type { PluginSessionsRuntime } from "../../plugins/agent-tools.js";
 import type { StoredLarkChannelBot } from "./lark-channel-store.js";
@@ -55,6 +55,27 @@ export function hasLarkAgentBotBinding(
   return labels[BOT_ID_LABEL] === bot.id && labels[APP_ID_LABEL] === bot.config.appId;
 }
 
+interface LarkTaskCliUser {
+  userOpenId: string;
+}
+
+async function findLarkTaskCliUsers(appId: string): Promise<LarkTaskCliUser[]> {
+  const credentialDir = path.join(homedir(), "Library", "Application Support", "lark-cli");
+  const userOpenIds: string[] = [];
+  try {
+    const entries = await readdir(credentialDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const match = /^(.+)_(ou_[a-zA-Z0-9]+)\.enc$/.exec(entry.name);
+      if (match?.[1] === appId) userOpenIds.push(match[2]!);
+    }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+    throw error;
+  }
+  return userOpenIds.sort().map((userOpenId) => ({ userOpenId }));
+}
+
 /**
  * Resolve credentials after plugin callbacks so neither launchEnv nor the plugin
  * runtime's saved open result contains them. Manager session opens resolve again.
@@ -89,6 +110,7 @@ export function withLarkAgentBotSessions(
       const bot = resolveBot();
       const dir = await mkdtemp(path.join(tmpdir(), "paseo-lark-cli-"));
       try {
+        const users = await findLarkTaskCliUsers(appId);
         const secretFile = path.join(dir, "app-secret");
         await writeFile(secretFile, bot.config.appSecret!, { mode: 0o600 });
         await writeFile(
@@ -101,7 +123,7 @@ export function withLarkAgentBotSessions(
                 appSecret: { source: "file", id: secretFile },
                 brand: bot.config.domain,
                 ...LARK_TASK_CLI_IDENTITY,
-                users: [],
+                users,
               },
             ],
           }),

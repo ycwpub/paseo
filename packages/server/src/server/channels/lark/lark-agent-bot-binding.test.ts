@@ -1,5 +1,5 @@
-import { describe, expect, test, vi } from "vitest";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -74,6 +74,118 @@ async function credentialProfile(env: Record<string, string> | undefined) {
 }
 
 describe("Lark Agent bot binding", () => {
+  let userHome: string;
+  let credentialDir: string;
+  beforeEach(async () => {
+    userHome = await mkdtemp(path.join(tmpdir(), "paseo-lark-user-home-"));
+    credentialDir = path.join(userHome, "Library", "Application Support", "lark-cli");
+    vi.stubEnv("HOME", userHome);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(userHome, { recursive: true, force: true });
+  });
+
+  test("includes the task application's native authorized user in its on-disk CLI profile", async () => {
+    await mkdir(credentialDir, { recursive: true });
+    await writeFile(path.join(credentialDir, "cli_a_ou_alice.enc"), "opaque-encrypted-token");
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    try {
+      const opened = await sessions.openSession(request(createLarkAgentBotLabels(bot())));
+      const profile = await credentialProfile(opened.env);
+      expect(profile.config.apps[0].users).toEqual([{ userOpenId: "ou_alice" }]);
+      expect(profile.config.currentApp).toBe("cli_a");
+      expect(JSON.stringify(profile.config)).not.toContain("opaque-encrypted-token");
+    } finally {
+      sessions.closeSession("agent-a");
+    }
+  });
+
+  test("matches the entire app ID and ignores secret files, invalid names, directories and symlinks", async () => {
+    await mkdir(credentialDir, { recursive: true });
+    for (const filename of [
+      "cli_a_ou_bob.enc",
+      "cli_a_ou_alice.enc",
+      "cli_b_ou_other.enc",
+      "cli_a_extra_ou_prefix.enc",
+      "CLI_a_ou_case.enc",
+      "appsecret_cli_a.enc",
+      "cli_a_.enc",
+      "cli_a_ou_.enc",
+      "cli_a_ou_alice.enc.backup",
+      "cli_a_user.enc",
+      "cli_a_ou_bad-name.enc",
+    ]) {
+      await writeFile(path.join(credentialDir, filename), "opaque");
+    }
+    await mkdir(path.join(credentialDir, "cli_a_ou_directory.enc"));
+    await symlink(
+      path.join(credentialDir, "cli_b_ou_other.enc"),
+      path.join(credentialDir, "cli_a_ou_symlink.enc"),
+    );
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    try {
+      const opened = await sessions.openSession(request(createLarkAgentBotLabels(bot())));
+      expect((await credentialProfile(opened.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_alice" },
+        { userOpenId: "ou_bob" },
+      ]);
+    } finally {
+      sessions.closeSession("agent-a");
+    }
+  });
+
+  test("keeps users empty when only another application's authorization exists", async () => {
+    await mkdir(credentialDir, { recursive: true });
+    await writeFile(path.join(credentialDir, "cli_b_ou_other.enc"), "opaque");
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    try {
+      const opened = await sessions.openSession(request(createLarkAgentBotLabels(bot())));
+      expect((await credentialProfile(opened.env)).config.apps[0].users).toEqual([]);
+    } finally {
+      sessions.closeSession("agent-a");
+    }
+  });
+
+  test("rescans native users when a launched session resumes after authorization changes", async () => {
+    await mkdir(credentialDir, { recursive: true });
+    const oldCredential = path.join(credentialDir, "cli_a_ou_old.enc");
+    await writeFile(oldCredential, "opaque-old");
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    const input = request(createLarkAgentBotLabels(bot()));
+    try {
+      const opened = await sessions.openSession(input);
+      expect((await credentialProfile(opened.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_old" },
+      ]);
+      sessions.sessionLaunched(input.agentId);
+      await rm(oldCredential);
+      await writeFile(path.join(credentialDir, "cli_a_ou_new.enc"), "opaque-new");
+      const resumed = await sessions.openSession({ ...input, reason: "resume" });
+      expect((await credentialProfile(resumed.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_new" },
+      ]);
+      sessions.sessionLaunched(input.agentId);
+      await rm(credentialDir, { recursive: true });
+      const withoutAuthorization = await sessions.openSession({ ...input, reason: "resume" });
+      expect((await credentialProfile(withoutAuthorization.env)).config.apps[0].users).toEqual([]);
+    } finally {
+      sessions.closeSession(input.agentId);
+    }
+  });
+
+  test("preserves filesystem errors instead of treating a failed scan as missing authorization", async () => {
+    await mkdir(path.dirname(credentialDir), { recursive: true });
+    await writeFile(credentialDir, "not-a-directory");
+    const sessions = withLarkAgentBotSessions(runtime(), () => bot());
+    const input = request(createLarkAgentBotLabels(bot()));
+    try {
+      await expect(sessions.openSession(input)).rejects.toMatchObject({ code: "ENOTDIR" });
+    } finally {
+      sessions.closeSession(input.agentId);
+    }
+  });
+
   test("AgentManager passes credentials on create and persisted resume without saving them", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-bot-agent-"));
     const logger = pino({ level: "silent" });
@@ -200,6 +312,9 @@ describe("Lark Agent bot binding", () => {
   });
 
   test("resolves each robot independently on concurrent opens and refreshes credentials on resume", async () => {
+    await mkdir(credentialDir, { recursive: true });
+    await writeFile(path.join(credentialDir, "cli_a_ou_alice.enc"), "opaque-a");
+    await writeFile(path.join(credentialDir, "cli_b_ou_bob.enc"), "opaque-b");
     let first = bot();
     const second = bot("bot-b", "cli_b", "secret-b");
     const sessions = withLarkAgentBotSessions(runtime(), (id) =>
@@ -213,6 +328,12 @@ describe("Lark Agent bot binding", () => {
       ]);
       expect((await credentialProfile(a.env)).secret).toBe("secret-a");
       expect((await credentialProfile(b.env)).secret).toBe("secret-b");
+      expect((await credentialProfile(a.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_alice" },
+      ]);
+      expect((await credentialProfile(b.env)).config.apps[0].users).toEqual([
+        { userOpenId: "ou_bob" },
+      ]);
       expect(a.env.LARKSUITE_CLI_CONFIG_DIR).not.toBe(b.env.LARKSUITE_CLI_CONFIG_DIR);
       sessions.sessionLaunched(input.agentId);
       sessions.sessionLaunched("agent-b");

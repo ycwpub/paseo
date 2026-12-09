@@ -60,7 +60,10 @@ function makeRuntime(
 describe("ExternalSessionSession", () => {
   it("discover 返回脱敏会话列表，不含进程输入", async () => {
     const { session, last } = makeSession(
-      makeRuntime([snapshot({ pid: 1, sourceEndpoint: "/dev/ttys001" })]),
+      makeRuntime([
+        snapshot({ sourceEndpoint: "/dev/ttys001" }),
+        snapshot({ pid: 1, executable: "/sbin/launchd", sourceEndpoint: null }),
+      ]),
     );
     await session.dispatch({
       type: "externalSession.discover.request",

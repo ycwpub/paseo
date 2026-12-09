@@ -393,7 +393,7 @@ describe("external session route", () => {
 
   it("discovers external sessions from the adapter process list", async () => {
     const processes = [
-      snapshot({ pid: 1, sourceEndpoint: "/dev/ttys001" }),
+      snapshot({ pid: 1001, sourceEndpoint: "/dev/ttys001" }),
       snapshot({ pid: 2, sourceEndpoint: null }),
     ];
     const route = createExternalSessionRoute({
@@ -408,6 +408,6 @@ describe("external session route", () => {
     expect(harness.getStatusCode()).toBe(200);
     const body = harness.getBody() as DiscoverResponseBody;
     expect(body.processes).toHaveLength(2);
-    expect(body.sessions).toHaveLength(2);
+    expect(body.sessions).toHaveLength(1);
   });
 });

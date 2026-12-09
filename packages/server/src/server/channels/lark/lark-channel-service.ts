@@ -2,6 +2,12 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { drainTasks } from "../async-storage.js";
 import { safeLarkTransportError } from "./lark-sdk-logger.js";
+import type { LarkBotApplicationRequirements } from "@getpaseo/protocol/channel/lark/rpc-schemas";
+import {
+  larkBotCredentialFingerprint,
+  type LarkBotPermissionBinding,
+} from "./lark-bot-permission-binding.js";
+import { verifyLarkBotApplicationPermissions } from "./lark-bot-permission-verifier.js";
 import { LARK_RELAY_DISPATCH_TIMEOUT_MS } from "@getpaseo/client";
 import { PromptAdmission } from "../../agent/prompt-admission.js";
 import type pino from "pino";
@@ -1416,8 +1422,51 @@ export class LarkChannelService {
     if (errors.length) throw errors[0];
   }
 
-  async configure(input: ConfigureLarkChannelStoreInput): Promise<LarkChannelStatus> {
-    const storedBot = await this.store.configure(input);
+  async verifyBotApplicationPermissions(
+    appId: string,
+    botId?: string,
+    requirements?: LarkBotApplicationRequirements,
+  ): Promise<LarkBotPermissionBinding> {
+    const bot = botId
+      ? this.store.getBot(botId)
+      : this.store.getBots().find((entry) => entry.config.appId === appId);
+    if (!bot || bot.config.appId !== appId) {
+      throw new Error("待核验的 App ID 与已保存的飞书机器人不匹配");
+    }
+    if (!bot.config.appSecret) {
+      throw new Error("飞书机器人缺少 App Secret，无法核验获批权限");
+    }
+    const binding = {
+      botId: bot.id,
+      credentialFingerprint: larkBotCredentialFingerprint(bot.config),
+    };
+    await verifyLarkBotApplicationPermissions(
+      { appId, appSecret: bot.config.appSecret, domain: bot.config.domain },
+      requirements,
+      this.logger,
+    );
+    this.assertBotApplicationPermissionBinding(binding);
+    return binding;
+  }
+
+  assertBotApplicationPermissionBinding(binding: LarkBotPermissionBinding): void {
+    const bot = this.store.getBot(binding.botId);
+    if (!bot || larkBotCredentialFingerprint(bot.config) !== binding.credentialFingerprint) {
+      throw new Error("飞书机器人凭证在权限核验期间已变化，请重新申请权限更新");
+    }
+  }
+
+  async configure(
+    input: ConfigureLarkChannelStoreInput,
+    expectedCredentialFingerprint?: string,
+  ): Promise<LarkChannelStatus> {
+    const storedBot = await this.store.configure(input, expectedCredentialFingerprint);
+    if (expectedCredentialFingerprint !== undefined) {
+      this.assertBotApplicationPermissionBinding({
+        botId: storedBot.id,
+        credentialFingerprint: expectedCredentialFingerprint,
+      });
+    }
     this.substituteUserMentionPoller?.sync(this.substituteModeStore.list());
     await this.startBot(storedBot);
     await this.refreshDirectoryUsers([storedBot]);

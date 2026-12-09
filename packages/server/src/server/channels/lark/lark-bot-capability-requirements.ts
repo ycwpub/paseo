@@ -12,6 +12,9 @@ function uniqueSorted(items: readonly string[]): string[] {
 }
 
 export const PASEO_LARK_CHANNEL_TENANT_SCOPES = [
+  // Create/update streaming cards and download message images/files.
+  "cardkit:card:write",
+  "im:resource",
   // Read chat metadata and discover the bots already present in a group.
   "im:chat.members:bot_access",
   "im:chat.members:read",
@@ -20,7 +23,7 @@ export const PASEO_LARK_CHANNEL_TENANT_SCOPES = [
   "im:message.group_at_msg.include_bot:readonly",
   "im:message.group_msg",
   "im:message.group_msg.include_bot:read",
-  "im:message.p2p_msg",
+  "im:message.p2p_msg:readonly",
   // Load message/thread history and reply as the application bot.
   "im:message:readonly",
   "im:message:send_as_bot",
@@ -33,6 +36,9 @@ export const PASEO_LARK_REMINDER_TENANT_SCOPES = [
 ] as const;
 
 export const PASEO_LARK_SUBSTITUTE_TENANT_SCOPES = [
+  // Stream substitute replies and load attachments from received messages.
+  "cardkit:card:write",
+  "im:resource",
   // Inspect group membership before adding or using the substitute bot.
   "im:chat.members:bot_access",
   "im:chat.members:read",
@@ -41,7 +47,7 @@ export const PASEO_LARK_SUBSTITUTE_TENANT_SCOPES = [
   "im:message.group_at_msg.include_bot:readonly",
   "im:message.group_msg",
   "im:message.group_msg.include_bot:read",
-  "im:message.p2p_msg",
+  "im:message.p2p_msg:readonly",
   "im:message:readonly",
   "im:message:send_as_bot",
 ] as const;

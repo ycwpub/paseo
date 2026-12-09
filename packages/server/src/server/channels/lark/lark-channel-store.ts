@@ -21,6 +21,7 @@ import {
   type LarkChannelTarget,
 } from "@getpaseo/protocol/messages";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import { larkBotCredentialFingerprint } from "./lark-bot-permission-binding.js";
 
 const LARK_CHANNEL_STORE_VERSION = 5;
 const LEGACY_LARK_CHANNEL_STORE_VERSION_V4 = 4;
@@ -507,12 +508,21 @@ export class LarkChannelStore {
     });
   }
 
-  async configure(input: ConfigureLarkChannelStoreInput): Promise<StoredLarkChannelBot> {
+  async configure(
+    input: ConfigureLarkChannelStoreInput,
+    expectedCredentialFingerprint?: string,
+  ): Promise<StoredLarkChannelBot> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
       const next: LarkChannelStorePayload = clonePayload(this.payload);
       const index = this.resolveConfigureIndex(next, input);
       const bot = next.bots[index]!;
+      if (
+        expectedCredentialFingerprint !== undefined &&
+        larkBotCredentialFingerprint(bot.config) !== expectedCredentialFingerprint
+      ) {
+        throw new Error("飞书机器人凭证在权限核验期间已变化，请重新申请权限更新");
+      }
       const previousCredential = {
         appId: bot.config.appId,
         appSecret: bot.config.appSecret,

@@ -71,6 +71,23 @@ describe("Lark bot capability requirements", () => {
     }
   });
 
+  test("explicitly requests streaming cards, message resources and current private-message scopes", () => {
+    for (const capability of [
+      PASEO_LARK_BOT_CAPABILITIES.channel,
+      PASEO_LARK_BOT_CAPABILITIES.substitute,
+      PASEO_LARK_BOT_CAPABILITIES.groupMessageProcessor,
+    ]) {
+      expect(capability.tenantScopes).toEqual(
+        expect.arrayContaining([
+          "cardkit:card:write",
+          "im:resource",
+          "im:message.p2p_msg:readonly",
+        ]),
+      );
+      expect(capability.tenantScopes).not.toContain("im:message.p2p_msg");
+    }
+  });
+
   test("never requests deprecated or unsupported permissions", () => {
     const requirements = buildLarkBotApplicationRequirements();
     const allScopes = [...requirements.tenantScopes, ...requirements.userScopes];

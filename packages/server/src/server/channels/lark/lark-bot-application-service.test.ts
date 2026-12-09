@@ -1,5 +1,5 @@
 import pino from "pino";
-import { describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { LarkChannelService } from "./lark-channel-service.js";
 import {
   LarkBotApplicationService,
@@ -9,6 +9,14 @@ import {
   buildLarkBotApplicationAddons,
   buildLarkBotApplicationRequirements,
 } from "./lark-bot-capability-requirements.js";
+import { LarkBotPermissionVerificationError } from "./lark-bot-permission-verifier.js";
+import type { LarkBotPermissionBinding } from "./lark-bot-permission-binding.js";
+
+const verifyBotApplicationPermissions = vi.fn(async (_appId: string, botId: string) => ({
+  botId,
+  credentialFingerprint: "verified-credentials",
+}));
+const assertBotApplicationPermissionBinding = vi.fn();
 
 async function waitForTerminalState(service: LarkBotApplicationService, id: string) {
   for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -22,6 +30,7 @@ async function waitForTerminalState(service: LarkBotApplicationService, id: stri
 }
 
 describe("LarkBotApplicationService", () => {
+  beforeEach(() => vi.clearAllMocks());
   test("registers, persists, and starts a Feishu bot without exposing its secret", async () => {
     const configure = vi.fn().mockResolvedValue({
       activeBotId: "bot-1",
@@ -39,7 +48,12 @@ describe("LarkBotApplicationService", () => {
       }),
     };
     const service = new LarkBotApplicationService({
-      channelService: { configure, testConnection } as unknown as LarkChannelService,
+      channelService: {
+        configure,
+        testConnection,
+        verifyBotApplicationPermissions,
+        assertBotApplicationPermissionBinding,
+      } as unknown as LarkChannelService,
       registrar,
       logger: pino({ enabled: false }),
     });
@@ -68,6 +82,11 @@ describe("LarkBotApplicationService", () => {
       domain: "feishu",
     });
     expect(testConnection).not.toHaveBeenCalled();
+    expect(verifyBotApplicationPermissions).toHaveBeenCalledWith(
+      "cli_test",
+      "bot-1",
+      buildLarkBotApplicationRequirements(),
+    );
     expect(completed.requirements).toEqual(buildLarkBotApplicationRequirements());
   });
 
@@ -109,7 +128,12 @@ describe("LarkBotApplicationService", () => {
       })),
     };
     const service = new LarkBotApplicationService({
-      channelService: { configure, testConnection } as unknown as LarkChannelService,
+      channelService: {
+        configure,
+        testConnection,
+        verifyBotApplicationPermissions,
+        assertBotApplicationPermissionBinding,
+      } as unknown as LarkChannelService,
       registrar,
       logger: pino({ enabled: false }),
     });
@@ -128,10 +152,14 @@ describe("LarkBotApplicationService", () => {
       domain: "feishu",
     });
     expect(testConnection).toHaveBeenCalledWith("bot-1");
-    expect(configure).toHaveBeenNthCalledWith(2, {
-      botId: "bot-1",
-      name: "飞书中的机器人名称",
-    });
+    expect(configure).toHaveBeenNthCalledWith(
+      2,
+      {
+        botId: "bot-1",
+        name: "飞书中的机器人名称",
+      },
+      "verified-credentials",
+    );
   });
 
   test("updates an existing bot application without replacing its stored credentials", async () => {
@@ -146,7 +174,11 @@ describe("LarkBotApplicationService", () => {
       }),
     };
     const service = new LarkBotApplicationService({
-      channelService: { configure } as unknown as LarkChannelService,
+      channelService: {
+        configure,
+        verifyBotApplicationPermissions,
+        assertBotApplicationPermissionBinding,
+      } as unknown as LarkChannelService,
       registrar,
       logger: pino({ enabled: false }),
     });
@@ -158,7 +190,7 @@ describe("LarkBotApplicationService", () => {
       status: "completed",
       appId: "cli_existing",
       botId: "bot-existing",
-      message: "机器人权限配置已提交，群消息长连接已重启",
+      message: "机器人获批权限已核验，群消息长连接已重启",
     });
     expect(registrar.register).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -167,7 +199,96 @@ describe("LarkBotApplicationService", () => {
         createOnly: false,
       }),
     );
-    expect(configure).toHaveBeenCalledWith({ botId: "bot-existing" });
+    expect(configure).toHaveBeenCalledWith({ botId: "bot-existing" }, "verified-credentials");
+  });
+
+  test("preserves newly saved credentials when permission verification fails", async () => {
+    const configure = vi.fn().mockResolvedValue({
+      activeBotId: "bot-new",
+      bots: [{ id: "bot-new", connectionStatus: "connected", error: null }],
+    });
+    const verifyPermissions = vi.fn(async () => {
+      expect(configure).toHaveBeenCalledOnce();
+      throw new LarkBotPermissionVerificationError({
+        tenantScopes: ["im:message.group_at_msg.include_bot:readonly"],
+        userScopes: ["im:chat:read"],
+      });
+    });
+    const service = new LarkBotApplicationService({
+      channelService: { configure } as unknown as LarkChannelService,
+      registrar: {
+        register: vi.fn(async () => ({ client_id: "cli_new", client_secret: "secret" })),
+      },
+      verifyPermissions,
+      logger: pino({ enabled: false }),
+    });
+    const failed = await waitForTerminalState(service, service.start("New bot").id);
+    expect(failed).toMatchObject({ status: "failed", appId: "cli_new", botId: "bot-new" });
+    expect(failed.error).toContain("im:message.group_at_msg.include_bot:readonly");
+    expect(failed.error).toContain("用户身份");
+    expect(configure).toHaveBeenCalledOnce();
+  });
+
+  test("does not restart or rewrite an existing bot when verification fails", async () => {
+    const configure = vi.fn();
+    const service = new LarkBotApplicationService({
+      channelService: { configure } as unknown as LarkChannelService,
+      registrar: { register: vi.fn(async () => ({ client_id: "cli_existing" })) },
+      verifyPermissions: vi.fn().mockRejectedValue(new Error("verification unavailable")),
+      logger: pino({ enabled: false }),
+    });
+    const failed = await waitForTerminalState(
+      service,
+      service.start({ appId: "cli_existing", botId: "bot-existing" }).id,
+    );
+    expect(failed.status).toBe("failed");
+    expect(configure).not.toHaveBeenCalled();
+  });
+
+  test("rejects a different returned app identity before verification", async () => {
+    const configure = vi.fn();
+    const verifyPermissions = vi.fn();
+    const service = new LarkBotApplicationService({
+      channelService: { configure } as unknown as LarkChannelService,
+      registrar: { register: vi.fn(async () => ({ client_id: "cli_different" })) },
+      verifyPermissions,
+      logger: pino({ enabled: false }),
+    });
+    const failed = await waitForTerminalState(
+      service,
+      service.start({ appId: "cli_existing", botId: "bot-existing" }).id,
+    );
+    expect(failed.status).toBe("failed");
+    expect(failed.error).toContain("App ID");
+    expect(verifyPermissions).not.toHaveBeenCalled();
+    expect(configure).not.toHaveBeenCalled();
+  });
+
+  test("waits for verification before completing or restarting an existing bot", async () => {
+    let finish!: (binding: LarkBotPermissionBinding) => void;
+    const configure = vi.fn();
+    const verifyPermissions = vi.fn(
+      () =>
+        new Promise<LarkBotPermissionBinding>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const service = new LarkBotApplicationService({
+      channelService: {
+        configure,
+        assertBotApplicationPermissionBinding,
+      } as unknown as LarkChannelService,
+      registrar: { register: vi.fn(async () => ({ client_id: "cli_existing" })) },
+      verifyPermissions,
+      logger: pino({ enabled: false }),
+    });
+    const started = service.start({ appId: "cli_existing", botId: "bot-existing" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(service.get(started.id)?.status).toBe("registering");
+    expect(configure).not.toHaveBeenCalled();
+    finish({ botId: "bot-existing", credentialFingerprint: "verified-credentials" });
+    expect((await waitForTerminalState(service, started.id)).status).toBe("completed");
+    expect(configure).toHaveBeenCalledOnce();
   });
 
   test("reports a sanitized registration failure", async () => {

@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { registerApp } from "@larksuiteoapi/node-sdk";
-import type { LarkBotApplication } from "@getpaseo/protocol/channel/lark/rpc-schemas";
+import type {
+  LarkBotApplication,
+  LarkBotApplicationRequirements,
+} from "@getpaseo/protocol/channel/lark/rpc-schemas";
 import type pino from "pino";
 import {
   buildLarkBotApplicationAddons,
@@ -8,6 +11,8 @@ import {
 } from "./lark-bot-capability-requirements.js";
 import { invalidateLarkClientTokens } from "./lark-client-token-cache.js";
 import type { LarkChannelService } from "./lark-channel-service.js";
+import { LarkBotPermissionVerificationError } from "./lark-bot-permission-verifier.js";
+import type { LarkBotPermissionBinding } from "./lark-bot-permission-binding.js";
 
 const APPLICATION_TTL_MS = 30 * 60 * 1000;
 
@@ -57,6 +62,7 @@ function publicSnapshot(application: MutableApplication): LarkBotApplication {
 }
 
 function safeError(error: unknown): string {
+  if (error instanceof LarkBotPermissionVerificationError) return error.message;
   const raw = error instanceof Error ? error.message : String(error);
   return raw.replace(/[A-Za-z0-9_=-]{24,}/g, "***");
 }
@@ -66,15 +72,25 @@ export class LarkBotApplicationService {
   private readonly channelService: LarkChannelService;
   private readonly registrar: LarkAppRegistrar;
   private readonly logger: pino.Logger;
+  private readonly verifyPermissions: (
+    appId: string,
+    botId: string | undefined,
+    requirements: LarkBotApplicationRequirements,
+  ) => Promise<LarkBotPermissionBinding>;
 
   constructor(options: {
     channelService: LarkChannelService;
     logger: pino.Logger;
     registrar?: LarkAppRegistrar;
+    verifyPermissions?: LarkBotApplicationService["verifyPermissions"];
   }) {
     this.channelService = options.channelService;
     this.registrar = options.registrar ?? officialRegistrar;
     this.logger = options.logger.child({ module: "lark-bot-application-service" });
+    this.verifyPermissions =
+      options.verifyPermissions ??
+      ((appId, botId, requirements) =>
+        this.channelService.verifyBotApplicationPermissions(appId, botId, requirements));
   }
 
   start(input: string | LarkBotApplicationInput = {}): LarkBotApplication {
@@ -140,6 +156,9 @@ export class LarkBotApplicationService {
       if (!result.client_id || (!input.appId && !result.client_secret)) {
         throw new Error("飞书没有返回 App ID 或 App Secret");
       }
+      if (input.appId && result.client_id !== input.appId) {
+        throw new Error("飞书返回的 App ID 与待更新应用不匹配");
+      }
 
       application.status = "registering";
       application.qrUrl = null;
@@ -170,14 +189,21 @@ export class LarkBotApplicationService {
     input: LarkBotApplicationInput,
   ): Promise<void> {
     invalidateLarkClientTokens(application.appId ?? input.appId ?? "");
+    application.message = "权限申请已提交，正在核验实际获批权限…";
+    const binding = await this.verifyPermissions(
+      application.appId!,
+      input.botId,
+      application.requirements ?? buildLarkBotApplicationRequirements(),
+    );
     if (input.botId) {
-      await this.channelService.configure({ botId: input.botId });
+      await this.channelService.configure({ botId: input.botId }, binding.credentialFingerprint);
     }
+    this.channelService.assertBotApplicationPermissionBinding(binding);
     application.status = "completed";
     application.botId = input.botId ?? null;
     application.message = input.botId
-      ? "机器人权限配置已提交，群消息长连接已重启"
-      : "机器人权限配置已提交，将在重新执行任务时验证是否生效";
+      ? "机器人获批权限已核验，群消息长连接已重启"
+      : "机器人获批权限已核验，请重新执行任务";
     application.error = null;
   }
 
@@ -197,6 +223,13 @@ export class LarkBotApplicationService {
     let bot =
       status.bots.find((entry) => entry.id === status.activeBotId) ?? status.bots.at(-1) ?? null;
     if (!bot) throw new Error("机器人已申请，但 Paseo 未能保存机器人配置");
+    application.botId = bot.id;
+    application.message = "机器人配置已保存，正在核验实际获批权限…";
+    const binding = await this.verifyPermissions(
+      application.appId!,
+      bot.id,
+      application.requirements ?? buildLarkBotApplicationRequirements(),
+    );
     if (bot.connectionStatus === "error") {
       throw new Error(bot.error || "机器人已申请，但群消息长连接启动失败");
     }
@@ -205,17 +238,21 @@ export class LarkBotApplicationService {
       bot = status.bots.find((entry) => entry.id === bot?.id) ?? bot;
       const actualBotName = bot.bot?.name?.trim();
       if (actualBotName) {
-        status = await this.channelService.configure({
-          botId: bot.id,
-          name: actualBotName,
-        });
+        status = await this.channelService.configure(
+          {
+            botId: bot.id,
+            name: actualBotName,
+          },
+          binding.credentialFingerprint,
+        );
         bot = status.bots.find((entry) => entry.id === bot?.id) ?? bot;
       }
     }
 
+    this.channelService.assertBotApplicationPermissionBinding(binding);
     application.status = "completed";
     application.botId = bot.id;
-    application.message = "机器人申请完成，权限与回调白名单已申请，群消息监听已开启";
+    application.message = "机器人申请完成，获批权限已核验，群消息监听已开启";
     application.error = null;
   }
 

@@ -2,8 +2,9 @@
 
 ## 2026-12-09 会话自动归档与自动删除
 
-Project、替身和群机器人配置共用 Project 权威策略，自动归档与自动删除互斥，
-共用天数（默认 1，0 表示成功完成后立即处理），按会话最后更新时间计算。
+Project 提供默认策略，替身和群消息处理器各自保存可选覆盖，不再读写同步 Project。
+策略优先级、关闭继承与时间语义见
+[会话保留策略](product-extensions/lark-group-message-processors.md#会话保留策略)。
 切换动作或关闭策略保留天数；旧策略没有 action 时仍解释为归档。
 归档保留可恢复历史；删除仅清理目标成功会话及关联历史，不删除 Project、
 外部源目录或其他会话。运行中、等待授权/回答、关联活跃子会话或待处理输入
@@ -12,6 +13,7 @@ Project、替身和群机器人配置共用 Project 权威策略，自动归档�
 实现由 `projects/config/auto-archive-fields.tsx`、`project-auto-archive.ts`、
 `use-project-auto-archive.ts` 和服务端 `project/project-auto-archive-service.ts`
 统一承载，协议、bootstrap、Agent manager 和三处编辑页仅接入对应策略。
+任务编辑页只读取任务草稿；新建或切换 Project 不替换任务的动作和天数。
 验收见 `docs/superpowers/plans/2026-12-09-session-retention-actions.md`；
 必须分别验证 Chromium 页面、隔离 daemon RPC、JSON 与 SQLite 物理清理。
 

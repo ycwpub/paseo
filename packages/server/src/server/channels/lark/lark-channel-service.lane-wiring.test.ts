@@ -122,9 +122,14 @@ describe("LarkChannelService lane wiring", () => {
       getAgent: vi.fn((agentId: string) => agents.get(agentId) ?? makeAgent(agentId, "idle")),
       tryRunOutOfBand: vi.fn(async () => false),
       hasInFlightRun: vi.fn(() => false),
+      withWorkspaceActivity: vi.fn(async (_workspaceId: string, run: () => Promise<unknown>) =>
+        run(),
+      ),
       reloadStalePluginSession: vi.fn(async () => undefined),
       clearAgentAttention: vi.fn(async () => undefined),
       archiveAgent: vi.fn(async () => ({ archivedAt: "2026-09-09T00:00:00.000Z" })),
+      unarchiveSnapshot: vi.fn(async () => true),
+      notifyAgentState: vi.fn(),
       replaceAgentRun: vi.fn(
         (...[id, _prompt, _options, start]: Parameters<AgentManager["replaceAgentRun"]>) =>
           emptyAgentStream(id, start),
@@ -365,6 +370,43 @@ describe("LarkChannelService lane wiring", () => {
     expect(laneService.getBinding(lane.laneId)?.agentId).toBe("agent-1");
     expect(vi.mocked(h.agentManager.streamAgent).mock.calls.at(-1)?.[0]).toBe("agent-1");
   });
+
+  for (const policy of ["shared", "per-person", "no-lane"] as const) {
+    test.each([true, false])(
+      `${policy} topic checks archive ownership before reusing a correctly bound Agent: owned=%s`,
+      async (owned) => {
+        const lanesPath = policy === "no-lane" ? undefined : path.join(paseoHome, "lanes.json");
+        const h = await createHarness({
+          lanesPath,
+          seedPolicy: policy === "per-person" ? policy : "shared",
+        });
+        await h.send(makeEvent());
+        const originalGet = vi.mocked(h.agentStorage.get).getMockImplementation()!;
+        vi.mocked(h.agentStorage.get).mockImplementation(async (agentId) => {
+          const record = await originalGet(agentId);
+          if (!record || agentId !== "agent-1") return record;
+          return {
+            ...record,
+            workspaceId: "ws-original",
+            archivedAt: "2026-12-09T00:00:00.000Z",
+            labels: {
+              ...record.labels,
+              ...(owned ? { "lark.taskWorkspaceId": "ws-original" } : {}),
+            },
+          };
+        });
+        await h.send(makeEvent({ eventId: "ev-2", messageId: "om-2" }));
+        const expectedId = owned ? "agent-2" : "agent-1";
+        expect(h.createAgent).toHaveBeenCalledTimes(owned ? 2 : 1);
+        expect(vi.mocked(h.agentManager.streamAgent).mock.calls.at(-1)?.[0]).toBe(expectedId);
+        expect(h.agents.has("agent-1")).toBe(true);
+        if (lanesPath) {
+          const ledger = new LarkLaneService({ filePath: lanesPath });
+          expect(ledger.listBindings(h.botId, "oc_1")[0]?.agentId).toBe(expectedId);
+        }
+      },
+    );
+  }
 
   test.each([true, false])(
     "concurrent legacy continuations create one replacement, lane=%s",

@@ -161,6 +161,7 @@ import {
   LarkSubstituteBotLoopGuard,
 } from "./lark-substitute-bot-loop-guard.js";
 import { resolveLarkTargetProjectId } from "./lark-project-target.js";
+import { isLarkTaskAgentReusable, resolveLarkTaskRetentionPolicy } from "./lark-task-retention.js";
 import {
   isLarkMergedForwardMessage,
   resolveLarkMergedForwardMessage,
@@ -1650,37 +1651,41 @@ export class LarkChannelService {
       this.store.getBots(),
       new Date().toISOString(),
     );
-    return this.substituteModeStore.list().map((mode) => this.projectArchiveProjection(mode));
+    return this.substituteModeStore.list();
   }
 
   listGroupMessageProcessors(): LarkGroupMessageProcessor[] {
-    return this.groupMessageProcessorStore
-      .list()
-      .map((processor) => this.projectArchiveProjection(processor));
+    return this.groupMessageProcessorStore.list();
   }
 
-  private projectArchiveProjection<
-    T extends {
-      target: LarkGroupMessageProcessor["target"];
-      autoArchiveAgent: boolean;
-      autoDeleteAgent?: boolean;
-      autoArchiveDays?: number;
-    },
-  >(value: T): T {
-    const projectId = resolveLarkTargetProjectId(value.target, this.paseoHome);
-    if (!this.projectArchiveSettings || !projectId) return value;
-    const policy = this.projectArchiveSettings.get(projectId);
-    return {
-      ...value,
-      autoArchiveAgent: policy.enabled && (policy.action ?? "archive") === "archive",
-      ...(policy.action === "delete" || value.autoDeleteAgent !== undefined
-        ? { autoDeleteAgent: policy.enabled && policy.action === "delete" }
-        : {}),
-      autoArchiveDays: policy.days,
-    };
+  resolveTaskRetentionPolicy(record: StoredAgentRecord, projectId: string) {
+    return resolveLarkTaskRetentionPolicy({
+      record,
+      projectId,
+      paseoHome: this.paseoHome,
+      modes: this.substituteModeStore.list(),
+      processors: this.groupMessageProcessorStore.list(),
+      substituteTasks: this.substituteTaskStore.list(),
+      groupTasks: this.groupMessageProcessorTaskStore.list(),
+    });
   }
 
-  private async saveProjectArchiveSettings<T>(
+  isTaskBackgroundEligible(record: StoredAgentRecord): boolean {
+    if (record.labels["lark.substituteModeId"]) return true;
+    if (record.labels["lark.groupProcessorId"]) return false;
+    const modeIds = new Set(
+      this.substituteTaskStore
+        .list()
+        .filter((task) => task.agentId === record.id)
+        .map((task) => task.modeId),
+    );
+    return (
+      modeIds.size === 1 &&
+      !this.groupMessageProcessorTaskStore.list().some((task) => task.agentId === record.id)
+    );
+  }
+
+  private async saveTaskRetentionSettings<T>(
     input: {
       target: LarkGroupMessageProcessor["target"];
       autoArchiveAgent?: boolean;
@@ -1689,25 +1694,9 @@ export class LarkChannelService {
     },
     persist: () => Promise<T>,
   ): Promise<T> {
-    if (!this.projectArchiveSettings || input.autoArchiveDays === undefined) return persist();
     if (input.autoArchiveAgent && input.autoDeleteAgent)
       throw new Error("自动归档与自动删除只能选择一个");
-    const projectId = resolveLarkTargetProjectId(input.target, this.paseoHome);
-    if (!projectId) throw new Error("请先关联 Project，再保存自动归档设置");
-    return this.projectArchiveSettings.save(
-      projectId,
-      (previous) => {
-        let action = previous.action;
-        if (input.autoDeleteAgent) action = "delete";
-        else if (input.autoArchiveAgent) action = "archive";
-        return {
-          enabled: input.autoArchiveAgent === true || input.autoDeleteAgent === true,
-          days: input.autoArchiveDays!,
-          ...(action ? { action } : {}),
-        };
-      },
-      persist,
-    );
+    return persist();
   }
 
   emitProjectArchiveSettingsChanged(): void {
@@ -1733,14 +1722,45 @@ export class LarkChannelService {
     );
   }
 
-  async archiveProjectTaskWorkspace(record: StoredAgentRecord): Promise<void> {
+  async archiveProjectTaskWorkspace(
+    record: StoredAgentRecord,
+    revalidate?: () => Promise<boolean>,
+  ): Promise<void> {
     const createdWorkspaceId = record.labels["lark.taskWorkspaceId"];
     if (!createdWorkspaceId || createdWorkspaceId !== record.workspaceId) return;
+    const committed = await this.agentStorage.get(record.id);
+    if (!committed?.archivedAt) return;
+    const stillArchived = async () => {
+      const current = await this.agentStorage.get(record.id);
+      const live = this.agentManager.getAgent(record.id);
+      return Boolean(
+        current?.archivedAt === committed.archivedAt &&
+        current?.updatedAt === committed.updatedAt &&
+        current?.workspaceId === createdWorkspaceId &&
+        current?.labels["lark.taskWorkspaceId"] === createdWorkspaceId &&
+        live?.lifecycle !== "running" &&
+        live?.lifecycle !== "initializing" &&
+        !this.isProjectAutoArchiveProtected(record.id) &&
+        (!revalidate || (await revalidate())),
+      );
+    };
     await archiveLarkTaskWorkspace({
       agentId: record.id,
       createdWorkspaceId,
       host: this.taskWorkspaceArchiveHost,
       logger: this.logger,
+      revalidate: stillArchived,
+    });
+  }
+
+  private async markCreatedTaskWorkspace(
+    snapshot: Pick<ManagedAgent, "id" | "workspaceId" | "labels">,
+    boundWorkspaceId?: string | null,
+  ): Promise<void> {
+    if (boundWorkspaceId || !snapshot.workspaceId) return;
+    await this.agentManager.setLabels(snapshot.id, {
+      ...snapshot.labels,
+      "lark.taskWorkspaceId": snapshot.workspaceId,
     });
   }
 
@@ -1752,12 +1772,12 @@ export class LarkChannelService {
     input: LarkGroupMessageProcessorCreateInput,
   ): Promise<LarkGroupMessageProcessor> {
     if (!this.store.getBot(input.botId)) throw new Error("飞书机器人不存在");
-    const processor = await this.saveProjectArchiveSettings(input, () =>
+    const processor = await this.saveTaskRetentionSettings(input, () =>
       this.groupMessageProcessorStore.create(input, new Date().toISOString()),
     );
     this.emitGroupMessageProcessorsChanged();
     this.requestProjectArchiveSweep?.();
-    return this.projectArchiveProjection(processor);
+    return processor;
   }
 
   async updateGroupMessageProcessor(
@@ -1771,7 +1791,7 @@ export class LarkChannelService {
       processorId,
       this.groupMessageProcessorTaskStore,
       async () => {
-        const processor = await this.saveProjectArchiveSettings(input, async () => {
+        const processor = await this.saveTaskRetentionSettings(input, async () => {
           await this.groupMessageProcessorTaskStore.pausePendingForProcessor(
             processorId,
             new Date().toISOString(),
@@ -1787,7 +1807,7 @@ export class LarkChannelService {
         });
         this.emitGroupMessageProcessorsChanged();
         this.requestProjectArchiveSweep?.();
-        return this.projectArchiveProjection(processor);
+        return processor;
       },
     );
   }
@@ -1814,7 +1834,7 @@ export class LarkChannelService {
         );
         if (!processor) throw new Error("群消息处理器不存在");
         this.emitGroupMessageProcessorsChanged();
-        return this.projectArchiveProjection(processor);
+        return processor;
       },
     );
   }
@@ -2271,14 +2291,14 @@ export class LarkChannelService {
     } else {
       this.requireStoredBot(input.botId);
     }
-    const mode = await this.saveProjectArchiveSettings(input, () =>
+    const mode = await this.saveTaskRetentionSettings(input, () =>
       this.substituteModeStore.create(input, new Date().toISOString()),
     );
     await this.syncSubstituteProjectSkills();
     void this.refreshSubstituteModeDirectory(mode);
     this.emitSubstituteModesChanged();
     this.requestProjectArchiveSweep?.();
-    return this.projectArchiveProjection(mode);
+    return mode;
   }
 
   async updateSubstituteMode(
@@ -2292,7 +2312,7 @@ export class LarkChannelService {
       this.requireStoredBot(input.botId);
     }
     if (!this.substituteModeStore.get(modeId)) throw new Error("替身模式不存在");
-    const mode = await this.saveProjectArchiveSettings(input, async () => {
+    const mode = await this.saveTaskRetentionSettings(input, async () => {
       const saved = await this.substituteModeStore.update(modeId, input, new Date().toISOString());
       if (!saved) throw new Error("替身模式不存在");
       return saved;
@@ -2303,7 +2323,7 @@ export class LarkChannelService {
     await this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
     this.emitSubstituteModesChanged();
     this.requestProjectArchiveSweep?.();
-    return this.projectArchiveProjection(mode);
+    return mode;
   }
 
   async setSubstituteModeEnabled(modeId: string, enabled: boolean): Promise<LarkSubstituteMode> {
@@ -2320,7 +2340,7 @@ export class LarkChannelService {
       await this.substituteTaskStore.pausePendingForMode(modeId, new Date().toISOString());
     }
     this.emitSubstituteModesChanged();
-    return this.projectArchiveProjection(mode);
+    return mode;
   }
 
   async deleteSubstituteMode(modeId: string): Promise<boolean> {
@@ -2854,6 +2874,7 @@ export class LarkChannelService {
           promptFailure: "throw",
         });
         agentId = snapshot.id;
+        await this.markCreatedTaskWorkspace(snapshot, target.workspaceId);
       }
       pendingAgentId = agentId;
       await this.substituteTaskStore.attachAgent(taskId, agentId, new Date().toISOString());
@@ -3104,7 +3125,7 @@ export class LarkChannelService {
     if (!current || current.status !== "pending") return null;
     const storedProcessor = this.groupMessageProcessorStore.get(task.processorId);
     if (!storedProcessor || !storedProcessor.enabled || (isCurrent && !isCurrent())) return null;
-    const processor = this.projectArchiveProjection(storedProcessor);
+    const processor = storedProcessor;
     const bot = requireLarkTaskBotIdentity({
       task,
       configuredBotId: processor.botId,
@@ -3167,11 +3188,10 @@ export class LarkChannelService {
   ): Promise<void> {
     const isSnapshotCurrent = () => {
       const current = this.groupMessageProcessorStore.get(processor.id);
-      // Compare current effective policy to the captured snapshot. Re-projecting
-      // the snapshot here would hide Project policy changes after task admission.
+      // Compare the same stored task configuration on both sides.
       return (
         current !== null &&
-        JSON.stringify(this.projectArchiveProjection(current)) === JSON.stringify(processor) &&
+        JSON.stringify(current) === JSON.stringify(processor) &&
         ["pending", "running"].includes(
           this.groupMessageProcessorTaskStore.get(task.id)?.status ?? "",
         )
@@ -3459,6 +3479,7 @@ export class LarkChannelService {
       notifyOnFinish: false,
       promptFailure: "throw",
     });
+    await this.markCreatedTaskWorkspace(snapshot, target.workspaceId);
     try {
       const attached = await this.groupMessageProcessorTaskStore.attachAgent(
         input.task.id,
@@ -3616,7 +3637,7 @@ export class LarkChannelService {
   private async retryGroupMessageProcessorTask(task: LarkGroupMessageProcessorTask): Promise<void> {
     const storedProcessor = this.groupMessageProcessorStore.get(task.processorId);
     if (!storedProcessor?.enabled) throw new Error("群消息处理器不存在或已停用");
-    const processor = this.projectArchiveProjection(storedProcessor);
+    const processor = storedProcessor;
     const bot = requireLarkTaskBotIdentity({
       task,
       configuredBotId: processor.botId,
@@ -4862,7 +4883,12 @@ export class LarkChannelService {
     if (!agentId) return null;
     const record = await this.agentStorage.get(agentId);
     const bot = this.store.getBot(mode.botId);
-    return record && bot && hasLarkAgentBotBinding(record.labels ?? {}, bot) ? agentId : null;
+    return record &&
+      isLarkTaskAgentReusable(record) &&
+      bot &&
+      hasLarkAgentBotBinding(record.labels ?? {}, bot)
+      ? agentId
+      : null;
   }
 
   private async resolveReusableSubstituteAgent(input: {
@@ -4877,6 +4903,7 @@ export class LarkChannelService {
     if (
       input.existing &&
       existingRecord &&
+      isLarkTaskAgentReusable(existingRecord) &&
       hasLarkAgentBotBinding(existingRecord.labels ?? {}, input.bot)
     ) {
       return {
@@ -4936,6 +4963,7 @@ export class LarkChannelService {
     input.admission.assertActive();
     if (
       !record ||
+      !isLarkTaskAgentReusable(record) ||
       !hasLarkAgentBotBinding(record.labels ?? {}, { id: input.botId, config: input.config })
     )
       return false;
@@ -4966,7 +4994,12 @@ export class LarkChannelService {
   ): Promise<string | null> {
     if (!existing) return null;
     const record = await this.agentStorage.get(existing.agentId);
-    if (!record || !hasLarkAgentBotBinding(record.labels ?? {}, bot)) return null;
+    if (
+      !record ||
+      !isLarkTaskAgentReusable(record) ||
+      !hasLarkAgentBotBinding(record.labels ?? {}, bot)
+    )
+      return null;
     return existing.agentId;
   }
 
@@ -5184,6 +5217,12 @@ export class LarkChannelService {
       "lark.chatId": input.event.chatId,
       "lark.threadId": input.threadId,
       "lark.userId": input.participants.userId,
+      ...(input.substituteTaskId
+        ? {
+            "lark.substituteModeId":
+              this.substituteTaskStore.get(input.substituteTaskId)?.modeId ?? "",
+          }
+        : {}),
     };
     const target = this.resolveTarget(input.config, input.event, prompt, baseLabels);
     if (!target) {
@@ -5227,6 +5266,10 @@ export class LarkChannelService {
       }),
     );
     input.admission.assertActive();
+    if (input.substituteTaskId) {
+      await input.admission.wait(this.markCreatedTaskWorkspace(snapshot, target.workspaceId));
+      input.admission.assertActive();
+    }
     // 新 Agent 创建后立即绑定到当前 lane（幂等覆盖写入并持久化）。
     if (input.laneId) {
       this.laneService?.bindAgent(input.laneId, snapshot.id);
@@ -7034,9 +7077,7 @@ export class LarkChannelService {
     this.substitutePrivatePoller?.sync(modes);
     this.substituteGroupPoller.sync(modes);
     this.substituteUserMentionPoller?.sync(modes);
-    this.host.emitSubstituteModesChanged?.(
-      modes.map((mode) => this.projectArchiveProjection(mode)),
-    );
+    this.host.emitSubstituteModesChanged?.(modes);
   }
 
   private emitGroupMessageProcessorsChanged(): void {

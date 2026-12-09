@@ -113,7 +113,7 @@ describe("Project auto archive with a real isolated daemon", () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
-  it("synchronizes Project, substitute and group processor settings through actual RPC and files", async () => {
+  it("keeps Project, substitute and group processor settings independent through RPC and files", async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), "archive-config-cwd-"));
     const ctx = await createDaemonTestContext();
     try {
@@ -148,11 +148,7 @@ describe("Project auto archive with a real isolated daemon", () => {
       if (!group.processor) throw new Error("Group config failed");
       let config = await ctx.client.readProjectConfig(cwd, undefined, projectId);
       if (!config.ok) throw new Error("Project read failed");
-      expect(config.config?.project?.autoArchive).toEqual({
-        enabled: true,
-        days: 3,
-        action: "archive",
-      });
+      expect(config.config?.project?.autoArchive).toBeUndefined();
       const substitute = await ctx.client.createLarkSubstituteMode(
         LarkSubstituteModeCreateInputSchema.parse({
           name: "Archive substitute",
@@ -166,18 +162,17 @@ describe("Project auto archive with a real isolated daemon", () => {
       );
       if (!substitute.mode) throw new Error("Substitute config failed");
       expect((await ctx.client.listLarkGroupMessageProcessors()).processors[0]).toMatchObject({
+        autoArchiveAgent: true,
+        autoArchiveDays: 3,
+      });
+      await policy(ctx, cwd, projectId, true, 7);
+      expect((await ctx.client.listLarkSubstituteModes()).modes[0]).toMatchObject({
         autoArchiveAgent: false,
         autoArchiveDays: 5,
       });
-      await policy(ctx, cwd, projectId, true, 7);
-      await expect
-        .poll(async () => (await ctx.client.listLarkSubstituteModes()).modes[0]?.autoArchiveDays, {
-          timeout: 5_000,
-        })
-        .toBe(7);
       expect((await ctx.client.listLarkGroupMessageProcessors()).processors[0]).toMatchObject({
         autoArchiveAgent: true,
-        autoArchiveDays: 7,
+        autoArchiveDays: 3,
       });
       const { autoArchiveDays: _days, ...unrelated } = processorInput;
       await ctx.client.updateLarkGroupMessageProcessor({
@@ -192,6 +187,170 @@ describe("Project auto archive with a real isolated daemon", () => {
           await readFile(resolveGlobalProjectConfigPath(ctx.daemon.paseoHome, projectId), "utf8"),
         ).project.autoArchive,
       ).toEqual({ enabled: true, days: 7 });
+    } finally {
+      await ctx.cleanup();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("applies task overrides and inheritance to actual sessions and workspace records in one Project", async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), "task-retention-runtime-"));
+    const ctx = await createDaemonTestContext({ mcpEnabled: false });
+    try {
+      const { projectId } = await prepare(ctx, cwd);
+      const target = {
+        kind: "workspace" as const,
+        provider: "codex" as const,
+        cwd,
+        projectId,
+        workspaceId: null,
+      };
+      const configured = await ctx.client.configureLarkChannel({
+        name: "Offline task policy fixture",
+        appId: "cli_task_retention",
+        appSecret: "isolated-test",
+        target,
+      });
+      const botId = configured.status?.bots[0]?.id;
+      if (!botId) throw new Error("Offline fixture bot missing");
+      const groupInput = LarkGroupMessageProcessorCreateInputSchema.parse({
+        name: "Three-day override",
+        enabled: false,
+        botId,
+        target,
+        autoArchiveAgent: true,
+        autoArchiveDays: 3,
+      });
+      const group = (await ctx.client.createLarkGroupMessageProcessor(groupInput)).processor;
+      const modeInput = LarkSubstituteModeCreateInputSchema.parse({
+        name: "Inherit Project",
+        enabled: false,
+        botId,
+        target,
+        disclosure: { enabled: false, prompt: "" },
+        autoArchiveAgent: false,
+        autoArchiveDays: 5,
+      });
+      const mode = (await ctx.client.createLarkSubstituteMode(modeInput)).mode;
+      if (!group || !mode) throw new Error("Task fixture save failed");
+      const task = await ctx.client.createAgent({
+        provider: "codex",
+        cwd,
+        labels: { "lark.groupProcessorId": group.id },
+        initialPrompt: "Respond exactly: task policy runtime",
+      });
+      const inherited = await ctx.client.createAgent({
+        provider: "codex",
+        cwd,
+        background: true,
+        labels: { "lark.substituteModeId": mode.id },
+        initialPrompt: "Respond exactly: inherited policy runtime",
+      });
+      await expect
+        .poll(async () => (await onDisk(ctx, task.id))?.lastTurnOutcome)
+        .toBe("completed");
+      await expect
+        .poll(async () => (await onDisk(ctx, inherited.id))?.lastTurnOutcome)
+        .toBe("completed");
+      if (!task.workspaceId || !inherited.workspaceId) throw new Error("Missing task workspace");
+      await ctx.daemon.daemon.agentManager.setLabels(task.id, {
+        "lark.groupProcessorId": group.id,
+        "lark.taskWorkspaceId": task.workspaceId,
+      });
+      const setProject = async (enabled: boolean, action: "archive" | "delete") => {
+        const current = await ctx.client.readProjectConfig(cwd, undefined, projectId);
+        if (!current.ok) throw new Error("Project fixture read failed");
+        const saved = await ctx.client.writeProjectConfig({
+          repoRoot: cwd,
+          projectId,
+          expectedRevision: current.revision,
+          config: {
+            ...current.config,
+            project: { ...current.config?.project, autoArchive: { enabled, days: 0, action } },
+          },
+        });
+        if (!saved.ok) throw new Error("Project fixture save failed");
+      };
+      // The Project's immediate delete must not win over this task's three-day archive.
+      await setProject(true, "delete");
+      await expect
+        .poll(async () => await onDisk(ctx, inherited.id), { timeout: 10_000 })
+        .toBeNull();
+      expect((await onDisk(ctx, task.id))?.archivedAt).toBeFalsy();
+      const workspaceOnDisk = (workspaceId: string) =>
+        new FileBackedWorkspaceRegistry(
+          path.join(ctx.daemon.paseoHome, "projects", "workspaces.json"),
+          logger,
+        ).get(workspaceId);
+      expect((await workspaceOnDisk(task.workspaceId))?.archivedAt).toBeFalsy();
+      // Change the task only. Project stays set to delete while the task archives its workspace.
+      await ctx.client.updateLarkGroupMessageProcessor({
+        processorId: group.id,
+        processor: { ...groupInput, autoArchiveDays: 0 },
+      });
+      await expect
+        .poll(async () => (await onDisk(ctx, task.id))?.archivedAt, { timeout: 10_000 })
+        .toBeTruthy();
+      await expect
+        .poll(async () => (await workspaceOnDisk(task.workspaceId!))?.archivedAt, {
+          timeout: 10_000,
+        })
+        .toBeTruthy();
+      expect(await ctx.client.readProjectConfig(cwd, undefined, projectId)).toMatchObject({
+        config: { project: { autoArchive: { enabled: true, days: 0, action: "delete" } } },
+      });
+      // A substitute can archive immediately when the Project is disabled.
+      await setProject(false, "archive");
+      await ctx.client.updateLarkSubstituteMode({
+        modeId: mode.id,
+        mode: { ...modeInput, autoArchiveAgent: true, autoArchiveDays: 0 },
+      });
+      const substitute = await ctx.client.createAgent({
+        provider: "codex",
+        cwd,
+        background: true,
+        labels: { "lark.substituteModeId": mode.id },
+      });
+      if (!substitute.workspaceId) throw new Error("Missing substitute workspace");
+      await ctx.daemon.daemon.agentManager.setLabels(substitute.id, {
+        "lark.substituteModeId": mode.id,
+        "lark.taskWorkspaceId": substitute.workspaceId,
+      });
+      await ctx.client.sendMessage(substitute.id, "Respond exactly: substitute policy runtime");
+      await expect
+        .poll(async () => (await onDisk(ctx, substitute.id))?.archivedAt, { timeout: 10_000 })
+        .toBeTruthy();
+      await expect
+        .poll(async () => (await workspaceOnDisk(substitute.workspaceId!))?.archivedAt, {
+          timeout: 10_000,
+        })
+        .toBeTruthy();
+      // An explicitly bound workspace is shared; only its task conversation is archived.
+      const bound = await ctx.client.createAgent({
+        provider: "codex",
+        cwd,
+        workspaceId: inherited.workspaceId,
+        labels: { "lark.substituteModeId": mode.id },
+        initialPrompt: "Respond exactly: shared workspace runtime",
+      });
+      await expect
+        .poll(async () => (await onDisk(ctx, bound.id))?.archivedAt, { timeout: 10_000 })
+        .toBeTruthy();
+      expect((await workspaceOnDisk(inherited.workspaceId))?.archivedAt).toBeFalsy();
+      console.info(
+        "TASK_RETENTION_RUNTIME_EVIDENCE",
+        JSON.stringify({
+          isolatedPort: ctx.daemon.port,
+          sameProject: projectId,
+          taskArchiveOverridesProjectDelete: true,
+          disabledTaskInheritsProjectDelete: true,
+          substituteArchivesWithProjectDisabled: true,
+          boundWorkspacePreserved: true,
+          physicalWorkspaceArchive: true,
+          provider: "deterministic test adapter",
+          noLarkMessagesSent: true,
+        }),
+      );
     } finally {
       await ctx.cleanup();
       await rm(cwd, { recursive: true, force: true });

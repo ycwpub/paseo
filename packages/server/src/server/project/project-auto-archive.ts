@@ -12,7 +12,7 @@ export interface ProjectArchivePolicy {
 }
 const DEFAULT_POLICY: Readonly<ProjectArchivePolicy> = Object.freeze({ enabled: false, days: 1 });
 
-/** Project config owns the policy; channel fields are projections for older clients. */
+/** Project config owns the default policy; channels may independently override it per task. */
 export class ProjectAutoArchiveSettings {
   private readonly cache = new Map<string, ProjectArchivePolicy>();
   private readonly writes = new Map<string, Promise<unknown>>();

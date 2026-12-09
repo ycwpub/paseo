@@ -7,6 +7,8 @@ import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "../agent/agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { WorkspaceActivityOperations } from "../workspace-activity-operations.js";
+import { sendPreparedPromptToAgent } from "../agent/agent-prompt.js";
 
 const logger = pino({ level: "silent" });
 async function fixture(
@@ -47,6 +49,64 @@ it("archives and persists an unchanged completed snapshot", async () => {
     expect((await storage.get(record.id))?.archivedAt).toBeTruthy();
     const disk = new AgentStorage(record.cwd, logger);
     expect((await disk.get(record.id))?.archivedAt).toBeTruthy();
+  });
+});
+it("archives a historical background task only after explicit ownership admission", async () => {
+  await fixture(async (manager, storage, record) => {
+    const old = { ...record, background: true };
+    await storage.upsert(old);
+    expect(await manager.archiveAgentIfUnchanged(old, async () => true)).toBe(false);
+    expect(await manager.archiveAgentIfUnchanged(old, async () => true, true)).toBe(true);
+    expect((await new AgentStorage(record.cwd, logger).get(record.id))?.archivedAt).toBeTruthy();
+  });
+});
+it("a new prompt cancels task workspace teardown and waits for recovery before provider dispatch", async () => {
+  await fixture(async (manager, storage, record) => {
+    const activity = new WorkspaceActivityOperations();
+    manager.withWorkspaceActivity = activity.run.bind(activity);
+    const bound = { ...record, workspaceId: "ws" };
+    await storage.upsert(bound);
+    let release!: () => void;
+    let entered!: () => void;
+    let recovered = false;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let signal!: AbortSignal;
+    const archiving = activity.autoArchive(
+      "ws",
+      async (currentSignal) => {
+        signal = currentSignal;
+        entered();
+        await gate;
+      },
+      async () => {
+        recovered = true;
+      },
+    );
+    await started;
+    const dispatch = sendPreparedPromptToAgent({
+      agentId: record.id,
+      agentManager: manager,
+      agentStorage: storage,
+      prompt: "Respond exactly: activity acceptance",
+      awaitStartup: true,
+      logger,
+      onDispatch: () => expect(recovered).toBe(true),
+    });
+    try {
+      await expect.poll(() => signal.aborted).toBe(true);
+      release();
+      await dispatch;
+      await archiving;
+      expect(recovered).toBe(true);
+    } finally {
+      release();
+      await archiving;
+    }
   });
 });
 it("retains a newer update that arrives while config is being revalidated", async () => {

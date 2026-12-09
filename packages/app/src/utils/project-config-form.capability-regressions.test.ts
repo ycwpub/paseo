@@ -192,6 +192,7 @@ describe("applyDraftToConfig", () => {
       },
     ];
     expect(applyDraftToConfig({ draft, base: {} }).project).toEqual({
+      autoArchive: { enabled: false, days: 1 },
       directoryMode: "single",
       directories: {
         project: [

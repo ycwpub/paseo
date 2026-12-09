@@ -28,6 +28,11 @@ import {
   projectCallPermissionsToDraft,
   type ProjectCallPermissionsDraft,
 } from "@/projects/permissions/project-call-permissions-model";
+import {
+  parseAutoArchiveDays,
+  projectAutoArchiveToDraft,
+  type AutoArchiveDraft,
+} from "./project-auto-archive";
 
 export { METADATA_PROMPT_KEYS };
 export type { LifecycleOriginalKind, MetadataPromptKey, ProjectScriptDraft };
@@ -61,6 +66,7 @@ export interface ProjectInstructionTemplateDraft {
 }
 
 export interface ProjectConfigDraft extends BaseProjectConfigDraft {
+  projectAutoArchive: AutoArchiveDraft;
   projectDirectoryMode: "single" | "multiple";
   projectDirectories: Record<ProjectDirectoryKey, ProjectDirectoryDraft[]>;
   projectIndexAutoGenerate: boolean;
@@ -234,6 +240,7 @@ function projectDirectoryDraftsToConfig(
 export function configToDraft(config: PaseoConfigRaw | null | undefined): ProjectConfigDraft {
   return {
     ...configToBaseDraft(config),
+    projectAutoArchive: projectAutoArchiveToDraft(config ?? {}),
     projectDirectoryMode: config?.project?.directoryMode ?? "single",
     projectDirectories: projectDirectoriesToDraft(config),
     projectIndexAutoGenerate: config?.project?.indexSkill?.autoGenerate === true,
@@ -250,12 +257,20 @@ export function configToDraft(config: PaseoConfigRaw | null | undefined): Projec
 export function applyDraftToConfig(input: {
   draft: ProjectConfigDraft;
   base: PaseoConfigRaw | null | undefined;
+  supportsAutoArchive?: boolean;
 }): PaseoConfigRaw {
   const result = applyBaseDraftToConfig({
     draft: input.draft,
     base: input.base,
   }) as PaseoConfigRaw & { project?: Record<string, unknown> };
   const nextProject: Record<string, unknown> = { ...input.draft.projectConfigBase };
+  if (input.supportsAutoArchive !== false) {
+    nextProject.autoArchive = {
+      ...(input.draft.projectConfigBase?.autoArchive as Record<string, unknown> | undefined),
+      enabled: input.draft.projectAutoArchive.enabled,
+      days: parseAutoArchiveDays(input.draft.projectAutoArchive.days),
+    };
+  }
   nextProject.directoryMode = input.draft.projectDirectoryMode;
 
   const nextDirectories: Record<string, unknown> = {

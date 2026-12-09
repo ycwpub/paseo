@@ -63,6 +63,12 @@ import {
   type ProjectVariableDraft,
 } from "@/projects/config/project-config-editor-model";
 import { ProjectDirectoryListSection } from "@/projects/config/project-directory-list-section";
+import { ProjectAutoArchiveGroup } from "@/projects/config/auto-archive-fields";
+import {
+  autoArchiveDraftError,
+  type AutoArchiveDraft,
+} from "@/projects/config/project-auto-archive";
+import { invalidateProjectAutoArchiveQueries } from "@/projects/config/use-project-auto-archive";
 import {
   getProjectHostEntry,
   getProjectSummaryForHostProject,
@@ -578,6 +584,7 @@ function ProjectConfigForm({
   const externalProxyFeature = useHostFeature(serverId, "projectExternalProxy");
   const securityHistoryFeature = useHostFeature(serverId, "securityRequestHistory");
   const commandMatchModesSupported = useHostFeature(serverId, "toolCommandMatchModes");
+  const autoArchiveSupported = useHostFeature(serverId, "projectAutoArchive");
   const httpPermissionAvailability = useMemo(
     () =>
       resolveProjectHttpPermissionAvailability({
@@ -620,7 +627,7 @@ function ProjectConfigForm({
         expectedRevision: input.expectedRevision,
       });
     },
-    onSuccess: (result) => {
+    onSuccess: async (result) => {
       if (result.ok) {
         queryClient.setQueryData<ReadProjectConfigData>(queryKey, {
           ok: true,
@@ -635,7 +642,7 @@ function ProjectConfigForm({
               }),
         });
         setWriteError(null);
-        queryClient.invalidateQueries({ queryKey: ["projects"] });
+        await invalidateProjectAutoArchiveQueries(queryClient, serverId);
         toast.show(t("settings.project.actions.saved"), { variant: "success" });
       } else {
         setWriteError(result.error);
@@ -644,13 +651,22 @@ function ProjectConfigForm({
   });
 
   const handleSave = useCallback(() => {
-    if (writeError?.code === "stale_project_config") return;
-    const config = applyDraftToConfig({ draft, base: baseConfig });
+    if (
+      saveMutation.isPending ||
+      writeError?.code === "stale_project_config" ||
+      (autoArchiveSupported && autoArchiveDraftError(draft.projectAutoArchive))
+    )
+      return;
+    const config = applyDraftToConfig({
+      draft,
+      base: baseConfig,
+      supportsAutoArchive: autoArchiveSupported,
+    });
     saveMutation.mutate({
       config,
       expectedRevision: revision,
     });
-  }, [draft, baseConfig, revision, writeError, saveMutation]);
+  }, [draft, baseConfig, revision, writeError, saveMutation, autoArchiveSupported]);
 
   const handleReload = useCallback(() => {
     setWriteError(null);
@@ -663,6 +679,10 @@ function ProjectConfigForm({
 
   const handleSetupChange = useCallback(
     (text: string) => updateDraft((d) => ({ ...d, setupText: text })),
+    [updateDraft],
+  );
+  const handleAutoArchiveChange = useCallback(
+    (projectAutoArchive: AutoArchiveDraft) => updateDraft((d) => ({ ...d, projectAutoArchive })),
     [updateDraft],
   );
   const handleTeardownChange = useCallback(
@@ -880,6 +900,10 @@ function ProjectConfigForm({
     [draft.scripts, t],
   );
   const projectValidation = useMemo(() => validateProjectConfiguration(draft, t), [draft, t]);
+  const archiveValidationError = useMemo(
+    () => (autoArchiveSupported ? autoArchiveDraftError(draft.projectAutoArchive) : null),
+    [autoArchiveSupported, draft.projectAutoArchive],
+  );
 
   const scriptsTrailing = useMemo(
     () => (
@@ -921,7 +945,11 @@ function ProjectConfigForm({
   const isStale = writeError?.code === "stale_project_config";
   const isWriteFailed = writeError?.code === "write_failed";
   const saveDisabled =
-    saveMutation.isPending || isStale || hasInvalidScripts || projectValidation.hasErrors;
+    saveMutation.isPending ||
+    isStale ||
+    hasInvalidScripts ||
+    projectValidation.hasErrors ||
+    Boolean(archiveValidationError);
 
   if (securityRequestPage === "history") {
     return (
@@ -969,6 +997,12 @@ function ProjectConfigForm({
 
   return (
     <View>
+      <ProjectAutoArchiveGroup
+        supported={autoArchiveSupported}
+        value={draft.projectAutoArchive}
+        onChange={handleAutoArchiveChange}
+        disabled={saveMutation.isPending}
+      />
       <ProjectCallPermissionsEditor
         value={draft.projectCallPermissions}
         onChange={handleProjectCallPermissionsChange}

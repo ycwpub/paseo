@@ -104,6 +104,9 @@ import {
   loadOrCreateMitmCa,
 } from "./project-call-permissions/project-mitm-ca.js";
 import { subscribeProjectHttpPolicyChanges } from "./project/project-config-storage.js";
+import { subscribeProjectArchiveChanges } from "./project/project-config-storage.js";
+import { ProjectAutoArchiveSettings } from "./project/project-auto-archive.js";
+import { createProjectAutoArchive } from "./project/project-auto-archive-service.js";
 import { ProjectProxyRecorder } from "./project-call-permissions/project-proxy-recorder.js";
 import { AgentShareStore } from "./agent-share/agent-share-store.js";
 import { mountAgentShareRoutes } from "./agent-share/agent-share-routes.js";
@@ -1099,6 +1102,7 @@ async function assemblePaseoDaemon({
     relay: null,
   };
   let larkChannelService: LarkChannelService;
+  let projectAutoArchiveService: ReturnType<typeof createProjectAutoArchive> | undefined;
   let projectLarkContextService: ProjectLarkContextService;
   let bambooTroubleshooterManager: BambooTroubleshooterManager | null = null;
   let argosTroubleshooterManager: ArgosTroubleshooterManager | null = null;
@@ -1599,6 +1603,10 @@ async function assemblePaseoDaemon({
     path.join(config.paseoHome, "projects", "projects.json"),
     logger,
   );
+  const projectArchiveSettings = new ProjectAutoArchiveSettings({
+    paseoHome: config.paseoHome,
+    projects: projectRegistry,
+  });
   workspaceRegistry = new FileBackedWorkspaceRegistry(
     path.join(config.paseoHome, "projects", "workspaces.json"),
     logger,
@@ -2479,7 +2487,16 @@ async function assemblePaseoDaemon({
       voiceProviderConfigReplaced = previous;
     };
   });
+  for (const project of await projectRegistry.list()) {
+    await projectArchiveSettings
+      .read(project.projectId)
+      .catch((err) =>
+        logger.warn({ err, projectId: project.projectId }, "Could not load Project archive policy"),
+      );
+  }
   larkChannelService = new LarkChannelService({
+    projectArchiveSettings,
+    requestProjectArchiveSweep: () => projectAutoArchiveService?.requestSweep(),
     paseoHome: config.paseoHome,
     store: larkChannelStore,
     adapter: larkChannelAdapter,
@@ -3049,6 +3066,57 @@ async function assemblePaseoDaemon({
       (wsServer?.agentMessages.hasPending(agentId) ?? false),
     logger,
   });
+  const protectedFromProjectArchive = (agentId: string) =>
+    finishSubscriptions.hasPendingForCaller(agentId) ||
+    (wsServer?.agentMessages.hasPending(agentId) ?? false) ||
+    larkChannelService.isProjectAutoArchiveProtected(agentId);
+  projectAutoArchiveService = createProjectAutoArchive({
+    records: async () => {
+      await agentStorage.flush();
+      return agentStorage.listActive();
+    },
+    projectFor: async (record) => {
+      if (!record.workspaceId) return null;
+      const workspace = await workspaceRegistry.get(record.workspaceId);
+      if (!workspace || workspace.archivedAt) return null;
+      const project = await projectRegistry.get(workspace.projectId);
+      return project && !project.archivedAt ? project.projectId : null;
+    },
+    readPolicy: async (projectId) => {
+      const policy = await projectArchiveSettings.read(projectId);
+      return projectArchiveSettings.isSaving(projectId) ? { ...policy, enabled: false } : policy;
+    },
+    isProtected: protectedFromProjectArchive,
+    archive: (record, revalidate) => agentManager.archiveAgentIfUnchanged(record, revalidate),
+    afterArchive: (record) => larkChannelService.archiveProjectTaskWorkspace(record),
+    logger,
+  });
+  const unsubscribeProjectArchiveAgents = agentManager.subscribe(
+    (event) => {
+      if (
+        event.type === "agent_state" &&
+        event.agent.lifecycle === "idle" &&
+        event.agent.lastTurnOutcome === "completed"
+      )
+        projectAutoArchiveService?.requestSweep();
+    },
+    { replayState: false, includeInternal: false },
+  );
+  const unsubscribeProjectArchiveConfig = subscribeProjectArchiveChanges(
+    config.paseoHome,
+    (projectId) => {
+      void projectArchiveSettings
+        .read(projectId)
+        .then(() => {
+          larkChannelService.emitProjectArchiveSettingsChanged();
+          projectAutoArchiveService?.requestSweep();
+          return undefined;
+        })
+        .catch((err) =>
+          logger.warn({ err, projectId }, "Could not refresh Project archive policy"),
+        );
+    },
+  );
   const unsubscribeIdleRuntimeCleanup = connectIdleRuntimeCleanupConfig(
     daemonConfigStore,
     idleRuntimeCleanup,
@@ -3509,6 +3577,7 @@ async function assemblePaseoDaemon({
       speechService.start();
       scriptHealthMonitor.start();
       await larkChannelService.start();
+      projectAutoArchiveService.start();
       await projectLarkContextService.start();
       bambooTroubleshooterManager.start();
       argosTroubleshooterManager.start();
@@ -3525,6 +3594,9 @@ async function assemblePaseoDaemon({
       localCredential = null;
       await cleanup("freeze websocket ingress", () => wsServer?.prepareForShutdown());
       await cleanup("freeze agent registration", () => agentManager.prepareForShutdown());
+      unsubscribeProjectArchiveAgents();
+      unsubscribeProjectArchiveConfig();
+      await cleanup("close Project auto archive", () => projectAutoArchiveService?.close());
       clearInterval(idleAgentCollectionTimer);
       await cleanup("finish idle agent collection", () => inFlightIdleAgentCollection);
       await cleanup("unsubscribe idle runtime config", unsubscribeIdleRuntimeCleanup);
@@ -3625,6 +3697,9 @@ async function assemblePaseoDaemon({
       await deleteLocalCredential(config.paseoHome);
       wsServer?.prepareForShutdown();
       agentManager.prepareForShutdown();
+      unsubscribeProjectArchiveAgents();
+      unsubscribeProjectArchiveConfig();
+      await projectAutoArchiveService?.close();
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
       clearInterval(idleAgentCollectionTimer);

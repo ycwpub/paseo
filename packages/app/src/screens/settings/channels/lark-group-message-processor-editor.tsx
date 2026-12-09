@@ -25,7 +25,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import {
   createLarkProjectBinding,
-  findLarkProjectIdByCwd,
+  resolveLarkProjectId,
   rollbackLarkProjectBinding,
 } from "./lark-project-binding";
 import {
@@ -55,6 +55,8 @@ import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { LarkGroupMessageProcessorProcessingFields } from "./lark-group-message-processor-processing-fields";
 import { LarkTaskListScopeField } from "./lark-task-list-scope-field";
+import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
+import { useProjectAutoArchive } from "@/projects/config/use-project-auto-archive";
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -179,6 +181,15 @@ export function LarkGroupMessageProcessorEditor({
   const [newProjectNameEdited, setNewProjectNameEdited] = useState(false);
   const [newProjectNameRevision, setNewProjectNameRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const selectedProjectId = resolveLarkProjectId(projects, serverId, form.cwd, processor?.target);
+  const archive = useProjectAutoArchive({
+    serverId,
+    cwd: form.cwd,
+    projectId: selectedProjectId,
+    creatingProject: projectMode === "create",
+    initialEnabled: form.autoArchiveAgent,
+  });
   const upsertProject = useSessionStore((state) => state.upsertProject);
   const removeProject = useSessionStore((state) => state.removeProject);
   const setHasHydratedWorkspaces = useSessionStore((state) => state.setHasHydratedWorkspaces);
@@ -301,19 +312,19 @@ export function LarkGroupMessageProcessorEditor({
   const updateThinkingOptionId = useCallback((thinkingOptionId: string | null) => {
     setForm((current) => ({ ...current, thinkingOptionId }));
   }, []);
-  const updateAutoArchiveAgent = useCallback(
-    (value: boolean) => updateBoolean("autoArchiveAgent", value),
-    [updateBoolean],
-  );
   const save = useCallback(async () => {
+    if (isSaving || processors.isMutating || archive.blocked) return;
     let createdProjectId: string | null = null;
+    setIsSaving(true);
     try {
       setError(null);
       assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
-      const validated = validateProcessorForm(form, projectMode, supportsBash);
-      const selectedProjectId =
-        findLarkProjectIdByCwd(projects, serverId, form.cwd) ??
-        (processor?.target.cwd === form.cwd ? (processor.target.projectId ?? null) : null);
+      const archiveForm = {
+        ...form,
+        autoArchiveAgent: archive.value.enabled,
+        autoArchiveDays: archive.value.days,
+      };
+      const validated = validateProcessorForm(archiveForm, projectMode, supportsBash);
       const createdProject =
         projectMode === "create"
           ? await createLarkProjectBinding({
@@ -333,16 +344,27 @@ export function LarkGroupMessageProcessorEditor({
       const resolvedCwd = createdProject?.cwd ?? form.cwd.trim();
       const resolvedProjectId = createdProject?.projectId ?? selectedProjectId;
       createdProjectId = createdProject?.projectId ?? null;
+      const archiveValue = createdProject
+        ? await archive.readCreatedProject(createdProject)
+        : archive.value;
       const input = buildProcessorInput({
-        form,
+        form: {
+          ...form,
+          autoArchiveAgent: archiveValue.enabled,
+          autoArchiveDays: archiveValue.days,
+        },
         scan: validated.scan,
         context: validated.context,
         cwd: resolvedCwd,
         projectId: resolvedProjectId,
         supportsTaskListScope,
+        isEditing: Boolean(processor),
+        archiveEdited: archive.dirty,
       });
+      if (!archive.supported) delete input.autoArchiveDays;
       if (processor) await processors.update(processor.id, input);
       else await processors.create(input);
+      await archive.invalidate();
       onSaved();
     } catch (reason) {
       if (createdProjectId) {
@@ -353,8 +375,12 @@ export function LarkGroupMessageProcessorEditor({
         });
       }
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setIsSaving(false);
     }
   }, [
+    archive,
+    isSaving,
     client,
     form,
     newProjectName,
@@ -362,7 +388,7 @@ export function LarkGroupMessageProcessorEditor({
     processor,
     processors,
     projectMode,
-    projects,
+    selectedProjectId,
     removeProject,
     serverId,
     setHasHydratedWorkspaces,
@@ -373,6 +399,14 @@ export function LarkGroupMessageProcessorEditor({
     upsertProject,
   ]);
   const savePressed = useCallback(() => void save(), [save]);
+  const saveDisabled = useMemo(
+    () =>
+      isSaving ||
+      processors.isMutating ||
+      archive.blocked ||
+      (form.processingType === "bash" && !supportsBash),
+    [isSaving, processors.isMutating, archive.blocked, form.processingType, supportsBash],
+  );
 
   return (
     <SettingsSection title={processor ? "编辑群消息处理器" : "创建群消息处理器"}>
@@ -428,10 +462,8 @@ export function LarkGroupMessageProcessorEditor({
               model={form.model || null}
               modeId={form.modeId}
               thinkingOptionId={form.thinkingOptionId}
-              autoArchiveAgent={form.autoArchiveAgent}
               onModeChange={updateModeId}
               onThinkingChange={updateThinkingOptionId}
-              onAutoArchiveChange={updateAutoArchiveAgent}
             />
             <SelectField
               label="助手或团队"
@@ -458,6 +490,15 @@ export function LarkGroupMessageProcessorEditor({
           onModeChange={updateProjectMode}
           onCwdChange={updateCwd}
           onNewProjectNameChange={updateNewProjectName}
+        />
+        <AutoArchiveFields
+          supported={archive.supported}
+          value={archive.value}
+          onChange={archive.onChange}
+          disabled={isSaving || processors.isMutating}
+          loading={archive.loading}
+          loadError={archive.loadError}
+          onRetry={archive.retry}
         />
         <ProcessorSwitchRow
           label="启用处理器"
@@ -559,8 +600,8 @@ export function LarkGroupMessageProcessorEditor({
         {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
         <Button
           variant="default"
-          loading={processors.isMutating}
-          disabled={form.processingType === "bash" && !supportsBash}
+          loading={isSaving || processors.isMutating}
+          disabled={saveDisabled}
           onPress={savePressed}
         >
           {processor ? "保存修改" : "创建群消息处理器"}

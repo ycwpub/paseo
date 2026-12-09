@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { page } from "vitest/browser";
 import { afterEach, expect, test, vi } from "vitest";
 import { I18nextProvider } from "react-i18next";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { i18n } from "@/i18n/i18next";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type {
@@ -25,8 +26,36 @@ import {
 
 const runtime = vi.hoisted(() => ({
   create: vi.fn(async (input: unknown) => input),
-  update: vi.fn(async (_id: string, input: unknown) => input),
+  update: vi.fn(async (_id: string, input: unknown) => {
+    const archive = input as { autoArchiveAgent: boolean; autoArchiveDays?: number };
+    runtime.archive = {
+      enabled: archive.autoArchiveAgent,
+      days: archive.autoArchiveDays ?? runtime.archive?.days ?? 1,
+    };
+    return input;
+  }),
+  archive: { enabled: false, days: 1 } as { enabled: boolean; days: number } | undefined,
+  readProjectConfig: vi.fn(async () => ({
+    ok: true as const,
+    config: { project: { directoryMode: "multiple", autoArchive: runtime.archive } },
+    revision: null,
+  })),
+  writeProjectConfig: vi.fn(async (input: { config: unknown }) => ({
+    ok: true as const,
+    config: input.config,
+    revision: null,
+  })),
+  createDirectorylessProject: vi.fn(async () => ({
+    error: null,
+    project: {
+      projectId: "created",
+      projectRootPath: "/created",
+      projectSourceDirectory: "/created",
+    },
+  })),
+  removeProject: vi.fn(async () => ({ removedWorkspaceIds: [] })),
   onSaved: vi.fn(),
+  archiveSupported: true,
   promptSettingsSupported: true,
   taskListScopeSupported: true,
 }));
@@ -82,17 +111,80 @@ const entries: ProviderSnapshotEntry[] = [
 vi.mock("@/hooks/use-providers-snapshot", () => ({ useProvidersSnapshot: () => ({ entries }) }));
 vi.mock("@/hooks/use-assistants", () => ({ useAssistants: () => ({ assistants: [] }) }));
 vi.mock("@/hooks/use-teams", () => ({ useTeams: () => ({ teams: [] }) }));
-vi.mock("@/hooks/use-projects", () => ({ useProjects: () => ({ projects: [] }) }));
+vi.mock("@/hooks/use-projects", () => ({
+  useProjects: () => ({
+    projects: ["/repo", "/other"].map((cwd, index) => ({
+      viewKey: cwd,
+      projectName: index ? "Other Project" : "Test Project",
+      hosts: [
+        {
+          serverId: "host",
+          projectId: index ? "other" : "project",
+          repoRoot: cwd,
+          projectName: index ? "Other Project" : "Test Project",
+          isOnline: true,
+          workspaces: [],
+          workspaceCount: 0,
+        },
+      ],
+    })),
+  }),
+}));
+vi.mock("@react-navigation/native", () => ({ useFocusEffect: () => undefined }));
+vi.mock("@/projects/icons", () => ({ useProjectIcons: () => new Map() }));
+vi.mock("@/components/project-icon-view", () => ({ ProjectIconView: () => null }));
+vi.mock("@/projects/config/project-directory-list-section", () => ({
+  ProjectDirectoryListSection: () => null,
+}));
+vi.mock("@/navigation/settings-feature-navigation", () => ({
+  openProjectKnowledgeSettings: vi.fn(),
+}));
+vi.mock("@/components/project-edit-sheet", () => ({ ProjectEditSheet: () => null }));
+vi.mock("@/projects/project-parent-link", () => ({ ProjectParentLink: () => null }));
+vi.mock("@/screens/settings/memory/project-memory-card", () => ({ ProjectMemoryCard: () => null }));
+vi.mock("@/plugins/project/project-linked-plugin-projects", () => ({
+  ProjectLinkedPluginProjects: () => null,
+}));
+vi.mock("@/projects/lark/project-lark-groups-list", () => ({ ProjectLarkGroupsList: () => null }));
+vi.mock("@/projects/permissions/project-call-permissions-editor", () => ({
+  ProjectCallPermissionsEditor: () => null,
+}));
+vi.mock("@/screens/settings/security/security-request-history-page", () => ({
+  SecurityRequestHistoryPage: () => null,
+}));
+vi.mock("@/screens/settings/security/security-request-types-page", () => ({
+  SecurityRequestTypesPage: () => null,
+}));
+vi.mock("@/screens/settings/security/external-proxy-request-types-page", () => ({
+  ExternalProxyRequestTypesPage: () => null,
+}));
+vi.mock("@/hooks/use-daemon-config", () => ({
+  useDaemonConfig: () => ({ config: null, patchConfig: vi.fn() }),
+}));
+vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ show: vi.fn() }) }));
 vi.mock("@/hooks/open-project", () => ({ registerProjectDescriptor: vi.fn() }));
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: (_serverId: string, feature: string) => {
     if (feature === "larkPromptSettings") return runtime.promptSettingsSupported;
     if (feature === "larkTaskListScope") return runtime.taskListScopeSupported;
+    if (feature === "projectAutoArchive") return runtime.archiveSupported;
     return true;
   },
 }));
-vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeClient: () => null }));
+vi.mock("@/runtime/host-runtime", () => ({
+  getHostRuntimeStore: vi.fn(),
+  useHostRuntimeConnectionStatus: () => "online",
+  useHostRuntimeIsConnected: () => true,
+  useHostRuntimeClient: () => ({
+    readProjectConfig: runtime.readProjectConfig,
+    writeProjectConfig: runtime.writeProjectConfig,
+    createDirectorylessProject: runtime.createDirectorylessProject,
+    removeProject: runtime.removeProject,
+  }),
+  useHostRuntimeSnapshot: () => ({ connectionStatus: "online" }),
+}));
 vi.mock("@/stores/session-store", () => ({
+  getSessionAgentBase: vi.fn(),
   useSessionStore: (selector: (state: unknown) => unknown) =>
     selector({
       upsertProject: vi.fn(),
@@ -160,15 +252,18 @@ async function resolveDirectory(): Promise<never> {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let mountRevision = 0;
+let queryClient: QueryClient | null = null;
 function mount(
   kind: "group" | "substitute",
-  stored: LarkGroupMessageProcessor | LarkSubstituteMode,
+  stored: LarkGroupMessageProcessor | LarkSubstituteMode | null = null,
 ) {
   if (!container) {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
   }
+  queryClient?.clear();
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const props = {
     serverId: "host",
     bots,
@@ -180,21 +275,23 @@ function mount(
   mountRevision += 1;
   flushSync(() =>
     root?.render(
-      <I18nextProvider i18n={i18n}>
-        {kind === "group" ? (
-          <LarkGroupMessageProcessorEditor
-            key={mountRevision}
-            {...props}
-            processor={stored as LarkGroupMessageProcessor}
-          />
-        ) : (
-          <LarkSubstituteModeEditor
-            key={mountRevision}
-            {...props}
-            mode={stored as LarkSubstituteMode}
-          />
-        )}
-      </I18nextProvider>,
+      <QueryClientProvider client={queryClient!}>
+        <I18nextProvider i18n={i18n}>
+          {kind === "group" ? (
+            <LarkGroupMessageProcessorEditor
+              key={mountRevision}
+              {...props}
+              processor={stored as LarkGroupMessageProcessor | null}
+            />
+          ) : (
+            <LarkSubstituteModeEditor
+              key={mountRevision}
+              {...props}
+              mode={stored as LarkSubstituteMode | null}
+            />
+          )}
+        </I18nextProvider>
+      </QueryClientProvider>,
     ),
   );
 }
@@ -211,10 +308,111 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
+  queryClient?.clear();
+  queryClient = null;
   vi.clearAllMocks();
+  runtime.archive = { enabled: false, days: 1 };
+  runtime.archiveSupported = true;
   runtime.promptSettingsSupported = true;
   runtime.taskListScopeSupported = true;
 });
+
+test.each(["group", "substitute"] as const)(
+  "%s archive reads Project, omits untouched days, saves zero and reopens",
+  async (kind) => {
+    runtime.archive = { enabled: true, days: 7 };
+    mount(kind, { ...(kind === "group" ? group : substitute), autoArchiveAgent: false });
+    const checkbox = page.getByRole("checkbox", { name: "自动归档", exact: true });
+    const days = page.getByRole("textbox", { name: "归档天数", exact: true });
+    await expect.element(days).toHaveValue("7");
+    await expect.element(checkbox).toHaveAttribute("aria-checked", "true");
+    await save();
+    expect(payload()).not.toHaveProperty("autoArchiveDays");
+    expect(payload()).toMatchObject({ autoArchiveAgent: true });
+    await days.fill("0");
+    await checkbox.click();
+    await save();
+    expect(payload()).toMatchObject({ autoArchiveAgent: false, autoArchiveDays: 0 });
+    mount(kind, kind === "group" ? group : substitute);
+    await expect.element(days).toHaveValue("0");
+    await expect.element(checkbox).toHaveAttribute("aria-checked", "false");
+    await page.getByTestId("auto-archive-fields").screenshot({
+      path: `/tmp/project-auto-archive-app/${kind}-archive-zero.png`,
+    });
+    await days.fill("-1");
+    await expect
+      .element(page.getByRole("button", { name: "保存修改", exact: true }))
+      .toBeDisabled();
+    await days.fill("1.5");
+    await expect
+      .element(page.getByRole("button", { name: "保存修改", exact: true }))
+      .toBeDisabled();
+    await days.fill("1");
+    await expect.element(page.getByRole("button", { name: "保存修改", exact: true })).toBeEnabled();
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s archive rebind discards the previous Project draft and uses the new Project",
+  async (kind) => {
+    runtime.archive = { enabled: true, days: 7 };
+    mount(kind, kind === "group" ? group : substitute);
+    const days = page.getByRole("textbox", { name: "归档天数", exact: true });
+    await expect.element(days).toHaveValue("7");
+    await days.fill("0");
+    runtime.archive = { enabled: false, days: 3 };
+    await page.getByRole("button", { name: /^已有项目 \(/u }).click();
+    await page.getByRole("button", { name: "Other Project", exact: true }).click();
+    await expect.element(days).toHaveValue("3");
+    await save();
+    expect(payload()).toMatchObject({
+      target: { cwd: "/other", projectId: "other" },
+      autoArchiveAgent: false,
+    });
+    expect(payload()).not.toHaveProperty("autoArchiveDays");
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s old host hides archive controls without blocking unrelated saves",
+  async (kind) => {
+    runtime.archiveSupported = false;
+    mount(kind, { ...(kind === "group" ? group : substitute), autoArchiveAgent: true });
+    await expect.element(page.getByTestId("auto-archive-fields")).not.toBeInTheDocument();
+    await save();
+    expect(runtime.readProjectConfig).not.toHaveBeenCalled();
+    expect(payload()).toMatchObject({ autoArchiveAgent: true });
+    expect(payload()).not.toHaveProperty("autoArchiveDays");
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s new Project preserves the channel's existing archive defaults when unconfigured",
+  async (kind) => {
+    runtime.archive = undefined;
+    mount(kind);
+    await page.getByRole("textbox").nth(0).fill("New channel");
+    await page.getByRole("button", { name: /^模型提供方 \(/u }).click();
+    await page.getByRole("button", { name: "Codex", exact: true }).click();
+    await page.getByRole("button", { name: /^模型(?:（可选）)? \(选择模型\)$/u }).click();
+    await page.getByRole("button", { name: "GPT", exact: true }).click();
+    const days = page.getByRole("textbox", { name: "归档天数", exact: true });
+    await expect.element(days).toHaveValue("1");
+    await page
+      .getByRole("button", {
+        name: kind === "group" ? "创建群消息处理器" : "创建替身模式",
+        exact: true,
+      })
+      .click();
+    await expect.poll(() => runtime.onSaved.mock.calls.length).toBe(1);
+    expect(runtime.create.mock.calls[0]?.[0]).toMatchObject({
+      autoArchiveAgent: kind === "group",
+      autoArchiveDays: 1,
+      target: { cwd: "/created", projectId: "created" },
+    });
+    expect(runtime.readProjectConfig).toHaveBeenCalled();
+  },
+);
 
 test.each(["group", "substitute"] as const)(
   "%s editor selects and reopens all task list stages without changing processing rules",
@@ -435,9 +633,12 @@ test.each(["group", "substitute"] as const)(
       .toHaveValue('result = message_text + "!"');
     await expect
       .element(
-        page.getByText("在提示词中使用 {{name}} 引用变量。Python 必须将字符串赋给 result。", {
-          exact: true,
-        }),
+        page.getByText(
+          "在回答提示词或 Bash 脚本中使用 {{name}} 引用变量。Python 必须将字符串赋给 result。",
+          {
+            exact: true,
+          },
+        ),
       )
       .toBeVisible();
     await page.viewport(1100, 1400);
@@ -492,12 +693,13 @@ test.each(["group", "substitute"] as const)(
   "%s editor selects, saves, reloads and clears Agent settings",
   async (kind) => {
     await page.viewport(1100, 1000);
+    runtime.archive = { enabled: kind === "group", days: 1 };
     mount(kind, kind === "group" ? group : substitute);
     await page.getByRole("button", { name: "权限级别 (默认)", exact: true }).click();
     await page.getByRole("button", { name: "只读", exact: true }).click();
     await page.getByRole("button", { name: "智能等级 (默认)", exact: true }).click();
     await page.getByRole("button", { name: "高", exact: true }).click();
-    const archive = page.getByRole("switch", { name: "任务完成后自动归档 Agent", exact: true });
+    const archive = page.getByRole("checkbox", { name: "自动归档", exact: true });
     await archive.click();
     await save();
     expect(payload()).toMatchObject({
@@ -515,7 +717,7 @@ test.each(["group", "substitute"] as const)(
     await expect.element(archive).toHaveAttribute("aria-checked", String(kind !== "group"));
     await page.viewport(1100, 3400);
     await page.screenshot({
-      path: `/Users/bytedance/paseo/artifacts/lark-prompt-controls-20261206/agent-settings-${kind}.png`,
+      path: `/tmp/project-auto-archive-app/agent-settings-${kind}.png`,
       fullPage: true,
     });
     await page.viewport(1100, 1000);

@@ -1,10 +1,6 @@
 import { useCallback } from "react";
-import { Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
-import { Switch } from "@/components/ui/switch";
-import { settingsStyles } from "@/styles/settings";
 import { buildModeOptions, buildThinkingOptions } from "./lark-agent-options";
 
 function withDefault(options: SelectFieldOption<string>[]): SelectFieldOption<string>[] {
@@ -29,19 +25,15 @@ export function LarkAgentSettingsFields({
   model,
   modeId,
   thinkingOptionId,
-  autoArchiveAgent,
   onModeChange,
   onThinkingChange,
-  onAutoArchiveChange,
 }: {
   providerEntry: ProviderSnapshotEntry | null;
   model: string | null;
   modeId: string | null;
   thinkingOptionId: string | null;
-  autoArchiveAgent: boolean;
   onModeChange: (value: string | null) => void;
   onThinkingChange: (value: string | null) => void;
-  onAutoArchiveChange: (value: boolean) => void;
 }) {
   const selectedModel =
     providerEntry?.models?.find((entry) => entry.id === model) ??
@@ -84,23 +76,6 @@ export function LarkAgentSettingsFields({
         disabled={!thinking.length}
         hint={thinking.length ? "设置所选模型的思考强度。" : "该模型未提供可选思考强度。"}
       />
-      <View style={styles.switchRow}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>任务完成后自动归档 Agent</Text>
-          <Text style={settingsStyles.rowHint}>
-            Agent 完成回答或判断无需回答后自动归档；处理或回复失败时保留 Agent，方便排查。
-          </Text>
-        </View>
-        <Switch
-          value={autoArchiveAgent}
-          onValueChange={onAutoArchiveChange}
-          accessibilityLabel="任务完成后自动归档 Agent"
-        />
-      </View>
     </>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  switchRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[3] },
-}));

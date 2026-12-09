@@ -220,6 +220,41 @@ describe("substitute dialogue limits and editable prompts", () => {
 });
 
 describe("createSubstituteModeFormState", () => {
+  test("sends default archive days for a new channel", () => {
+    expect(saveForm(validForm())).toHaveProperty("autoArchiveDays", 1);
+  });
+
+  test("omits untouched archive days when editing a channel", () => {
+    const mode = storedMode();
+    expect(
+      buildSubstituteModeInput({ form: validForm(), selectedBot: testBot, mode }),
+    ).not.toHaveProperty("autoArchiveDays");
+  });
+
+  test.each([0, 1, 7])(
+    "sends explicitly edited archive days %s independently of category archive",
+    (days) => {
+      const mode = storedMode();
+      const form = {
+        ...validForm(),
+        autoArchiveDays: String(days),
+        autoArchiveAgent: false,
+        groupCategoryAutoArchiveAgent: true,
+      };
+      expect(
+        buildSubstituteModeInput({ form, selectedBot: testBot, mode, archiveEdited: true }),
+      ).toMatchObject({
+        autoArchiveDays: days,
+        autoArchiveAgent: false,
+        groupCategoryAutoArchiveAgent: true,
+      });
+    },
+  );
+
+  test.each(["", "-1", "1.5", "Infinity"])("rejects invalid archive days %j", (autoArchiveDays) => {
+    expect(() => saveForm({ ...validForm(), autoArchiveDays })).toThrow("归档天数");
+  });
+
   test("uses the substitute mode defaults for new modes", () => {
     const form = createSubstituteModeFormState(null, []);
     expect(form.delaySeconds).toBe(String(DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS));

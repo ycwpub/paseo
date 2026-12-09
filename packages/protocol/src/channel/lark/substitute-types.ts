@@ -288,6 +288,8 @@ export const LarkSubstituteModeSchema = z.object({
    */
   messageContext: LarkSubstituteMessageContextSchema.optional(),
   autoArchiveAgent: z.boolean().default(false),
+  // Optional for callers predating Project archive settings; absence never writes Project policy.
+  autoArchiveDays: z.number().int().min(0).optional(),
   /**
    * Independent auto-archive toggle for the group-category classification agent
    * spawned during pre-admission. Defaults to false so classification sessions

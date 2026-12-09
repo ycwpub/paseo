@@ -37,6 +37,46 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test("sends default archive days for a new channel", () => {
+    expect(saveForm(validForm())).toHaveProperty("autoArchiveDays", 1);
+  });
+
+  test("omits untouched archive days when editing a channel", () => {
+    const form = validForm();
+    expect(
+      buildProcessorInput({
+        form,
+        ...validateProcessorForm(form, "existing"),
+        cwd: form.cwd,
+        projectId: "project",
+        isEditing: true,
+      }),
+    ).not.toHaveProperty("autoArchiveDays");
+  });
+
+  test.each([0, 1, 7])("sends explicitly edited archive days %s while disabled", (days) => {
+    const form = { ...validForm(), autoArchiveDays: String(days), autoArchiveAgent: false };
+    expect(
+      buildProcessorInput({
+        form,
+        ...validateProcessorForm(form, "existing"),
+        cwd: form.cwd,
+        projectId: "project",
+        isEditing: true,
+        archiveEdited: true,
+      }),
+    ).toMatchObject({ autoArchiveDays: days, autoArchiveAgent: false });
+  });
+
+  test.each(["", "-1", "1.5", "Infinity"])(
+    "rejects invalid archive days %j before Project creation",
+    (autoArchiveDays) => {
+      expect(() => validateProcessorForm({ ...validForm(), autoArchiveDays }, "create")).toThrow(
+        "归档天数",
+      );
+    },
+  );
+
   test("defaults new and legacy task lists to processed messages", () => {
     for (const processor of [null, storedProcessor()]) {
       expect(formFromProcessor(processor, [])).toMatchObject({ taskListScope: "processed" });

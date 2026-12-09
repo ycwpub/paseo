@@ -28,6 +28,31 @@ import {
 export type ProjectConfigStorageProject = Pick<PersistedProjectRecord, "projectId" | "rootPath">;
 
 const policyListeners = new Map<string, Set<(projectId: string) => void>>();
+const archiveListeners = new Map<string, Set<(projectId: string) => void>>();
+
+function emitProjectArchiveChanges(
+  paseoHome: string,
+  projectId: string,
+  before: PaseoConfigRaw | null,
+  after: PaseoConfigRaw,
+): void {
+  if (isDeepStrictEqual(before?.project?.autoArchive, after.project?.autoArchive)) return;
+  for (const listener of archiveListeners.get(path.resolve(paseoHome)) ?? []) listener(projectId);
+}
+
+export function subscribeProjectArchiveChanges(
+  paseoHome: string,
+  listener: (projectId: string) => void,
+): () => void {
+  const key = path.resolve(paseoHome);
+  const listeners = archiveListeners.get(key) ?? new Set<(projectId: string) => void>();
+  listeners.add(listener);
+  archiveListeners.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) archiveListeners.delete(key);
+  };
+}
 
 export function subscribeProjectHttpPolicyChanges(
   paseoHome: string,
@@ -288,6 +313,12 @@ export async function writeProjectConfigForProject(input: {
     expectedRevision: targetRevision,
   });
   if (!writeResult.ok) return writeResult;
+  emitProjectArchiveChanges(
+    input.paseoHome,
+    input.project.projectId,
+    current.config,
+    writeResult.config,
+  );
   // The managed file is already authoritative, even if legacy cleanup fails below.
   if (!isDeepStrictEqual(httpPolicy(current.config), httpPolicy(writeResult.config))) {
     for (const listener of policyListeners.get(path.resolve(input.paseoHome)) ?? []) {

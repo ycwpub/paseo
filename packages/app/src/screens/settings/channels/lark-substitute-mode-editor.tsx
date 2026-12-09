@@ -55,7 +55,7 @@ import {
   LarkProjectBindingFields,
   type LarkProjectBindingMode,
 } from "./lark-project-binding-fields";
-import { findLarkProjectIdByCwd } from "./lark-project-binding";
+import { resolveLarkProjectId } from "./lark-project-binding";
 import { useLarkSubstituteModes } from "./use-lark-substitute-modes";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
 import { LarkTaskListScopeField } from "./lark-task-list-scope-field";
@@ -63,6 +63,8 @@ import { buildProviderOptions, buildModelOptions } from "./lark-agent-options";
 import { LarkAgentSettingsFields } from "./lark-agent-settings-fields";
 import { LarkPromptSettingsFields } from "./lark-prompt-settings-fields";
 import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
+import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
+import { useProjectAutoArchive } from "@/projects/config/use-project-auto-archive";
 
 const EMPTY_USERS: LarkDirectoryUser[] = [];
 const EMPTY_CHATS: LarkDirectoryChat[] = [];
@@ -231,10 +233,6 @@ function useSubstituteModeForm(
     (value: string) => updateField("groupFollowingMessageCount", value),
     [updateField],
   );
-  const setAutoArchiveAgent = useCallback(
-    (value: boolean) => updateField("autoArchiveAgent", value),
-    [updateField],
-  );
   const setGroupCategoryAutoArchiveAgent = useCallback(
     (value: boolean) => updateField("groupCategoryAutoArchiveAgent", value),
     [updateField],
@@ -329,7 +327,6 @@ function useSubstituteModeForm(
     setGroupPreviousMessageCount,
     setGroupFollowingMessageCount,
     setTaskListScope,
-    setAutoArchiveAgent,
     setGroupCategoryAutoArchiveAgent,
     setWeekdays,
     setStartTime,
@@ -397,6 +394,14 @@ export function LarkSubstituteModeEditor({
   const [newProjectNameRevision, setNewProjectNameRevision] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const selectedProjectId = resolveLarkProjectId(projects, serverId, form.cwd, mode?.target);
+  const archive = useProjectAutoArchive({
+    serverId,
+    cwd: form.cwd,
+    projectId: selectedProjectId,
+    creatingProject: projectMode === "create",
+    initialEnabled: form.autoArchiveAgent,
+  });
   const upsertProject = useSessionStore((state) => state.upsertProject);
   const removeProject = useSessionStore((state) => state.removeProject);
   const setHasHydratedWorkspaces = useSessionStore((state) => state.setHasHydratedWorkspaces);
@@ -424,9 +429,13 @@ export function LarkSubstituteModeEditor({
   const directoryChats = getDirectoryChats(directory);
   const selectedBotAppId = getBotAppId(selectedBot);
   const ruleEditingDisabled = !selectedBotAppId;
+  const saveDisabled = useMemo(
+    () => isSaving || modes.isMutating || archive.blocked,
+    [isSaving, modes.isMutating, archive.blocked],
+  );
 
   const handleSave = useCallback(async () => {
-    if (isSaving) return;
+    if (isSaving || modes.isMutating || archive.blocked) return;
     setFormError(null);
     setIsSaving(true);
     let createdProjectId: string | null = null;
@@ -434,14 +443,17 @@ export function LarkSubstituteModeEditor({
     try {
       assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
       const baseInput = buildSubstituteModeInput({
-        form,
+        form: {
+          ...form,
+          autoArchiveAgent: archive.value.enabled,
+          autoArchiveDays: archive.value.days,
+        },
         selectedBot,
         mode,
+        archiveEdited: archive.dirty,
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
-      const selectedProjectId =
-        findLarkProjectIdByCwd(projects, serverId, form.cwd) ??
-        (mode?.target.cwd === form.cwd ? (mode.target.projectId ?? null) : null);
+      if (!archive.supported) delete baseInput.autoArchiveDays;
       const project = await resolveSubstituteModeProject({
         name: newProjectName,
         cwd: form.cwd,
@@ -460,6 +472,22 @@ export function LarkSubstituteModeEditor({
       });
       createdProjectId = project.createdProjectId;
       createdProjectCwd = project.createdProjectId ? project.cwd : null;
+      if (project.createdProjectId) {
+        const value = await archive.readCreatedProject({
+          cwd: project.cwd,
+          projectId: project.createdProjectId,
+        });
+        const resolvedInput = buildSubstituteModeInput({
+          form: { ...form, autoArchiveAgent: value.enabled, autoArchiveDays: value.days },
+          selectedBot,
+          mode,
+          archiveEdited: archive.dirty,
+        });
+        baseInput.autoArchiveAgent = resolvedInput.autoArchiveAgent;
+        if (archive.supported && resolvedInput.autoArchiveDays !== undefined) {
+          baseInput.autoArchiveDays = resolvedInput.autoArchiveDays;
+        }
+      }
       await persistMode(modes, mode, {
         ...baseInput,
         target: {
@@ -468,6 +496,7 @@ export function LarkSubstituteModeEditor({
           projectId: project.projectId,
         },
       });
+      await archive.invalidate();
       onSaved();
     } catch (error) {
       const rolledBack = await rollbackSubstituteModeProject({
@@ -487,6 +516,7 @@ export function LarkSubstituteModeEditor({
       setIsSaving(false);
     }
   }, [
+    archive,
     client,
     form,
     isSaving,
@@ -495,9 +525,9 @@ export function LarkSubstituteModeEditor({
     newProjectName,
     onSaved,
     projectMode,
-    projects,
     removeProject,
     selectedBot,
+    selectedProjectId,
     serverId,
     setCwd,
     setHasHydratedWorkspaces,
@@ -832,10 +862,8 @@ export function LarkSubstituteModeEditor({
             model={form.model}
             modeId={form.modeId}
             thinkingOptionId={form.thinkingOptionId}
-            autoArchiveAgent={form.autoArchiveAgent}
             onModeChange={controller.setModeId}
             onThinkingChange={controller.setThinkingOptionId}
-            onAutoArchiveChange={controller.setAutoArchiveAgent}
           />
           <View style={styles.switchRow}>
             <View style={settingsStyles.rowContent}>
@@ -875,12 +903,21 @@ export function LarkSubstituteModeEditor({
             onCwdChange={controller.setCwd}
             onNewProjectNameChange={handleNewProjectNameChange}
           />
+          <AutoArchiveFields
+            supported={archive.supported}
+            value={archive.value}
+            onChange={archive.onChange}
+            disabled={isSaving || modes.isMutating}
+            loading={archive.loading}
+            loadError={archive.loadError}
+            onRetry={archive.retry}
+          />
           {formError ? <Text style={settingsStyles.rowError}>{formError}</Text> : null}
           <Button
             variant="default"
             onPress={handleSave}
             loading={isSaving || modes.isMutating}
-            disabled={isSaving || modes.isMutating}
+            disabled={saveDisabled}
           >
             {mode ? "保存修改" : "创建替身模式"}
           </Button>

@@ -1,3 +1,4 @@
+import { runProjectActivity } from "../../project/project-lifecycle-service.js";
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
@@ -340,9 +341,11 @@ export function createWorkspaceProvisioningService(deps: {
       emitWorkspaceCreated(workspace);
       return workspace;
     };
-    return deps.withCheckoutLock && checkout.isGit && checkout.isPaseoOwnedWorktree
-      ? deps.withCheckoutLock(checkout.worktreeRoot ?? normalizedCwd, create)
-      : create();
+    return runProjectActivity(projectRegistry, project.projectId, () =>
+      deps.withCheckoutLock && checkout.isGit && checkout.isPaseoOwnedWorktree
+        ? deps.withCheckoutLock(checkout.worktreeRoot ?? normalizedCwd, create)
+        : create(),
+    );
   }
 
   async function directoryCheckoutMetadata(
@@ -400,11 +403,13 @@ export function createWorkspaceProvisioningService(deps: {
       ...(input.untrustedSource ? { untrustedSource: input.untrustedSource } : {}),
       ...(await resolveCreationMetadata(input)),
     });
-    await workspaceRegistry.upsert(workspace, {
-      expectsInitialAgent: input.expectsInitialAgent,
+    return runProjectActivity(projectRegistry, project.projectId, async () => {
+      await workspaceRegistry.upsert(workspace, {
+        expectsInitialAgent: input.expectsInitialAgent,
+      });
+      emitWorkspaceCreated(workspace);
+      return workspace;
     });
-    emitWorkspaceCreated(workspace);
-    return workspace;
   }
 
   function emitWorkspaceCreated(workspace: PersistedWorkspaceRecord): void {

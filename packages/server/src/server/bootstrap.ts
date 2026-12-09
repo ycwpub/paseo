@@ -1,3 +1,7 @@
+import {
+  runProjectWorkspaceLaunch,
+  withProjectTerminalAdmission,
+} from "./project/project-lifecycle-admission.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants, existsSync, unlinkSync } from "fs";
@@ -1050,9 +1054,12 @@ async function assemblePaseoDaemon({
   });
   const workspaceActivityOperations = new WorkspaceActivityOperations();
   const runWorkspaceActivity = workspaceActivityOperations.run.bind(workspaceActivityOperations);
-  const terminalManager = withTerminalCreateHook(terminalWorker, {
-    before: (name, request) => pluginRuntime.before(name, request),
-  });
+  const terminalManager = withProjectTerminalAdmission(
+    withTerminalCreateHook(terminalWorker, {
+      before: (name, request) => pluginRuntime.before(name, request),
+    }),
+    () => ({ projects: projectRegistry, workspaces: workspaceRegistry! }),
+  );
   applyTerminalAgentHookSetting({ store: daemonConfigStore, logger });
 
   const tunnelManager = new TunnelManager({ logger });
@@ -1729,6 +1736,8 @@ async function assemblePaseoDaemon({
   await larkChannelStore.initialize();
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
+    runWorkspaceLaunch: (id, run) =>
+      runProjectWorkspaceLaunch(projectRegistry, workspaceRegistry!, id, run),
     pluginLifecycle: pluginRuntime,
     pluginSessions: withLarkAgentBotSessions(
       pluginRuntime,

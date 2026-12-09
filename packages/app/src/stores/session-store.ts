@@ -217,6 +217,7 @@ export function normalizeWorkspaceDescriptor(
 
 export interface ProjectDescriptor {
   projectId: string;
+  projectArchivedAt?: string | null;
   parentProjectId?: string | null;
   projectKey?: string | null;
   projectDisplayName: string;
@@ -234,6 +235,9 @@ export function normalizeProjectDescriptor(
 ): ProjectDescriptor {
   return {
     projectId: payload.projectId,
+    ...(payload.projectArchivedAt !== undefined
+      ? { projectArchivedAt: payload.projectArchivedAt }
+      : {}),
     ...(payload.parentProjectId !== undefined ? { parentProjectId: payload.parentProjectId } : {}),
     projectKey: payload.projectKey ?? null,
     projectDisplayName: payload.projectDisplayName,

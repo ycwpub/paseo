@@ -122,6 +122,26 @@ export type FeatureRpcRequest = (params: {
 export class DaemonResourceRpcClient {
   constructor(private readonly sendRequest: FeatureRpcRequest) {}
 
+  async archiveProject(projectId: string, requestId?: string) {
+    const payload = await this.request({
+      requestId,
+      message: { type: "project.archive.request", projectId },
+      responseType: "project.archive.response",
+    });
+    if (!payload.accepted) throw new Error(payload.error ?? "Project 归档失败");
+    return payload;
+  }
+
+  async restoreProject(projectId: string, requestId?: string) {
+    const payload = await this.request({
+      requestId,
+      message: { type: "project.restore.request", projectId },
+      responseType: "project.restore.response",
+    });
+    if (!payload.accepted) throw new Error(payload.error ?? "Project 恢复失败");
+    return payload;
+  }
+
   listMiniappContacts(options?: MiniappContactRequestOptions) {
     return new MiniappContactRpcClient(this.sendRequest).list(options);
   }

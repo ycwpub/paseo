@@ -15,6 +15,7 @@ import { SearchField } from "@/components/ui/search-field";
 import { HostFilter } from "@/components/hosts/host-filter";
 import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker";
 import { HistoryProjectFilter } from "@/components/projects/history-project-filter";
+import { ArchivedProjectList } from "@/components/projects/archived-project-list";
 import {
   ALL_PROJECTS_OPTION_ID,
   filterHistoryProjects,
@@ -22,7 +23,7 @@ import {
 } from "@/components/projects/history-project-filter-model";
 import { type AgentHistoryHostError, useAgentHistory } from "@/hooks/use-agent-history";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { useProjects } from "@/hooks/use-projects";
+import { useLifecycleProjects as useProjects } from "@/projects/use-project-summaries";
 import { useHosts } from "@/runtime/host-runtime";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 
@@ -39,13 +40,16 @@ const sessionsHostOptionTestID = (serverId: string) => `sessions-host-filter-ite
 function SessionHostErrorsBanner({
   errors,
   t,
+  testID = "sessions-host-errors",
 }: {
   errors: AgentHistoryHostError[];
   t: TFunction;
-}): ReactElement {
+  testID?: string;
+}): ReactElement | null {
+  if (!errors.length) return null;
   return (
     <View style={styles.errorsBannerWrap}>
-      <View style={styles.errorsBanner} testID="sessions-host-errors">
+      <View style={styles.errorsBanner} testID={testID}>
         {errors.map((error) => (
           <Text key={error.serverId} style={styles.errorsBannerText}>
             {t("sessions.hostLoadFailed", { host: error.serverName })}
@@ -145,7 +149,11 @@ function SessionsScreenContent() {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const hosts = useHosts();
-  const { projects, isLoading: projectsLoading } = useProjects();
+  const {
+    projects,
+    isLoading: projectsLoading,
+    hostErrors: projectHostErrors,
+  } = useProjects({ includeArchived: true });
   const [selectedHost, setSelectedHost] = useState(ALL_HOSTS_OPTION_ID);
   const [selectedProject, setSelectedProject] = useState(ALL_PROJECTS_OPTION_ID);
   const [searchInput, setSearchInput] = useState("");
@@ -228,6 +236,11 @@ function SessionsScreenContent() {
   }, []);
 
   const handleClearSearch = useCallback(() => setSearchInput(""), []);
+  const handleViewProjectHistory = useCallback((projectViewKey: string, serverId: string) => {
+    setSelectedHost(serverId);
+    setSelectedProject(projectViewKey);
+    setSearchInput("");
+  }, []);
 
   const listFooterComponent = useMemo(() => {
     // A ranked result set has no next page — reaching a weaker match means
@@ -245,7 +258,7 @@ function SessionsScreenContent() {
     return (
       <View style={styles.footer}>
         <Button variant="ghost" onPress={loadMore} disabled={isLoadingMore}>
-          {isLoadingMore ? "Loading..." : t("sessions.actions.loadMore")}
+          {isLoadingMore ? t("common.loading") : t("sessions.actions.loadMore")}
         </Button>
       </View>
     );
@@ -272,6 +285,17 @@ function SessionsScreenContent() {
         />
       ) : null}
       {hostErrors.length > 0 ? <SessionHostErrorsBanner errors={hostErrors} t={t} /> : null}
+      <SessionHostErrorsBanner
+        errors={projectHostErrors}
+        t={t}
+        testID="history-project-host-errors"
+      />
+      <ArchivedProjectList
+        projects={availableProjects}
+        serverId={historyServerId}
+        selectedProject={selectedProject === ALL_PROJECTS_OPTION_ID ? null : selectedProject}
+        onViewHistory={handleViewProjectHistory}
+      />
       {isInitialLoad ? (
         <View style={styles.loadingContainer}>
           <LoadingSpinner size="large" color={theme.colors.foregroundMuted} />
@@ -281,7 +305,7 @@ function SessionsScreenContent() {
         <View style={styles.emptyContainer}>
           <Text style={styles.emptyText}>无法加载会话</Text>
           <Button variant="ghost" onPress={handleRefresh}>
-            Try again
+            {t("common.retry")}
           </Button>
         </View>
       ) : null}
@@ -294,7 +318,7 @@ function SessionsScreenContent() {
             </Button>
           ) : (
             <Button variant="ghost" leftIcon={ChevronLeft} onPress={handleBack}>
-              Back
+              {t("common.back")}
             </Button>
           )}
         </View>

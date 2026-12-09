@@ -10,6 +10,7 @@ export type PluginProjectDeleteMode = "plugin_only" | "plugin_and_project";
 export function PluginProjectDeleteSheet({
   visible,
   projectName,
+  projectId,
   projectDeleteUnavailableReason,
   deleting,
   onClose,
@@ -17,6 +18,7 @@ export function PluginProjectDeleteSheet({
 }: {
   visible: boolean;
   projectName: string;
+  projectId: string;
   projectDeleteUnavailableReason: string | null;
   deleting: boolean;
   onClose: () => void;
@@ -60,7 +62,8 @@ export function PluginProjectDeleteSheet({
         <View style={styles.optionText}>
           <Text style={styles.optionTitle}>同时删除关联 Project</Text>
           <Text style={styles.optionDescription}>
-            删除插件项目，并从 Paseo 移除关联 Project。不会删除代码目录中的文件。
+            永久删除关联 Project 及 ~/.paseo/projects/{projectId} 中的全部托管数据， 停止关联 Agent
+            和终端，并删除历史记录。删除后无法恢复，不会删除外部源目录。
           </Text>
         </View>
         {projectDeleteUnavailableReason ? (

@@ -1,4 +1,10 @@
 import {
+  ProjectArchiveRequestSchema,
+  ProjectArchiveResponseSchema,
+  ProjectRestoreRequestSchema,
+  ProjectRestoreResponseSchema,
+} from "./project-lifecycle-messages.js";
+import {
   MiniappDirectoryRequestSchemas,
   MiniappDirectoryResponseSchemas,
 } from "./channel/miniapp/rpc-schemas.js";
@@ -382,6 +388,8 @@ import {
  * need one stable spread point when rebasing onto upstream.
  */
 export const ExtensionSessionInboundSchemas = [
+  ProjectArchiveRequestSchema,
+  ProjectRestoreRequestSchema,
   ...UsageInboundSchemas,
   ...ModelApiInboundSchemas,
   ...ExecutionProfileInboundSchemas,
@@ -536,6 +544,8 @@ export const ExtensionSessionInboundSchemas = [
 ] as const;
 
 export const ExtensionSessionOutboundSchemas = [
+  ProjectArchiveResponseSchema,
+  ProjectRestoreResponseSchema,
   ...UsageOutboundSchemas,
   ...ModelApiOutboundSchemas,
   ...ExecutionProfileOutboundSchemas,

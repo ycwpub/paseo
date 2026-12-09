@@ -57,6 +57,12 @@ const PersistedProjectRecordSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
+  lifecycleArchive: z
+    .object({
+      archivedAt: z.string(),
+      workspaceIds: z.array(z.string()),
+    })
+    .optional(),
 });
 
 const PersistedWorkspaceRecordSchema = z.object({

@@ -10,6 +10,7 @@ export function DevelopmentDeleteSheet({
   visible,
   flowTitle,
   projectName,
+  projectId,
   otherFlowCount,
   projectDeleteUnavailableReason,
   deleting,
@@ -19,6 +20,7 @@ export function DevelopmentDeleteSheet({
   visible: boolean;
   flowTitle: string;
   projectName: string;
+  projectId: string;
   otherFlowCount: number;
   projectDeleteUnavailableReason: string | null;
   deleting: boolean;
@@ -69,8 +71,8 @@ export function DevelopmentDeleteSheet({
         <View style={styles.optionText}>
           <Text style={styles.optionTitle}>同时删除关联 Project</Text>
           <Text style={styles.optionDescription}>
-            删除开发流程，并从 Paseo 移除关联 Project。Project 下的 Workspace
-            与会话会被归档或移除，但不会删除代码目录中的文件。
+            永久删除开发流程、关联 Project 及 ~/.paseo/projects/{projectId} 中的全部托管数据，
+            停止关联 Agent 和终端，并删除历史记录。删除后无法恢复，外部源目录保留。
           </Text>
         </View>
         {otherFlowCount > 0 ? (

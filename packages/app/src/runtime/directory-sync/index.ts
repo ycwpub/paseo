@@ -1,4 +1,5 @@
 import type { OwnedSubscription } from "@getpaseo/client";
+import { listLifecycleProjectDirectory } from "@/projects/project-directory-lifecycle";
 import type {
   DaemonClient,
   FetchAgentsEntry,
@@ -988,7 +989,8 @@ export class DirectorySync {
     transaction: DirectoryTransaction<WorkspaceRefreshSnapshot, WorkspaceDirectoryDelta>,
     supportsDirectorySync: boolean,
   ): Promise<void> {
-    const payload = await client.listProjects(
+    const payload = await listLifecycleProjectDirectory(
+      client,
       supportsDirectorySync
         ? { sync: transaction.snapshot.requestCursors.projects ?? {} }
         : undefined,

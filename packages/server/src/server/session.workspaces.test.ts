@@ -4048,7 +4048,7 @@ test("archiving the last workspace emits a remove carrying the now-empty project
   });
 });
 
-test("project.remove.request archives active workspaces and removes the project record", async () => {
+test("project.remove.request deletes active workspaces and removes the project record", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const paseoHome = mkdtempSync(path.join(tmpdir(), "project-remove-storage-"));
   temporaryStorageRoots.push(paseoHome);
@@ -4098,6 +4098,11 @@ test("project.remove.request archives active workspaces and removes the project 
     workspaces.get(workspaceId) ?? null;
   session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
     Array.from(workspaces.values());
+  session.workspaceRegistry.remove = async (id) => {
+    workspaces.delete(id);
+  };
+  Object.assign(session.agentManager, { listAgents: () => [], flush: async () => {} });
+  Object.assign(session.agentStorage, { listByWorkspace: async () => [] });
   session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
     const existing = workspaces.get(workspaceId);
     if (!existing) return;
@@ -4137,14 +4142,11 @@ test("project.remove.request archives active workspaces and removes the project 
     requestId: "req-remove-project",
   });
 
+  expect(findByType(emitted, "project.remove.response")?.payload.accepted).toBe(true);
   expect(projects.has(project.projectId)).toBe(false);
   expect(existsSync(projectStoragePath)).toBe(false);
   expect(existsSync(workspaceStoragePath)).toBe(false);
-  expect(workspaces.get(workspace.workspaceId)).toEqual({
-    ...workspace,
-    updatedAt: expect.any(String),
-    archivedAt: expect.any(String),
-  });
+  expect(workspaces.has(workspace.workspaceId)).toBe(false);
   expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
     requestId: "req-remove-project",
     projectId: project.projectId,
@@ -4208,6 +4210,11 @@ test("project.remove.request removes an already-empty project", async () => {
     workspaces.get(workspaceId) ?? null;
   session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
     Array.from(workspaces.values());
+  session.workspaceRegistry.remove = async (id) => {
+    workspaces.delete(id);
+  };
+  Object.assign(session.agentManager, { listAgents: () => [], flush: async () => {} });
+  Object.assign(session.agentStorage, { listByWorkspace: async () => [] });
   session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
     const existing = workspaces.get(workspaceId);
     if (!existing) return;
@@ -4230,12 +4237,12 @@ test("project.remove.request removes an already-empty project", async () => {
   expect(projects.has(project.projectId)).toBe(false);
   expect(existsSync(projectStoragePath)).toBe(false);
   expect(existsSync(workspaceStoragePath)).toBe(false);
-  expect(workspaces.get(archivedWorkspace.workspaceId)).toEqual(archivedWorkspace);
+  expect(workspaces.has(archivedWorkspace.workspaceId)).toBe(false);
   expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
     requestId: "req-remove-empty-project",
     projectId: project.projectId,
     accepted: true,
-    removedWorkspaceIds: [],
+    removedWorkspaceIds: [archivedWorkspace.workspaceId],
     error: null,
   });
   expect(filterByType(emitted, "workspace_update")).toEqual([

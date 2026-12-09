@@ -43,11 +43,7 @@ import { ExternalLink, Settings, MoreVertical, Plus, Trash2 } from "lucide-react
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
-import {
-  getHostRuntimeStore,
-  useHosts,
-  useHostRuntimeConnectionStatus,
-} from "@/runtime/host-runtime";
+import { useHosts, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import {
   useSidebarWorkspacePinController,
@@ -93,7 +89,6 @@ import { sidebarReadStateError } from "@/components/sidebar/sidebar-read-state-e
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
-import { confirmDialog } from "@/utils/confirm-dialog";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import { SidebarProjectFeatureMenuItems } from "@/components/sidebar/sidebar-project-feature-menu-items";
@@ -156,10 +151,7 @@ import { buildFeatureSidebarProjectRowModel } from "@/utils/feature-sidebar-proj
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useWorkspaceArchive, workspaceArchiveRowState } from "@/workspace/use-workspace-archive";
-import {
-  getCurrentProjectRemoveReadiness,
-  removeProjectFromHosts,
-} from "@/projects/project-remove";
+import { useProjectLifecycle } from "@/projects/use-project-lifecycle";
 import {
   isWeb as platformIsWeb,
   isNative as platformIsNative,
@@ -285,6 +277,7 @@ interface ProjectHeaderRowProps {
   hidden: boolean;
   onToggleHidden: () => void;
   onRemoveProject?: () => void;
+  onArchiveProject?: () => void;
   removeProjectStatus?: "idle" | "pending";
   dragHandleProps?: DraggableListDragHandleProps;
 }
@@ -441,6 +434,7 @@ function ProjectRowTrailingActions({
   hidden,
   onToggleHidden,
   onRemoveProject,
+  onArchiveProject,
   removeProjectStatus,
 }: {
   projectViewKey: string;
@@ -455,6 +449,7 @@ function ProjectRowTrailingActions({
   hidden: boolean;
   onToggleHidden: () => void;
   onRemoveProject?: () => void;
+  onArchiveProject?: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
 }) {
   const actionsVisible = isHovered || platformIsNative || isMobileBreakpoint;
@@ -481,6 +476,7 @@ function ProjectRowTrailingActions({
             hidden={hidden}
             onToggleHidden={onToggleHidden}
             onRemoveProject={onRemoveProject}
+            onArchiveProject={onArchiveProject}
             removeProjectStatus={removeProjectStatus}
           />
         </View>
@@ -511,6 +507,7 @@ function ProjectKebabMenu({
   hidden,
   onToggleHidden,
   onRemoveProject,
+  onArchiveProject,
   removeProjectStatus,
 }: {
   projectViewKey: string;
@@ -519,6 +516,7 @@ function ProjectKebabMenu({
   hidden: boolean;
   onToggleHidden: () => void;
   onRemoveProject?: () => void;
+  onArchiveProject?: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
 }) {
   const { t } = useTranslation();
@@ -543,6 +541,7 @@ function ProjectKebabMenu({
           hidden={hidden}
           onToggleHidden={onToggleHidden}
           onRemoveProject={onRemoveProject}
+          onArchiveProject={onArchiveProject}
           removeProjectStatus={removeProjectStatus}
           active={open}
         />
@@ -574,6 +573,7 @@ function ProjectMenuItems({
   hidden,
   onToggleHidden,
   onRemoveProject,
+  onArchiveProject,
   removeProjectStatus,
   active,
 }: {
@@ -584,6 +584,7 @@ function ProjectMenuItems({
   hidden: boolean;
   onToggleHidden: () => void;
   onRemoveProject?: () => void;
+  onArchiveProject?: () => void;
   removeProjectStatus: "idle" | "pending" | "success";
   active: boolean;
 }) {
@@ -646,16 +647,28 @@ function ProjectMenuItems({
         hidden={hidden}
         onToggleHidden={onToggleHidden}
       />
+      {onArchiveProject ? (
+        <ProjectMenuItem
+          surface={surface}
+          testID={`sidebar-project-menu-archive-${projectViewKey}`}
+          disabled={removeProjectStatus === "pending"}
+          onSelect={onArchiveProject}
+        >
+          {t("projectLifecycle.archive")}
+        </ProjectMenuItem>
+      ) : null}
       {onRemoveProject ? (
         <ProjectMenuItem
           surface={surface}
-          testID={`sidebar-project-menu-remove-${projectViewKey}`}
+          testID={`sidebar-project-menu-delete-${projectViewKey}`}
           leading={trash2LeadingIcon}
+          destructive
+          disabled={removeProjectStatus === "pending"}
           status={removeProjectStatus}
-          pendingLabel={t("sidebar.project.actions.removing")}
+          pendingLabel={t("projectLifecycle.pending")}
           onSelect={onRemoveProject}
         >
-          {t("sidebar.project.actions.remove")}
+          {t("projectLifecycle.delete")}
         </ProjectMenuItem>
       ) : null}
     </>
@@ -950,6 +963,7 @@ function ProjectHeaderRow({
   hidden,
   onToggleHidden,
   onRemoveProject,
+  onArchiveProject,
   removeProjectStatus = "idle",
   dragHandleProps,
 }: ProjectHeaderRowProps) {
@@ -1045,6 +1059,7 @@ function ProjectHeaderRow({
         hidden={hidden}
         onToggleHidden={onToggleHidden}
         onRemoveProject={onRemoveProject}
+        onArchiveProject={onArchiveProject}
         removeProjectStatus={removeProjectStatus}
       />
       {showShortcutBadge && shortcutNumber !== null ? (
@@ -1118,6 +1133,7 @@ function ProjectHeaderRow({
           hidden={hidden}
           onToggleHidden={onToggleHidden}
           onRemoveProject={onRemoveProject}
+          onArchiveProject={onArchiveProject}
           removeProjectStatus={removeProjectStatus}
           active={contextMenuOpen}
         />
@@ -1820,61 +1836,22 @@ function ProjectBlock({
     [onWorkspaceReorder, project.viewKey],
   );
 
-  const toast = useToast();
-  const { t } = useTranslation();
-  const [isRemovingProject, setIsRemovingProject] = useState(false);
-
+  const lifecycleProject = useMemo(
+    () => ({ projectName: displayName, hosts: project.hosts }),
+    [displayName, project.hosts],
+  );
+  const {
+    archive: archiveProject,
+    delete: deleteProject,
+    pending,
+  } = useProjectLifecycle(lifecycleProject);
+  const isRemovingProject = pending !== null;
   const handleRemoveProject = useCallback(() => {
-    if (isRemovingProject) {
-      return;
-    }
-
-    void (async () => {
-      const confirmed = await confirmDialog({
-        title: t("sidebar.project.confirmations.removeTitle"),
-        message: t("sidebar.project.confirmations.removeMessage", { projectName: displayName }),
-        confirmLabel: t("sidebar.project.confirmations.removeConfirm"),
-        cancelLabel: t("sidebar.project.confirmations.cancel"),
-        destructive: true,
-      });
-      if (!confirmed) {
-        return;
-      }
-
-      setIsRemovingProject(true);
-      const readiness = getCurrentProjectRemoveReadiness({
-        hosts: project.hosts,
-      });
-      if (readiness.kind === "needs_host_update") {
-        toast.error(t("sidebar.project.toasts.updateHostToRemove"));
-        setIsRemovingProject(false);
-        return;
-      }
-
-      void removeProjectFromHosts({
-        targets: readiness.targets,
-        getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
-      })
-        .then((outcome) => {
-          if (outcome.kind === "host_disconnected") {
-            toast.error(t("sidebar.project.toasts.hostDisconnected"));
-            return null;
-          }
-          if (outcome.kind === "failed") {
-            toast.error(t("sidebar.project.toasts.removeFailed"));
-          }
-          return null;
-        })
-        .catch((error) => {
-          toast.error(
-            error instanceof Error ? error.message : t("sidebar.project.toasts.removeFailed"),
-          );
-        })
-        .finally(() => {
-          setIsRemovingProject(false);
-        });
-    })();
-  }, [isRemovingProject, displayName, t, toast, project.hosts]);
+    void deleteProject();
+  }, [deleteProject]);
+  const handleArchiveProject = useCallback(() => {
+    void archiveProject();
+  }, [archiveProject]);
 
   const handleToggleCollapsed = useCallback(() => {
     onToggleCollapsed(project.viewKey);
@@ -1968,6 +1945,7 @@ function ProjectBlock({
         hidden={hidden}
         onToggleHidden={handleToggleHidden}
         onRemoveProject={handleRemoveProject}
+        onArchiveProject={handleArchiveProject}
         removeProjectStatus={isRemovingProject ? "pending" : "idle"}
         dragHandleProps={dragHandleProps}
       />

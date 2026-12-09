@@ -12,6 +12,7 @@
 - [Agent 生命周期](./agent-lifecycle.md)
 - [系统架构](./architecture.md)
 - [Project 调用权限](./project-call-permissions.md)
+- [项目归档与删除](./project-lifecycle.md)
 - [字节版桌面测试](./desktop-testing.md)
 - [内置工具与 Bash 定时任务](./builtin-tools.md)
 - [会话上下文与交互增强](./conversation-upgrades.md)

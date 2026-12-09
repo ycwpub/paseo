@@ -1,3 +1,4 @@
+export * from "./project-lifecycle-messages.js";
 export {
   LARK_PROMPT_BUILTIN_NAMES,
   LarkPromptVariableSchema,

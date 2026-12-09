@@ -1,7 +1,19 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "expo-router";
 import { Text, View } from "react-native";
-import { Copy, MessageSquare, Pencil, Plus, Save, Settings, Trash2, X } from "lucide-react-native";
+import {
+  Archive,
+  Copy,
+  MessageSquare,
+  Pencil,
+  Plus,
+  Save,
+  Settings,
+  Trash2,
+  X,
+} from "lucide-react-native";
+import { useTranslation } from "react-i18next";
+import { useShallow } from "zustand/shallow";
 import { useQueryClient } from "@tanstack/react-query";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -19,10 +31,8 @@ import {
 } from "@/components/ui/select-field";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostProjects } from "@/projects/host-projects";
-import {
-  getCurrentProjectRemoveReadiness,
-  removeProjectFromHosts,
-} from "@/projects/project-remove";
+import { getProjectLifecycleReadiness } from "@/projects/project-lifecycle";
+import { useProjectLifecycle } from "@/projects/use-project-lifecycle";
 import { usePluginAppPanelStore } from "@/plugins/sidebar-panel/selection-store";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import {
@@ -255,6 +265,8 @@ function PluginProjectDetailHeader({
   onEdit,
   onCopy,
   onDelete,
+  onArchive,
+  lifecyclePending,
   onOpenConversation,
   onOpenSettings,
   extraActions,
@@ -264,10 +276,13 @@ function PluginProjectDetailHeader({
   onEdit: () => void;
   onCopy: () => void;
   onDelete: () => void;
+  onArchive: () => void;
+  lifecyclePending: boolean;
   onOpenConversation: () => void;
   onOpenSettings: () => void;
   extraActions?: ReactNode;
 }) {
+  const { t } = useTranslation();
   return (
     <View style={styles.detailHeader}>
       <View style={styles.detailHeading}>
@@ -292,8 +307,25 @@ function PluginProjectDetailHeader({
         <Button size="sm" variant="outline" leftIcon={MessageSquare} onPress={onOpenConversation}>
           前往 Project 对话
         </Button>
-        <Button size="sm" variant="destructive" leftIcon={Trash2} onPress={onDelete}>
-          删除
+        <Button
+          size="sm"
+          variant="outline"
+          leftIcon={Archive}
+          disabled={lifecyclePending || !project.option}
+          testID={`plugin-project-archive-${project.serverId}:${project.projectId}`}
+          onPress={onArchive}
+        >
+          {t("projectLifecycle.archive")}
+        </Button>
+        <Button
+          size="sm"
+          variant="destructive"
+          leftIcon={Trash2}
+          disabled={lifecyclePending}
+          testID={`plugin-project-delete-${project.serverId}:${project.projectId}`}
+          onPress={onDelete}
+        >
+          {t("projectLifecycle.delete")}
         </Button>
         {extraActions}
       </View>
@@ -339,6 +371,15 @@ export function PluginProjectBoundary({
     [candidateHostIds, connectionStatuses],
   );
   const projects = useHostProjects(candidateHostIds);
+  const archivedProjectKeys = useSessionStore(
+    useShallow((state) =>
+      candidateHostIds.flatMap((hostId) =>
+        Array.from(state.sessions[hostId]?.projects.values() ?? [])
+          .filter((project) => project.projectArchivedAt != null)
+          .map((project) => pluginProjectHostKey(hostId, project.projectId)),
+      ),
+    ),
+  );
   const activeWorkspace = useActiveWorkspaceSelection();
   const closePluginPanel = usePluginAppPanelStore((state) => state.close);
   const openAddProjectFlow = useAddProjectFlowStore((state) => state.openRequest);
@@ -383,8 +424,8 @@ export function PluginProjectBoundary({
           ...source,
           options: projectOptionsByHost.get(source.serverId) ?? [],
         })),
-      ),
-    [projectOptionsByHost, query.data.sources],
+      ).filter((project) => !archivedProjectKeys.includes(project.key)),
+    [archivedProjectKeys, projectOptionsByHost, query.data.sources],
   );
   const [view, setView] = useState<PluginProjectView>("detail");
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
@@ -401,6 +442,21 @@ export function PluginProjectBoundary({
     () => managedProjects.find((project) => project.key === selectedProjectKey) ?? null,
     [managedProjects, selectedProjectKey],
   );
+  const lifecycleProject = useMemo(
+    () =>
+      selectedProject?.option
+        ? {
+            projectName: selectedProject.projectName,
+            ...buildHostedPluginProjectRemoveTarget(selectedProject),
+          }
+        : null,
+    [selectedProject],
+  );
+  const {
+    archive: archiveLinkedProject,
+    delete: deleteLinkedProject,
+    pending: projectLifecyclePending,
+  } = useProjectLifecycle(lifecycleProject);
   const formProjectOptions = useMemo(
     () => (formHostId ? (projectOptionsByHost.get(formHostId) ?? []) : []),
     [formHostId, projectOptionsByHost],
@@ -449,18 +505,18 @@ export function PluginProjectBoundary({
   const selectedSupportsProjectCopy = selectedProject
     ? supportsProjectCopy.get(selectedProject.serverId) === true
     : false;
-  const deleteReadiness = useMemo(
-    () =>
-      selectedProject?.option
-        ? getCurrentProjectRemoveReadiness(buildHostedPluginProjectRemoveTarget(selectedProject))
-        : null,
-    [selectedProject],
-  );
+  const deleteReadiness = selectedProject?.option
+    ? getProjectLifecycleReadiness({
+        project: buildHostedPluginProjectRemoveTarget(selectedProject),
+        getClient: (hostId) => getHostRuntimeStore().getClient(hostId),
+      })
+    : null;
   const projectDeleteUnavailableReason = useMemo(() => {
     if (!selectedProject?.option) return "关联 Project 当前未在 Host 中加载。";
     if (deleteReadiness?.kind === "needs_host_update") {
-      return "关联 Project 所在 Host 不支持删除，请更新并重启 daemon。";
+      return "关联 Project 所在主机不支持项目生命周期操作，请更新主机。";
     }
+    if (deleteReadiness?.kind !== "ready") return "请先连接关联 Project 的全部主机。";
     return null;
   }, [deleteReadiness, selectedProject]);
   const projectBinding = useMemo(
@@ -743,6 +799,15 @@ export function PluginProjectBoundary({
   }, [query]);
   const openDeleteSheet = useCallback(() => setDeleteVisible(true), []);
   const closeDeleteSheet = useCallback(() => setDeleteVisible(false), []);
+  const archiveProject = useCallback(() => {
+    void archiveLinkedProject().then((archived) => {
+      if (archived) {
+        setSelectedProjectKey(null);
+        void query.refetch();
+      }
+      return null;
+    });
+  }, [archiveLinkedProject, query]);
 
   const confirmDelete = useCallback(
     (mode: PluginProjectDeleteMode) => {
@@ -755,11 +820,11 @@ export function PluginProjectBoundary({
         return;
       }
       const target = selectedProject;
-      const readiness = deleteReadiness;
       setDeleting(true);
       setActionError(null);
       void (async () => {
         try {
+          if (mode === "plugin_and_project" && !(await deleteLinkedProject())) return;
           const response = await client.deletePluginAppProject({
             pluginId,
             appId: appDefinition.id,
@@ -775,15 +840,6 @@ export function PluginProjectBoundary({
           await query.refetch();
           setDeleteVisible(false);
           setSelectedProjectKey(null);
-          if (mode === "plugin_and_project" && readiness?.kind === "ready") {
-            const outcome = await removeProjectFromHosts({
-              targets: readiness.targets,
-              getClient: (targetServerId) => getHostRuntimeStore().getClient(targetServerId),
-            });
-            if (outcome.kind !== "removed") {
-              setActionError("插件项目已删除，但关联 Project 删除失败或 Host 已断开。");
-            }
-          }
         } catch (error) {
           setActionError(errorText(error));
         } finally {
@@ -797,6 +853,7 @@ export function PluginProjectBoundary({
       deleting,
       pluginId,
       projectDeleteUnavailableReason,
+      deleteLinkedProject,
       query,
       queryClient,
       selectedProject,
@@ -883,6 +940,8 @@ export function PluginProjectBoundary({
           onEdit={startEdit}
           onCopy={startCopy}
           onDelete={openDeleteSheet}
+          onArchive={archiveProject}
+          lifecyclePending={deleting || projectLifecyclePending !== null}
           onOpenConversation={openConversation}
           onOpenSettings={openProjectSettings}
           extraActions={renderDetailActions?.(context)}
@@ -925,6 +984,7 @@ export function PluginProjectBoundary({
       <PluginProjectDeleteSheet
         visible={deleteVisible}
         projectName={selectedProject?.projectName ?? "关联 Project"}
+        projectId={selectedProject?.projectId ?? ""}
         projectDeleteUnavailableReason={projectDeleteUnavailableReason}
         deleting={deleting}
         onClose={closeDeleteSheet}

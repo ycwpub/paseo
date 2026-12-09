@@ -1,6 +1,28 @@
 // Simplified Chinese resource changes that extend or intentionally replace upstream copy.
 // Runtime resources merge these overrides after the stable upstream resource and feature additions.
 export const chineseTranslationOverrides = {
+  projectLifecycle: {
+    archive: "归档项目",
+    restore: "撤销归档",
+    delete: "删除项目",
+    archiveTitle: "归档项目？",
+    archiveMessage: "归档「{{projectName}}」？归档后可在历史页面查看，并支持撤销归档。",
+    restoreTitle: "撤销项目归档？",
+    restoreMessage:
+      "恢复「{{projectName}}」及随本次项目归档的工作区？此前独立归档的工作区保持归档。不会自动重启 Agent 或终端。",
+    deleteTitle: "永久删除项目？",
+    deleteMessage:
+      "永久删除「{{projectName}}」及以下目录中的全部托管数据：\n{{paths}}\n\n将停止关联 Agent 和终端，删除历史记录，删除后无法恢复。不会删除外部源目录。",
+    pending: "正在处理...",
+    archivedProjects: "已归档项目",
+    viewHistory: "查看历史",
+    errors: {
+      needs_host_update: "请更新以下主机以归档、恢复或删除项目：{{hosts}}",
+      host_disconnected: "请先连接项目的全部主机：{{hosts}}",
+      failed: "以下主机操作失败：{{hosts}}。其他主机可能已完成，请查看各主机状态。",
+      unavailable: "当前无法操作此项目。",
+    },
+  },
   pluginAppGeneration: {
     requirements: "页面生成要求",
     placeholder: "描述需要生成的字段与内容",

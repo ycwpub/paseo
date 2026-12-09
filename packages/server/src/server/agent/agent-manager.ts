@@ -722,6 +722,7 @@ export interface CreateAgentOptions {
 
 export interface AgentManagerOptions {
   runWorkspaceActivity?: WorkspaceActivityRunner;
+  runWorkspaceLaunch?: WorkspaceActivityRunner;
   pluginLifecycle?: PluginLifecycle;
   /** An internal workspace makes every agent created inside it internal. */
   confirmedRecovery?: ConfirmedRecoveryOptions;
@@ -1579,6 +1580,7 @@ export class AgentManager {
     | undefined;
   private acceptingAgentRegistrations = true;
   private readonly runWorkspaceActivity?: WorkspaceActivityRunner;
+  private readonly runWorkspaceLaunch?: WorkspaceActivityRunner;
   private queuedInputService: QueuedInputService | null = null;
   private queuedInputGeneration: string | null = null;
   private readonly runLiveness: RunLivenessTracker;
@@ -1587,6 +1589,7 @@ export class AgentManager {
 
   constructor(options: AgentManagerOptions) {
     this.runWorkspaceActivity = options.runWorkspaceActivity;
+    this.runWorkspaceLaunch = options.runWorkspaceLaunch;
     this.paseoHome = options.paseoHome;
     this.invocationAccounting = options.invocationAccounting;
     this.daemonKnowledgePromptComposer = options.daemonKnowledgePromptComposer ?? null;
@@ -2655,8 +2658,10 @@ export class AgentManager {
     options: CreateAgentOptions,
     historyOptions: { history: "discard" | "keep" } = { history: "discard" },
   ): Promise<ManagedAgent> {
-    return this.launchAgent(resolvedAgentId, () =>
-      this.createAgentSession(config, resolvedAgentId, options, historyOptions),
+    return this.launchAgent(
+      resolvedAgentId,
+      () => this.createAgentSession(config, resolvedAgentId, options, historyOptions),
+      options.workspaceId,
     );
   }
 
@@ -2997,7 +3002,11 @@ export class AgentManager {
   }): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     return this.trackAgentRegistrationOperation(
-      this.launchAgent(resolvedAgentId, () => this.importAgentSession(input, resolvedAgentId)),
+      this.launchAgent(
+        resolvedAgentId,
+        () => this.importAgentSession(input, resolvedAgentId),
+        input.workspaceId,
+      ),
     );
   }
 
@@ -3851,9 +3860,18 @@ export class AgentManager {
    * `registerSession` admits the agent. A launch that fails before then discards that open, so a session still
    * running keeps its plugin tools.
    */
-  private async launchAgent<T>(agentId: string, launch: () => Promise<T>): Promise<T> {
+  private async launchAgent<T>(
+    agentId: string,
+    launch: () => Promise<T>,
+    workspaceId?: string,
+  ): Promise<T> {
     try {
-      return await launch();
+      if (!this.runWorkspaceLaunch) return await launch();
+      const owner =
+        workspaceId ??
+        this.getAgent(agentId)?.workspaceId ??
+        (await this.registry?.get(agentId))?.workspaceId;
+      return owner ? await this.runWorkspaceLaunch(owner, launch) : await launch();
     } catch (error) {
       this.pluginSessions?.sessionLaunchFailed(agentId);
       throw error;

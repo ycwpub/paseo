@@ -1060,6 +1060,7 @@ export function ByteDevelopmentPanel({
         visible={Boolean(developmentDelete.deleteTarget)}
         flowTitle={developmentDelete.deleteTarget?.title ?? ""}
         projectName={developmentDelete.projectName}
+        projectId={developmentDelete.projectId}
         otherFlowCount={developmentDelete.otherFlowCount}
         projectDeleteUnavailableReason={developmentDelete.projectDeleteUnavailableReason}
         deleting={developmentDelete.deleting}

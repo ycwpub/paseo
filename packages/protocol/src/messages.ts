@@ -1823,6 +1823,7 @@ export const FetchWorkspacesRequestMessageSchema = z.object({
 
 export const ProjectListRequestMessageSchema = z.object({
   type: z.literal("project.list.request"),
+  includeArchived: z.boolean().optional(),
   requestId: z.string(),
   // COMPAT(directorySync): added in v0.3.x, remove optional after 2027-02-12.
   sync: DirectorySyncRequestSchema.optional(),
@@ -5085,6 +5086,7 @@ export const ServerInfoStatusPayloadSchema = z
         projectCreateDirectoryless: z.boolean().optional(),
         // COMPAT(projectHierarchy): added on 2026-08-27. Older daemons ignore parent links.
         projectHierarchy: z.boolean().optional(),
+        projectLifecycle: z.boolean().optional(),
         // COMPAT(projectConfigById): added in v0.3.1, remove gate after 2027-02-20.
         projectConfigById: z.boolean().optional(),
         // COMPAT(projectExternalProxy): added in v0.7.0, remove gate after 2027-10-15.
@@ -5797,6 +5799,7 @@ export const FetchRecentProviderSessionsResponseMessageSchema = z.object({
 // workspace is archived.
 export const WorkspaceProjectDescriptorPayloadSchema = z.object({
   projectId: z.string(),
+  projectArchivedAt: z.string().nullable().optional(),
   // COMPAT(projectHierarchy): added on 2026-08-27. Missing means a top-level Project.
   parentProjectId: z.string().nullable().optional(),
   // COMPAT(projectKey): added in v0.2.4 on 2026-07-28; remove optional after 2027-01-28.
@@ -10228,6 +10231,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.terminalReflowableSnapshot]: z.boolean().optional(),
       [CLIENT_CAPS.providerSubagents]: z.boolean().optional(),
       [CLIENT_CAPS.projectUpdates]: z.boolean().optional(),
+      project_lifecycle: z.boolean().optional(),
       [CLIENT_CAPS.compactProviderSnapshots]: z.boolean().optional(),
       [CLIENT_CAPS.providerSnapshotReferences]: z.boolean().optional(),
       [CLIENT_CAPS.timelineReplacementInvalidation]: z.boolean().optional(),

@@ -25,7 +25,7 @@ export function buildFeatureWorkspaceStructureProjects(
   // Store selectors pass one-shot Map iterators; both projections need the same descriptors.
   const sessions = input.sessions.map((session) => ({
     ...session,
-    projects: Array.from(session.projects),
+    projects: Array.from(session.projects).filter((project) => project.projectArchivedAt == null),
   }));
   const projects = buildWorkspaceStructureProjects({ ...input, sessions });
   const descriptorByPlacement = new Map(

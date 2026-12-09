@@ -1,3 +1,6 @@
+import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
+import { ProjectLifecycleProjection } from "./project/project-lifecycle-projection.js";
+import { stopProjectWorkspaceTerminals } from "./project/project-lifecycle-resources.js";
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
@@ -1016,6 +1019,7 @@ export class Session {
   private scopes: readonly string[];
   private appVersion: string | null;
   private clientCapabilities: ReadonlySet<ClientCapability>;
+  private readonly projectLifecycleProjection = new ProjectLifecycleProjection();
   private readonly sessionId: string;
   private readonly onMessage: (msg: SessionOutboundMessage) => void;
   private readonly onMessageToSource:
@@ -1239,13 +1243,17 @@ export class Session {
 
     this.appVersion = appVersion ?? null;
     this.clientCapabilities = parseClientCapabilities(clientCapabilities);
+    this.projectLifecycleProjection.update(clientCapabilities);
     this.sessionId = uuidv4();
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
-    this.onMessage = onMessage;
+    this.onMessage = (message) => onMessage(this.projectLifecycleProjection.project(message));
     this.onMessageToSource = onMessageToSource
-      ? (source, message) => this.observeSourceSend(() => onMessageToSource(source, message))
+      ? (source, message) =>
+          this.observeSourceSend(() =>
+            onMessageToSource(source, this.projectLifecycleProjection.project(message, source)),
+          )
       : null;
     this.confirmedRecoverySession = new ConfirmedRecoverySession(
       options.agentManager,
@@ -1992,6 +2000,7 @@ export class Session {
     appVersion = this.appVersion,
   ): void {
     this.clientCapabilities = parseClientCapabilities(capabilities);
+    this.projectLifecycleProjection.update(capabilities, source);
     if (source) {
       this.delivery.attach(source, capabilities?.[CLIENT_CAPS.ownedSubscriptions] === true);
       this.clientSources.set(source, {
@@ -4289,7 +4298,9 @@ export class Session {
       case "archive_workspace_request":
         return this.handleArchiveWorkspaceRequest(msg);
       case "project.remove.request":
-        return this.handleProjectRemoveRequest(msg);
+      case "project.archive.request":
+      case "project.restore.request":
+        return this.projectLifecycleSession().handle(msg);
       case "workspace.remove.request":
         return this.handleWorkspaceRemoveRequest(msg);
       case "workspace.title.set.request":
@@ -5185,122 +5196,26 @@ export class Session {
     }
   }
 
-  private async handleProjectRemoveRequest(
-    request: Extract<SessionInboundMessage, { type: "project.remove.request" }>,
-  ): Promise<void> {
-    const { projectId, requestId } = request;
-    this.sessionLogger.info({ projectId, requestId }, "session: project.remove.request");
-
-    try {
-      const project = await this.projectRegistry.get(projectId);
-      const resolvedProjectId = project?.projectId ?? projectId;
-      if (
-        (await this.projectRegistry.list()).some(
-          (candidate) => candidate.parentProjectId === resolvedProjectId,
-        )
-      ) {
-        throw new Error(
-          "Cannot remove a project with child projects. Remove its child projects first.",
-        );
-      }
-      const projectWorkspaces = (await this.workspaceRegistry.listActive()).filter(
-        (workspace) => workspace.projectId === resolvedProjectId,
-      );
-      const activeWorkspaceIds = projectWorkspaces
-        .filter((workspace) => !workspace.archivedAt)
-        .map((workspace) => workspace.workspaceId);
-
-      const removedWorkspaceIds: string[] = [];
-      this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
-      try {
-        if (activeWorkspaceIds.length > 0) {
-          await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
-        }
-        for (const workspaceId of activeWorkspaceIds) {
-          const archivedAt = new Date().toISOString();
-          await archiveWorkspaceContents(
-            {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              killTerminalsForWorkspace: (id) =>
-                this.terminalController.killTerminalsForWorkspace(id),
-              sessionLogger: this.sessionLogger,
-            },
-            workspaceId,
-            archivedAt,
-          );
-          await this.archiveWorkspaceRecord(workspaceId, archivedAt);
-          removedWorkspaceIds.push(workspaceId);
-        }
-
-        await Promise.all(
-          projectWorkspaces.map((workspace) =>
-            removeManagedWorkspaceStorage(
-              this.paseoHome,
-              workspace.projectId,
-              workspace.workspaceId,
-            ),
-          ),
-        );
-        await removeManagedProjectStorage(this.paseoHome, resolvedProjectId);
-        await this.projectRegistry.remove(resolvedProjectId);
-        await removeProjectCustomIcon({
-          paseoHome: this.paseoHome,
-          projectId: resolvedProjectId,
-        }).catch((error) => {
-          this.sessionLogger.warn(
-            { err: error, projectId: resolvedProjectId },
-            "Failed to clean up removed project icon",
-          );
-        });
-
-        const updateIds =
-          removedWorkspaceIds.length > 0
-            ? removedWorkspaceIds
-            : [projectWorkspaces[0]?.workspaceId ?? projectId];
-        await this.emitWorkspaceUpdatesForWorkspaceIds(updateIds, { removedProjectId: projectId });
-      } finally {
-        this.clearWorkspaceArchiving(activeWorkspaceIds);
-        if (activeWorkspaceIds.length > 0) {
-          await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
-        }
-      }
-
-      this.emit({
-        type: "project.remove.response",
-        payload: {
-          requestId,
-          projectId,
-          accepted: true,
-          removedWorkspaceIds,
-          error: null,
-        },
-      });
-    } catch (error) {
-      this.sessionLogger.error(
-        { err: error, projectId, requestId },
-        "session: project.remove.request error",
-      );
-      this.emit({
-        type: "activity_log",
-        payload: {
-          id: uuidv4(),
-          timestamp: new Date(),
-          type: "error",
-          content: `Failed to remove project: ${getErrorMessage(error)}`,
-        },
-      });
-      this.emit({
-        type: "project.remove.response",
-        payload: {
-          requestId,
-          projectId,
-          accepted: false,
-          removedWorkspaceIds: [],
-          error: getErrorMessageOr(error, "Failed to remove project"),
-        },
-      });
-    }
+  private projectLifecycleSession(): ProjectLifecycleSession {
+    return new ProjectLifecycleSession({
+      paseoHome: this.paseoHome,
+      projects: this.projectRegistry,
+      workspaces: this.workspaceRegistry,
+      agents: this.agentStorage,
+      manager: this.agentManager,
+      withWorkspace: (id, run) => this.withWorkspaceCheckout(id, run),
+      markArchiving: (ids, stamp) => this.markWorkspaceArchiving(ids, stamp),
+      clearArchiving: (ids) => this.clearWorkspaceArchiving(ids),
+      publish: (ids, removedProjectId) =>
+        this.emitWorkspaceUpdatesForWorkspaceIds(ids, { removedProjectId }),
+      stopSetup: (id) => this.workspaceSetupRuntime.stop(id),
+      killTerminals: (id) => stopProjectWorkspaceTerminals(this.terminalManager, id),
+      teardownWorkspace: (id) => this.teardownArchivedWorkspace(id),
+      removeProjectIcon: (projectId) =>
+        removeProjectCustomIcon({ paseoHome: this.paseoHome, projectId }),
+      isDirectory: (cwd) => this.filesystem.isDirectory(cwd),
+      emit: (message) => this.emit(message),
+    });
   }
 
   private async handleWorkspaceRemoveRequest(
@@ -8018,6 +7933,7 @@ export class Session {
       ...(project.projectKey ? { projectKey: project.projectKey } : {}),
       projectDisplayName: resolveProjectDisplayName(project),
       projectCustomName: project.customName ?? null,
+      projectArchivedAt: project.archivedAt,
       projectCustomIconRevision: project.customIconRevision ?? null,
       projectIconRevision: icon.revision,
       projectRootPath: projectPath,
@@ -8777,7 +8693,7 @@ export class Session {
     try {
       const projects = await Promise.all(
         (await this.projectRegistry.list())
-          .filter((project) => !project.archivedAt)
+          .filter((project) => request.includeArchived || !project.archivedAt)
           .map((project) => this.buildProjectDescriptor(project)),
       );
       const synchronized = request.sync

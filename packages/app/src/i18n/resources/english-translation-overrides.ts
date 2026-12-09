@@ -1,6 +1,29 @@
 // English resource changes that extend or intentionally replace upstream copy.
 // Runtime resources merge these overrides after the stable upstream resource and feature additions.
 export const englishTranslationOverrides = {
+  projectLifecycle: {
+    archive: "Archive project",
+    restore: "Restore project",
+    delete: "Delete project",
+    archiveTitle: "Archive project?",
+    archiveMessage:
+      'Archive "{{projectName}}"? You can view its history and restore it on the History page.',
+    restoreTitle: "Restore project?",
+    restoreMessage:
+      'Restore "{{projectName}}" and workspaces archived with it? Independently archived workspaces stay archived. Agents and terminals will not restart automatically.',
+    deleteTitle: "Permanently delete project?",
+    deleteMessage:
+      'Permanently delete "{{projectName}}" and all managed data below:\n{{paths}}\n\nAssociated Agents and terminals will be stopped. History will be deleted and cannot be restored. External source directories are not deleted.',
+    pending: "Processing...",
+    archivedProjects: "Archived projects",
+    viewHistory: "View history",
+    errors: {
+      needs_host_update: "Update the hosts to archive, restore or delete projects: {{hosts}}",
+      host_disconnected: "Reconnect every project host before continuing: {{hosts}}",
+      failed: "The operation failed on these hosts: {{hosts}}. Other hosts may have completed it.",
+      unavailable: "Project operation is unavailable.",
+    },
+  },
   pluginAppGeneration: {
     requirements: "Page requirements",
     placeholder: "Describe the fields and content to generate",

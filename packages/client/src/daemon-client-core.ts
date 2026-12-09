@@ -3674,11 +3674,15 @@ export class DaemonClientCore {
   }
 
   async listProjects(options?: string | ProjectListOptions): Promise<ProjectListPayload> {
+    if (typeof options === "object" && options.includeArchived) this.requireProjectLifecycle();
     const requestId = typeof options === "string" ? options : options?.requestId;
     const resolvedRequestId = this.createRequestId(requestId);
     const message = this.codec.parseInbound({
       type: "project.list.request",
       requestId: resolvedRequestId,
+      ...(typeof options === "object" && options.includeArchived !== undefined
+        ? { includeArchived: options.includeArchived }
+        : {}),
       ...(typeof options === "object" && options.sync ? { sync: options.sync } : {}),
     });
     return this.sendRequest({
@@ -4302,6 +4306,22 @@ export class DaemonClientCore {
       throw new Error(payload.error ?? "removeProject rejected");
     }
     return { removedWorkspaceIds: payload.removedWorkspaceIds };
+  }
+
+  private requireProjectLifecycle(): void {
+    if (this.lastServerInfoMessage?.features?.projectLifecycle !== true) {
+      throw new Error("请更新 Host 以使用 Project 归档与恢复");
+    }
+  }
+
+  archiveProject(projectId: string, requestId?: string) {
+    this.requireProjectLifecycle();
+    return this.resourceRpc.archiveProject(projectId, requestId);
+  }
+
+  restoreProject(projectId: string, requestId?: string) {
+    this.requireProjectLifecycle();
+    return this.resourceRpc.restoreProject(projectId, requestId);
   }
 
   /** Top-level keys replace; `null` removes the key. Resolves to the agent's metadata afterwards. */
@@ -8493,6 +8513,7 @@ export class DaemonClientCore {
     const auth = this.helloAuth;
     const capabilities: Record<string, unknown> = {
       ...DEFAULT_CLIENT_CAPABILITIES,
+      project_lifecycle: true,
       ...this.config.capabilities,
     };
     const advertised = this.advertisedFrameCodecs();

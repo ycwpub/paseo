@@ -73,7 +73,9 @@ export const ExternalSessionAttachRejectReasonSchema = z.enum([
   "limit",
 ]);
 
-export const ExternalSessionAttachOutcomeSchema = z.discriminatedUnion("ok", [
+// zod-aot emits string cases for boolean discriminators. Keep the boolean wire shape
+// with a sequential union; external-session-messages.test.ts covers the generated boundary.
+export const ExternalSessionAttachOutcomeSchema = z.union([
   z.object({ ok: z.literal(true), binding: ExternalSessionBindingSchema }).strict(),
   z.object({ ok: z.literal(false), reason: ExternalSessionAttachRejectReasonSchema }).strict(),
 ]);
@@ -93,7 +95,7 @@ export const ExternalSessionSendRejectReasonSchema = z.enum([
   "send-input-failed",
 ]);
 
-export const ExternalSessionSendOutcomeSchema = z.discriminatedUnion("ok", [
+export const ExternalSessionSendOutcomeSchema = z.union([
   z.object({ ok: z.literal(true), binding: ExternalSessionBindingSchema }).strict(),
   z.object({ ok: z.literal(false), reason: ExternalSessionSendRejectReasonSchema }).strict(),
 ]);

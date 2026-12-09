@@ -1007,6 +1007,16 @@ Host-local reader. Critical integration points are the `cli_tools.list` protocol
 and the settings entry. Implementation lives in protocol/server `tools/` and app
 `screens/settings/tools/`; malformed custom config retains built-in tools and displays its error.
 
+### 外部会话展示与连接
+
+设置 → 主机 → 外部会话展示有终端端点的进程，保留完整可执行路径、终端和启动时间；
+连接与断开后立即刷新绑定列表，发送失败保留草稿。集成点为 `externalSession` 能力、
+协议 `external-session/external-session-messages.ts`、服务端 `terminal/external-session-*`
+和 App `external-session/`。布尔 `outcome.ok` 必须经过产品使用的生成校验边界验证；
+该形状使用顺序 union 避免编译器把布尔判别值生成成字符串。macOS 进程路径不得截断，
+真实进程回归负责验证这一边界。独占租约不证明 stdin 输入通道可用，终端输入能力
+必须另以目标进程真实接收和落盘证据验收。
+
 ### Conversation calendar timestamps
 
 Conversation message timestamps always show the local month, day and time, such as

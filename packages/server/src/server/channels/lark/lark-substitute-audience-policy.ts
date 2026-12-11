@@ -3,6 +3,7 @@ import type {
   LarkSubstituteMode,
 } from "@getpaseo/protocol/messages";
 import { getLarkSubstituteRuleLists } from "./lark-substitute-rule-lists.js";
+import { larkRuleTreeMayMatchConversation } from "./lark-rule-tree.js";
 
 export function isPrivateSubstituteAudienceRule(
   rule: LarkSubstituteAudienceConversationRule,
@@ -24,12 +25,16 @@ export function isGroupSubstituteAudienceRule(
 }
 
 export function hasPrivateSubstituteAudienceAllowlist(mode: LarkSubstituteMode): boolean {
+  if (mode.audienceAllowTree !== undefined)
+    return larkRuleTreeMayMatchConversation(mode.audienceAllowTree, true);
   return getLarkSubstituteRuleLists(mode).audienceAllowRuleGroups.some((group) =>
     group.conversationRules.some(isPrivateSubstituteAudienceRule),
   );
 }
 
 export function hasGroupSubstituteAudienceAllowlist(mode: LarkSubstituteMode): boolean {
+  if (mode.audienceAllowTree !== undefined)
+    return larkRuleTreeMayMatchConversation(mode.audienceAllowTree, false);
   return getLarkSubstituteRuleLists(mode).audienceAllowRuleGroups.some((group) =>
     group.conversationRules.some(isGroupSubstituteAudienceRule),
   );

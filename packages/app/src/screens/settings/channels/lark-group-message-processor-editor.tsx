@@ -19,6 +19,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useTeams } from "@/hooks/use-teams";
 import { useHostFeature } from "@/runtime/host-features";
 import { assertLarkMessageRuleInputSupported } from "./lark-substitute-rule-form-model";
+import { LarkRuleTreeCompatibilityHint } from "./lark-rule-tree-editor";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
@@ -181,6 +182,7 @@ export function LarkGroupMessageProcessorEditor({
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
+  const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
   const supportsBashAgent = useHostFeature(serverId, "larkGroupMessageProcessorBashAgent");
@@ -335,6 +337,7 @@ export function LarkGroupMessageProcessorEditor({
     setIsSaving(true);
     try {
       setError(null);
+      if (!supportsRuleTrees) throw new Error("请更新宿主后再保存规则树");
       assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
       const archiveForm = {
         ...form,
@@ -377,6 +380,7 @@ export function LarkGroupMessageProcessorEditor({
         supportsTaskListScope,
         isEditing: Boolean(processor),
         archiveEdited: archive.dirty,
+        supportsRuleTrees,
       });
       if (!archive.supported) delete input.autoArchiveDays;
       if (!archive.deleteSupported) delete input.autoDeleteAgent;
@@ -412,6 +416,7 @@ export function LarkGroupMessageProcessorEditor({
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
+    supportsRuleTrees,
     supportsTaskListScope,
     supportsBash,
     supportsBashAgent,
@@ -586,13 +591,14 @@ export function LarkGroupMessageProcessorEditor({
             keyboardType="number-pad"
           />
         </View>
+        <LarkRuleTreeCompatibilityHint supported={supportsRuleTrees} />
         <LarkGroupMessageProcessorRulesFields
           fields={form}
           appId={selectedBotAppId}
           directory={directory}
           resolveDirectoryUsers={resolveDirectoryUsers}
           resolveDirectoryChats={resolveDirectoryChats}
-          disabled={processors.isMutating}
+          disabled={[processors.isMutating, isSaving, !supportsRuleTrees].includes(true)}
           inputSupported={supportsMessageRuleInput}
           onChange={updateRules}
         />

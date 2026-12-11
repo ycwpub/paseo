@@ -6,6 +6,8 @@ const DEFAULT_TIMEOUT_MS = 2_000;
 export interface LarkPythonPredicateOptions {
   pythonPath?: string;
   timeoutMs?: number;
+  /** Tree rules reject execution failures; legacy callers retain non-match behavior. */
+  throwOnError?: boolean;
 }
 
 function buildPredicateScript(script: string): string {
@@ -35,14 +37,29 @@ export async function evaluateLarkPythonPredicate(
 ): Promise<boolean> {
   const pythonPath = options.pythonPath ?? DEFAULT_PYTHON_PATH;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    const settle = (error: Error | null, match: boolean) => {
+      if (error && options.throwOnError) reject(error);
+      else resolve(match);
+    };
     const child = execFile(
       pythonPath,
       ["-c", buildPredicateScript(script)],
       { timeout: timeoutMs, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 },
-      (error, stdout) => resolve(!error && stdout.trim() === "true"),
+      (error, stdout, stderr) => {
+        if (options.throwOnError && (error || !["true", "false"].includes(stdout.trim()))) {
+          const lastErrorLine = stderr.trim().split(/\r?\n/u).at(-1)?.slice(0, 240);
+          const reason = error?.killed
+            ? `timed out or terminated (${error.signal ?? "unknown signal"})`
+            : lastErrorLine ||
+              (error
+                ? `exit ${String(error.code ?? error.signal ?? "failed")}`
+                : "invalid boolean output");
+          settle(new Error(`Python rule failed: ${reason}`), false);
+        } else settle(null, !error && stdout.trim() === "true");
+      },
     );
-    child.stdin?.on("error", () => resolve(false));
+    child.stdin?.on("error", (error) => settle(error, false));
     child.stdin?.end(JSON.stringify(input));
   });
 }

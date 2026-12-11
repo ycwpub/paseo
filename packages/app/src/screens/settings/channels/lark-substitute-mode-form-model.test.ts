@@ -10,12 +10,22 @@ import {
   type LarkChannelBotStatus,
   type LarkSubstituteMode,
   type LarkPromptVariable,
+  type LarkSubstituteAudienceRuleGroup,
 } from "@getpaseo/protocol/messages";
 import {
   buildSubstituteModeInput,
   createSubstituteModeFormState,
   type LarkSubstituteModeFormState,
 } from "./lark-substitute-mode-form-model";
+import { resolveLarkRuleFormTrees } from "./lark-rule-tree-form-model";
+
+function oversizedLegacyGroups(): LarkSubstituteAudienceRuleGroup[] {
+  return Array.from({ length: 26 }, (_, index) => ({
+    id: `group-${index}`,
+    conversationRules: [{ id: `conversation-${index}`, type: "all_groups" }],
+    userRules: [{ id: `user-${index}`, type: "all_users" }],
+  }));
+}
 
 const testBot = { id: "bot", appId: "app" } as LarkChannelBotStatus;
 
@@ -48,12 +58,124 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test.each(["Allow", "Deny"] as const)(
+    "renames and reopens oversized legacy audience%s without persisting an oversized tree",
+    (side) => {
+      const groups = oversizedLegacyGroups();
+      const form = {
+        ...validForm(),
+        [`audience${side}RuleGroups`]: groups,
+        name: "Renamed substitute",
+      };
+      const saved = saveForm(form);
+      expect(saved.name).toBe("Renamed substitute");
+      expect(saved).not.toHaveProperty(`audience${side}Tree`);
+      expect(saved[`audience${side}RuleGroups`]).toEqual(groups);
+      const reopened = createSubstituteModeFormState(
+        { ...storedMode(), ...saved, [`audience${side}Tree`]: undefined },
+        [testBot],
+      );
+      expect(reopened[`audience${side}RuleGroups`]).toEqual(groups);
+      expect(saveForm(reopened)).not.toHaveProperty(`audience${side}Tree`);
+    },
+  );
+
+  test("rejects an explicitly edited oversized legacy audience tree", () => {
+    const form = { ...validForm(), audienceAllowRuleGroups: oversizedLegacyGroups() };
+    form.audienceAllowTree = resolveLarkRuleFormTrees(form).audienceAllowTree;
+    expect(() => saveForm(form)).toThrow("128");
+  });
+
+  test("still rejects invalid legacy predicates when their migration exceeds the tree limit", () => {
+    const groups = oversizedLegacyGroups();
+    groups[25]!.userRules = [
+      { id: "invalid", type: "user_name", name: "", openId: null, email: null },
+    ];
+    expect(() => saveForm({ ...validForm(), audienceAllowRuleGroups: groups })).toThrow("名称");
+  });
+
   test("defaults new and legacy task lists to processed messages", () => {
     for (const mode of [null, storedMode()]) {
       expect(createSubstituteModeFormState(mode, [testBot])).toMatchObject({
         taskListScope: "processed",
       });
     }
+  });
+
+  test("saves and reopens nested trees and ignores obsolete invalid legacy leaves", () => {
+    const form: LarkSubstituteModeFormState = {
+      ...validForm(),
+      audienceAllowTree: {
+        id: "allow",
+        type: "and",
+        children: [
+          {
+            id: "conversation",
+            type: "leaf",
+            scope: "conversation",
+            rule: { id: "c", type: "private" },
+          },
+          { id: "user", type: "leaf", scope: "user", rule: { id: "u", type: "all_users" } },
+        ],
+      },
+      audienceDenyTree: null,
+      messageAllowTree: {
+        id: "message-or",
+        type: "or",
+        children: [
+          {
+            id: "message-leaf",
+            type: "leaf",
+            scope: "message",
+            rule: { id: "m", type: "contains", value: " alert " },
+          },
+        ],
+      },
+      messageDenyTree: null,
+      messageAllowlist: [{ id: "obsolete", type: "ai", description: "" }],
+    };
+    const saved = saveForm(form);
+    expect(saved).toMatchObject({
+      audienceAllowTree: form.audienceAllowTree,
+      audienceDenyTree: null,
+      messageDenyTree: null,
+      messageAllowTree: { type: "or", children: [{ rule: { type: "contains", value: "alert" } }] },
+    });
+    const reopened = createSubstituteModeFormState({ ...storedMode(), ...saved }, [testBot]);
+    expect(reopened.audienceAllowTree).toEqual(saved.audienceAllowTree);
+    expect(reopened.messageAllowTree).toEqual(saved.messageAllowTree);
+    expect(saveForm(reopened).messageAllowTree).toEqual(saved.messageAllowTree);
+  });
+
+  test("writes explicit tree fields when migrating legacy lists and blocks old hosts", () => {
+    const form = validForm();
+    form.audienceAllowRuleGroups = [
+      {
+        id: "legacy",
+        conversationRules: [{ id: "c", type: "private" }],
+        userRules: [{ id: "u", type: "all_users" }],
+      },
+    ];
+    expect(saveForm(form)).toMatchObject({
+      audienceAllowTree: {
+        type: "or",
+        children: [
+          {
+            type: "and",
+            children: [
+              { type: "or", children: [{ scope: "conversation" }] },
+              { type: "or", children: [{ scope: "user" }] },
+            ],
+          },
+        ],
+      },
+      audienceDenyTree: null,
+      messageAllowTree: null,
+      messageDenyTree: null,
+    });
+    expect(() =>
+      buildSubstituteModeInput({ form, selectedBot: testBot, supportsRuleTrees: false }),
+    ).toThrow("更新宿主");
   });
 
   test.each([

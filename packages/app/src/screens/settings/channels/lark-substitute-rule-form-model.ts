@@ -6,6 +6,7 @@ import type {
   LarkSubstituteMessageRule,
   LarkSubstituteMode,
   LarkSubstituteQuestionRule,
+  LarkRuleTree,
 } from "@getpaseo/protocol/messages";
 import { LarkMessageRuleInputSchema } from "@getpaseo/protocol/messages";
 
@@ -24,11 +25,25 @@ export function assertLarkMessageRuleInputSupported(
   lists: {
     messageAllowlist?: readonly LarkSubstituteMessageRule[];
     messageDenylist?: readonly LarkSubstituteMessageRule[];
+    messageAllowTree?: LarkRuleTree | null;
+    messageDenyTree?: LarkRuleTree | null;
   },
   supported: boolean,
 ): void {
   if (supported) return;
-  const rules = [...(lists.messageAllowlist ?? []), ...(lists.messageDenylist ?? [])];
+  function leaves(tree: LarkRuleTree | null): LarkSubstituteMessageRule[] {
+    if (!tree) return [];
+    if (tree.type !== "leaf") return tree.children.flatMap(leaves);
+    return tree.scope === "message" ? [tree.rule as LarkSubstituteMessageRule] : [];
+  }
+  const rules = [
+    ...(lists.messageAllowTree === undefined
+      ? (lists.messageAllowlist ?? [])
+      : leaves(lists.messageAllowTree)),
+    ...(lists.messageDenyTree === undefined
+      ? (lists.messageDenylist ?? [])
+      : leaves(lists.messageDenyTree)),
+  ];
   if (rules.some((rule) => rule.type !== "ai" && rule.input?.type === "raw_message")) {
     throw new Error("请更新 Paseo daemon 后再保存使用原始消息字段取值的规则。");
   }
@@ -269,7 +284,7 @@ function validateConversationPatternRule(
   return { ...rule, pattern };
 }
 
-function validateConversationRule(
+export function validateConversationRule(
   rule: LarkSubstituteAudienceConversationRule,
   listLabel: string,
   groupIndex: number,
@@ -306,7 +321,7 @@ function validateConversationRule(
   }
 }
 
-function validateUserRule(
+export function validateUserRule(
   rule: LarkSubstituteAudienceUserRule,
   listLabel: string,
   groupIndex: number,
@@ -394,7 +409,7 @@ function validateAudienceRuleGroups(
   });
 }
 
-function validateMessageRules(
+export function validateMessageRules(
   rules: readonly LarkSubstituteMessageRule[],
   listLabel: string,
 ): LarkSubstituteMessageRule[] {

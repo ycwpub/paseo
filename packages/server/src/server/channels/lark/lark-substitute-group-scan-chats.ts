@@ -1,4 +1,5 @@
 import type { LarkDirectoryChat, LarkSubstituteMode } from "@getpaseo/protocol/messages";
+import { larkRuleTreeMayMatchChat } from "./lark-rule-tree.js";
 import { hasGroupSubstituteAudienceAllowlist } from "./lark-substitute-audience-policy.js";
 import {
   getLarkSubstituteConversationRules,
@@ -25,6 +26,23 @@ export function selectLarkSubstituteGroupScanChats(
 ): LarkSubstituteGroupScanChat[] {
   if (!hasGroupSubstituteAudienceAllowlist(mode)) return [];
   const selected = new Map<string, LarkSubstituteGroupScanChat>();
+  if (mode.audienceAllowTree !== undefined) {
+    const tree = mode.audienceAllowTree;
+    const pending = tree ? [tree] : [];
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (node.type !== "leaf") pending.push(...node.children);
+      else if (node.scope === "conversation" && node.rule.type === "group") {
+        const chat = { chatId: node.rule.chatId, name: node.rule.name };
+        if (larkRuleTreeMayMatchChat(tree, chat)) selected.set(chat.chatId, chat);
+      }
+    }
+    for (const chat of directoryChats) {
+      if (chat.appId === appId && larkRuleTreeMayMatchChat(tree, chat))
+        selected.set(chat.chatId, { chatId: chat.chatId, name: chat.name });
+    }
+    return [...selected.values()];
+  }
   const groups = getLarkSubstituteRuleLists(mode).audienceAllowRuleGroups;
   const rules = getLarkSubstituteConversationRules(groups);
   for (const rule of rules) {

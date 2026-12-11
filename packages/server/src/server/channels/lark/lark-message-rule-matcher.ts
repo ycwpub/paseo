@@ -6,7 +6,12 @@ import type {
   LarkSubstituteMessageRule,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
-import { resolveLarkMessageRuleInput } from "@getpaseo/protocol/messages";
+import {
+  resolveLarkMessageRuleInput,
+  getLarkMessageRuleTree,
+  type LarkRuleTreeConfig,
+} from "@getpaseo/protocol/messages";
+import { evaluateLarkRuleTree, evaluateLarkRuleTreePolicy } from "./lark-rule-tree.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
 
@@ -22,11 +27,50 @@ export interface LarkConversationRuleContext {
 }
 
 export interface LarkMessageRuleEvaluation {
+  error?: string | null;
   aiAllowRules: string[];
   aiDenyRules: string[];
   staticAllow: boolean;
   staticDeny: boolean;
   allowExists: boolean;
+}
+
+export async function evaluateLarkMessageRuleConfig(
+  config: LarkRuleTreeConfig,
+  event: NormalizedLarkMessageEvent,
+  python: LarkPythonPredicate = evaluateLarkPythonPredicate,
+): Promise<LarkMessageRuleEvaluation> {
+  const rules = (kind: "allow" | "deny"): LarkSubstituteMessageRule[] => {
+    const tree = getLarkMessageRuleTree(config, kind);
+    return tree?.type === "or"
+      ? tree.children.flatMap((node) =>
+          node.type === "leaf" && node.scope === "message" ? [node.rule] : [],
+        )
+      : [];
+  };
+  const legacy = await evaluateLarkMessageRules(
+    config.messageAllowTree === undefined ? rules("allow") : [],
+    config.messageDenyTree === undefined ? rules("deny") : [],
+    event.text,
+    python,
+    event.rawMessage,
+  );
+  if (config.messageAllowTree === undefined && config.messageDenyTree === undefined) return legacy;
+  const result = await evaluateLarkRuleTreePolicy(
+    config.messageAllowTree ?? null,
+    config.messageDenyTree ?? null,
+    { event, python },
+    false,
+  );
+  return {
+    aiAllowRules: config.messageAllowTree === undefined ? legacy.aiAllowRules : result.allowRules,
+    aiDenyRules: config.messageDenyTree === undefined ? legacy.aiDenyRules : result.denyRules,
+    staticAllow: config.messageAllowTree === undefined ? legacy.staticAllow : result.staticAllow,
+    staticDeny: legacy.staticDeny || result.staticDeny || !!result.error,
+    allowExists:
+      config.messageAllowTree === undefined ? legacy.allowExists : !!config.messageAllowTree,
+    error: result.error,
+  };
 }
 
 function testMessageRegex(pattern: string, text: string): boolean {
@@ -37,7 +81,7 @@ function testMessageRegex(pattern: string, text: string): boolean {
   }
 }
 
-async function testStaticMessageRule(
+export async function testStaticMessageRule(
   rule: Exclude<LarkSubstituteMessageRule, { type: "ai" }>,
   messageText: string,
   python: LarkPythonPredicate,
@@ -177,7 +221,7 @@ function isBotSender(event: NormalizedLarkMessageEvent): boolean {
   return senderType === "app" || senderType === "bot";
 }
 
-async function matchesUserRule(
+export async function matchesUserRule(
   rule: LarkSubstituteAudienceUserRule,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
@@ -226,7 +270,7 @@ async function matchesGroupFirstMessageRegex(
   }
 }
 
-async function matchesConversationRule(
+export async function matchesConversationRule(
   rule: Exclude<LarkSubstituteAudienceConversationRule, { type: "group_ai_category" }>,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
@@ -346,6 +390,7 @@ async function evaluateRuleGroups(
 }
 
 export interface LarkAudienceRuleEvaluation {
+  error?: string | null;
   passes: boolean;
   groupAllowRules: string[];
   groupDenyRules: string[];
@@ -357,7 +402,7 @@ export async function evaluateLarkMessageAudienceRules(
   rules: {
     audienceAllowRuleGroups: readonly LarkSubstituteAudienceRuleGroup[];
     audienceDenyRuleGroups: readonly LarkSubstituteAudienceRuleGroup[];
-  },
+  } & Pick<LarkRuleTreeConfig, "audienceAllowTree" | "audienceDenyTree">,
   event: NormalizedLarkMessageEvent,
   directory: LarkDirectory | null,
   appId: string | null,
@@ -365,6 +410,17 @@ export async function evaluateLarkMessageAudienceRules(
   context?: LarkConversationRuleContext,
   trackWhitelistProgress = false,
 ): Promise<LarkAudienceRuleEvaluation> {
+  if (rules.audienceAllowTree !== undefined || rules.audienceDenyTree !== undefined) {
+    return evaluateLarkAudienceTreeRules(
+      rules,
+      event,
+      directory,
+      appId,
+      python,
+      context,
+      trackWhitelistProgress,
+    );
+  }
   const deny = await evaluateRuleGroups(
     rules.audienceDenyRuleGroups,
     event,
@@ -403,5 +459,93 @@ export async function evaluateLarkMessageAudienceRules(
     groupAllowRules: allow.hasStaticMatch ? [] : Array.from(new Set(allow.aiRules)),
     groupDenyRules: Array.from(new Set(deny.aiRules)),
     ...progress,
+  };
+}
+
+async function evaluateLarkAudienceTreeRules(
+  ...args: Parameters<typeof evaluateLarkMessageAudienceRules>
+): Promise<LarkAudienceRuleEvaluation> {
+  const [
+    rules,
+    event,
+    directory,
+    appId,
+    python = evaluateLarkPythonPredicate,
+    context,
+    trackWhitelistProgress = false,
+  ] = args;
+  const allow = rules.audienceAllowTree ?? null;
+  const treeContext = { event, directory, appId, python, conversationContext: context };
+  const result = await evaluateLarkRuleTreePolicy(
+    allow,
+    rules.audienceDenyTree ?? null,
+    treeContext,
+    true,
+  );
+  const legacyAllow =
+    rules.audienceAllowTree === undefined
+      ? await evaluateRuleGroups(
+          rules.audienceAllowRuleGroups,
+          event,
+          directory,
+          appId,
+          python,
+          context,
+          trackWhitelistProgress,
+        )
+      : null;
+  const legacyDeny =
+    rules.audienceDenyTree === undefined
+      ? await evaluateRuleGroups(
+          rules.audienceDenyRuleGroups,
+          event,
+          directory,
+          appId,
+          python,
+          context,
+        )
+      : null;
+  let conversationMatch = false;
+  if (trackWhitelistProgress && allow) {
+    try {
+      conversationMatch =
+        (await evaluateLarkRuleTree(allow, { ...treeContext, conversationOnly: true })) === true;
+    } catch {
+      /* The policy result already contains the diagnostic. */
+    }
+  }
+  return summarizeAudienceTreePolicy(
+    result,
+    legacyAllow,
+    legacyDeny,
+    conversationMatch,
+    trackWhitelistProgress,
+  );
+}
+
+function summarizeAudienceTreePolicy(
+  result: Awaited<ReturnType<typeof evaluateLarkRuleTreePolicy>>,
+  legacyAllow: Awaited<ReturnType<typeof evaluateRuleGroups>> | null,
+  legacyDeny: Awaited<ReturnType<typeof evaluateRuleGroups>> | null,
+  conversationMatch: boolean,
+  trackWhitelistProgress: boolean,
+): LarkAudienceRuleEvaluation {
+  const allowMatch = legacyAllow?.hasStaticMatch ?? result.staticAllow;
+  let allowAI = result.allowRules;
+  if (legacyAllow) {
+    allowAI = allowMatch ? [] : Array.from(new Set(legacyAllow.aiRules));
+  }
+  const denyMatch = legacyDeny?.hasStaticMatch ?? result.staticDeny;
+  const passes = !result.error && !denyMatch && (allowMatch || allowAI.length > 0);
+  const denyAI = legacyDeny ? Array.from(new Set(legacyDeny.aiRules)) : result.denyRules;
+  return {
+    passes,
+    groupAllowRules: passes ? allowAI : [],
+    groupDenyRules: passes ? denyAI : [],
+    groupWhitelistMatched:
+      legacyAllow?.conversationMatch ??
+      (trackWhitelistProgress ? conversationMatch : result.staticAllow),
+    groupUserWhitelistMatched: allowMatch,
+    error: result.error,
   };
 }

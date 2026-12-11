@@ -55,6 +55,7 @@ const runtime = vi.hoisted(() => ({
   promptSettingsSupported: true,
   taskListScopeSupported: true,
   bashAgentSupported: true,
+  ruleTreesSupported: true,
 }));
 
 const entries: ProviderSnapshotEntry[] = [
@@ -167,6 +168,7 @@ vi.mock("@/runtime/host-features", () => ({
     if (feature === "projectAutoArchive") return runtime.archiveSupported;
     if (feature === "projectAutoDelete") return runtime.deleteSupported;
     if (feature === "larkGroupMessageProcessorBashAgent") return runtime.bashAgentSupported;
+    if (feature === "larkRuleTrees") return runtime.ruleTreesSupported;
     return true;
   },
 }));
@@ -316,6 +318,7 @@ afterEach(() => {
   runtime.promptSettingsSupported = true;
   runtime.taskListScopeSupported = true;
   runtime.bashAgentSupported = true;
+  runtime.ruleTreesSupported = true;
 });
 
 test("Bash editor saves and reopens Agent parameters and AI rules together", async () => {
@@ -325,6 +328,7 @@ test("Bash editor saves and reopens Agent parameters and AI rules together", asy
     processingType: "bash",
     bashScript: "true",
     messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+    messageDenyTree: undefined,
     target: { ...group.target, modeId: "read-only", thinkingOptionId: "high" },
   });
   await expect
@@ -366,7 +370,7 @@ test("Bash editor saves and reopens Agent parameters and AI rules together", asy
     .element(page.getByRole("button", { name: "权限级别 (完全访问)", exact: true }))
     .toBeVisible();
   await page.screenshot({
-    path: "/Users/bytedance/paseo/artifacts/lark-bash-rule-agent-20261209/bash-agent-settings.png",
+    path: "/tmp/lark-rule-tree-bash-agent-settings.png",
     fullPage: true,
   });
   await page.viewport(1100, 1000);
@@ -380,6 +384,7 @@ test("old host blocks Bash semantic rules without discarding Agent inputs", asyn
     processingType: "bash",
     bashScript: "true",
     messageDenylist: [{ id: "d", type: "ai", description: "私人问题" }],
+    messageDenyTree: undefined,
   });
   await page.getByRole("button", { name: "保存修改", exact: true }).click();
   await expect
@@ -391,6 +396,73 @@ test("old host blocks Bash semantic rules without discarding Agent inputs", asyn
     .toBeVisible();
   await page.viewport(1100, 1000);
 });
+
+test.each(["group", "substitute"] as const)(
+  "%s actual editor saves all four trees and reopens nested AI leaves",
+  async (kind) => {
+    await page.viewport(1100, 1500);
+    mount(kind, kind === "group" ? group : substitute);
+    for (let i = 0; i < 4; i++) {
+      await page.getByRole("button", { name: "添加条件", exact: true }).nth(0).click();
+    }
+    await page.getByRole("button", { name: "条件类型 (叶子)", exact: true }).nth(3).click();
+    await page.getByRole("button", { name: "或", exact: true }).click();
+    await page.getByRole("button", { name: "添加子条件", exact: true }).click();
+    await page.getByRole("button", { name: "匹配方式 (Python 脚本)", exact: true }).nth(1).click();
+    await page.getByRole("button", { name: "AI 语义", exact: true }).click();
+    await page.getByPlaceholder("AI 描述 1，例如：研发和代码问题").fill("私人问题");
+    await save();
+    expect(payload()).toMatchObject({
+      audienceAllowTree: {
+        type: "leaf",
+        scope: "conversation",
+        rule: { type: "python", script: "result = False" },
+      },
+      audienceDenyTree: {
+        type: "leaf",
+        scope: "conversation",
+        rule: { type: "python", script: "result = False" },
+      },
+      messageAllowTree: {
+        type: "leaf",
+        scope: "message",
+        rule: { type: "python", script: "result = False" },
+      },
+      messageDenyTree: {
+        type: "or",
+        children: [
+          { type: "leaf", scope: "message", rule: { type: "ai", description: "私人问题" } },
+        ],
+      },
+    });
+    const first = payload() as LarkGroupMessageProcessor | LarkSubstituteMode;
+    mount(kind, { ...(kind === "group" ? group : substitute), ...first });
+    await expect
+      .element(page.getByPlaceholder("AI 描述 1，例如：研发和代码问题"))
+      .toHaveValue("私人问题");
+    await expect
+      .element(page.getByRole("button", { name: "条件类型 (或)", exact: true }))
+      .toBeVisible();
+    await save();
+    expect((payload() as LarkGroupMessageProcessor).messageDenyTree).toEqual(first.messageDenyTree);
+    await page.screenshot({ path: `/tmp/lark-rule-tree-${kind}-editor.png`, fullPage: true });
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s actual editor rejects saving when host does not advertise rule trees",
+  async (kind) => {
+    runtime.ruleTreesSupported = false;
+    mount(kind, kind === "group" ? group : substitute);
+    await expect
+      .element(page.getByRole("button", { name: "添加条件", exact: true }).nth(0))
+      .toBeDisabled();
+    await page.getByRole("button", { name: "保存修改", exact: true }).click();
+    await expect.element(page.getByText("请更新宿主后再保存规则树", { exact: true })).toBeVisible();
+    expect(runtime.update).not.toHaveBeenCalled();
+    expect(runtime.createDirectorylessProject).not.toHaveBeenCalled();
+  },
+);
 
 test.each(["group", "substitute"] as const)(
   "%s delete draft survives a failed save and retries with the same policy",

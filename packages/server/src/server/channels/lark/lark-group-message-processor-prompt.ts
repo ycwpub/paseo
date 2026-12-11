@@ -11,6 +11,10 @@ import {
   type NormalizedLarkMessageEvent,
 } from "./lark-message-format.js";
 import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
+import {
+  evaluateLarkMessageRuleConfig,
+  resolveLarkMessageRuleDecision,
+} from "./lark-message-rule-matcher.js";
 import { buildLarkPromptVariables, renderLarkPromptTemplate } from "./lark-prompt-variables.js";
 import { getLarkGroupMessageProcessorAudience } from "./lark-group-message-processor-matcher.js";
 import { resolveLarkTargetProjectId } from "./lark-project-target.js";
@@ -76,13 +80,23 @@ export async function formatLarkGroupMessageProcessorPrompt(input: {
     variables,
   );
   const { allow, deny } = resolveMessageRuleLists(processor);
+  const treeDecision =
+    processor.messageAllowTree !== undefined || processor.messageDenyTree !== undefined
+      ? resolveLarkMessageRuleDecision(await evaluateLarkMessageRuleConfig(processor, event))
+      : null;
+  if (treeDecision && !treeDecision.proceed)
+    throw new Error("Message rule tree rejected before AI execution");
   return [
     ...(processor.includeCurrentMessage !== false ? [formatLarkUserPrompt(event)] : []),
     "",
     "<lark_group_message_processor>",
     ...formatLarkMessageTypePolicy({
-      messageAllowRules: allow.filter((rule) => rule.type === "ai").map((rule) => rule.description),
-      messageDenyRules: deny.filter((rule) => rule.type === "ai").map((rule) => rule.description),
+      messageAllowRules:
+        treeDecision?.aiAllowRules ??
+        allow.filter((rule) => rule.type === "ai").map((rule) => rule.description),
+      messageDenyRules:
+        treeDecision?.aiDenyRules ??
+        deny.filter((rule) => rule.type === "ai").map((rule) => rule.description),
     }),
     ...formatLarkGroupCategoryPolicy({
       groupAllowRules: input.audience.groupAllowRules,

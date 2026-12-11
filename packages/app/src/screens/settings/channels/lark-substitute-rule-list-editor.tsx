@@ -33,7 +33,7 @@ import {
 import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
 import { LarkMessageRuleInputField } from "./lark-message-rule-input-field";
 
-function optionDisplay<T extends string>(
+export function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
   value: T,
 ): SelectFieldDisplay {
@@ -90,7 +90,7 @@ function GroupRuleFields({
   );
 }
 
-function ConversationRuleRow({
+export function ConversationRuleRow({
   rule,
   appId,
   chats,
@@ -107,7 +107,7 @@ function ConversationRuleRow({
   groupOnly: boolean;
   resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   onChange: (rule: LarkSubstituteAudienceConversationRule) => void;
-  onRemove: () => void;
+  onRemove?: () => void;
 }) {
   const options = getLarkSubstituteRuleListOptions({ groupOnly }).conversation;
   const handleTypeChange = useCallback(
@@ -209,9 +209,11 @@ function ConversationRuleRow({
           </Field>
         ) : null}
       </View>
-      <Button size="sm" variant="ghost" onPress={onRemove} disabled={disabled}>
-        删除
-      </Button>
+      {onRemove ? (
+        <Button size="sm" variant="ghost" onPress={onRemove} disabled={disabled}>
+          删除
+        </Button>
+      ) : null}
     </View>
   );
 }
@@ -400,7 +402,7 @@ function getUserIdentityField(
   return { label: "用户邮箱（旧配置）", value: rule.email, placeholder: "输入用户邮箱" };
 }
 
-function UserRuleRow({
+export function UserRuleRow({
   rule,
   appId,
   users,
@@ -417,7 +419,7 @@ function UserRuleRow({
   groupOnly: boolean;
   resolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   onChange: (rule: LarkSubstituteAudienceUserRule) => void;
-  onRemove: () => void;
+  onRemove?: () => void;
 }) {
   const options = getLarkSubstituteRuleListOptions({ groupOnly }).user;
   const handleTypeChange = useCallback(
@@ -503,9 +505,11 @@ function UserRuleRow({
           </Field>
         ) : null}
       </View>
-      <Button size="sm" variant="ghost" onPress={onRemove} disabled={disabled}>
-        删除
-      </Button>
+      {onRemove ? (
+        <Button size="sm" variant="ghost" onPress={onRemove} disabled={disabled}>
+          删除
+        </Button>
+      ) : null}
     </View>
   );
 }
@@ -827,13 +831,14 @@ function isValueMessageRule(
   );
 }
 
-function MessageRuleRow({
+export function MessageRuleRow({
   rule,
   index,
   rules,
   disabled,
   inputSupported,
   onChange,
+  showRemove = true,
 }: {
   rule: LarkSubstituteMessageRule;
   index: number;
@@ -841,6 +846,7 @@ function MessageRuleRow({
   disabled: boolean;
   inputSupported: boolean;
   onChange: (rules: LarkSubstituteMessageRule[]) => void;
+  showRemove?: boolean;
 }) {
   const options = getLarkSubstituteRuleListOptions().message;
   const handleTypeChange = useCallback(
@@ -950,9 +956,11 @@ function MessageRuleRow({
           </Field>
         ) : null}
       </View>
-      <Button size="sm" variant="ghost" onPress={handleRemove} disabled={disabled}>
-        删除
-      </Button>
+      {showRemove ? (
+        <Button size="sm" variant="ghost" onPress={handleRemove} disabled={disabled}>
+          删除
+        </Button>
+      ) : null}
     </View>
   );
 }

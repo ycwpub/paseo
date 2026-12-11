@@ -1,0 +1,339 @@
+import { useCallback, useState } from "react";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import type {
+  LarkDirectoryChat,
+  LarkDirectoryUser,
+  LarkRuleTree,
+  LarkSubstituteAudienceConversationRule,
+  LarkSubstituteAudienceUserRule,
+  LarkSubstituteMessageRule,
+} from "@getpaseo/protocol/messages";
+import { Button } from "@/components/ui/button";
+import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
+import { settingsStyles } from "@/styles/settings";
+import {
+  ConversationRuleRow,
+  UserRuleRow,
+  MessageRuleRow,
+  optionDisplay,
+} from "./lark-substitute-rule-list-editor";
+import {
+  createLarkRuleTreeNode,
+  LARK_RULE_TREE_FORM_MAX_DEPTH,
+  LARK_RULE_TREE_FORM_MAX_NODES,
+} from "./lark-rule-tree-form-model";
+
+const TYPE_OPTIONS: SelectFieldOption<LarkRuleTree["type"]>[] = [
+  { id: "or", value: "or", label: "或" },
+  { id: "and", value: "and", label: "且" },
+  { id: "leaf", value: "leaf", label: "叶子" },
+];
+const SCOPE_OPTIONS: SelectFieldOption<"conversation" | "user">[] = [
+  { id: "conversation", value: "conversation", label: "会话" },
+  { id: "user", value: "user", label: "用户/机器人" },
+];
+const EMPTY_USERS: LarkDirectoryUser[] = [];
+const EMPTY_CHATS: LarkDirectoryChat[] = [];
+const resolveNoUsers = async (): Promise<LarkDirectoryUser[]> => [];
+const resolveNoChats = async (): Promise<LarkDirectoryChat[]> => [];
+
+interface EditorContext {
+  stage: "audience" | "message";
+  appId?: string;
+  users?: readonly LarkDirectoryUser[];
+  chats?: readonly LarkDirectoryChat[];
+  resolveUsers?: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
+  resolveChats?: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
+  disabled?: boolean;
+  groupOnly?: boolean;
+  inputSupported?: boolean;
+}
+
+function AddCondition({
+  context,
+  child = false,
+  disabled,
+  onAdd,
+}: {
+  context: EditorContext;
+  child?: boolean;
+  disabled: boolean;
+  onAdd: (node: LarkRuleTree) => void;
+}) {
+  const [type, setType] = useState<LarkRuleTree["type"]>("leaf");
+  const add = useCallback(
+    () =>
+      onAdd(
+        createLarkRuleTreeNode(type, context.stage === "audience" ? "conversation" : "message"),
+      ),
+    [context.stage, onAdd, type],
+  );
+  return (
+    <View style={styles.actions}>
+      <SelectField
+        field={false}
+        label={child ? "子条件类型" : "新条件类型"}
+        value={type}
+        selectedDisplay={optionDisplay(TYPE_OPTIONS, type)}
+        options={TYPE_OPTIONS}
+        onChange={setType}
+        disabled={disabled}
+        placeholder="选择条件类型"
+        emptyText="暂无条件类型"
+      />
+      <Button size="sm" variant="outline" disabled={disabled} onPress={add}>
+        {child ? "添加子条件" : "添加条件"}
+      </Button>
+    </View>
+  );
+}
+
+function LeafFields({
+  node,
+  context,
+  onChange,
+}: {
+  node: Extract<LarkRuleTree, { type: "leaf" }>;
+  context: EditorContext;
+  onChange: (node: LarkRuleTree) => void;
+}) {
+  const changeScope = useCallback(
+    (scope: "conversation" | "user") => {
+      const next = createLarkRuleTreeNode("leaf", scope);
+      onChange({ ...next, id: node.id });
+    },
+    [node.id, onChange],
+  );
+  const changeConversation = useCallback(
+    (rule: LarkSubstituteAudienceConversationRule) =>
+      onChange({ id: node.id, type: "leaf", scope: "conversation", rule }),
+    [node.id, onChange],
+  );
+  const changeUser = useCallback(
+    (rule: LarkSubstituteAudienceUserRule) =>
+      onChange({ id: node.id, type: "leaf", scope: "user", rule }),
+    [node.id, onChange],
+  );
+  const changeMessage = useCallback(
+    (rules: LarkSubstituteMessageRule[]) => {
+      if (rules[0]) onChange({ id: node.id, type: "leaf", scope: "message", rule: rules[0] });
+    },
+    [node.id, onChange],
+  );
+  return (
+    <View style={styles.section}>
+      {context.stage === "audience" && node.scope !== "message" ? (
+        <SelectField
+          field={false}
+          label="条件范围"
+          value={node.scope}
+          selectedDisplay={optionDisplay(SCOPE_OPTIONS, node.scope)}
+          options={SCOPE_OPTIONS}
+          onChange={changeScope}
+          disabled={context.disabled}
+          placeholder="选择条件范围"
+          emptyText="暂无条件范围"
+        />
+      ) : null}
+      {node.scope === "conversation" ? (
+        <ConversationRuleRow
+          rule={node.rule}
+          appId={context.appId ?? ""}
+          chats={context.chats ?? EMPTY_CHATS}
+          disabled={context.disabled === true}
+          groupOnly={context.groupOnly === true}
+          resolveChats={context.resolveChats ?? resolveNoChats}
+          onChange={changeConversation}
+        />
+      ) : null}
+      {node.scope === "user" ? (
+        <UserRuleRow
+          rule={node.rule}
+          appId={context.appId ?? ""}
+          users={context.users ?? EMPTY_USERS}
+          disabled={context.disabled === true}
+          groupOnly={context.groupOnly === true}
+          resolveUsers={context.resolveUsers ?? resolveNoUsers}
+          onChange={changeUser}
+        />
+      ) : null}
+      {node.scope === "message" ? (
+        <MessageRuleRow
+          rule={node.rule}
+          index={0}
+          rules={[node.rule]}
+          disabled={context.disabled === true}
+          inputSupported={context.inputSupported !== false}
+          onChange={changeMessage}
+          showRemove={false}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function ChildCondition({
+  node,
+  parent,
+  onChange,
+  ...props
+}: Omit<Parameters<typeof Condition>[0], "onRemove"> & {
+  parent: Extract<LarkRuleTree, { type: "and" | "or" }>;
+}) {
+  const change = useCallback(
+    (next: LarkRuleTree) =>
+      onChange({
+        ...parent,
+        children: parent.children.map((child) => (child.id === node.id ? next : child)),
+      }),
+    [node.id, onChange, parent],
+  );
+  const remove = useCallback(
+    () =>
+      onChange({ ...parent, children: parent.children.filter((child) => child.id !== node.id) }),
+    [node.id, onChange, parent],
+  );
+  return <Condition {...props} node={node} onChange={change} onRemove={remove} />;
+}
+
+function Condition({
+  node,
+  context,
+  depth,
+  full,
+  onChange,
+  onRemove,
+}: {
+  node: LarkRuleTree;
+  context: EditorContext;
+  depth: number;
+  full: boolean;
+  onChange: (node: LarkRuleTree) => void;
+  onRemove: () => void;
+}) {
+  const switchType = useCallback(
+    (type: LarkRuleTree["type"]) => {
+      if (type === node.type) return;
+      if (type !== "leaf" && node.type !== "leaf") onChange({ ...node, type });
+      else
+        onChange({
+          ...createLarkRuleTreeNode(
+            type,
+            context.stage === "audience" ? "conversation" : "message",
+          ),
+          id: node.id,
+        });
+    },
+    [context.stage, node, onChange],
+  );
+  const add = useCallback(
+    (child: LarkRuleTree) => {
+      if (node.type !== "leaf") onChange({ ...node, children: [...node.children, child] });
+    },
+    [node, onChange],
+  );
+  return (
+    <View style={styles.condition}>
+      <View style={styles.actions}>
+        <SelectField
+          field={false}
+          label="条件类型"
+          value={node.type}
+          selectedDisplay={optionDisplay(TYPE_OPTIONS, node.type)}
+          options={TYPE_OPTIONS}
+          onChange={switchType}
+          disabled={context.disabled}
+          placeholder="选择条件类型"
+          emptyText="暂无条件类型"
+        />
+        <Button size="sm" variant="ghost" onPress={onRemove} disabled={context.disabled}>
+          删除条件
+        </Button>
+      </View>
+      {node.type === "leaf" ? (
+        <LeafFields node={node} context={context} onChange={onChange} />
+      ) : (
+        <>
+          <Text style={settingsStyles.rowHint}>
+            {node.type === "or" ? "任一子条件满足即可" : "所有子条件都需满足"}
+          </Text>
+          {node.children.map((child) => (
+            <ChildCondition
+              key={child.id}
+              node={child}
+              parent={node}
+              context={context}
+              depth={depth + 1}
+              full={full}
+              onChange={onChange}
+            />
+          ))}
+          {!node.children.length ? (
+            <Text style={settingsStyles.rowHint}>请添加至少一个子条件</Text>
+          ) : null}
+          <AddCondition
+            context={context}
+            child
+            disabled={context.disabled === true || full || depth >= LARK_RULE_TREE_FORM_MAX_DEPTH}
+            onAdd={add}
+          />
+        </>
+      )}
+    </View>
+  );
+}
+
+export function LarkRuleTreeCompatibilityHint({ supported }: { supported: boolean }) {
+  if (supported) return null;
+  return <Text style={settingsStyles.rowHint}>请更新宿主后再编辑和保存规则树</Text>;
+}
+
+export function LarkRuleTreeEditor({
+  label,
+  hint,
+  tree,
+  onChange,
+  ...context
+}: EditorContext & {
+  label: string;
+  hint: string;
+  tree: LarkRuleTree | null;
+  onChange: (tree: LarkRuleTree | null) => void;
+}) {
+  const remove = useCallback(() => onChange(null), [onChange]);
+  function count(node: LarkRuleTree): number {
+    return (
+      1 +
+      (node.type === "leaf" ? 0 : node.children.reduce((total, child) => total + count(child), 0))
+    );
+  }
+  const full = tree !== null && count(tree) >= LARK_RULE_TREE_FORM_MAX_NODES;
+  return (
+    <View style={styles.section} accessibilityLabel={label}>
+      <Text style={settingsStyles.rowTitle}>{label}</Text>
+      <Text style={settingsStyles.rowHint}>{hint}</Text>
+      {tree ? (
+        <Condition
+          node={tree}
+          context={context}
+          depth={1}
+          full={full}
+          onChange={onChange}
+          onRemove={remove}
+        />
+      ) : (
+        <>
+          <Text style={settingsStyles.rowHint}>未配置条件</Text>
+          <AddCondition context={context} disabled={context.disabled === true} onAdd={onChange} />
+        </>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  section: { gap: theme.spacing[2] },
+  actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
+  condition: { gap: theme.spacing[2], paddingLeft: theme.spacing[3] },
+}));

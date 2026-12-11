@@ -379,6 +379,13 @@ export class DaemonClient extends DaemonClientCore {
     return this.resourceRpc.listLarkVoiceSummaries(options);
   }
 
+  manageLarkUserIdentity(
+    action: import("@getpaseo/protocol/channel/lark/user-identity").LarkUserIdentityAction,
+    options?: import("./lark-user-identity-rpc-client.js").LarkUserIdentityRequestOptions,
+  ) {
+    return this.resourceRpc.manageLarkUserIdentity(action, options);
+  }
+
   getLarkVoiceSummary(actionId: string, options?: LarkVoiceSummaryRequestOptions) {
     return this.resourceRpc.getLarkVoiceSummary(actionId, options);
   }

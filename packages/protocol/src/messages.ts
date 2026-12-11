@@ -5205,6 +5205,8 @@ export const ServerInfoStatusPayloadSchema = z
         larkLanes: z.boolean().optional(),
         // COMPAT(larkSubstituteModes): added in v0.7.0, remove gate after 2027-09-04.
         larkSubstituteModes: z.boolean().optional(),
+        // Personal login is separate from application user OAuth.
+        larkUserIdentity: z.boolean().optional(),
         // COMPAT(larkMessageRuleInput): added in v0.7.0, remove gate after 2027-06-05.
         larkMessageRuleInput: z.boolean().optional(),
         larkRuleTrees: z.boolean().optional(),

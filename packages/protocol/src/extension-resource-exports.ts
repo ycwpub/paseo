@@ -1,4 +1,5 @@
 export * from "./project-lifecycle-messages.js";
+export * from "./channel/lark/user-identity.js";
 export {
   LARK_PROMPT_BUILTIN_NAMES,
   LarkPromptVariableSchema,

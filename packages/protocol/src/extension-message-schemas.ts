@@ -5,6 +5,10 @@ import {
   ProjectRestoreResponseSchema,
 } from "./project-lifecycle-messages.js";
 import {
+  LarkUserIdentityRequestSchema,
+  LarkUserIdentityResponseSchema,
+} from "./channel/lark/user-identity.js";
+import {
   MiniappDirectoryRequestSchemas,
   MiniappDirectoryResponseSchemas,
 } from "./channel/miniapp/rpc-schemas.js";
@@ -455,6 +459,7 @@ export const ExtensionSessionInboundSchemas = [
   LarkSubstituteModeSetEnabledRequestSchema,
   LarkSubstituteModeDeleteRequestSchema,
   LarkSubstituteReplyRequestSchema,
+  LarkUserIdentityRequestSchema,
   WecomChannelGetConfigRequestSchema,
   WecomChannelSetConfigRequestSchema,
   ...MiniappDirectoryRequestSchemas,
@@ -617,6 +622,7 @@ export const ExtensionSessionOutboundSchemas = [
   LarkSubstituteModeDeleteResponseSchema,
   LarkSubstituteModeChangedMessageSchema,
   LarkSubstituteReplyResponseSchema,
+  LarkUserIdentityResponseSchema,
   WecomChannelGetConfigResponseSchema,
   WecomChannelSetConfigResponseSchema,
   ...MiniappDirectoryResponseSchemas,

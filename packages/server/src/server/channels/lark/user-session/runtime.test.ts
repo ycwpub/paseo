@@ -1,0 +1,273 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { LarkUserModeInputSchema } from "@getpaseo/protocol/channel/lark/user-identity";
+import { LarkUserStore } from "./store.js";
+import { LarkUserRuntime } from "./runtime.js";
+import type { LarkProtocolClientHandlers, LarkProtocolClientLike } from "./protocol/client.js";
+import type { LarkIncomingMessage } from "./protocol/proto.js";
+
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const close of cleanup.splice(0)) await close();
+});
+const message = (id: string, chatId = "10", fromId = "2"): LarkIncomingMessage => ({
+  messageId: id,
+  chatId,
+  fromId,
+  type: 4,
+  chatType: 1,
+  content: "/ai 问题",
+  createTime: Date.now(),
+  position: +id,
+  cid: "",
+  atUserIds: [],
+  atMe: false,
+  rootId: "",
+  parentId: "",
+  threadId: "",
+  raw: {},
+});
+async function setup(
+  run = vi.fn(async () => ({ agentId: "agent", text: "回答" })),
+  sendMode: "review" | "auto" = "review",
+) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "personal-runtime-"));
+  const store = new LarkUserStore(home);
+  await store.initialize();
+  const account = await store.connect({
+    account: { userId: "1", name: "本人" },
+    credentials: {
+      region: "feishu",
+      userId: "1",
+      cookies: { session: "secret" },
+      savedAt: 1,
+      appKey: "key",
+      csrfToken: "csrf",
+      deviceId: "d",
+      webAppId: "1",
+    },
+  });
+  const mode = await store.saveMode(
+    LarkUserModeInputSchema.parse({
+      identityType: "user",
+      accountId: account.id,
+      name: "个人",
+      enabled: true,
+      sendMode,
+      target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+    }),
+  );
+  let handlers!: LarkProtocolClientHandlers;
+  const sendText = vi.fn(async (_: Parameters<LarkProtocolClientLike["sendText"]>[0]) => ({
+    messageId: "999",
+  }));
+  const syncRecent = vi.fn(async () => 0);
+  const client: LarkProtocolClientLike = {
+    start: (h) => {
+      handlers = h;
+      h.onStatus({ state: "connected" });
+    },
+    stop: vi.fn(),
+    reconnect: vi.fn(),
+    sendText,
+    syncRecent,
+    lookup: async () => ({ chats: new Map(), chatters: new Map() }),
+    history: async () => [],
+  };
+  const runtime = new LarkUserRuntime({ store, createClient: () => client, run });
+  await runtime.start();
+  cleanup.push(async () => {
+    await runtime.stop();
+    await runtime.drain();
+    await rm(home, { recursive: true, force: true });
+  });
+  return {
+    store,
+    account,
+    mode,
+    runtime,
+    run,
+    sendText,
+    syncRecent,
+    client,
+    receive: (m: LarkIncomingMessage) => handlers.onMessage(m),
+  };
+}
+it("deduplicates realtime/backfill, ignores self echoes and sends an edited reviewed draft once", async () => {
+  const s = await setup();
+  await s.receive(message("11"));
+  await s.receive(message("11"));
+  await s.receive(message("12", "10", "1"));
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(1);
+  expect(s.sendText).not.toHaveBeenCalled();
+  const task = s.store.tasks()[0]!;
+  expect(task.status).toBe("review");
+  await Promise.all([
+    s.runtime.review(task.id, "send", "修改后的回答"),
+    s.runtime.review(task.id, "send", "修改后的回答"),
+  ]);
+  expect(s.sendText).toHaveBeenCalledTimes(1);
+  expect(s.sendText.mock.calls[0]![0].text).toContain("修改后的回答");
+  expect(s.sendText.mock.calls[0]![0].text).toContain("AI 替身自动回复");
+  expect(s.store.task(task.id)?.status).toBe("sent");
+});
+it("serializes one chat while a blocked Agent does not stop another chat", async () => {
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const run = vi.fn(async (input: { task: { message: { messageId: string } } }) => {
+    if (input.task.message.messageId === "11") await blocked;
+    return { agentId: "agent", text: "回答" };
+  });
+  const s = await setup(run);
+  await s.receive(message("11"));
+  await s.receive(message("12"));
+  await s.receive(message("13", "20"));
+  await vi.waitFor(() =>
+    expect(s.store.tasks().find((t) => t.message.messageId === "13")?.status).toBe("review"),
+  );
+  expect(run.mock.calls.some(([i]) => i.task.message.messageId === "12")).toBe(false);
+  release();
+  await s.runtime.drain();
+  expect(run).toHaveBeenCalledTimes(3);
+});
+it("does not advance a failed backfill cursor and uses a 30 second overlap", async () => {
+  const s = await setup();
+  await s.runtime.drain();
+  await s.store.setCursor(s.account.id, 100000, s.account.version);
+  s.syncRecent.mockRejectedValueOnce(new Error("Cookie secret"));
+  await expect(s.runtime.sync(s.account.id)).rejects.toThrow();
+  expect(s.store.cursor(s.account.id)).toBe(100000);
+  await s.runtime.sync(s.account.id);
+  expect(s.syncRecent).toHaveBeenLastCalledWith(70000, { backfill: true });
+});
+it("blocks stale drafts after logout and never automatically retries an ambiguous send", async () => {
+  const s = await setup();
+  await s.receive(message("11"));
+  await s.runtime.drain();
+  const first = s.store.tasks()[0]!;
+  s.sendText.mockRejectedValueOnce(new Error("timeout cookie secret"));
+  await s.runtime.review(first.id, "send");
+  expect(s.store.task(first.id)?.status).toBe("unknown");
+  await expect(s.runtime.retry(first.id)).rejects.toThrow("核对");
+  expect(JSON.stringify(s.store.tasks())).not.toContain("secret");
+  await s.receive(message("12"));
+  await s.runtime.drain();
+  await s.store.disconnect(s.account.id);
+  await expect(s.runtime.review(s.store.tasks()[0]!.id, "send")).rejects.toThrow();
+  expect(s.sendText).toHaveBeenCalledTimes(1);
+});
+it("applies personal directory rules and scope before running an Agent", async () => {
+  const s = await setup();
+  const { id, revision: _r, createdAt: _c, updatedAt: _u, ...input } = s.mode;
+  await s.store.saveMode(
+    {
+      ...input,
+      listenScope: "group",
+      audienceAllowTree: {
+        id: "allow",
+        type: "leaf",
+        scope: "conversation",
+        rule: { id: "rule", type: "group_name_regex", pattern: "P[0123]" },
+      },
+    },
+    id,
+  );
+  s.client.lookup = async () => ({
+    chats: new Map([
+      [
+        "20",
+        {
+          id: "20",
+          name: "P1 报警",
+          type: 2,
+          chatMode: 0,
+          memberCount: 2,
+          userCount: 2,
+          lastMessagePosition: 1,
+          avatarUrl: "",
+        },
+      ],
+    ]),
+    chatters: new Map(),
+  });
+  await s.receive(message("11"));
+  await s.receive({ ...message("12", "20"), chatType: 2 });
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(1);
+});
+it("automatically replies in the original topic and excludes stored delivery echoes", async () => {
+  const s = await setup(undefined, "auto");
+  await s.receive({ ...message("11"), rootId: "5", threadId: "7" });
+  await s.runtime.drain();
+  expect(s.sendText).toHaveBeenCalledWith(
+    expect.objectContaining({ rootId: "5", threadChat: true, quote: false }),
+  );
+  const sent = s.store.tasks()[0]!;
+  expect(sent.status).toBe("sent");
+  await s.receive({ ...message("999"), cid: sent.delivery!.requestId });
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(1);
+});
+it("invalidates an in-flight draft when its configuration changes", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const run = vi.fn(async () => {
+    await gate;
+    return { agentId: "agent", text: "回答" };
+  });
+  const s = await setup(run, "auto");
+  await s.receive(message("11"));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  await s.store.setEnabled(s.mode.id, false);
+  release();
+  await s.runtime.drain();
+  expect(s.store.tasks()[0]?.status).toBe("failed");
+  expect(s.sendText).not.toHaveBeenCalled();
+});
+it("keeps unknown sends unknown after a physical reopen and allows draft discard after logout", async () => {
+  const s = await setup();
+  await s.receive(message("11"));
+  await s.runtime.drain();
+  const task = s.store.tasks()[0]!;
+  await s.store.updateTask(task.id, {
+    status: "sending",
+    delivery: { requestId: "123", body: "回答", messageId: null },
+  });
+  const reopened = new LarkUserStore(path.dirname(path.dirname(path.dirname(s.store.filePath))));
+  await reopened.initialize();
+  expect(reopened.task(task.id)?.status).toBe("unknown");
+  expect(reopened.protectedAgent("agent")).toBe(true);
+  expect(reopened.isEcho(s.account.id, "other", "123")).toBe(true);
+  await s.store.updateTask(task.id, { status: "review", delivery: null });
+  await s.store.disconnect(s.account.id);
+  await s.runtime.review(task.id, "discard");
+  expect(s.store.task(task.id)?.status).toBe("discarded");
+  expect(s.sendText).not.toHaveBeenCalled();
+});
+it("does not send a draft after the runtime stops while its Agent is working", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const s = await setup(
+    vi.fn(async () => {
+      await gate;
+      return { agentId: "agent", text: "回答" };
+    }),
+    "auto",
+  );
+  await s.receive(message("11"));
+  await vi.waitFor(() => expect(s.run).toHaveBeenCalledTimes(1));
+  await s.runtime.stop();
+  release();
+  await s.runtime.drain();
+  expect(s.sendText).not.toHaveBeenCalled();
+  expect(s.store.tasks()[0]?.status).toBe("failed");
+});

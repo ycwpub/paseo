@@ -1,0 +1,14 @@
+export class LarkUserError extends Error {}
+const messages: Record<string, string> = {
+  LARK_SESSION_MISSING: "Cookie 中缺少 session，请复制完整 Cookie。",
+  LARK_TICKET_FAILED: "个人账号登录已失效，请重新扫码登录。",
+  LARK_QR_INIT_FAILED: "获取个人账号登录二维码失败，请重试。",
+  LARK_APP_KEY_MISSING: "无法读取个人账号连接参数，请重新扫码或导入 Cookie。",
+  LARK_SEND_REJECTED: "飞书未返回有效消息 ID，请在飞书核对发送结果。",
+};
+// Remote errors may contain Cookie, ticket or URL query credentials. Never forward their text.
+export function safePersonalError(error: unknown): string {
+  if (error instanceof LarkUserError) return error.message;
+  const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+  return messages[code] ?? "个人账号操作失败，请重试；若登录已失效，请重新扫码。";
+}

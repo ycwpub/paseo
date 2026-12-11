@@ -367,6 +367,17 @@ node scripts/check-upstream-file-budget.mjs \
 
 ## Feature inventory
 
+### 飞书用户身份替身
+
+个人账号接入、私有账本、会话队列与原生 Agent runner 位于
+`channels/lark/user-session/`；个人协议来自 AgentDock 的 MIT 代码，保留许可证与 schema。
+同一替身入口支持机器人与用户身份切换，使用独立 RPC 和 `larkUserIdentity` 门控。
+共享 service/session/client 只负责接线，不改变原机器人流程。
+账号与配置版本在投递前重新校验；中断或未知发送不得自动重试。
+验收覆盖本地 Protobuf HTTP/WS、多页顺序、真实隔离 daemon RPC、Project、
+Agent/JSON/SQLite 落盘及 Chromium 配置与审核。使用和平台实测边界见
+[飞书用户身份替身](product-extensions/lark-user-identity.md)。
+
 Authorization monitors use the shared Host connection generation and current client checks.
 Disconnected or replaced clients cannot publish late authorization results. Pending bytedcli
 authorization URLs and consumed Lark OAuth callbacks survive reconnects so the same flow can

@@ -1,5 +1,8 @@
 # Lark Conversation Transport
 
+The bot transport described here and the [personal identity transport](lark-user-identity.md)
+have separate credentials and delivery ledgers. Both run agents through the native AgentManager.
+
 Keep lifecycle wiring in `lark-channel-service.ts`; delivery, callbacks, and streaming belong to
 `channels/lark/lark-channel-transport.ts` and `lark-conversation-transport.ts`. Do not create a second
 Agent or permission queue. The callback answers the original `AgentManager` pending request through

@@ -538,16 +538,33 @@ it("retains saved identity on readiness failure and retries only connection, not
   expect(h.authorize).toHaveBeenCalledOnce();
 });
 
-it("does not silently abandon a durable failed draft by creating another bot", async () => {
+it("recovers the same actor's durable failed draft without creating another bot", async () => {
   const h = await harness({ pairingTimeoutMs: 20 });
   const app = await h.service.apply({}, "principal");
   h.credentials.resolve({ botId: "bot", secret: "private-secret" });
   await vi.waitFor(() =>
     expect(h.service.getApplication(app.id, "principal").status).toBe("failed"),
   );
-  await expect(h.service.apply({}, "principal")).rejects.toThrow(
+  expect(await h.service.apply({}, "principal")).toMatchObject({ id: app.id, status: "failed" });
+  expect(h.authorize).toHaveBeenCalledOnce();
+  await expect(h.service.apply({}, "other-principal")).rejects.toThrow(
     "wecom_application_resume_required",
   );
+});
+
+it("local validation failure exposes a useful fixed message before requesting QR", async () => {
+  const h = await harness();
+  vi.mocked(h.execution.validate).mockRejectedValue(new Error("wecom_project_directory_missing"));
+  const app = await h.service.apply({}, "principal");
+  await vi.waitFor(() =>
+    expect(h.service.getApplication(app.id, "principal").status).toBe("failed"),
+  );
+  expect(h.service.getApplication(app.id, "principal")).toMatchObject({
+    error: "wecom_project_directory_missing",
+    message: "工作目录不存在或不是目录，请检查所选 Project",
+    retryable: true,
+  });
+  expect(h.authorize).not.toHaveBeenCalled();
 });
 
 it("does not restart the same saved connection while a draft owns its retry", async () => {

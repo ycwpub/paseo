@@ -64,8 +64,8 @@ it("isolated host serves real WeCom management RPCs and persists legacy credenti
 it("real native AgentManager, local WebSocket, approvals and durable files form the execution path", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "wecom-native-"));
   const paseoHome = path.join(root, ".paseo");
-  const cwd = path.join(root, "project");
   const projectId = generateProjectId();
+  const cwd = path.join(paseoHome, "projects", projectId);
   const workspaceId = generateWorkspaceId();
   const timestamp = new Date().toISOString();
   await mkdir(cwd, { recursive: true });
@@ -76,7 +76,7 @@ it("real native AgentManager, local WebSocket, approvals and durable files form 
     JSON.stringify([
       createPersistedProjectRecord({
         projectId,
-        rootPath: cwd,
+        rootPath: null,
         kind: "non_git",
         displayName: "WeCom native",
         createdAt: timestamp,
@@ -122,6 +122,7 @@ it("real native AgentManager, local WebSocket, approvals and durable files form 
     let loadGate: Promise<void> | undefined;
     let onLoad: (() => void) | undefined;
     const execution = createWecomPaseoExecution({
+      paseoHome,
       manager: native.agentManager,
       getStoredAgent: (id) => native.agentStorage.get(id),
       getProject: (id) => projectRegistry.get(id),

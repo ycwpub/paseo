@@ -32,6 +32,10 @@ const labels: Record<WecomBotApplication["status"], string> = {
   expired: "二维码或配对码已过期",
 };
 
+function applicationErrorMessage(application: WecomBotApplication | null): string | null {
+  return application?.error ? application.message : null;
+}
+
 export function WecomOnboardingPage(props: {
   serverId: string;
   client: DaemonClient;
@@ -49,7 +53,7 @@ export function WecomOnboardingPage(props: {
     application?.botId,
   );
   const refresh = useCallback(() => void model.refresh(), [model]);
-  const error = state.error ?? application?.error ?? qrError;
+  const error = state.error ?? applicationErrorMessage(application) ?? qrError;
   const disabled = state.busy || state.closed;
   return (
     <SettingsSection title={wecomOnboardingTitle(props.config)} testID="wecom-onboarding">

@@ -6,6 +6,7 @@ import type {
   WecomChannelStatus,
 } from "@getpaseo/protocol/messages";
 import { wecomAbortable } from "./wecom-async.js";
+import { wecomApplicationErrorMessage } from "./wecom-application-errors.js";
 import {
   WecomChannelStore,
   WecomUserIdSchema,
@@ -372,7 +373,10 @@ export class WecomChannelService {
     this.changed();
   }
   getApplication(id: string, actor: string): WecomBotApplication {
-    return wecomApplicationSnapshot(this.load(id, actor));
+    const snapshot = wecomApplicationSnapshot(this.load(id, actor));
+    return snapshot.error
+      ? { ...snapshot, message: wecomApplicationErrorMessage(snapshot.error) }
+      : snapshot;
   }
   private checkManagement(actor: string, canManage: () => boolean): void {
     let permitted = false;
@@ -397,23 +401,24 @@ export class WecomChannelService {
       throw new Error("wecom_existing_bot_required");
     if (config && input.existing && this.isOwned(config))
       throw new Error("wecom_bot_already_owned");
+    // Recover only this administrator's durable application, without starting another QR flow.
+    const pending = this.drafts
+      .list()
+      .find(
+        (receipt) =>
+          receipt.resumeUntil > this.now() &&
+          !["completed", "cancelled", "expired"].includes(receipt.snapshot.status),
+      );
+    if (pending) {
+      if (pending.actor !== actor) throw new Error("wecom_application_resume_required");
+      return this.getApplication(pending.snapshot.id, actor);
+    }
     if (
       [...this.jobs.values()].some(
         (job) => job.running || job.receipt.snapshot.status === "starting",
       )
     )
       throw new Error("wecom_application_busy");
-    if (
-      this.drafts
-        .list()
-        .some(
-          (receipt) =>
-            receipt.resumeUntil > this.now() &&
-            !["completed", "cancelled", "expired"].includes(receipt.snapshot.status),
-        )
-    ) {
-      throw new Error("wecom_application_resume_required");
-    }
     const id = `wecom-${randomUUID()}`;
     const job: WecomApplicationJob = {
       abort: new AbortController(),
@@ -524,8 +529,8 @@ export class WecomChannelService {
             status: code.includes("expired") ? "expired" : "failed",
             error: code,
             message: job.receipt.snapshot.saved
-              ? "Configuration saved. Retry to reconnect this bot."
-              : "Application failed. Retry to continue.",
+              ? "配置已保存，请重试此任务重新连接机器人"
+              : wecomApplicationErrorMessage(code),
             retryable: !code.includes("expired"),
             qrUrl: null,
             pairingCode: null,

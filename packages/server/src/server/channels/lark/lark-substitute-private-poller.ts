@@ -145,6 +145,15 @@ function processedKey(identity: LarkPrivateForwardingIdentity): string {
   return JSON.stringify(identity);
 }
 
+function privateChatKey(
+  mode: LarkSubstituteMode,
+  config: StoredLarkChannelConfig,
+  authorizedUserOpenId: string,
+  source: NormalizedLarkMessageEvent,
+): string {
+  return JSON.stringify([mode.id, mode.botId, config.appId, authorizedUserOpenId, source.chatId]);
+}
+
 function isInvalidRelayChat(error: unknown): boolean {
   return isDefinitiveLarkInvalidChatError(safeLarkTransportError(error));
 }
@@ -269,6 +278,8 @@ export class LarkSubstitutePrivatePoller {
   >();
   private readonly running = new Map<string, Promise<void>>();
   private readonly relaying = new Map<string, Promise<void>>();
+  private readonly relayingChats = new Map<string, Promise<void>>();
+  private readonly processing = new Map<string, Promise<void>>();
   private readonly now: () => Date;
   private readonly eligibilityScheduler: LarkSubstitutePrivateScanScheduler;
 
@@ -321,7 +332,10 @@ export class LarkSubstitutePrivatePoller {
     for (const scheduled of this.timers.values()) clearInterval(scheduled.timer);
     this.timers.clear();
     this.eligibilityScheduler.clear();
-    await drainTasks([...this.running.values(), ...this.relaying.values()]);
+    // Scans can dispatch replies while shutdown is waiting for discovery.
+    await drainTasks(this.running.values());
+    await drainTasks(this.processing.values());
+    await drainTasks(this.relaying.values());
     this.eligibilityScheduler.clear();
   }
 
@@ -514,38 +528,46 @@ export class LarkSubstitutePrivatePoller {
           nextEligibleAt === null ? eligibleAt : Math.min(nextEligibleAt, eligibleAt);
         continue;
       }
-      try {
-        await this.relayPrivateMessage(
-          config,
-          mode,
-          matched,
-          authorizedUser.openId,
-          authorizedUser.name,
-          candidate.latest,
-          candidate.context,
-        );
-        await this.store.markProcessed(processedKey(identity));
-      } catch (error) {
-        const failure = formatPrivateScanFailure(error);
-        this.options.logger.warn(
-          {
-            err: error,
-            modeId: mode.id,
-            botId: mode.botId,
-            chatId: candidate.latest.chatId,
-            messageId: candidate.latest.messageId,
-          },
-          "Failed to process scanned Lark private message for substitute mode",
-        );
-        const stage = error instanceof LarkPrivateSubstituteStageError ? error.stage : "processing";
-        await this.reportScanFailure(
-          mode,
-          failure,
-          candidate.latest,
-          stage,
-          error instanceof LarkPrivateSubstituteStageError ? error.taskId : undefined,
-        );
-      }
+      // Re-read a busy chat on a later scan; queued snapshots can outlive a human reply.
+      const chatKey = privateChatKey(mode, config, authorizedUser.openId, candidate.latest);
+      if (this.processing.has(chatKey) || this.relayingChats.has(chatKey)) continue;
+      const task = this.relayPrivateMessage(
+        config,
+        mode,
+        matched,
+        authorizedUser.openId,
+        authorizedUser.name,
+        candidate.latest,
+        candidate.context,
+      )
+        .then(() => this.store.markProcessed(processedKey(identity)))
+        .catch(async (error) => {
+          const failure = formatPrivateScanFailure(error);
+          this.options.logger.warn(
+            {
+              err: error,
+              modeId: mode.id,
+              botId: mode.botId,
+              chatId: candidate.latest.chatId,
+              messageId: candidate.latest.messageId,
+            },
+            "Failed to process scanned Lark private message for substitute mode",
+          );
+          const stage =
+            error instanceof LarkPrivateSubstituteStageError ? error.stage : "processing";
+          await this.reportScanFailure(
+            mode,
+            failure,
+            candidate.latest,
+            stage,
+            error instanceof LarkPrivateSubstituteStageError ? error.taskId : undefined,
+          );
+        });
+      this.processing.set(chatKey, task);
+      const cleanup = () => {
+        if (this.processing.get(chatKey) === task) this.processing.delete(chatKey);
+      };
+      void task.then(cleanup, cleanup);
     }
     return nextEligibleAt;
   }
@@ -585,6 +607,10 @@ export class LarkSubstitutePrivatePoller {
   ): Promise<void> {
     if (!source.openId || !config.appId) return Promise.resolve();
     const key = processedKey(forwardingIdentity(mode, config, authorizedUserOpenId, source));
+    const chatKey = privateChatKey(mode, config, authorizedUserOpenId, source);
+    if (this.relayingChats.has(chatKey)) {
+      return Promise.reject(new Error("同一私聊的替身任务仍在处理，请完成后重试"));
+    }
     const previous = this.relaying.get(key) ?? Promise.resolve();
     const task = previous
       .catch(() => {})
@@ -601,8 +627,10 @@ export class LarkSubstitutePrivatePoller {
         ),
       );
     this.relaying.set(key, task);
+    this.relayingChats.set(chatKey, task);
     const cleanup = () => {
       if (this.relaying.get(key) === task) this.relaying.delete(key);
+      if (this.relayingChats.get(chatKey) === task) this.relayingChats.delete(chatKey);
     };
     void task.then(cleanup, cleanup);
     return task;

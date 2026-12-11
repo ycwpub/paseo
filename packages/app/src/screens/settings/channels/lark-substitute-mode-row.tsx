@@ -35,7 +35,7 @@ export function LarkSubstituteModeRow({
   const handleDelete = useCallback(() => onDelete(mode.id), [mode.id, onDelete]);
   return (
     <View style={bordered ? [styles.modeRow, settingsStyles.rowBorder] : styles.modeRow}>
-      <View style={settingsStyles.rowContent}>
+      <View style={[settingsStyles.rowContent, styles.modeContent]}>
         <Text style={settingsStyles.rowTitle}>{mode.name}</Text>
         <Text style={settingsStyles.rowHint}>
           授权用户 · {bot ? getLarkBotLabel(bot) : `机器人 ${mode.botId}`} · 延迟{" "}
@@ -70,15 +70,18 @@ export function LarkSubstituteModeRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  modeContent: { flexBasis: 240, minWidth: 0 },
   modeRow: {
     alignItems: "center",
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: theme.spacing[3],
     padding: theme.spacing[4],
   },
   actions: {
     alignItems: "center",
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: theme.spacing[2],
   },
 }));

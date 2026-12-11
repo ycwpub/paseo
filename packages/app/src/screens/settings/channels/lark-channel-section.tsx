@@ -73,10 +73,14 @@ import {
   findLarkProjectIdByCwd,
   rollbackLarkProjectBinding,
 } from "./lark-project-binding";
+import { LarkSubstituteModeSection } from "./lark-substitute-mode-section";
 import {
-  LarkSubstituteModeEditor,
-  LarkSubstituteModeSection,
-} from "./lark-substitute-mode-section";
+  LarkUnifiedSubstituteEditor,
+  type LarkSubstituteSelection,
+} from "./lark-unified-substitute-editor";
+import { LarkUserIdentityPanel } from "./lark-user-identity-panel";
+import { LarkUserAccountAddPage, LarkUserTasksPage } from "./lark-user-identity-pages";
+import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
 import { LarkSubstituteTaskListPage } from "./lark-substitute-task-list-page";
 import { LarkGroupMessageProcessorSection } from "./lark-group-message-processor-section";
 import { LarkGroupMessageProcessorEditor } from "./lark-group-message-processor-editor";
@@ -186,6 +190,8 @@ interface BotListCardProps {
 type LarkChannelPage =
   | "overview"
   | "bot"
+  | "personal-account-add"
+  | "user-substitute-tasks"
   | "directory"
   | "answer-evaluations"
   | "contact-edit"
@@ -205,6 +211,8 @@ export interface LarkChannelDetailNavigation {
 
 const LARK_CHANNEL_PAGE_TITLES: Record<Exclude<LarkChannelPage, "overview">, string> = {
   bot: "编辑飞书机器人",
+  "personal-account-add": "添加个人账号",
+  "user-substitute-tasks": "替身任务",
   directory: "通讯录",
   "answer-evaluations": "飞书回答评价",
   "contact-edit": "编辑联系人",
@@ -874,6 +882,26 @@ function CredentialsCard(props: CredentialsCardProps) {
   );
 }
 
+function SubstitutePageIntro({
+  editing,
+  directoryOpen,
+}: {
+  editing?: boolean;
+  directoryOpen: boolean;
+}) {
+  if (directoryOpen) return null;
+  return (
+    <SecondaryPageIntro
+      title={editing ? "编辑替身模式" : "创建替身模式"}
+      description={
+        editing
+          ? "修改当前替身模式的触发规则和回答方式。"
+          : "配置被替身用户、回答身份、规则、时间段和默认 Agent。"
+      }
+    />
+  );
+}
+
 function SecondaryPageIntro({ title, description }: { title: string; description: string }) {
   return (
     <View style={styles.secondaryPageHeader}>
@@ -1430,12 +1458,18 @@ function LarkChannelLoadedContent({
   const [isSaving, setIsSaving] = useState(false);
   const [formRevision, setFormRevision] = useState(0);
   const [page, setPage] = useState<LarkChannelPage>("overview");
+  const [personalChatBack, setPersonalChatBack] = useState<(() => void) | null>(null);
+  const handlePersonalChatDirectoryChange = useCallback((onBack: (() => void) | null) => {
+    setPersonalChatBack(() => onBack);
+  }, []);
   const [editingReminder, setEditingReminder] = useState<LarkReminder | null>(null);
   const [editingContact, setEditingContact] = useState<LarkDirectoryUser | null>(null);
-  const [editingSubstituteMode, setEditingSubstituteMode] = useState<LarkSubstituteMode | null>(
+  const [editingSubstituteMode, setEditingSubstituteMode] =
+    useState<LarkSubstituteSelection | null>(null);
+  const [taskListSubstituteMode, setTaskListSubstituteMode] = useState<LarkSubstituteMode | null>(
     null,
   );
-  const [taskListSubstituteMode, setTaskListSubstituteMode] = useState<LarkSubstituteMode | null>(
+  const [taskListUserSubstituteMode, setTaskListUserSubstituteMode] = useState<LarkUserMode | null>(
     null,
   );
   const [editingGroupMessageProcessor, setEditingGroupMessageProcessor] =
@@ -1608,9 +1642,19 @@ function LarkChannelLoadedContent({
     setPage("substitute-create");
   }, []);
   const handleEditSubstituteMode = useCallback((mode: LarkSubstituteMode) => {
-    setEditingSubstituteMode(mode);
+    setEditingSubstituteMode({ identity: "bot", mode });
     setPage("substitute-edit");
   }, []);
+  const handleEditUserSubstituteMode = useCallback((mode: LarkUserMode) => {
+    setEditingSubstituteMode({ identity: "user", mode });
+    setPage("substitute-edit");
+  }, []);
+  const handleOpenUserSubstituteTasks = useCallback((mode: LarkUserMode) => {
+    setTaskListUserSubstituteMode(mode);
+    setPage("user-substitute-tasks");
+  }, []);
+  const handleAddPersonalAccount = useCallback(() => setPage("personal-account-add"), []);
+  const handlePersonalAccountAdded = useCallback(() => setPage("overview"), []);
   const handleOpenSubstituteTasks = useCallback((mode: LarkSubstituteMode) => {
     setTaskListSubstituteMode(mode);
     setPage("substitute-tasks");
@@ -1648,14 +1692,20 @@ function LarkChannelLoadedContent({
     setPage("overview");
   }, []);
   const handleDetailBack = useCallback(() => {
+    if (personalChatBack) {
+      personalChatBack();
+      return;
+    }
     setEditingReminder(null);
     setEditingContact(null);
     setTaskListSubstituteMode(null);
+    setTaskListUserSubstituteMode(null);
+    setEditingSubstituteMode(null);
     setEditingGroupMessageProcessor(null);
     setTaskListGroupMessageProcessor(null);
     setSaveError(null);
     setPage(getLarkChannelBackPage(page));
-  }, [page]);
+  }, [page, personalChatBack]);
 
   useEffect(() => {
     if (!onDetailNavigationChange) return;
@@ -1664,11 +1714,11 @@ function LarkChannelLoadedContent({
       return;
     }
     onDetailNavigationChange({
-      title: getLarkChannelPageTitle(page, creatingBot),
+      title: personalChatBack ? "个人会话列表" : getLarkChannelPageTitle(page, creatingBot),
       onBack: handleDetailBack,
     });
     return () => onDetailNavigationChange(null);
-  }, [creatingBot, handleDetailBack, onDetailNavigationChange, page]);
+  }, [creatingBot, handleDetailBack, onDetailNavigationChange, page, personalChatBack]);
   const handleBotNameChange = useCallback(
     (value: string) => {
       setBotName(value);
@@ -1966,6 +2016,7 @@ function LarkChannelLoadedContent({
           onEdit={handleEditBot}
           onAdd={handleAddBot}
         />
+        <LarkUserIdentityPanel serverId={serverId} onAdd={handleAddPersonalAccount} />
         <LarkContactDirectoryEntry
           bots={botStatuses}
           directory={directory}
@@ -1979,6 +2030,8 @@ function LarkChannelLoadedContent({
           onCreate={handleCreateSubstituteMode}
           onEdit={handleEditSubstituteMode}
           onOpenTasks={handleOpenSubstituteTasks}
+          onEditUser={handleEditUserSubstituteMode}
+          onOpenUserTasks={handleOpenUserSubstituteTasks}
         />
         <LarkGroupMessageProcessorSection
           serverId={serverId}
@@ -2081,11 +2134,8 @@ function LarkChannelLoadedContent({
     ),
     "substitute-create": (
       <View testID="host-page-channels-substitute-create">
-        <SecondaryPageIntro
-          title="创建替身模式"
-          description="配置被替身用户、回答身份、规则、时间段和默认 Agent。"
-        />
-        <LarkSubstituteModeEditor
+        <SubstitutePageIntro directoryOpen={!!personalChatBack} />
+        <LarkUnifiedSubstituteEditor
           key="create-substitute"
           serverId={serverId}
           bots={botStatuses}
@@ -2093,24 +2143,29 @@ function LarkChannelLoadedContent({
           resolveDirectoryUsers={channel.resolveDirectoryUsers}
           resolveDirectoryChats={channel.resolveDirectoryChats}
           onSaved={handleSubstituteModeSaved}
+          onCancel={handleDetailBack}
+          onChatDirectoryChange={handlePersonalChatDirectoryChange}
         />
       </View>
     ),
     "substitute-edit": (
       <View testID="host-page-channels-substitute-edit">
-        <SecondaryPageIntro
-          title="编辑替身模式"
-          description="修改当前替身模式的触发规则和回答方式。"
-        />
-        <LarkSubstituteModeEditor
-          key={editingSubstituteMode?.id ?? "missing-substitute"}
+        <SubstitutePageIntro editing directoryOpen={!!personalChatBack} />
+        <LarkUnifiedSubstituteEditor
+          key={
+            editingSubstituteMode
+              ? `${editingSubstituteMode.identity}:${editingSubstituteMode.mode.id}`
+              : "missing-substitute"
+          }
           serverId={serverId}
           bots={botStatuses}
           directory={directory}
           resolveDirectoryUsers={channel.resolveDirectoryUsers}
           resolveDirectoryChats={channel.resolveDirectoryChats}
-          mode={editingSubstituteMode}
+          selection={editingSubstituteMode}
           onSaved={handleSubstituteModeSaved}
+          onCancel={handleDetailBack}
+          onChatDirectoryChange={handlePersonalChatDirectoryChange}
         />
       </View>
     ),
@@ -2120,6 +2175,28 @@ function LarkChannelLoadedContent({
         mode={taskListSubstituteMode}
         bots={botStatuses}
       />
+    ),
+    "personal-account-add": (
+      <View testID="host-page-channels-personal-account-add">
+        <SecondaryPageIntro
+          title="添加个人账号"
+          description="扫码登录飞书个人账号，或导入已登录账号的完整 Cookie。"
+        />
+        <LarkUserAccountAddPage serverId={serverId} onDone={handlePersonalAccountAdded} />
+      </View>
+    ),
+    "user-substitute-tasks": (
+      <View testID="host-page-channels-user-substitute-tasks">
+        <SecondaryPageIntro
+          title="替身任务"
+          description="查看用户身份替身的源消息、回答草稿和发送状态。"
+        />
+        <LarkUserTasksPage
+          serverId={serverId}
+          mode={taskListUserSubstituteMode}
+          onBack={handleDetailBack}
+        />
+      </View>
     ),
     "group-processor-create": (
       <View testID="host-page-channels-group-processor-create">

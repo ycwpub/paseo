@@ -7,8 +7,10 @@ import type {
   LarkSubstituteMode,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
-import { SelectField } from "@/components/ui/select-field";
-import { LarkUserIdentityPanel } from "./lark-user-identity-panel";
+import { Switch } from "@/components/ui/switch";
+import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
+import { useLarkUserIdentity } from "./use-lark-user-identity";
+import { personalLayout } from "./lark-user-identity-layout";
 import { useHostFeature } from "@/runtime/host-features";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
@@ -17,12 +19,6 @@ import { useLarkSubstituteModes } from "./use-lark-substitute-modes";
 
 export { LarkSubstituteModeEditor } from "./lark-substitute-mode-editor";
 
-const identities = [
-  { id: "bot", value: "bot" as const, label: "机器人身份" },
-  { id: "user", value: "user" as const, label: "用户身份" },
-];
-const identityDisplays = { bot: { label: "机器人身份" }, user: { label: "用户身份" } };
-
 export function LarkSubstituteModeSection({
   serverId,
   bots,
@@ -30,6 +26,8 @@ export function LarkSubstituteModeSection({
   onCreate,
   onEdit,
   onOpenTasks,
+  onEditUser,
+  onOpenUserTasks,
 }: {
   serverId: string;
   bots: LarkChannelBotStatus[];
@@ -37,9 +35,13 @@ export function LarkSubstituteModeSection({
   onCreate: () => void;
   onEdit: (mode: LarkSubstituteMode) => void;
   onOpenTasks: (mode: LarkSubstituteMode) => void;
+  onEditUser: (mode: LarkUserMode) => void;
+  onOpenUserTasks: (mode: LarkUserMode) => void;
 }) {
   const supported = useHostFeature(serverId, "larkSubstituteModes");
-  const [identity, setIdentity] = useState<"bot" | "user">("bot");
+  const userSupported = useHostFeature(serverId, "larkUserIdentity");
+  const userData = useLarkUserIdentity(serverId, userSupported);
+  const { act: actUser } = userData;
   const tasksSupported = useHostFeature(serverId, "larkSubstituteTasks");
   const substituteModes = useLarkSubstituteModes(serverId, supported);
   const [error, setError] = useState<string | null>(null);
@@ -61,8 +63,26 @@ export function LarkSubstituteModeSection({
     },
     [substituteModes],
   );
+  const userFailed = useCallback(
+    (reason: unknown) => setError(reason instanceof Error ? reason.message : "操作失败"),
+    [],
+  );
+  const handleUserEnabledChange = useCallback(
+    (modeId: string, enabled: boolean) => {
+      setError(null);
+      void actUser({ op: "set_enabled", modeId, enabled }).catch(userFailed);
+    },
+    [actUser, userFailed],
+  );
+  const handleUserDelete = useCallback(
+    (modeId: string) => {
+      setError(null);
+      void actUser({ op: "delete", modeId }).catch(userFailed);
+    },
+    [actUser, userFailed],
+  );
 
-  if (!supported) {
+  if (!supported && !userSupported) {
     return (
       <SettingsSection title="替身模式">
         <View style={settingsStyles.card}>
@@ -75,68 +95,129 @@ export function LarkSubstituteModeSection({
   }
 
   return (
-    <SettingsSection title={`替身模式（${substituteModes.modes.length}）`}>
-      <SelectField
-        label="替身身份"
-        value={identity}
-        selectedDisplay={identityDisplays[identity]}
-        options={identities}
-        onChange={setIdentity}
-        placeholder="选择替身身份"
-        emptyText="暂无身份"
-      />
-      {identity === "user" ? (
-        <LarkUserIdentityPanel serverId={serverId} />
-      ) : (
-        <>
-          <View style={styles.listHeader}>
+    <SettingsSection title={`替身模式（${substituteModes.modes.length + userData.modes.length}）`}>
+      <View style={styles.listHeader}>
+        <Text style={settingsStyles.rowHint}>
+          创建时选择机器人或用户身份，配置对应的账号、触发规则和回答方式。
+        </Text>
+        <View style={styles.headerActions}>
+          <Button variant="default" onPress={onCreate} testID="host-page-lark-create-substitute">
+            创建替身模式
+          </Button>
+        </View>
+      </View>
+      {error || substituteModes.error || userData.error ? (
+        <Text style={settingsStyles.rowError}>
+          {error ?? substituteModes.error?.message ?? userData.error?.message}
+        </Text>
+      ) : null}
+      <View style={settingsStyles.card}>
+        {substituteModes.modes.map((mode, index) => (
+          <LarkSubstituteModeRow
+            key={mode.id}
+            mode={mode}
+            bot={bots.find((entry) => entry.id === mode.botId)}
+            bordered={index > 0}
+            disabled={substituteModes.isMutating}
+            onOpenTasks={tasksSupported ? onOpenTasks : undefined}
+            onEdit={onEdit}
+            onEnabledChange={handleEnabledChange}
+            onDelete={handleDelete}
+          />
+        ))}
+        {userData.modes.map((mode, index) => (
+          <LarkUserModeRow
+            key={`user:${mode.id}`}
+            mode={mode}
+            accountName={
+              userData.accounts.find((account) => account.id === mode.accountId)?.name ?? "个人账号"
+            }
+            bordered={substituteModes.modes.length + index > 0}
+            disabled={userData.busy || !userData.connected}
+            onEdit={onEditUser}
+            onOpenTasks={onOpenUserTasks}
+            onEnabledChange={handleUserEnabledChange}
+            onDelete={handleUserDelete}
+          />
+        ))}
+        {substituteModes.modes.length + userData.modes.length === 0 ? (
+          <View style={settingsStyles.row}>
             <Text style={settingsStyles.rowHint}>
-              当前 OAuth 授权用户即替身用户；群聊自动邀请机器人入群，私聊按计划扫描并转发到三方群，
-              回答均由机器人在话题中发送。
+              {substituteModes.isLoading || userData.loading
+                ? "正在加载替身模式…"
+                : "暂无替身模式。"}
             </Text>
-            <View style={styles.headerActions}>
-              <Button
-                variant="default"
-                onPress={onCreate}
-                testID="host-page-lark-create-substitute"
-              >
-                创建替身模式
-              </Button>
-            </View>
           </View>
-          {error || substituteModes.error ? (
-            <Text style={settingsStyles.rowError}>{error ?? substituteModes.error?.message}</Text>
-          ) : null}
-          <View style={settingsStyles.card}>
-            {substituteModes.modes.length > 0 ? (
-              substituteModes.modes.map((mode, index) => (
-                <LarkSubstituteModeRow
-                  key={mode.id}
-                  mode={mode}
-                  bot={bots.find((entry) => entry.id === mode.botId)}
-                  bordered={index > 0}
-                  disabled={substituteModes.isMutating}
-                  onOpenTasks={tasksSupported ? onOpenTasks : undefined}
-                  onEdit={onEdit}
-                  onEnabledChange={handleEnabledChange}
-                  onDelete={handleDelete}
-                />
-              ))
-            ) : (
-              <View style={settingsStyles.row}>
-                <Text style={settingsStyles.rowHint}>
-                  {substituteModes.isLoading ? "正在加载替身模式…" : "暂无替身模式。"}
-                </Text>
-              </View>
-            )}
-          </View>
-        </>
-      )}
+        ) : null}
+      </View>
     </SettingsSection>
   );
 }
 
+function LarkUserModeRow({
+  mode,
+  accountName,
+  bordered,
+  disabled,
+  onEdit,
+  onOpenTasks,
+  onEnabledChange,
+  onDelete,
+}: {
+  mode: LarkUserMode;
+  accountName: string;
+  bordered: boolean;
+  disabled: boolean;
+  onEdit: (mode: LarkUserMode) => void;
+  onOpenTasks: (mode: LarkUserMode) => void;
+  onEnabledChange: (id: string, enabled: boolean) => void;
+  onDelete: (id: string) => void;
+}) {
+  const edit = useCallback(() => onEdit(mode), [mode, onEdit]);
+  const tasks = useCallback(() => onOpenTasks(mode), [mode, onOpenTasks]);
+  const toggle = useCallback(
+    (enabled: boolean) => onEnabledChange(mode.id, enabled),
+    [mode.id, onEnabledChange],
+  );
+  const remove = useCallback(() => onDelete(mode.id), [mode.id, onDelete]);
+  return (
+    <View style={bordered ? [styles.modeRow, settingsStyles.rowBorder] : styles.modeRow}>
+      <View style={[settingsStyles.rowContent, styles.modeContent]}>
+        <Text style={settingsStyles.rowTitle}>{mode.name}</Text>
+        <Text style={settingsStyles.rowHint}>
+          用户身份回答 · {accountName} · {mode.sendMode === "auto" ? "自动发送" : "先审核后发送"}
+        </Text>
+      </View>
+      <View style={personalLayout.actions}>
+        <Button size="sm" variant="outline" onPress={tasks}>
+          任务列表
+        </Button>
+        <Button size="sm" variant="outline" onPress={edit}>
+          编辑
+        </Button>
+        <Switch
+          value={mode.enabled}
+          disabled={disabled}
+          accessibilityLabel={`${mode.name}是否启用`}
+          onValueChange={toggle}
+        />
+        <Button size="sm" variant="destructive" disabled={disabled} onPress={remove}>
+          删除
+        </Button>
+      </View>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  modeContent: { flexBasis: 240, minWidth: 0 },
+  modeRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    padding: theme.spacing[4],
+  },
   listHeader: {
     alignItems: "center",
     flexDirection: "row",

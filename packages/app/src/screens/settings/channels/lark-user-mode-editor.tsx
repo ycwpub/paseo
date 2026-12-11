@@ -245,11 +245,6 @@ export function LarkUserModeEditor({
       >
         读取个人会话列表
       </Button>
-      {chats.length ? (
-        <Text style={settingsStyles.rowHint}>
-          {chats.map((c) => `${c.name || c.type}：${c.id}`).join("\n")}
-        </Text>
-      ) : null}
       {input(
         "监听会话 ID",
         chatText,

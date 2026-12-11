@@ -231,6 +231,45 @@ it("invalidates an in-flight draft when its configuration changes", async () => 
   expect(s.store.tasks()[0]?.status).toBe("failed");
   expect(s.sendText).not.toHaveBeenCalled();
 });
+
+it("filters chat last activity inclusively and reports entries without a known timestamp", async () => {
+  const s = await setup();
+  const startTime = "2026-12-10T00:00:00.000Z",
+    endTime = "2026-12-11T00:00:00.000Z";
+  s.client.listChats = async () =>
+    [0, Date.parse(startTime), Date.parse(endTime), Date.parse(endTime) + 1].map(
+      (updateTime, i) => ({
+        id: String(i + 10),
+        name: "测试",
+        type: 2,
+        memberCount: 2,
+        userCount: 2,
+        chatMode: 1,
+        lastMessagePosition: 1,
+        avatarUrl: "",
+        updateTime,
+      }),
+    );
+  const result = await s.runtime.chats(s.account.id, { startTime, endTime });
+  expect(result.chats.map((c) => c.id)).toEqual(["11", "12"]);
+  expect(result.chatQuery).toMatchObject({
+    complete: true,
+    missingTimeCount: 1,
+    startTime,
+    endTime,
+  });
+});
+it("rejects reversed chat ranges before contacting the personal gateway", async () => {
+  const s = await setup();
+  s.client.listChats = vi.fn(async () => []);
+  await expect(
+    s.runtime.chats(s.account.id, {
+      startTime: "2026-12-11T00:00:00Z",
+      endTime: "2026-12-10T00:00:00Z",
+    }),
+  ).rejects.toThrow(/开始时间/);
+  expect(s.client.listChats).not.toHaveBeenCalled();
+});
 it("keeps unknown sends unknown after a physical reopen and allows draft discard after logout", async () => {
   const s = await setup();
   await s.receive(message("11"));

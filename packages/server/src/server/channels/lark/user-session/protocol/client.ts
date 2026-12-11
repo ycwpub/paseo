@@ -10,6 +10,7 @@ import {
   decodeCompleteFileUploadResponse,
   decodeCreateFileUploadResponse,
   decodeFeedCardsResponse,
+  decodeFeedCardsCursor,
   decodeFrame,
   decodePacket,
   decodePullMessagesByIdsResponse,
@@ -58,6 +59,10 @@ export interface LarkProtocolLookup {
 
 export interface LarkAvailableChat extends LarkChatInfo {
   updateTime: number;
+}
+export interface LarkChatRange {
+  startTime?: string;
+  endTime?: string;
 }
 
 export interface LarkProtocolClientHandlers {
@@ -129,7 +134,7 @@ export interface LarkProtocolClientLike {
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
   lookup?(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
-  listChats?(): Promise<LarkAvailableChat[]>;
+  listChats?(range?: LarkChatRange): Promise<LarkAvailableChat[]>;
   syncRecent?(sinceMs: number, options?: { backfill?: boolean }): Promise<number>;
   history?(chatId: string, beforePosition: number, limit: number): Promise<LarkIncomingMessage[]>;
 }
@@ -503,20 +508,84 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     return delivered;
   }
 
-  async listChats(): Promise<LarkAvailableChat[]> {
-    const cardsPayload = await this.gatewayRequest(CMD_PULL_FEED, encodePullFeedCardsRequest());
-    const cards = decodeFeedCardsResponse(cardsPayload)
-      .filter((card) => card.type === 1 && card.id)
-      .slice(0, 100);
-    if (!cards.length) return [];
-    const updateTimes = new Map(cards.map((card) => [card.id, card.updateTime]));
-    const chatsPayload = await this.gatewayRequest(
-      CMD_PULL_CHATS,
-      encodePullChatsRequest([...new Set(cards.map((card) => card.id))]),
+  async listChats(range: LarkChatRange = {}): Promise<LarkAvailableChat[]> {
+    const updateTimes = new Map<string, number>();
+    const cursors = new Set<number>();
+    let cursor = 0;
+    for (let page = 0; ; page++) {
+      if (page >= 200 || cursors.has(cursor))
+        throw new LarkProtocolError("LARK_CHAT_PAGINATION", "会话分页读取未完成，请稍后重试。");
+      cursors.add(cursor);
+      const payload = await this.gatewayRequest(CMD_PULL_FEED, encodePullFeedCardsRequest(cursor));
+      for (const card of decodeFeedCardsResponse(payload)) {
+        if (card.type !== 1 || !card.id) continue;
+        updateTimes.set(
+          card.id,
+          Math.max(updateTimes.get(card.id) ?? 0, toMillis(card.updateTime)),
+        );
+      }
+      cursor = decodeFeedCardsCursor(payload);
+      if (!cursor) break;
+    }
+    const start = range.startTime ? Date.parse(range.startTime) : -Infinity;
+    const end = range.endTime ? Date.parse(range.endTime) : Infinity;
+    // Keep unknown timestamps so the runtime can explicitly report their exclusion.
+    const ids = [...updateTimes]
+      .filter(([, time]) => !time || (time >= start && time <= end))
+      .map(([id]) => id);
+    const result: LarkAvailableChat[] = [];
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const batch = ids.slice(offset, offset + 50);
+      const payload = await this.gatewayRequest(CMD_PULL_CHATS, encodePullChatsRequest(batch));
+      const chats = new Map(decodeChatsResponse(payload).map((chat) => [chat.id, chat]));
+      for (const id of batch) {
+        const chat = chats.get(id);
+        if (!chat)
+          throw new LarkProtocolError("LARK_CHAT_INCOMPLETE", "部分会话详情未读取成功，请重试。");
+        result.push({ ...chat, updateTime: updateTimes.get(id) ?? 0 });
+      }
+    }
+    const unnamed = result.filter(
+      (chat) => chat.type === 1 && (!chat.name.trim() || /^(private|p2p)$/i.test(chat.name.trim())),
     );
-    return decodeChatsResponse(chatsPayload)
-      .map((chat) => Object.assign(chat, { updateTime: updateTimes.get(chat.id) ?? 0 }))
-      .sort((left, right) => right.updateTime - left.updateTime);
+    for (let offset = 0; offset < unnamed.length; offset += 4) {
+      await Promise.all(
+        unnamed.slice(offset, offset + 4).map(async (chat) => {
+          chat.name = "";
+          try {
+            // Read only this private chat. Self-authored messages never identify the counterpart.
+            for (
+              let position = chat.lastMessagePosition, page = 0;
+              position > 0 && page < 10;
+              page++
+            ) {
+              const messages = await this.history(chat.id, position, 100);
+              const peer = messages.find(
+                (message) =>
+                  message.chatId === chat.id &&
+                  message.fromId &&
+                  message.fromId !== this.credentials.userId,
+              );
+              if (peer) {
+                const payload = await this.gatewayRequest(
+                  CMD_PULL_CHATTERS,
+                  encodePullChattersRequest([peer.fromId]),
+                );
+                chat.name =
+                  decodeChattersResponse(payload).find((user) => user.id === peer.fromId)?.name ??
+                  "";
+                break;
+              }
+              if (!messages.length) break;
+              position = Math.max(0, position - 100);
+            }
+          } catch {
+            // A missing display name must not hide a usable chat ID.
+          }
+        }),
+      );
+    }
+    return result.sort((left, right) => right.updateTime - left.updateTime);
   }
 
   async history(

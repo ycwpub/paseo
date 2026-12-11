@@ -1,5 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Login actions bind the current attempt or account; these controls have no memoized callback consumer. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { personalLayout } from "./lark-user-identity-layout";
 import { Text, View } from "react-native";
 import { SvgXml } from "react-native-svg";
@@ -8,7 +8,6 @@ import type {
   LarkUserLogin,
   LarkUserIdentityAction,
   LarkUserIdentityResponse,
-  LarkUserAccount,
 } from "@getpaseo/protocol/channel/lark/user-identity";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -24,13 +23,13 @@ const regions = [
   { id: "lark", value: "lark" as const, label: "Lark" },
 ];
 export function LarkUserAccountCard({
-  accounts,
   act,
   request,
   busy,
+  onConnected,
 }: {
-  accounts: LarkUserAccount[];
   busy: boolean;
+  onConnected: () => void;
   act: (action: LarkUserIdentityAction) => Promise<LarkUserIdentityResponse>;
   request: (action: LarkUserIdentityAction) => Promise<LarkUserIdentityResponse>;
 }) {
@@ -39,6 +38,13 @@ export function LarkUserAccountCard({
   const [login, setLogin] = useState<LarkUserLogin | null>(null),
     [svg, setSvg] = useState<string | null>(null),
     [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
     let active = true;
     setSvg(null);
@@ -65,7 +71,10 @@ export function LarkUserAccountCard({
       polling = true;
       void act({ op: "login_poll", loginId })
         .then((r) => {
-          if (active && r.login) setLogin(r.login);
+          if (active && r.login) {
+            setLogin(r.login);
+            if (r.login.state === "success") onConnected();
+          }
           return undefined;
         })
         .catch((e) => {
@@ -80,13 +89,22 @@ export function LarkUserAccountCard({
       clearInterval(timer);
       void request({ op: "login_cancel", loginId }).catch(() => undefined);
     };
-  }, [act, request, loginId]);
+  }, [act, request, loginId, onConnected]);
   async function perform(action: LarkUserIdentityAction) {
     setError(null);
     try {
       const result = await act(action);
+      if (!mounted.current) {
+        if (action.op === "login_start" && ongoing(result.login ?? null)) {
+          await request({ op: "login_cancel", loginId: result.login!.id });
+        }
+        return;
+      }
       if (result.login) setLogin(result.login);
-      if (action.op === "import") setCookie("");
+      if (action.op === "import") {
+        setCookie("");
+        onConnected();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "账号操作失败");
     }
@@ -106,9 +124,13 @@ export function LarkUserAccountCard({
         onChange={setRegion}
         placeholder="选择区域"
         emptyText="暂无区域"
+        disabled={busy || !!ongoing(login)}
       />
       <View style={personalLayout.actions}>
-        <Button disabled={busy} onPress={() => void perform({ op: "login_start", region })}>
+        <Button
+          disabled={busy || !!ongoing(login)}
+          onPress={() => void perform({ op: "login_start", region })}
+        >
           扫码登录
         </Button>
         {ongoing(login) ? (
@@ -133,26 +155,11 @@ export function LarkUserAccountCard({
       </Field>
       <Button
         variant="outline"
-        disabled={busy || !cookie.trim()}
+        disabled={busy || !!ongoing(login) || !cookie.trim()}
         onPress={() => void perform({ op: "import", region, cookie })}
       >
         导入并连接
       </Button>
-      {accounts.map((a) => (
-        <View key={a.id} style={personalLayout.account}>
-          <Text style={settingsStyles.rowTitle}>
-            {a.name} · {a.region} · {a.state}
-          </Text>
-          {a.error ? <Text style={settingsStyles.rowError}>{a.error}</Text> : null}
-          <Button
-            variant="outline"
-            disabled={busy || a.state === "disconnected"}
-            onPress={() => void perform({ op: "logout", accountId: a.id })}
-          >
-            退出 {a.name}
-          </Button>
-        </View>
-      ))}
       {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
     </View>
   );

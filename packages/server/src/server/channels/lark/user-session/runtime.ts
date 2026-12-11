@@ -153,15 +153,41 @@ export class LarkUserRuntime {
     })();
     return connection.syncing;
   }
-  async chats(accountId: string) {
+  async chats(accountId: string, range: { startTime?: string; endTime?: string } = {}) {
+    const start = range.startTime ? Date.parse(range.startTime) : -Infinity;
+    const end = range.endTime ? Date.parse(range.endTime) : Infinity;
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end)
+      throw new LarkUserError("开始时间必须早于或等于结束时间，且时间格式必须有效。");
     const connection = this.connections.get(accountId);
     if (!connection) throw new LarkUserError("请先登录并连接该个人账号。");
-    return ((await connection.client.listChats?.()) ?? []).map((chat) => ({
-      id: chat.id,
-      name: chat.name,
-      type: chat.type === 1 ? ("private" as const) : ("group" as const),
-      memberCount: chat.memberCount,
-    }));
+    if (!connection.client.listChats) throw new LarkUserError("当前连接不支持读取个人会话列表。");
+    const chats = await connection.client.listChats(range);
+    const hasRange = !!(range.startTime || range.endTime);
+    const knownTime = (time: number) => Number.isFinite(time) && time > 0;
+    return {
+      chats: chats
+        .filter(
+          (chat) =>
+            !hasRange ||
+            (knownTime(chat.updateTime) && chat.updateTime >= start && chat.updateTime <= end),
+        )
+        .map((chat) => ({
+          id: chat.id,
+          name: chat.name.trim() || (chat.type === 1 ? "未读取到对方姓名" : "未命名群聊"),
+          nameResolved: !!chat.name.trim(),
+          type: chat.type === 1 ? ("private" as const) : ("group" as const),
+          memberCount: chat.memberCount,
+          updatedAt: knownTime(chat.updateTime)
+            ? new Date(chat.updateTime).toISOString()
+            : undefined,
+        })),
+      chatQuery: {
+        startTime: range.startTime,
+        endTime: range.endTime,
+        complete: true,
+        missingTimeCount: hasRange ? chats.filter((chat) => !knownTime(chat.updateTime)).length : 0,
+      },
+    };
   }
   private queue<T>(key: string, work: () => Promise<T>): Promise<T> {
     const next = (this.queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);

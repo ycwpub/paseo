@@ -27,6 +27,7 @@ import type {
   LarkPrivateSubstituteReplyDeliveryInput,
 } from "./lark-substitute-private-poller.js";
 import type { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
+import type { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import {
@@ -105,6 +106,81 @@ describe("LarkChannelService", () => {
       service,
     ).substituteDebouncer.settled();
   }
+
+  test("checks legacy task retention and archive protection without reading full task lists", async () => {
+    const h = await createHarness();
+    const stores = asInternals<{
+      substituteTaskStore: LarkSubstituteTaskStore;
+      groupMessageProcessorTaskStore: LarkGroupMessageProcessorTaskStore;
+    }>(h.service);
+    const listSpies: ReturnType<typeof vi.spyOn>[] = [];
+    try {
+      const mode = await userMentionMode(h);
+      await h.service.updateSubstituteMode(mode.id, {
+        ...mode,
+        autoArchiveAgent: true,
+        autoArchiveDays: 0,
+      });
+      const now = new Date().toISOString();
+      const input = {
+        botId: h.botId,
+        chatId: "oc_metadata",
+        chatName: null,
+        messageId: "om_metadata",
+        senderOpenId: null,
+        senderName: null,
+        content: "card".repeat(10_000),
+        scheduledAt: null,
+      };
+      const task = await stores.substituteTaskStore.enqueue(
+        {
+          ...input,
+          modeId: mode.id,
+          modeName: mode.name,
+          source: "group_listener",
+        },
+        now,
+      );
+      await stores.substituteTaskStore.attachAgent(task.id, "legacy-agent", now);
+      for (const store of [stores.substituteTaskStore, stores.groupMessageProcessorTaskStore]) {
+        listSpies.push(
+          vi.spyOn(store, "list").mockImplementation(() => {
+            throw new Error("Archive checks must not clone all task messages");
+          }),
+        );
+      }
+      const record = { id: "legacy-agent", labels: {} } as StoredAgentRecord;
+      expect(h.service.isTaskBackgroundEligible(record)).toBe(true);
+      expect(h.service.resolveTaskRetentionPolicy(record, mode.target.projectId!)).toMatchObject({
+        action: "archive",
+        days: 0,
+        source: `lark:substitute:${mode.id}`,
+      });
+      expect(h.service.isProjectAutoArchiveProtected(record.id)).toBe(true);
+      await stores.substituteTaskStore.markCompleted(task.id, "failed", now, "delivery failed");
+      expect(h.service.isProjectAutoArchiveProtected(record.id)).toBe(true);
+      await stores.substituteTaskStore.markCompleted(task.id, "completed", now);
+      expect(h.service.isProjectAutoArchiveProtected(record.id)).toBe(false);
+      const group = await stores.groupMessageProcessorTaskStore.enqueue(
+        {
+          ...input,
+          processorId: "other-owner",
+          processorName: "群任务",
+          source: "listener",
+        },
+        now,
+      );
+      await stores.groupMessageProcessorTaskStore.attachAgent(group.id, record.id, now);
+      expect(h.service.isTaskBackgroundEligible(record)).toBe(false);
+      expect(h.service.resolveTaskRetentionPolicy(record, mode.target.projectId!)).toBeNull();
+      expect(h.service.isProjectAutoArchiveProtected(record.id)).toBe(true);
+      await stores.groupMessageProcessorTaskStore.markCompleted(group.id, "skipped", now);
+      expect(h.service.isProjectAutoArchiveProtected(record.id)).toBe(false);
+    } finally {
+      listSpies.forEach((spy) => spy.mockRestore());
+      await h.service.stop();
+    }
+  });
 
   test("advertises voice capability only while the persistent service is owned and running", async () => {
     const absent = await createHarness();

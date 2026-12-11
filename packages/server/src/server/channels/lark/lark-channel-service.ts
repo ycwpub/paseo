@@ -1721,8 +1721,8 @@ export class LarkChannelService {
       paseoHome: this.paseoHome,
       modes: this.substituteModeStore.list(),
       processors: this.groupMessageProcessorStore.list(),
-      substituteTasks: this.substituteTaskStore.list(),
-      groupTasks: this.groupMessageProcessorTaskStore.list(),
+      substituteTasks: this.substituteTaskStore.listAgentMetadata(record.id),
+      groupTasks: this.groupMessageProcessorTaskStore.listAgentMetadata(record.id),
     });
   }
 
@@ -1730,14 +1730,11 @@ export class LarkChannelService {
     if (record.labels["lark.substituteModeId"]) return true;
     if (record.labels["lark.groupProcessorId"]) return false;
     const modeIds = new Set(
-      this.substituteTaskStore
-        .list()
-        .filter((task) => task.agentId === record.id)
-        .map((task) => task.modeId),
+      this.substituteTaskStore.listAgentMetadata(record.id).map((task) => task.modeId),
     );
     return (
       modeIds.size === 1 &&
-      !this.groupMessageProcessorTaskStore.list().some((task) => task.agentId === record.id)
+      this.groupMessageProcessorTaskStore.listAgentMetadata(record.id).length === 0
     );
   }
 
@@ -1773,8 +1770,8 @@ export class LarkChannelService {
     const blocked = (task: { agentId: string | null; status: string }) =>
       task.agentId === agentId && !["completed", "skipped"].includes(task.status);
     return (
-      this.substituteTaskStore.list().some(blocked) ||
-      this.groupMessageProcessorTaskStore.list().some(blocked)
+      this.substituteTaskStore.listAgentMetadata(agentId).some(blocked) ||
+      this.groupMessageProcessorTaskStore.listAgentMetadata(agentId).some(blocked)
     );
   }
 

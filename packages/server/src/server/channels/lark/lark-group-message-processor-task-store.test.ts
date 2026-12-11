@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 
 const homes: string[] = [];
@@ -37,6 +37,49 @@ afterEach(() => {
 });
 
 describe("LarkGroupMessageProcessorTaskStore raw message", () => {
+  it("reads detached Agent metadata without serializing messages and follows persisted lifecycle changes", async () => {
+    const { home, store } = await setup();
+    const first = await store.enqueue({ ...input, rawMessage }, now);
+    await store.attachAgent(first.id, "agent-1", now);
+    await store.markCompleted(first.id, "failed", now);
+    const second = await store.enqueue({ ...input, messageId: "om_second" }, now);
+    await store.attachAgent(second.id, "agent-1", now);
+    await store.markCompleted(second.id, "completed", "2026-12-05T12:01:00.000Z");
+    const other = await store.enqueue({ ...input, messageId: "om_other" }, now);
+    await store.attachAgent(other.id, "agent-other", now);
+    await store.markCompleted(other.id, "completed", now);
+    const file = path.join(home, "channels/lark-group-processor-tasks.json");
+    const payload = JSON.parse(readFileSync(file, "utf8"));
+    payload.tasks.push({ ...payload.tasks[0], id: "hidden", hidden: true });
+    writeFileSync(file, JSON.stringify(payload));
+    const reopened = await LarkGroupMessageProcessorTaskStore.open(home);
+    const expected = reopened
+      .list()
+      .filter((task) => task.agentId === "agent-1")
+      .map(({ agentId, processorId, status, updatedAt }) => ({
+        agentId,
+        processorId,
+        status,
+        updatedAt,
+      }));
+    const serialize = vi.spyOn(JSON, "stringify");
+    let metadata;
+    try {
+      metadata = reopened.listAgentMetadata("agent-1");
+      expect(serialize).not.toHaveBeenCalled();
+      expect(metadata).toEqual(expected);
+      expect(reopened.listAgentMetadata("missing")).toEqual([]);
+    } finally {
+      serialize.mockRestore();
+    }
+    metadata![0]!.status = "failed";
+    expect(reopened.listAgentMetadata("agent-1")[0]?.status).toBe("completed");
+    await reopened.resetFailedForRetry([first.id], now);
+    expect(reopened.listAgentMetadata("agent-1")).toHaveLength(1);
+    await reopened.deleteMany([second.id]);
+    expect(reopened.listAgentMetadata("agent-1")).toEqual([]);
+  });
+
   it.each(["ai", "bash"] as const)(
     "resumes paused %s tasks once and persists the reset",
     async (processingType) => {

@@ -317,7 +317,11 @@ it("restores a 24h private draft for the same actor and retries the same bot, ne
     botId: "bot",
     pairingCode: null,
   });
-  await restored.retryApplication(app.id, "principal", () => true);
+  expect(await restored.apply({}, "principal", () => true)).toMatchObject({
+    id: app.id,
+    status: "starting",
+    error: null,
+  });
   await vi.waitFor(() =>
     expect(restored.getApplication(app.id, "principal").status).toBe("needs_pairing"),
   );
@@ -538,18 +542,80 @@ it("retains saved identity on readiness failure and retries only connection, not
   expect(h.authorize).toHaveBeenCalledOnce();
 });
 
-it("recovers the same actor's durable failed draft without creating another bot", async () => {
-  const h = await harness({ pairingTimeoutMs: 20 });
+it("reapplying resumes the same actor's failed draft with existing credentials", async () => {
+  const h = await harness({ pairingTimeoutMs: 200 });
   const app = await h.service.apply({}, "principal");
   h.credentials.resolve({ botId: "bot", secret: "private-secret" });
   await vi.waitFor(() =>
     expect(h.service.getApplication(app.id, "principal").status).toBe("failed"),
   );
-  expect(await h.service.apply({}, "principal")).toMatchObject({ id: app.id, status: "failed" });
-  expect(h.authorize).toHaveBeenCalledOnce();
   await expect(h.service.apply({}, "other-principal")).rejects.toThrow(
     "wecom_application_resume_required",
   );
+  expect(await h.service.apply({}, "principal")).toMatchObject({
+    id: app.id,
+    status: "starting",
+    error: null,
+    retryable: false,
+    message: "正在续办原申请并检查配置",
+  });
+  await vi.waitFor(() =>
+    expect(h.service.getApplication(app.id, "principal").status).toBe("needs_pairing"),
+  );
+  expect(h.authorize).toHaveBeenCalledOnce();
+  h.send(h.service.getApplication(app.id, "principal").pairingCode!, {}, "reapply-proof");
+  await vi.waitFor(() =>
+    expect(h.service.getApplication(app.id, "principal").status).toBe("completed"),
+  );
+  expect(h.store.getConfig()?.botId).toBe("bot");
+});
+
+it("reapplying after local validation failure starts QR for the same durable application", async () => {
+  const h = await harness();
+  vi.mocked(h.execution.validate).mockRejectedValueOnce(
+    new Error("wecom_project_directory_missing"),
+  );
+  const input = { name: "Original", provider: "codex" as const };
+  const app = await h.service.apply(input, "principal");
+  await vi.waitFor(() =>
+    expect(h.service.getApplication(app.id, "principal").status).toBe("failed"),
+  );
+  expect(h.authorize).not.toHaveBeenCalled();
+  const resumed = await h.service.apply({ name: "Changed" }, "principal");
+  expect(resumed).toMatchObject({ id: app.id, status: "starting", error: null });
+  await vi.waitFor(() =>
+    expect(h.service.getApplication(app.id, "principal").status).toBe("waiting_scan"),
+  );
+  expect(h.execution.validate).toHaveBeenLastCalledWith(input);
+  expect(h.authorize).toHaveBeenCalledOnce();
+  const directory = path.join(h.home, "channels", "wecom", "drafts");
+  expect(readdirSync(directory)).toEqual([`${app.id}.json`]);
+  expect(JSON.parse(readFileSync(path.join(directory, `${app.id}.json`), "utf8"))).toMatchObject({
+    generation: 2,
+    input,
+    snapshot: { id: app.id, status: "waiting_scan" },
+  });
+});
+
+it("reapplying an active draft preserves its generation and QR; cancelled drafts stay cancelled", async () => {
+  const h = await harness();
+  const app = await h.service.apply({}, "principal");
+  await vi.waitFor(() =>
+    expect(h.service.getApplication(app.id, "principal").status).toBe("waiting_scan"),
+  );
+  const active = h.service.getApplication(app.id, "principal");
+  expect(await h.service.apply({}, "principal")).toEqual(active);
+  expect(h.authorize).toHaveBeenCalledOnce();
+  const file = path.join(h.home, "channels", "wecom", "drafts", `${app.id}.json`);
+  expect(JSON.parse(readFileSync(file, "utf8")).generation).toBe(1);
+  await h.service.cancelApplication(app.id, "principal");
+  expect(h.service.getApplication(app.id, "principal").status).toBe("cancelled");
+  expect(readdirSync(path.dirname(file))).toEqual([]);
+  await h.service.stop();
+  const restored = new h.module.WecomChannelService(h.options);
+  cleanup.push(() => restored.stop());
+  const fresh = await restored.apply({}, "principal");
+  expect(fresh.id).not.toBe(app.id);
 });
 
 it("local validation failure exposes a useful fixed message before requesting QR", async () => {

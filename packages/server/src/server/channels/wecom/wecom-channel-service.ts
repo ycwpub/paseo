@@ -401,7 +401,7 @@ export class WecomChannelService {
       throw new Error("wecom_existing_bot_required");
     if (config && input.existing && this.isOwned(config))
       throw new Error("wecom_bot_already_owned");
-    // Recover only this administrator's durable application, without starting another QR flow.
+    // Resume this administrator's durable application; retained credentials skip QR creation.
     const pending = this.drafts
       .list()
       .find(
@@ -411,7 +411,7 @@ export class WecomChannelService {
       );
     if (pending) {
       if (pending.actor !== actor) throw new Error("wecom_application_resume_required");
-      return this.getApplication(pending.snapshot.id, actor);
+      return this.resumeApplication(pending.snapshot.id, actor, canManage);
     }
     if (
       [...this.jobs.values()].some(
@@ -461,6 +461,16 @@ export class WecomChannelService {
     }
     this.launch(job);
     return wecomApplicationSnapshot(job);
+  }
+  private async resumeApplication(
+    id: string,
+    actor: string,
+    canManage: () => boolean,
+  ): Promise<WecomBotApplication> {
+    const snapshot = this.getApplication(id, actor);
+    if (snapshot.status === "failed" && snapshot.retryable)
+      return this.retryApplication(id, actor, canManage);
+    return snapshot;
   }
   private check(job: WecomApplicationJob, generation: number): void {
     const receipt = this.drafts.read(job.receipt.snapshot.id);
@@ -817,6 +827,8 @@ export class WecomChannelService {
     job.receipt.snapshot = {
       ...job.receipt.snapshot,
       status: "starting",
+      message: "正在续办原申请并检查配置",
+      retryable: false,
       error: null,
       pairingCode: null,
       qrUrl: null,

@@ -136,7 +136,17 @@ export class LarkUserRuntime {
     connection.syncing = (async () => {
       try {
         const cursor = this.store.cursor(accountId) || until;
-        await connection.client.syncRecent!(Math.max(0, cursor - 30_000), { backfill: true });
+        const modes = this.store
+          .snapshot()
+          .modes.filter((mode) => mode.accountId === accountId && mode.enabled);
+        const chatIds =
+          modes.length && modes.every((mode) => mode.listenChats.length)
+            ? [...new Set(modes.flatMap((mode) => mode.listenChats))]
+            : undefined;
+        await connection.client.syncRecent!(Math.max(0, cursor - 30_000), {
+          backfill: true,
+          ...(chatIds ? { chatIds } : {}),
+        });
         if (this.connections.get(accountId) === connection)
           await this.store.setCursor(accountId, until, connection.version);
       } catch (error) {
@@ -332,14 +342,26 @@ export class LarkUserRuntime {
         await this.store.updateTask(id, { status: "skipped" });
         return;
       }
-      const history =
-        mode.contextMessages && client.history
-          ? await client.history(
+      let history: LarkIncomingMessage[] = [];
+      const before = Math.max(0, task.message.position - 1);
+      if (mode.contextMessages) {
+        const isReply =
+          task.message.threadId &&
+          task.message.rootId &&
+          task.message.messageId !== task.message.rootId;
+        if (isReply && client.threadHistory) {
+          if (task.message.position > 0) {
+            history = await client.threadHistory(
               task.message.chatId,
-              Math.max(0, task.message.position - 1),
+              task.message.threadId,
+              before,
               mode.contextMessages,
-            )
-          : [];
+            );
+          }
+        } else if (client.history) {
+          history = await client.history(task.message.chatId, before, mode.contextMessages);
+        }
+      }
       this.binding(task);
       const key = `${task.accountId}:${task.accountVersion}:${mode.id}:${mode.revision}:${task.message.chatId}`;
       const result = await this.options.run({

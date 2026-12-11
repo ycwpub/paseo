@@ -1,0 +1,50 @@
+import { parseLarkInteractiveCardText } from "../../lark-interactive-card-text.js";
+import {
+  decodeCardResourcesResponse,
+  encodePullCardResourcesRequest,
+  type LarkIncomingMessage,
+} from "./proto.js";
+
+/** schema 2 native cards carry an old-client placeholder in body and the real
+ * body in newBody. Keep the existing parser's body-only allowlist. */
+function resourceBody(raw: string): string | undefined {
+  if (raw.length > 256 * 1024) return undefined;
+  try {
+    const card = JSON.parse(raw);
+    if (!card || typeof card !== "object" || Array.isArray(card)) return undefined;
+    const body = card.newBody ?? card.body;
+    if (!body || typeof body !== "object") return undefined;
+    return parseLarkInteractiveCardText(JSON.stringify({ body }), "body");
+  } catch {
+    return undefined;
+  }
+}
+
+export class LarkCardBackfill {
+  constructor(
+    private readonly request: (command: number, payload: Buffer) => Promise<Buffer>,
+    private readonly gap: () => never,
+  ) {}
+
+  async enrich(messages: LarkIncomingMessage[]): Promise<void> {
+    const cards = messages.filter(
+      (message) =>
+        message.type === 14 &&
+        message.raw.status !== 2 &&
+        (typeof message.raw.cardId === "string" || !message.content),
+    );
+    for (let offset = 0; offset < cards.length; offset += 100) {
+      const batch = cards.slice(offset, offset + 100);
+      const payload = await this.request(1109003, encodePullCardResourcesRequest(batch));
+      const results = decodeCardResourcesResponse(payload);
+      for (const message of batch) {
+        const result = results[message.messageId];
+        const content = result?.card?.content?.card;
+        if (result?.errCode || !content) this.gap();
+        const text = resourceBody(content);
+        if (text === undefined) this.gap();
+        message.content = text;
+      }
+    }
+  }
+}

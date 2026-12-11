@@ -89,6 +89,7 @@ message entities {
     int32 position = 13;
     string threadId = 20;
     string channelId = 24;
+    int32 threadPosition = 28;
     repeated string atOutChatterIds = 38;
     ChatType chatType = 46;
     repeated int64 atUserIdList = 64;
@@ -104,6 +105,8 @@ message entities {
     int32 memberCount = 12;
     int32 lastMessagePosition = 15;
     int32 userCount = 16;
+    int32 lastThreadPosition = 35;
+    int32 threadStartPosition = 38;
     ChatMode chatMode = 39;
     Image miniAvatar = 52;
     string openChatId = 134;
@@ -156,6 +159,51 @@ message entities {
   }
 }
 
+// Read-only thread fields verified against Lark's pb_server.desc (147.0.7727.149).
+message threads {
+  message Thread {
+    string id = 1;
+    string channelId = 2;
+    int64 updateTime = 6;
+    string rootMessageId = 7;
+    int32 lastMessagePosition = 9;
+    int32 messageStartPosition = 13;
+  }
+  message PullThreadsByIDsRequest {
+    repeated string threadIds = 1;
+    int32 lastMessageCount = 2;
+  }
+  message PullThreadsByIDsResponse {
+    map<string, Thread> threads = 1;
+    map<string, entities.Message> rootMessages = 2;
+  }
+  message PullThreadsByPositionsRequest {
+    string channelId = 1;
+    repeated int32 positions = 3;
+    int32 lastMessageCount = 10;
+  }
+  message PullThreadsByPositionsResponse { map<int32, Thread> threads = 1; }
+  message PullThreadMessagesByPositionsRequest {
+    string threadId = 1;
+    repeated int32 positions = 2;
+    string channelId = 9;
+  }
+  message PullThreadMessagesByPositionsResponse {
+    map<int32, entities.Message> messages = 1;
+    string channelId = 2;
+    string threadId = 7;
+  }
+}
+
+message cards {
+  message Biz { string bizId = 1; string hostCardId = 3; }
+  message PullRequest { repeated Biz bizId = 2; int32 bizType = 3; }
+  message PullResponse { map<string, Result> bizResults = 2; }
+  message Result { int32 errCode = 1; string errMsg = 2; Card card = 3; }
+  message Card { string cardId = 1; int64 version = 2; Content content = 3; }
+  message Content { string card = 1; }
+}
+
 message feed {
   message PullFeedCardsRequest {
     int32 type = 1;
@@ -193,7 +241,7 @@ message messages {
   message TextContent { string text = 1; entities.RichText richText = 3; }
   message PostContent { string title = 1; string text = 2; entities.RichText richText = 6; }
   // Personal gateway cards expose their rendered body as RichText in field 2.
-  message CardContent { entities.RichText richText = 2; }
+  message CardContent { entities.RichText richText = 2; string cardId = 25; }
   message PutMessageRequest {
     entities.Message.Type type = 1;
     Content content = 2;

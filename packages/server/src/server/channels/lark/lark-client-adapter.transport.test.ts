@@ -507,6 +507,46 @@ describe("Official adapter transport and callback wiring", () => {
       });
   }
 
+  it.each([
+    [99991679, "用户身份", "重新授权"],
+    [99991672, "机器人身份", "审批"],
+  ] as const)(
+    "成员读取权限失败 %s 时停止复用并保留正确身份的恢复提示",
+    async (code, identity, action) => {
+      if (code === 99991679) {
+        sdk.request.mockResolvedValueOnce({
+          code: 0,
+          data: { items: [{ chat_id: "oc-existing", name: relayInput.name }], has_more: false },
+        });
+      } else {
+        existingRelay();
+      }
+      sdk.request.mockRejectedValueOnce({
+        response: {
+          status: 400,
+          data: { code, msg: "PRIVATE TOKEN [im:chat:readonly, im:chat.members:read]" },
+        },
+      });
+      const error = await adapter()
+        .createSubstituteRelayChat(config, relayInput, "user-token")
+        .catch((failure: unknown) => failure);
+      expect(error).toMatchObject({ code, httpStatus: 400 });
+      expect(String(error)).toContain("im:chat.members:read");
+      expect(String(error)).toContain(identity);
+      expect(String(error)).toContain(action);
+      expect(`${String(error)} ${JSON.stringify(error)}`).not.toMatch(/PRIVATE|TOKEN|user-token/);
+      expect(sdk.chatCreate).not.toHaveBeenCalled();
+      expect(sdk.chatMembersCreate).not.toHaveBeenCalled();
+      expect(sdk.request).toHaveBeenCalledTimes(code === 99991679 ? 2 : 3);
+      expect(sdk.request.mock.calls.at(-1)![0].url).toBe(
+        `/open-apis/im/v1/chats/oc-existing/members${code === 99991672 ? "/is_in_chat" : ""}`,
+      );
+      expect(sdk.request.mock.calls.at(-1)![1]?.userAccessToken).toBe(
+        code === 99991679 ? "user-token" : undefined,
+      );
+    },
+  );
+
   it("不向包含第三位真人的同名群转发私聊", async () => {
     existingRelay(["ou-owner", "ou-peer", "ou-other"]);
     expect(await adapter().createSubstituteRelayChat(config, relayInput, "user-token")).toBe(

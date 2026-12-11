@@ -1,11 +1,32 @@
 import type { Logger } from "pino";
 import { describeLarkApiError, LarkApiError } from "./lark-api-request.js";
+import {
+  PASEO_LARK_TENANT_SCOPES,
+  PASEO_LARK_USER_SCOPES,
+} from "./lark-bot-capability-requirements.js";
 
 const invalidChatErrors = new WeakSet<LarkApiError>();
+const safePermissionScopes = new Set([...PASEO_LARK_TENANT_SCOPES, ...PASEO_LARK_USER_SCOPES]);
 
 /** Preserve only a definitive classification; raw API messages remain private. */
 export function isDefinitiveLarkInvalidChatError(error: unknown): boolean {
   return error instanceof LarkApiError && invalidChatErrors.has(error);
+}
+
+function describeSafePermissionFailure(error: LarkApiError): string {
+  if (error.code !== 99991679 && error.code !== 99991672) return "";
+  // Copy only locally declared scope names, never API text, links or credentials.
+  const scopes = [
+    ...new Set(
+      (error.message.match(/[a-z][a-z0-9_.]*(?::[a-z0-9_.]+)+/gu) ?? []).filter((scope) =>
+        safePermissionScopes.has(scope),
+      ),
+    ),
+  ].sort();
+  const names = scopes.length ? `（${scopes.join("、")}）` : "";
+  return error.code === 99991679
+    ? `：用户身份权限不足${names}，请确认应用已开通对应用户权限，再在 Paseo 中重新授权`
+    : `：机器人身份权限不足${names}，请更新应用权限并等待管理员审批`;
 }
 
 export function safeLarkTransportError(error: unknown): LarkApiError {
@@ -27,6 +48,7 @@ export function safeLarkTransportError(error: unknown): LarkApiError {
       transportDetail,
       described.httpStatus === null ? "" : ` (HTTP ${described.httpStatus})`,
       described.code === null ? "" : ` (code: ${described.code})`,
+      describeSafePermissionFailure(described),
     ].join(""),
     {
       code: described.code,

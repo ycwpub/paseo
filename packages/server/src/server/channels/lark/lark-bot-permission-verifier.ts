@@ -21,7 +21,7 @@ export interface MissingLarkBotPermissions {
 const GRANTED_ALTERNATIVES: Readonly<Record<string, readonly string[]>> = {
   "im:message:readonly": ["im:message"],
   "im:message.p2p_msg:readonly": ["im:message.p2p_msg"],
-  "im:chat.members:read": ["im:chat:read", "im:chat"],
+  "im:chat.members:read": ["im:chat", "im:chat:readonly", "im:chat.group_info:readonly"],
   "im:chat:read": ["im:chat"],
 };
 

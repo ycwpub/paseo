@@ -57,6 +57,7 @@ export const PASEO_LARK_SUBSTITUTE_USER_SCOPES = [
   // Create the three-party relay group used by substitute-mode private-message handling.
   "im:chat:create_by_user",
   // Read relay chats and add the application bot with the user's identity.
+  "im:chat.members:read",
   "im:chat.members:write_only",
   "im:chat:read",
   // Read group context and scan the authorized user's private messages.

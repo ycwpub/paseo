@@ -9,6 +9,42 @@ import { LarkSdkTransport } from "./lark-sdk-transport.js";
 
 describe("Lark SDK logging isolation", () => {
   it.each([
+    [99991679, "用户身份", "重新授权"],
+    [99991672, "机器人身份", "审批"],
+  ] as const)(
+    "preserves safe member-read permission recovery for code %s",
+    (code, identity, action) => {
+      const raw = {
+        response: {
+          status: 400,
+          data: {
+            code,
+            msg: "PRIVATE SECRET [im:chat:readonly, im:chat, im:chat.group_info:readonly, im:chat.members:read] Bearer TOKEN",
+          },
+          headers: { authorization: "Bearer TOKEN" },
+        },
+      };
+      const error = safeLarkTransportError(safeLarkTransportError(raw));
+      expect(error.message).toContain("im:chat.members:read");
+      expect(error.message).toContain(identity);
+      expect(error.message).toContain(action);
+      expect(JSON.stringify(error)).not.toMatch(/PRIVATE|SECRET|TOKEN|authorization/);
+      expect(error).not.toHaveProperty("cause");
+    },
+  );
+
+  it("does not copy undeclared scopes or classify unrelated failures as permission failures", () => {
+    const permission = safeLarkTransportError({
+      response: { data: { code: 99991679, msg: "SECRET secret:scope im:chat.members:read_extra" } },
+    });
+    expect(permission.message).not.toMatch(/SECRET|secret:scope|read_extra|im:chat.members:read/);
+    const unrelated = safeLarkTransportError({
+      response: { status: 503, data: { code: 230002, msg: "SECRET im:chat.members:read" } },
+    });
+    expect(unrelated.message).not.toMatch(/SECRET|im:chat.members:read|权限不足|重新授权/);
+  });
+
+  it.each([
     ["invalid chat_id PRIVATE SECRET", true],
     ["chat does not exist PRIVATE SECRET", true],
     ["identity outside chat PRIVATE SECRET", false],

@@ -52,6 +52,19 @@ describe("Lark bot permission verification", () => {
     });
   });
 
+  test("chat search permission does not authorize member reads for either identity", () => {
+    expect(
+      findMissingLarkBotPermissions([granted("im:chat:read"), granted("im:chat:read", "user")], {
+        ...requirements,
+        tenantScopes: ["im:chat.members:read"],
+        userScopes: ["im:chat.members:read"],
+      }),
+    ).toEqual({
+      tenantScopes: ["im:chat.members:read"],
+      userScopes: ["im:chat.members:read"],
+    });
+  });
+
   test("separates identities and rejects pending or denied permissions", () => {
     expect(
       findMissingLarkBotPermissions(
@@ -76,7 +89,7 @@ describe("Lark bot permission verification", () => {
         [
           granted("cardkit:card:write"),
           granted("im:message.p2p_msg"),
-          granted("im:chat:read"),
+          granted("im:chat:readonly"),
           granted("im:message", "user"),
           granted("im:chat", "user"),
         ],

@@ -176,6 +176,7 @@ describe("LarkUserOAuthService", () => {
         "im:chat:create_by_user",
         "im:chat:read",
         "im:chat.members:write_only",
+        "im:chat.members:read",
         "im:message.p2p_msg:get_as_user",
         "im:message:readonly",
         "search:message",
@@ -301,6 +302,29 @@ describe("LarkUserOAuthService", () => {
     );
   });
 
+  it("requires reauthorization when the otherwise complete legacy grant lacks member reads", async () => {
+    const { service, store } = await createHarness();
+    const authorization = await service.startAuthorization(
+      "cli_test",
+      DEFAULT_LARK_USER_OAUTH_REDIRECT_URI,
+    );
+    await service.completeAuthorization("cli_test", "oauth-code", authorization.state);
+    await store.set({
+      ...store.get("cli_test")!,
+      scope: completeScopeGrant
+        .split(" ")
+        .filter((scope) => scope !== "im:chat.members:read")
+        .join(" "),
+    });
+    expect(service.getStatus("cli_test")).toMatchObject({
+      authorized: false,
+      needsAuthorization: true,
+    });
+    await expect(service.getValidUserAccessToken("cli_test")).rejects.toBeInstanceOf(
+      LarkUserAuthorizationRequiredError,
+    );
+  });
+
   it("keeps substitute mode authorized when optional directory and Wiki scopes are absent", async () => {
     const { service, store } = await createHarness();
     await store.set({
@@ -310,7 +334,7 @@ describe("LarkUserOAuthService", () => {
       expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
       refreshTokenExpiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       scope:
-        "offline_access im:chat:create_by_user im:chat.members:write_only im:chat:read im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user im:message:readonly search:message",
+        "offline_access im:chat:create_by_user im:chat.members:read im:chat.members:write_only im:chat:read im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user im:message:readonly search:message",
       openId: "ou_test",
       email: "test@example.com",
       displayName: "张三",

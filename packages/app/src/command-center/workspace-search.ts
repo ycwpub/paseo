@@ -30,7 +30,7 @@ function parseChangeRequestQuery(query: string): number | null {
 /** Within a match class, a match on the workspace's own text ranks ahead of one through an agent. */
 const OWN_MATCH = 0;
 const AGENT_MATCH = 1;
-/** The host matched it (typo-tolerant, server-side) but nothing here does. Archived rows only. */
+/** The host matched it (including persisted content) but nothing here does. */
 const HOST_MATCH = 2;
 
 /** How a row matched: its class decides first, its score within the class. */
@@ -188,12 +188,12 @@ export function createWorkspaceRanker(): WorkspaceRanker {
         });
       } else if (own || changeRequestHit) {
         matches.push({ workspace, via: OWN_MATCH, candidate: own, agent: null, changeRequestHit });
-      } else if (options.keepUnmatched) {
+      } else if (workspace.hostMatchedAgent || options.keepUnmatched) {
         matches.push({
           workspace,
           via: HOST_MATCH,
           candidate: null,
-          agent: null,
+          agent: workspace.hostMatchedAgent ?? null,
           changeRequestHit,
         });
       }

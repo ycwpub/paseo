@@ -613,6 +613,7 @@ function createSessionForWorkspaceTests(
     listProviderSubagentActivity: () => [],
     getAgent: () => null,
     getLastAssistantMessage: async () => null,
+    getHistorySearchTexts: async () => [],
     archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
     archiveSnapshot: async () => ({}),
     unarchiveSnapshot: async () => true,

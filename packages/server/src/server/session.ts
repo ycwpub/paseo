@@ -110,7 +110,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/index";
 import { CursorError } from "./pagination/cursor.js";
 import { SortablePager, type SortSpec } from "./pagination/sortable-pager.js";
-import { describeAgentHistoryMatches, rankAgentHistoryCandidates } from "./agent-history-search.js";
+import { describeAgentHistoryMatches, scoreAgentHistoryCandidate } from "./agent-history-search.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech/speech-provider.js";
 import type { TurnDetectionProvider } from "./speech/turn-detection-provider.js";
 import { buildProjectAwareConfigOverrides } from "./agent/project-aware-persistence-config.js";
@@ -7440,16 +7440,33 @@ export class Session {
       getPlacement,
       filter,
     });
-    const ranked = rankAgentHistoryCandidates(search, allEntries, (left, right) =>
-      this.agentsPager.compare(left.agent, right.agent, sort),
+    // Entries have already passed the client's provider, workspace and background filters.
+    // Read saved text directly so searching archived agents cannot launch provider processes.
+    const ranked: { entry: FetchAgentsResponseEntry; score: number }[] = [];
+    for (const entry of allEntries) {
+      const candidate = {
+        ...entry,
+        content: await this.agentManager.getHistorySearchTexts(entry.agent.id),
+      };
+      const score = scoreAgentHistoryCandidate(search, candidate);
+      if (score === null) continue;
+      ranked.push({
+        entry: {
+          ...entry,
+          searchScore: score,
+          searchMatches: describeAgentHistoryMatches(search, candidate),
+        },
+        score,
+      });
+    }
+    // Discard each transcript after scoring it; keep only lightweight ranked directory entries.
+    ranked.sort(
+      (left, right) =>
+        left.score - right.score ||
+        this.agentsPager.compare(left.entry.agent, right.entry.agent, sort),
     );
     const limit = page?.limit ?? 200;
-    const entries = ranked.slice(0, limit).map((result) =>
-      Object.assign({}, result.candidate, {
-        searchScore: result.searchScore,
-        searchMatches: describeAgentHistoryMatches(search, result.candidate),
-      }),
-    );
+    const entries = ranked.slice(0, limit).map((result) => result.entry);
     return {
       entries,
       pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },

@@ -29,7 +29,7 @@ import { ArrowLeft, Check, ChevronRight } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BottomSheetFlatList, type BottomSheetFlatListMethods } from "@gorhom/bottom-sheet";
 import { resolveAgentLabel } from "@/agent-presentation";
-import { useArchivedWorkspaceSearch, type ArchivedWorkspace } from "@/archived-workspaces";
+import type { ArchivedWorkspace } from "@/archived-workspaces";
 import { ArchivedBadge } from "@/components/archived-badge";
 import { StatusIcon } from "@/components/status-icon";
 import { useWorkspaceStatus } from "@/workspace-status";
@@ -108,6 +108,7 @@ import {
 } from "./tabs";
 import { createCommandCenterInteraction, type CommandCenterInteraction } from "./interaction";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
+import { useWorkspaceHistorySearch } from "./use-workspace-history-search";
 
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
@@ -186,6 +187,7 @@ interface WorkspaceRows {
 function useWorkspaceRows(
   open: boolean,
   archivedWorkspaces: readonly ArchivedWorkspace[],
+  matchedAgents: readonly AggregatedAgent[],
 ): WorkspaceRows {
   const previousRows = useRef(new Map<string, CommandCenterWorkspaceResult>());
   const { agents, isInitialLoad: agentsLoading } = useAggregatedAgents({ demand: open });
@@ -209,6 +211,22 @@ function useWorkspaceRows(
     [open, projects],
   );
   const iconDataByProjectViewKey = useProjectIcons({ projects: iconTargets });
+  const hostMatches = useMemo(() => {
+    const matches = new Map<string, CommandCenterWorkspaceAgent>();
+    // History is ranked by the host. The first hit is the agent to open for a content match.
+    for (const agent of matchedAgents) {
+      if (!agent.workspaceId) continue;
+      const key = `${agent.serverId}:${agent.workspaceId}`;
+      if (!matches.has(key)) {
+        matches.set(key, {
+          id: agent.id,
+          title: resolveAgentLabel(agent.title) ?? `${agent.provider} agent`,
+          provider: agent.provider,
+        });
+      }
+    }
+    return matches;
+  }, [matchedAgents]);
 
   const active = useMemo(() => {
     if (!open) {
@@ -258,6 +276,7 @@ function useWorkspaceRows(
               activityAt: workspace.statusEnteredAt,
               agents: agentsByWorkspace.get(key) ?? NO_WORKSPACE_AGENTS,
               matchedAgent: null,
+              hostMatchedAgent: hostMatches.get(key),
               archived: false,
               background: workspace.background,
               run: createWorkspaceResultAction(host.serverId, workspace.id),
@@ -269,7 +288,7 @@ function useWorkspaceRows(
     }
     previousRows.current = nextRows;
     return rows;
-  }, [agents, iconDataByProjectViewKey, open, projects, showHost]);
+  }, [agents, hostMatches, iconDataByProjectViewKey, open, projects, showHost]);
 
   const archived = useMemo(() => {
     const activeIds = new Set(active.map((row) => row.id));
@@ -305,6 +324,7 @@ function useWorkspaceRows(
           activityAt: workspace.archivedAt,
           agents: titledAgents(workspace.agents),
           matchedAgent: null,
+          hostMatchedAgent: hostMatches.get(workspace.key),
           archived: true,
           background: false,
           run: () => openAgent(latestAgentId),
@@ -312,7 +332,15 @@ function useWorkspaceRows(
         },
       ];
     });
-  }, [active, archivedWorkspaces, hosts, iconDataByProjectViewKey, projects, showHost]);
+  }, [
+    active,
+    archivedWorkspaces,
+    hostMatches,
+    hosts,
+    iconDataByProjectViewKey,
+    projects,
+    showHost,
+  ]);
 
   return {
     active,
@@ -394,10 +422,14 @@ function useCommandCenterState(
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const listsWorkspaces = !activeSublist && (tab === "all" || tab === "workspaces");
   const isFileSublist = activeSublist?.kind === "workspace-files";
-  const archivedSearch = useArchivedWorkspaceSearch(query, {
+  const archivedSearch = useWorkspaceHistorySearch(query, {
     enabled: open && listsWorkspaces,
   });
-  const workspaceRows = useWorkspaceRows(open, archivedSearch.workspaces);
+  const workspaceRows = useWorkspaceRows(
+    open,
+    archivedSearch.workspaces,
+    archivedSearch.matchedAgents,
+  );
   const [rankWorkspaces] = useState(createWorkspaceRanker);
   const currentWorkspaceId = activeWorkspace
     ? `workspace:${activeWorkspace.serverId}:${activeWorkspace.workspaceId}`

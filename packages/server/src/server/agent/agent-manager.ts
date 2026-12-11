@@ -2479,6 +2479,11 @@ export class AgentManager {
     return await this.timeline.readRows({ agentId: id });
   }
 
+  /** Search only already-saved messages; never open or resume a provider to populate search. */
+  async getHistorySearchTexts(id: string): Promise<string[]> {
+    return await this.timeline.readSearchTexts({ agentId: id });
+  }
+
   /** The agent's active prompt rows and timeline head, without its replies or tool output. */
   async getTimelinePrompts(id: string): Promise<TimelinePrompts> {
     await this.requireHistory(id);

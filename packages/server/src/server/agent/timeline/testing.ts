@@ -84,6 +84,10 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     return await call();
   }
 
+  readSearchTexts(scope: TimelineScope): Promise<string[]> {
+    return this.defer(() => this.inner.readSearchTexts(scope));
+  }
+
   create(scope: TimelineScope, seed: TimelineSeed): Promise<TimelineHead> {
     return this.defer(() => this.inner.create(scope, seed));
   }

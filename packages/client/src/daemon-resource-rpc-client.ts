@@ -1,5 +1,6 @@
 import type {
   MiniappContactInput,
+  LarkUserIdentityAction,
   McpServer,
   McpServerCreateInput,
   McpServerUpdateInput,
@@ -92,6 +93,7 @@ import type {
   SetWecomConfigOptions,
 } from "./daemon-client.js";
 import type { CloudKnowledgeScope } from "@getpaseo/protocol/knowledge/cloud-cache-rpc-schemas";
+import { LarkUserIdentityRpcClient } from "./lark-user-identity-rpc-client.js";
 import {
   LarkVoiceSummaryRpcClient,
   type ListLarkVoiceSummariesOptions,
@@ -121,6 +123,12 @@ export type FeatureRpcRequest = (params: {
 
 export class DaemonResourceRpcClient {
   constructor(private readonly sendRequest: FeatureRpcRequest) {}
+  manageLarkUserIdentity(
+    action: LarkUserIdentityAction,
+    options?: import("./lark-user-identity-rpc-client.js").LarkUserIdentityRequestOptions,
+  ) {
+    return new LarkUserIdentityRpcClient(this.sendRequest).manage(action, options);
+  }
 
   async archiveProject(projectId: string, requestId?: string) {
     const payload = await this.request({

@@ -1,4 +1,7 @@
 import path from "node:path";
+import { LarkUserIdentityService } from "./user-session/service.js";
+import { personalAgentRunner } from "./user-session/agent-runner.js";
+import { personalRetention } from "./user-session/retention.js";
 import { randomUUID } from "node:crypto";
 import { drainTasks } from "../async-storage.js";
 import { safeLarkTransportError } from "./lark-sdk-logger.js";
@@ -718,6 +721,7 @@ export class LarkChannelService {
     if (this.initialized) return;
     await Promise.all([
       this.store.initialize(),
+      this.userIdentity.initialize(),
       this.assistantStore.initialize(),
       this.teamStore.initialize(),
       this.reminderService?.initialize(),
@@ -740,6 +744,7 @@ export class LarkChannelService {
   }
 
   private readonly paseoHome: string;
+  readonly userIdentity: LarkUserIdentityService;
   private readonly store: LarkChannelStore;
   private readonly adapter: LarkChannelClientAdapter;
   private readonly agentManager: AgentManager;
@@ -851,6 +856,48 @@ export class LarkChannelService {
     this.agentStorage = options.agentStorage;
     this.agentMessages = options.agentMessages;
     this.createAgent = options.createAgent;
+    this.userIdentity = new LarkUserIdentityService(this.paseoHome, {
+      run: personalAgentRunner({
+        createAgent: this.createAgent,
+        manager: this.agentManager,
+        resolve: (mode, prompt, labels) =>
+          this.resolveTarget(
+            {
+              enabled: true,
+              appId: null,
+              appSecret: null,
+              encryptKey: null,
+              verificationToken: null,
+              domain: "feishu",
+              target: mode.target,
+              substitute: { enabled: false, openId: null, name: null },
+            },
+            {
+              eventId: "",
+              messageId: "",
+              chatId: "",
+              openId: null,
+              unionId: null,
+              displayName: "",
+              topicName: "",
+              text: prompt,
+              threadId: null,
+              rootMessageId: null,
+              createTime: null,
+            },
+            prompt,
+            labels,
+          ),
+      }),
+      finish: async (agentId, mode) => {
+        if (this.projectArchiveSettings) {
+          this.requestProjectArchiveSweep?.();
+          return;
+        }
+        if (mode.autoDeleteAgent) await this.agentManager.deleteAgentState(agentId);
+        else await this.agentManager.archiveAgent(agentId);
+      },
+    });
     this.assistantStore = options.assistantStore;
     this.teamStore = options.teamStore;
     this.logger = options.logger.child({ module: "lark-channel-service" });
@@ -1332,6 +1379,7 @@ export class LarkChannelService {
     this.groupProcessorBashExecutions.start();
     await this.initialize();
     this.reminderService?.start();
+    await this.userIdentity.start();
     this.reconnectEventCutoff ??= Date.now() - RECONNECT_EVENT_GRACE_MS;
     const bots = this.store.getBots();
     await this.substituteModeStore.migrateLegacyBots(bots, new Date().toISOString());
@@ -1359,6 +1407,7 @@ export class LarkChannelService {
 
   async stop(): Promise<void> {
     this.voiceStopped = true;
+    await this.userIdentity.stop();
     for (const admission of this.topicAgentAdmissions)
       admission.abort(new Error("Lark channel stopped during topic preparation"));
     const cancelledBashTasks = this.groupProcessorBashExecutions.stop();
@@ -1715,6 +1764,8 @@ export class LarkChannelService {
   }
 
   resolveTaskRetentionPolicy(record: StoredAgentRecord, projectId: string) {
+    if (record.labels["lark.userModeId"])
+      return personalRetention(this.userIdentity.store, record, projectId, this.paseoHome);
     return resolveLarkTaskRetentionPolicy({
       record,
       projectId,
@@ -1759,6 +1810,7 @@ export class LarkChannelService {
 
   /** Includes reply delivery and durable failures, which can outlive the provider run. */
   isProjectAutoArchiveProtected(agentId: string): boolean {
+    if (this.userIdentity.store.protectedAgent(agentId)) return true;
     if (
       this.replyDeliveries.has(agentId) ||
       this.pendingRelays.has(agentId) ||

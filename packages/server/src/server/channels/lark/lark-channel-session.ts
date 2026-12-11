@@ -234,6 +234,13 @@ export class LarkChannelSession {
   }
 
   async handleRequest(message: LarkChannelSessionRequest): Promise<void> {
+    if (message.type === "channel.lark.user_identity.manage.request") {
+      this.host.emit({
+        type: "channel.lark.user_identity.manage.response",
+        payload: await this.service.userIdentity.manage(message.requestId, message.action),
+      });
+      return;
+    }
     if (isLarkVoiceSummaryRequest(message)) {
       this.handleVoiceSummaryRequest(message);
       return;

@@ -62,6 +62,7 @@ export const FEATURE_INBOUND_PERMISSION = {
   "channel.lark.directory.add_private_user.request": "daemon.manage",
   "channel.lark.directory.scan_group_users.request": "daemon.manage",
   "channel.lark.user_oauth.get_status.request": "daemon.read",
+  "channel.lark.user_identity.manage.request": "daemon.manage",
   "channel.lark.user_oauth.verify.request": "daemon.manage",
   "channel.lark.user_oauth.start.request": "daemon.manage",
   "channel.lark.user_oauth.complete.request": "daemon.manage",

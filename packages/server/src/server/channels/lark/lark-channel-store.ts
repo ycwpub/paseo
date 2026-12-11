@@ -37,6 +37,10 @@ const LegacyStoredLarkChannelConfigBaseSchema = z.object({
   encryptKey: z.string().nullable(),
   verificationToken: z.string().nullable(),
   domain: LarkChannelDomainSchema,
+  answerEvaluationEnabled: z.boolean().optional(),
+  autoArchiveAgent: z.boolean().optional(),
+  autoDeleteAgent: z.boolean().optional(),
+  autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   target: LarkChannelTargetSchema,
 });
 
@@ -163,6 +167,10 @@ export interface ConfigureLarkChannelStoreInput {
   clearEncryptKey?: boolean;
   clearVerificationToken?: boolean;
   domain?: StoredLarkChannelConfig["domain"];
+  answerEvaluationEnabled?: boolean;
+  autoArchiveAgent?: boolean;
+  autoDeleteAgent?: boolean;
+  autoArchiveDays?: number;
   target?: LarkChannelTarget;
   substitute?: LarkChannelSubstitute;
 }
@@ -196,6 +204,20 @@ function createDefaultTarget(): LarkChannelTarget {
   };
 }
 
+function applyBotReplySettings(
+  config: StoredLarkChannelConfig,
+  input: ConfigureLarkChannelStoreInput,
+): void {
+  const autoArchiveAgent = input.autoArchiveAgent ?? config.autoArchiveAgent ?? false;
+  const autoDeleteAgent = input.autoDeleteAgent ?? config.autoDeleteAgent ?? false;
+  if (autoArchiveAgent && autoDeleteAgent) throw new Error("自动归档与自动删除只能选择一个");
+  config.autoArchiveAgent = autoArchiveAgent;
+  config.autoDeleteAgent = autoDeleteAgent;
+  if (input.autoArchiveDays !== undefined) config.autoArchiveDays = input.autoArchiveDays;
+  if (input.answerEvaluationEnabled !== undefined)
+    config.answerEvaluationEnabled = input.answerEvaluationEnabled;
+}
+
 function createDefaultConfig(): StoredLarkChannelConfig {
   return {
     enabled: false,
@@ -204,6 +226,10 @@ function createDefaultConfig(): StoredLarkChannelConfig {
     encryptKey: null,
     verificationToken: null,
     domain: "feishu",
+    answerEvaluationEnabled: false,
+    autoArchiveAgent: false,
+    autoDeleteAgent: false,
+    autoArchiveDays: 1,
     target: createDefaultTarget(),
     substitute: createDefaultSubstitute(),
   };
@@ -313,6 +339,10 @@ function normalizeBot(
     name: trimToNull(bot.name),
     config: {
       ...bot.config,
+      answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
+      autoArchiveAgent: bot.config.autoArchiveAgent === true,
+      autoDeleteAgent: bot.config.autoDeleteAgent === true,
+      autoArchiveDays: bot.config.autoArchiveDays ?? 1,
       target: normalizeTarget(bot.config.target),
       substitute: createDefaultSubstitute(),
     },
@@ -403,6 +433,10 @@ function buildBotStatus(
     hasEncryptKey: Boolean(bot.config.encryptKey),
     hasVerificationToken: Boolean(bot.config.verificationToken),
     domain: bot.config.domain,
+    answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
+    autoArchiveAgent: bot.config.autoArchiveAgent === true,
+    autoDeleteAgent: bot.config.autoDeleteAgent === true,
+    autoArchiveDays: bot.config.autoArchiveDays ?? 1,
     target: bot.config.target,
     substitute: bot.config.substitute,
     bot: runtime.bot,
@@ -421,6 +455,10 @@ function buildEmptyStatus(): Omit<LarkChannelStatus, "activeBotId" | "bots"> {
     hasEncryptKey: false,
     hasVerificationToken: false,
     domain: "feishu",
+    answerEvaluationEnabled: false,
+    autoArchiveAgent: false,
+    autoDeleteAgent: false,
+    autoArchiveDays: 1,
     target: createDefaultTarget(),
     substitute: createDefaultSubstitute(),
     bot: null,
@@ -469,6 +507,19 @@ export class LarkChannelStore {
     return this.getPayload().bots;
   }
 
+  getBotRetentionSettings(botId: string) {
+    this.ensureLoaded();
+    const bot = this.payload.bots.find((entry) => entry.id === botId);
+    if (!bot) return null;
+    return {
+      id: bot.id,
+      target: { ...bot.config.target },
+      autoArchiveAgent: bot.config.autoArchiveAgent === true,
+      autoDeleteAgent: bot.config.autoDeleteAgent === true,
+      autoArchiveDays: bot.config.autoArchiveDays ?? 1,
+    };
+  }
+
   getBot(botId?: string | null): StoredLarkChannelBot | null {
     this.ensureLoaded();
     const bot = this.resolveBot(this.payload, botId);
@@ -494,6 +545,10 @@ export class LarkChannelStore {
           hasEncryptKey: activeStatus.hasEncryptKey,
           hasVerificationToken: activeStatus.hasVerificationToken,
           domain: activeStatus.domain,
+          answerEvaluationEnabled: activeStatus.answerEvaluationEnabled,
+          autoArchiveAgent: activeStatus.autoArchiveAgent,
+          autoDeleteAgent: activeStatus.autoDeleteAgent,
+          autoArchiveDays: activeStatus.autoArchiveDays,
           target: activeStatus.target,
           substitute: activeStatus.substitute,
           bot: activeStatus.bot,
@@ -555,6 +610,7 @@ export class LarkChannelStore {
       if (input.domain) {
         bot.config.domain = input.domain;
       }
+      applyBotReplySettings(bot.config, input);
       if (
         previousCredential.appId !== bot.config.appId ||
         previousCredential.appSecret !== bot.config.appSecret ||

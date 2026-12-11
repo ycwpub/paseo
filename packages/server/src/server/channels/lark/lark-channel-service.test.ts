@@ -1738,11 +1738,17 @@ describe("LarkChannelService", () => {
     ["processor", false],
     ["processor", true],
     ["normal", undefined],
+    ["normal", false],
+    ["normal", true],
   ] as const)(
     "routes %s evaluation preference %s through completed delivery",
     async (kind, enabled) => {
       const h = await createHarness({ withVoice: true });
       const transport = enableTransport(h);
+      await h.store.configure({
+        botId: h.botId,
+        answerEvaluationEnabled: kind === "normal" ? enabled : enabled !== true,
+      });
       let taskId: string | undefined;
       let configId: string | undefined;
       if (kind === "substitute") {
@@ -1780,6 +1786,8 @@ describe("LarkChannelService", () => {
           agentId: "agent-created",
           event: { type: "turn_started", provider: "claude", turnId: "evaluation-turn" },
         });
+        if (kind === "normal")
+          expect(vi.mocked(h.createAgent).mock.calls[0]![0]).toMatchObject({ background: false });
         await h.emitAgentState("agent-created", "running");
         if (kind === "processor")
           taskId = h.service.listGroupMessageProcessorTasks(configId!)[0]!.id;
@@ -1788,7 +1796,7 @@ describe("LarkChannelService", () => {
           `Completed answer${taskId ? `\n<paseo_group_task_result>${JSON.stringify({ taskId, status: "completed" })}</paseo_group_task_result>` : ""}`,
         );
         await h.emitAgentState("agent-created", "idle");
-        const shouldEvaluate = kind === "normal" || enabled === true;
+        const shouldEvaluate = enabled === true;
         expect(complete.mock.calls.at(-1)?.[4]).toBe(shouldEvaluate);
         expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
           shouldEvaluate ? 1 : 0,

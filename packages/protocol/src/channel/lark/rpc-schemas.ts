@@ -65,6 +65,10 @@ export const LarkChannelConfigureRequestSchema = z.object({
   clearEncryptKey: z.boolean().optional(),
   clearVerificationToken: z.boolean().optional(),
   domain: LarkChannelDomainSchema.optional(),
+  answerEvaluationEnabled: z.boolean().optional(),
+  autoArchiveAgent: z.boolean().optional(),
+  autoDeleteAgent: z.boolean().optional(),
+  autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   target: LarkChannelTargetSchema.optional(),
   substitute: LarkChannelSubstituteSchema.optional(),
 });

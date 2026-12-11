@@ -25,6 +25,37 @@ import { LarkChannelSection } from "./lark-channel-section";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+vi.mock("@/components/ui/checkbox", () => ({
+  CheckboxRow: ({
+    checked,
+    onToggle,
+    accessibilityLabel,
+    disabled,
+    children,
+  }: {
+    checked: boolean;
+    onToggle: () => void;
+    accessibilityLabel: string;
+    disabled?: boolean;
+    children: ReactNode;
+  }) => (
+    <label>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={onToggle}
+        aria-label={accessibilityLabel}
+        disabled={disabled}
+      />
+      {children}
+    </label>
+  ),
+}));
+
+vi.mock("@/components/settings/headings/settings-group", () => ({
+  SettingsGroup: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+
 function render(ui: React.ReactElement) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -378,11 +409,15 @@ vi.mock("@/components/ui/form-field", () => ({
   ),
   FormTextInput: ({
     initialValue,
+    value: controlledValue,
+    accessibilityLabel,
     placeholder,
     resetKey,
     onChangeText,
   }: {
     initialValue?: string;
+    value?: string;
+    accessibilityLabel?: string;
     placeholder?: string;
     resetKey?: string | number;
     onChangeText: (value: string) => void;
@@ -392,7 +427,8 @@ vi.mock("@/components/ui/form-field", () => ({
       setValue(initialValue ?? "");
     }, [initialValue, resetKey]);
     return React.createElement("input", {
-      value,
+      value: controlledValue ?? value,
+      "aria-label": accessibilityLabel,
       placeholder,
       onChange: (event: React.ChangeEvent<HTMLInputElement>) => {
         setValue(event.currentTarget.value);
@@ -1032,6 +1068,49 @@ describe("LarkChannelSection", () => {
     fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
     fireEvent.click(screen.getByRole("button", { name: "Delete bot" }));
     await waitFor(() => expect(channelState.current.deleteBot).toHaveBeenCalledWith("bot-1"));
+  });
+
+  test.each([undefined, false, true])(
+    "edits direct bot evaluation preference %s independently",
+    async (enabled) => {
+      const bot = makeBot({ answerEvaluationEnabled: enabled });
+      channelState.current.status = makeStatus([bot]);
+      channelState.current.configure.mockResolvedValue(makeStatus([bot]));
+      render(<LarkChannelSection serverId="server-1" />);
+      fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
+      const toggle = screen.getByLabelText("发送评价按钮") as HTMLInputElement;
+      expect(toggle.checked).toBe(enabled === true);
+      expect(screen.getByText(/仅控制直接 @ 机器人的回答/)).toBeTruthy();
+      fireEvent.click(toggle);
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(channelState.current.configure).toHaveBeenCalledWith(
+          expect.objectContaining({ botId: bot.id, answerEvaluationEnabled: enabled !== true }),
+        ),
+      );
+    },
+  );
+
+  test("edits bot archive and delete timing with exclusive actions", async () => {
+    const bot = makeBot({ autoArchiveAgent: true, autoDeleteAgent: false, autoArchiveDays: 3 });
+    channelState.current.status = makeStatus([bot]);
+    channelState.current.configure.mockResolvedValue(makeStatus([bot]));
+    render(<LarkChannelSection serverId="server-1" />);
+    fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
+    expect(screen.getByLabelText("归档 / 删除时间（天）")).toHaveProperty("value", "3");
+    fireEvent.click(screen.getByLabelText("自动删除"));
+    fireEvent.change(screen.getByLabelText("归档 / 删除时间（天）"), { target: { value: "0" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(channelState.current.configure).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: bot.id,
+          autoArchiveAgent: false,
+          autoDeleteAgent: true,
+          autoArchiveDays: 0,
+        }),
+      ),
+    );
   });
 
   test("creates and binds a same-name Project when adding a Lark bot", async () => {

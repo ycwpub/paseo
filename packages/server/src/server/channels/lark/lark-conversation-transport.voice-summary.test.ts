@@ -19,6 +19,7 @@ import type {
 } from "./lark-transport-types.js";
 import type { TextToSpeechProvider } from "../../speech/speech-provider.js";
 import type { LarkVoicePreparation } from "./lark-voice-summary-service.js";
+import { canManageLarkVoiceSummary } from "./lark-voice-summary-projection.js";
 import { createLarkVoicePreparation } from "./lark-voice-summary-preparation.js";
 
 const directories: string[] = [];
@@ -66,7 +67,7 @@ const request: AgentPermissionRequest = {
   name: "Run",
 };
 
-function harness(
+async function harness(
   options: {
     withVoice?: boolean;
     withAnswers?: boolean;
@@ -129,6 +130,7 @@ function harness(
     resolveVoicePreparation: options.resolveVoicePreparation,
     resolveBindings: () => [binding],
   });
+  await transport.initialize();
   return { transport, api, sent, dir, onCardAction: () => onCardAction };
 }
 
@@ -175,6 +177,42 @@ function findVoiceValue(node: unknown): Record<string, unknown> {
 }
 
 describe("Lark conversation voice summary wiring", () => {
+  it("binds substitute-group voice to its original private answer and revokes delivery with that source", async () => {
+    const h = await harness({ withVoice: true, withAnswers: true, resolveTts: pcmTts });
+    const relayed = { ...binding, chatId: "substitute-group", sourceChatId: binding.chatId };
+    try {
+      await h.transport.initialize();
+      await h.transport.publishAnswerEvaluation(relayed, {
+        agentId: "agent",
+        invocationId: "inv",
+        turnId: "turn",
+        answerText: "summary",
+        carrierId: "canonical",
+        delivery: { messageId: "original-answer", cardId: null, threadId: null },
+      });
+      const answer = h.transport.getAnswerEvaluation("canonical")!;
+      const result = await h.transport.publishVoiceSummary(relayed, {
+        ...voiceInput,
+        expiresAt: answer.policySnapshot.larkVoiceExpiresAt as number,
+      });
+      expect(result!.binding.source?.chatId).toBe("chat");
+      expect(
+        canManageLarkVoiceSummary(result!, answer, {
+          botId: "bot",
+          appId: "app",
+          enabled: true,
+          operatorAuthorized: true,
+          sourceRevoked: false,
+          now: Date.now(),
+        }),
+      ).toBe(true);
+      expect(
+        JSON.parse(readFileSync(path.join(h.dir, "receipts.json"), "utf8")).receipts.at(-1),
+      ).toMatchObject({ chatId: "substitute-group", sourceChatId: "chat" });
+    } finally {
+      await h.transport.close();
+    }
+  });
   it("admits concurrent automatic and official button actions once while preparation remains pending", async () => {
     let settle!: (text: string) => void;
     const prepare: LarkVoicePreparation = vi.fn(
@@ -185,7 +223,7 @@ describe("Lark conversation voice summary wiring", () => {
     );
     prepare.cancellationSettlesResources = true;
     const synthesizeSpeech = vi.fn(pcmTts().synthesizeSpeech);
-    const h = harness({
+    const h = await harness({
       withVoice: true,
       withAnswers: true,
       resolveTts: () => ({ synthesizeSpeech }),
@@ -235,7 +273,7 @@ describe("Lark conversation voice summary wiring", () => {
     }
   });
   it("freezes source from the canonical answer ledger, ignoring caller self-reported source", async () => {
-    const h = harness({ withVoice: true, withAnswers: true, resolveTts: () => null });
+    const h = await harness({ withVoice: true, withAnswers: true, resolveTts: () => null });
     try {
       await h.transport.publishAnswerEvaluation(binding, {
         agentId: "agent",
@@ -289,7 +327,7 @@ describe("Lark conversation voice summary wiring", () => {
       return text;
     });
     prepare.cancellationSettlesResources = true;
-    const h = harness({
+    const h = await harness({
       withVoice: true,
       withAnswers: true,
       resolveTts: pcmTts,
@@ -351,7 +389,7 @@ describe("Lark conversation voice summary wiring", () => {
     });
     prepare.cancellationSettlesResources = true;
     const synthesizeSpeech = vi.fn(pcmTts().synthesizeSpeech);
-    const h = harness({
+    const h = await harness({
       withVoice: true,
       resolveTts: () => ({ synthesizeSpeech }),
       resolveVoicePreparation: () => prepare,
@@ -386,7 +424,7 @@ describe("Lark conversation voice summary wiring", () => {
     const infer = vi.fn(async () => "short summary");
     const createInfer = vi.fn(async () => infer);
     const unsupported = createLarkVoicePreparation({ provider: "unsupported" }, { createInfer });
-    const h = harness({
+    const h = await harness({
       withVoice: true,
       resolveTts: pcmTts,
       resolveVoicePreparation: () => unsupported,
@@ -401,7 +439,7 @@ describe("Lark conversation voice summary wiring", () => {
       await h.transport.close();
     }
     const prepare = createLarkVoicePreparation({ provider: "claude" }, { createInfer });
-    const supported = harness({
+    const supported = await harness({
       withVoice: true,
       resolveTts: pcmTts,
       resolveVoicePreparation: () => prepare,
@@ -422,7 +460,7 @@ describe("Lark conversation voice summary wiring", () => {
       format: "pcm;rate=24000",
     }));
     const tts = { synthesizeSpeech: synthesize } as TextToSpeechProvider;
-    const h = harness({ withVoice: true, resolveTts: () => tts });
+    const h = await harness({ withVoice: true, resolveTts: () => tts });
     const job = await h.transport.publishVoiceSummary(binding, {
       actionId: "voice:agent:inv:turn",
       answerId: "inv",
@@ -447,7 +485,7 @@ describe("Lark conversation voice summary wiring", () => {
   });
 
   it("falls back to unavailable when resolveTts returns null", async () => {
-    const h = harness({ withVoice: true, resolveTts: () => null });
+    const h = await harness({ withVoice: true, resolveTts: () => null });
     const job = await h.transport.publishVoiceSummary(binding, {
       actionId: "voice:agent:inv:turn",
       answerId: "inv",
@@ -463,7 +501,7 @@ describe("Lark conversation voice summary wiring", () => {
 
   it("returns null without side effects when no voice summaries path is provided", async () => {
     const resolveTts = vi.fn(() => null);
-    const h = harness({ resolveTts });
+    const h = await harness({ resolveTts });
     const job = await h.transport.publishVoiceSummary(binding, {
       actionId: "voice:agent:inv:turn",
       answerId: "inv",
@@ -479,7 +517,7 @@ describe("Lark conversation voice summary wiring", () => {
   });
 
   it("routes a voice card action through the answers card into publishVoiceSummary", async () => {
-    const h = harness({ withVoice: true, withAnswers: true, resolveTts: pcmTts });
+    const h = await harness({ withVoice: true, withAnswers: true, resolveTts: pcmTts });
     await h.transport.startBotEvents("bot", config, async () => {});
     await h.transport.publishAnswerEvaluation(binding, {
       agentId: "agent",
@@ -514,7 +552,7 @@ describe("Lark conversation voice summary wiring", () => {
       value: voiceValue,
       formValue: {},
     });
-    expect(result).toEqual({ toast: { type: "success", content: "已生成朗读摘要" } });
+    expect(result).toMatchObject({ toast: { type: "success", content: "已生成朗读摘要" } });
     expect(summarize).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ botId: "bot", agentId: "agent", config }),
       {
@@ -525,6 +563,7 @@ describe("Lark conversation voice summary wiring", () => {
         summaryText: "summary",
         expiresAt: expect.any(Number),
       },
+      true,
     );
     await h.transport.close();
   });
@@ -532,7 +571,7 @@ describe("Lark conversation voice summary wiring", () => {
   it("closes an active stream, waits for voice cleanup and rejects new starts", async () => {
     const stream = new PassThrough();
     stream.write(Buffer.alloc(4800));
-    const h = harness({
+    const h = await harness({
       withVoice: true,
       resolveTts: () => ({
         synthesizeSpeech: async () => ({ stream, format: "pcm;rate=24000" }),
@@ -562,7 +601,7 @@ describe("Lark conversation voice summary wiring", () => {
         complete = resolve;
       });
     });
-    const h = harness({ withVoice: true, resolveTts: pcmTts, uploadFile: upload });
+    const h = await harness({ withVoice: true, resolveTts: pcmTts, uploadFile: upload });
     const task = h.transport.publishVoiceSummary(binding, voiceInput);
     await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
     await h.transport.close();
@@ -571,7 +610,7 @@ describe("Lark conversation voice summary wiring", () => {
     complete("late-key");
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(h.sent).toEqual([]);
-    const restarted = harness({
+    const restarted = await harness({
       withVoice: true,
       resolveTts: pcmTts,
       uploadFile: upload,
@@ -587,7 +626,7 @@ describe("Lark conversation voice summary wiring", () => {
   it.each(["upload", "receipt"])(
     "pins an unconfirmed %s failure without cancellation or replay",
     async (phase) => {
-      const h = harness({
+      const h = await harness({
         withVoice: true,
         resolveTts: pcmTts,
         uploadFile:
@@ -604,7 +643,7 @@ describe("Lark conversation voice summary wiring", () => {
       expect(h.api.uploadFile).toHaveBeenCalledTimes(1);
       expect(h.sent).toHaveLength(phase === "upload" ? 0 : 1);
       await h.transport.close();
-      const restarted = harness({ withVoice: true, resolveTts: pcmTts, directory: h.dir });
+      const restarted = await harness({ withVoice: true, resolveTts: pcmTts, directory: h.dir });
       expect((await restarted.transport.publishVoiceSummary(binding, voiceInput))?.status).toBe(
         "unknown",
       );
@@ -616,7 +655,7 @@ describe("Lark conversation voice summary wiring", () => {
 
   it("bounds close during infinite synthesis and destroys a late provider stream without revival", async () => {
     let complete!: (value: { stream: Readable; format: string }) => void;
-    const h = harness({
+    const h = await harness({
       withVoice: true,
       resolveTts: () => ({
         synthesizeSpeech: () =>
@@ -637,7 +676,7 @@ describe("Lark conversation voice summary wiring", () => {
   it("preserves send unknown, records a same-operation late receipt, and recovers it without upload or send", async () => {
     let complete!: (value: { messageId: string; threadId: null }) => void;
     let signal!: AbortSignal;
-    const h = harness({
+    const h = await harness({
       withVoice: true,
       resolveTts: pcmTts,
       sendMessage: async (_config, input) => {
@@ -661,7 +700,7 @@ describe("Lark conversation voice summary wiring", () => {
     );
     // Crash fixture: Delivery committed the definite receipt, voice remains at remote intent.
     writeFileSync(path.join(h.dir, "voice.json"), interrupted);
-    const restarted = harness({ withVoice: true, resolveTts: pcmTts, directory: h.dir });
+    const restarted = await harness({ withVoice: true, resolveTts: pcmTts, directory: h.dir });
     expect(await restarted.transport.publishVoiceSummary(binding, voiceInput)).toMatchObject({
       status: "delivered",
       replyTarget: "om-late",
@@ -672,7 +711,7 @@ describe("Lark conversation voice summary wiring", () => {
   });
 
   it("keeps text delivery usable after unavailable voice and sends genuine Opus as audio", async () => {
-    const h = harness({ withVoice: true, resolveTts: () => null });
+    const h = await harness({ withVoice: true, resolveTts: () => null });
     expect((await h.transport.publishVoiceSummary(binding, voiceInput))?.status).toBe(
       "unavailable",
     );
@@ -689,7 +728,7 @@ describe("Lark conversation voice summary wiring", () => {
     );
     expect(h.sent).toMatchObject([{ msgType: "text" }]);
     await h.transport.close();
-    const audio = harness({ withVoice: true, resolveTts: pcmTts });
+    const audio = await harness({ withVoice: true, resolveTts: pcmTts });
     await audio.transport.publishVoiceSummary(binding, voiceInput);
     const uploaded = vi.mocked(audio.api.uploadFile).mock.calls[0][1];
     expect(uploaded.file.subarray(0, 4).toString()).toBe("OggS");

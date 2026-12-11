@@ -77,6 +77,8 @@ interface Entry {
   answerText: string;
   actionId: string;
   answerId: string;
+  cardState?: "initial" | "form" | LarkAnswerRating;
+  voiceStatus?: string;
 }
 
 function result(
@@ -157,6 +159,7 @@ function answerCard(
   entry: Entry,
   state: "initial" | "form" | LarkAnswerRating = "initial",
 ): Record<string, unknown> {
+  entry.cardState = state;
   const submitted = isRating(state);
   const labels = { positive: "好评", progress: "有进展", negative: "差评" };
   const elements: unknown[] = [
@@ -209,6 +212,11 @@ function answerCard(
       ],
     });
   elements.push(voiceButton(entry), voiceButton(entry, "query"), voiceButton(entry, "cancel"));
+  if (entry.voiceStatus)
+    elements.push({
+      tag: "div",
+      text: { tag: "plain_text", content: entry.voiceStatus },
+    });
   return {
     schema: "2.0",
     header: {
@@ -457,7 +465,12 @@ export class LarkAnswerEvaluationCards {
       // 操作者身份只信任官方回调携带的身份，绝不从按钮 value 自报。
       const operatorId = event.userUnionId ?? event.userOpenId;
       if (!operatorId) return result("error", "无法确认操作者身份");
-      return await this.executeVoiceOperation(entry, event, operatorId);
+      const response = await this.executeVoiceOperation(entry, event, operatorId);
+      entry.voiceStatus = response.toast.content;
+      return {
+        ...response,
+        card: { type: "raw", data: answerCard(entry, entry.cardState ?? "initial") },
+      };
     } catch {
       return result("error", "语音总结生成失败，请稍后重试");
     }

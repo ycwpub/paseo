@@ -65,6 +65,7 @@ export function larkAgentEventLogContext(event: AgentManagerEvent) {
 
 export interface LarkConversationBinding extends LarkInteractionBinding {
   config: StoredLarkChannelConfig;
+  sourceChatId?: string;
 }
 export interface LarkConversationTransportOptions {
   adapter: Pick<LarkChannelClientAdapter, "startEvents"> & LarkTransportClientFeatures;
@@ -275,6 +276,7 @@ export class LarkConversationTransport {
             return this.beginVoiceSummary(
               { ...binding, config: binding.config },
               { actionId, answerId, operator, revision: 0, summaryText: answerText, expiresAt },
+              true,
             );
           },
         })
@@ -648,14 +650,16 @@ export class LarkConversationTransport {
   beginVoiceSummary(
     binding: LarkConversationBinding,
     input: LarkVoiceSummaryBinding,
+    retry = false,
   ): Promise<LarkVoiceSummaryJob | null> {
-    return this.requestVoiceSummary(binding, input, true);
+    return this.requestVoiceSummary(binding, input, true, retry);
   }
 
   private requestVoiceSummary(
     binding: LarkConversationBinding,
     input: LarkVoiceSummaryBinding,
     timely: boolean,
+    retry = false,
   ): Promise<LarkVoiceSummaryJob | null> {
     if (this.closed) return Promise.reject(new Error("Lark conversation transport closed"));
     if (!this.voice) return Promise.resolve(null);
@@ -665,6 +669,7 @@ export class LarkConversationTransport {
       chatId: binding.chatId,
       deliveryId: `voice:${binding.agentId}:${input.actionId}`,
       sourceMessageId: binding.sourceMessageId ?? binding.replyMessageId,
+      sourceChatId: binding.sourceChatId,
     };
     this.assertOwner(target, binding.config);
     const answer = this.answers
@@ -676,7 +681,7 @@ export class LarkConversationTransport {
           record.agentId === binding.agentId &&
           record.source.botId === binding.botId &&
           record.source.appId === binding.appId &&
-          record.source.chatId === binding.chatId &&
+          record.source.chatId === (binding.sourceChatId ?? binding.chatId) &&
           record.source.messageId === (binding.sourceMessageId ?? binding.replyMessageId),
       );
     const source = answer ? voiceSummarySource(answer) : undefined;
@@ -700,6 +705,7 @@ export class LarkConversationTransport {
       : undefined;
     if (prepare) prepare.cancellationSettlesResources = preparation?.cancellationSettlesResources;
     const task = this.voice[timely ? "begin" : "start"]({
+      retry,
       binding: {
         actionId: input.actionId,
         answerId: input.answerId,

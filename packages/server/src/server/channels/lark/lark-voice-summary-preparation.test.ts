@@ -13,6 +13,22 @@ const binding: LarkVoiceSummaryBinding = {
 };
 
 describe("B14 V2 internal preparation", () => {
+  it.each(["codex", "aiden-codex", "aiden-claude"])(
+    "prepares spoken text using the original %s provider and model",
+    async (provider) => {
+      const infer: NativeInfer = vi.fn(async (_request, model) => {
+        expect(model).toBe("host-model");
+        return "安全摘要";
+      });
+      const factory = vi.fn(async () => infer);
+      const prepare = createLarkVoicePreparation(
+        { provider, model: "host-model" },
+        { createInfer: factory },
+      );
+      expect(await prepare(binding, new AbortController().signal)).toBe("安全摘要");
+      expect(factory).toHaveBeenCalledWith(provider, undefined, expect.any(Object));
+    },
+  );
   it("does not invent a model override when the Host has no selected model", async () => {
     const infer: NativeInfer = vi.fn(async (_request, model) => {
       expect(model).toBe("");

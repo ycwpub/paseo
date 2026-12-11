@@ -471,6 +471,7 @@ export class LarkChannelTransport {
     text: string,
     sourceMessageId?: string,
     destination?: { chatId: string; replyMessageId: string },
+    answerEvaluationEnabled = true,
   ): Promise<{ messageId: string | null; threadId: string | null } | null | undefined> {
     const reply = this.invocations.get(agentId);
     if (reply?.stagedEvents) return null;
@@ -492,7 +493,7 @@ export class LarkChannelTransport {
       return null;
     if (!this.options.adapter.sendMessage) return undefined;
     try {
-      return await this.deliverFinal(reply, text, config);
+      return await this.deliverFinal(reply, text, config, answerEvaluationEnabled);
     } catch {
       this.options.logger.warn(
         { agentId },
@@ -506,6 +507,7 @@ export class LarkChannelTransport {
     reply: InvocationReply,
     text: string,
     config: StoredLarkChannelConfig,
+    answerEvaluationEnabled: boolean,
   ): Promise<{ messageId: string | null; threadId: string | null } | null> {
     if (reply.stream && Buffer.byteLength(text) <= 28_000) {
       let stream: LarkCardStream;
@@ -526,6 +528,7 @@ export class LarkChannelTransport {
         { messageId: stream.messageId, cardId: stream.cardId, threadId: stream.threadId },
         config,
         text,
+        answerEvaluationEnabled,
       );
       await this.publishVoiceSummary(reply, text, config);
       return { messageId: stream.messageId, threadId: stream.threadId };
@@ -553,6 +556,7 @@ export class LarkChannelTransport {
         { messageId: last.messageId, cardId: null, threadId: last.threadId },
         config,
         text,
+        answerEvaluationEnabled,
       );
       await this.publishVoiceSummary(reply, text, config);
     }
@@ -565,6 +569,7 @@ export class LarkChannelTransport {
     delivery: { messageId: string; cardId: string | null; threadId: string | null },
     config: StoredLarkChannelConfig,
     text: string,
+    answerEvaluationEnabled: boolean,
   ): Promise<void> {
     const context = reply.context;
     if (!context.agentId || !context.invocationId || !reply.turnId) return;
@@ -591,6 +596,7 @@ export class LarkChannelTransport {
           delivery,
           carrierId,
           answerText: text,
+          cardEnabled: answerEvaluationEnabled,
         },
       );
     } catch (error) {

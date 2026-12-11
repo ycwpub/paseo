@@ -2999,11 +2999,13 @@ export class LarkChannelService {
       );
       throw new Error("飞书机器人不存在");
     }
+    const modeId = this.substituteTaskStore.get(input.prepared.taskId)?.modeId;
     const delivered = await this.transport.complete(
       input.prepared.agentId,
       prefixLarkReplyMention(input.prepared.text, { openId: input.source.openId }),
       input.source.messageId,
       { chatId: input.relayChatId, replyMessageId: input.forwardedMessageId },
+      this.substituteAnswerEvaluationEnabled(modeId),
     );
     const sent =
       delivered === undefined
@@ -6208,7 +6210,13 @@ export class LarkChannelService {
       return;
     }
     const result = readLarkGroupTaskResult(text, relay.taskId);
-    const delivered = await this.transport.complete(agent.id, result.text, relay.sourceMessageId);
+    const delivered = await this.transport.complete(
+      agent.id,
+      result.text,
+      relay.sourceMessageId,
+      undefined,
+      processor?.answerEvaluationEnabled === true,
+    );
     const sent =
       delivered === undefined
         ? await this.sendThreadTextSafe(
@@ -6357,6 +6365,17 @@ export class LarkChannelService {
     }
   }
 
+  private substituteAnswerEvaluationEnabled(modeId?: string): boolean {
+    return Boolean(
+      modeId && this.substituteModeStore.get(modeId)?.answerEvaluationEnabled === true,
+    );
+  }
+
+  private relayAnswerEvaluationEnabled(relay: PendingRelay): boolean {
+    if (!relay.substituteTrigger) return true;
+    return this.substituteAnswerEvaluationEnabled(relay.substituteTrigger.modeId);
+  }
+
   private async deliverCompletedAgentRelay(
     agent: ManagedAgent,
     relay: PendingRelay,
@@ -6385,6 +6404,8 @@ export class LarkChannelService {
       agent.id,
       prefixLarkReplyMention(substituteReply, { openId: mentionUserOpenId }),
       relay.sourceMessageId,
+      undefined,
+      this.relayAnswerEvaluationEnabled(relay),
     );
     const sent =
       delivered === undefined

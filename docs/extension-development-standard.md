@@ -435,6 +435,15 @@ Focused list/component tests and the Lark navigation Chromium fixture cover thes
 渠道与通讯录导航定向测试及 Chromium 组件测试覆盖入口、返回和缓存刷新，
 并以真实 RPC 评价快照核对完整记录展示。
 
+### 飞书任务回答评价开关
+
+替身与群消息处理器分别配置「回答完成后生成评价卡片」，默认关闭；旧配置缺少
+`answerEvaluationEnabled` 时保持关闭。开启后完成投递只追加一张评价卡片，关闭时
+正常回答与语音账本保持不变。普通机器人会话沿用既有评价行为。
+`larkTaskAnswerEvaluations` 能力门控确保旧 Host 不会静默保存无法生效的开启配置。
+实现位于两类任务 form-model、共享 `lark-task-answer-evaluation-field.tsx` 和已有
+服务/传输投递模块；协议、表单、投递与 Chromium 测试覆盖保存回显及任务独立性。
+
 ### Alert task authorization and recovery
 
 Task recovery keeps the original Agent, Workspace, provider persistence, claim, and evidence.

@@ -429,6 +429,45 @@ describe("Lark channel transport lifecycle", () => {
     await h.bridge.close();
   });
 
+  it.each([false, true])(
+    "controls evaluation card sending (%s) without affecting streamed or split answers and voice",
+    async (enabled) => {
+      for (const streamed of [false, true]) {
+        const h = await harness(true);
+        h.adapter.startEvents.mockResolvedValue({ close() {} });
+        await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+        h.bridge.register(h.context(), "root", "sender", (text) => text);
+        await h.bridge.handleAgentEvent({
+          type: "agent_stream",
+          agentId: "agent",
+          event: { type: "turn_started", provider: "claude", turnId: "turn" },
+        });
+        if (streamed) await h.timeline("draft");
+        const summarize = vi
+          .spyOn(h.bridge.conversation, "publishVoiceSummary")
+          .mockResolvedValue(null);
+        const text = streamed ? "final answer" : "a".repeat(40_000);
+        expect(await h.bridge.complete("agent", text, "source", undefined, enabled)).toMatchObject({
+          messageId: "owned",
+        });
+        const record = h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn");
+        expect(record?.policySnapshot.larkVoiceExpiresAt).toEqual(expect.any(Number));
+        if (enabled)
+          expect(record?.policySnapshot.larkEvaluationCard).toMatchObject({ status: "sent" });
+        else expect(record?.policySnapshot.larkEvaluationCard).toBeUndefined();
+        expect(summarize).toHaveBeenCalledTimes(1);
+        expect(
+          h.adapter.sendMessage.mock.calls.filter(([, input]) =>
+            JSON.stringify(input).includes("回答评价"),
+          ),
+        ).toHaveLength(enabled ? 1 : 0);
+        if (streamed) expect(h.adapter.finalizeCard).toHaveBeenCalled();
+        else expect(h.adapter.sendMessage.mock.calls.length).toBeGreaterThan(1);
+        await h.bridge.close();
+      }
+    },
+  );
+
   it("publishes one evaluation carrier and one voice summary after the last split chunk of a long answer", async () => {
     const h = await harness(true);
     h.bridge.register(h.context(), "root", "sender", (text) => text);

@@ -17,6 +17,7 @@ import {
   type SelectFieldOption,
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
+import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -204,6 +205,14 @@ function useSubstituteModeForm(
     (value: boolean) => updateField("disclosureEnabled", value),
     [updateField],
   );
+  const toggleAnswerEvaluation = useCallback(
+    () =>
+      setForm((current) => ({
+        ...current,
+        answerEvaluationEnabled: !current.answerEvaluationEnabled,
+      })),
+    [],
+  );
   const setDisclosurePrompt = useCallback(
     (value: string) => updateField("disclosurePrompt", value),
     [updateField],
@@ -314,6 +323,7 @@ function useSubstituteModeForm(
     setPrivateScanLookbackMinutes,
     setPrivateScanExcludeRecentMinutes,
     setDisclosureEnabled,
+    toggleAnswerEvaluation,
     setDisclosurePrompt,
     setCustomPrompt,
     setMaxBotDialogueRounds,
@@ -374,6 +384,7 @@ export function LarkSubstituteModeEditor({
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
   const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
+  const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const teams = useTeams(serverId, { enabled: supportsTeams });
@@ -447,6 +458,7 @@ export function LarkSubstituteModeEditor({
         mode,
         archiveEdited: archive.dirty,
         supportsRuleTrees,
+        supportsTaskAnswerEvaluations,
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
       if (!archive.supported) delete baseInput.autoArchiveDays;
@@ -515,6 +527,7 @@ export function LarkSubstituteModeEditor({
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
     supportsRuleTrees,
+    supportsTaskAnswerEvaluations,
     supportsTaskListScope,
     upsertProject,
   ]);
@@ -590,6 +603,12 @@ export function LarkSubstituteModeEditor({
           >
             <FormTextInput value="机器人身份" editable={false} />
           </Field>
+          <LarkTaskAnswerEvaluationField
+            checked={form.answerEvaluationEnabled}
+            onToggle={controller.toggleAnswerEvaluation}
+            supported={supportsTaskAnswerEvaluations}
+            isSaving={isSaving}
+          />
           <View style={settingsStyles.card}>
             <View style={settingsStyles.row}>
               <View style={settingsStyles.rowContent}>

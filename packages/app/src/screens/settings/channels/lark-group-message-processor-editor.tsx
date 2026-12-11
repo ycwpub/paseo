@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
+import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -36,6 +37,7 @@ import {
 import { useLarkGroupMessageProcessors } from "./use-lark-group-message-processors";
 import {
   buildProcessorInput,
+  assertProcessorAnswerEvaluationSupported,
   formFromProcessor,
   validateProcessorForm,
   TARGET_WORKSPACE,
@@ -183,6 +185,7 @@ export function LarkGroupMessageProcessorEditor({
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
   const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
+  const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
   const supportsBashAgent = useHostFeature(serverId, "larkGroupMessageProcessorBashAgent");
@@ -274,6 +277,12 @@ export function LarkGroupMessageProcessorEditor({
   const updateBoolean = useCallback((field: BooleanFormField, value: boolean) => {
     setForm((current) => ({ ...current, [field]: value }));
   }, []);
+  const toggleAnswerEvaluation = useCallback(() => {
+    setForm((current) => ({
+      ...current,
+      answerEvaluationEnabled: !current.answerEvaluationEnabled,
+    }));
+  }, []);
   const updateTaskListScope = useCallback((taskListScope: ProcessorForm["taskListScope"]) => {
     setForm((current) => ({ ...current, taskListScope }));
   }, []);
@@ -337,6 +346,7 @@ export function LarkGroupMessageProcessorEditor({
     setIsSaving(true);
     try {
       setError(null);
+      assertProcessorAnswerEvaluationSupported(form, supportsTaskAnswerEvaluations);
       if (!supportsRuleTrees) throw new Error("请更新宿主后再保存规则树");
       assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
       const archiveForm = {
@@ -381,6 +391,7 @@ export function LarkGroupMessageProcessorEditor({
         isEditing: Boolean(processor),
         archiveEdited: archive.dirty,
         supportsRuleTrees,
+        supportsTaskAnswerEvaluations,
       });
       if (!archive.supported) delete input.autoArchiveDays;
       if (!archive.deleteSupported) delete input.autoDeleteAgent;
@@ -417,6 +428,7 @@ export function LarkGroupMessageProcessorEditor({
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
     supportsRuleTrees,
+    supportsTaskAnswerEvaluations,
     supportsTaskListScope,
     supportsBash,
     supportsBashAgent,
@@ -459,6 +471,12 @@ export function LarkGroupMessageProcessorEditor({
           onBashScriptChange={updateBashScript}
         />
         <BashRuleAgentHelp processingType={form.processingType} supported={supportsBashAgent} />
+        <LarkTaskAnswerEvaluationField
+          checked={form.answerEvaluationEnabled}
+          onToggle={toggleAnswerEvaluation}
+          supported={supportsTaskAnswerEvaluations}
+          isSaving={isSaving}
+        />
         <SelectField
           label="模型提供方"
           value={form.provider || null}

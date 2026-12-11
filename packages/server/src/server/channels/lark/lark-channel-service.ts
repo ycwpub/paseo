@@ -1522,6 +1522,7 @@ export class LarkChannelService {
     await this.refreshDirectoryUsers([storedBot]);
     await this.refreshDirectoryChats([storedBot]);
     await this.emitStatusChanged();
+    this.requestProjectArchiveSweep?.();
     return await this.getStatus();
   }
 
@@ -1766,6 +1767,8 @@ export class LarkChannelService {
   resolveTaskRetentionPolicy(record: StoredAgentRecord, projectId: string) {
     if (record.labels["lark.userModeId"])
       return personalRetention(this.userIdentity.store, record, projectId, this.paseoHome);
+    const botId = record.labels["lark.botId"];
+    const bot = botId ? this.store.getBotRetentionSettings(botId) : null;
     return resolveLarkTaskRetentionPolicy({
       record,
       projectId,
@@ -1774,6 +1777,7 @@ export class LarkChannelService {
       processors: this.groupMessageProcessorStore.list(),
       substituteTasks: this.substituteTaskStore.listAgentMetadata(record.id),
       groupTasks: this.groupMessageProcessorTaskStore.listAgentMetadata(record.id),
+      bots: bot ? [bot] : [],
     });
   }
 
@@ -5353,7 +5357,7 @@ export class LarkChannelService {
         workspaceId: target.workspaceId ?? undefined,
         projectId: target.projectId ?? undefined,
         labels: target.labels,
-        ...(!input.participants.substituteTrigger ? { background: true } : {}),
+        ...(!input.participants.substituteTrigger ? { background: false } : {}),
         notifyOnFinish: false,
         promptFailure: "throw",
       }),
@@ -6424,7 +6428,8 @@ export class LarkChannelService {
   }
 
   private relayAnswerEvaluationEnabled(relay: PendingRelay): boolean {
-    if (!relay.substituteTrigger) return true;
+    if (!relay.substituteTrigger)
+      return this.store.getBot(relay.botId)?.config.answerEvaluationEnabled === true;
     return this.substituteAnswerEvaluationEnabled(relay.substituteTrigger.modeId);
   }
 

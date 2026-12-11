@@ -18,6 +18,96 @@ describe("LarkChannelStore", () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
+  test("persists independent bot retention settings and defaults legacy bots to one day", async () => {
+    const first = await store.configure({ createNew: true, name: "first" });
+    const second = await store.configure({ createNew: true, name: "second" });
+    expect(store.getStatus().bots[0]).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: false,
+      autoArchiveDays: 1,
+    });
+    await store.configure({
+      botId: first.id,
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    });
+    await store.configure({ botId: first.id, name: "renamed" });
+    const reopened = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    expect(reopened.getStatus().bots[0]).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    });
+    expect(reopened.getBotRetentionSettings(first.id)).toMatchObject({
+      id: first.id,
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    });
+    const settings = reopened.getBotRetentionSettings(first.id)!;
+    settings.target.cwd = "/modified";
+    expect(reopened.getBotRetentionSettings(first.id)?.target.cwd).toBeNull();
+    expect(reopened.getBotRetentionSettings("missing")).toBeNull();
+    expect(reopened.getStatus().bots[1]).toMatchObject({
+      id: second.id,
+      autoArchiveAgent: false,
+      autoDeleteAgent: false,
+      autoArchiveDays: 1,
+    });
+    await expect(reopened.configure({ botId: first.id, autoArchiveAgent: true })).rejects.toThrow(
+      "自动归档与自动删除只能选择一个",
+    );
+    expect(reopened.getStatus().bots[0]?.autoDeleteAgent).toBe(true);
+    const payload = JSON.parse(await readFile(store.getFilePath(), "utf8"));
+    expect(payload.bots[0].config.autoArchiveDays).toBe(0);
+    delete payload.bots[0].config.autoArchiveDays;
+    delete payload.bots[0].config.autoDeleteAgent;
+    delete payload.bots[0].config.autoArchiveAgent;
+    await writeFile(store.getFilePath(), JSON.stringify(payload));
+    const legacy = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    expect(legacy.getStatus().bots[0]).toMatchObject({
+      autoArchiveAgent: false,
+      autoDeleteAgent: false,
+      autoArchiveDays: 1,
+    });
+  });
+
+  test("defaults bot evaluations off and persists independent preferences across reopening", async () => {
+    const first = await store.configure({ createNew: true, name: "first" });
+    const second = await store.configure({ createNew: true, name: "second" });
+    expect(store.getStatus().bots.map((bot) => bot.answerEvaluationEnabled)).toEqual([
+      false,
+      false,
+    ]);
+    await store.configure({ botId: first.id, answerEvaluationEnabled: true });
+    await store.configure({ botId: first.id, name: "renamed" });
+    expect(
+      JSON.parse(await readFile(store.getFilePath(), "utf8")).bots[0].config
+        .answerEvaluationEnabled,
+    ).toBe(true);
+    const reopened = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    expect(reopened.getStatus().bots.map((bot) => bot.answerEvaluationEnabled)).toEqual([
+      true,
+      false,
+    ]);
+    await reopened.configure({ botId: first.id, answerEvaluationEnabled: false });
+    await reopened.configure({ botId: second.id, answerEvaluationEnabled: true });
+    expect(reopened.getStatus().bots.map((bot) => bot.answerEvaluationEnabled)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  test("loads legacy bot configurations with direct evaluations disabled", async () => {
+    await store.configure({ name: "legacy" });
+    const payload = JSON.parse(await readFile(store.getFilePath(), "utf8"));
+    delete payload.bots[0].config.answerEvaluationEnabled;
+    await writeFile(store.getFilePath(), JSON.stringify(payload));
+    const reopened = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    expect(reopened.getStatus().bots[0]?.answerEvaluationEnabled).toBe(false);
+  });
+
   test("persists secrets but returns only redacted status", async () => {
     await store.configure({
       appId: "cli_test",

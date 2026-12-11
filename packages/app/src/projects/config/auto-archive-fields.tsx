@@ -18,6 +18,7 @@ export function AutoArchiveFields({
   supported = true,
   deleteSupported = true,
   taskPolicy = false,
+  policyOwner = "本任务",
 }: {
   value: AutoArchiveDraft;
   onChange: (value: AutoArchiveDraft) => void;
@@ -28,6 +29,7 @@ export function AutoArchiveFields({
   supported?: boolean;
   deleteSupported?: boolean;
   taskPolicy?: boolean;
+  policyOwner?: string;
 }) {
   const toggleArchive = useCallback(
     () =>
@@ -56,7 +58,7 @@ export function AutoArchiveFields({
     <View style={styles.content} testID="auto-archive-fields">
       {taskPolicy ? (
         <Text style={settingsStyles.rowHint}>
-          开启自动归档或自动删除时，使用本任务的动作和天数，覆盖 Project 的策略。
+          开启自动归档或自动删除时，使用{policyOwner}的动作和天数，覆盖 Project 的策略。
         </Text>
       ) : null}
       <CheckboxRow

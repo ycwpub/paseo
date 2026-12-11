@@ -104,6 +104,12 @@ export const LarkChannelBotStatusSchema = z.object({
   hasEncryptKey: z.boolean(),
   hasVerificationToken: z.boolean(),
   domain: LarkChannelDomainSchema,
+  // COMPAT(larkBotAnswerEvaluations): added in v0.19.2, remove optional after 2027-06-11.
+  answerEvaluationEnabled: z.boolean().optional(),
+  // COMPAT(larkBotRetention): added in v0.19.2, remove optional after 2027-06-11.
+  autoArchiveAgent: z.boolean().optional(),
+  autoDeleteAgent: z.boolean().optional(),
+  autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   target: LarkChannelTargetSchema,
   substitute: LarkChannelSubstituteSchema.default({
     enabled: false,

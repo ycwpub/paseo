@@ -28,6 +28,7 @@ interface RetentionInput {
   processors: TaskSettings[];
   substituteTasks: Array<{ agentId: string | null; modeId: string }>;
   groupTasks: Array<{ agentId: string | null; processorId: string }>;
+  bots?: TaskSettings[];
 }
 
 /** Durable creation labels win; legacy task associations must have a single owner. */
@@ -58,6 +59,10 @@ function resolveLarkTaskOwner(input: RetentionInput): [string, TaskSettings | un
           `lark:processor:${task.processorId}`,
           processors.find((processor) => processor.id === task.processorId),
         );
+    }
+    if (owners.size === 0 && record.labels.channel === "lark" && record.labels["lark.botId"]) {
+      const botId = record.labels["lark.botId"];
+      return [`lark:bot:${botId}`, input.bots?.find((bot) => bot.id === botId)];
     }
     if (owners.size !== 1) return null;
     [source, owner] = owners.entries().next().value!;

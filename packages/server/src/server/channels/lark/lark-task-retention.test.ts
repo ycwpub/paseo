@@ -38,6 +38,62 @@ const resolve = (
   });
 
 describe("task retention precedence", () => {
+  it("uses the direct bot policy only for its own project and never for task agents", () => {
+    const bot = {
+      id: "bot",
+      target,
+      autoArchiveAgent: false,
+      autoDeleteAgent: true,
+      autoArchiveDays: 0,
+    };
+    const agent = record("direct", { channel: "lark", "lark.botId": "bot" });
+    const input = {
+      record: agent,
+      projectId: target.projectId,
+      paseoHome: "/tmp/paseo",
+      modes: [],
+      processors: [],
+      substituteTasks: [],
+      groupTasks: [],
+      bots: [bot],
+    };
+    expect(resolveLarkTaskRetentionPolicy(input)).toEqual({
+      enabled: true,
+      days: 0,
+      action: "delete",
+      source: "lark:bot:bot",
+    });
+    expect(
+      resolveLarkTaskRetentionPolicy({ ...input, projectId: "prj_fedcba9876543210" }),
+    ).toBeNull();
+    expect(
+      resolveLarkTaskRetentionPolicy({
+        ...input,
+        record: record("direct", { channel: "lark", "lark.botId": "unknown" }),
+      }),
+    ).toBeNull();
+    expect(
+      resolveLarkTaskRetentionPolicy({
+        ...input,
+        record: record("task", { "lark.botId": "bot", "lark.substituteModeId": "removed" }),
+      }),
+    ).toBeNull();
+    expect(
+      resolveLarkTaskRetentionPolicy({
+        ...input,
+        substituteTasks: [{ agentId: "direct", modeId: "removed" }],
+      }),
+    ).toBeNull();
+    expect(
+      resolveLarkTaskRetentionPolicy({ ...input, bots: [{ ...bot, autoDeleteAgent: false }] }),
+    ).toBeNull();
+    expect(
+      resolveLarkTaskRetentionPolicy({
+        ...input,
+        bots: [{ ...bot, autoArchiveAgent: true, autoDeleteAgent: false, autoArchiveDays: 3 }],
+      }),
+    ).toMatchObject({ days: 3, action: "archive" });
+  });
   it("keeps each task's days and action independent, including immediate deletion", () => {
     expect(
       resolve(record("a", { "lark.substituteModeId": "a" }), [

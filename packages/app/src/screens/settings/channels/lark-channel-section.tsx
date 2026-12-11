@@ -33,6 +33,14 @@ import {
   type SelectFieldOption,
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
+import { LarkBotAnswerEvaluationToggle } from "./lark-bot-answer-evaluation-toggle";
+import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
+import {
+  autoArchiveDraftError,
+  channelAutoArchiveDraftToForm,
+  channelAutoArchiveInput,
+  type AutoArchiveDraft,
+} from "@/projects/config/project-auto-archive";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
@@ -335,7 +343,13 @@ interface CredentialsCardProps {
   appSecret: string;
   encryptKey: string;
   verificationToken: string;
+  answerEvaluationEnabled: boolean;
+  supportsBotAnswerEvaluations: boolean;
   targetValue: string | null;
+  botRetention: AutoArchiveDraft;
+  supportsBotRetention: boolean;
+  supportsBotDelete: boolean;
+  onBotRetentionChange: (value: AutoArchiveDraft) => void;
   provider: string | null;
   model: string | null;
   modeId: string | null;
@@ -368,6 +382,7 @@ interface CredentialsCardProps {
   onAppSecretChange: (value: string) => void;
   onEncryptKeyChange: (value: string) => void;
   onVerificationTokenChange: (value: string) => void;
+  onAnswerEvaluationEnabledChange: (value: boolean) => void;
   onTargetChange: (value: string) => void;
   onProviderChange: (value: string) => void;
   onModelChange: (value: string) => void;
@@ -467,7 +482,11 @@ function buildConfigureInput(input: {
   appSecret: string;
   encryptKey: string;
   verificationToken: string;
+  answerEvaluationEnabled: boolean;
+  supportsBotAnswerEvaluations: boolean;
   assistantId: string | null;
+  botRetention: AutoArchiveDraft;
+  supportsBotRetention: boolean;
   teamId: string | null;
   provider: string | null;
   model: string | null;
@@ -488,6 +507,12 @@ function buildConfigureInput(input: {
     name: input.botName,
     ...secrets,
     domain: input.status?.domain ?? "feishu",
+    ...(input.supportsBotAnswerEvaluations
+      ? { answerEvaluationEnabled: input.answerEvaluationEnabled }
+      : {}),
+    ...(input.supportsBotRetention
+      ? channelAutoArchiveInput(channelAutoArchiveDraftToForm(input.botRetention), true)
+      : {}),
     substitute: {
       enabled: false,
       openId: null,
@@ -517,6 +542,16 @@ function buildConfigureInput(input: {
           projectId: input.projectId,
         },
   };
+}
+
+function assertBotRetentionDraft(
+  value: AutoArchiveDraft,
+  supported: boolean,
+  deleteSupported: boolean,
+): void {
+  if (!supported) return;
+  const error = autoArchiveDraftError(value, deleteSupported);
+  if (error) throw new Error(error);
 }
 
 function UpgradeRequiredCard() {
@@ -637,6 +672,10 @@ function buildBotStatuses(status: LarkChannelStatus | null): LarkChannelBotStatu
       hasEncryptKey: status.hasEncryptKey,
       hasVerificationToken: status.hasVerificationToken,
       domain: status.domain,
+      answerEvaluationEnabled: status.answerEvaluationEnabled,
+      autoArchiveAgent: status.autoArchiveAgent,
+      autoDeleteAgent: status.autoDeleteAgent,
+      autoArchiveDays: status.autoArchiveDays,
       target: status.target,
       substitute: status.substitute,
       bot: status.bot,
@@ -765,6 +804,29 @@ function CredentialsCard(props: CredentialsCardProps) {
           {props.showOptional ? "隐藏可选设置" : "显示可选设置"}
         </Button>
         {props.showOptional ? <OptionalCredentialFields {...props} /> : null}
+        <LarkBotAnswerEvaluationToggle
+          enabled={props.answerEvaluationEnabled}
+          supported={props.supportsBotAnswerEvaluations}
+          disabled={props.saving || !props.connected}
+          onChange={props.onAnswerEvaluationEnabledChange}
+        />
+        {props.supportsBotRetention ? (
+          <>
+            <Text style={settingsStyles.rowHint}>
+              仅控制直接 @ 机器人或私聊机器人的会话；替身和群消息处理任务使用各自策略。
+            </Text>
+            <AutoArchiveFields
+              value={props.botRetention}
+              onChange={props.onBotRetentionChange}
+              disabled={props.saving || !props.connected}
+              deleteSupported={props.supportsBotDelete}
+              taskPolicy
+              policyOwner="本机器人"
+            />
+          </>
+        ) : (
+          <Text style={settingsStyles.rowHint}>请更新主机端以设置机器人会话自动归档与删除。</Text>
+        )}
         <SelectField
           label="模型提供方"
           value={props.provider}
@@ -1277,6 +1339,8 @@ function useLarkBotFormSynchronization(input: {
   setAppSecret: (value: string) => void;
   setEncryptKey: (value: string) => void;
   setVerificationToken: (value: string) => void;
+  setAnswerEvaluationEnabled: (value: boolean) => void;
+  setBotRetention: (value: AutoArchiveDraft) => void;
   setAssistantId: (value: string | null) => void;
   setTeamId: (value: string | null) => void;
   setProvider: (value: string | null) => void;
@@ -1298,6 +1362,8 @@ function useLarkBotFormSynchronization(input: {
     setAppSecret,
     setEncryptKey,
     setVerificationToken,
+    setAnswerEvaluationEnabled,
+    setBotRetention,
     setAssistantId,
     setTeamId,
     setProvider,
@@ -1319,6 +1385,8 @@ function useLarkBotFormSynchronization(input: {
       setAppSecret("");
       setEncryptKey("");
       setVerificationToken("");
+      setAnswerEvaluationEnabled(false);
+      setBotRetention({ enabled: false, days: "1" });
       setAssistantId(null);
       setTeamId(null);
       setProvider(null);
@@ -1338,6 +1406,13 @@ function useLarkBotFormSynchronization(input: {
     setAppSecret("");
     setEncryptKey("");
     setVerificationToken("");
+    setAnswerEvaluationEnabled(selectedBotStatus.answerEvaluationEnabled === true);
+    setBotRetention({
+      enabled:
+        selectedBotStatus.autoArchiveAgent === true || selectedBotStatus.autoDeleteAgent === true,
+      action: selectedBotStatus.autoDeleteAgent ? "delete" : "archive",
+      days: String(selectedBotStatus.autoArchiveDays ?? 1),
+    });
     setAssistantId(
       selectedBotStatus.target.kind === "assistant" ? selectedBotStatus.target.assistantId : null,
     );
@@ -1365,6 +1440,8 @@ function useLarkBotFormSynchronization(input: {
     incrementFormRevision,
     incrementNewProjectNameRevision,
     selectedBotStatus,
+    setAnswerEvaluationEnabled,
+    setBotRetention,
     setAppId,
     setAppSecret,
     setAssistantId,
@@ -1414,6 +1491,11 @@ function LarkChannelLoadedContent({
   const [appSecret, setAppSecret] = useState("");
   const [encryptKey, setEncryptKey] = useState("");
   const [verificationToken, setVerificationToken] = useState("");
+  const [answerEvaluationEnabled, setAnswerEvaluationEnabled] = useState(false);
+  const supportsBotAnswerEvaluations = useHostFeature(serverId, "larkBotAnswerEvaluations");
+  const [botRetention, setBotRetention] = useState<AutoArchiveDraft>({ enabled: false, days: "1" });
+  const supportsBotRetention = useHostFeature(serverId, "larkBotRetention");
+  const supportsBotDelete = useHostFeature(serverId, "projectAutoDelete");
   const [assistantId, setAssistantId] = useState<string | null>(null);
   const [teamId, setTeamId] = useState<string | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
@@ -1491,6 +1573,8 @@ function LarkChannelLoadedContent({
     setAppSecret,
     setEncryptKey,
     setVerificationToken,
+    setAnswerEvaluationEnabled,
+    setBotRetention,
     setAssistantId,
     setTeamId,
     setProvider,
@@ -1548,6 +1632,8 @@ function LarkChannelLoadedContent({
     setAppSecret("");
     setEncryptKey("");
     setVerificationToken("");
+    setAnswerEvaluationEnabled(false);
+    setBotRetention({ enabled: false, days: "1" });
     setAssistantId(null);
     setTeamId(null);
     setProvider(null);
@@ -1736,6 +1822,7 @@ function LarkChannelLoadedContent({
     let createdProjectCwd: string | null = null;
     try {
       setSaveError(null);
+      assertBotRetentionDraft(botRetention, supportsBotRetention, supportsBotDelete);
       let targetCwd = cwd;
       let targetProjectId =
         findLarkProjectIdByCwd(projects, serverId, cwd) ??
@@ -1770,6 +1857,10 @@ function LarkChannelLoadedContent({
           appSecret,
           encryptKey,
           verificationToken,
+          answerEvaluationEnabled,
+          supportsBotAnswerEvaluations,
+          botRetention,
+          supportsBotRetention,
           assistantId,
           teamId,
           provider,
@@ -1808,6 +1899,10 @@ function LarkChannelLoadedContent({
       setIsSaving(false);
     }
   }, [
+    botRetention,
+    supportsBotRetention,
+    supportsBotDelete,
+    answerEvaluationEnabled,
     appId,
     appSecret,
     assistantId,
@@ -1831,6 +1926,7 @@ function LarkChannelLoadedContent({
     selectedBotStatus,
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
+    supportsBotAnswerEvaluations,
     teamId,
     upsertProject,
     verificationToken,
@@ -1907,6 +2003,12 @@ function LarkChannelLoadedContent({
       appSecret={appSecret}
       encryptKey={encryptKey}
       verificationToken={verificationToken}
+      answerEvaluationEnabled={answerEvaluationEnabled}
+      supportsBotAnswerEvaluations={supportsBotAnswerEvaluations}
+      botRetention={botRetention}
+      supportsBotRetention={supportsBotRetention}
+      supportsBotDelete={supportsBotDelete}
+      onBotRetentionChange={setBotRetention}
       targetValue={targetValue}
       provider={provider}
       model={model}
@@ -1940,6 +2042,7 @@ function LarkChannelLoadedContent({
       onAppSecretChange={setAppSecret}
       onEncryptKeyChange={setEncryptKey}
       onVerificationTokenChange={setVerificationToken}
+      onAnswerEvaluationEnabledChange={setAnswerEvaluationEnabled}
       onTargetChange={handleTargetChange}
       onProviderChange={handleProviderChange}
       onModelChange={handleModelChange}

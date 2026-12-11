@@ -124,8 +124,15 @@ export const LarkUserChatSchema = z.object({
   name: z.string(),
   type: z.enum(["private", "group"]),
   memberCount: z.number(),
+  updatedAt: z.string().optional(),
+  nameResolved: z.boolean().optional(),
 });
 export type LarkUserChat = z.infer<typeof LarkUserChatSchema>;
+export const LarkUserChatRangeSchema = z.object({
+  startTime: z.string().datetime({ offset: true }).optional(),
+  endTime: z.string().datetime({ offset: true }).optional(),
+});
+export type LarkUserChatRange = z.infer<typeof LarkUserChatRangeSchema>;
 export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("list") }),
   z.object({ op: z.literal("login_start"), region: z.enum(["feishu", "lark"]) }),
@@ -137,7 +144,7 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     cookie: z.string().min(1).max(64000),
   }),
   z.object({ op: z.literal("logout"), accountId: z.string() }),
-  z.object({ op: z.literal("chats"), accountId: z.string() }),
+  z.object({ op: z.literal("chats"), accountId: z.string(), ...LarkUserChatRangeSchema.shape }),
   z.object({
     op: z.literal("save"),
     modeId: z.string().optional(),
@@ -176,6 +183,13 @@ export const LarkUserIdentityResponseSchema = z.object({
     tasks: z.array(LarkUserTaskSchema).optional(),
     login: LarkUserLoginSchema.optional(),
     chats: z.array(LarkUserChatSchema).optional(),
+    chatQuery: z
+      .object({
+        ...LarkUserChatRangeSchema.shape,
+        complete: z.boolean(),
+        missingTimeCount: z.number().int().nonnegative(),
+      })
+      .optional(),
     error: z.string().nullable(),
   }),
 });

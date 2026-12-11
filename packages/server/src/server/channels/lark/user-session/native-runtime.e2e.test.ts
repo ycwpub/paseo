@@ -68,6 +68,30 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
   });
   const stop = vi.spyOn(LarkProtocolClient.prototype, "stop").mockImplementation(() => undefined);
   const sync = vi.spyOn(LarkProtocolClient.prototype, "syncRecent").mockResolvedValue(0);
+  const chats = vi.spyOn(LarkProtocolClient.prototype, "listChats").mockResolvedValue([
+    {
+      id: "10",
+      name: "同事",
+      type: 1,
+      memberCount: 2,
+      userCount: 2,
+      chatMode: 1,
+      lastMessagePosition: 1,
+      avatarUrl: "",
+      updateTime: Date.parse("2026-12-11T08:00:00Z"),
+    },
+    {
+      id: "20",
+      name: "旧群",
+      type: 2,
+      memberCount: 5,
+      userCount: 5,
+      chatMode: 1,
+      lastMessagePosition: 1,
+      avatarUrl: "",
+      updateTime: Date.parse("2026-12-01T08:00:00Z"),
+    },
+  ]);
   const lookup = vi
     .spyOn(LarkProtocolClient.prototype, "lookup")
     .mockResolvedValue({ chats: new Map(), chatters: new Map() });
@@ -117,6 +141,25 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
     });
     expect(saved.error).toBeNull();
     expect(JSON.stringify(saved)).not.toContain("isolated-only-secret");
+    const chatRange = {
+      startTime: "2026-12-11T00:00:00.000Z",
+      endTime: "2026-12-11T23:59:59.000Z",
+    };
+    const directory = await client.manageLarkUserIdentity({
+      op: "chats",
+      accountId: account.id,
+      ...chatRange,
+    });
+    expect(directory.error).toBeNull();
+    expect(directory.chats).toMatchObject([
+      { id: "10", name: "同事", updatedAt: "2026-12-11T08:00:00.000Z" },
+    ]);
+    expect(directory.chats).toHaveLength(1);
+    expect(directory.chatQuery).toEqual({ ...chatRange, complete: true, missingTimeCount: 0 });
+    expect(
+      (await client.manageLarkUserIdentity({ op: "chats", accountId: account.id })).chats,
+    ).toHaveLength(2);
+    expect(send).not.toHaveBeenCalled();
     await handlers.onMessage({
       messageId: "11",
       chatId: "10",
@@ -215,7 +258,7 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
   } finally {
     await client?.close();
     await host?.close();
-    [capture, start, stop, sync, lookup, history, send].forEach((spy) => spy.mockRestore());
+    [capture, start, stop, sync, chats, lookup, history, send].forEach((spy) => spy.mockRestore());
     await rm(root, { recursive: true, force: true });
   }
 }, 30000);

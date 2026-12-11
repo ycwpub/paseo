@@ -234,8 +234,13 @@ export const decodeChattersResponse = (payload: Buffer): LarkChatterInfo[] => {
   }));
 };
 
-export const encodePullFeedCardsRequest = (): Buffer =>
-  encodeObject("feed.PullFeedCardsRequest", { type: 1, pullType: 1, count: 100 });
+export const encodePullFeedCardsRequest = (cursor?: number): Buffer =>
+  encodeObject("feed.PullFeedCardsRequest", { type: 1, pullType: 1, count: 100, cursor });
+
+export const decodeFeedCardsCursor = (payload: Buffer): number =>
+  Number(
+    decodeObject<{ nextCursor?: number }>("feed.PullFeedCardsResponse", payload).nextCursor ?? 0,
+  );
 
 export const decodeFeedCardsResponse = (payload: Buffer): LarkFeedCard[] => {
   const response = decodeObject<{ cards?: Array<Record<string, unknown>> }>(

@@ -22,6 +22,10 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { LarkChannelSection } from "./lark-channel-section";
+import {
+  LarkUserModeInputSchema,
+  type LarkUserMode,
+} from "@getpaseo/protocol/channel/lark/user-identity";
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -588,10 +592,14 @@ vi.mock("./lark-substitute-mode-section", () => ({
     onCreate,
     onEdit,
     onOpenTasks,
+    onEditUser,
+    onOpenUserTasks,
   }: {
     onCreate: () => void;
     onOpenTasks: (mode: LarkSubstituteMode) => void;
     onEdit: (mode: LarkSubstituteMode) => void;
+    onEditUser: (mode: LarkUserMode) => void;
+    onOpenUserTasks: (mode: LarkUserMode) => void;
   }) => {
     const mode = React.useMemo<LarkSubstituteMode>(
       () => ({
@@ -625,6 +633,26 @@ vi.mock("./lark-substitute-mode-section", () => ({
     const handleOpenTasks = React.useCallback(() => {
       onOpenTasks(mode);
     }, [mode, onOpenTasks]);
+    const userMode = React.useMemo<LarkUserMode>(
+      () => ({
+        ...LarkUserModeInputSchema.parse({
+          identityType: "user",
+          accountId: "personal",
+          name: "个人工作替身",
+          target: makeBot().target,
+        }),
+        id: "user-mode-1",
+        revision: 1,
+        createdAt: "now",
+        updatedAt: "now",
+      }),
+      [],
+    );
+    const editUser = React.useCallback(() => onEditUser(userMode), [onEditUser, userMode]);
+    const userTasks = React.useCallback(
+      () => onOpenUserTasks(userMode),
+      [onOpenUserTasks, userMode],
+    );
     return (
       <div>
         <button type="button" onClick={onCreate}>
@@ -635,6 +663,12 @@ vi.mock("./lark-substitute-mode-section", () => ({
         </button>
         <button type="button" onClick={handleOpenTasks}>
           工作替身任务
+        </button>
+        <button type="button" onClick={editUser}>
+          编辑用户身份替身
+        </button>
+        <button type="button" onClick={userTasks}>
+          用户替身任务
         </button>
       </div>
     );
@@ -659,6 +693,51 @@ vi.mock("./lark-substitute-task-list-page", () => ({
   LarkSubstituteTaskListPage: ({ mode }: { mode: LarkSubstituteMode | null }) => (
     <div>{mode ? `${mode.name}任务列表页面` : "未选择替身"}</div>
   ),
+}));
+
+vi.mock("./lark-user-identity-panel", () => ({
+  LarkUserIdentityPanel: ({ onAdd }: { onAdd: () => void }) => (
+    <button type="button" onClick={onAdd}>
+      添加个人账号
+    </button>
+  ),
+}));
+vi.mock("./lark-user-identity-pages", () => ({
+  LarkUserAccountAddPage: ({ onDone }: { onDone: () => void }) => (
+    <button type="button" onClick={onDone}>
+      完成个人账号登录
+    </button>
+  ),
+  LarkUserTasksPage: ({ mode }: { mode: LarkUserMode | null }) => (
+    <div>{mode?.name}用户身份任务列表</div>
+  ),
+}));
+vi.mock("./lark-unified-substitute-editor", () => ({
+  LarkUnifiedSubstituteEditor: ({
+    selection,
+    onSaved,
+    onChatDirectoryChange,
+  }: {
+    selection?: { mode: { name: string } } | null;
+    onSaved: () => void;
+    onChatDirectoryChange?: (onBack: (() => void) | null) => void;
+  }) => {
+    const open = React.useCallback(
+      () => onChatDirectoryChange?.(() => onChatDirectoryChange?.(null)),
+      [onChatDirectoryChange],
+    );
+    return (
+      <div>
+        <span>{selection ? `正在编辑 ${selection.mode.name}` : "正在创建替身模式"}</span>
+        <button type="button" onClick={onSaved}>
+          保存替身模式
+        </button>
+        <button type="button" onClick={open}>
+          读取个人会话列表
+        </button>
+      </div>
+    );
+  },
 }));
 
 vi.mock("./lark-group-message-processor-section", () => ({
@@ -1216,6 +1295,71 @@ describe("LarkChannelSection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "编辑替身模式" }));
     expect(await screen.findByText("正在编辑 工作替身")).toBeTruthy();
+  });
+
+  test("opens personal login as a secondary page and returns through the header or completion", async () => {
+    channelState.current.status = makeStatus([makeBot()]);
+    const navigation = vi.fn();
+    render(<LarkChannelSection serverId="server-1" onDetailNavigationChange={navigation} />);
+    expect(screen.queryByRole("button", { name: "完成个人账号登录" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "添加个人账号" }));
+    expect(screen.getByTestId("host-page-channels-personal-account-add")).toBeTruthy();
+    expect(screen.queryByTestId("host-page-channels")).toBeNull();
+    expect(navigation).toHaveBeenLastCalledWith({
+      title: "添加个人账号",
+      onBack: expect.any(Function),
+    });
+    act(() => navigation.mock.lastCall?.[0].onBack());
+    expect(screen.getByTestId("host-page-channels")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "添加个人账号" }));
+    fireEvent.click(screen.getByRole("button", { name: "完成个人账号登录" }));
+    expect(screen.getByTestId("host-page-channels")).toBeTruthy();
+    expect(navigation).toHaveBeenLastCalledWith(null);
+    expect(channelState.current.configure).not.toHaveBeenCalled();
+  });
+
+  test("personal chat directory header goes back to the same substitute editor before the list", async () => {
+    channelState.current.status = makeStatus([makeBot()]);
+    const navigation = vi.fn();
+    render(<LarkChannelSection serverId="server-1" onDetailNavigationChange={navigation} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑用户身份替身" }));
+    fireEvent.click(screen.getByRole("button", { name: "读取个人会话列表" }));
+    expect(navigation).toHaveBeenLastCalledWith({
+      title: "个人会话列表",
+      onBack: expect.any(Function),
+    });
+    expect(screen.queryByText("编辑替身模式")).toBeNull();
+    act(() => navigation.mock.lastCall?.[0].onBack());
+    expect(screen.getByText("正在编辑 个人工作替身")).toBeTruthy();
+    expect(navigation).toHaveBeenLastCalledWith({
+      title: "编辑替身模式",
+      onBack: expect.any(Function),
+    });
+    act(() => navigation.mock.lastCall?.[0].onBack());
+    expect(screen.getByTestId("host-page-channels")).toBeTruthy();
+  });
+
+  test("uses the shared edit page and user task page for personal modes", async () => {
+    channelState.current.status = makeStatus([makeBot()]);
+    const navigation = vi.fn();
+    render(<LarkChannelSection serverId="server-1" onDetailNavigationChange={navigation} />);
+    fireEvent.click(screen.getByRole("button", { name: "编辑用户身份替身" }));
+    expect(screen.getByTestId("host-page-channels-substitute-edit")).toBeTruthy();
+    expect(screen.getByText("正在编辑 个人工作替身")).toBeTruthy();
+    expect(navigation).toHaveBeenLastCalledWith({
+      title: "编辑替身模式",
+      onBack: expect.any(Function),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存替身模式" }));
+    fireEvent.click(screen.getByRole("button", { name: "用户替身任务" }));
+    expect(screen.getByTestId("host-page-channels-user-substitute-tasks")).toBeTruthy();
+    expect(screen.getByText("个人工作替身用户身份任务列表")).toBeTruthy();
+    expect(navigation).toHaveBeenLastCalledWith({
+      title: "替身任务",
+      onBack: expect.any(Function),
+    });
+    act(() => navigation.mock.lastCall?.[0].onBack());
+    expect(screen.getByTestId("host-page-channels")).toBeTruthy();
   });
 
   test("opens the substitute task list as an independent page", async () => {

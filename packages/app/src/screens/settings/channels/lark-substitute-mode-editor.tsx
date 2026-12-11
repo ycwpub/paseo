@@ -361,6 +361,18 @@ async function persistMode(
   await modes.create(input);
 }
 
+function AnswerIdentityField({ visible }: { visible: boolean | undefined }) {
+  if (visible === false) return null;
+  return (
+    <Field
+      label="回答身份"
+      hint="替身用户固定为下方 OAuth 授权用户；群聊和私聊转发群均由机器人在话题中回答。"
+    >
+      <FormTextInput value="机器人身份" editable={false} />
+    </Field>
+  );
+}
+
 export function LarkSubstituteModeEditor({
   serverId,
   bots,
@@ -369,6 +381,7 @@ export function LarkSubstituteModeEditor({
   resolveDirectoryChats,
   mode,
   onSaved,
+  showAnswerIdentity,
 }: {
   serverId: string;
   bots: LarkChannelBotStatus[];
@@ -377,6 +390,7 @@ export function LarkSubstituteModeEditor({
   resolveDirectoryChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   mode?: LarkSubstituteMode | null;
   onSaved: () => void;
+  showAnswerIdentity?: boolean;
 }) {
   const modes = useLarkSubstituteModes(serverId);
   const client = useHostRuntimeClient(serverId);
@@ -597,12 +611,7 @@ export function LarkSubstituteModeEditor({
             onChange={controller.setTaskListScope}
             supported={supportsTaskListScope}
           />
-          <Field
-            label="回答身份"
-            hint="替身用户固定为下方 OAuth 授权用户；群聊和私聊转发群均由机器人在话题中回答。"
-          >
-            <FormTextInput value="机器人身份" editable={false} />
-          </Field>
+          <AnswerIdentityField visible={showAnswerIdentity} />
           <LarkTaskAnswerEvaluationField
             checked={form.answerEvaluationEnabled}
             onToggle={controller.toggleAnswerEvaluation}

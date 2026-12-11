@@ -10,7 +10,12 @@ import {
 import { useProjects } from "@/hooks/use-projects";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { openWecomOnboarding, wecomOnboardingTitle } from "./wecom-onboarding-model";
+import type { WecomOnboardingClient } from "./wecom-onboarding-model";
 import type { LarkChannelDetailNavigation } from "./lark-channel-section";
+
+function labeledEntries(entries: { id: string; label: string }[] = []) {
+  return entries.map((entry) => ({ id: entry.id, label: entry.label }));
+}
 
 export function useWecomOnboarding({
   serverId,
@@ -19,6 +24,7 @@ export function useWecomOnboarding({
   onBack,
   onContinue,
   onDetailNavigationChange,
+  applicationClient,
 }: {
   serverId: string;
   client: DaemonClient;
@@ -26,8 +32,11 @@ export function useWecomOnboarding({
   onBack: () => void;
   onContinue: (applicationId: string) => void;
   onDetailNavigationChange?: (navigation: LarkChannelDetailNavigation | null) => void;
+  applicationClient?: WecomOnboardingClient;
 }) {
-  const [model] = useState(() => openWecomOnboarding({ client, config }));
+  const [model] = useState(() =>
+    openWecomOnboarding({ client: applicationClient ?? client, config }),
+  );
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const runtimeClient = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
@@ -65,9 +74,11 @@ export function useWecomOnboarding({
         .map((entry) => ({
           id: entry.provider,
           label: entry.label ?? entry.provider,
+          modes: (entry.modes ?? []).map((mode) => ({ id: mode.id, label: mode.label })),
           models: (entry.models ?? []).map((modelEntry) => ({
             id: modelEntry.id,
             label: modelEntry.label,
+            thinkingOptions: labeledEntries(modelEntry.thinkingOptions),
           })),
         })),
     });
@@ -133,6 +144,7 @@ export function useWecomLiveStatus(
   serverId: string,
   enabled: boolean,
   expectedBotId?: string | null,
+  managed = false,
 ): { status: WecomChannelStatus | null; error: string | null; message: string } {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
@@ -150,7 +162,13 @@ export function useWecomLiveStatus(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
-        const response = await client.getWecomStatus();
+        const response = managed
+          ? await client.manageWecomChannel({ action: "list" }).then((directory) => ({
+              status:
+                directory.bots.find((bot) => bot.config.botId === expectedBotId)?.status ?? null,
+              error: directory.error,
+            }))
+          : await client.getWecomStatus();
         if (active)
           setResult({
             client,
@@ -176,7 +194,7 @@ export function useWecomLiveStatus(
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [client, connected, enabled, expectedBotId, snapshot?.clientGeneration]);
+  }, [client, connected, enabled, expectedBotId, managed, snapshot?.clientGeneration]);
   if (!connected) return { status: null, error: "主机已断开连接", message: "主机已断开连接" };
   if (
     !enabled ||

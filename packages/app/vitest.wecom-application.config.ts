@@ -6,7 +6,10 @@ export default defineConfig({
   ...appConfig,
   optimizeDeps: {
     ...appConfig.optimizeDeps,
-    entries: ["src/screens/settings/channels/wecom-onboarding.browser.test.tsx"],
+    entries: [
+      "src/screens/settings/channels/wecom-onboarding.browser.test.tsx",
+      "src/screens/settings/channels/wecom-management.browser.test.tsx",
+    ],
     include: [
       ...(appConfig.optimizeDeps?.include ?? []).filter(
         (entry) => entry !== "expo-router/react-navigation",
@@ -23,7 +26,10 @@ export default defineConfig({
     projects: undefined,
     setupFiles: [],
     globalSetup: [],
-    include: ["src/screens/settings/channels/wecom-onboarding.browser.test.tsx"],
+    include: [
+      "src/screens/settings/channels/wecom-onboarding.browser.test.tsx",
+      "src/screens/settings/channels/wecom-management.browser.test.tsx",
+    ],
     exclude: [],
     browser: {
       enabled: true,

@@ -19,6 +19,7 @@ import {
   type LarkChannelDetailNavigation,
 } from "./channels/lark-channel-section";
 import { WecomChannelSection } from "./channels/wecom-channel-section";
+import { ChannelTabs, type ChannelTab } from "./channels/channel-tabs";
 import { useMiniappContacts } from "@/data/use-miniapp-contacts";
 import {
   MiniappContactDirectoryEntry,
@@ -300,6 +301,7 @@ function HostChannelsContent({
 }) {
   const [larkNavigation, setLarkNavigation] = useState<LarkChannelDetailNavigation | null>(null);
   const [wecomNavigation, setWecomNavigation] = useState<LarkChannelDetailNavigation | null>(null);
+  const [tab, setTab] = useState<ChannelTab>("lark");
   const miniappContacts = useMiniappContacts(serverId);
   const [miniappScope, setMiniappScope] = useState<string | null>(null);
   const miniappOpen = miniappScope === miniappContacts.scopeKey;
@@ -317,8 +319,8 @@ function HostChannelsContent({
   }, [miniappContacts.scopeKey]);
   const navigation = useMemo(() => {
     if (miniappOpen) return { title: "小程序联系人", onBack: closeMiniapp };
-    return wecomNavigation ?? larkNavigation;
-  }, [closeMiniapp, larkNavigation, miniappOpen, wecomNavigation]);
+    return tab === "wecom" ? wecomNavigation : larkNavigation;
+  }, [closeMiniapp, larkNavigation, miniappOpen, tab, wecomNavigation]);
   useEffect(() => {
     onDetailNavigationChange?.(navigation);
     return () => onDetailNavigationChange?.(null);
@@ -326,21 +328,23 @@ function HostChannelsContent({
   if (miniappOpen) return <MiniappContactDirectoryPage contacts={miniappContacts} />;
   return (
     <>
-      {!wecomNavigation && (
+      {!navigation && <ChannelTabs value={tab} onChange={setTab} />}
+      <View style={tab === "lark" ? undefined : styles.hidden}>
         <LarkChannelSection
           serverId={serverId}
           onDetailNavigationChange={setLarkNavigation}
           directoryEntry={directoryEntry}
         />
-      )}
-      {!larkNavigation && (
+      </View>
+      <View style={tab === "wecom" ? undefined : styles.hidden}>
         <WecomChannelSection serverId={serverId} onDetailNavigationChange={setWecomNavigation} />
-      )}
+      </View>
     </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  hidden: { display: "none" },
   emptyCard: {
     padding: theme.spacing[4],
     alignItems: "center",

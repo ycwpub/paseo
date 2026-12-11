@@ -54,6 +54,7 @@ export class WecomRuntime {
   private initialization?: Promise<void>;
   private writes: Promise<void> = Promise.resolve();
   private readonly active = new Set<Promise<void>>();
+  private readonly queues = new Map<string, Promise<void>>();
   constructor(
     private readonly options: {
       paseoHome: string;
@@ -63,6 +64,8 @@ export class WecomRuntime {
       isCurrent: (transport: WecomTransport) => boolean;
       permissionTimeoutMs?: number;
       onDeliveryError?: (code: string) => void;
+      onAgent?: (message: WecomMessage, agentId: string) => Promise<void>;
+      onFailure?: (message: WecomMessage, error: unknown) => Promise<void>;
     },
   ) {
     this.file = path.join(options.paseoHome, "channels", "wecom", "runtime.json");
@@ -138,7 +141,28 @@ export class WecomRuntime {
     }
   }
   message(message: WecomMessage, transport: WecomTransport): Promise<void> {
-    return this.track(this.handleMessage(message, transport));
+    if (!this.authorized(message, transport))
+      return this.track(
+        this.reply(transport, message.requestId, "WeCom access denied.").then(() => undefined),
+      );
+    const chat = JSON.stringify([message.botId, message.chatType, message.conversationId]);
+    const previous = this.queues.get(chat);
+    if (!previous && this.queues.size >= 100)
+      return this.track(
+        this.reply(transport, message.requestId, "WeCom conversation limit reached.").then(
+          () => undefined,
+        ),
+      );
+    const work = (previous ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => this.handleMessage(message, transport));
+    this.queues.set(chat, work);
+    void work
+      .finally(() => {
+        if (this.queues.get(chat) === work) this.queues.delete(chat);
+      })
+      .catch(() => {});
+    return this.track(work);
   }
   private track(work: Promise<void>): Promise<void> {
     this.active.add(work);
@@ -161,12 +185,6 @@ export class WecomRuntime {
     }
     this.state.messages[id] = { at: now, state: "claimed" };
     const lane = key(message);
-    if (this.lanes.has(lane) || this.lanes.size >= 100) {
-      this.state.messages[id]!.state = "rejected";
-      await this.save();
-      await this.reply(transport, message.requestId, "WeCom conversation is busy.");
-      return;
-    }
     const abort = new AbortController();
     this.lanes.set(lane, abort);
     let final: string | undefined;
@@ -187,6 +205,8 @@ export class WecomRuntime {
           projectId: config.projectId,
           provider: config.provider,
           model: config.model,
+          modeId: config.modeId,
+          thinkingOptionId: config.thinkingOptionId,
           cwd: config.cwd,
         };
         this.assert(message, transport, abort.signal);
@@ -200,6 +220,7 @@ export class WecomRuntime {
       }
       this.assert(message, transport, abort.signal);
       this.state.messages[id]!.state = "running";
+      await this.options.onAgent?.(message, agentId);
       await this.save();
       this.assert(message, transport, abort.signal);
       const activeAgent = agentId;
@@ -280,7 +301,8 @@ export class WecomRuntime {
         this.state.messages[id]!.state = "uncertain";
         await this.save();
       }
-    } catch {
+    } catch (error) {
+      await this.options.onFailure?.(message, error);
       this.state.messages[id]!.state = "uncertain";
       await this.save();
       if (this.authorized(message, transport) && !abort.signal.aborted) {
@@ -360,6 +382,11 @@ export class WecomRuntime {
     this.livePermissions.clear();
     for (const timer of this.permissionTimers.values()) clearTimeout(timer);
     this.permissionTimers.clear();
+  }
+  invalidateBindings(): void {
+    this.abortTurns();
+    this.state.bindings = {};
+    void this.save().catch(() => {});
   }
   stop(): void {
     this.stopped = true;

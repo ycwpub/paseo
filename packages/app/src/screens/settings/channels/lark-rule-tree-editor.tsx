@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ChevronDown, ChevronRight } from "lucide-react-native";
@@ -35,6 +35,10 @@ const SCOPE_OPTIONS: SelectFieldOption<"conversation" | "user">[] = [
   { id: "conversation", value: "conversation", label: "会话" },
   { id: "user", value: "user", label: "用户/机器人" },
 ];
+const ALL_SCOPE_OPTIONS: SelectFieldOption<"conversation" | "user" | "message">[] = [
+  ...SCOPE_OPTIONS,
+  { id: "message", value: "message", label: "消息" },
+];
 const EMPTY_USERS: LarkDirectoryUser[] = [];
 const EMPTY_CHATS: LarkDirectoryChat[] = [];
 const resolveNoUsers = async (): Promise<LarkDirectoryUser[]> => [];
@@ -64,7 +68,7 @@ function conditionSummary(node: LarkRuleTree): string {
 }
 
 interface EditorContext {
-  stage: "audience" | "message";
+  stage: "audience" | "message" | "all";
   appId?: string;
   users?: readonly LarkDirectoryUser[];
   chats?: readonly LarkDirectoryChat[];
@@ -73,6 +77,11 @@ interface EditorContext {
   disabled?: boolean;
   groupOnly?: boolean;
   inputSupported?: boolean;
+  renderLeaf?: (
+    node: Extract<LarkRuleTree, { type: "leaf" }>,
+    onChange: (node: LarkRuleTree) => void,
+    disabled: boolean,
+  ) => ReactNode;
 }
 
 function AddCondition({
@@ -124,7 +133,7 @@ function LeafFields({
   onChange: (node: LarkRuleTree) => void;
 }) {
   const changeScope = useCallback(
-    (scope: "conversation" | "user") => {
+    (scope: "conversation" | "user" | "message") => {
       const next = createLarkRuleTreeNode("leaf", scope);
       onChange({ ...next, id: node.id });
     },
@@ -148,13 +157,13 @@ function LeafFields({
   );
   return (
     <View style={styles.section}>
-      {context.stage === "audience" && node.scope !== "message" ? (
+      {context.stage === "all" || (context.stage === "audience" && node.scope !== "message") ? (
         <SelectField
           field={false}
           label="条件范围"
           value={node.scope}
-          selectedDisplay={optionDisplay(SCOPE_OPTIONS, node.scope)}
-          options={SCOPE_OPTIONS}
+          selectedDisplay={optionDisplay(ALL_SCOPE_OPTIONS, node.scope)}
+          options={context.stage === "all" ? ALL_SCOPE_OPTIONS : SCOPE_OPTIONS}
           onChange={changeScope}
           disabled={context.disabled}
           placeholder="选择条件范围"
@@ -302,7 +311,7 @@ function Condition({
         testID={`lark-rule-body-${node.id}`}
       >
         {node.type === "leaf" ? (
-          <LeafFields node={node} context={context} onChange={onChange} />
+          <TreeLeaf node={node} context={context} onChange={onChange} />
         ) : (
           <>
             <Text style={settingsStyles.rowHint}>
@@ -333,6 +342,16 @@ function Condition({
       </View>
     </View>
   );
+}
+
+function TreeLeaf(props: {
+  node: Extract<LarkRuleTree, { type: "leaf" }>;
+  context: EditorContext;
+  onChange: (node: LarkRuleTree) => void;
+}) {
+  if (props.context.renderLeaf)
+    return props.context.renderLeaf(props.node, props.onChange, props.context.disabled === true);
+  return <LeafFields {...props} />;
 }
 
 export function LarkRuleTreeCompatibilityHint({ supported }: { supported: boolean }) {

@@ -53,6 +53,8 @@ export function createWecomPaseoExecution(host: ExecutionHost): WecomExecutionPo
       provider,
       cwd,
       ...(input.model ? { model: input.model } : {}),
+      ...(input.modeId ? { modeId: input.modeId } : {}),
+      ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
     });
     if (issues.length) throw new Error("wecom_execution_configuration_invalid");
     return { ...input, provider, cwd };
@@ -68,7 +70,11 @@ export function createWecomPaseoExecution(host: ExecutionHost): WecomExecutionPo
         title: options.name || "企业微信会话",
         cwd: options.cwd,
         projectId: options.projectId,
-        config: options.model ? { model: options.model } : undefined,
+        config: {
+          ...(options.model ? { model: options.model } : {}),
+          ...(options.modeId ? { modeId: options.modeId } : {}),
+          ...(options.thinkingOptionId ? { thinkingOptionId: options.thinkingOptionId } : {}),
+        },
         notifyOnFinish: false,
         background: false,
         labels: {

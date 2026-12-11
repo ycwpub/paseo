@@ -3,6 +3,8 @@ import type pino from "pino";
 import { WecomChannelStore } from "./wecom-channel-store.js";
 import type { WecomChannelService } from "./wecom-channel-service.js";
 import { WecomOnboardingSession } from "./wecom-onboarding-session.js";
+import type { WecomChannelManagement } from "./wecom-management.js";
+import { WecomTaskPermissionError } from "./wecom-automation-errors.js";
 
 export type WecomChannelSessionRequest = Extract<
   SessionInboundMessage,
@@ -37,12 +39,15 @@ export class WecomChannelSession {
   private readonly service: WecomChannelService | null;
   private readonly onboarding: WecomOnboardingSession | null;
   private readonly canManage: (type?: WecomChannelSessionRequest["type"]) => boolean;
+  private readonly management: WecomChannelManagement | null;
+  private readonly actor: string;
 
   constructor(options: {
     host: WecomChannelSessionHost;
     store: WecomChannelStore;
     logger: pino.Logger;
     service?: WecomChannelService | null;
+    management?: WecomChannelManagement | null;
     actor?: string;
     canManage?: (type?: WecomChannelSessionRequest["type"]) => boolean;
   }) {
@@ -51,6 +56,8 @@ export class WecomChannelSession {
     this.logger = options.logger.child({ module: "wecom-channel-session" });
     this.service = options.service ?? null;
     this.canManage = options.canManage ?? (() => false);
+    this.management = options.management ?? null;
+    this.actor = options.actor ?? "";
     this.onboarding = this.service
       ? new WecomOnboardingSession({
           service: this.service,
@@ -62,6 +69,7 @@ export class WecomChannelSession {
   }
 
   handleRequest(message: WecomChannelSessionRequest): undefined | Promise<void> {
+    if (message.type === "channel.wecom.manage.request") return this.handleManage(message);
     if (
       message.type !== "channel.wecom.get_config.request" &&
       message.type !== "channel.wecom.set_config.request"
@@ -88,8 +96,10 @@ export class WecomChannelSession {
               return;
             }
             const { type: _type, requestId: _requestId, ...input } = message;
-            return this.service
-              .configure(input, canManage)
+            const configuring = this.management
+              ? this.management.configureLegacy(input, canManage)
+              : this.service.configure(input, canManage);
+            return configuring
               .then((config) => {
                 if (!canManage()) throw new Error("wecom_management_required");
                 return this.emitResponse({
@@ -118,6 +128,40 @@ export class WecomChannelSession {
     } catch (error) {
       this.logger.warn({ err: error, requestType: message.type }, "WeCom channel RPC failed");
       this.emitErrorResponse(message, getErrorMessage(error));
+    }
+  }
+
+  private async handleManage(
+    message: Extract<WecomChannelSessionRequest, { type: "channel.wecom.manage.request" }>,
+  ): Promise<void> {
+    try {
+      const authority = () => this.canManage(message.type);
+      if (!authority()) throw new Error("wecom_management_required");
+      if (!this.management) throw new Error("wecom_management_unavailable");
+      const payload = await this.management.manage(message.operation, this.actor, authority);
+      if (!authority()) throw new Error("wecom_management_required");
+      this.host.emit({
+        type: "channel.wecom.manage.response",
+        payload: { ...payload, requestId: message.requestId },
+      });
+    } catch (error) {
+      // Arbitrary upstream errors can contain credentials. Only local error codes cross the wire.
+      const reason =
+        error instanceof WecomTaskPermissionError ||
+        (error instanceof Error && /^wecom_[a-z0-9_]+(?::[a-z0-9_]+)?$/.test(error.message))
+          ? error.message
+          : "wecom_management_failed";
+      this.host.emit({
+        type: "channel.wecom.manage.response",
+        payload: {
+          requestId: message.requestId,
+          error: reason,
+          bots: [],
+          tasks: [],
+          logs: [],
+          application: null,
+        },
+      });
     }
   }
 

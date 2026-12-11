@@ -47,7 +47,8 @@ vi.mock("react-native-svg", async (importOriginal) => ({
 }));
 vi.mock("@/runtime/host-features", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/runtime/host-features")>()),
-  useHostFeature: (_id: string, feature: string) => feature === "wecomChannel" || state.capable,
+  useHostFeature: (_id: string, feature: string) =>
+    feature === "wecomChannel" || (feature === "wecomBotApplication" && state.capable),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => ({ subscribeAll: () => () => {}, getSnapshot: () => null }),

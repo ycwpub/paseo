@@ -17,6 +17,8 @@ const ExecutionFieldsSchema = z.object({
   projectId: z.string().max(200).optional(),
   provider: z.string().max(200).optional(),
   model: z.string().max(200).optional(),
+  modeId: z.string().max(200).optional(),
+  thinkingOptionId: z.string().max(200).optional(),
   cwd: z.string().max(4096).optional(),
   ownerUserId: WecomUserIdSchema.optional(),
   allowedUsers: z.array(WecomUserIdSchema).max(100).optional(),
@@ -51,6 +53,17 @@ export interface ConfigureWecomChannelInput extends z.infer<typeof ExecutionFiel
   botId?: string;
   secret?: string;
   enabled?: boolean;
+}
+
+export function normalizeWecomConfigurationUpdate(
+  input: ConfigureWecomChannelInput,
+  current: WecomChannelPublicConfig | null,
+): ConfigureWecomChannelInput {
+  return input.projectId !== undefined &&
+    input.projectId !== current?.projectId &&
+    input.cwd === undefined
+    ? { ...input, cwd: undefined }
+    : input;
 }
 
 function createDefaultPayload(): WecomChannelStorePayload {
@@ -112,7 +125,9 @@ export class WecomChannelStore {
     const botId = trimToNull(input.botId) ?? this.payload.config.botId;
     const changed = Boolean(this.payload.config.botId && botId !== this.payload.config.botId);
     if (changed && !trimToNull(input.secret)) throw new Error("wecom_new_secret_required");
-    const fields = ExecutionFieldsSchema.parse(input);
+    const fields = ExecutionFieldsSchema.parse(
+      normalizeWecomConfigurationUpdate(input, this.getConfig()),
+    );
     const config: StoredWecomChannelConfig = {
       ...this.payload.config,
       ...fields,
@@ -136,6 +151,10 @@ export class WecomChannelStore {
   getSecret(): string | null {
     this.ensureLoaded();
     return this.payload.config.secret;
+  }
+
+  clear(): void {
+    this.replaceAndPersist(createDefaultPayload());
   }
 
   private ensureLoaded(): void {

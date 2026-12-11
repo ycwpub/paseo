@@ -22,6 +22,12 @@ WeCom RPC/client 和 `settings/channels/wecom-onboarding-*`。
 使用说明见 [企业微信一键申请](product-extensions/wecom-onboarding.md)。
 真实平台扫码与卡片验收单列，不以本地测试替代。
 
+2026-12-11 企业微信渠道对齐：飞书 / 微信独立 tab；微信提供多机器人列表、
+一键申请、编辑、启停及本地删除；编辑 Project、Provider、模型、权限和智能等级。
+替身及群处理使用实际回调、树状规则与独立任务账本，遵循原生 Agent 权限。
+`wecomChannelManagement` 门控新增管理 RPC，旧单机器人配置兼容读取。
+平台能力与使用说明见[企业微信一键申请](product-extensions/wecom-onboarding.md)。
+
 2026-12-11：替身与群消息处理黑白名单新增或/且/叶子规则树，旧配置兼容读取，
 新配置树状保存；共用编辑器、嵌套求值、黑名单优先和扫描范围共同接线。
 详见[黑白名单树](product-extensions/lark-rule-trees.md)。

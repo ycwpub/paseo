@@ -410,7 +410,7 @@ it("rejects unauthorized messages without Agent creation and rechecks revoked al
   expect(h.execution.run).not.toHaveBeenCalled();
 });
 
-it("serializes first lane creation, rejects busy rather than double-creating, and aborts owned turn on stop", async () => {
+it("serializes first lane creation without double-creating and aborts owned turn on stop", async () => {
   const h = await harness();
   await h.pair();
   const create = deferred<string>();
@@ -429,6 +429,7 @@ it("serializes first lane creation, rejects busy rather than double-creating, an
   await h.service.stop();
   expect(signal.aborted).toBe(true);
   turn.resolve("late");
+  expect(h.execution.run).toHaveBeenCalledOnce();
   expect(h.frames.some((frame) => frame.body?.stream?.content === "late")).toBe(false);
 });
 
@@ -1042,7 +1043,7 @@ it("async storage: live authority is checked after staging the config intent bef
   );
 });
 
-it("async storage: reserves a lane and dedupes messages while the first durable claim is pending", async () => {
+it("async storage: queues a lane and dedupes messages while the first durable claim is pending", async () => {
   const h = await harness();
   await h.pair();
   const pause = pauseWrite(
@@ -1053,17 +1054,18 @@ it("async storage: reserves a lane and dedupes messages while the first durable 
   h.send("first", {}, "paused-first");
   await pause.entered;
   h.send("duplicate", {}, "paused-first");
-  h.send("busy", {}, "paused-second");
+  h.send("second", {}, "paused-second");
   expect(h.execution.create).not.toHaveBeenCalled();
   pause.resume();
-  await vi.waitFor(() =>
-    expect(
-      h.frames.some((frame) => frame.body?.stream?.content === "WeCom conversation is busy."),
-    ).toBe(true),
-  );
   await vi.waitFor(() => expect(h.execution.run).toHaveBeenCalledOnce());
   expect(h.execution.create).toHaveBeenCalledOnce();
   turn.resolve("done");
+  await vi.waitFor(() => expect(h.execution.run).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(h.execution.run).mock.calls.map((call) => call[1])).toEqual(["first", "second"]);
+  expect(h.execution.create).toHaveBeenCalledOnce();
+  expect(
+    h.frames.some((frame) => frame.body?.stream?.content === "WeCom conversation is busy."),
+  ).toBe(false);
 });
 
 it("async storage: consumes permission decisions before responding and rechecks revocation after persistence", async () => {

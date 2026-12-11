@@ -33,6 +33,7 @@ export const FEATURE_INBOUND_PERMISSION = {
   "memory.merge_sync_snapshot.request": "daemon.manage",
   "channel.lark.get_status.request": "daemon.read",
   "channel.wecom.apply_bot.request": "daemon.manage",
+  "channel.wecom.manage.request": "daemon.manage",
   "channel.wecom.get_bot_application.request": "daemon.manage",
   "channel.wecom.cancel_bot_application.request": "daemon.manage",
   "channel.wecom.retry_bot_application.request": "daemon.manage",

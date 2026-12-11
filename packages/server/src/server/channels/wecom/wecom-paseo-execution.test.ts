@@ -45,6 +45,30 @@ function fixture(paseoHome = "/tmp/wecom-test-home") {
 }
 
 describe("企业微信 Paseo 执行适配", () => {
+  it("validates and forwards mode/thinking without unattended execution", async () => {
+    const context = fixture();
+    const options = await context.execution.validate({
+      cwd: "/tmp",
+      provider: "codex",
+      modeId: "ask",
+      thinkingOptionId: "high",
+    });
+    expect(context.validateAgentConfiguration).toHaveBeenCalledWith(
+      expect.objectContaining({ modeId: "ask", thinkingOptionId: "high" }),
+    );
+    await context.execution.create(options, {
+      botId: "bot",
+      userId: "user",
+      conversationId: "chat",
+      chatType: "single",
+    });
+    expect(context.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        background: false,
+        config: expect.objectContaining({ modeId: "ask", thinkingOptionId: "high" }),
+      }),
+    );
+  });
   it("逻辑 Project 使用主机托管目录，拒绝客户端传入其他目录", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "wecom-logical-project-"));
     try {

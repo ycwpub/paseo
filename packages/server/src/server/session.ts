@@ -295,6 +295,7 @@ import {
 } from "./channels/wecom/wecom-channel-session.js";
 import type { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
 import type { WecomChannelService } from "./channels/wecom/wecom-channel-service.js";
+import type { WecomChannelManagement } from "./channels/wecom/wecom-management.js";
 import { wecomManagementAuthority } from "./channels/wecom/wecom-onboarding-session.js";
 import type { MiniappContactStore } from "./channels/miniapp/miniapp-contact-store.js";
 import {
@@ -800,6 +801,7 @@ export interface SessionOptions {
   larkChannelService?: LarkChannelService | null;
   wecomChannelStore?: WecomChannelStore | null;
   wecomChannelService?: WecomChannelService | null;
+  wecomChannelManagement?: WecomChannelManagement | null;
   miniappContactStore?: MiniappContactStore | null;
   assistantStore?: AssistantStore | null;
   memoryService?: PaseoMemoryService | null;
@@ -1685,6 +1687,7 @@ export class Session {
           },
           store: wecomChannelStore,
           service: options.wecomChannelService,
+          management: options.wecomChannelManagement,
           actor: options.sourceId ?? this.clientId,
           canManage: wecomManagementAuthority(this.authorization, () => !this.isCleanedUp),
           logger: this.sessionLogger,

@@ -218,6 +218,10 @@ import {
   WecomOnboardingOutboundSchemas,
 } from "./channel/wecom/wecom-rpc-schemas.js";
 import {
+  WecomChannelManageRequestSchema,
+  WecomChannelManageResponseSchema,
+} from "./channel/wecom/wecom-management-schemas.js";
+import {
   LarkSubstituteTaskDeleteRequestSchema,
   LarkSubstituteTaskDeleteResponseSchema,
   LarkSubstituteTaskListRequestSchema,
@@ -464,6 +468,7 @@ export const ExtensionSessionInboundSchemas = [
   WecomChannelSetConfigRequestSchema,
   ...MiniappDirectoryRequestSchemas,
   ...WecomOnboardingInboundSchemas,
+  WecomChannelManageRequestSchema,
   LarkSubstituteTaskListRequestSchema,
   LarkSubstituteTaskScanRequestSchema,
   LarkSubstituteTaskPauseRequestSchema,
@@ -629,6 +634,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   typeof WecomChannelSetConfigResponseSchema,
   ...typeof MiniappDirectoryResponseSchemas,
   ...typeof WecomOnboardingOutboundSchemas,
+  typeof WecomChannelManageResponseSchema,
   typeof LarkSubstituteTaskListResponseSchema,
   typeof LarkSubstituteTaskScanResponseSchema,
   typeof LarkSubstituteTaskPauseResponseSchema,
@@ -795,6 +801,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   WecomChannelSetConfigResponseSchema,
   ...MiniappDirectoryResponseSchemas,
   ...WecomOnboardingOutboundSchemas,
+  WecomChannelManageResponseSchema,
   LarkSubstituteTaskListResponseSchema,
   LarkSubstituteTaskScanResponseSchema,
   LarkSubstituteTaskPauseResponseSchema,

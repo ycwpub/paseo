@@ -6,7 +6,10 @@ import type {
   LarkLanePolicy,
   SessionOutboundMessage,
   WecomApplicationOptions,
+  WecomManagementOperation,
+  WecomManagementSnapshot,
 } from "@getpaseo/protocol/messages";
+import { WecomManagementRpcClient } from "./wecom-management-rpc-client.js";
 import type { UsageQuery, MonthlyBudget } from "@getpaseo/protocol/usage/usage-messages";
 import type {
   RunLivenessConfig,
@@ -127,6 +130,7 @@ export class DaemonClient extends DaemonClientCore {
   private readonly queuedInputRpc: QueuedInputRpcClient;
   private readonly externalSessionRpc: ExternalSessionRpcClient;
   private readonly wecomOnboardingRpc: WecomOnboardingRpcClient;
+  private readonly wecomManagementRpc: WecomManagementRpcClient;
 
   constructor(config: DaemonClientConfig) {
     super({
@@ -168,6 +172,11 @@ export class DaemonClient extends DaemonClientCore {
       () => this.getLastServerInfoMessage()?.features?.wecomBotApplication === true,
       (handler) => this.subscribeRawMessages(handler),
     );
+    this.wecomManagementRpc = new WecomManagementRpcClient(
+      (params) => this.sendCorrelatedSessionRequest(params),
+      () => this.getLastServerInfoMessage()?.features?.wecomChannelManagement === true,
+      (handler) => this.subscribeRawMessages(handler),
+    );
   }
 
   applyWecomBot(
@@ -189,6 +198,15 @@ export class DaemonClient extends DaemonClientCore {
   }
   getWecomStatus(options?: WecomStatusRequestOptions) {
     return this.wecomOnboardingRpc.status(options);
+  }
+
+  manageWecomChannel(
+    operation: WecomManagementOperation,
+    onLateApplication?: (
+      application: import("@getpaseo/protocol/messages").WecomBotApplication,
+    ) => void,
+  ): Promise<WecomManagementSnapshot> {
+    return this.wecomManagementRpc.manage(operation, onLateApplication);
   }
 
   supportsRunLiveness(): boolean {

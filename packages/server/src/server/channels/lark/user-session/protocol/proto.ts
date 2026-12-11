@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { gunzipSync, inflateSync } from "node:zlib";
 import protobuf from "protobufjs";
+import { parseLarkInteractiveCardText } from "../../lark-interactive-card-text.js";
 import { generateRequestCid, generateRequestId } from "./ids.js";
 
 const schema = await readFile(new URL("./lark.proto", import.meta.url), "utf8");
@@ -973,8 +974,25 @@ const extractRichText = (rich: Record<string, unknown> | undefined): string => {
   return output.trim();
 };
 
+function decodeCardContent(content: Buffer): string {
+  if (content.length > 256 * 1024) return "";
+  try {
+    const json = content.toString("utf8").trim();
+    if (json.startsWith("{")) return parseLarkInteractiveCardText(json, "body");
+    const card = decodeObject<{ richText?: Record<string, unknown> }>(
+      "messages.CardContent",
+      content,
+    );
+    return extractRichText(card.richText);
+  } catch {
+    // A malformed card must not stop a message batch or become a trigger placeholder.
+    return "";
+  }
+}
+
 export const decodeMessageContent = (messageType: number, content: Buffer): string => {
   if (!content.length) return "";
+  if (messageType === 14) return decodeCardContent(content);
   try {
     if (messageType === 4) {
       const text = decodeObject<{ text?: string; richText?: Record<string, unknown> }>(
@@ -996,7 +1014,6 @@ export const decodeMessageContent = (messageType: number, content: Buffer): stri
     if (messageType === 3) return "[文件]";
     if (messageType === 7) return "[语音]";
     if (messageType === 10) return "[表情包]";
-    if (messageType === 14) return "[卡片]";
     if (messageType === 11) return "[合并转发]";
     if (messageType === 15) return "[视频]";
     if (messageType === 6) return "[系统消息]";

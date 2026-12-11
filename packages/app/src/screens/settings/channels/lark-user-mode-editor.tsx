@@ -226,7 +226,7 @@ export function LarkUserModeEditor({
         "触发前缀",
         form.triggerPrefix,
         (v) => patch("triggerPrefix", v),
-        "只处理以此前缀开始的文本消息。",
+        "只处理以此前缀开始的文本、富文本和卡片正文。",
       )}
       {select(
         "监听范围",

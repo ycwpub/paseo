@@ -192,6 +192,8 @@ message messages {
   }
   message TextContent { string text = 1; entities.RichText richText = 3; }
   message PostContent { string title = 1; string text = 2; entities.RichText richText = 6; }
+  // Personal gateway cards expose their rendered body as RichText in field 2.
+  message CardContent { entities.RichText richText = 2; }
   message PutMessageRequest {
     entities.Message.Type type = 1;
     Content content = 2;

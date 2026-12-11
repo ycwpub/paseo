@@ -32,7 +32,7 @@ export function personalEvent(task: LarkUserTask): NormalizedLarkMessageEvent {
     messageId: m.messageId,
     chatId: m.chatId,
     chatType: m.chatType === "private" ? "p2p" : "group",
-    messageType: "text",
+    messageType: m.raw.type === 14 ? "interactive" : "text",
     openId: m.senderId,
     senderType: m.raw.fromType === 2 ? "app" : "user",
     unionId: null,
@@ -208,7 +208,7 @@ export class LarkUserRuntime {
     )
       return false;
     if (
-      ![2, 4].includes(input.type) ||
+      ![2, 4, 14].includes(input.type) ||
       input.raw.status === 2 ||
       input.fromId === account.userId ||
       this.store.isEcho(accountId, input.messageId, input.cid)

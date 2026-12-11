@@ -44,6 +44,8 @@ import {
   type LarkIncomingMessage,
 } from "./proto.js";
 import { getRegion } from "./region.js";
+import { LarkThreadBackfill } from "./thread-backfill.js";
+import { LarkCardBackfill } from "./card-backfill.js";
 
 type Fetch = typeof globalThis.fetch;
 
@@ -135,8 +137,17 @@ export interface LarkProtocolClientLike {
   lookup?(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
   listChats?(range?: LarkChatRange): Promise<LarkAvailableChat[]>;
-  syncRecent?(sinceMs: number, options?: { backfill?: boolean }): Promise<number>;
+  syncRecent?(
+    sinceMs: number,
+    options?: { backfill?: boolean; chatIds?: string[] },
+  ): Promise<number>;
   history?(chatId: string, beforePosition: number, limit: number): Promise<LarkIncomingMessage[]>;
+  threadHistory?(
+    chatId: string,
+    threadId: string,
+    beforePosition: number,
+    limit: number,
+  ): Promise<LarkIncomingMessage[]>;
 }
 
 export class LarkProtocolError extends Error {
@@ -201,6 +212,18 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private running = false;
   private retryDelay = 2_000;
   private lastStatus?: string;
+  private readonly threadBackfill = new LarkThreadBackfill(
+    (command, payload) => this.gatewayRequest(command, payload),
+    () => {
+      throw new LarkProtocolError("LARK_BACKFILL_GAP", "话题补拉返回空页，将从原游标重试");
+    },
+  );
+  private readonly cardBackfill = new LarkCardBackfill(
+    (command, payload) => this.gatewayRequest(command, payload),
+    () => {
+      throw new LarkProtocolError("LARK_BACKFILL_GAP", "卡片正文读取失败，将从原游标重试");
+    },
+  );
 
   constructor(input: { credentials: LarkAvatarCredentials; fetcher?: Fetch }) {
     this.credentials = input.credentials;
@@ -379,7 +402,9 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     const cmd = Number(packet.cmd ?? 0);
     try {
       if (cmd === CMD_PUSH_MESSAGES) {
-        for (const message of decodePushMessages(packet.payload ?? Buffer.alloc(0))) {
+        const messages = decodePushMessages(packet.payload ?? Buffer.alloc(0));
+        await this.cardBackfill.enrich(messages);
+        for (const message of messages) {
           await this.handlers?.onMessage(message);
         }
       } else if (cmd === CMD_PUSH_SID) {
@@ -403,6 +428,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     const messages = [...batch.messages, ...pulled]
       .filter((message) => message.fromId)
       .sort((left, right) => left.position - right.position);
+    await this.cardBackfill.enrich(messages);
     for (const message of messages) await this.handlers?.onMessage(message);
   }
 
@@ -410,7 +436,9 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     const payload = await this.gatewayRequest(CMD_PULL_SIDS, encodePullSidsRequest(sids));
     for (const packet of decodePullSidsResponse(payload)) {
       if (Number(packet.cmd ?? 0) !== CMD_PUSH_MESSAGES || !packet.payload?.length) continue;
-      for (const message of decodePushMessages(packet.payload)) {
+      const messages = decodePushMessages(packet.payload);
+      await this.cardBackfill.enrich(messages);
+      for (const message of messages) {
         await this.handlers?.onMessage(message);
       }
     }
@@ -428,7 +456,9 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   async messagesByIds(messageIds: string[]): Promise<LarkIncomingMessage[]> {
     const ids = messageIds.map((id) => id.trim()).filter(Boolean);
     if (!ids.length) return [];
-    return this.pullMessagesByIds(ids);
+    const messages = await this.pullMessagesByIds(ids);
+    await this.cardBackfill.enrich(messages);
+    return messages;
   }
 
   async lookup(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup> {
@@ -450,55 +480,36 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     };
   }
 
-  async syncRecent(sinceMs: number, options: { backfill?: boolean } = {}): Promise<number> {
-    const cardsPayload = await this.gatewayRequest(CMD_PULL_FEED, encodePullFeedCardsRequest());
-    const chatIds = [
-      ...new Set(
-        decodeFeedCardsResponse(cardsPayload)
-          .filter(
-            (card) =>
-              card.type === 1 &&
-              card.id &&
-              (!sinceMs || !card.updateTime || toMillis(card.updateTime) >= sinceMs),
-          )
-          .map((card) => card.id),
-      ),
+  async syncRecent(
+    sinceMs: number,
+    options: { backfill?: boolean; chatIds?: string[] } = {},
+  ): Promise<number> {
+    const cardsPayload = options.chatIds
+      ? undefined
+      : await this.gatewayRequest(CMD_PULL_FEED, encodePullFeedCardsRequest());
+    const cards = cardsPayload ? decodeFeedCardsResponse(cardsPayload) : [];
+    const updated = new Map(cards.map((card) => [card.id, toMillis(card.updateTime)]));
+    const chatIds = options.chatIds ?? [
+      ...new Set(cards.filter((card) => card.type === 1 && card.id).map((card) => card.id)),
     ];
     if (!chatIds.length) return 0;
 
     const chatsPayload = await this.gatewayRequest(CMD_PULL_CHATS, encodePullChatsRequest(chatIds));
-    const chats = decodeChatsResponse(chatsPayload).filter((chat) => chat.lastMessagePosition > 0);
+    const chats = decodeChatsResponse(chatsPayload).filter(
+      (chat) => chat.lastMessagePosition > 0 || (chat.lastThreadPosition ?? 0) > 0,
+    );
     let delivered = 0;
     for (const chat of chats) {
-      const pending: LarkIncomingMessage[] = [];
-      // Page to the overlap boundary; a busy chat cannot silently lose messages.
-      for (let end = chat.lastMessagePosition; end > 0; ) {
-        const start = Math.max(1, end - 99);
-        const positions = Array.from({ length: end - start + 1 }, (_, index) => start + index);
-        const payload = await this.gatewayRequest(
-          CMD_PULL_MESSAGES_BY_POSITIONS,
-          encodePullMessagesByPositionsRequest(chat.id, positions),
-        );
-        const messages = decodePullMessagesByPositionsResponse(payload).sort(
-          (a, b) => a.position - b.position,
-        );
-        if (!messages.length)
-          throw new LarkProtocolError("LARK_BACKFILL_GAP", "补拉返回空页，将从原游标重试");
-        for (const message of messages) {
-          const createdAt = toMillis(message.createTime);
-          if (sinceMs > 0 && createdAt > 0 && createdAt < sinceMs) continue;
-          pending.push(message);
-        }
-        if (
-          sinceMs > 0 &&
-          messages.some(
-            (message) => toMillis(message.createTime) > 0 && toMillis(message.createTime) < sinceMs,
-          )
-        )
-          break;
-        end = start - 1;
+      let pending: LarkIncomingMessage[];
+      if (chat.type !== 1) {
+        pending = await this.threadBackfill.collect(chat, sinceMs);
+      } else {
+        const updateTime = updated.get(chat.id);
+        if (!options.chatIds && sinceMs && updateTime && updateTime < sinceMs) continue;
+        pending = await this.collectMainMessages(chat, sinceMs);
       }
-      for (const message of pending.sort((a, b) => a.position - b.position)) {
+      await this.cardBackfill.enrich(pending);
+      for (const message of pending) {
         const created = await this.handlers?.onMessage(message, {
           backfill: options.backfill ?? true,
         });
@@ -506,6 +517,41 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       }
     }
     return delivered;
+  }
+
+  private async collectMainMessages(
+    chat: LarkChatInfo,
+    sinceMs: number,
+  ): Promise<LarkIncomingMessage[]> {
+    const pending: LarkIncomingMessage[] = [];
+    // Page to the overlap boundary; a busy chat cannot silently lose messages.
+    for (let end = chat.lastMessagePosition; end > 0; ) {
+      const start = Math.max(1, end - 99);
+      const positions = Array.from({ length: end - start + 1 }, (_, index) => start + index);
+      const payload = await this.gatewayRequest(
+        CMD_PULL_MESSAGES_BY_POSITIONS,
+        encodePullMessagesByPositionsRequest(chat.id, positions),
+      );
+      const messages = decodePullMessagesByPositionsResponse(payload).sort(
+        (a, b) => a.position - b.position,
+      );
+      if (!messages.length)
+        throw new LarkProtocolError("LARK_BACKFILL_GAP", "补拉返回空页，将从原游标重试");
+      for (const message of messages) {
+        const createdAt = toMillis(message.createTime);
+        if (sinceMs > 0 && createdAt > 0 && createdAt < sinceMs) continue;
+        pending.push(message);
+      }
+      if (
+        sinceMs > 0 &&
+        messages.some(
+          (message) => toMillis(message.createTime) > 0 && toMillis(message.createTime) < sinceMs,
+        )
+      )
+        break;
+      end = start - 1;
+    }
+    return pending.sort((a, b) => a.position - b.position);
   }
 
   async listChats(range: LarkChatRange = {}): Promise<LarkAvailableChat[]> {
@@ -602,9 +648,23 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       CMD_PULL_MESSAGES_BY_POSITIONS,
       encodePullMessagesByPositionsRequest(chatId, positions),
     );
-    return decodePullMessagesByPositionsResponse(payload).sort(
+    const messages = decodePullMessagesByPositionsResponse(payload).sort(
       (left, right) => left.position - right.position,
     );
+    await this.cardBackfill.enrich(messages);
+    return messages;
+  }
+
+  async threadHistory(
+    chatId: string,
+    threadId: string,
+    beforePosition: number,
+    limit: number,
+  ): Promise<LarkIncomingMessage[]> {
+    if (!chatId || !threadId || beforePosition < 0) return [];
+    const messages = await this.threadBackfill.history(chatId, threadId, beforePosition, limit);
+    await this.cardBackfill.enrich(messages);
+    return messages;
   }
 
   async sendText(input: {

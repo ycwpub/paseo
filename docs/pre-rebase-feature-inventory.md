@@ -15,6 +15,14 @@
 
 ## 功能清单
 
+2026-12-11 飞书机器人支持独立回答评价开关与会话保留策略，能力门控与配置保存保持兼容。
+本人账号与机器人共用替身入口和编辑页，个人会话目录保留分页、时间范围与私聊名称解析。
+个人协议分别补拉群主消息和话题回复，并补齐原生卡片正文；监听范围、游标、去重及审批门控不变。
+实现接入 `lark-bot-answer-evaluation-toggle`、`lark-unified-substitute-editor`、
+`lark-user-identity-pages`、`user-session/protocol/thread-backfill` 与 `card-backfill`。
+使用说明见[用户身份替身](product-extensions/lark-user-identity.md)。
+合并验收覆盖交叉入口、原生协议、物理账本与安装包，真实平台发送单列验收。
+
 2026-12-10 新增企业微信一键申请：主机渠道二级页面支持扫码创建、真实私聊验证码
 绑定、本人默认操作与审批权限、同申请刷新和续办，以及独立实时连接状态。
 执行接入 Paseo 原生 AgentManager；实现分布于 `server/channels/wecom`、

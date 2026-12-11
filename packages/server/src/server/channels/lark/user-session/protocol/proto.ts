@@ -86,6 +86,8 @@ export interface LarkChatInfo {
   userCount: number;
   memberCount: number;
   lastMessagePosition: number;
+  lastThreadPosition?: number;
+  threadStartPosition?: number;
   avatarUrl: string;
 }
 
@@ -214,6 +216,8 @@ export const decodeChatsResponse = (payload: Buffer): LarkChatInfo[] => {
     userCount: Number(chat.userCount ?? 0),
     memberCount: Number(chat.memberCount ?? 0),
     lastMessagePosition: Number(chat.lastMessagePosition ?? 0),
+    lastThreadPosition: Number(chat.lastThreadPosition ?? 0),
+    threadStartPosition: Number(chat.threadStartPosition ?? 0),
     avatarUrl: imageUrl(chat.avatar) || imageUrl(chat.miniAvatar),
   }));
 };
@@ -268,6 +272,71 @@ export const decodePullMessagesByIdsResponse = (payload: Buffer): LarkIncomingMe
 
 export const encodePullMessagesByPositionsRequest = (chatId: string, positions: number[]): Buffer =>
   encodeObject("messages.PullMessagesByPositionsRequest", { chatId, positions });
+
+export interface LarkThreadInfo {
+  id: string;
+  channelId?: string;
+  rootMessageId?: string;
+  updateTime?: string;
+  lastMessagePosition?: number;
+  messageStartPosition?: number;
+}
+
+export const encodePullThreadsByIdsRequest = (threadIds: string[]): Buffer =>
+  encodeObject("threads.PullThreadsByIDsRequest", { threadIds, lastMessageCount: 0 });
+
+export const decodeThreadsResponse = (payload: Buffer): LarkThreadInfo[] =>
+  Object.values(
+    decodeObject<{ threads?: Record<string, LarkThreadInfo> }>(
+      "threads.PullThreadsByIDsResponse",
+      payload,
+    ).threads ?? {},
+  );
+
+export const encodePullThreadsByPositionsRequest = (
+  channelId: string,
+  positions: number[],
+): Buffer =>
+  encodeObject("threads.PullThreadsByPositionsRequest", {
+    channelId,
+    positions,
+    lastMessageCount: 0,
+  });
+
+export const decodeThreadRootsResponse = (payload: Buffer): LarkIncomingMessage[] =>
+  Object.values(
+    decodeObject<{ rootMessages?: Record<string, Record<string, unknown>> }>(
+      "threads.PullThreadsByIDsResponse",
+      payload,
+    ).rootMessages ?? {},
+  ).map((message) => decodeMessage(message, false));
+
+export const encodePullThreadMessagesRequest = (
+  channelId: string,
+  threadId: string,
+  positions: number[],
+): Buffer =>
+  encodeObject("threads.PullThreadMessagesByPositionsRequest", { channelId, threadId, positions });
+
+export const decodeThreadMessagesResponse = (payload: Buffer): LarkIncomingMessage[] => {
+  const response = decodeObject<{
+    messages?: Record<string, Record<string, unknown>>;
+    channelId?: string;
+    threadId?: string;
+  }>("threads.PullThreadMessagesByPositionsResponse", payload);
+  return Object.entries(response.messages ?? {}).map(([position, message]) =>
+    decodeMessage(
+      {
+        ...message,
+        chatId: message.chatId || response.channelId,
+        threadId: message.threadId || response.threadId,
+        threadPosition: message.threadPosition ?? Number(position),
+        position: message.position ?? -3,
+      },
+      false,
+    ),
+  );
+};
 
 export const decodePullMessagesByPositionsResponse = (payload: Buffer): LarkIncomingMessage[] => {
   const response = decodeObject<{ messages?: Record<string, Record<string, unknown>> }>(
@@ -324,7 +393,11 @@ export const decodeMessage = (
     rootId: String(message.rootId ?? ""),
     parentId: String(message.parentId ?? ""),
     threadId: String(message.threadId ?? ""),
-    position: Number(message.position ?? 0),
+    position: Number(
+      Number(message.position ?? 0) < 0 && message.threadPosition !== undefined
+        ? message.threadPosition
+        : (message.position ?? 0),
+    ),
     cid: String(message.cid ?? ""),
     atUserIds,
     atMe,
@@ -342,6 +415,8 @@ export const decodeMessage = (
       parentId: message.parentId,
       threadId: message.threadId,
       position: message.position,
+      threadPosition: message.threadPosition,
+      ...(messageType === 14 ? { cardId: decodeCardResourceId(asBuffer(message.content)) } : {}),
       createTime: message.createTime,
       cid: message.cid,
     },
@@ -978,6 +1053,36 @@ const extractRichText = (rich: Record<string, unknown> | undefined): string => {
   for (const key of [...roots, ...remaining]) walk(key, false, 0);
   return output.trim();
 };
+
+function decodeCardResourceId(content: Buffer): string | undefined {
+  try {
+    return decodeObject<{ cardId?: string }>("messages.CardContent", content).cardId;
+  } catch {
+    return undefined;
+  }
+}
+
+export const encodePullCardResourcesRequest = (messages: LarkIncomingMessage[]): Buffer =>
+  encodeObject("cards.PullRequest", {
+    bizType: 1,
+    bizId: messages.map((message) => ({
+      bizId: message.messageId,
+      hostCardId: message.raw.cardId,
+    })),
+  });
+
+export const decodeCardResourcesResponse = (
+  payload: Buffer,
+): Record<
+  string,
+  {
+    errCode?: number;
+    card?: { content?: { card?: string } };
+  }
+> =>
+  decodeObject<{
+    bizResults?: Record<string, { errCode?: number; card?: { content?: { card?: string } } }>;
+  }>("cards.PullResponse", payload).bizResults ?? {};
 
 function decodeCardContent(content: Buffer): string {
   if (content.length > 256 * 1024) return "";

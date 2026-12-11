@@ -214,6 +214,55 @@ it("does not advance a failed backfill cursor and uses a 30 second overlap", asy
   await s.runtime.sync(s.account.id);
   expect(s.syncRecent).toHaveBeenLastCalledWith(70000, { backfill: true });
 });
+it("syncs explicitly listened chats even when their feed timestamp is old", async () => {
+  const s = await setup();
+  await s.runtime.drain();
+  await s.store.saveMode({ ...s.mode, listenChats: ["10", "20"] }, s.mode.id);
+  await s.runtime.sync(s.account.id);
+  expect(s.syncRecent).toHaveBeenLastCalledWith(expect.any(Number), {
+    backfill: true,
+    chatIds: ["10", "20"],
+  });
+});
+it("reads context from the thread sequence and durably admits a reply only once", async () => {
+  const s = await setup();
+  const threadHistory = vi.fn(async () => []);
+  s.client.threadHistory = threadHistory;
+  const reply = {
+    ...message("11"),
+    chatType: 2,
+    threadId: "old-root",
+    rootId: "old-root",
+    position: 3,
+  };
+  expect(await s.receive(reply)).toBe(true);
+  expect(await s.receive(reply)).toBe(false);
+  await s.runtime.drain();
+  expect(threadHistory).toHaveBeenCalledWith("10", "old-root", 2, s.mode.contextMessages);
+  expect(s.run).toHaveBeenCalledTimes(1);
+  const reopened = new LarkUserStore(s.home);
+  await reopened.initialize();
+  expect(reopened.tasks()).toHaveLength(1);
+  expect(reopened.tasks()[0]).toMatchObject({
+    status: "review",
+    message: { messageId: "11", threadId: "old-root", rootId: "old-root", position: 3 },
+  });
+});
+it("does not include the first thread reply as its own context", async () => {
+  const s = await setup();
+  const threadHistory = vi.fn(async () => []);
+  const history = vi.fn(async () => []);
+  s.client.threadHistory = threadHistory;
+  s.client.history = history;
+  await s.receive({ ...message("11"), threadId: "root", rootId: "root", position: 0 });
+  await s.runtime.drain();
+  expect(threadHistory).not.toHaveBeenCalled();
+  expect(history).not.toHaveBeenCalled();
+  expect(s.run).toHaveBeenCalledTimes(1);
+  expect(s.run.mock.calls[0]).toEqual([
+    expect.objectContaining({ prompt: expect.stringContaining('"context":[]') }),
+  ]);
+});
 it("blocks stale drafts after logout and never automatically retries an ambiguous send", async () => {
   const s = await setup();
   await s.receive(message("11"));

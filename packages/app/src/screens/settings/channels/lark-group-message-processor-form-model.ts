@@ -42,6 +42,7 @@ export type ProcessorRuleFields = LarkRuleFormTrees &
 export interface ProcessorForm extends ProcessorRuleFields {
   name: string;
   enabled: boolean;
+  answerEvaluationEnabled: boolean;
   taskListScope: LarkTaskListScope;
   botId: string;
   realtimeEnabled: boolean;
@@ -88,6 +89,7 @@ export type TextFormField =
 
 export type BooleanFormField =
   | "enabled"
+  | "answerEvaluationEnabled"
   | "realtimeEnabled"
   | "scanEnabled"
   | "autoArchiveAgent"
@@ -126,6 +128,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
   return {
     name: "",
     enabled: true,
+    answerEvaluationEnabled: false,
     taskListScope: "processed",
     botId,
     realtimeEnabled: true,
@@ -162,6 +165,7 @@ function storedProcessorForm(
   return {
     name: processor.name,
     enabled: processor.enabled,
+    answerEvaluationEnabled: processor.answerEvaluationEnabled === true,
     taskListScope: processor.taskListScope ?? "processed",
     botId: processor.botId,
     realtimeEnabled: processor.realtime.enabled,
@@ -284,6 +288,15 @@ export function validateProcessorForm(
   };
 }
 
+export function assertProcessorAnswerEvaluationSupported(
+  form: Pick<ProcessorForm, "answerEvaluationEnabled">,
+  supported: boolean | undefined,
+): void {
+  if (supported === false && form.answerEvaluationEnabled) {
+    throw new Error("请更新宿主后再启用回答评价卡片");
+  }
+}
+
 export function buildProcessorInput(input: {
   form: ProcessorForm;
   scan: LarkGroupMessageProcessorCreateInput["scan"];
@@ -294,8 +307,10 @@ export function buildProcessorInput(input: {
   isEditing?: boolean;
   archiveEdited?: boolean;
   supportsRuleTrees?: boolean;
+  supportsTaskAnswerEvaluations?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
+  assertProcessorAnswerEvaluationSupported(input.form, input.supportsTaskAnswerEvaluations);
   validateProcessingFields(input.form);
   if (larkRuleFormRequiresAgent(input.form) && !input.form.provider.trim()) {
     throw new Error("请选择模型提供方");
@@ -303,6 +318,9 @@ export function buildProcessorInput(input: {
   return {
     name: input.form.name.trim(),
     enabled: input.form.enabled,
+    ...(input.supportsTaskAnswerEvaluations !== false
+      ? { answerEvaluationEnabled: input.form.answerEvaluationEnabled }
+      : {}),
     ...(input.supportsTaskListScope !== false ? { taskListScope: input.form.taskListScope } : {}),
     botId: input.form.botId,
     realtime: {

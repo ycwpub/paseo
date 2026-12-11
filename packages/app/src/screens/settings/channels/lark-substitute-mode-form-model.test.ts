@@ -58,6 +58,38 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test("defaults evaluation off for new and legacy modes and preserves explicit selection", () => {
+    expect(validForm().answerEvaluationEnabled).toBe(false);
+    expect(
+      createSubstituteModeFormState({ ...storedMode(), answerEvaluationEnabled: undefined }, [])
+        .answerEvaluationEnabled,
+    ).toBe(false);
+    for (const enabled of [true, false]) {
+      const saved = saveForm({ ...validForm(), answerEvaluationEnabled: enabled });
+      expect(saved.answerEvaluationEnabled).toBe(enabled);
+      expect(
+        createSubstituteModeFormState({ ...storedMode(), ...saved }, []).answerEvaluationEnabled,
+      ).toBe(enabled);
+    }
+  });
+
+  test("does not silently save evaluation selection on unsupported hosts", () => {
+    expect(() =>
+      buildSubstituteModeInput({
+        form: { ...validForm(), answerEvaluationEnabled: true },
+        selectedBot: testBot,
+        supportsTaskAnswerEvaluations: false,
+      }),
+    ).toThrow("更新宿主");
+    expect(
+      buildSubstituteModeInput({
+        form: validForm(),
+        selectedBot: testBot,
+        supportsTaskAnswerEvaluations: false,
+      }),
+    ).not.toHaveProperty("answerEvaluationEnabled");
+  });
+
   test.each(["Allow", "Deny"] as const)(
     "renames and reopens oversized legacy audience%s without persisting an oversized tree",
     (side) => {

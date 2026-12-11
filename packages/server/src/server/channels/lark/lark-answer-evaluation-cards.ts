@@ -34,6 +34,8 @@ export interface LarkAnswerEvaluationTarget {
   carrierId: string;
   /** 最终回答文本，用于按需生成朗读摘要。 */
   answerText: string;
+  /** 关闭时仅保留回答账本供语音使用，不发送评价卡片。 */
+  cardEnabled?: boolean;
 }
 
 interface Ports {
@@ -305,6 +307,7 @@ export class LarkAnswerEvaluationCards {
         larkVoiceExpiresAt: voiceBinding ? voiceBinding.expiresAt : this.now() + 10 * 60_000,
       },
     });
+    if (answer.cardEnabled === false) return;
     const token = this.ports.token(binding.botId);
     const previous = answerRecord.policySnapshot.larkEvaluationCard as
       | { status?: string }

@@ -1631,6 +1631,85 @@ describe("LarkChannelService", () => {
     return { sent, cards: () => cards };
   }
 
+  test.each([undefined, false, true])(
+    "private substitute applies evaluation preference %s to its relay answer",
+    async (enabled) => {
+      const h = await createHarness({ withPrivatePoller: true, withVoice: true });
+      const transport = enableTransport(h);
+      const original = await userMentionMode(h);
+      const mode = await h.service.updateSubstituteMode(original.id, {
+        ...original,
+        enabled: false,
+        answerEvaluationEnabled: enabled,
+      });
+      const source = {
+        ...transportIncoming(),
+        chatType: "p2p",
+        threadId: null,
+        rootMessageId: null,
+        mentions: [],
+      };
+      const privateReplies = asInternals<{
+        preparePrivateSubstituteReply(
+          input: LarkPrivateSubstituteReplyPreparationInput,
+        ): Promise<LarkPrivateSubstituteReplyPreparation>;
+        deliverPrivateSubstituteReply(
+          input: LarkPrivateSubstituteReplyDeliveryInput,
+        ): Promise<void>;
+        transport: LarkChannelTransport;
+      }>(h.service);
+      const complete = vi.spyOn(privateReplies.transport, "complete");
+      try {
+        await h.service.start();
+        const preparing = privateReplies.preparePrivateSubstituteReply({
+          botId: h.botId,
+          modeId: mode.id,
+          matchedMode: {
+            mode,
+            substituteUser: { openId: "ou_substitute", name: "Substitute", email: null },
+            messageAllowRules: [],
+            messageDenyRules: [],
+            groupAllowRules: [],
+            groupDenyRules: [],
+            groupContext: null,
+          },
+          event: source,
+          supplementalEvents: [],
+        });
+        await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+        await h.emitAgentEvent({
+          type: "agent_stream",
+          agentId: "agent-created",
+          event: { type: "turn_started", provider: "claude", turnId: "private-evaluation" },
+        });
+        await h.emitAgentState("agent-created", "running");
+        h.lastMessages.set("agent-created", "Private completed answer");
+        await h.emitAgentState("agent-created", "idle");
+        const prepared = await preparing;
+        if (prepared.kind !== "answer") throw new Error("Expected private answer");
+        await privateReplies.deliverPrivateSubstituteReply({
+          botId: h.botId,
+          relayChatId: "oc-private-relay",
+          forwardedMessageId: "om-forwarded",
+          source,
+          prepared,
+        });
+        expect(complete.mock.calls.at(-1)?.[4]).toBe(enabled === true);
+        expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
+          enabled === true ? 1 : 0,
+        );
+        expect(transport.sent[0]).toMatchObject({
+          chatId: "oc-private-relay",
+          replyMessageId: "om-forwarded",
+        });
+        expect(transport.sent[0]?.content).toContain("Private completed answer");
+        expect(h.service.listSubstituteTasks(mode.id)[0]?.status).toBe("completed");
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
+
   function createCheckpointProcessor(h: Awaited<ReturnType<typeof createHarness>>) {
     return h.service.createGroupMessageProcessor({
       name: "Checkpoint processor",
@@ -1651,6 +1730,81 @@ describe("LarkChannelService", () => {
       },
     });
   }
+  test.each([
+    ["substitute", undefined],
+    ["substitute", false],
+    ["substitute", true],
+    ["processor", undefined],
+    ["processor", false],
+    ["processor", true],
+    ["normal", undefined],
+  ] as const)(
+    "routes %s evaluation preference %s through completed delivery",
+    async (kind, enabled) => {
+      const h = await createHarness({ withVoice: true });
+      const transport = enableTransport(h);
+      let taskId: string | undefined;
+      let configId: string | undefined;
+      if (kind === "substitute") {
+        const mode = await userMentionMode(h);
+        configId = mode.id;
+        await h.service.updateSubstituteMode(mode.id, {
+          ...mode,
+          answerEvaluationEnabled: enabled,
+        });
+      } else if (kind === "processor") {
+        const processor = await createCheckpointProcessor(h);
+        configId = processor.id;
+        await h.service.updateGroupMessageProcessor(processor.id, {
+          ...processor,
+          answerEvaluationEnabled: enabled,
+        });
+      }
+      const bridge = asInternals<{ transport: LarkChannelTransport }>(h.service).transport;
+      const complete = vi.spyOn(bridge, "complete");
+      try {
+        await h.service.start();
+        await h.service.handleIncomingEvent(
+          h.botId,
+          kind === "substitute"
+            ? userMentionEvent()
+            : {
+                ...transportIncoming(),
+                senderType: "user",
+                ...(kind === "processor" ? { mentions: [] } : {}),
+              },
+        );
+        await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+        await h.emitAgentEvent({
+          type: "agent_stream",
+          agentId: "agent-created",
+          event: { type: "turn_started", provider: "claude", turnId: "evaluation-turn" },
+        });
+        await h.emitAgentState("agent-created", "running");
+        if (kind === "processor")
+          taskId = h.service.listGroupMessageProcessorTasks(configId!)[0]!.id;
+        h.lastMessages.set(
+          "agent-created",
+          `Completed answer${taskId ? `\n<paseo_group_task_result>${JSON.stringify({ taskId, status: "completed" })}</paseo_group_task_result>` : ""}`,
+        );
+        await h.emitAgentState("agent-created", "idle");
+        const shouldEvaluate = kind === "normal" || enabled === true;
+        expect(complete.mock.calls.at(-1)?.[4]).toBe(shouldEvaluate);
+        expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
+          shouldEvaluate ? 1 : 0,
+        );
+        expect(transport.sent.some((input) => input.content.includes("Completed answer"))).toBe(
+          true,
+        );
+        if (kind === "processor")
+          expect(h.service.listGroupMessageProcessorTasks(configId!)[0]?.status).toBe("completed");
+        if (kind === "substitute")
+          expect(h.service.listSubstituteTasks(configId!)[0]?.status).toBe("completed");
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
   test.each([
     ["substitute", false, false],
     ["substitute", false, true],

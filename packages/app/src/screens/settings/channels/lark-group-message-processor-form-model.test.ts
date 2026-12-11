@@ -50,6 +50,36 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test("defaults evaluation off for new and legacy processors and preserves explicit selection", () => {
+    expect(validForm().answerEvaluationEnabled).toBe(false);
+    expect(
+      formFromProcessor({ ...storedProcessor(), answerEvaluationEnabled: undefined }, [])
+        .answerEvaluationEnabled,
+    ).toBe(false);
+    for (const enabled of [true, false]) {
+      const saved = saveForm({ ...validForm(), answerEvaluationEnabled: enabled });
+      expect(saved.answerEvaluationEnabled).toBe(enabled);
+      expect(
+        formFromProcessor({ ...storedProcessor(), ...saved }, []).answerEvaluationEnabled,
+      ).toBe(enabled);
+    }
+  });
+
+  test("does not silently save evaluation selection on unsupported hosts", () => {
+    const form = validForm();
+    const input = {
+      form,
+      ...validateProcessorForm(form, "existing"),
+      cwd: form.cwd,
+      projectId: null,
+      supportsTaskAnswerEvaluations: false,
+    };
+    expect(() =>
+      buildProcessorInput({ ...input, form: { ...form, answerEvaluationEnabled: true } }),
+    ).toThrow("更新宿主");
+    expect(buildProcessorInput(input)).not.toHaveProperty("answerEvaluationEnabled");
+  });
+
   test.each(["Allow", "Deny"] as const)(
     "renames and reopens oversized legacy audience%s without persisting an oversized tree",
     (side) => {

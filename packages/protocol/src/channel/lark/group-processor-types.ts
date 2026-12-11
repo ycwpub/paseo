@@ -174,6 +174,8 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
   botId: z.string().trim().min(1),
+  // Omitted on legacy tasks; runtime enables evaluation cards only for explicit true.
+  answerEvaluationEnabled: z.boolean().optional(),
   // COMPAT(larkTaskListScope): added in v0.19.2, remove fallback after 2027-12-09.
   taskListScope: LarkTaskListScopeSchema.optional(),
   realtime: LarkGroupMessageProcessorRealtimeSchema.default({

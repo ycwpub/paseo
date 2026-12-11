@@ -52,6 +52,7 @@ export interface LarkSubstituteModeFormState extends LarkRuleFormTrees {
   privateScanLookbackMinutes: string;
   privateScanExcludeRecentMinutes: string;
   disclosureEnabled: boolean;
+  answerEvaluationEnabled: boolean;
   disclosurePrompt: string;
   customPrompt: string;
   includeCurrentMessage: boolean;
@@ -151,6 +152,7 @@ function createDefaultFormState(
       DEFAULT_LARK_SUBSTITUTE_PRIVATE_SCAN_EXCLUDE_RECENT_MINUTES,
     ),
     disclosureEnabled: true,
+    answerEvaluationEnabled: false,
     disclosurePrompt: "【机器人代答】",
     customPrompt: DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
     includeCurrentMessage: true,
@@ -203,6 +205,7 @@ function createModeBehaviorFields(
   | "privateScanLookbackMinutes"
   | "privateScanExcludeRecentMinutes"
   | "disclosureEnabled"
+  | "answerEvaluationEnabled"
   | "disclosurePrompt"
   | "customPrompt"
   | "includeCurrentMessage"
@@ -236,6 +239,7 @@ function createModeBehaviorFields(
     privateScanLookbackMinutes: String(mode.privateScan.lookbackMinutes),
     privateScanExcludeRecentMinutes: String(mode.privateScan.excludeRecentMinutes),
     disclosureEnabled: mode.disclosure.enabled,
+    answerEvaluationEnabled: mode.answerEvaluationEnabled === true,
     disclosurePrompt: mode.disclosure.prompt,
     customPrompt: mode.customPrompt,
     includeCurrentMessage: mode.includeCurrentMessage ?? true,
@@ -397,9 +401,13 @@ export function buildSubstituteModeInput(input: {
   mode?: LarkSubstituteMode | null;
   archiveEdited?: boolean;
   supportsRuleTrees?: boolean;
+  supportsTaskAnswerEvaluations?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { form, selectedBot, mode } = input;
   validateRequiredFields(form, selectedBot);
+  if (input.supportsTaskAnswerEvaluations === false && form.answerEvaluationEnabled) {
+    throw new Error("请更新宿主后再启用回答评价卡片");
+  }
   if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
   const ruleLists = validateSubstituteRuleFormLists({
     audienceAllowRuleGroups:
@@ -438,6 +446,9 @@ export function buildSubstituteModeInput(input: {
   return {
     name: form.name.trim(),
     enabled: form.enabled,
+    ...(input.supportsTaskAnswerEvaluations !== false
+      ? { answerEvaluationEnabled: form.answerEvaluationEnabled }
+      : {}),
     taskListScope: form.taskListScope,
     botId: form.botId as string,
     groupScan: {

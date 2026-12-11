@@ -56,6 +56,7 @@ const runtime = vi.hoisted(() => ({
   taskListScopeSupported: true,
   bashAgentSupported: true,
   ruleTreesSupported: true,
+  taskAnswerEvaluationsSupported: true,
 }));
 
 const entries: ProviderSnapshotEntry[] = [
@@ -169,6 +170,7 @@ vi.mock("@/runtime/host-features", () => ({
     if (feature === "projectAutoDelete") return runtime.deleteSupported;
     if (feature === "larkGroupMessageProcessorBashAgent") return runtime.bashAgentSupported;
     if (feature === "larkRuleTrees") return runtime.ruleTreesSupported;
+    if (feature === "larkTaskAnswerEvaluations") return runtime.taskAnswerEvaluationsSupported;
     return true;
   },
 }));
@@ -319,7 +321,55 @@ afterEach(() => {
   runtime.taskListScopeSupported = true;
   runtime.bashAgentSupported = true;
   runtime.ruleTreesSupported = true;
+  runtime.taskAnswerEvaluationsSupported = true;
 });
+
+test.each(["group", "substitute"] as const)(
+  "%s evaluation checkbox defaults off, saves, reopens and disables independently",
+  async (kind) => {
+    await page.viewport(1100, 1400);
+    const stored = kind === "group" ? group : substitute;
+    mount(kind, { ...stored, answerEvaluationEnabled: undefined });
+    const checkbox = () =>
+      page.getByRole("checkbox", { name: "回答完成后生成评价卡片", exact: true });
+    await expect.element(checkbox()).not.toBeChecked();
+    await checkbox().screenshot({
+      path: `/tmp/paseo-lark-evaluation-toggle-evidence-20261211/${kind}-evaluation-default.png`,
+    });
+    await checkbox().click();
+    await expect.element(checkbox()).toBeChecked();
+    await checkbox().screenshot({
+      path: `/tmp/paseo-lark-evaluation-toggle-evidence-20261211/${kind}-evaluation-selected.png`,
+    });
+    await save();
+    expect(payload()).toMatchObject({ answerEvaluationEnabled: true });
+    mount(kind, { ...stored, ...(payload() as object) });
+    await expect.element(checkbox()).toBeChecked();
+    await checkbox().click();
+    await save();
+    expect(payload()).toMatchObject({ answerEvaluationEnabled: false });
+    mount(kind, { ...stored, ...(payload() as object) });
+    await expect.element(checkbox()).not.toBeChecked();
+    mount(kind === "group" ? "substitute" : "group");
+    await expect.element(checkbox()).not.toBeChecked();
+  },
+);
+
+test.each(["group", "substitute"] as const)(
+  "%s keeps established saves working on hosts without evaluation support",
+  async (kind) => {
+    runtime.taskAnswerEvaluationsSupported = false;
+    mount(kind, { ...(kind === "group" ? group : substitute), answerEvaluationEnabled: undefined });
+    await expect
+      .element(page.getByRole("checkbox", { name: "回答完成后生成评价卡片", exact: true }))
+      .toBeDisabled();
+    await expect
+      .element(page.getByText("更新宿主后可设置回答评价卡片。", { exact: true }))
+      .toBeVisible();
+    await save();
+    expect(payload()).not.toHaveProperty("answerEvaluationEnabled");
+  },
+);
 
 test("Bash editor saves and reopens Agent parameters and AI rules together", async () => {
   await page.viewport(1100, 1400);

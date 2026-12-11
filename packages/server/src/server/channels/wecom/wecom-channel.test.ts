@@ -56,8 +56,14 @@ describe("WecomChannelStore", () => {
     store.configure({ enabled: true });
     expect(store.getConfig()).toEqual({ botId: "bot-1", enabled: true, hasSecret: true });
 
-    store.configure({ botId: "bot-2" });
-    expect(store.getConfig()).toEqual({ botId: "bot-2", enabled: true, hasSecret: true });
+    expect(() => store.configure({ botId: "bot-2" })).toThrow("wecom_new_secret_required");
+    store.configure({ botId: "bot-2", secret: "s2" });
+    expect(store.getConfig()).toEqual({
+      botId: "bot-2",
+      enabled: true,
+      hasSecret: true,
+      allowedUsers: [],
+    });
   });
 });
 

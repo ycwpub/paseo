@@ -107,6 +107,8 @@ export type {
   MutateLarkRelayQueueResponse,
   GetWecomConfigOptions,
   SetWecomConfigOptions,
+  WecomApplicationRequestOptions,
+  WecomStatusRequestOptions,
   AddLarkDirectoryPrivateUserOptions,
   CreateLarkReminderOptions,
   CreateLarkSubstituteModeOptions,

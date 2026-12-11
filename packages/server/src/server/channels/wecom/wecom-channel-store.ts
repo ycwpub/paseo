@@ -3,14 +3,33 @@ import path from "node:path";
 import type pino from "pino";
 import { z } from "zod";
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "../../private-files.js";
+import { wecomToken } from "./wecom-async.js";
 
 const WECOM_CHANNEL_STORE_VERSION = 1;
 
-const StoredWecomChannelConfigSchema = z.object({
-  botId: z.string().nullable(),
-  secret: z.string().nullable(),
-  enabled: z.boolean(),
+export const WecomUserIdSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine((value) => value !== "*" && wecomToken(value, 200));
+const ExecutionFieldsSchema = z.object({
+  name: z.string().max(64).optional(),
+  projectId: z.string().max(200).optional(),
+  provider: z.string().max(200).optional(),
+  model: z.string().max(200).optional(),
+  cwd: z.string().max(4096).optional(),
+  ownerUserId: WecomUserIdSchema.optional(),
+  allowedUsers: z.array(WecomUserIdSchema).max(100).optional(),
+  verifiedAt: z.number().finite().nonnegative().optional(),
 });
+
+const StoredWecomChannelConfigSchema = z
+  .object({
+    botId: z.string().nullable(),
+    secret: z.string().nullable(),
+    enabled: z.boolean(),
+  })
+  .extend(ExecutionFieldsSchema.shape);
 
 type StoredWecomChannelConfig = z.infer<typeof StoredWecomChannelConfigSchema>;
 
@@ -22,13 +41,13 @@ const WecomChannelStorePayloadSchema = z.object({
 type WecomChannelStorePayload = z.infer<typeof WecomChannelStorePayloadSchema>;
 
 /** 通过 RPC 回传的公开配置，绝不包含 secret 明文。 */
-export interface WecomChannelPublicConfig {
+export interface WecomChannelPublicConfig extends z.infer<typeof ExecutionFieldsSchema> {
   botId: string;
   enabled: boolean;
   hasSecret: boolean;
 }
 
-export interface ConfigureWecomChannelInput {
+export interface ConfigureWecomChannelInput extends z.infer<typeof ExecutionFieldsSchema> {
   botId?: string;
   secret?: string;
   enabled?: boolean;
@@ -54,9 +73,10 @@ function trimToNull(value: string | null | undefined): string | null {
 }
 
 function toPublicConfig(config: StoredWecomChannelConfig): WecomChannelPublicConfig {
+  const { secret: _secret, botId, ...fields } = config;
   return {
-    botId: config.botId ?? "",
-    enabled: config.enabled,
+    ...fields,
+    botId: botId ?? "",
     hasSecret: Boolean(config.secret),
   };
 }
@@ -89,11 +109,22 @@ export class WecomChannelStore {
   /** 部分更新配置；空字符串字段会被忽略（保留原值）。 */
   configure(input: ConfigureWecomChannelInput): WecomChannelPublicConfig {
     this.ensureLoaded();
+    const botId = trimToNull(input.botId) ?? this.payload.config.botId;
+    const changed = Boolean(this.payload.config.botId && botId !== this.payload.config.botId);
+    if (changed && !trimToNull(input.secret)) throw new Error("wecom_new_secret_required");
+    const fields = ExecutionFieldsSchema.parse(input);
     const config: StoredWecomChannelConfig = {
-      botId: trimToNull(input.botId) ?? this.payload.config.botId,
+      ...this.payload.config,
+      ...fields,
+      botId,
       secret: trimToNull(input.secret) ?? this.payload.config.secret,
       enabled: input.enabled ?? this.payload.config.enabled,
     };
+    if (changed) {
+      delete config.ownerUserId;
+      delete config.verifiedAt;
+      config.allowedUsers = [];
+    }
     this.replaceAndPersist({ version: WECOM_CHANNEL_STORE_VERSION, config });
     return toPublicConfig(config);
   }
@@ -120,12 +151,9 @@ export class WecomChannelStore {
     const raw = readFileSync(this.filePath, "utf8");
     try {
       this.payload = WecomChannelStorePayloadSchema.parse(JSON.parse(raw));
-    } catch (error) {
-      this.logger.error(
-        { err: error, filePath: this.filePath },
-        "Failed to parse WeCom channel store",
-      );
-      throw error;
+    } catch {
+      this.logger.error("Failed to parse WeCom channel store");
+      throw new Error("wecom_configuration_invalid");
     }
     this.loaded = true;
   }

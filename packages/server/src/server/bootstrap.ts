@@ -373,6 +373,9 @@ import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { LarkChannelStore } from "./channels/lark/lark-channel-store.js";
 import { withLarkAgentBotSessions } from "./channels/lark/lark-agent-bot-binding.js";
 import { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
+import { WecomChannelService } from "./channels/wecom/wecom-channel-service.js";
+import { createWecomPaseoExecution } from "./channels/wecom/wecom-paseo-execution.js";
+import { ensureUnarchivedAgentLoaded } from "./agent/agent-loading.js";
 import { MiniappContactStore } from "./channels/miniapp/miniapp-contact-store.js";
 import { OfficialLarkChannelClientAdapter } from "./channels/lark/lark-client-adapter.js";
 import { LarkChannelService } from "./channels/lark/lark-channel-service.js";
@@ -2399,6 +2402,25 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     logger,
   });
+  const wecomChannelService = new WecomChannelService({
+    store: wecomChannelStore,
+    paseoHome: config.paseoHome,
+    logger,
+    execution: createWecomPaseoExecution({
+      manager: agentManager,
+      createAgent,
+      getProject: (projectId) => projectRegistry.get(projectId),
+      getStoredAgent: (agentId) => agentStorage.get(agentId),
+      ensureLoaded: (agentId) =>
+        ensureUnarchivedAgentLoaded(agentId, {
+          agentManager,
+          agentStorage,
+          logger,
+        }),
+      validateAgentConfiguration: (input) =>
+        providerSnapshotManager.validateAgentConfiguration(input),
+    }),
+  });
   const miniappContactStore = await MiniappContactStore.open({
     paseoHome: config.paseoHome,
     logger,
@@ -3542,6 +3564,7 @@ async function assemblePaseoDaemon({
               tunnelManager,
               agentMessageQueueStore,
               miniappContactStore,
+              wecomChannelService,
             );
             unregisterUsageLedger = registerUsageLedger(wsServer, invocationUsage.ledger);
             if (config.modelApi && modelApiService) {
@@ -3602,6 +3625,7 @@ async function assemblePaseoDaemon({
       speechService.start();
       scriptHealthMonitor.start();
       await larkChannelService.start();
+      await wecomChannelService.initialize();
       projectAutoArchiveService.start();
       await projectLarkContextService.start();
       bambooTroubleshooterManager.start();
@@ -3653,6 +3677,7 @@ async function assemblePaseoDaemon({
       await cleanup("stop Bamboo manager", () => bambooTroubleshooterManager?.stop());
       await cleanup("stop project Lark context", () => projectLarkContextService.stop());
       await cleanup("stop Lark channel", () => larkChannelService.stop());
+      await cleanup("stop WeCom channel", () => wecomChannelService.stop());
       await cleanup("stop script health monitor", () => scriptHealthMonitor.stop());
       await cleanup("close agents", () => closeAllAgents(logger, agentManager));
       await cleanup("stop invocation usage", () => invocationUsage.stop());
@@ -3752,6 +3777,7 @@ async function assemblePaseoDaemon({
       await bambooTroubleshooterManager?.stop().catch(() => undefined);
       await projectLarkContextService.stop().catch(() => undefined);
       await larkChannelService.stop().catch(() => undefined);
+      await wecomChannelService.stop().catch(() => undefined);
       scriptHealthMonitor.stop();
       // Freeze both ingress and registration before taking the agent closure snapshot.
       wsServer?.prepareForShutdown();

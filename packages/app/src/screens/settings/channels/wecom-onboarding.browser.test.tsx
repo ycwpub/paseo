@@ -230,6 +230,26 @@ test.each([320, 375])(
   },
 );
 
+test("再次申请找回失败草稿，显示具体原因并重试同一任务", async () => {
+  state.application = snapshot("failed", {
+    error: "wecom_project_directory_missing",
+    message: "工作目录不存在或不是目录，请检查所选 Project",
+  });
+  mount(<WecomChannelSection serverId="host" />);
+  await openAndSelect();
+  await page.getByRole("button", { name: "获取授权二维码", exact: true }).click();
+  await expect.element(page.getByText("任务 ID：task", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("工作目录不存在或不是目录，请检查所选 Project", { exact: true }))
+    .toBeVisible();
+  expect(container?.textContent).not.toContain("wecom_project_directory_missing");
+  state.application = snapshot("waiting_scan", { qrUrl: "https://work.weixin.qq.com/ai/qc/auth" });
+  await page.getByRole("button", { name: "刷新授权二维码", exact: true }).click();
+  await expect.element(page.getByText("等待扫码", { exact: true })).toBeVisible();
+  expect(state.client.retryWecomBotApplication).toHaveBeenCalledWith({ applicationId: "task" });
+  expect(state.client.applyWecomBot).toHaveBeenCalledOnce();
+});
+
 test("saved failure remains resumable after returning to a bound-owner overview", async () => {
   mount(<WecomChannelSection serverId="host" />);
   await openAndSelect();

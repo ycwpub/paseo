@@ -10,9 +10,11 @@ import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-mana
 import type { ProjectRegistry } from "../../workspace-registry.js";
 import { lastAssistantMessageText } from "../../agent/assistant-message.js";
 import { expandUserPath } from "../../path-utils.js";
+import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
 import type { WecomExecutionPort } from "./wecom-execution-port.js";
 
 interface ExecutionHost {
+  paseoHome: string;
   manager: Pick<
     AgentManager,
     "getAgent" | "getPendingPermissions" | "streamAgent" | "cancelAgentRun" | "respondToPermission"
@@ -32,26 +34,27 @@ function permissionDescription(request: AgentPermissionRequest): string {
 export function createWecomPaseoExecution(host: ExecutionHost): WecomExecutionPort {
   async function validate(input: WecomApplicationOptions): Promise<WecomApplicationOptions> {
     const provider = input.provider?.trim();
-    if (!provider) throw new Error("请选择 Agent");
+    if (!provider) throw new Error("wecom_provider_required");
     let cwd = input.cwd?.trim();
     if (input.projectId) {
       const project = await host.getProject(input.projectId);
-      if (!project || project.archivedAt) throw new Error("Project 不存在或已归档");
-      if (!project.rootPath) throw new Error("请为 Project 配置可运行的目录");
-      if (cwd && path.resolve(expandUserPath(cwd)) !== path.resolve(project.rootPath))
-        throw new Error("工作目录与 Project 目录不一致");
-      cwd = project.rootPath;
+      if (!project || project.archivedAt) throw new Error("wecom_project_not_found");
+      const directory =
+        project.rootPath ?? resolveManagedProjectStorageRoot(host.paseoHome, input.projectId);
+      if (cwd && path.resolve(expandUserPath(cwd)) !== path.resolve(directory))
+        throw new Error("wecom_project_directory_mismatch");
+      cwd = directory;
     }
-    if (!cwd) throw new Error("请选择 Project 或填写工作目录");
+    if (!cwd) throw new Error("wecom_project_required");
     cwd = path.resolve(expandUserPath(cwd));
     if (!(await stat(cwd).catch(() => null))?.isDirectory())
-      throw new Error("工作目录不存在或不是目录");
+      throw new Error("wecom_project_directory_missing");
     const issues = await host.validateAgentConfiguration({
       provider,
       cwd,
       ...(input.model ? { model: input.model } : {}),
     });
-    if (issues.length) throw new Error(issues.map((issue) => issue.message).join("；"));
+    if (issues.length) throw new Error("wecom_execution_configuration_invalid");
     return { ...input, provider, cwd };
   }
 

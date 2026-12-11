@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createWecomPaseoExecution } from "./wecom-paseo-execution.js";
 
-function fixture() {
+function fixture(paseoHome = "/tmp/wecom-test-home") {
   const manager = {
     getAgent: vi.fn().mockReturnValue({ id: "agent-1", lifecycle: "idle" }),
     getPendingPermissions: vi.fn().mockReturnValue([]),
@@ -26,6 +26,7 @@ function fixture() {
   const getProject = vi.fn().mockResolvedValue(null);
   const ensureLoaded = vi.fn().mockResolvedValue(undefined);
   const execution = createWecomPaseoExecution({
+    paseoHome,
     manager,
     validateAgentConfiguration,
     createAgent,
@@ -44,6 +45,32 @@ function fixture() {
 }
 
 describe("企业微信 Paseo 执行适配", () => {
+  it("逻辑 Project 使用主机托管目录，拒绝客户端传入其他目录", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "wecom-logical-project-"));
+    try {
+      const directory = path.join(home, "projects", "project-1");
+      await mkdir(directory, { recursive: true });
+      const context = fixture(home);
+      context.getProject.mockResolvedValue({ rootPath: null, archivedAt: null });
+      const options = await context.execution.validate({
+        projectId: "project-1",
+        provider: "codex",
+        cwd: directory,
+      });
+      expect(options.cwd).toBe(directory);
+      expect(context.validateAgentConfiguration).toHaveBeenCalledWith({
+        provider: "codex",
+        cwd: directory,
+      });
+      await expect(
+        context.execution.validate({ projectId: "project-1", provider: "codex", cwd: home }),
+      ).rejects.toThrow("wecom_project_directory_mismatch");
+      expect(context.createAgent).not.toHaveBeenCalled();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("先检查 Project 和模型配置，不启动 Agent", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "wecom-execution-"));
     try {
@@ -68,7 +95,7 @@ describe("企业微信 Paseo 执行适配", () => {
     const context = fixture();
     await expect(
       context.execution.validate({ projectId: "absent", provider: "codex" }),
-    ).rejects.toThrow("Project");
+    ).rejects.toThrow("wecom_project_not_found");
     context.getProject.mockResolvedValue({ rootPath: "/tmp", archivedAt: null });
     await expect(
       context.execution.validate({
@@ -76,10 +103,10 @@ describe("企业微信 Paseo 执行适配", () => {
         cwd: "/var",
         provider: "codex",
       }),
-    ).rejects.toThrow("目录");
+    ).rejects.toThrow("wecom_project_directory_mismatch");
     context.validateAgentConfiguration.mockResolvedValue([{ message: "模型不可用" }]);
     await expect(context.execution.validate({ cwd: "/tmp", provider: "codex" })).rejects.toThrow(
-      "模型不可用",
+      "wecom_execution_configuration_invalid",
     );
     expect(context.createAgent).not.toHaveBeenCalled();
   });

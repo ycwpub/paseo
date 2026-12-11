@@ -2407,6 +2407,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     logger,
     execution: createWecomPaseoExecution({
+      paseoHome: config.paseoHome,
       manager: agentManager,
       createAgent,
       getProject: (projectId) => projectRegistry.get(projectId),

@@ -1,6 +1,7 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { WecomChannelService } from "./wecom-channel-service.js";
 import type { SessionAuthorization } from "../../authorization/index.js";
+import { wecomApplicationErrorMessage } from "./wecom-application-errors.js";
 
 type Request = Extract<SessionInboundMessage, { type: `channel.wecom.${string}.request` }>;
 type ApplicationRequest = Extract<
@@ -73,10 +74,7 @@ export class WecomOnboardingSession {
       });
     } catch (error) {
       // Never expose upstream responses or credentials through the management RPC.
-      const reason =
-        error instanceof Error && error.message === "需要主机管理权限"
-          ? error.message
-          : "企业微信申请操作失败，请检查当前步骤并重试";
+      const reason = wecomApplicationErrorMessage(error);
       this.host.emit({
         type: responseType[message.type],
         payload: { requestId: message.requestId, application: null, error: reason },

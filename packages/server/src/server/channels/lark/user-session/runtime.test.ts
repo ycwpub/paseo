@@ -4,7 +4,8 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { LarkUserModeInputSchema } from "@getpaseo/protocol/channel/lark/user-identity";
 import { LarkUserStore } from "./store.js";
-import { LarkUserRuntime } from "./runtime.js";
+import { LarkUserRuntime, personalEvent } from "./runtime.js";
+import { decodeMessage } from "./protocol/proto.js";
 import type { LarkProtocolClientHandlers, LarkProtocolClientLike } from "./protocol/client.js";
 import type { LarkIncomingMessage } from "./protocol/proto.js";
 
@@ -84,6 +85,7 @@ async function setup(
     await rm(home, { recursive: true, force: true });
   });
   return {
+    home,
     store,
     account,
     mode,
@@ -114,6 +116,73 @@ it("deduplicates realtime/backfill, ignores self echoes and sends an edited revi
   expect(s.sendText.mock.calls[0]![0].text).toContain("AI 替身自动回复");
   expect(s.store.task(task.id)?.status).toBe("sent");
 });
+it("admits a robot card body once across realtime and backfill and persists its original type", async () => {
+  const s = await setup();
+  const card = decodeMessage(
+    {
+      id: "21",
+      type: 14,
+      fromId: "2",
+      fromType: 2,
+      chatId: "10",
+      chatType: 2,
+      position: 21,
+      rootId: "20",
+      threadId: "20",
+      content: Buffer.from(
+        JSON.stringify({
+          schema: "2.0",
+          body: { elements: [{ tag: "markdown", content: "/ai 你好" }] },
+        }),
+      ),
+    },
+    false,
+  );
+  expect(await s.receive(card)).toBe(true);
+  expect(await s.runtime.receive(s.account.id, s.account.version, card, "backfill")).toBe(false);
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(1);
+  expect(s.sendText).not.toHaveBeenCalled();
+  const task = s.store.tasks()[0]!;
+  expect(task).toMatchObject({
+    status: "review",
+    message: { content: "/ai 你好", rootId: "20", threadId: "20", raw: { type: 14 } },
+  });
+  expect(personalEvent(task)).toMatchObject({ messageType: "interactive", senderType: "app" });
+  const reopened = new LarkUserStore(s.home);
+  await reopened.initialize();
+  expect(reopened.task(task.id)?.message.content).toBe("/ai 你好");
+});
+
+it("keeps self, sent echoes, non-prefix and empty card messages out of the task queue", async () => {
+  const s = await setup(undefined, "auto");
+  const card = { ...message("31"), type: 14, raw: { type: 14, fromType: 2 } };
+  await s.receive(card);
+  await s.runtime.drain();
+  expect(s.store.tasks()).toHaveLength(1);
+  expect(s.store.tasks()[0]?.status).toBe("sent");
+  expect(await s.receive({ ...card, messageId: "32", fromId: "1" })).toBe(false);
+  expect(await s.receive({ ...card, messageId: "999" })).toBe(false);
+  expect(await s.receive({ ...card, messageId: "33", content: "你好 /ai" })).toBe(false);
+  expect(await s.receive({ ...card, messageId: "34", content: "" })).toBe(false);
+  expect(await s.receive({ ...card, messageId: "35", raw: { status: 2 } })).toBe(false);
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(1);
+  expect(s.sendText).toHaveBeenCalledTimes(1);
+});
+
+it("applies the configured chat and listen scope to card triggers", async () => {
+  const s = await setup();
+  await s.store.saveMode({ ...s.mode, listenScope: "group", listenChats: ["10"] }, s.mode.id);
+  const card = { ...message("41"), type: 14, chatType: 2, raw: { type: 14, fromType: 2 } };
+  expect(await s.receive({ ...card, chatId: "20" })).toBe(false);
+  expect(await s.receive({ ...card, chatType: 1 })).toBe(false);
+  expect(await s.receive(card)).toBe(true);
+  await s.runtime.drain();
+  expect(s.store.tasks()).toHaveLength(1);
+  expect(s.run).toHaveBeenCalledTimes(1);
+});
+
 it("serializes one chat while a blocked Agent does not stop another chat", async () => {
   let release!: () => void;
   const blocked = new Promise<void>((resolve) => {

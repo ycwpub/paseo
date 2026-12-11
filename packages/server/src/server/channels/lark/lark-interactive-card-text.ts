@@ -92,15 +92,21 @@ function collectCardText(value: unknown, parts: string[], parentKey: string | nu
   }
 }
 
-export function parseLarkInteractiveCardText(rawContent: string | null): string {
-  if (!rawContent) return "[interactive]";
+export function parseLarkInteractiveCardText(
+  rawContent: string | null,
+  scope: "all" | "body" = "all",
+): string {
+  const empty = scope === "body" ? "" : "[interactive]";
+  if (!rawContent) return empty;
   const parsed = parseJsonRecord(rawContent);
-  if (!parsed) return "[interactive]";
+  if (!parsed) return empty;
 
+  const card = unwrapCard(parsed);
+  const body = asRecord(card.body) ?? { elements: card.elements };
   const parts: string[] = [];
-  collectCardText(unwrapCard(parsed), parts);
+  collectCardText(scope === "body" ? body : card, parts);
   const unique = parts
     .map((part) => part.trim())
     .filter((part, index, all) => part.length > 0 && all.indexOf(part) === index);
-  return unique.join("\n") || "[interactive]";
+  return unique.join("\n") || empty;
 }

@@ -108,6 +108,87 @@ describe("Lark protocol protobuf", () => {
     expect(decodeMessageContent(4, textContent)).toBe("你好，世界");
   });
 
+  it.each([
+    {
+      schema: "2.0",
+      header: { title: { tag: "plain_text", content: "回答" } },
+      body: { elements: [{ tag: "markdown", content: "/ai 你好" }] },
+      config: { summary: { content: "不应作为正文" } },
+    },
+    { elements: [{ tag: "div", text: { tag: "lark_md", content: "/ai 你好" } }] },
+    {
+      json_card: JSON.stringify({ body: { elements: [{ tag: "markdown", content: "/ai 你好" }] } }),
+    },
+    {
+      card: { user_dsl: JSON.stringify({ elements: [{ tag: "markdown", content: "/ai 你好" }] }) },
+    },
+  ])("decodes the visible body of a JSON card without header or metadata", (card) => {
+    expect(decodeMessageContent(14, Buffer.from(JSON.stringify(card)))).toBe("/ai 你好");
+  });
+
+  it("decodes the personal gateway card richText field in a message push", () => {
+    // Observed personal gateway cards carry the rendered RichText in field 2.
+    const richText = encode("entities.RichText", {
+      elementIds: ["p"],
+      elements: {
+        dictionary: {
+          p: { tag: 3, childIds: ["text"] },
+          text: {
+            tag: 1,
+            property: encode("entities.RichTextElement.TextProperty", { content: "/ai 你好" }),
+          },
+        },
+      },
+    });
+    const content = Buffer.from(protobuf.Writer.create().uint32(18).bytes(richText).finish());
+    const push = encode("messages.PushMessagesRequest", {
+      messages: {
+        card: {
+          id: "7718021765251026155",
+          type: 14,
+          fromId: "bot",
+          fromType: 2,
+          chatId: "10",
+          chatType: 2,
+          content,
+        },
+      },
+    });
+    expect(decodePushMessages(push)).toMatchObject([
+      { type: 14, fromId: "bot", content: "/ai 你好", raw: { type: 14, fromType: 2 } },
+    ]);
+  });
+
+  it.each([
+    Buffer.from("{invalid"),
+    Buffer.from(JSON.stringify({ config: { summary: { content: "/ai 不应触发" } } })),
+    Buffer.from(JSON.stringify({ header: { title: { content: "/ai 不应触发" } } })),
+    Buffer.from(
+      JSON.stringify({ body: { elements: [{ tag: "button", value: { text: "/ai 不应触发" } }] } }),
+    ),
+    Buffer.from(
+      JSON.stringify({
+        body: { elements: [{ tag: "markdown", content: "/ai " + "x".repeat(256 * 1024) }] },
+      }),
+    ),
+    Buffer.from([18, 100, 1]),
+  ])("returns no card body for malformed or metadata-only cards", (content) => {
+    expect(decodeMessageContent(14, content)).toBe("");
+  });
+
+  it("continues decoding other messages after a broken card in the same push", () => {
+    const push = encode("messages.PushMessagesRequest", {
+      messages: {
+        card: { id: "bad", type: 14, content: Buffer.from([18, 100, 1]) },
+        text: { id: "ok", type: 4, content: encode("messages.TextContent", { text: "/ai 你好" }) },
+      },
+    });
+    expect(decodePushMessages(push)).toMatchObject([
+      { messageId: "bad", content: "" },
+      { messageId: "ok", content: "/ai 你好" },
+    ]);
+  });
+
   it("builds a text message request and reads the response id", () => {
     const request = encodePutMessageRequest({ chatId: "oc_1", text: "回复内容" });
     expect(request.length).toBeGreaterThan(20);

@@ -3,11 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { LarkSubstituteMode } from "@getpaseo/protocol/messages";
+import type { LarkSubstituteMode, LarkSubstituteTaskScanRange } from "@getpaseo/protocol/messages";
 import type { LarkChannelClientAdapter } from "./lark-client-adapter.js";
 import type { LarkChannelStore } from "./lark-channel-store.js";
 import {
   LarkSubstitutePrivatePoller,
+  LarkPrivateSubstituteStageError,
   type LarkPrivateSubstituteReplyPreparation,
   type LarkPrivateSubstituteReplyPreparationInput,
 } from "./lark-substitute-private-poller.js";
@@ -91,6 +92,15 @@ function answerPreparation() {
   };
 }
 
+async function scanAndDrain(
+  poller: LarkSubstitutePrivatePoller,
+  substituteMode: LarkSubstituteMode,
+  scanRange?: LarkSubstituteTaskScanRange,
+): Promise<void> {
+  await poller.runMode(substituteMode, scanRange);
+  await poller.stop();
+}
+
 describe("LarkSubstitutePrivatePoller", () => {
   let paseoHome: string;
   const now = Date.parse("2026-09-06T12:00:00.000Z");
@@ -163,12 +173,55 @@ describe("LarkSubstitutePrivatePoller", () => {
     });
   }
 
+  test("finishes scanning and handles other chats while one Agent waits for permission", async () => {
+    const h = await relayHarness();
+    let release!: () => void;
+    const permission = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.options.prepareReply.mockImplementation(async (input) => {
+      if (input.event.chatId === "oc_private") await permission;
+      return answerPreparation();
+    });
+    const other = {
+      ...privateMessage("om_other", "ou_peer", now - 30 * 60_000),
+      chat_id: "oc_other",
+    };
+    h.adapter.searchPrivateMessagesAsUser.mockResolvedValue([
+      privateMessage("om_cache", "ou_peer", now - 30 * 60_000),
+      other,
+    ]);
+    let scanFinished = false;
+    const scan = h.poller.runMode(mode()).then(() => {
+      scanFinished = true;
+      return undefined;
+    });
+    try {
+      await vi.waitFor(
+        () => {
+          expect(scanFinished).toBe(true);
+          expect(h.options.deliverReply).toHaveBeenCalledWith(
+            expect.objectContaining({
+              source: expect.objectContaining({ messageId: "om_other" }),
+            }),
+          );
+        },
+        { timeout: 300, interval: 5 },
+      );
+      expect(h.options.deliverReply).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await scan;
+      await h.poller.stop();
+    }
+  });
+
   test("carries the prepared task ID through a relay failure", async () => {
     const h = await relayHarness();
     h.adapter.createSubstituteRelayChat.mockRejectedValue(new Error("HTTP 503"));
     const onScanFailure = vi.fn();
     const poller = await LarkSubstitutePrivatePoller.open({ ...h.options, onScanFailure });
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
     expect(onScanFailure).toHaveBeenCalledWith(
       expect.objectContaining({
         taskId: "task-1",
@@ -176,6 +229,160 @@ describe("LarkSubstitutePrivatePoller", () => {
         error: "HTTP 503",
       }),
     );
+  });
+
+  test("rescans other chats without repeating a busy chat or queuing a stale question", async () => {
+    const h = await relayHarness();
+    let release!: () => void;
+    const permission = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.options.prepareReply.mockImplementation(async (input) => {
+      if (input.event.messageId === "om_cache") await permission;
+      return answerPreparation();
+    });
+    try {
+      await h.poller.runMode(mode());
+      await vi.waitFor(() => expect(h.options.prepareReply).toHaveBeenCalledTimes(1));
+      await h.poller.runMode(mode());
+      expect(h.options.prepareReply).toHaveBeenCalledTimes(1);
+
+      const newer = privateMessage("om_newer", "ou_peer", now - 25 * 60_000);
+      const other = {
+        ...privateMessage("om_other", "ou_peer", now - 30 * 60_000),
+        chat_id: "oc_other",
+      };
+      h.adapter.searchPrivateMessagesAsUser.mockResolvedValue([newer, other]);
+      await h.poller.runMode(mode());
+      await vi.waitFor(() => expect(h.options.deliverReply).toHaveBeenCalledTimes(1));
+      expect(h.options.prepareReply.mock.calls.map(([input]) => input.event.messageId)).toEqual([
+        "om_cache",
+        "om_other",
+      ]);
+
+      const ownerReply = privateMessage("om_owner", "ou_owner", now - 5 * 60_000);
+      h.adapter.searchPrivateMessagesAsUser.mockResolvedValue([newer, ownerReply]);
+      release();
+      await h.poller.stop();
+      await scanAndDrain(h.poller, mode());
+      expect(h.options.prepareReply).toHaveBeenCalledTimes(2);
+      expect(h.options.deliverReply).toHaveBeenCalledTimes(2);
+      expect(h.adapter.searchPrivateMessagesAsUser).toHaveBeenCalledTimes(4);
+    } finally {
+      release();
+      await h.poller.stop();
+    }
+  });
+
+  test("processes the latest question on a fresh scan after the chat becomes idle", async () => {
+    const h = await relayHarness();
+    let release!: () => void;
+    const permission = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.options.prepareReply.mockImplementationOnce(async () => {
+      await permission;
+      return answerPreparation();
+    });
+    try {
+      await h.poller.runMode(mode());
+      await vi.waitFor(() => expect(h.options.prepareReply).toHaveBeenCalledTimes(1));
+      const newer = privateMessage("om_newer", "ou_peer", now - 25 * 60_000);
+      h.adapter.searchPrivateMessagesAsUser.mockResolvedValue([newer]);
+      await h.poller.runMode(mode());
+      expect(h.options.prepareReply).toHaveBeenCalledTimes(1);
+      release();
+      await h.poller.stop();
+      await scanAndDrain(h.poller, mode());
+      expect(h.options.prepareReply.mock.calls.map(([input]) => input.event.messageId)).toEqual([
+        "om_cache",
+        "om_newer",
+      ]);
+      expect(h.options.deliverReply).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      await h.poller.stop();
+    }
+  });
+
+  test("runs a scheduled eligibility scan while another chat is waiting for permission", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const h = await relayHarness();
+    let release!: () => void;
+    const permission = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.options.prepareReply.mockImplementation(async (input) => {
+      if (input.event.messageId === "om_cache") await permission;
+      return { kind: "skip" };
+    });
+    h.adapter.searchPrivateMessagesAsUser.mockResolvedValue([
+      privateMessage("om_cache", "ou_peer", now - 30 * 60_000),
+      {
+        ...privateMessage("om_recent", "ou_peer", now - 19 * 60_000),
+        chat_id: "oc_recent",
+      },
+    ]);
+    const poller = await LarkSubstitutePrivatePoller.open({
+      ...h.options,
+      now: () => new Date(Date.now()),
+    });
+    try {
+      await poller.runMode(mode());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(h.adapter.searchPrivateMessagesAsUser).toHaveBeenCalledTimes(2);
+      expect(h.options.prepareReply.mock.calls.map(([input]) => input.event.messageId)).toEqual([
+        "om_cache",
+        "om_recent",
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      release();
+      await poller.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  test("shutdown waits for dispatched replies even though the scan has returned", async () => {
+    const h = await relayHarness();
+    let release!: () => void;
+    const permission = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.options.prepareReply.mockImplementationOnce(async () => {
+      await permission;
+      return answerPreparation();
+    });
+    await h.poller.runMode(mode());
+    let stopped = false;
+    const stopping = h.poller.stop().then(() => {
+      stopped = true;
+      return undefined;
+    });
+    try {
+      await vi.waitFor(() => expect(h.options.prepareReply).toHaveBeenCalledTimes(1));
+      expect(stopped).toBe(false);
+      expect(h.options.deliverReply).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await stopping;
+    }
+    expect(stopped).toBe(true);
+    expect(h.options.deliverReply).toHaveBeenCalledTimes(1);
+    const persisted = await LarkSubstitutePrivateRelayStore.open(paseoHome);
+    expect(
+      persisted.hasProcessed(
+        JSON.stringify({
+          botId: "bot-1",
+          botAppId: "cli_test",
+          authorizedUserOpenId: "ou_owner",
+          peerOpenId: "ou_peer",
+          sourceChatId: "oc_private",
+          sourceMessageId: "om_cache",
+        }),
+      ),
+    ).toBe(true);
   });
 
   test("checks user authorization before starting an Agent on manual retry", async () => {
@@ -209,6 +416,104 @@ describe("LarkSubstitutePrivatePoller", () => {
     ).rejects.toThrow(/im:chat:create_by_user/u);
     expect(h.options.prepareReply).not.toHaveBeenCalled();
     expect(h.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
+  });
+
+  test("rejects manual retry in a busy chat and allows that same task after it becomes idle", async () => {
+    const h = await relayHarness();
+    let release!: () => void;
+    const permission = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    h.options.prepareReply.mockImplementationOnce(async () => {
+      await permission;
+      return answerPreparation();
+    });
+    const retryTask = {
+      id: "retry-1",
+      modeId: "mode-1",
+      modeName: "工作替身",
+      botId: "bot-1",
+      source: "private_scan" as const,
+      chatId: "oc_private",
+      chatName: "咨询用户",
+      messageId: "om_retry",
+      senderOpenId: "ou_peer",
+      senderName: "咨询用户",
+      content: "问题",
+      status: "failed" as const,
+      scheduledAt: null,
+      startedAt: null,
+      completedAt: null,
+      agentId: null,
+      error: "previous failure",
+      failureStage: "processing" as const,
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    };
+    try {
+      await h.poller.runMode(mode());
+      await vi.waitFor(() => expect(h.options.prepareReply).toHaveBeenCalledTimes(1));
+      await expect(h.poller.retryTask(mode(), retryTask)).rejects.toThrow("同一私聊");
+      await expect(
+        h.poller.retryTask(mode(), { ...retryTask, messageId: "om_cache" }),
+      ).rejects.toThrow("同一私聊");
+      expect(h.options.prepareReply).toHaveBeenCalledTimes(1);
+      release();
+      await h.poller.stop();
+      await h.poller.retryTask(mode(), retryTask);
+      expect(h.options.prepareReply).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          taskId: "retry-1",
+          event: expect.objectContaining({ messageId: "om_retry" }),
+        }),
+      );
+      expect(h.options.deliverReply).toHaveBeenCalledTimes(2);
+    } finally {
+      release();
+      await h.poller.stop();
+    }
+  });
+
+  test("reports a stalled task failure to its exact task ID after another chat succeeds", async () => {
+    const h = await relayHarness();
+    let reject!: (error: Error) => void;
+    const permission = new Promise<LarkPrivateSubstituteReplyPreparation>((_resolve, fail) => {
+      reject = fail;
+    });
+    h.options.prepareReply.mockImplementation(async (input) => {
+      if (input.event.messageId === "om_cache") return await permission;
+      return answerPreparation();
+    });
+    h.adapter.searchPrivateMessagesAsUser.mockResolvedValue([
+      privateMessage("om_cache", "ou_peer", now - 30 * 60_000),
+      {
+        ...privateMessage("om_other", "ou_peer", now - 30 * 60_000),
+        chat_id: "oc_other",
+      },
+    ]);
+    const onScanFailure = vi.fn();
+    const poller = await LarkSubstitutePrivatePoller.open({ ...h.options, onScanFailure });
+    try {
+      await poller.runMode(mode());
+      await vi.waitFor(() => expect(h.options.deliverReply).toHaveBeenCalledTimes(1));
+    } finally {
+      reject(
+        new LarkPrivateSubstituteStageError(
+          "processing",
+          new Error("permission denied"),
+          "task-stalled",
+        ),
+      );
+      await poller.stop();
+    }
+    expect(onScanFailure).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        taskId: "task-stalled",
+        stage: "processing",
+        event: expect.objectContaining({ messageId: "om_cache" }),
+        error: "permission denied",
+      }),
+    );
   });
 
   async function imageHarness() {
@@ -253,7 +558,7 @@ describe("LarkSubstitutePrivatePoller", () => {
 
   test("uploads cached image bytes with the receiving bot and forwards the hydrated source as one post", async () => {
     const h = await imageHarness();
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.adapter.uploadImage).toHaveBeenCalledWith(
       expect.objectContaining({ appId: "cli_test" }),
       { image: h.bytes },
@@ -287,8 +592,8 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("reuses the persisted forwarded topic after answer delivery fails and the poller restarts", async () => {
     const h = await imageHarness();
     h.options.deliverReply.mockRejectedValueOnce(new Error("answer timeout"));
-    await h.poller.runMode(mode());
-    await (await LarkSubstitutePrivatePoller.open(h.options)).runMode(mode());
+    await scanAndDrain(h.poller, mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(h.options), mode());
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     expect(h.adapter.uploadImage).toHaveBeenCalledTimes(1);
     expect(h.options.deliverReply).toHaveBeenCalledTimes(2);
@@ -298,8 +603,8 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("retries an uncertain post send with the persisted uuid and identical payload without recreating the chat", async () => {
     const h = await imageHarness();
     h.adapter.sendMessage.mockRejectedValueOnce(new Error("socket timed out"));
-    await h.poller.runMode(mode());
-    await (await LarkSubstitutePrivatePoller.open(h.options)).runMode(mode());
+    await scanAndDrain(h.poller, mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(h.options), mode());
     expect(h.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
     expect(h.adapter.uploadImage).toHaveBeenCalledTimes(1);
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
@@ -313,7 +618,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       await cacheRelay("替身-咨询用户-授权用户");
       const h = await relayHarness();
       h.adapter.sendTextWithResult.mockRejectedValueOnce(new Error(message));
-      await h.poller.runMode(mode());
+      await scanAndDrain(h.poller, mode());
       expect(h.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
       expect(h.adapter.sendTextWithResult).toHaveBeenCalledTimes(1);
       expect(h.options.deliverReply).not.toHaveBeenCalled();
@@ -332,7 +637,7 @@ describe("LarkSubstitutePrivatePoller", () => {
         request: async () => ({ code: 230002, msg: message }),
       } as unknown as ConstructorParameters<typeof LarkSdkTransport>[0]);
       h.adapter.sendMessage.mockImplementationOnce(async (_config, input) => transport.send(input));
-      await h.poller.runMode(mode());
+      await scanAndDrain(h.poller, mode());
       if (message === "identity outside chat") {
         expect(h.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
         expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
@@ -361,7 +666,7 @@ describe("LarkSubstitutePrivatePoller", () => {
         ...(missing === "upload" ? { uploadImage: undefined } : {}),
         ...(missing === "send" ? { sendMessage: undefined } : {}),
       };
-      await (await LarkSubstitutePrivatePoller.open({ ...h.options, adapter })).runMode(mode());
+      await scanAndDrain(await LarkSubstitutePrivatePoller.open({ ...h.options, adapter }), mode());
       expect(h.onScanFailure).toHaveBeenCalledWith(
         expect.objectContaining({
           stage: "reply",
@@ -376,20 +681,20 @@ describe("LarkSubstitutePrivatePoller", () => {
 
   test("does not reuse forwarding state or processed IDs across receiving applications or authorized users", async () => {
     const h = await imageHarness();
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     h.options.channelStore.getBot = vi.fn(() => ({
       id: "bot-1",
       name: "Paseo",
       config: { enabled: true, appId: "cli_other", appSecret: "secret" },
     })) as typeof h.options.channelStore.getBot;
-    await (await LarkSubstitutePrivatePoller.open(h.options)).runMode(mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(h.options), mode());
     h.options.userOAuthService.getStatus = vi.fn(() => ({
       authorized: true,
       openId: "ou_other",
       displayName: "授权用户",
       email: null,
     })) as typeof h.options.userOAuthService.getStatus;
-    await (await LarkSubstitutePrivatePoller.open(h.options)).runMode(mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(h.options), mode());
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(3);
     expect(h.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(3);
   });
@@ -434,7 +739,7 @@ describe("LarkSubstitutePrivatePoller", () => {
 
   test("passes the scanned authorized identity to preparation", async () => {
     const h = await relayHarness();
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.options.prepareReply).toHaveBeenCalledWith(
       expect.objectContaining({
         authorizedUserOpenId: "ou_owner",
@@ -445,6 +750,7 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("serializes forwarding of the same source observed by two modes", async () => {
     const h = await imageHarness();
     await Promise.all([h.poller.runMode(mode()), h.poller.runMode(mode({ id: "mode-2" }))]);
+    await h.poller.stop();
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     expect(h.adapter.uploadImage).toHaveBeenCalledTimes(1);
     expect(h.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
@@ -455,8 +761,8 @@ describe("LarkSubstitutePrivatePoller", () => {
     const h = await imageHarness();
     h.options.prepareReply.mockResolvedValue(answerPreparation());
     h.adapter.sendMessage.mockRejectedValueOnce(new Error("network timeout"));
-    await h.poller.runMode(mode());
-    await (await LarkSubstitutePrivatePoller.open(h.options)).runMode(mode());
+    await scanAndDrain(h.poller, mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(h.options), mode());
     expect(h.adapter.uploadImage).not.toHaveBeenCalled();
     expect(h.adapter.sendMessage.mock.calls[0]![1].msgType).toBe("text");
     expect(h.adapter.sendMessage.mock.calls[0]).toEqual(h.adapter.sendMessage.mock.calls[1]);
@@ -465,7 +771,7 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("does not forward when image upload rejects", async () => {
     const h = await imageHarness();
     h.adapter.uploadImage.mockRejectedValueOnce(new Error("image permission denied"));
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(
       expect.objectContaining({
         stage: "reply",
@@ -486,7 +792,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       },
       attachments: [{ type: "image", path: h.imagePath }],
     });
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(expect.objectContaining({ stage: "reply" }));
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
   });
@@ -498,7 +804,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       source: { ...h.source, messageId: "om_wrong" },
       attachments: [{ type: "image", path: h.imagePath }],
     });
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(
       expect.objectContaining({
         stage: "reply",
@@ -514,7 +820,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     h.adapter.sendMessage.mockRejectedValueOnce(
       new Error("The chat_id is invalid. (code: 230002)"),
     );
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
   });
@@ -549,7 +855,7 @@ describe("LarkSubstitutePrivatePoller", () => {
         attachments: [{ type: "image", path: h.imagePath }],
       };
     });
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(expect.objectContaining({ stage: "reply" }));
     expect(h.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(h.adapter.uploadImage).not.toHaveBeenCalled();
@@ -560,7 +866,7 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("checks current OAuth identity before delivering a cached forwarded topic", async () => {
     const h = await imageHarness();
     h.options.deliverReply.mockRejectedValueOnce(new Error("answer timeout"));
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     h.options.prepareReply.mockImplementationOnce(async () => {
       const status = h.options.userOAuthService.getStatus("cli_test");
       vi.mocked(h.options.userOAuthService.getStatus).mockReturnValue({
@@ -569,7 +875,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       });
       return { ...answerPreparation(), source: h.source };
     });
-    await (await LarkSubstitutePrivatePoller.open(h.options)).runMode(mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(h.options), mode());
     expect(h.options.deliverReply).toHaveBeenCalledTimes(1);
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
   });
@@ -582,7 +888,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       bot.config.appSecret = "changed-during-upload";
       return "img_uploaded";
     });
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(expect.objectContaining({ stage: "reply" }));
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
     expect(h.options.deliverReply).not.toHaveBeenCalled();
@@ -600,7 +906,7 @@ describe("LarkSubstitutePrivatePoller", () => {
         });
         return "wrong-user-token";
       });
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(h.adapter.uploadImage).not.toHaveBeenCalled();
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
@@ -616,7 +922,7 @@ describe("LarkSubstitutePrivatePoller", () => {
         attachments: [{ type: "image", path: h.imagePath }],
       };
     });
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(expect.objectContaining({ stage: "reply" }));
     expect(h.adapter.uploadImage).not.toHaveBeenCalled();
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
@@ -625,9 +931,9 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("requires reconciliation instead of resending an uncertain post after the one-hour UUID window", async () => {
     const h = await imageHarness();
     h.adapter.sendMessage.mockRejectedValueOnce(new Error("socket timeout"));
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     const options = { ...h.options, now: () => new Date(now + 61 * 60_000) };
-    await (await LarkSubstitutePrivatePoller.open(options)).runMode(mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(options), mode());
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     expect(h.adapter.uploadImage).toHaveBeenCalledTimes(1);
     expect(h.options.deliverReply).not.toHaveBeenCalled();
@@ -642,13 +948,14 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("can deliver a known forwarded topic after the one-hour UUID window without resending", async () => {
     const h = await imageHarness();
     h.options.deliverReply.mockRejectedValueOnce(new Error("answer timeout"));
-    await h.poller.runMode(mode());
-    await (
+    await scanAndDrain(h.poller, mode());
+    await scanAndDrain(
       await LarkSubstitutePrivatePoller.open({
         ...h.options,
         now: () => new Date(now + 61 * 60_000),
-      })
-    ).runMode(mode());
+      }),
+      mode(),
+    );
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     expect(h.options.deliverReply).toHaveBeenCalledTimes(2);
   });
@@ -656,7 +963,7 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("rejects an oversized private image cache before upload", async () => {
     const h = await imageHarness();
     await truncate(h.imagePath, 20 * 1024 * 1024 + 1);
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(
       expect.objectContaining({
         stage: "reply",
@@ -673,7 +980,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       ...answerPreparation(),
       source: { ...h.source, messageType: "text", resources: undefined, text: "[图片1]" },
     });
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.onScanFailure).toHaveBeenCalledWith(expect.objectContaining({ stage: "reply" }));
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
   });
@@ -697,8 +1004,8 @@ describe("LarkSubstitutePrivatePoller", () => {
       .mockResolvedValueOnce("img_first_uploaded")
       .mockRejectedValueOnce(new Error("second upload timeout"))
       .mockResolvedValueOnce("img_second_uploaded");
-    await h.poller.runMode(mode());
-    await (await LarkSubstitutePrivatePoller.open(h.options)).runMode(mode());
+    await scanAndDrain(h.poller, mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(h.options), mode());
     expect(h.adapter.uploadImage).toHaveBeenCalledTimes(3);
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     expect(
@@ -714,8 +1021,8 @@ describe("LarkSubstitutePrivatePoller", () => {
     h.adapter.sendTextWithResult.mockRejectedValueOnce(new Error("socket timeout"));
     const onScanFailure = vi.fn();
     const options = { ...h.options, onScanFailure };
-    await (await LarkSubstitutePrivatePoller.open(options)).runMode(mode());
-    await (await LarkSubstitutePrivatePoller.open(options)).runMode(mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(options), mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(options), mode());
     expect(h.adapter.sendTextWithResult).toHaveBeenCalledTimes(1);
     expect(h.options.deliverReply).not.toHaveBeenCalled();
     expect(onScanFailure).toHaveBeenLastCalledWith(
@@ -730,7 +1037,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     const store = await LarkSubstitutePrivateRelayStore.open(paseoHome);
     await store.markProcessed("om_cache");
     const h = await imageHarness();
-    await h.poller.runMode(mode());
+    await scanAndDrain(h.poller, mode());
     expect(h.options.prepareReply).not.toHaveBeenCalled();
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
   });
@@ -740,7 +1047,7 @@ describe("LarkSubstitutePrivatePoller", () => {
     async (cachedName) => {
       await cacheRelay(cachedName);
       const { adapter, poller } = await relayHarness();
-      await poller.runMode(mode());
+      await scanAndDrain(poller, mode());
       expect(adapter.createSubstituteRelayChat).toHaveBeenCalledWith(
         expect.anything(),
         expect.objectContaining({ name: "替身-咨询用户-授权用户" }),
@@ -763,10 +1070,10 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("reuses a canonical cached group after restart without another search", async () => {
     await cacheRelay("替身-咨询用户-授权用户");
     const { adapter, options, poller } = await relayHarness();
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
     const source = privateMessage("om_after_restart", "ou_peer", now - 25 * 60_000);
     adapter.searchPrivateMessagesAsUser.mockResolvedValueOnce([source]);
-    await (await LarkSubstitutePrivatePoller.open(options)).runMode(mode());
+    await scanAndDrain(await LarkSubstitutePrivatePoller.open(options), mode());
     expect(adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(adapter.sendTextWithResult).toHaveBeenCalledTimes(2);
     expect(adapter.sendTextWithResult.mock.calls.every((call) => call[1] === "oc_cached")).toBe(
@@ -777,7 +1084,7 @@ describe("LarkSubstitutePrivatePoller", () => {
   test("searches again when the private user's display name changes", async () => {
     await cacheRelay("替身-咨询用户-授权用户");
     const { adapter, poller } = await relayHarness("Alice");
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
     expect(adapter.createSubstituteRelayChat).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ name: "替身-Alice-授权用户" }),
@@ -844,10 +1151,10 @@ describe("LarkSubstitutePrivatePoller", () => {
     };
     const poller = await LarkSubstitutePrivatePoller.open(options);
 
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
     await poller.stop();
     const restartedPoller = await LarkSubstitutePrivatePoller.open(options);
-    await restartedPoller.runMode(mode());
+    await scanAndDrain(restartedPoller, mode());
 
     expect(adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
     expect(adapter.searchPrivateMessagesAsUser).toHaveBeenCalledWith(
@@ -949,8 +1256,8 @@ describe("LarkSubstitutePrivatePoller", () => {
     };
     const poller = await LarkSubstitutePrivatePoller.open(options);
 
-    await poller.runMode(mode());
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
+    await scanAndDrain(poller, mode());
 
     expect(prepareReply).toHaveBeenCalledTimes(1);
     expect(adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
@@ -987,7 +1294,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode({ allowlist: [], audienceAllowlist: [] }));
+    await scanAndDrain(poller, mode({ allowlist: [], audienceAllowlist: [] }));
 
     expect(searchPrivateMessagesAsUser).not.toHaveBeenCalled();
     expect(createSubstituteRelayChat).not.toHaveBeenCalled();
@@ -1037,7 +1344,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
 
     expect(adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(prepareReply).not.toHaveBeenCalled();
@@ -1085,7 +1392,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
 
     expect(adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(prepareReply).not.toHaveBeenCalled();
@@ -1130,7 +1437,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode(), {
+    await scanAndDrain(poller, mode(), {
       lookbackMinutes: 120,
       excludeRecentMinutes: 1,
     });
@@ -1193,7 +1500,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
 
     expect(onScanFailure).toHaveBeenCalledWith({
       mode: expect.objectContaining({ id: "mode-1", botId: "bot-1" }),
@@ -1246,7 +1553,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
 
     expect(onScanFailure).toHaveBeenCalledWith({
       mode: expect.objectContaining({ id: "mode-1", botId: "bot-1" }),
@@ -1301,7 +1608,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
 
     expect(onScanFailure).toHaveBeenCalledWith({
       mode: expect.objectContaining({ id: "mode-1" }),
@@ -1351,7 +1658,7 @@ describe("LarkSubstitutePrivatePoller", () => {
       now: () => new Date(now),
     });
 
-    await poller.runMode(mode());
+    await scanAndDrain(poller, mode());
 
     expect(searchPrivateMessagesAsUser).not.toHaveBeenCalled();
     expect(onScanFailure).toHaveBeenCalledWith({

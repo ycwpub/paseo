@@ -323,7 +323,7 @@ it("automatically replies in the original topic and excludes stored delivery ech
   await s.receive({ ...message("11"), rootId: "5", threadId: "7" });
   await s.runtime.drain();
   expect(s.sendText).toHaveBeenCalledWith(
-    expect.objectContaining({ rootId: "5", threadChat: true, quote: false }),
+    expect.objectContaining({ rootId: "5", threadChat: false, quote: false }),
   );
   const sent = s.store.tasks()[0]!;
   expect(sent.status).toBe("sent");

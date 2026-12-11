@@ -7,6 +7,7 @@ import { isLarkMessageActiveTime } from "../lark-message-rule-matcher.js";
 import { LarkProtocolClient, type LarkProtocolClientLike } from "./protocol/client.js";
 import type { LarkIncomingMessage } from "./protocol/proto.js";
 import { LarkUserStore } from "./store.js";
+import { resolvePersonalReplyTarget } from "./reply-target.js";
 import { LarkUserError, safePersonalError } from "./errors.js";
 import type { LarkUserCredentials } from "./types.js";
 
@@ -435,6 +436,7 @@ export class LarkUserRuntime {
     if (task.status !== "review") return;
     const { mode, client } = this.binding(task);
     if (!task.draft.trim()) throw new LarkUserError("回答正文不能为空。");
+    const target = await resolvePersonalReplyTarget(mode, task.message, client);
     const delivery = task.delivery ?? {
       requestId: BigInt(
         `0x${createHash("sha256").update(id).digest("hex").slice(0, 15)}`,
@@ -451,21 +453,11 @@ export class LarkUserRuntime {
       return;
     }
     try {
-      const quote = mode.replyMode === "quote",
-        thread = mode.replyMode === "thread" || (mode.replyInTopic && !!task.message.threadId);
       const sent = await client.sendText({
         chatId: task.message.chatId,
         text: delivery.body,
         requestId: delivery.requestId,
-        ...(quote || thread
-          ? {
-              rootId: thread
-                ? task.message.rootId || task.message.messageId
-                : task.message.messageId,
-              quote,
-              threadChat: thread,
-            }
-          : {}),
+        ...target,
       });
       if (!/^\d+$/u.test(sent.messageId)) throw new Error("invalid acknowledgement");
       await this.store.updateTask(id, {

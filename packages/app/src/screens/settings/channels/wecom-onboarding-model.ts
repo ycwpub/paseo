@@ -24,7 +24,10 @@ export interface WecomChoice {
 export interface WecomCatalog {
   ready: boolean;
   projects: (WecomChoice & { cwd: string })[];
-  providers: (WecomChoice & { models: WecomChoice[] })[];
+  providers: (WecomChoice & {
+    models: (WecomChoice & { thinkingOptions?: WecomChoice[] })[];
+    modes?: WecomChoice[];
+  })[];
 }
 export interface WecomDisplay {
   label: string;
@@ -48,6 +51,8 @@ export interface WecomOnboardingState {
   providerDisplay: WecomDisplay | null;
   model: string | null;
   modelDisplay: WecomDisplay | null;
+  modeId: string | null;
+  thinkingOptionId: string | null;
   catalog: WecomCatalog;
   application: WecomBotApplication | null;
   busy: boolean;
@@ -75,6 +80,8 @@ export function openWecomOnboarding(input: {
     providerDisplay: null,
     model: config?.model ?? null,
     modelDisplay: null,
+    modeId: config?.modeId ?? null,
+    thinkingOptionId: config?.thinkingOptionId ?? null,
     catalog: { ready: false, projects: [], providers: [] },
     application: null,
     busy: false,
@@ -211,6 +218,8 @@ export function openWecomOnboarding(input: {
       projectId: config?.projectId,
       provider: config?.provider,
       model: config?.model,
+      modeId: state.modeId ?? undefined,
+      thinkingOptionId: state.thinkingOptionId ?? undefined,
       cwd: config?.cwd,
     };
   }
@@ -228,6 +237,8 @@ export function openWecomOnboarding(input: {
       cwd: project.cwd,
       provider: provider.id,
       ...(state.model ? { model: state.model } : {}),
+      ...(state.modeId ? { modeId: state.modeId } : {}),
+      ...(state.thinkingOptionId ? { thinkingOptionId: state.thinkingOptionId } : {}),
       ...(state.existing ? { existing: true } : {}),
     };
   }
@@ -251,7 +262,8 @@ export function openWecomOnboarding(input: {
       };
     },
     applyCatalog(catalog: WecomCatalog) {
-      if (!state.closed) publish({ catalog });
+      if (!state.closed && JSON.stringify(state.catalog) !== JSON.stringify(catalog))
+        publish({ catalog });
     },
     setName(name: string) {
       edit({ name });
@@ -260,10 +272,23 @@ export function openWecomOnboarding(input: {
       edit({ projectId, projectDisplay });
     },
     setProvider(provider: string, providerDisplay: WecomDisplay) {
-      edit({ provider, providerDisplay, model: null, modelDisplay: null });
+      edit({
+        provider,
+        providerDisplay,
+        model: null,
+        modelDisplay: null,
+        modeId: null,
+        thinkingOptionId: null,
+      });
     },
     setModel(model: string, modelDisplay: WecomDisplay) {
-      edit({ model, modelDisplay });
+      edit({ model, modelDisplay, thinkingOptionId: null });
+    },
+    setMode(modeId: string) {
+      edit({ modeId: modeId || null });
+    },
+    setThinking(thinkingOptionId: string) {
+      edit({ thinkingOptionId: thinkingOptionId || null });
     },
     async start() {
       if (state.closed || state.busy || ownedId) return;

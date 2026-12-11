@@ -5,6 +5,7 @@ import {
   LarkAudienceRuleTreeSchema,
   LarkMessageRuleTreeSchema,
 } from "../channel/lark/rule-tree.js";
+import { WecomAutomationRuleTreeSchema } from "../channel/wecom/wecom-management-schemas.js";
 import {
   AgentSnapshotPayloadSchema,
   ProjectCheckoutLiteGitNonPaseoPayloadSchema,
@@ -28,6 +29,7 @@ export const legacySchemaTransformDefaults = new Map<unknown, Record<string, unk
   [LarkRuleTreeSchema, {}],
   [LarkAudienceRuleTreeSchema, {}],
   [LarkMessageRuleTreeSchema, {}],
+  [WecomAutomationRuleTreeSchema, {}],
   [ProjectCheckoutLiteNotGitPayloadSchema, { worktreeRoot: { k: "d", v: null } }],
   [ProjectCheckoutLiteGitNonPaseoPayloadSchema, { worktreeRoot: { k: "f", from: "cwd" } }],
   [ProjectCheckoutLiteGitPaseoPayloadSchema, { worktreeRoot: { k: "f", from: "cwd" } }],

@@ -37,7 +37,9 @@ function executionFields(input: WecomApplicationOptions): WecomApplicationOption
   return Object.fromEntries(
     Object.entries(input).filter(
       ([key, value]) =>
-        ["name", "projectId", "provider", "model", "cwd"].includes(key) && value !== undefined,
+        ["name", "projectId", "provider", "model", "modeId", "thinkingOptionId", "cwd"].includes(
+          key,
+        ) && value !== undefined,
     ),
   );
 }
@@ -47,6 +49,12 @@ export interface WecomChannelServiceOptions {
   logger: pino.Logger;
   execution: WecomExecutionPort;
   onChanged?: () => void;
+  routeMessage?: (
+    message: WecomMessage,
+    transport: WecomTransport,
+    isCurrent: () => boolean,
+  ) => Promise<boolean>;
+  routeCard?: (event: WecomCardEvent, transport: WecomTransport) => Promise<void>;
   now?: () => number;
   authorize?: (options: WecomQrOptions) => Promise<WecomQrAuthorization>;
   transportOptions?: Partial<
@@ -62,6 +70,9 @@ export interface WecomChannelServiceOptions {
 /** Backend-only orchestration. The caller authenticates actor and supplies live management authority. */
 export class WecomChannelService {
   onChanged?: () => void;
+  routeMessage?: WecomChannelServiceOptions["routeMessage"];
+  routeCard?: WecomChannelServiceOptions["routeCard"];
+  onExecutionChanged?: () => Promise<void>;
   private readonly drafts: WecomDraftStore;
   private readonly runtime: WecomRuntime;
   private readonly jobs = new Map<string, WecomApplicationJob>();
@@ -79,6 +90,8 @@ export class WecomChannelService {
   };
   constructor(private readonly options: WecomChannelServiceOptions) {
     this.onChanged = options.onChanged;
+    this.routeMessage = options.routeMessage;
+    this.routeCard = options.routeCard;
     this.drafts = new WecomDraftStore(options.paseoHome);
     this.runtime = new WecomRuntime({
       ...options,
@@ -114,6 +127,16 @@ export class WecomChannelService {
   }
   getStatus(): WecomChannelStatus {
     return { ...this.status };
+  }
+  private async dispatchMessage(message: WecomMessage, transport: WecomTransport): Promise<void> {
+    if (this.connection !== transport) return;
+    if (await this.routeMessage?.(message, transport, () => this.connection === transport)) return;
+    if (this.connection === transport) await this.runtime.message(message, transport);
+  }
+  private async dispatchCard(event: WecomCardEvent, transport: WecomTransport): Promise<void> {
+    if (this.connection !== transport) return;
+    await this.routeCard?.(event, transport);
+    if (this.connection === transport) await this.runtime.card(event, transport);
   }
   private revision(): string {
     return configRevision(this.options.store.getConfig());
@@ -219,12 +242,8 @@ export class WecomChannelService {
       const transport = this.createTransport(
         config.botId,
         secret,
-        (message) => {
-          if (this.connection === transport) return this.runtime.message(message, transport);
-        },
-        (event) => {
-          if (this.connection === transport) return this.runtime.card(event, transport);
-        },
+        (message) => this.dispatchMessage(message, transport),
+        (event) => this.dispatchCard(event, transport),
         () => this.connection === transport,
         () => {
           if (this.connection !== transport) return;
@@ -301,6 +320,11 @@ export class WecomChannelService {
     check();
     const config = this.options.store.configure(input);
     this.changed();
+    if (configRevision(current) !== configRevision(config)) {
+      this.runtime.invalidateBindings();
+      await this.onExecutionChanged?.();
+      check();
+    }
     if (JSON.stringify(current?.allowedUsers ?? []) !== JSON.stringify(config.allowedUsers ?? []))
       this.runtime.abortTurns();
     const reconnect =
@@ -315,6 +339,19 @@ export class WecomChannelService {
     await this.initialize();
     check();
     return config;
+  }
+  async remove(canManage: () => boolean): Promise<void> {
+    if (!canManage()) throw new Error("wecom_management_required");
+    for (const job of this.jobs.values()) {
+      if (job.receipt.snapshot.status === "completed") continue;
+      await this.cancelApplication(job.receipt.snapshot.id, job.receipt.actor);
+      if (!canManage()) throw new Error("wecom_management_required");
+    }
+    await this.configure({ enabled: false }, canManage);
+    if (!canManage()) throw new Error("wecom_management_required");
+    this.runtime.invalidateBindings();
+    this.options.store.clear();
+    await this.initialize();
   }
   private load(id: string, actor: string): WecomApplicationJob {
     const job = this.jobs.get(id);
@@ -634,7 +671,7 @@ export class WecomChannelService {
       secret,
       async (message) => {
         if (live) {
-          if (this.connection === transport) return this.runtime.message(message, transport);
+          if (this.connection === transport) return this.dispatchMessage(message, transport);
           return;
         }
         try {
@@ -667,7 +704,7 @@ export class WecomChannelService {
         resolveProof(message.userId);
       },
       (event) => {
-        if (live && this.connection === transport) return this.runtime.card(event, transport);
+        if (live && this.connection === transport) return this.dispatchCard(event, transport);
       },
       () => live && this.connection === transport,
       (code) => {

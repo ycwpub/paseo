@@ -20,6 +20,13 @@ function selectedDisplay(options: SelectFieldOption<string>[], value: string | n
   );
 }
 
+function modeHint(bounded: boolean, hasModes: boolean) {
+  if (bounded) return "默认沿用机器人权限；可选择相同级别。调整权限请编辑机器人。";
+  return hasModes
+    ? "默认沿用 Provider 设置；选择后用于新建任务 Agent。"
+    : "该提供方未提供可选权限级别。";
+}
+
 export function LarkAgentSettingsFields({
   providerEntry,
   model,
@@ -27,6 +34,8 @@ export function LarkAgentSettingsFields({
   thinkingOptionId,
   onModeChange,
   onThinkingChange,
+  disabled = false,
+  allowedModeIds,
 }: {
   providerEntry: ProviderSnapshotEntry | null;
   model: string | null;
@@ -34,12 +43,16 @@ export function LarkAgentSettingsFields({
   thinkingOptionId: string | null;
   onModeChange: (value: string | null) => void;
   onThinkingChange: (value: string | null) => void;
+  disabled?: boolean;
+  allowedModeIds?: readonly string[];
 }) {
   const selectedModel =
     providerEntry?.models?.find((entry) => entry.id === model) ??
     (!model ? providerEntry?.models?.find((entry) => entry.isDefault) : null) ??
     null;
-  const modes = buildModeOptions(providerEntry?.modes ?? []);
+  const modes = buildModeOptions(providerEntry?.modes ?? []).filter(
+    (option) => allowedModeIds === undefined || allowedModeIds.includes(option.value),
+  );
   const thinking = buildThinkingOptions(selectedModel);
   const modeOptions = withDefault(modes);
   const thinkingOptions = withDefault(thinking);
@@ -58,12 +71,8 @@ export function LarkAgentSettingsFields({
         onChange={changeMode}
         placeholder="选择权限级别"
         emptyText="该提供方暂无可选权限级别"
-        disabled={!modes.length}
-        hint={
-          modes.length
-            ? "默认沿用 Provider 设置；选择后用于新建任务 Agent。"
-            : "该提供方未提供可选权限级别。"
-        }
+        disabled={disabled || (!modes.length && allowedModeIds === undefined)}
+        hint={modeHint(allowedModeIds !== undefined, modes.length > 0)}
       />
       <SelectField
         label="智能等级"
@@ -73,7 +82,7 @@ export function LarkAgentSettingsFields({
         onChange={changeThinking}
         placeholder="选择智能等级"
         emptyText="该模型暂无可选思考强度"
-        disabled={!thinking.length}
+        disabled={disabled || !thinking.length}
         hint={thinking.length ? "设置所选模型的思考强度。" : "该模型未提供可选思考强度。"}
       />
     </>

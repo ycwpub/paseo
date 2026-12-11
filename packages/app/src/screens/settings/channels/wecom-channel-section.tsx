@@ -17,6 +17,7 @@ import { WecomOnboardingPage } from "./wecom-onboarding-page";
 import { useWecomLiveStatus } from "./use-wecom-onboarding";
 import { wecomOnboardingTitle } from "./wecom-onboarding-model";
 import type { WecomChannelConfig } from "@getpaseo/protocol/messages";
+import { WecomManagementSection } from "./wecom-management-section";
 
 export function WecomChannelSection({
   serverId,
@@ -26,6 +27,15 @@ export function WecomChannelSection({
   onDetailNavigationChange?: (navigation: LarkChannelDetailNavigation | null) => void;
 }) {
   const snapshot = useHostRuntimeSnapshot(serverId);
+  const managed = useHostFeature(serverId, "wecomChannelManagement");
+  if (managed)
+    return (
+      <WecomManagementSection
+        key={`${serverId}:${snapshot?.clientGeneration ?? 0}`}
+        serverId={serverId}
+        onDetailNavigationChange={onDetailNavigationChange}
+      />
+    );
   return (
     <WecomChannelContent
       key={`${serverId}:${snapshot?.clientGeneration ?? 0}`}

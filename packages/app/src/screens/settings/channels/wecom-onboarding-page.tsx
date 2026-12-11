@@ -18,6 +18,7 @@ import {
   type WecomOnboardingModel,
 } from "./wecom-onboarding-model";
 import type { LarkChannelDetailNavigation } from "./lark-channel-section";
+import type { WecomOnboardingClient } from "./wecom-onboarding-model";
 
 const labels: Record<WecomBotApplication["status"], string> = {
   starting: "正在准备",
@@ -44,6 +45,8 @@ export function WecomOnboardingPage(props: {
   onBack: () => void;
   onContinue: (applicationId: string) => void;
   onDetailNavigationChange?: (navigation: LarkChannelDetailNavigation | null) => void;
+  applicationClient?: WecomOnboardingClient;
+  managed?: boolean;
 }) {
   const { state, model, back, continueLater, qrSvg, qrError } = useWecomOnboarding(props);
   const application = state.application;
@@ -51,6 +54,7 @@ export function WecomOnboardingPage(props: {
     props.serverId,
     !state.closed && Boolean(application?.saved),
     application?.botId,
+    props.managed,
   );
   const refresh = useCallback(() => void model.refresh(), [model]);
   const error = state.error ?? applicationErrorMessage(application) ?? qrError;
@@ -126,6 +130,9 @@ function WecomApplicationForm({
       </Field>
       {needsChoices ? (
         <WecomExecutionChoices state={state} model={model} disabled={disabled} />
+      ) : null}
+      {!needsChoices ? (
+        <WecomApplicationAgentOptions state={state} model={model} disabled={disabled} />
       ) : null}
       {state.existing && !config?.ownerUserId ? (
         <Alert
@@ -214,8 +221,69 @@ function WecomExecutionChoices({
         emptyText="此 Agent 暂无可选模型"
         disabled={disabled || !state.provider}
       />
+      <WecomApplicationAgentOptions state={state} model={model} disabled={disabled} />
     </>
   );
+}
+
+function WecomApplicationAgentOptions({
+  state,
+  model,
+  disabled,
+}: {
+  state: WecomOnboardingState;
+  model: WecomOnboardingModel;
+  disabled: boolean;
+}) {
+  const provider = state.catalog.providers.find((entry) => entry.id === state.provider);
+  const selectedModel = provider?.models.find((entry) => entry.id === state.model);
+  const defaultOption = { id: "default", value: "", label: "默认" };
+  const modes = [
+    defaultOption,
+    ...(provider?.modes ?? []).map((entry) => ({
+      id: entry.id,
+      value: entry.id,
+      label: entry.label,
+    })),
+  ];
+  const thinking = [
+    defaultOption,
+    ...(selectedModel?.thinkingOptions ?? []).map((entry) => ({
+      id: entry.id,
+      value: entry.id,
+      label: entry.label,
+    })),
+  ];
+  const modeDisplay = optionDisplay(modes, state.modeId);
+  const thinkingDisplay = optionDisplay(thinking, state.thinkingOptionId);
+  return (
+    <>
+      <SelectField
+        label="权限级别"
+        value={state.modeId ?? ""}
+        options={modes}
+        selectedDisplay={modeDisplay}
+        onChange={model.setMode}
+        disabled={disabled || modes.length === 1}
+        placeholder="选择权限级别"
+        emptyText="暂无可选权限"
+      />
+      <SelectField
+        label="智能等级"
+        value={state.thinkingOptionId ?? ""}
+        options={thinking}
+        selectedDisplay={thinkingDisplay}
+        onChange={model.setThinking}
+        disabled={disabled || thinking.length === 1}
+        placeholder="选择智能等级"
+        emptyText="暂无可选智能等级"
+      />
+    </>
+  );
+}
+
+function optionDisplay(options: { value: string; label: string }[], value?: string | null) {
+  return options.find((entry) => entry.value === (value ?? "")) ?? { label: value ?? "默认" };
 }
 
 function WecomApplicationProgress({

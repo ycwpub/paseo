@@ -25,6 +25,8 @@ vi.mock("@tanstack/react-query", () => ({
   useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }));
 vi.mock("./use-wecom-channel", () => ({ useWecomChannel: () => state.channel }));
+// This suite verifies legacy hosts; managed hosts are covered in Chromium separately.
+vi.mock("./wecom-management-section", () => ({ WecomManagementSection: () => null }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string) => {

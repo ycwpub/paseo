@@ -12,6 +12,8 @@ export const WecomChannelConfigSchema = z.object({
   projectId: z.string().optional(),
   provider: z.string().optional(),
   model: z.string().optional(),
+  modeId: z.string().optional(),
+  thinkingOptionId: z.string().optional(),
   cwd: z.string().optional(),
   ownerUserId: z.string().optional(),
   allowedUsers: z.array(z.string()).optional(),
@@ -63,6 +65,8 @@ export const WecomApplicationOptionsSchema = z.object({
   projectId: z.string().optional(),
   provider: z.string().optional(),
   model: z.string().optional(),
+  modeId: z.string().optional(),
+  thinkingOptionId: z.string().optional(),
   cwd: z.string().optional(),
   existing: z.boolean().optional(),
 });

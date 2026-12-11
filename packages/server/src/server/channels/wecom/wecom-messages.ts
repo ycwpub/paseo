@@ -7,6 +7,7 @@ export interface WecomMessage extends WecomExecutionIdentity {
   requestId: string;
   text: string;
   pureText: boolean;
+  rawMessage?: Record<string, unknown>;
 }
 export interface WecomCardEvent extends WecomExecutionIdentity {
   messageId: string;
@@ -44,6 +45,7 @@ export function normalizeWecomMessage(
     messageId: body.msgid,
     requestId,
     text,
+    rawMessage: body,
     pureText: !["quote", "image", "file", "voice", "mixed", "attachments"].some(
       (key) => key in body,
     ),

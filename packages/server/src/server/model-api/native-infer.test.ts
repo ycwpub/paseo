@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync, spawn as nodeSpawn } from "node:child_process";
@@ -124,6 +124,36 @@ function isProcessAlive(pid: number): boolean {
 }
 
 describe("client function proposals", () => {
+  it("stages Aiden Codex tool isolation without forbidden -c passthrough", async () => {
+    const { spawn, children } = createFakeSpawn();
+    const infer = await createConfiguredNativeInfer(
+      "aiden-codex",
+      {
+        command: { mode: "replace", argv: ["aiden", "x", "codex"] },
+      },
+      { spawn },
+    );
+    const result = infer(
+      requestOf([{ role: "user", content: "hi" }]),
+      "[custom]gpt-5.6",
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    expect(children[0].args).not.toContain("-c");
+    expect(
+      await readFile(path.join(children[0].options.env!.CODEX_HOME, "config.toml"), "utf8"),
+    ).toContain("features.shell_tool=false");
+    children[0].emitStdout(
+      [
+        { type: "item.completed", item: { type: "agent_message", text: "summary" } },
+        { type: "turn.completed" },
+      ]
+        .map((line) => JSON.stringify(line))
+        .join("\n"),
+    );
+    children[0].fireClose();
+    expect(await result).toBe("summary");
+  });
   const claudeFlags = [
     "--print",
     "--tools",
@@ -1275,7 +1305,7 @@ os._exit(0)
 
   it("未支持的 provider 不 spawn", async () => {
     const { spawn, children } = createFakeSpawn();
-    const infer = await createConfiguredNativeInfer("codex", undefined, { spawn });
+    const infer = await createConfiguredNativeInfer("unsupported", undefined, { spawn });
     await expect(
       infer(requestOf([{ role: "user", content: "hi" }]), "m", new AbortController().signal),
     ).rejects.toThrow("not a supported no-tool provider");

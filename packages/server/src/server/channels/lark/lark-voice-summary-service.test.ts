@@ -1225,6 +1225,42 @@ describe("B14 V1 bounded resources", () => {
 });
 
 describe("Lark durable voice summary", () => {
+  it("explicitly retries a pre-delivery unavailable job after configuration changes", async () => {
+    const paths = servicePaths();
+    const service = new LarkVoiceSummaryService(paths);
+    const binding = {
+      ...bindingOf("retry-unavailable"),
+      expiresAt: Date.now() + 60000,
+      operator: { principal: "ou-user", openId: "ou-user", unionId: null },
+    };
+    const upload = vi.fn(async () => "om-retry");
+    const unavailable = { binding, synthesize: async () => null, upload };
+    expect((await service.start(unavailable)).status).toBe("unavailable");
+    const firstOperation = service.get(binding.actionId)!.operationId;
+    const repaired = {
+      binding,
+      synthesize: async () => synth("pcm;rate=24000", pcmTone()),
+      upload,
+    };
+    expect((await service.start(repaired)).status).toBe("unavailable");
+    expect(
+      (
+        await service.start({
+          ...repaired,
+          retry: true,
+          binding: {
+            ...binding,
+            operator: { principal: "union-user", openId: "ou-user", unionId: "union-user" },
+          },
+        })
+      ).status,
+    ).toBe("delivered");
+    expect(service.get(binding.actionId)!.binding.operator).toEqual(binding.operator);
+    expect(service.get(binding.actionId)!.operationId).not.toBe(firstOperation);
+    expect(JSON.parse(readFileSync(paths.filePath, "utf8")).jobs).toHaveLength(1);
+    expect(upload).toHaveBeenCalledOnce();
+    await service.stop();
+  });
   it("synthesizes, encodes, and delivers once per action id", async () => {
     const paths = servicePaths();
     const service = new LarkVoiceSummaryService(paths);

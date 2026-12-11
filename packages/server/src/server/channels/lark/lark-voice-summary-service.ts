@@ -137,6 +137,29 @@ function copyJob(job: LarkVoiceSummaryJob): LarkVoiceSummaryJob {
   };
 }
 
+function canRetryJob(
+  existing: LarkVoiceSummaryJob | undefined,
+  binding: LarkVoiceSummaryBinding,
+  now: number,
+): boolean {
+  if (!existing || !["unavailable", "failed", "cancelled"].includes(existing.status)) return false;
+  if (
+    existing.replyTarget ||
+    existing.binding.expiresAt === undefined ||
+    now >= existing.binding.expiresAt
+  )
+    return false;
+  if (existing.binding.operator.openId !== binding.operator.openId) return false;
+  if (
+    binding.operator.openId === null &&
+    existing.binding.operator.principal !== binding.operator.principal
+  )
+    return false;
+  return (
+    JSON.stringify({ ...existing.binding, operator: binding.operator }) === JSON.stringify(binding)
+  );
+}
+
 /** Real audio container formats produced by the TTS providers. */
 export type LarkAudioFormat = "wav" | "opus" | "mp3" | "aac" | "ogg" | "silk";
 
@@ -400,6 +423,8 @@ export interface LarkVoicePreparation {
 
 export interface LarkVoiceSummaryInput {
   binding: LarkVoiceSummaryBinding;
+  /** Explicit user retry only; unknown/delivered operations can never be replayed. */
+  retry?: boolean;
   prepare?: LarkVoicePreparation;
   synthesize: (text: string, signal: AbortSignal) => Promise<LarkVoiceSynthesis | null>;
   upload: (audio: Buffer, format: string, signal: AbortSignal) => Promise<string>;
@@ -550,17 +575,18 @@ export class LarkVoiceSummaryService {
     if (inflight) return inflight;
     this.prune();
     const existing = this.records.get(actionId);
+    const retry = input.retry === true && canRetryJob(existing, binding, this.now());
     if (existing) {
       if (existing.status === "unknown") {
         const receipt = input.resolveReceipt?.();
         if (receipt) this.confirmReceipt(existing, receipt);
       }
-      return Promise.resolve(this.clone(actionId));
+      if (!retry) return Promise.resolve(this.clone(actionId));
     }
     if (binding.expiresAt !== undefined && this.now() >= binding.expiresAt) {
       throw new Error("Lark voice summary binding expired");
     }
-    if (this.records.size >= this.maxJobs) {
+    if (!existing && this.records.size >= this.maxJobs) {
       throw new Error("Lark voice summary limit reached");
     }
     if (!input.prepare && binding.summaryText.length > this.maxSummaryChars) {
@@ -568,7 +594,7 @@ export class LarkVoiceSummaryService {
     }
     const job: LarkVoiceSummaryJob = {
       actionId,
-      binding,
+      binding: retry && existing ? existing.binding : binding,
       status: "registered",
       audioFormat: null,
       audioBytes: null,

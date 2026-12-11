@@ -68,12 +68,15 @@ export function voiceSummaryCardResult(job: LarkVoiceSummaryJob | null): LarkCar
   let type: "info" | "error" | "success" = "info";
   if (failed) type = "error";
   if (definite) type = "success";
+  let content = STATUS_TEXT[job.status];
+  if (job.status === "delivered" && !definite) content = "语音交付结果未知";
+  else if (job.status === "unavailable" && job.error === "preparation_unavailable")
+    content = "摘要模型不可用，请检查主机的语音模型配置后重新生成";
+  else if (job.status === "unavailable" && job.error === null)
+    content = "语音合成未配置或未启用，请检查主机语音设置后重新生成";
+  else if (job.status === "failed") content = "语音任务失败，可点击生成朗读摘要重试";
   return {
-    toast: {
-      type,
-      content:
-        job.status === "delivered" && !definite ? "语音交付结果未知" : STATUS_TEXT[job.status],
-    },
+    toast: { type, content },
   };
 }
 

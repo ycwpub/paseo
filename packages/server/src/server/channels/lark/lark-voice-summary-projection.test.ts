@@ -42,6 +42,17 @@ function job(status: LarkVoiceSummaryStatus): LarkVoiceSummaryJob {
   };
 }
 describe("Lark voice summary projection", () => {
+  it.each([
+    ["preparation_unavailable", "摘要模型不可用"],
+    [null, "语音合成未配置"],
+  ])(
+    "explains an unavailable %s capability without exposing provider diagnostics",
+    (error, text) => {
+      expect(voiceSummaryCardResult({ ...job("unavailable"), error }).toast.content).toContain(
+        text,
+      );
+    },
+  );
   it("requires frozen canonical binding and current Host channel authorization, not an actionId alone", () => {
     const canonical = { ...answer, policySnapshot: { larkVoiceExpiresAt: 1000 } };
     const bound = job("summarizing");

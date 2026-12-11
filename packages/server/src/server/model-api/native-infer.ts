@@ -1,4 +1,7 @@
 import { execFile, spawn as nodeSpawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { Logger } from "pino";
 
 import type {
@@ -14,6 +17,8 @@ import {
   type ProviderRuntimeSettings,
 } from "../agent/provider-launch-config.js";
 import { getNativeInferProviderSpec } from "./native-provider.js";
+import { normalizeAidenProviderRuntimeSettings } from "../agent/providers/aiden/provider-command-compat.js";
+import { createAidenRuntimeEnvOverlay } from "../agent/providers/aiden/runtime-compat.js";
 
 /**
  * B17「独立原生零工具推理」—— NativeInfer 接线层。
@@ -136,18 +141,86 @@ export async function createConfiguredNativeInfer(
         new Error(`model API provider '${provider}' is not a supported no-tool provider`),
       );
   }
+  const normalized = normalizeAidenProviderRuntimeSettings(provider, runtimeSettings);
   const launch = await resolveProviderLaunch({
-    commandConfig: runtimeSettings?.command,
+    commandConfig: normalized?.command,
     defaultBinary: spec.executable,
   });
-  const env = createProviderEnv({ runtimeSettings }) as Record<string, string>;
-  return createNativeInfer({
+  const baseEnv = createProviderEnv({ runtimeSettings: normalized }) as Record<string, string>;
+  const aidenLauncher = provider.startsWith("aiden-") && launch.args[0] === "x";
+  const aidenCodex = aidenLauncher && spec.id === "codex";
+  const env = {
+    ...baseEnv,
+    ...(await createAidenRuntimeEnvOverlay({
+      providerId: aidenCodex ? undefined : provider,
+      target: spec.id as "claude" | "codex",
+      baseEnv,
+    })),
+  };
+  const nativeFlags = spec.buildArgs();
+  const stagedSettings: string[] = [];
+  const passthroughFlags = nativeFlags.filter((arg, index) => {
+    if (arg === "-c") {
+      stagedSettings.push(nativeFlags[index + 1]);
+      return false;
+    }
+    return nativeFlags[index - 1] !== "-c";
+  });
+  const nativeSpec = {
+    ...spec,
+    executable: launch.command,
+    ...(aidenLauncher
+      ? {
+          buildArgs: ({ model }: { model?: string } = {}) => [
+            ...(model ? ["--model", model] : []),
+            ...(aidenCodex
+              ? passthroughFlags
+              : nativeFlags.filter(
+                  (arg, index) =>
+                    arg !== "--setting-sources" && nativeFlags[index - 1] !== "--setting-sources",
+                )),
+          ],
+        }
+      : {}),
+  };
+  const inferOptions = {
     ...options,
-    spec: { ...spec, executable: launch.command },
+    spec: nativeSpec,
     commandPrefix: launch.args,
     env,
     endOfOptions: true,
-  });
+  };
+  if (spec.id === "claude" || (options.cwd && !aidenCodex)) return createNativeInfer(inferOptions);
+  return async (request, model, signal) => {
+    signal.throwIfAborted();
+    // No project instructions, plugins or MCP files from the business Agent's cwd.
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-native-infer-"));
+    try {
+      let invocationEnv = env;
+      if (aidenCodex) {
+        // Aiden rejects configuration passthrough; the private home supplies the
+        // same trusted isolation settings while Aiden retains gateway authentication.
+        await writeFile(path.join(directory, "config.toml"), stagedSettings.join("\n") + "\n", {
+          mode: 0o600,
+        });
+        invocationEnv = {
+          ...baseEnv,
+          ...(await createAidenRuntimeEnvOverlay({
+            providerId: provider,
+            target: "codex",
+            baseEnv: { ...baseEnv, CODEX_HOME: directory },
+          })),
+        };
+      }
+      return await createNativeInfer({
+        ...inferOptions,
+        cwd: options.cwd ?? directory,
+        env: invocationEnv,
+      })(request, model, signal);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  };
 }
 
 /** 未注入 logger 时的静默告警（stderr 仍不进结果）。 */

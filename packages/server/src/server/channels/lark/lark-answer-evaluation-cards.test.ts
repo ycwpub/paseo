@@ -273,10 +273,13 @@ describe("V2 official voice facts", () => {
     );
     const value = findVoiceValue(h.sent[0].card);
     for (const operation of ["generate", "generate", "query", "cancel"]) {
-      expect(
-        (await h.cards.handleVoiceAction("bot", cardAction({ value: { ...value, operation } })))
-          .toast.type,
-      ).toBe("success");
+      const result = await h.cards.handleVoiceAction(
+        "bot",
+        cardAction({ value: { ...value, operation } }),
+      );
+      expect(result.toast.type).toBe("success");
+      expect(JSON.stringify(result.card?.data)).toContain("已收到你的好评");
+      expect(JSON.stringify(result.card?.data)).toContain("已生成朗读摘要");
     }
     expect(h.publishVoice).toHaveBeenCalledTimes(2);
   });
@@ -839,7 +842,7 @@ describe("LarkAnswerEvaluationCards", () => {
       "bot",
       cardAction({ userUnionId: "on-union", value }),
     );
-    expect(result).toEqual({ toast: { type: "success", content: "已生成朗读摘要" } });
+    expect(result).toMatchObject({ toast: { type: "success", content: "已生成朗读摘要" } });
     expect(h.publishVoice).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ botId: "bot", agentId: "agent" }),
       "final answer text",
@@ -907,7 +910,7 @@ describe("LarkAnswerEvaluationCards", () => {
     await h.cards.publish(binding(), target());
     const value = findVoiceValue(h.sent[0]!.card);
     const result = await h.cards.handleVoiceAction("bot", cardAction({ userUnionId: null, value }));
-    expect(result).toEqual({ toast: { type: "success", content: "已生成朗读摘要" } });
+    expect(result).toMatchObject({ toast: { type: "success", content: "已生成朗读摘要" } });
     expect(h.publishVoice).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
       "final answer text",

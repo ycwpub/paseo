@@ -120,6 +120,17 @@ export class LarkSubstituteTaskStore {
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
+  /** Detached lifecycle/ownership data; archive checks must not clone source messages. */
+  listAgentMetadata(
+    targetAgentId: string,
+  ): Array<Pick<LarkSubstituteTask, "agentId" | "modeId" | "status" | "updatedAt">> {
+    this.ensureLoaded();
+    return this.payload.tasks
+      .filter((task) => !task.hidden && task.agentId === targetAgentId)
+      .map(({ agentId, modeId, status, updatedAt }) => ({ agentId, modeId, status, updatedAt }))
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
   get(taskId: string): LarkSubstituteTask | null {
     this.ensureLoaded();
     const task = this.payload.tasks.find((entry) => entry.id === taskId);

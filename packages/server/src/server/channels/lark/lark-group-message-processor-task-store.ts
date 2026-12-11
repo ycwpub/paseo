@@ -102,6 +102,24 @@ export class LarkGroupMessageProcessorTaskStore {
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
+  /** Detached lifecycle/ownership data; archive checks must not clone source messages. */
+  listAgentMetadata(
+    targetAgentId: string,
+  ): Array<
+    Pick<LarkGroupMessageProcessorTask, "agentId" | "processorId" | "status" | "updatedAt">
+  > {
+    this.ensureLoaded();
+    return this.payload.tasks
+      .filter((task) => !task.hidden && task.agentId === targetAgentId)
+      .map(({ agentId, processorId, status, updatedAt }) => ({
+        agentId,
+        processorId,
+        status,
+        updatedAt,
+      }))
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
   get(taskId: string): LarkGroupMessageProcessorTask | null {
     this.ensureLoaded();
     const task = this.payload.tasks.find((entry) => entry.id === taskId);

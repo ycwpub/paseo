@@ -23,10 +23,12 @@ const STOP_WORDS = new Set([
 
 interface MemoryDocument {
   detail: PaseoMemoryDetail;
-  tokens: string[];
+  termCounts: ReadonlyMap<string, number>;
+  tokenCount: number;
   tokenSet: ReadonlySet<string>;
   titleTokens: ReadonlySet<string>;
   keywordTokens: ReadonlySet<string>;
+  contentTokens: ReadonlySet<string>;
 }
 
 export interface MemoryRetrievalMatch {
@@ -63,51 +65,53 @@ function createDocument(detail: PaseoMemoryDetail): MemoryDocument {
   const titleTokens = new Set(tokenize(detail.title));
   const keywordTokens = new Set(tokenize(detail.keywords.join(" ")));
   const contentTokens = tokenize(detail.content);
+  const tokens = [...titleTokens, ...keywordTokens, ...contentTokens];
+  const termCounts = new Map<string, number>();
+  for (const token of tokens) {
+    termCounts.set(token, (termCounts.get(token) ?? 0) + 1);
+  }
   return {
     detail,
     titleTokens,
     keywordTokens,
-    tokens: [...titleTokens, ...keywordTokens, ...contentTokens],
-    tokenSet: new Set([...titleTokens, ...keywordTokens, ...contentTokens]),
+    termCounts,
+    tokenCount: tokens.length,
+    tokenSet: new Set(termCounts.keys()),
+    contentTokens: new Set(contentTokens),
   };
 }
 
-function termFrequency(tokens: readonly string[], term: string): number {
-  let count = 0;
-  for (const token of tokens) {
-    if (token === term) count += 1;
-  }
-  return count / Math.max(1, tokens.length);
-}
-
-function lexicalScore(
+function inverseDocumentFrequencies(
   query: ReadonlySet<string>,
   documents: readonly MemoryDocument[],
-  index: number,
-) {
-  const document = documents[index]!;
+): ReadonlyMap<string, number> {
+  const frequencies = new Map<string, number>();
+  for (const document of documents) {
+    for (const term of document.tokenSet) {
+      frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
+    }
+  }
+  return new Map(
+    [...query].map((term) => [
+      term,
+      Math.log(1 + documents.length / Math.max(1, frequencies.get(term) ?? 0)),
+    ]),
+  );
+}
+
+function lexicalScore(document: MemoryDocument, inverseFrequencies: ReadonlyMap<string, number>) {
   let score = 0;
-  for (const term of query) {
-    const documentFrequency = documents.reduce(
-      (count, candidate) => count + (candidate.tokenSet.has(term) ? 1 : 0),
-      0,
-    );
-    const inverseDocumentFrequency = Math.log(
-      1 + documents.length / Math.max(1, documentFrequency),
-    );
+  for (const [term, inverseDocumentFrequency] of inverseFrequencies) {
+    const termFrequency = (document.termCounts.get(term) ?? 0) / Math.max(1, document.tokenCount);
     const fieldBoost =
       (document.titleTokens.has(term) ? 4 : 0) + (document.keywordTokens.has(term) ? 2 : 0);
-    score += (termFrequency(document.tokens, term) + fieldBoost) * inverseDocumentFrequency;
+    score += (termFrequency + fieldBoost) * inverseDocumentFrequency;
   }
   return score;
 }
 
-function fuzzyScore(queryText: string, detail: PaseoMemoryDetail): number {
-  const queryBigrams = new Set(tokenize(queryText).filter((token) => token.length === 2));
+function fuzzyScore(queryBigrams: ReadonlySet<string>, candidate: ReadonlySet<string>): number {
   if (queryBigrams.size === 0) return 0;
-  const candidate = new Set(
-    tokenize(`${detail.title} ${detail.keywords.join(" ")} ${detail.content}`),
-  );
   let overlap = 0;
   for (const token of queryBigrams) {
     if (candidate.has(token)) overlap += 1;
@@ -126,6 +130,7 @@ function jaccard(left: ReadonlySet<string>, right: ReadonlySet<string>): number 
 function diversify(
   matches: readonly MemoryRetrievalMatch[],
   limit: number,
+  contentTokens: ReadonlyMap<PaseoMemoryDetail, ReadonlySet<string>>,
 ): MemoryRetrievalMatch[] {
   const selected: MemoryRetrievalMatch[] = [];
   const remaining = [...matches];
@@ -134,10 +139,10 @@ function diversify(
     let bestScore = Number.NEGATIVE_INFINITY;
     for (let index = 0; index < remaining.length; index += 1) {
       const candidate = remaining[index]!;
-      const candidateTokens = new Set(tokenize(candidate.detail.content));
+      const candidateTokens = contentTokens.get(candidate.detail)!;
       const redundancy = selected.reduce(
         (max, existing) =>
-          Math.max(max, jaccard(candidateTokens, new Set(tokenize(existing.detail.content)))),
+          Math.max(max, jaccard(candidateTokens, contentTokens.get(existing.detail)!)),
         0,
       );
       const score = candidate.score * 0.82 - redundancy * 0.18;
@@ -188,10 +193,15 @@ export function retrieveRelevantMemoryMatches(
     : [];
   if (query.size === 0) return baselineMatches.slice(0, options.limit);
   const documents = visible.map(createDocument);
+  const inverseFrequencies = inverseDocumentFrequencies(query, documents);
+  const queryBigrams = new Set([...query].filter((token) => token.length === 2));
+  const contentTokens = new Map(
+    documents.map((document) => [document.detail, document.contentTokens]),
+  );
   const topicalMatches = documents
-    .map((document, index) => {
-      const lexical = lexicalScore(query, documents, index);
-      const fuzzy = fuzzyScore(prompt, document.detail);
+    .map((document) => {
+      const lexical = lexicalScore(document, inverseFrequencies);
+      const fuzzy = fuzzyScore(queryBigrams, document.tokenSet);
       const confidence = document.detail.confidence;
       const importance = document.detail.importance ?? 0.5;
       const freshness = memoryFreshnessWeight(document.detail, now);
@@ -231,6 +241,7 @@ export function retrieveRelevantMemoryMatches(
   return diversify(
     [...topicalMatches, ...baselineMatches.filter((match) => !topicalIds.has(match.detail.id))],
     options.limit,
+    contentTokens,
   );
 }
 

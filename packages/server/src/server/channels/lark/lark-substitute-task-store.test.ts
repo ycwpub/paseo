@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 
 async function createStore() {
@@ -23,6 +23,47 @@ const input = {
 };
 
 describe("LarkSubstituteTaskStore", () => {
+  it("reads detached Agent metadata without serializing messages and follows persisted lifecycle changes", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-metadata-"));
+    const store = await LarkSubstituteTaskStore.open(home);
+    const now = "2026-09-07T06:00:00.000Z";
+    const first = await store.enqueue(
+      { ...input, rawMessage: { content: "large card".repeat(1000) } },
+      now,
+    );
+    await store.attachAgent(first.id, "agent-1", now);
+    await store.markCompleted(first.id, "failed", now);
+    const second = await store.enqueue({ ...input, messageId: "om_second" }, now);
+    await store.attachAgent(second.id, "agent-1", now);
+    await store.markCompleted(second.id, "completed", "2026-09-07T06:01:00.000Z");
+    const file = path.join(home, "channels/lark-substitute-tasks.json");
+    const payload = JSON.parse(readFileSync(file, "utf8"));
+    payload.tasks.push({ ...payload.tasks[0], id: "hidden", hidden: true });
+    payload.tasks.push({ ...payload.tasks[0], id: "other", agentId: "agent-other" });
+    writeFileSync(file, JSON.stringify(payload));
+    const reopened = await LarkSubstituteTaskStore.open(home);
+    const expected = reopened
+      .list()
+      .filter((task) => task.agentId === "agent-1")
+      .map(({ agentId, modeId, status, updatedAt }) => ({ agentId, modeId, status, updatedAt }));
+    const serialize = vi.spyOn(JSON, "stringify");
+    let metadata;
+    try {
+      metadata = reopened.listAgentMetadata("agent-1");
+      expect(serialize).not.toHaveBeenCalled();
+      expect(metadata).toEqual(expected);
+      expect(reopened.listAgentMetadata("missing")).toEqual([]);
+    } finally {
+      serialize.mockRestore();
+    }
+    metadata![0]!.status = "failed";
+    expect(reopened.listAgentMetadata("agent-1")[0]?.status).toBe("completed");
+    await reopened.resetFailedForRetry([first.id], now);
+    expect(reopened.listAgentMetadata("agent-1")).toHaveLength(1);
+    await reopened.deleteMany([second.id]);
+    expect(reopened.listAgentMetadata("agent-1")).toEqual([]);
+  });
+
   it("promotes a recording-only message when it becomes eligible", async () => {
     const store = await createStore();
     const recorded = await store.enqueue(input, "2026-09-07T06:00:00.000Z", "rule rejected");

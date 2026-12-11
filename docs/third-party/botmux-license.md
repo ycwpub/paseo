@@ -5,6 +5,13 @@ commit `4113c5da2`. Any source or test portions adapted from that project retain
 copyright and license. Referencing a capability does not mean its implementation or acceptance
 is complete; the migration checklist records those separately.
 
+The 2026-12-10 WeCom onboarding implementation also references Botmux's QR authorization,
+private-message identity challenge, allowed-user permissions, and WebSocket protocol.
+The independently integrated Paseo implementation lives in
+`packages/server/src/server/channels/wecom/`; its user flow and acceptance boundary are
+documented in `docs/product-extensions/wecom-onboarding.md`. This reference does not
+constitute real WeCom platform acceptance.
+
 ```text
 MIT License
 

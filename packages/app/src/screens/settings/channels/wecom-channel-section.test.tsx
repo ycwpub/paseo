@@ -11,7 +11,19 @@ const state = vi.hoisted(() => ({
   channel: {} as UseWecomChannelResult,
   supported: true,
 }));
-vi.mock("@/runtime/host-features", () => ({ useHostFeature: () => state.supported }));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_id: string, feature: string) => feature === "wecomChannel" && state.supported,
+}));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => null,
+  useHostRuntimeSnapshot: () => null,
+}));
+vi.mock("./use-wecom-onboarding", () => ({
+  useWecomLiveStatus: () => ({ status: null, error: null }),
+}));
+vi.mock("@tanstack/react-query", () => ({
+  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+}));
 vi.mock("./use-wecom-channel", () => ({ useWecomChannel: () => state.channel }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({

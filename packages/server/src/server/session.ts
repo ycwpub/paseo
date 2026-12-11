@@ -294,6 +294,8 @@ import {
   WecomChannelSession,
 } from "./channels/wecom/wecom-channel-session.js";
 import type { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
+import type { WecomChannelService } from "./channels/wecom/wecom-channel-service.js";
+import { wecomManagementAuthority } from "./channels/wecom/wecom-onboarding-session.js";
 import type { MiniappContactStore } from "./channels/miniapp/miniapp-contact-store.js";
 import {
   isMiniappContactRequest,
@@ -797,6 +799,7 @@ export interface SessionOptions {
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   larkChannelService?: LarkChannelService | null;
   wecomChannelStore?: WecomChannelStore | null;
+  wecomChannelService?: WecomChannelService | null;
   miniappContactStore?: MiniappContactStore | null;
   assistantStore?: AssistantStore | null;
   memoryService?: PaseoMemoryService | null;
@@ -1681,6 +1684,9 @@ export class Session {
             emit: (msg) => this.emit(msg),
           },
           store: wecomChannelStore,
+          service: options.wecomChannelService,
+          actor: options.sourceId ?? this.clientId,
+          canManage: wecomManagementAuthority(this.authorization, () => !this.isCleanedUp),
           logger: this.sessionLogger,
         })
       : null;
@@ -4561,8 +4567,7 @@ export class Session {
       return this.larkChannelSession?.handleRequest(msg);
     }
     if (isWecomChannelSessionRequest(msg)) {
-      this.wecomChannelSession?.handleRequest(msg);
-      return undefined;
+      return this.wecomChannelSession?.handleRequest(msg);
     }
     return undefined;
   }

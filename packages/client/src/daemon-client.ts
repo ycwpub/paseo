@@ -5,6 +5,7 @@ import type {
   LarkLaneDirectoryPolicy,
   LarkLanePolicy,
   SessionOutboundMessage,
+  WecomApplicationOptions,
 } from "@getpaseo/protocol/messages";
 import type { UsageQuery, MonthlyBudget } from "@getpaseo/protocol/usage/usage-messages";
 import type {
@@ -37,6 +38,15 @@ import {
   type LarkVoiceSummaryRequestOptions,
   type ListLarkVoiceSummariesOptions,
 } from "./lark-voice-summary-rpc-client.js";
+import {
+  WecomOnboardingRpcClient,
+  type WecomApplicationRequestOptions,
+  type WecomStatusRequestOptions,
+} from "./wecom-onboarding-rpc-client.js";
+export type {
+  WecomApplicationRequestOptions,
+  WecomStatusRequestOptions,
+} from "./wecom-onboarding-rpc-client.js";
 
 type WecomChannelGetConfigPayload = Extract<
   SessionOutboundMessage,
@@ -83,6 +93,12 @@ export interface SetWecomConfigOptions {
   secret?: string;
   enabled?: boolean;
   requestId?: string;
+  name?: string;
+  projectId?: string;
+  provider?: string;
+  model?: string;
+  cwd?: string;
+  allowedUsers?: string[];
 }
 export interface GetLarkAnswerEvaluationOptions {
   carrierId: string;
@@ -110,6 +126,7 @@ export class DaemonClient extends DaemonClientCore {
   private readonly recoveryRpc: ConfirmedRecoveryRpcClient;
   private readonly queuedInputRpc: QueuedInputRpcClient;
   private readonly externalSessionRpc: ExternalSessionRpcClient;
+  private readonly wecomOnboardingRpc: WecomOnboardingRpcClient;
 
   constructor(config: DaemonClientConfig) {
     super({
@@ -146,6 +163,32 @@ export class DaemonClient extends DaemonClientCore {
       (params) => this.sendCorrelatedSessionRequest(params),
       () => this.getLastServerInfoMessage()?.features?.externalSession === true,
     );
+    this.wecomOnboardingRpc = new WecomOnboardingRpcClient(
+      (params) => this.sendCorrelatedSessionRequest(params),
+      () => this.getLastServerInfoMessage()?.features?.wecomBotApplication === true,
+      (handler) => this.subscribeRawMessages(handler),
+    );
+  }
+
+  applyWecomBot(
+    options?: WecomApplicationOptions,
+    onLateApplication?: (
+      application: import("@getpaseo/protocol/messages").WecomBotApplication,
+    ) => void,
+  ) {
+    return this.wecomOnboardingRpc.apply(options, onLateApplication);
+  }
+  getWecomBotApplication(options: WecomApplicationRequestOptions) {
+    return this.wecomOnboardingRpc.application("get", options);
+  }
+  cancelWecomBotApplication(options: WecomApplicationRequestOptions) {
+    return this.wecomOnboardingRpc.application("cancel", options);
+  }
+  retryWecomBotApplication(options: WecomApplicationRequestOptions) {
+    return this.wecomOnboardingRpc.application("retry", options);
+  }
+  getWecomStatus(options?: WecomStatusRequestOptions) {
+    return this.wecomOnboardingRpc.status(options);
   }
 
   supportsRunLiveness(): boolean {

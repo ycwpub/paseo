@@ -161,6 +161,7 @@ import type { ProjectBrowserProxyLeases } from "./project-call-permissions/proje
 import type { DaemonRuntimeConfig } from "./session/daemon/daemon-session.js";
 import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
 import type { WecomChannelStore } from "./channels/wecom/wecom-channel-store.js";
+import type { WecomChannelService } from "./channels/wecom/wecom-channel-service.js";
 import type { MiniappContactStore } from "./channels/miniapp/miniapp-contact-store.js";
 import type { AssistantStore } from "./assistants/assistant-store.js";
 import type { PaseoMemoryService } from "./memory/memory-service.js";
@@ -825,6 +826,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly larkChannelService: LarkChannelService | null;
   private readonly wecomChannelStore: WecomChannelStore | null;
+  private readonly wecomChannelService: WecomChannelService | null;
   private readonly miniappContactStore: MiniappContactStore | null;
   private readonly assistantStore: AssistantStore | null;
   private readonly memoryService: PaseoMemoryService | null;
@@ -916,6 +918,7 @@ export class VoiceAssistantWebSocketServer {
     tunnelManager?: TunnelManager | null,
     agentMessageQueueStore?: AgentMessageQueueStore,
     miniappContactStore?: MiniappContactStore | null,
+    wecomChannelService?: WecomChannelService | null,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
@@ -960,6 +963,7 @@ export class VoiceAssistantWebSocketServer {
     this.hubRelationships = hubRelationships ?? null;
     this.larkChannelService = larkChannelService ?? null;
     this.wecomChannelStore = wecomChannelStore ?? null;
+    this.wecomChannelService = wecomChannelService ?? null;
     this.miniappContactStore = miniappContactStore ?? null;
     this.assistantStore = assistantStore ?? null;
     this.memoryService = memoryService ?? null;
@@ -2365,6 +2369,7 @@ export class VoiceAssistantWebSocketServer {
       getWebSocketRuntimeMetrics: () => this.lastRuntimeMetricsSnapshot,
       larkChannelService: this.larkChannelService,
       wecomChannelStore: this.wecomChannelStore,
+      wecomChannelService: this.wecomChannelService,
       miniappContactStore: this.miniappContactStore,
       assistantStore: this.assistantStore,
       memoryService: this.memoryService,
@@ -3126,6 +3131,7 @@ export class VoiceAssistantWebSocketServer {
         ...(this.larkChannelService ? { lark_relay_queue_actions: true } : {}),
         // COMPAT(wecomChannel): 企业微信（aibot）渠道配置 RPC。
         wecomChannel: true,
+        wecomBotApplication: Boolean(this.wecomChannelService),
         // COMPAT(miniappContacts): added 2026-12-08; gate RPCs on older hosts.
         miniappContacts: this.miniappContactStore !== null,
         larkReminders: true,

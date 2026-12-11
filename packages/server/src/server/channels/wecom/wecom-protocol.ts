@@ -25,6 +25,11 @@ export const WECOM_MAX_RECONNECTS = 10;
 
 export const WECOM_COMMANDS = [
   "aibot_subscribe",
+  "aibot_msg_callback",
+  "aibot_event_callback",
+  "aibot_respond_msg",
+  "aibot_send_msg",
+  "aibot_respond_update_msg",
   "event",
   "msg",
   "respond_msg",
@@ -37,20 +42,22 @@ export const WECOM_COMMANDS = [
 export type WecomCommand = (typeof WECOM_COMMANDS)[number];
 
 export interface WecomFrame {
-  cmd: string;
+  cmd?: string;
   headers: { req_id: string; [key: string]: unknown };
   body: Record<string, unknown>;
   errcode?: number;
   errmsg?: string;
 }
 
-export const WecomFrameSchema = z.object({
-  cmd: z.string().min(1),
-  headers: z.object({ req_id: z.string().min(1) }).catchall(z.unknown()),
-  body: z.record(z.string(), z.unknown()),
-  errcode: z.number().int().optional(),
-  errmsg: z.string().optional(),
-});
+export const WecomFrameSchema = z
+  .object({
+    cmd: z.string().min(1).optional(),
+    headers: z.object({ req_id: z.string().min(1) }).catchall(z.unknown()),
+    body: z.record(z.string(), z.unknown()).default({}),
+    errcode: z.number().int().optional(),
+    errmsg: z.string().optional(),
+  })
+  .refine((frame) => Boolean(frame.cmd) || frame.errcode !== undefined);
 
 export type ParsedWecomFrame = z.infer<typeof WecomFrameSchema>;
 
@@ -64,11 +71,16 @@ export function isWecomSubscribeRequest(frame: ParsedWecomFrame): boolean {
 }
 
 export function isWecomInboundMessage(frame: ParsedWecomFrame): boolean {
-  return frame.cmd === "msg" || frame.cmd === "event";
+  return ["msg", "event", "aibot_msg_callback", "aibot_event_callback"].includes(frame.cmd ?? "");
 }
 
-export function isWecomSubscribeSuccess(frame: ParsedWecomFrame): boolean {
-  return frame.cmd === "aibot_subscribe" && (frame.errcode ?? 0) === 0;
+export function isWecomSubscribeSuccess(frame: ParsedWecomFrame, expectedReqId?: string): boolean {
+  return (
+    frame.errcode === 0 &&
+    (expectedReqId !== undefined
+      ? frame.headers.req_id === expectedReqId && (!frame.cmd || frame.cmd === "aibot_subscribe")
+      : frame.cmd === "aibot_subscribe")
+  );
 }
 
 /** UTF-8 字节长度（用于流式文本上限校验）。 */

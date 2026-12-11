@@ -34,6 +34,27 @@ function ids(rows: readonly CommandCenterWorkspaceResult[], query: string): stri
 }
 
 describe("filterAndRankWorkspaces", () => {
+  it("keeps an active body match from the host and opens the matching agent", () => {
+    const opened: string[] = [];
+    const matchingAgent = { id: "answer-agent", title: "排查 3 条异常数据告警", provider: "codex" };
+    const row = {
+      ...workspace({ id: "bamboo", title: "bamboo对账处理" }),
+      hostMatchedAgent: matchingAgent,
+      openAgent: (id: string) => {
+        opened.push(id);
+      },
+    };
+    const results = createWorkspaceRanker()([row], "当前宿主环境无独立子 Agent 创建接口");
+    expect(results).toHaveLength(1);
+    expect(results[0].archived).toBe(false);
+    expect(results[0].matchedAgent?.id).toBe("answer-agent");
+    results[0].run();
+    expect(opened).toEqual(["answer-agent"]);
+    // A new query clears the host match while its request is still debouncing/loading.
+    const stale = { ...row, hostMatchedAgent: undefined };
+    expect(createWorkspaceRanker()([stale], "一个无关的新查询")).toEqual([]);
+  });
+
   const subject = workspace({
     id: "payments",
     title: "Payments refactor",

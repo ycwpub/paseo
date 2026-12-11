@@ -107,6 +107,21 @@ const byUpdatedAtDesc = (
 ) => right.agent.updatedAt.localeCompare(left.agent.updatedAt);
 
 describe("scoreAgentHistoryCandidate", () => {
+  it("finds answer text and later prompts even when none of the names match", () => {
+    const entry = {
+      ...candidate({ title: "排查 3 条异常数据告警" }),
+      content: ["当前宿主环境无独立子 Agent 创建接口", "请核对第二笔订单"],
+    };
+    expect(scoreAgentHistoryCandidate("当前宿主环境无独立子 Agent 创建接口", entry)).not.toBeNull();
+    expect(matchesAgentHistoryQuery("第二笔订单", entry)).toBe(true);
+    expect(scoreAgentHistoryCandidate("告警 第二笔订单", entry)).not.toBeNull();
+  });
+
+  it("does not assemble scattered body characters into a match", () => {
+    const entry = { ...candidate({ title: "Review" }), content: ["diagnose this problem and"] };
+    expect(scoreAgentHistoryCandidate("terminal", entry)).toBeNull();
+  });
+
   it.each([
     ["stripe", { workspaceName: "Add Stripe billing" }],
     ["entitlements", { title: "Reshape entitlements" }],

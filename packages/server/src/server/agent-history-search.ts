@@ -8,7 +8,6 @@ import {
   fuzzyPolicyForToken,
   matchRanges,
   scoreMatch,
-  scoreTextFields,
   tokenizeQuery,
   type MatchRange,
   type MatchScore,
@@ -17,17 +16,20 @@ import {
 export interface AgentHistorySearchCandidate {
   agent: AgentSnapshotPayload;
   project: ProjectPlacementPayload;
+  /** Persisted message text, read only for a search and never included in the response. */
+  content?: readonly string[];
 }
 
 const SEARCH_FIELDS = ["workspace", "title", "branch", "project"] as const;
 type SearchField = (typeof SEARCH_FIELDS)[number];
 
-function searchableFields({ agent, project }: AgentHistorySearchCandidate): string[] {
+function searchableFields({ agent, project, content }: AgentHistorySearchCandidate): string[] {
   return [
     project.workspaceName ?? "",
     agent.title ?? "",
     project.checkout.currentBranch ?? "",
     project.projectName,
+    ...(content ?? []),
   ];
 }
 
@@ -50,7 +52,11 @@ function matchAgentHistoryCandidate(
     const fuzzy = fuzzyPolicyForToken(token);
     for (let fieldRank = 0; fieldRank < fields.length; fieldRank += 1) {
       if (!fields[fieldRank]) continue;
-      const score = scoreMatch(token, fields[fieldRank], { fuzzy });
+      const score = scoreMatch(
+        token,
+        fields[fieldRank],
+        fieldRank < SEARCH_FIELDS.length ? { fuzzy } : { subsequence: false },
+      );
       if (score && (!best || compareMatchScores(score, best.score) < 0)) {
         best = { score, fieldRank, token };
       }
@@ -69,7 +75,10 @@ export function scoreAgentHistoryCandidate(
   return matches
     ? matches.reduce(
         (sum, match) =>
-          sum + match.score.tier * 1_000 + match.fieldRank * 100 + Math.min(match.score.offset, 99),
+          sum +
+          match.score.tier * 1_000 +
+          Math.min(match.fieldRank, SEARCH_FIELDS.length) * 100 +
+          Math.min(match.score.offset, 99),
         0,
       )
     : null;
@@ -97,6 +106,8 @@ export function describeAgentHistoryMatches(
   const fields = searchableFields(candidate);
   const rangesByField = new Map<SearchField, MatchRange[]>();
   for (const match of matches) {
+    // Keep the wire's established name-field enum compatible with older clients.
+    if (match.fieldRank >= SEARCH_FIELDS.length) continue;
     const field = SEARCH_FIELDS[match.fieldRank];
     rangesByField.set(field, [
       ...(rangesByField.get(field) ?? []),
@@ -128,21 +139,10 @@ export function rankAgentHistoryCandidates<T extends AgentHistorySearchCandidate
   );
 }
 
-/** Search the names people recall, never an incomplete subset of transcripts. */
+/** Names and the complete persisted conversation, using the same rules as ranked search. */
 export function matchesAgentHistoryQuery(
   query: string,
-  { agent, project }: AgentHistorySearchCandidate,
+  candidate: AgentHistorySearchCandidate,
 ): boolean {
-  return (
-    scoreTextFields(
-      query,
-      [
-        project.workspaceName ?? "",
-        agent.title ?? "",
-        project.checkout.currentBranch ?? "",
-        project.projectName,
-      ],
-      { typoTolerant: true },
-    ) !== null
-  );
+  return !query.trim() || scoreAgentHistoryCandidate(query, candidate) !== null;
 }

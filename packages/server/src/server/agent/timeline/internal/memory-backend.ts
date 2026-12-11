@@ -276,6 +276,17 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.requireState(scope).projection.getRows().map(cloneRow);
   }
 
+  readSearchTexts(scope: TimelineScope): string[] {
+    return (this.states.get(scopeKey(scope))?.projection.getRows() ?? []).flatMap(({ item }) =>
+      (item.type === "user_message" ||
+        item.type === "assistant_message" ||
+        item.type === "reasoning") &&
+      item.text
+        ? [item.text]
+        : [],
+    );
+  }
+
   lastItem(scope: TimelineScope): AgentTimelineItem | null {
     const state = this.requireState(scope);
     return state.projection.getLastItem(state.nextSeq - 1);

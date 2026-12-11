@@ -507,6 +507,24 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return this.database.read((sql) => readActiveRows(sql, requireScope(sql, scope).id, {}));
   }
 
+  readSearchTexts(scope: TimelineScope): string[] {
+    return this.database.read((sql) => {
+      const record = findScope(sql, scope);
+      if (!record) return [];
+      return sql
+        .all<RowRecord>(
+          `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+            "AND item_type IN ('user_message', 'assistant_message', 'reasoning') ORDER BY seq_start",
+          record.id,
+        )
+        .map((row) => {
+          const item = withText(sql, record.id, parseRow(row)).item;
+          return item.type === "user_message" ? item.text : itemText(item);
+        })
+        .filter(Boolean);
+    });
+  }
+
   lastItem(scope: TimelineScope): AgentTimelineItem | null {
     return this.database.read((sql) => {
       const record = requireScope(sql, scope);

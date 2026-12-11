@@ -93,6 +93,8 @@ export interface CommandCenterWorkspaceResult {
   agents: readonly CommandCenterWorkspaceAgent[];
   /** The agent the query matched better than the workspace's own text. Drawn as a third line. */
   matchedAgent: CommandCenterWorkspaceAgent | null;
+  /** The host matched this agent's persisted content for the current query. */
+  hostMatchedAgent?: CommandCenterWorkspaceAgent;
   archived: boolean;
   /** Started by automation rather than the user. Found by a query, never listed as recent. */
   background: boolean;

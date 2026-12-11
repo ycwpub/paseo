@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { ChevronDown, ChevronRight } from "lucide-react-native";
 import type {
   LarkDirectoryChat,
   LarkDirectoryUser,
@@ -23,6 +24,7 @@ import {
   LARK_RULE_TREE_FORM_MAX_DEPTH,
   LARK_RULE_TREE_FORM_MAX_NODES,
 } from "./lark-rule-tree-form-model";
+import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
 
 const TYPE_OPTIONS: SelectFieldOption<LarkRuleTree["type"]>[] = [
   { id: "or", value: "or", label: "或" },
@@ -37,6 +39,29 @@ const EMPTY_USERS: LarkDirectoryUser[] = [];
 const EMPTY_CHATS: LarkDirectoryChat[] = [];
 const resolveNoUsers = async (): Promise<LarkDirectoryUser[]> => [];
 const resolveNoChats = async (): Promise<LarkDirectoryChat[]> => [];
+
+function conditionSummary(node: LarkRuleTree): string {
+  if (node.type !== "leaf") {
+    return `${node.type === "or" ? "或" : "且"} · ${node.children.length} 个子条件`;
+  }
+  const { rule } = node;
+  const options = getLarkSubstituteRuleListOptions()[node.scope];
+  const label =
+    options.find((option) => option.value === rule.type)?.label ??
+    (rule.type === "user_email" ? "用户邮箱" : rule.type);
+  const detail = [
+    "name" in rule ? rule.name : null,
+    "value" in rule ? rule.value : null,
+    "pattern" in rule ? rule.pattern : null,
+    "description" in rule ? rule.description : null,
+    "script" in rule ? rule.script : null,
+    "email" in rule ? rule.email : null,
+    "openId" in rule ? rule.openId : null,
+    "chatId" in rule ? rule.chatId : null,
+    "appId" in rule ? rule.appId : null,
+  ].find((value) => value?.trim());
+  return detail ? `${label}：${detail.trim().replace(/\s+/g, " ")}` : label;
+}
 
 interface EditorContext {
   stage: "audience" | "message";
@@ -212,6 +237,8 @@ function Condition({
   onChange: (node: LarkRuleTree) => void;
   onRemove: () => void;
 }) {
+  const [collapsed, setCollapsed] = useState(false);
+  const toggleCollapsed = useCallback(() => setCollapsed((current) => !current), []);
   const switchType = useCallback(
     (type: LarkRuleTree["type"]) => {
       if (type === node.type) return;
@@ -236,6 +263,16 @@ function Condition({
   return (
     <View style={styles.condition}>
       <View style={styles.actions}>
+        <Button
+          size="sm"
+          variant="ghost"
+          leftIcon={collapsed ? ChevronRight : ChevronDown}
+          onPress={toggleCollapsed}
+          aria-expanded={!collapsed}
+          testID={`lark-rule-toggle-${node.id}`}
+        >
+          {collapsed ? "展开条件" : "折叠条件"}
+        </Button>
         <SelectField
           field={false}
           label="条件类型"
@@ -251,35 +288,49 @@ function Condition({
           删除条件
         </Button>
       </View>
-      {node.type === "leaf" ? (
-        <LeafFields node={node} context={context} onChange={onChange} />
-      ) : (
-        <>
-          <Text style={settingsStyles.rowHint}>
-            {node.type === "or" ? "任一子条件满足即可" : "所有子条件都需满足"}
-          </Text>
-          {node.children.map((child) => (
-            <ChildCondition
-              key={child.id}
-              node={child}
-              parent={node}
+      {collapsed ? (
+        <Text
+          style={settingsStyles.rowHint}
+          numberOfLines={2}
+          testID={`lark-rule-summary-${node.id}`}
+        >
+          {conditionSummary(node)}
+        </Text>
+      ) : null}
+      <View
+        style={[styles.section, collapsed && styles.hidden]}
+        testID={`lark-rule-body-${node.id}`}
+      >
+        {node.type === "leaf" ? (
+          <LeafFields node={node} context={context} onChange={onChange} />
+        ) : (
+          <>
+            <Text style={settingsStyles.rowHint}>
+              {node.type === "or" ? "任一子条件满足即可" : "所有子条件都需满足"}
+            </Text>
+            {node.children.map((child) => (
+              <ChildCondition
+                key={child.id}
+                node={child}
+                parent={node}
+                context={context}
+                depth={depth + 1}
+                full={full}
+                onChange={onChange}
+              />
+            ))}
+            {!node.children.length ? (
+              <Text style={settingsStyles.rowHint}>请添加至少一个子条件</Text>
+            ) : null}
+            <AddCondition
               context={context}
-              depth={depth + 1}
-              full={full}
-              onChange={onChange}
+              child
+              disabled={context.disabled === true || full || depth >= LARK_RULE_TREE_FORM_MAX_DEPTH}
+              onAdd={add}
             />
-          ))}
-          {!node.children.length ? (
-            <Text style={settingsStyles.rowHint}>请添加至少一个子条件</Text>
-          ) : null}
-          <AddCondition
-            context={context}
-            child
-            disabled={context.disabled === true || full || depth >= LARK_RULE_TREE_FORM_MAX_DEPTH}
-            onAdd={add}
-          />
-        </>
-      )}
+          </>
+        )}
+      </View>
     </View>
   );
 }
@@ -315,6 +366,7 @@ export function LarkRuleTreeEditor({
       <Text style={settingsStyles.rowHint}>{hint}</Text>
       {tree ? (
         <Condition
+          key={tree.id}
           node={tree}
           context={context}
           depth={1}
@@ -336,4 +388,5 @@ const styles = StyleSheet.create((theme) => ({
   section: { gap: theme.spacing[2] },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
   condition: { gap: theme.spacing[2], paddingLeft: theme.spacing[3] },
+  hidden: { display: "none" },
 }));

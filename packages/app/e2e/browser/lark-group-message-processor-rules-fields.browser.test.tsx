@@ -1,11 +1,22 @@
 import React, { useCallback, useState } from "react";
+/* eslint-disable import/no-unassigned-import -- Preload real dynamic dependencies for Vite's scan. */
+import "react-native-web/dist/exports/StyleSheet/compiler/createReactDOMStyle";
+import "react-native-web/dist/exports/StyleSheet/preprocess";
+import "hoist-non-react-statics";
+import "invariant";
+import "react/compiler-runtime";
+/* eslint-enable import/no-unassigned-import */
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { page } from "vitest/browser";
 import { afterEach, expect, test } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import { i18n } from "@/i18n/i18next";
-import { LarkGroupMessageProcessorCreateInputSchema } from "@getpaseo/protocol/messages";
+import {
+  LarkGroupMessageProcessorCreateInputSchema,
+  type LarkRuleTree,
+} from "@getpaseo/protocol/messages";
+import { LarkRuleTreeEditor } from "@/screens/settings/channels/lark-rule-tree-editor";
 import {
   buildProcessorInput,
   formFromProcessor,
@@ -113,6 +124,82 @@ function savedPayload() {
   const text = document.querySelector('[data-testid="saved-payload"]')?.textContent ?? "";
   return text ? JSON.parse(text) : null;
 }
+const COLLAPSE_TREE: LarkRuleTree = {
+  id: "root",
+  type: "or",
+  children: [
+    {
+      id: "branch",
+      type: "and",
+      children: [
+        {
+          id: "text",
+          type: "leaf",
+          scope: "message",
+          rule: { id: "text-rule", type: "contains", value: "支付" },
+        },
+        {
+          id: "regex",
+          type: "leaf",
+          scope: "message",
+          rule: { id: "regex-rule", type: "regex", pattern: "失败|超时" },
+        },
+      ],
+    },
+    {
+      id: "sibling",
+      type: "leaf",
+      scope: "message",
+      rule: { id: "sibling-rule", type: "contains", value: "告警" },
+    },
+  ],
+};
+
+function CollapseHarness({
+  initialTree = COLLAPSE_TREE,
+  stage = "message",
+  disabled = false,
+}: {
+  initialTree?: LarkRuleTree;
+  stage?: "audience" | "message";
+  disabled?: boolean;
+}) {
+  const [tree, setTree] = useState<LarkRuleTree | null>(initialTree);
+  const replaceTree = useCallback(
+    () => setTree({ ...initialTree, id: "replacement" }),
+    [initialTree],
+  );
+  return (
+    <I18nextProvider i18n={i18n}>
+      <LarkRuleTreeEditor
+        label="节点折叠验证"
+        hint="点击节点上的按钮独立折叠或展开"
+        stage={stage}
+        tree={tree}
+        disabled={disabled}
+        onChange={setTree}
+      />
+      <button type="button" onClick={replaceTree}>
+        替换规则树
+      </button>
+      <pre data-testid="current-tree" hidden>
+        {JSON.stringify(tree)}
+      </pre>
+    </I18nextProvider>
+  );
+}
+
+function mountCollapseHarness(props: Parameters<typeof CollapseHarness>[0] = {}) {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  flushSync(() => root?.render(<CollapseHarness {...props} />));
+}
+
+function currentTree() {
+  return JSON.parse(document.querySelector('[data-testid="current-tree"]')?.textContent ?? "null");
+}
+
 afterEach(() => {
   flushSync(() => root?.unmount());
   container?.remove();
@@ -279,4 +366,114 @@ test("shows invalid timezone feedback and allows saving after correction", async
   await expect.poll(savedPayload).toMatchObject({
     activeTimeRanges: [{ startTime: "09:00", endTime: "18:00", timezone: "UTC" }],
   });
+});
+
+test("collapses nodes independently and preserves edits and nested collapse state", async () => {
+  await page.viewport(1280, 1500);
+  mountCollapseHarness();
+  await expect
+    .element(page.getByTestId("lark-rule-toggle-root"))
+    .toHaveAttribute("aria-expanded", "true");
+  await page.getByPlaceholder("输入要匹配的文本").nth(0).fill("支付失败");
+  const edited = currentTree();
+  await page.getByTestId("lark-rule-toggle-text").click();
+  await expect
+    .element(page.getByTestId("lark-rule-summary-text"))
+    .toHaveTextContent("包含：支付失败");
+  await expect.element(page.getByTestId("lark-rule-body-text")).not.toBeVisible();
+  await expect.element(page.getByTestId("lark-rule-body-regex")).toBeVisible();
+  await expect.element(page.getByTestId("lark-rule-body-sibling")).toBeVisible();
+  await page.getByTestId("lark-rule-toggle-branch").click();
+  await expect
+    .element(page.getByTestId("lark-rule-summary-branch"))
+    .toHaveTextContent("且 · 2 个子条件");
+  await expect.element(page.getByTestId("lark-rule-body-branch")).not.toBeVisible();
+  await page.screenshot({
+    path: "/tmp/paseo-lark-rule-node-collapse-evidence-20261211/rule-node-collapse-wide.png",
+    fullPage: true,
+  });
+  await page.getByTestId("lark-rule-toggle-root").click();
+  await expect
+    .element(page.getByTestId("lark-rule-summary-root"))
+    .toHaveTextContent("或 · 2 个子条件");
+  await page.getByTestId("lark-rule-toggle-root").click();
+  await expect
+    .element(page.getByTestId("lark-rule-toggle-branch"))
+    .toHaveAttribute("aria-expanded", "false");
+  await page.getByTestId("lark-rule-toggle-branch").click();
+  await expect
+    .element(page.getByTestId("lark-rule-toggle-text"))
+    .toHaveAttribute("aria-expanded", "false");
+  await page.getByTestId("lark-rule-toggle-text").click();
+  await expect.element(page.getByPlaceholder("输入要匹配的文本").nth(0)).toHaveValue("支付失败");
+  expect(currentTree()).toEqual(edited);
+  await page.getByTestId("lark-rule-toggle-regex").click();
+  await expect
+    .element(page.getByTestId("lark-rule-summary-regex"))
+    .toHaveTextContent("正则表达式：失败|超时");
+});
+
+test("allows collapsing disabled rules and resets view state for a replacement tree", async () => {
+  await page.viewport(390, 844);
+  mountCollapseHarness({ disabled: true });
+  await expect
+    .element(page.getByRole("button", { name: "删除条件", exact: true }).nth(0))
+    .toBeDisabled();
+  await expect.element(page.getByTestId("lark-rule-toggle-root")).not.toBeDisabled();
+  await page.getByTestId("lark-rule-toggle-branch").click();
+  await page.getByTestId("lark-rule-toggle-root").click();
+  await expect.element(page.getByTestId("lark-rule-body-root")).not.toBeVisible();
+  expect(currentTree()).toEqual(COLLAPSE_TREE);
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
+  await page.screenshot({
+    path: "/tmp/paseo-lark-rule-node-collapse-evidence-20261211/rule-node-collapse-narrow.png",
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "替换规则树", exact: true }).click();
+  await expect
+    .element(page.getByTestId("lark-rule-toggle-replacement"))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(page.getByTestId("lark-rule-toggle-branch"))
+    .toHaveAttribute("aria-expanded", "true");
+});
+
+test("summarizes audience leaves while preserving their stored rules", async () => {
+  mountCollapseHarness({
+    stage: "audience",
+    initialTree: {
+      id: "audience",
+      type: "or",
+      children: [
+        {
+          id: "group",
+          type: "leaf",
+          scope: "conversation",
+          rule: { id: "group-rule", type: "all_groups" },
+        },
+        {
+          id: "sender",
+          type: "leaf",
+          scope: "user",
+          rule: { id: "sender-rule", type: "user_name", name: "袁昌旺", openId: null, email: null },
+        },
+        {
+          id: "script",
+          type: "leaf",
+          scope: "user",
+          rule: { id: "script-rule", type: "python", script: "result = False" },
+        },
+      ],
+    },
+  });
+  const original = currentTree();
+  for (const [id, summary] of [
+    ["group", "全部群"],
+    ["sender", "用户名称：袁昌旺"],
+    ["script", "Python 脚本：result = False"],
+  ]) {
+    await page.getByTestId(`lark-rule-toggle-${id}`).click();
+    await expect.element(page.getByTestId(`lark-rule-summary-${id}`)).toHaveTextContent(summary);
+  }
+  expect(currentTree()).toEqual(original);
 });

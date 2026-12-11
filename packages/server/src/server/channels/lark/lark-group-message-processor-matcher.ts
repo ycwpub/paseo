@@ -4,17 +4,18 @@ import type {
   LarkDirectory,
   LarkSubstituteAudienceConversationRule,
 } from "@getpaseo/protocol/messages";
+import { getLarkAudienceRuleTree } from "@getpaseo/protocol/messages";
+import { larkRuleTreeMayMatchChat } from "./lark-rule-tree.js";
 
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import {
   evaluateLarkMessageAudienceRules,
-  evaluateLarkMessageRules,
+  evaluateLarkMessageRuleConfig,
   isLarkMessageActiveTime,
   resolveLarkMessageRuleDecision,
   type LarkPythonPredicate,
 } from "./lark-message-rule-matcher.js";
 import { evaluateLarkPythonMessagePredicate as evaluateLarkPythonPredicate } from "./lark-python-message-predicate.js";
-import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
 import {
   getLarkMessageRejectionReason,
   shouldRecordLarkWhitelistTask,
@@ -63,6 +64,8 @@ export function getLarkGroupMessageProcessorAudience(input: {
     : directory;
   return evaluateLarkMessageAudienceRules(
     {
+      audienceAllowTree: processor.audienceAllowTree,
+      audienceDenyTree: processor.audienceDenyTree,
       audienceAllowRuleGroups: processor.audienceAllowRuleGroups ?? [
         {
           id: "legacy",
@@ -86,6 +89,19 @@ function isBotMessage(event: NormalizedLarkMessageEvent): boolean {
   return senderType === "app" || senderType === "bot";
 }
 
+function excludesGroupMessage(
+  processor: LarkGroupMessageProcessor,
+  event: NormalizedLarkMessageEvent,
+): boolean {
+  return (
+    !processor.enabled ||
+    event.chatType?.trim().toLowerCase() === "p2p" ||
+    (isBotMessage(event) &&
+      processor.audienceAllowRuleGroups === undefined &&
+      processor.audienceAllowTree === undefined)
+  );
+}
+
 export async function evaluateLarkGroupMessageProcessor(input: {
   processor: LarkGroupMessageProcessor;
   event: NormalizedLarkMessageEvent;
@@ -95,11 +111,7 @@ export async function evaluateLarkGroupMessageProcessor(input: {
   now?: Date;
   python?: LarkPythonPredicate;
 }): Promise<{ proceed: boolean; recordRejected: boolean; reason: string | null }> {
-  if (
-    !input.processor.enabled ||
-    input.event.chatType?.trim().toLowerCase() === "p2p" ||
-    (isBotMessage(input.event) && input.processor.audienceAllowRuleGroups === undefined)
-  ) {
+  if (excludesGroupMessage(input.processor, input.event)) {
     return { proceed: false, recordRejected: false, reason: null };
   }
   const trackWhitelistProgress =
@@ -111,27 +123,28 @@ export async function evaluateLarkGroupMessageProcessor(input: {
   if (!active && !trackWhitelistProgress)
     return { proceed: false, recordRejected: false, reason: null };
   const audience = await getLarkGroupMessageProcessorAudience({ ...input, trackWhitelistProgress });
-  if (!audience.passes && !trackWhitelistProgress)
+  if (!audience.passes && !trackWhitelistProgress && !audience.error)
     return { proceed: false, recordRejected: false, reason: null };
-  const { allow, deny } = resolveMessageRuleLists(input.processor);
-  const evaluation = await evaluateLarkMessageRules(
-    allow,
-    deny,
-    input.event.text,
+  const evaluation = await evaluateLarkMessageRuleConfig(
+    input.processor,
+    input.event,
     input.python ?? evaluateLarkPythonPredicate,
-    input.event.rawMessage,
   );
   const decision = resolveLarkMessageRuleDecision(evaluation);
-  const reason = getLarkMessageRejectionReason({
-    active,
-    audiencePasses: audience.passes,
-    messagePasses: decision.proceed,
-  });
+  const reason =
+    audience.error ??
+    evaluation.error ??
+    getLarkMessageRejectionReason({
+      active,
+      audiencePasses: audience.passes,
+      messagePasses: decision.proceed,
+    });
   return {
     proceed: reason === null,
     recordRejected:
       reason !== null &&
-      shouldRecordLarkWhitelistTask(input.processor.taskListScope, audience, evaluation),
+      (Boolean(audience.error || evaluation.error) ||
+        shouldRecordLarkWhitelistTask(input.processor.taskListScope, audience, evaluation)),
     reason,
   };
 }
@@ -160,6 +173,11 @@ function matchesScanChat(
 export function selectLarkGroupMessageProcessorScanChats<
   T extends { chatId: string; name: string | null },
 >(processor: LarkGroupMessageProcessor, chats: readonly T[]): T[] {
+  if (processor.audienceAllowTree !== undefined || processor.audienceDenyTree !== undefined) {
+    const allow = getLarkAudienceRuleTree(processor, "allow");
+    // Tree denies may depend on sender/message/AI; do not exclude candidates by them.
+    return chats.filter((chat) => larkRuleTreeMayMatchChat(allow, chat));
+  }
   const allowsBots = (processor.audienceAllowRuleGroups ?? []).some((group) =>
     group.userRules.some((rule) =>
       ["all", "all_bots", "bot_app_id", "bot_name"].includes(rule.type),

@@ -4,10 +4,9 @@ import type { AgentPromptSubmissionOptions } from "../../agent/agent-manager.js"
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import type { LarkAudienceRuleEvaluation } from "./lark-message-rule-matcher.js";
 import {
-  evaluateLarkMessageRules,
+  evaluateLarkMessageRuleConfig,
   resolveLarkMessageRuleDecision,
 } from "./lark-message-rule-matcher.js";
-import { resolveMessageRuleLists } from "./lark-substitute-rule-lists.js";
 
 export const LARK_GROUP_PROCESSOR_RULE_SYSTEM_PROMPT =
   "你是群消息黑白名单判断 Agent。只判断规则，不回答消息、不执行脚本、不调用工具、不发送群消息。" +
@@ -22,15 +21,8 @@ export async function buildLarkGroupProcessorRulePrompt(input: {
   supplementalEvents: readonly NormalizedLarkMessageEvent[];
 }): Promise<string | null> {
   if (!input.audience.passes) throw new Error("群或用户规则在执行前未通过");
-  const { allow, deny } = resolveMessageRuleLists(input.processor);
   const decision = resolveLarkMessageRuleDecision(
-    await evaluateLarkMessageRules(
-      allow,
-      deny,
-      input.event.text,
-      undefined,
-      input.event.rawMessage,
-    ),
+    await evaluateLarkMessageRuleConfig(input.processor, input.event),
   );
   if (!decision.proceed) throw new Error("消息规则在执行前未通过");
   const rules = {

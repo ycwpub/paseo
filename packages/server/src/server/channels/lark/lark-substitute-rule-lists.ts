@@ -6,9 +6,12 @@ import type {
   LarkSubstituteMessageRule,
   LarkSubstituteMode,
   LarkSubstituteQuestionRule,
+  LarkRuleTree,
 } from "@getpaseo/protocol/messages";
 
 export interface LarkSubstituteRuleLists {
+  audienceAllowTree?: LarkRuleTree | null;
+  audienceDenyTree?: LarkRuleTree | null;
   audienceAllowRuleGroups: LarkSubstituteAudienceRuleGroup[];
   audienceDenyRuleGroups: LarkSubstituteAudienceRuleGroup[];
   messageAllowlist: LarkSubstituteMessageRule[];
@@ -132,6 +135,8 @@ export function getLarkSubstituteRuleLists(mode: LarkSubstituteMode): LarkSubsti
   const audienceAllowlist = mode.audienceAllowlist ?? legacyAudienceRules(mode.allowlist);
   const audienceDenylist = mode.audienceDenylist ?? legacyAudienceRules(mode.denylist);
   return {
+    audienceAllowTree: mode.audienceAllowTree,
+    audienceDenyTree: mode.audienceDenyTree,
     // COMPAT(larkSubstituteAudienceRuleGroups): added in v0.7.0, remove after 2027-03-07.
     audienceAllowRuleGroups:
       mode.audienceAllowRuleGroups ?? legacyAudienceRuleGroups(audienceAllowlist, "allow"),

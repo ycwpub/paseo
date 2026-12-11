@@ -1,4 +1,5 @@
 import { AgentMessageSchema } from "./agent-message.js";
+export * from "./channel/lark/rule-tree.js";
 export * from "./plugin/alert-task-inspection.js";
 import { AgentQueueCollection } from "./sync/resources.js";
 import {
@@ -5206,6 +5207,7 @@ export const ServerInfoStatusPayloadSchema = z
         larkSubstituteModes: z.boolean().optional(),
         // COMPAT(larkMessageRuleInput): added in v0.7.0, remove gate after 2027-06-05.
         larkMessageRuleInput: z.boolean().optional(),
+        larkRuleTrees: z.boolean().optional(),
         // COMPAT(larkPromptSettings): added in v0.19.2, remove gate after 2027-06-06.
         larkPromptSettings: z.boolean().optional(),
         // COMPAT(larkSubstituteTasks): added in v0.7.0, remove gate after 2027-09-07.

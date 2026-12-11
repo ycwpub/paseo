@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import type { LarkGroupMessageProcessor, LarkPromptVariable } from "@getpaseo/protocol/messages";
+import type {
+  LarkGroupMessageProcessor,
+  LarkPromptVariable,
+  LarkSubstituteAudienceRuleGroup,
+} from "@getpaseo/protocol/messages";
 import * as messages from "@getpaseo/protocol/messages";
 import {
   buildProcessorInput,
@@ -7,6 +11,15 @@ import {
   validateProcessorForm,
   type ProcessorForm,
 } from "./lark-group-message-processor-form-model";
+import { resolveLarkRuleFormTrees } from "./lark-rule-tree-form-model";
+
+function oversizedLegacyGroups(): LarkSubstituteAudienceRuleGroup[] {
+  return Array.from({ length: 26 }, (_, index) => ({
+    id: `group-${index}`,
+    conversationRules: [{ id: `conversation-${index}`, type: "all_groups" }],
+    userRules: [{ id: `user-${index}`, type: "all_users" }],
+  }));
+}
 
 function validForm(): ProcessorForm {
   return {
@@ -37,6 +50,42 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test.each(["Allow", "Deny"] as const)(
+    "renames and reopens oversized legacy audience%s without persisting an oversized tree",
+    (side) => {
+      const groups = oversizedLegacyGroups();
+      const form = {
+        ...validForm(),
+        [`audience${side}RuleGroups`]: groups,
+        name: "Renamed processor",
+      };
+      const saved = saveForm(form);
+      expect(saved.name).toBe("Renamed processor");
+      expect(saved).not.toHaveProperty(`audience${side}Tree`);
+      expect(saved[`audience${side}RuleGroups`]).toEqual(groups);
+      const reopened = formFromProcessor(
+        { ...storedProcessor(), ...saved, [`audience${side}Tree`]: undefined },
+        [],
+      );
+      expect(reopened[`audience${side}RuleGroups`]).toEqual(groups);
+      expect(saveForm(reopened)).not.toHaveProperty(`audience${side}Tree`);
+    },
+  );
+
+  test("rejects an explicitly edited oversized legacy audience tree", () => {
+    const form = { ...validForm(), audienceAllowRuleGroups: oversizedLegacyGroups() };
+    form.audienceAllowTree = resolveLarkRuleFormTrees(form).audienceAllowTree;
+    expect(() => saveForm(form)).toThrow("128");
+  });
+
+  test("still rejects invalid legacy predicates when their migration exceeds the tree limit", () => {
+    const groups = oversizedLegacyGroups();
+    groups[25]!.userRules = [
+      { id: "invalid", type: "user_name", name: "", openId: null, email: null },
+    ];
+    expect(() => saveForm({ ...validForm(), audienceAllowRuleGroups: groups })).toThrow("名称");
+  });
+
   test("round trips delete independently of archive and keeps shared days", () => {
     const saved = saveForm({
       ...validForm(),
@@ -442,6 +491,10 @@ describe("group message processor form", () => {
 
   test("round trips grouped lists, semantic message rules, and multiple time ranges", () => {
     const processor = storedProcessor();
+    delete processor.audienceAllowTree;
+    delete processor.audienceDenyTree;
+    delete processor.messageAllowTree;
+    delete processor.messageDenyTree;
     processor.audienceAllowRuleGroups = [
       {
         id: "allow",
@@ -488,6 +541,10 @@ describe("group message processor form", () => {
 
   test("leaves legacy fields absent until explicitly configured", () => {
     const processor = storedProcessor();
+    delete processor.audienceAllowTree;
+    delete processor.audienceDenyTree;
+    delete processor.messageAllowTree;
+    delete processor.messageDenyTree;
     delete processor.audienceAllowRuleGroups;
     delete processor.audienceDenyRuleGroups;
     delete processor.messageAllowlist;

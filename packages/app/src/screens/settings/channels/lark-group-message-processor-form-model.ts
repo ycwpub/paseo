@@ -11,7 +11,6 @@ import type {
 import {
   DEFAULT_LARK_BOT_DIALOGUE_ROUNDS,
   DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT,
-  larkGroupProcessorRequiresRuleAgent,
 } from "@getpaseo/protocol/messages";
 import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
@@ -20,19 +19,25 @@ import {
   questionRulesToMessageRules,
   validateSubstituteRuleFormLists,
 } from "./lark-substitute-rule-form-model";
+import {
+  larkRuleFormRequiresAgent,
+  validateLarkRuleFormTrees,
+  type LarkRuleFormTrees,
+} from "./lark-rule-tree-form-model";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
 export const TARGET_TEAM_PREFIX = "team:";
 
-export type ProcessorRuleFields = Pick<
-  LarkGroupMessageProcessorCreateInput,
-  | "audienceAllowRuleGroups"
-  | "audienceDenyRuleGroups"
-  | "messageAllowlist"
-  | "messageDenylist"
-  | "activeTimeRanges"
->;
+export type ProcessorRuleFields = LarkRuleFormTrees &
+  Pick<
+    LarkGroupMessageProcessorCreateInput,
+    | "audienceAllowRuleGroups"
+    | "audienceDenyRuleGroups"
+    | "messageAllowlist"
+    | "messageDenylist"
+    | "activeTimeRanges"
+  >;
 
 export interface ProcessorForm extends ProcessorRuleFields {
   name: string;
@@ -246,15 +251,11 @@ export function validateProcessorForm(
   }
   validateProcessingFields(form);
   channelAutoArchiveInput(form, true);
-  if (
-    form.processingType === "bash" &&
-    larkGroupProcessorRequiresRuleAgent(form) &&
-    !supportsBashAgent
-  ) {
+  if (form.processingType === "bash" && larkRuleFormRequiresAgent(form) && !supportsBashAgent) {
     throw new Error("更新宿主后可使用 Bash 的 AI 黑白名单");
   }
   if (
-    (form.processingType !== "bash" || larkGroupProcessorRequiresRuleAgent(form)) &&
+    (form.processingType !== "bash" || larkRuleFormRequiresAgent(form)) &&
     !form.provider.trim()
   ) {
     throw new Error("请选择模型提供方");
@@ -292,9 +293,11 @@ export function buildProcessorInput(input: {
   supportsTaskListScope?: boolean;
   isEditing?: boolean;
   archiveEdited?: boolean;
+  supportsRuleTrees?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
+  if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
   validateProcessingFields(input.form);
-  if (larkGroupProcessorRequiresRuleAgent(input.form) && !input.form.provider.trim()) {
+  if (larkRuleFormRequiresAgent(input.form) && !input.form.provider.trim()) {
     throw new Error("请选择模型提供方");
   }
   return {
@@ -358,6 +361,10 @@ function storedProcessorRuleFields(processor: LarkGroupMessageProcessor): Proces
   const messageDenylist =
     processor.messageDenylist ?? questionRulesToMessageRules(processor.questionDenylist);
   return {
+    audienceAllowTree: processor.audienceAllowTree,
+    audienceDenyTree: processor.audienceDenyTree,
+    messageAllowTree: processor.messageAllowTree,
+    messageDenyTree: processor.messageDenyTree,
     ...(processor.audienceAllowRuleGroups === undefined
       ? {}
       : { audienceAllowRuleGroups: processor.audienceAllowRuleGroups }),
@@ -374,15 +381,20 @@ function storedProcessorRuleFields(processor: LarkGroupMessageProcessor): Proces
 
 function validateProcessorRuleFields(form: ProcessorRuleFields): ProcessorRuleFields {
   const lists = validateSubstituteRuleFormLists({
-    audienceAllowRuleGroups: form.audienceAllowRuleGroups ?? [],
-    audienceDenyRuleGroups: form.audienceDenyRuleGroups ?? [],
-    messageAllowlist: form.messageAllowlist ?? [],
-    messageDenylist: form.messageDenylist ?? [],
+    audienceAllowRuleGroups:
+      form.audienceAllowTree === undefined ? (form.audienceAllowRuleGroups ?? []) : [],
+    audienceDenyRuleGroups:
+      form.audienceDenyTree === undefined ? (form.audienceDenyRuleGroups ?? []) : [],
+    messageAllowlist: form.messageAllowTree === undefined ? (form.messageAllowlist ?? []) : [],
+    messageDenylist: form.messageDenyTree === undefined ? (form.messageDenylist ?? []) : [],
   });
-  return processorRuleFields(form, {
-    ...lists,
-    activeTimeRanges: form.activeTimeRanges?.map(validateTimeRange),
-  });
+  return {
+    ...processorRuleFields(form, {
+      ...lists,
+      activeTimeRanges: form.activeTimeRanges?.map(validateTimeRange),
+    }),
+    ...validateLarkRuleFormTrees(form),
+  };
 }
 
 function validateTimeRange(range: LarkSubstituteTimeRange): LarkSubstituteTimeRange {

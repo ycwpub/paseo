@@ -6,18 +6,15 @@ import type {
   LarkDirectoryChat,
   LarkDirectoryUser,
   LarkGroupMessageProcessorProcessingType,
-  LarkSubstituteAudienceRuleGroup,
-  LarkSubstituteMessageRule,
+  LarkRuleTree,
   LarkSubstituteTimeRange,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { settingsStyles } from "@/styles/settings";
 import type { ProcessorRuleFields } from "./lark-group-message-processor-form-model";
-import {
-  LarkSubstituteAudienceRuleListEditor,
-  LarkSubstituteMessageRuleListEditor,
-} from "./lark-substitute-rule-list-editor";
+import { LarkRuleTreeEditor } from "./lark-rule-tree-editor";
+import { resolveLarkRuleFormTrees } from "./lark-rule-tree-form-model";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
 
 const EMPTY_USERS: LarkDirectoryUser[] = [];
@@ -36,8 +33,8 @@ interface RulesFieldsProps {
   onChange: (fields: ProcessorRuleFields) => void;
 }
 
-type AudienceField = "audienceAllowRuleGroups" | "audienceDenyRuleGroups";
-type MessageField = "messageAllowlist" | "messageDenylist";
+type AudienceField = "audienceAllowTree" | "audienceDenyTree";
+type MessageField = "messageAllowTree" | "messageDenyTree";
 
 interface ListCopy<T> {
   field: T;
@@ -47,106 +44,56 @@ interface ListCopy<T> {
 
 const AUDIENCE_FIELDS: ListCopy<AudienceField>[] = [
   {
-    field: "audienceAllowRuleGroups",
+    field: "audienceAllowTree",
     label: "用户/群白名单",
-    hint: "每个名单内：第一层任一群范围命中，且第二层任一用户命中。多个名单之间任一命中即可；空白名单不处理消息。",
+    hint: "满足白名单条件才处理消息；或表示任一满足，且表示全部满足。未配置时不处理消息",
   },
   {
-    field: "audienceDenyRuleGroups",
+    field: "audienceDenyTree",
     label: "用户/群黑名单",
-    hint: "任一名单同时命中群范围和用户范围即不处理，优先级高于白名单。",
+    hint: "满足黑名单条件即不处理消息，黑名单优先于白名单",
   },
 ];
 const MESSAGE_FIELDS: ListCopy<MessageField>[] = [
   {
-    field: "messageAllowlist",
+    field: "messageAllowTree",
     label: "消息白名单",
-    hint: "配置后消息必须命中至少一条（AI 语义 / 正则 / Python 脚本）；空列表不限制。",
+    hint: "配置后消息必须满足条件；未配置时不额外限制消息",
   },
   {
-    field: "messageDenylist",
+    field: "messageDenyTree",
     label: "消息黑名单",
-    hint: "命中任意一条即不处理，优先级高于消息白名单。",
+    hint: "满足条件即不处理消息，黑名单优先于白名单",
   },
 ];
 
-function AudienceListField({
+function TreeField({
   copy,
   props,
 }: {
-  copy: ListCopy<AudienceField>;
+  copy: ListCopy<AudienceField | MessageField>;
   props: RulesFieldsProps;
 }) {
   const { onChange } = props;
   const change = useCallback(
-    (groups: LarkSubstituteAudienceRuleGroup[]) => onChange({ [copy.field]: groups }),
+    (tree: LarkRuleTree | null) => onChange({ [copy.field]: tree }),
     [copy.field, onChange],
   );
-  const enable = useCallback(() => change([]), [change]);
-  const groups = props.fields[copy.field];
-  const disabled = props.disabled || !props.appId;
-  if (groups === undefined) {
-    return (
-      <View style={styles.section}>
-        <Text style={settingsStyles.rowTitle}>{copy.label}</Text>
-        <Text style={settingsStyles.rowHint}>
-          旧配置尚未启用此名单，保留原过滤行为。{copy.hint}
-        </Text>
-        <Button size="sm" variant="outline" onPress={enable} disabled={disabled}>
-          启用{copy.label}
-        </Button>
-      </View>
-    );
-  }
+  const audience = copy.field.startsWith("audience");
   return (
-    <LarkSubstituteAudienceRuleListEditor
+    <LarkRuleTreeEditor
       label={copy.label}
       hint={copy.hint}
-      ruleGroups={groups}
+      tree={resolveLarkRuleFormTrees(props.fields)[copy.field]}
+      stage={audience ? "audience" : "message"}
       appId={props.appId}
       users={props.directory?.users ?? EMPTY_USERS}
       chats={props.directory?.chats ?? EMPTY_CHATS}
       resolveUsers={props.resolveDirectoryUsers}
       resolveChats={props.resolveDirectoryChats}
-      disabled={disabled}
-      groupOnly
-      onChange={change}
-    />
-  );
-}
-
-function MessageListField({
-  copy,
-  props,
-}: {
-  copy: ListCopy<MessageField>;
-  props: RulesFieldsProps;
-}) {
-  const { onChange } = props;
-  const change = useCallback(
-    (rules: LarkSubstituteMessageRule[]) => onChange({ [copy.field]: rules }),
-    [copy.field, onChange],
-  );
-  const enable = useCallback(() => change([]), [change]);
-  const rules = props.fields[copy.field];
-  if (rules === undefined) {
-    return (
-      <View style={styles.section}>
-        <Text style={settingsStyles.rowTitle}>{copy.label}</Text>
-        <Text style={settingsStyles.rowHint}>旧配置尚未启用此名单。{copy.hint}</Text>
-        <Button size="sm" variant="outline" onPress={enable} disabled={props.disabled}>
-          启用{copy.label}
-        </Button>
-      </View>
-    );
-  }
-  return (
-    <LarkSubstituteMessageRuleListEditor
-      label={copy.label}
-      hint={copy.hint}
-      rules={rules}
-      disabled={props.disabled}
+      disabled={props.disabled || (audience && !props.appId)}
       inputSupported={props.inputSupported}
+      groupOnly
       onChange={change}
     />
   );
@@ -249,10 +196,10 @@ export function LarkGroupMessageProcessorRulesFields(props: RulesFieldsProps) {
         发送者范围统一由用户/群黑白名单控制，仅处理机器人已加入群中符合过滤规则的消息，始终排除私聊和当前机器人自身消息。
       </Text>
       {AUDIENCE_FIELDS.map((copy) => (
-        <AudienceListField key={copy.field} copy={copy} props={props} />
+        <TreeField key={copy.field} copy={copy} props={props} />
       ))}
       {MESSAGE_FIELDS.map((copy) => (
-        <MessageListField key={copy.field} copy={copy} props={props} />
+        <TreeField key={copy.field} copy={copy} props={props} />
       ))}
       <Text style={settingsStyles.rowTitle}>生效时间段（未配置表示全天）</Text>
       {ranges.map((range) => (

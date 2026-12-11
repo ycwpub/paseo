@@ -43,10 +43,8 @@ import {
   LARK_SUBSTITUTE_REALTIME_DELAY_LABEL,
   LARK_SUBSTITUTE_SCAN_EXCLUDE_RECENT_HINT,
 } from "./lark-substitute-timing-copy";
-import {
-  LarkSubstituteAudienceRuleListEditor,
-  LarkSubstituteMessageRuleListEditor,
-} from "./lark-substitute-rule-list-editor";
+import { LarkRuleTreeCompatibilityHint, LarkRuleTreeEditor } from "./lark-rule-tree-editor";
+import { resolveLarkRuleFormTrees } from "./lark-rule-tree-form-model";
 import {
   resolveSubstituteModeProject,
   rollbackSubstituteModeProject,
@@ -244,24 +242,24 @@ function useSubstituteModeForm(
   );
   const setEndTime = useCallback((value: string) => updateField("endTime", value), [updateField]);
   const setTimezone = useCallback((value: string) => updateField("timezone", value), [updateField]);
-  const setAudienceAllowRuleGroups = useCallback(
-    (value: LarkSubstituteModeFormState["audienceAllowRuleGroups"]) =>
-      updateField("audienceAllowRuleGroups", value),
+  const setAudienceAllowTree = useCallback(
+    (value: LarkSubstituteModeFormState["audienceAllowTree"]) =>
+      updateField("audienceAllowTree", value),
     [updateField],
   );
-  const setAudienceDenyRuleGroups = useCallback(
-    (value: LarkSubstituteModeFormState["audienceDenyRuleGroups"]) =>
-      updateField("audienceDenyRuleGroups", value),
+  const setAudienceDenyTree = useCallback(
+    (value: LarkSubstituteModeFormState["audienceDenyTree"]) =>
+      updateField("audienceDenyTree", value),
     [updateField],
   );
-  const setMessageAllowlist = useCallback(
-    (value: LarkSubstituteModeFormState["messageAllowlist"]) =>
-      updateField("messageAllowlist", value),
+  const setMessageAllowTree = useCallback(
+    (value: LarkSubstituteModeFormState["messageAllowTree"]) =>
+      updateField("messageAllowTree", value),
     [updateField],
   );
-  const setMessageDenylist = useCallback(
-    (value: LarkSubstituteModeFormState["messageDenylist"]) =>
-      updateField("messageDenylist", value),
+  const setMessageDenyTree = useCallback(
+    (value: LarkSubstituteModeFormState["messageDenyTree"]) =>
+      updateField("messageDenyTree", value),
     [updateField],
   );
   const setTargetSelection = useCallback(
@@ -328,10 +326,10 @@ function useSubstituteModeForm(
     setStartTime,
     setEndTime,
     setTimezone,
-    setAudienceAllowRuleGroups,
-    setAudienceDenyRuleGroups,
-    setMessageAllowlist,
-    setMessageDenylist,
+    setAudienceAllowTree,
+    setAudienceDenyTree,
+    setMessageAllowTree,
+    setMessageDenyTree,
     setTargetSelection,
     setProvider,
     setModel,
@@ -375,6 +373,7 @@ export function LarkSubstituteModeEditor({
   const assistants = useAssistants(serverId);
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
+  const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const teams = useTeams(serverId, { enabled: supportsTeams });
@@ -424,6 +423,8 @@ export function LarkSubstituteModeEditor({
   const directoryChats = getDirectoryChats(directory);
   const selectedBotAppId = getBotAppId(selectedBot);
   const ruleEditingDisabled = !selectedBotAppId;
+  const audienceEditingDisabled = [ruleEditingDisabled, !supportsRuleTrees].includes(true);
+  const messageEditingDisabled = [isSaving, !supportsRuleTrees].includes(true);
   const saveDisabled = useMemo(
     () => isSaving || modes.isMutating || archive.blocked,
     [isSaving, modes.isMutating, archive.blocked],
@@ -445,6 +446,7 @@ export function LarkSubstituteModeEditor({
         selectedBot,
         mode,
         archiveEdited: archive.dirty,
+        supportsRuleTrees,
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
       if (!archive.supported) delete baseInput.autoArchiveDays;
@@ -512,6 +514,7 @@ export function LarkSubstituteModeEditor({
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
+    supportsRuleTrees,
     supportsTaskListScope,
     upsertProject,
   ]);
@@ -777,43 +780,50 @@ export function LarkSubstituteModeEditor({
               <FormTextInput value={form.timezone} onChangeText={controller.setTimezone} />
             </Field>
           </View>
-          <LarkSubstituteAudienceRuleListEditor
+          <LarkRuleTreeCompatibilityHint supported={supportsRuleTrees} />
+          <LarkRuleTreeEditor
             label="用户/群白名单"
-            hint="每个名单内：第一层任一会话范围命中，且第二层任一用户命中。多个名单之间任一命中即可。"
-            ruleGroups={form.audienceAllowRuleGroups}
+            hint="满足条件才回答；或表示任一满足，且表示全部满足。未配置时不回答"
+            tree={resolveLarkRuleFormTrees(form).audienceAllowTree}
+            stage="audience"
             appId={selectedBotAppId}
             users={directoryUsers}
             chats={directoryChats}
             resolveUsers={resolveDirectoryUsers}
             resolveChats={resolveDirectoryChats}
-            disabled={ruleEditingDisabled}
-            onChange={controller.setAudienceAllowRuleGroups}
+            disabled={audienceEditingDisabled}
+            onChange={controller.setAudienceAllowTree}
           />
-          <LarkSubstituteAudienceRuleListEditor
+          <LarkRuleTreeEditor
             label="用户/群黑名单"
-            hint="任一名单同时命中会话范围和用户范围即不回答，优先级高于白名单。"
-            ruleGroups={form.audienceDenyRuleGroups}
+            hint="满足条件即不回答，黑名单优先于白名单"
+            tree={resolveLarkRuleFormTrees(form).audienceDenyTree}
+            stage="audience"
             appId={selectedBotAppId}
             users={directoryUsers}
             chats={directoryChats}
             resolveUsers={resolveDirectoryUsers}
             resolveChats={resolveDirectoryChats}
-            disabled={ruleEditingDisabled}
-            onChange={controller.setAudienceDenyRuleGroups}
+            disabled={audienceEditingDisabled}
+            onChange={controller.setAudienceDenyTree}
           />
-          <LarkSubstituteMessageRuleListEditor
+          <LarkRuleTreeEditor
             label="消息白名单"
-            hint="配置后消息必须命中至少一条（AI 语义 / 正则 / Python 脚本）；空列表不限制。"
-            rules={form.messageAllowlist}
+            hint="配置后消息必须满足条件；未配置时不额外限制消息"
+            tree={resolveLarkRuleFormTrees(form).messageAllowTree}
+            stage="message"
+            disabled={messageEditingDisabled}
             inputSupported={supportsMessageRuleInput}
-            onChange={controller.setMessageAllowlist}
+            onChange={controller.setMessageAllowTree}
           />
-          <LarkSubstituteMessageRuleListEditor
+          <LarkRuleTreeEditor
             label="消息黑名单"
-            hint="命中任意一条即不回答，优先级高于消息白名单。"
-            rules={form.messageDenylist}
+            hint="满足条件即不回答，黑名单优先于白名单"
+            tree={resolveLarkRuleFormTrees(form).messageDenyTree}
+            stage="message"
+            disabled={messageEditingDisabled}
             inputSupported={supportsMessageRuleInput}
-            onChange={controller.setMessageDenylist}
+            onChange={controller.setMessageDenyTree}
           />
           <SelectField
             label="模型提供方"

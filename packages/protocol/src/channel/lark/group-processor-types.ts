@@ -3,6 +3,7 @@ import { z } from "zod";
 import { LarkChannelTargetSchema } from "./types.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import { LarkTaskListScopeSchema } from "./task-list-scope.js";
+import { LarkRuleTreeConfigShape, larkRuleTreeHasAI, type LarkRuleTree } from "./rule-tree.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import {
   LarkBotDialogueRoundsSchema,
@@ -112,6 +113,10 @@ export const LARK_GROUP_PROCESSOR_BASH_RULE_ERROR =
   "Bash 的 AI 黑白名单需要可用的 Agent 目标，请配置模型提供方及 Project";
 
 export function larkGroupProcessorRequiresRuleAgent(value: {
+  audienceAllowTree?: LarkRuleTree | null;
+  audienceDenyTree?: LarkRuleTree | null;
+  messageAllowTree?: LarkRuleTree | null;
+  messageDenyTree?: LarkRuleTree | null;
   messageAllowlist?: readonly { type: string }[];
   messageDenylist?: readonly { type: string }[];
   questionAllowlist?: readonly unknown[];
@@ -120,13 +125,28 @@ export function larkGroupProcessorRequiresRuleAgent(value: {
   audienceDenyRuleGroups?: readonly { conversationRules: readonly { type: string }[] }[];
 }): boolean {
   return (
-    [...(value.messageAllowlist ?? []), ...(value.messageDenylist ?? [])].some(
-      (rule) => rule.type === "ai",
+    [
+      value.audienceAllowTree,
+      value.audienceDenyTree,
+      value.messageAllowTree,
+      value.messageDenyTree,
+    ].some(larkRuleTreeHasAI) ||
+    [
+      ...(value.messageAllowTree === undefined ? (value.messageAllowlist ?? []) : []),
+      ...(value.messageDenyTree === undefined ? (value.messageDenylist ?? []) : []),
+    ].some((rule) => rule.type === "ai") ||
+    Boolean(
+      (value.messageAllowTree === undefined &&
+        value.messageAllowlist === undefined &&
+        value.questionAllowlist?.length) ||
+      (value.messageDenyTree === undefined &&
+        value.messageDenylist === undefined &&
+        value.questionDenylist?.length),
     ) ||
-    Boolean(value.questionAllowlist?.length || value.questionDenylist?.length) ||
-    [...(value.audienceAllowRuleGroups ?? []), ...(value.audienceDenyRuleGroups ?? [])].some(
-      (group) => group.conversationRules.some((rule) => rule.type === "group_ai_category"),
-    )
+    [
+      ...(value.audienceAllowTree === undefined ? (value.audienceAllowRuleGroups ?? []) : []),
+      ...(value.audienceDenyTree === undefined ? (value.audienceDenyRuleGroups ?? []) : []),
+    ].some((group) => group.conversationRules.some((rule) => rule.type === "group_ai_category"))
   );
 }
 
@@ -149,6 +169,7 @@ export function hasLarkGroupProcessorBashCompatibleRules(
 }
 
 const LarkGroupMessageProcessorObjectSchema = z.object({
+  ...LarkRuleTreeConfigShape,
   id: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),

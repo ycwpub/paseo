@@ -44,7 +44,8 @@ export async function evaluateLarkPythonMessagePredicate(
       context,
       options,
     );
-  } catch {
+  } catch (error) {
+    if (options.throwOnError) throw error;
     return false;
   }
 }

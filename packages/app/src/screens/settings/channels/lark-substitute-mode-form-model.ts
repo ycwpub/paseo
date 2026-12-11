@@ -32,12 +32,13 @@ import {
 } from "./lark-substitute-rule-form-model";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
 import { channelAutoArchiveInput } from "@/projects/config/project-auto-archive";
+import { validateLarkRuleFormTrees, type LarkRuleFormTrees } from "./lark-rule-tree-form-model";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
 export const TARGET_TEAM_PREFIX = "team:";
 
-export interface LarkSubstituteModeFormState {
+export interface LarkSubstituteModeFormState extends LarkRuleFormTrees {
   name: string;
   enabled: boolean;
   taskListScope: LarkTaskListScope;
@@ -218,6 +219,10 @@ function createModeBehaviorFields(
   | "audienceDenyRuleGroups"
   | "messageAllowlist"
   | "messageDenylist"
+  | "audienceAllowTree"
+  | "audienceDenyTree"
+  | "messageAllowTree"
+  | "messageDenyTree"
 > {
   const groupScan = getLarkSubstituteGroupScan(mode);
   const messageContext = getLarkSubstituteMessageContext(mode);
@@ -244,6 +249,10 @@ function createModeBehaviorFields(
     autoArchiveAgent: mode.autoArchiveAgent === true,
     autoDeleteAgent: mode.autoDeleteAgent === true,
     ...createSubstituteRuleFormLists(mode),
+    audienceAllowTree: mode.audienceAllowTree,
+    audienceDenyTree: mode.audienceDenyTree,
+    messageAllowTree: mode.messageAllowTree,
+    messageDenyTree: mode.messageDenyTree,
   };
 }
 
@@ -387,15 +396,19 @@ export function buildSubstituteModeInput(input: {
   selectedBot: LarkChannelBotStatus | null;
   mode?: LarkSubstituteMode | null;
   archiveEdited?: boolean;
+  supportsRuleTrees?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { form, selectedBot, mode } = input;
   validateRequiredFields(form, selectedBot);
+  if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
   const ruleLists = validateSubstituteRuleFormLists({
-    audienceAllowRuleGroups: form.audienceAllowRuleGroups,
-    audienceDenyRuleGroups: form.audienceDenyRuleGroups,
-    messageAllowlist: form.messageAllowlist,
-    messageDenylist: form.messageDenylist,
+    audienceAllowRuleGroups:
+      form.audienceAllowTree === undefined ? form.audienceAllowRuleGroups : [],
+    audienceDenyRuleGroups: form.audienceDenyTree === undefined ? form.audienceDenyRuleGroups : [],
+    messageAllowlist: form.messageAllowTree === undefined ? form.messageAllowlist : [],
+    messageDenylist: form.messageDenyTree === undefined ? form.messageDenylist : [],
   });
+  const ruleTrees = validateLarkRuleFormTrees(form);
   const privateScanLookbackMinutes = parseScanMinutes(
     form.privateScanLookbackMinutes,
     "私聊扫描范围",
@@ -467,6 +480,7 @@ export function buildSubstituteModeInput(input: {
     groupCategoryAutoArchiveAgent: false,
     activeTimeRanges: buildActiveTimeRanges(form, mode),
     ...ruleLists,
+    ...ruleTrees,
     audienceAllowlist: [],
     audienceDenylist: [],
     allowlist: [],

@@ -101,9 +101,10 @@ import { buildLarkDirectoryUserSeeds } from "./lark-directory-user-seeds.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
 import {
   evaluateLarkMessageAudienceRules,
-  evaluateLarkMessageRules,
+  evaluateLarkMessageRuleConfig,
   resolveLarkMessageRuleDecision,
 } from "./lark-message-rule-matcher.js";
+import { larkRuleTreeLeaves } from "./lark-rule-tree.js";
 import { shouldRecordLarkWhitelistTask } from "./lark-task-list-scope.js";
 import { LarkSubstituteModeStore } from "./lark-substitute-mode-store.js";
 import { archiveLarkSubstituteAgentForTask } from "./lark-substitute-agent-archive.js";
@@ -134,7 +135,6 @@ import {
 import {
   getLarkSubstituteConversationRules,
   getLarkSubstituteRuleLists,
-  resolveMessageRuleLists,
 } from "./lark-substitute-rule-lists.js";
 import { LarkSubstituteReplySender } from "./lark-substitute-reply-sender.js";
 import {
@@ -201,7 +201,6 @@ import {
 } from "./lark-task-workspace-archive.js";
 import {
   getLarkGroupMessageProcessorAudience,
-  matchLarkGroupMessageProcessor,
   evaluateLarkGroupMessageProcessor,
   resolveLarkGroupMessageProcessorSenderKind,
   selectLarkGroupMessageProcessorScanChats,
@@ -3199,20 +3198,21 @@ export class LarkChannelService {
       appId: bot.config.appId,
       directory: this.directoryService?.getState() ?? null,
     };
+    const ruleDecision = await evaluateLarkGroupMessageProcessor(ruleInput);
     if (
       isLarkMessageFromCurrentBot(
         event,
         this.botIdentities.get(processor.botId) ?? null,
         bot.config.appId,
       ) ||
-      !(await matchLarkGroupMessageProcessor(ruleInput))
+      !ruleDecision.proceed
     ) {
       if (isCurrent && !isCurrent()) return null;
       await this.groupMessageProcessorTaskStore.markCompleted(
         task.id,
         "skipped",
         new Date().toISOString(),
-        null,
+        ruleDecision.reason,
         null,
         isCurrent,
       );
@@ -4066,6 +4066,16 @@ export class LarkChannelService {
       event.chatType?.toLowerCase() === "p2p" ||
       !(await this.listSubstituteModes()).some((mode) => {
         if (!mode.enabled || mode.botId !== botId) return false;
+        if (
+          [mode.audienceAllowTree, mode.audienceDenyTree]
+            .flatMap(larkRuleTreeLeaves)
+            .some(
+              (leaf) =>
+                leaf.scope === "conversation" &&
+                (leaf.rule.type === "group_ai_category" || leaf.rule.type === "group_name_regex"),
+            )
+        )
+          return true;
         const rules = getLarkSubstituteRuleLists(mode);
         const groups = [...rules.audienceAllowRuleGroups, ...rules.audienceDenyRuleGroups];
         return getLarkSubstituteConversationRules(groups).some(
@@ -4484,13 +4494,7 @@ export class LarkChannelService {
       this.buildSubstituteConversationContext(config),
       true,
     );
-    const evaluation = await evaluateLarkMessageRules(
-      rules.messageAllowlist,
-      rules.messageDenylist,
-      task.content,
-      undefined,
-      task.rawMessage ?? undefined,
-    );
+    const evaluation = await evaluateLarkMessageRuleConfig(mode, event);
     await this.substituteTaskStore.markRejected(
       taskId,
       new Date().toISOString(),
@@ -4517,14 +4521,7 @@ export class LarkChannelService {
       directory: this.directoryService?.getState() ?? null,
       trackWhitelistProgress: true,
     });
-    const { allow, deny } = resolveMessageRuleLists(processor);
-    const message = await evaluateLarkMessageRules(
-      allow,
-      deny,
-      task.content,
-      undefined,
-      task.rawMessage ?? undefined,
-    );
+    const message = await evaluateLarkMessageRuleConfig(processor, event);
     const decision = resolveLarkMessageRuleDecision(message);
     if (
       !(
@@ -6702,8 +6699,14 @@ export class LarkChannelService {
     const rules = getLarkSubstituteRuleLists(mode);
     const oauthOpenId = this.userOAuthService?.getStatus(appId).openId;
     const audienceGroups = [...rules.audienceAllowRuleGroups, ...rules.audienceDenyRuleGroups];
+    const treeLeaves = [mode.audienceAllowTree, mode.audienceDenyTree].flatMap(larkRuleTreeLeaves);
     const userOpenIds = [
       ...(oauthOpenId ? [oauthOpenId] : []),
+      ...treeLeaves.flatMap((leaf) =>
+        leaf.scope === "user" && "openId" in leaf.rule && leaf.rule.openId
+          ? [leaf.rule.openId]
+          : [],
+      ),
       ...audienceGroups.flatMap((group) =>
         group.userRules.flatMap((rule) =>
           (rule.type === "user_name" ||
@@ -6715,9 +6718,14 @@ export class LarkChannelService {
         ),
       ),
     ];
-    const chatIds = getLarkSubstituteConversationRules(audienceGroups).flatMap((rule) =>
-      rule.type === "group" ? [rule.chatId] : [],
-    );
+    const chatIds = [
+      ...treeLeaves.flatMap((leaf) =>
+        leaf.scope === "conversation" && leaf.rule.type === "group" ? [leaf.rule.chatId] : [],
+      ),
+      ...getLarkSubstituteConversationRules(audienceGroups).flatMap((rule) =>
+        rule.type === "group" ? [rule.chatId] : [],
+      ),
+    ];
     await Promise.all([
       ...Array.from(new Set(userOpenIds)).map(async (openId) =>
         this.refreshDirectoryUser(appId, openId),

@@ -105,6 +105,13 @@ async function setup(
     }),
     close: async () => {},
   };
+  // Launch environment wrappers retain these native functions and replace session properties.
+  const native = {
+    startTurn: session.startTurn,
+    setModel: session.setModel!,
+    setThinkingOption: session.setThinkingOption!,
+    setFeature: session.setFeature!,
+  };
   const client: AgentClient = {
     provider: "codex",
     capabilities,
@@ -143,6 +150,7 @@ async function setup(
     manager,
     agent,
     session,
+    native,
     client,
     storage,
     home,
@@ -321,12 +329,12 @@ describe("Q1 recovery offer publication", () => {
           status: "accepted",
           actionId: offered.actionId,
         });
-        expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+        expect(f.native.startTurn).toHaveBeenCalledTimes(2);
         next = reopened.streamAgent(f.agent.id, "new input after manual result-write choice");
         expect((await next.next()).value?.type).toBe("turn_started");
-        expect(f.session.startTurn).toHaveBeenCalledTimes(3);
+        expect(f.native.startTurn).toHaveBeenCalledTimes(3);
         expect(f.model()).toBe(modelId);
-        expect(vi.mocked(f.session.startTurn).mock.calls[2][0]).toBe(
+        expect(vi.mocked(f.native.startTurn).mock.calls[2][0]).toBe(
           "new input after manual result-write choice",
         );
         expect(
@@ -371,8 +379,8 @@ describe("Q1 recovery offer publication", () => {
         assertIntent();
         await interrupt();
       });
-      const start = vi.mocked(f.session.startTurn).getMockImplementation()!;
-      vi.mocked(f.session.startTurn).mockImplementation(async (prompt, runOptions) => {
+      const start = vi.mocked(f.native.startTurn).getMockImplementation()!;
+      vi.mocked(f.native.startTurn).mockImplementation(async (prompt, runOptions) => {
         assertIntent();
         assert.deepStrictEqual(prompt, input);
         assert.deepStrictEqual(runOptions, options);
@@ -390,7 +398,7 @@ describe("Q1 recovery offer publication", () => {
         prompt: input,
         options,
       });
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
     } finally {
       await f.close();
     }
@@ -445,8 +453,8 @@ describe("Q1 recovery offer publication", () => {
     });
     const recoveryStart = vi.spyOn(f.session, "startRecoveryTurn");
     try {
-      expect(f.session.startTurn).toHaveBeenCalledWith("ordinary array input", admittedOptions);
-      expect(vi.mocked(f.session.startTurn).mock.calls[0][1]).toBe(admittedOptions);
+      expect(f.native.startTurn).toHaveBeenCalledWith("ordinary array input", admittedOptions);
+      expect(vi.mocked(f.native.startTurn).mock.calls[0][1]).toBe(admittedOptions);
       expect(admittedOptions!.outputSchema).toBe(options.outputSchema);
       expect(values[0]).toBe("original provider option");
       expect.soft(invoked).toBe(0);
@@ -462,9 +470,9 @@ describe("Q1 recovery offer publication", () => {
       expect(f.manager.getAgentRecoveryAction(f.agent.id, "never-offered")).toBeNull();
       expect(await f.manager.confirmAgentRecoveryAction(f.agent.id, "never-offered")).toBeNull();
       expect(f.session.interrupt).not.toHaveBeenCalled();
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(recoveryStart).not.toHaveBeenCalled();
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
       expect(accounting.beforeStart).toHaveBeenCalledOnce();
       expect(f.state().config.model).toBe("original");
       expect(invoked).toBe(0);
@@ -479,12 +487,12 @@ describe("Q1 recovery offer publication", () => {
     try {
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[2];
-      vi.mocked(f.session.setModel!).mockRejectedValueOnce(new Error("fixed model unavailable"));
+      vi.mocked(f.native.setModel!).mockRejectedValueOnce(new Error("fixed model unavailable"));
       expect(await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId)).toMatchObject(
         { status: "unknown" },
       );
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-1" });
-      await vi.waitFor(() => expect(f.session.setModel).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(f.native.setModel).toHaveBeenCalledTimes(2));
       expect(restoration).not.toHaveBeenCalled();
       expect(f.manager.getAgentRecoveryRestoration(f.agent.id, action.actionId)).toBeNull();
       expect(f.model()).toBe("original");
@@ -501,7 +509,7 @@ describe("Q1 recovery offer publication", () => {
       await expect(f.manager.listAgentRecoveryActions(f.agent.id)).rejects.toThrow(
         "Recovery input byte limit",
       );
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
       expect(existsSync(join(f.home, "runtime", "confirmed-recovery.json"))).toBe(false);
     } finally {
       await f.close();
@@ -529,8 +537,8 @@ describe("Q1 recovery offer publication", () => {
           f.manager.confirmAgentRecoveryAction(f.agent.id, offered.actionId),
         ).rejects.toThrow(`intent:${stage}`);
         expect(f.session.interrupt).not.toHaveBeenCalled();
-        expect(f.session.setModel).not.toHaveBeenCalled();
-        expect(f.session.startTurn).toHaveBeenCalledOnce();
+        expect(f.native.setModel).not.toHaveBeenCalled();
+        expect(f.native.startTurn).toHaveBeenCalledOnce();
         const reopened = new ConfirmedRecoveryStore(f.home);
         expect(reopened.get(f.agent.id, offered.actionId)?.status).toBe(
           stage === "directorySync" ? "unknown" : "offered",
@@ -562,7 +570,7 @@ describe("Q1 recovery offer publication", () => {
       expect(
         await f.manager.confirmAgentRecoveryAction(f.agent.id, offered.actionId),
       ).toMatchObject({ actionId: offered.actionId, status: "unknown" });
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
       expect(new ConfirmedRecoveryStore(f.home).get(f.agent.id, offered.actionId)?.status).toBe(
         "unknown",
       );
@@ -572,7 +580,7 @@ describe("Q1 recovery offer publication", () => {
       await f.manager.flushForShutdown();
       const physical = new AgentStorage(join(f.home, "agents"), createTestLogger());
       expect((await physical.get(f.agent.id))?.config?.model).toBe("manual");
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
     } finally {
       await f.close();
     }
@@ -665,19 +673,19 @@ describe("Q1 recovery offer publication", () => {
         expect(
           await reopened.confirmAgentRecoveryAction(f.agent.id, offered.actionId),
         ).toMatchObject({ status: "accepted" });
-        expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+        expect(f.native.startTurn).toHaveBeenCalledTimes(2);
         next = reopened.streamAgent(f.agent.id, "next input, never original replay");
         if (blocked) {
           await expect(next.next()).rejects.toThrow("requires an explicit model choice");
-          expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+          expect(f.native.startTurn).toHaveBeenCalledTimes(2);
           expect(reopened.getAgentRecoveryRestoration(f.agent.id, offered.actionId)?.status).toBe(
             kind,
           );
         } else {
           expect((await next.next()).value?.type).toBe("turn_started");
-          expect(f.session.startTurn).toHaveBeenCalledTimes(3);
+          expect(f.native.startTurn).toHaveBeenCalledTimes(3);
           expect(f.model()).toBe(expectedModel);
-          expect(vi.mocked(f.session.startTurn).mock.calls[2][0]).toBe(
+          expect(vi.mocked(f.native.startTurn).mock.calls[2][0]).toBe(
             "next input, never original replay",
           );
         }
@@ -735,7 +743,7 @@ describe("Q1 recovery offer publication", () => {
     const input = "x".repeat(256 * 1024);
     const f = await setup(input);
     try {
-      expect(f.session.startTurn).toHaveBeenCalledWith(input, undefined);
+      expect(f.native.startTurn).toHaveBeenCalledWith(input, undefined);
       await f.fact();
       await expect(f.manager.listAgentRecoveryActions(f.agent.id)).rejects.toThrow(
         "Recovery input byte limit",
@@ -751,7 +759,7 @@ describe("Q1 recovery offer publication", () => {
     const options = { outputSchema: { custom: () => "ordinary-provider-value" } };
     const f = await setup("ordinary input", options);
     try {
-      expect(f.session.startTurn).toHaveBeenCalledWith("ordinary input", options);
+      expect(f.native.startTurn).toHaveBeenCalledWith("ordinary input", options);
       await f.fact();
       await expect(f.manager.listAgentRecoveryActions(f.agent.id)).rejects.toThrow(
         "Unsupported recovery input",
@@ -783,8 +791,8 @@ describe("Q1 recovery offer publication", () => {
       expect(rows).toHaveLength(5);
       expect(new Set(rows.map((row) => row.actionId)).size).toBe(rows.length);
       expect(await f.manager.listAgentRecoveryActions(f.agent.id)).toEqual(published);
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(f.session.interrupt).not.toHaveBeenCalled();
     } finally {
       gates.forEach((gate) => gate.release.resolve());
@@ -828,8 +836,8 @@ describe("Q1 recovery offer publication", () => {
       expect(
         await f.manager.confirmAgentRecoveryAction(f.agent.id, actions[1].actionId),
       ).toMatchObject({ status: "expired" });
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(f.session.interrupt).not.toHaveBeenCalled();
     } finally {
       gates.forEach((gate) => gate.release.resolve());
@@ -865,8 +873,8 @@ describe("Q1 recovery offer publication", () => {
       expect(
         await f.manager.confirmAgentRecoveryAction(f.agent.id, actions[1].actionId),
       ).toMatchObject({ status: "expired" });
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(f.session.interrupt).not.toHaveBeenCalled();
     } finally {
       gates.forEach((gate) => gate.release.resolve());
@@ -910,8 +918,8 @@ describe("Q1 recovery offer publication", () => {
       expect(
         await f.manager.confirmAgentRecoveryAction(f.agent.id, actions[1].actionId),
       ).toMatchObject({ status: "expired" });
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(f.session.interrupt).not.toHaveBeenCalled();
     } finally {
       await f.close();
@@ -929,8 +937,8 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(
         await f.manager.confirmAgentRecoveryAction(f.agent.id, actions[0].actionId),
       ).toMatchObject({ status: "waiting" });
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(f.session.interrupt).not.toHaveBeenCalled();
     } finally {
       await f.close();
@@ -968,8 +976,8 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(
         await other.manager.confirmAgentRecoveryAction(other.agent.id, actions[1].actionId),
       ).toMatchObject({ status: "unknown" });
-      expect(other.session.startTurn).toHaveBeenCalledOnce();
-      expect(other.session.setModel).not.toHaveBeenCalled();
+      expect(other.native.startTurn).toHaveBeenCalledOnce();
+      expect(other.native.setModel).not.toHaveBeenCalled();
       expect(other.session.interrupt).not.toHaveBeenCalled();
       expect(intentBoundary).toMatchObject({
         actionId: actions[1].actionId,
@@ -998,7 +1006,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       try {
         await f.fact();
         const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-        vi.mocked(f.session.startTurn).mockResolvedValueOnce({ turnId });
+        vi.mocked(f.native.startTurn).mockResolvedValueOnce({ turnId });
         expect(
           await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId),
         ).toMatchObject({ status: "unknown" });
@@ -1024,8 +1032,8 @@ describe("confirmed recovery through actual AgentManager", () => {
     try {
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-      const start = vi.mocked(f.session.startTurn).getMockImplementation()!;
-      vi.mocked(f.session.startTurn).mockImplementationOnce(async (prompt, options) => {
+      const start = vi.mocked(f.native.startTurn).getMockImplementation()!;
+      vi.mocked(f.native.startTurn).mockImplementationOnce(async (prompt, options) => {
         entered.resolve();
         await gate.promise;
         return start(prompt, options);
@@ -1056,7 +1064,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
       await vi.waitFor(() => expect(f.state().activeTurnId).toBeNull());
       await f.manager.flushForShutdown();
-      expect(f.session.setModel).toHaveBeenCalledOnce();
+      expect(f.native.setModel).toHaveBeenCalledOnce();
       expect(f.state().config.model).toBe("original");
     } finally {
       await f.close();
@@ -1131,7 +1139,7 @@ describe("confirmed recovery through actual AgentManager", () => {
         f.catalog(["original"]);
         gate.resolve();
         expect(await confirmation).toMatchObject({ status: "unknown" });
-        if (boundary !== "afterStart") expect(f.session.startTurn).toHaveBeenCalledOnce();
+        if (boundary !== "afterStart") expect(f.native.startTurn).toHaveBeenCalledOnce();
         if (boundary === "baseline") expect(accounting.beforeStart).toHaveBeenCalledOnce();
         expect(f.state().config.model).toBe("original");
       } finally {
@@ -1155,7 +1163,7 @@ describe("confirmed recovery through actual AgentManager", () => {
         { status: "expired" },
       );
       expect(f.session.interrupt).not.toHaveBeenCalled();
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.setModel).not.toHaveBeenCalled();
     } finally {
       await f.close();
     }
@@ -1192,7 +1200,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId)).toMatchObject(
         { status: "accepted", nativeTurnId: "turn-2" },
       );
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
       await vi.waitFor(() => expect(f.state().activeTurnId).toBeNull());
       await f.manager.flushForShutdown();
@@ -1217,23 +1225,23 @@ describe("confirmed recovery through actual AgentManager", () => {
       try {
         await f.fact();
         const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-        vi.mocked(f.session.setModel!).mockImplementationOnce(() => gate.promise);
+        vi.mocked(f.native.setModel!).mockImplementationOnce(() => gate.promise);
         confirmation = f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
-        await vi.waitFor(() => expect(f.session.setModel).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(f.native.setModel).toHaveBeenCalledOnce());
         vi.spyOn(f.session, "setMode").mockImplementation(() => configGate.promise);
-        vi.mocked(f.session.setThinkingOption!).mockImplementation(() => configGate.promise);
-        vi.mocked(f.session.setFeature!).mockImplementation(() => configGate.promise);
+        vi.mocked(f.native.setThinkingOption!).mockImplementation(() => configGate.promise);
+        vi.mocked(f.native.setFeature!).mockImplementation(() => configGate.promise);
         if (change === "mode") mutation = f.manager.setAgentMode(f.agent.id, "new-mode");
         if (change === "thinking") mutation = f.manager.setAgentThinkingOption(f.agent.id, "deep");
         if (change === "feature") mutation = f.manager.setAgentFeature(f.agent.id, "feature", true);
         expect(f.session.setMode).not.toHaveBeenCalled();
-        expect(f.session.setThinkingOption).not.toHaveBeenCalled();
-        expect(f.session.setFeature).not.toHaveBeenCalled();
+        expect(f.native.setThinkingOption).not.toHaveBeenCalled();
+        expect(f.native.setFeature).not.toHaveBeenCalled();
         gate.resolve();
         expect(await confirmation).toMatchObject({ status: "unknown" });
         configGate.resolve();
         await mutation;
-        expect(f.session.startTurn).toHaveBeenCalledOnce();
+        expect(f.native.startTurn).toHaveBeenCalledOnce();
       } finally {
         gate.resolve();
         configGate.resolve();
@@ -1328,9 +1336,9 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(await f.manager.confirmAgentRecoveryAction(f.agent.id, wait.actionId)).toMatchObject({
         status: "expired",
       });
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(f.session.interrupt).not.toHaveBeenCalled();
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
     } finally {
       await f.close();
     }
@@ -1358,9 +1366,9 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(f.manager.getAgentRecoveryAction(f.agent.id, wait.actionId)).toMatchObject({
         status: "expired",
       });
-      expect(f.session.setModel).not.toHaveBeenCalled();
+      expect(f.native.setModel).not.toHaveBeenCalled();
       expect(f.session.interrupt).not.toHaveBeenCalled();
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
     } finally {
       await f.close();
     }
@@ -1382,7 +1390,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(action.policy).toMatchObject({ modelId: null, source: "provider" });
       await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
-      await vi.waitFor(() => expect(f.session.setModel).toHaveBeenLastCalledWith(null));
+      await vi.waitFor(() => expect(f.native.setModel).toHaveBeenLastCalledWith(null));
       expect(f.state().config.model).toBeUndefined();
     } finally {
       await f.close();
@@ -1392,27 +1400,27 @@ describe("confirmed recovery through actual AgentManager", () => {
   it("does not leak an awaited once model mutation into input that invalidated confirmation", async () => {
     const f = await setup();
     const gate = deferred();
-    const setModel = vi.mocked(f.session.setModel!).getMockImplementation()!;
+    const setModel = vi.mocked(f.native.setModel!).getMockImplementation()!;
     let confirmation: Promise<unknown> | undefined;
     let newInput: Promise<AsyncGenerator<AgentStreamEvent>> | undefined;
     let stream: AsyncGenerator<AgentStreamEvent> | undefined;
     try {
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-      vi.mocked(f.session.setModel!).mockImplementationOnce(async (model) => {
+      vi.mocked(f.native.setModel!).mockImplementationOnce(async (model) => {
         await gate.promise;
         await setModel(model);
       });
       confirmation = f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
-      await vi.waitFor(() => expect(f.session.setModel).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(f.native.setModel).toHaveBeenCalledOnce());
       newInput = f.manager.replaceAgentRun(f.agent.id, "later input");
       gate.resolve();
       expect(await confirmation).toMatchObject({ status: "unknown" });
       stream = await newInput;
       await stream.next();
       expect(f.model()).toBe("original");
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
-      expect(f.session.startTurn).toHaveBeenLastCalledWith("later input", undefined);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenLastCalledWith("later input", undefined);
     } finally {
       gate.resolve();
       await confirmation;
@@ -1456,13 +1464,13 @@ describe("confirmed recovery through actual AgentManager", () => {
     try {
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-      vi.mocked(f.session.setModel!).mockImplementationOnce(() => gate.promise);
+      vi.mocked(f.native.setModel!).mockImplementationOnce(() => gate.promise);
       pending = f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
-      await vi.waitFor(() => expect(f.session.setModel).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(f.native.setModel).toHaveBeenCalledOnce());
       f.catalog(["original"]);
       gate.resolve();
       expect(await pending).toMatchObject({ status: "unknown" });
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
     } finally {
       gate.resolve();
       await pending;
@@ -1483,11 +1491,11 @@ describe("confirmed recovery through actual AgentManager", () => {
     try {
       input[0] = { type: "text", text: "mutated caller input" };
       options.resumeFrom!.metadata!.actor = "mutated actor";
-      expect(f.session.startTurn).toHaveBeenLastCalledWith(frozen.input, frozen.options);
+      expect(f.native.startTurn).toHaveBeenLastCalledWith(frozen.input, frozen.options);
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
       await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
-      expect(f.session.startTurn).toHaveBeenLastCalledWith(frozen.input, frozen.options);
+      expect(f.native.startTurn).toHaveBeenLastCalledWith(frozen.input, frozen.options);
     } finally {
       await f.close();
     }
@@ -1525,8 +1533,8 @@ describe("confirmed recovery through actual AgentManager", () => {
         expect(
           await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId),
         ).toMatchObject({ status: "expired" });
-        expect(f.session.setModel).not.toHaveBeenCalled();
-        expect(f.session.startTurn).toHaveBeenCalledOnce();
+        expect(f.native.setModel).not.toHaveBeenCalled();
+        expect(f.native.startTurn).toHaveBeenCalledOnce();
       } finally {
         await f.close();
       }
@@ -1555,7 +1563,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
       await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
-      vi.mocked(f.session.startTurn).mockImplementationOnce(async () => {
+      vi.mocked(f.native.startTurn).mockImplementationOnce(async () => {
         expect(f.model()).toBe("original");
         return { turnId: "turn-3" };
       });
@@ -1609,7 +1617,7 @@ describe("confirmed recovery through actual AgentManager", () => {
     try {
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-      vi.mocked(f.session.setModel!).mockImplementation(async () => {
+      vi.mocked(f.native.setModel!).mockImplementation(async () => {
         const path = join(f.home, "runtime", "confirmed-recovery.json");
         expect(persistedOperation(f.home, action.actionId).status).toBe("intent");
         expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -1620,15 +1628,15 @@ describe("confirmed recovery through actual AgentManager", () => {
       ]);
       expect(a).toMatchObject({ status: "accepted", nativeTurnId: "turn-2" });
       expect(b).toMatchObject({ status: "accepted", nativeTurnId: "turn-2" });
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
-      expect(f.session.startTurn).toHaveBeenLastCalledWith("immutable original input", undefined);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenLastCalledWith("immutable original input", undefined);
       expect(f.state().config.model).toBe("original");
-      vi.mocked(f.session.setModel!).mockImplementation(async () => {});
+      vi.mocked(f.native.setModel!).mockImplementation(async () => {});
       f.emit({ type: "turn_completed", provider: "codex", turnId: "foreign" });
       await f.manager.listAgentRecoveryActions(f.agent.id);
-      expect(f.session.setModel).toHaveBeenCalledTimes(1);
+      expect(f.native.setModel).toHaveBeenCalledTimes(1);
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
-      await vi.waitFor(() => expect(f.session.setModel).toHaveBeenLastCalledWith("original"));
+      await vi.waitFor(() => expect(f.native.setModel).toHaveBeenLastCalledWith("original"));
       expect(f.state().config.model).toBe("original");
       expect(await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId)).toMatchObject(
         {
@@ -1636,7 +1644,7 @@ describe("confirmed recovery through actual AgentManager", () => {
           nativeTurnId: "turn-2",
         },
       );
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
     } finally {
       await f.close();
     }
@@ -1660,7 +1668,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       });
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
       await f.manager.listAgentRecoveryActions(f.agent.id);
-      expect(f.session.setModel).toHaveBeenCalledTimes(1);
+      expect(f.native.setModel).toHaveBeenCalledTimes(1);
       expect(f.state().config.model).toBe("alt");
     } finally {
       await f.close();
@@ -1676,7 +1684,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       await f.manager.setAgentModel(f.agent.id, "manual");
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
       await f.manager.listAgentRecoveryActions(f.agent.id);
-      expect(f.session.setModel).toHaveBeenLastCalledWith("manual");
+      expect(f.native.setModel).toHaveBeenLastCalledWith("manual");
       expect(f.state().config.model).toBe("manual");
     } finally {
       await f.close();
@@ -1693,9 +1701,9 @@ describe("confirmed recovery through actual AgentManager", () => {
       try {
         await f.fact();
         const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-        vi.mocked(f.session.setModel!).mockImplementationOnce(() => gate.promise);
+        vi.mocked(f.native.setModel!).mockImplementationOnce(() => gate.promise);
         pending = f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
-        await vi.waitFor(() => expect(f.session.setModel).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(f.native.setModel).toHaveBeenCalledOnce());
         if (change === "model") mutation = f.manager.setAgentModel(f.agent.id, "manual");
         if (change === "cancel") mutation = f.manager.cancelAgentRun(f.agent.id);
         if (change === "input") {
@@ -1708,7 +1716,7 @@ describe("confirmed recovery through actual AgentManager", () => {
         gate.resolve();
         expect(await pending).toMatchObject({ status: "unknown" });
         await mutation;
-        const calls = vi.mocked(f.session.startTurn).mock.calls.map(([prompt]) => prompt);
+        const calls = vi.mocked(f.native.startTurn).mock.calls.map(([prompt]) => prompt);
         expect(calls.filter((prompt) => prompt === "immutable original input")).toHaveLength(1);
         if (change === "model") expect(f.state().config.model).toBe("manual");
       } finally {
@@ -1733,7 +1741,7 @@ describe("confirmed recovery through actual AgentManager", () => {
           nativeTurnId: "turn-2",
         },
       );
-      expect(f.session.startTurn).toHaveBeenLastCalledWith("immutable original input", undefined);
+      expect(f.native.startTurn).toHaveBeenLastCalledWith("immutable original input", undefined);
     } finally {
       await f.close();
     }
@@ -1745,7 +1753,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(await g.manager.confirmAgentRecoveryAction(g.agent.id, action.actionId)).toMatchObject(
         { status: "expired" },
       );
-      expect(g.session.startTurn).toHaveBeenCalledOnce();
+      expect(g.native.startTurn).toHaveBeenCalledOnce();
     } finally {
       await g.close();
     }
@@ -1756,9 +1764,7 @@ describe("confirmed recovery through actual AgentManager", () => {
     try {
       await f.fact();
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
-      vi.mocked(f.session.startTurn).mockRejectedValueOnce(
-        new Error("lost native acknowledgement"),
-      );
+      vi.mocked(f.native.startTurn).mockRejectedValueOnce(new Error("lost native acknowledgement"));
       const result = await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
       expect(result).toMatchObject({ status: "unknown" });
       expect(new ConfirmedRecoveryStore(f.home).get(f.agent.id, action.actionId)).toMatchObject({
@@ -1767,7 +1773,7 @@ describe("confirmed recovery through actual AgentManager", () => {
       expect(await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId)).toEqual(
         result,
       );
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.native.startTurn).toHaveBeenCalledTimes(2);
       expect(await f.manager.listAgentRecoveryActions(f.agent.id)).toEqual([]);
     } finally {
       await f.close();
@@ -1783,12 +1789,12 @@ describe("confirmed recovery through actual AgentManager", () => {
       const action = (await f.manager.listAgentRecoveryActions(f.agent.id))[1];
       await f.manager.confirmAgentRecoveryAction(f.agent.id, action.actionId);
       const order: string[] = [];
-      vi.mocked(f.session.setModel!).mockImplementation(async (modelId) => {
+      vi.mocked(f.native.setModel!).mockImplementation(async (modelId) => {
         if (modelId === "original") await gate.promise;
         order.push(modelId!);
       });
       f.emit({ type: "turn_completed", provider: "codex", turnId: "turn-2" });
-      await vi.waitFor(() => expect(f.session.setModel).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(f.native.setModel).toHaveBeenCalledTimes(2));
       manual = f.manager.setAgentModel(f.agent.id, "manual");
       gate.resolve();
       await manual;
@@ -1819,7 +1825,7 @@ describe("confirmed recovery through actual AgentManager", () => {
           status: "expired",
         },
       );
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
     } finally {
       await f.close();
     }
@@ -1871,8 +1877,8 @@ describe("SPEC-01 recovery start capability eligibility", () => {
             lock: current.lock,
             config: f.state().config,
             policy: f.manager.getAgentRecoveryPolicy(f.agent.id),
-            starts: vi.mocked(f.session.startTurn).mock.calls,
-            models: vi.mocked(f.session.setModel!).mock.calls,
+            starts: vi.mocked(f.native.startTurn).mock.calls,
+            models: vi.mocked(f.native.setModel!).mock.calls,
             interrupts: vi.mocked(f.session.interrupt).mock.calls,
             recoveries: recovery.mock.calls,
           },
@@ -1899,11 +1905,11 @@ describe("SPEC-01 recovery start capability eligibility", () => {
   }
 
   function noEffects(f: Fixture, recovery: ReturnType<typeof vi.fn>) {
-    expect(f.session.startTurn).toHaveBeenCalledExactlyOnceWith(
+    expect(f.native.startTurn).toHaveBeenCalledExactlyOnceWith(
       "immutable original input",
       undefined,
     );
-    expect(f.session.setModel).not.toHaveBeenCalled();
+    expect(f.native.setModel).not.toHaveBeenCalled();
     expect(f.session.interrupt).not.toHaveBeenCalled();
     expect(recovery).not.toHaveBeenCalled();
   }
@@ -2122,7 +2128,7 @@ describe("SPEC-01 recovery start capability eligibility", () => {
       try {
         if (!configuredModel) {
           await f.manager.setAgentModel(f.agent.id, null);
-          vi.mocked(f.session.setModel!).mockClear();
+          vi.mocked(f.native.setModel!).mockClear();
         }
         const config = structuredClone(f.state().config);
         const policy = f.manager.getAgentRecoveryPolicy(f.agent.id);
@@ -2157,13 +2163,13 @@ describe("SPEC-01 recovery start capability eligibility", () => {
         expect(f.state().config).toEqual(config);
         expect(f.manager.getAgentRecoveryPolicy(f.agent.id)).toEqual(policy);
         expect(f.model()).toBe(configuredModel ? "original" : null);
-        expect(f.session.setModel).toHaveBeenNthCalledWith(1, "alt");
-        expect(f.session.setModel).toHaveBeenNthCalledWith(2, configuredModel ? "original" : null);
-        expect(f.session.setModel).toHaveBeenCalledTimes(2);
+        expect(f.native.setModel).toHaveBeenNthCalledWith(1, "alt");
+        expect(f.native.setModel).toHaveBeenNthCalledWith(2, configuredModel ? "original" : null);
+        expect(f.native.setModel).toHaveBeenCalledTimes(2);
         next = f.manager.streamAgent(f.agent.id, "next ordinary input");
         expect((await next.next()).value).toMatchObject({ type: "turn_started", turnId: "turn-3" });
-        expect(f.session.startTurn).toHaveBeenCalledTimes(3);
-        expect(f.session.startTurn).toHaveBeenLastCalledWith("next ordinary input", undefined);
+        expect(f.native.startTurn).toHaveBeenCalledTimes(3);
+        expect(f.native.startTurn).toHaveBeenLastCalledWith("next ordinary input", undefined);
         expect(recovery).toHaveBeenCalledOnce();
         expect(f.session.interrupt).toHaveBeenCalledOnce();
         evidence(f, `restore-${configuredModel}-ordinary`, recovery);

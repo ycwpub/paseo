@@ -71,7 +71,7 @@ function callbackValue(raw: unknown, actionId: string) {
   if (!value) throw new Error(`Missing captured callback for ${actionId}`);
   return value;
 }
-function harness() {
+async function harness() {
   const dir = mkdtempSync(path.join(tmpdir(), "recovery-transport-"));
   directories.push(dir);
   let cards!: LarkCardEventHandlers;
@@ -120,7 +120,7 @@ function harness() {
     }),
     deleteMessage: vi.fn(async () => {}),
   };
-  const transport = new LarkConversationTransport({
+  const transport = await LarkConversationTransport.open({
     adapter: api,
     agentManager: manager as unknown as LarkConversationTransportOptions["agentManager"],
     logger: pino({ level: "silent" }),
@@ -158,14 +158,14 @@ function harness() {
     },
   };
 }
-async function publish(h: ReturnType<typeof harness>) {
+async function publish(h: Awaited<ReturnType<typeof harness>>) {
   await h.transport.startBotEvents("bot", config, async () => {});
   await h.transport.publishPending("agent");
   expect(h.payload()).toBeTruthy();
 }
 describe("trusted normalized Lark recovery callback", () => {
   it("publishes real catalog and choices, derives actor internally and confirms each ID only once", async () => {
-    const h = harness();
+    const h = await harness();
     await publish(h);
     const content = h.sent[0].content;
     for (const label of ["继续等待", "一次性换模型", "固定模型", "Catalog Alternate", "config"])
@@ -188,7 +188,7 @@ describe("trusted normalized Lark recovery callback", () => {
   it.each(["appId", "chatId", "userOpenId", "messageId"])(
     "rejects foreign %s before effects",
     async (field) => {
-      const h = harness();
+      const h = await harness();
       await publish(h);
       const result = await h.cards().onCardAction({ ...h.event(), [field]: "foreign" });
       expect(result.toast.type).toBe("error");
@@ -196,7 +196,7 @@ describe("trusted normalized Lark recovery callback", () => {
     },
   );
   it.each(["source", "card-1"])("rejects deleted %s", async (messageId) => {
-    const h = harness();
+    const h = await harness();
     await publish(h);
     const event = h.event();
     await h.cards().onMessageDeleted!({ appId: "app", chatId: "chat", messageId });
@@ -206,7 +206,7 @@ describe("trusted normalized Lark recovery callback", () => {
   it.each(["binding", "source", "ttl", "reconnect", "close"])(
     "rejects stale %s",
     async (change) => {
-      const h = harness();
+      const h = await harness();
       await publish(h);
       const cards = h.cards();
       const event = h.event();
@@ -223,7 +223,7 @@ describe("trusted normalized Lark recovery callback", () => {
     },
   );
   it("rechecks authorization at every delayed Manager checkpoint", async () => {
-    const h = harness();
+    const h = await harness();
     await publish(h);
     let checkpoint!: () => void;
     let release!: () => void;
@@ -246,7 +246,7 @@ describe("trusted normalized Lark recovery callback", () => {
   it.each(["binding", "reconnect", "close", "source"])(
     "cannot activate a delayed publication after %s",
     async (change) => {
-      const h = harness();
+      const h = await harness();
       await h.transport.startBotEvents("bot", config, async () => {});
       let release!: () => void;
       h.api.sendMessage.mockImplementationOnce(async (_config, input) => {
@@ -273,7 +273,7 @@ describe("trusted normalized Lark recovery callback", () => {
     },
   );
   it("does not publish after startEvents fails", async () => {
-    const h = harness();
+    const h = await harness();
     h.api.startEvents.mockRejectedValueOnce(new Error("start failed"));
     await expect(h.transport.startBotEvents("bot", config, async () => {})).rejects.toThrow(
       "start failed",
@@ -282,7 +282,7 @@ describe("trusted normalized Lark recovery callback", () => {
     expect(h.sent).toHaveLength(0);
   });
   it("does not let an older pending start replace a newer bot connection", async () => {
-    const h = harness();
+    const h = await harness();
     let release!: () => void;
     const oldClose = vi.fn();
     h.api.startEvents.mockImplementationOnce(async () => {
@@ -301,7 +301,7 @@ describe("trusted normalized Lark recovery callback", () => {
     expect((await h.cards().onCardAction(h.event())).toast.type).toBe("success");
   });
   it("keeps permission delivery available when recovery catalog reads fail", async () => {
-    const h = harness();
+    const h = await harness();
     h.manager.getPendingPermissions = () => [
       { id: "permission", provider: "claude", kind: "tool", name: "Run" },
     ];
@@ -311,7 +311,7 @@ describe("trusted normalized Lark recovery callback", () => {
     expect(h.sent.some((input) => input.content.includes("paseo_permission"))).toBe(true);
   });
   it("uses read-only reconciliation for an ambiguous result without repeating confirm", async () => {
-    const h = harness();
+    const h = await harness();
     await publish(h);
     h.manager.confirmAgentRecoveryAction.mockRejectedValueOnce(new Error("PRIVATE"));
     await h.cards().onCardAction(h.event());
@@ -319,9 +319,13 @@ describe("trusted normalized Lark recovery callback", () => {
     await h.cards().onCardAction(h.event());
     expect(h.manager.confirmAgentRecoveryAction).toHaveBeenCalledTimes(1);
   });
-  it.each(["wait", "once", "fixed"] as const)(
-    "joins the actual Manager %s callback to one controlled native dispatch and private durable intent",
-    async (kind) => {
+  it.each(
+    (["wait", "once", "fixed"] as const).flatMap((kind) =>
+      [false, true].map((withStartupSignal) => ({ kind, withStartupSignal })),
+    ),
+  )(
+    "joins the actual Manager $kind callback to one controlled native dispatch and private durable intent (startup signal: $withStartupSignal)",
+    async ({ kind, withStartupSignal }) => {
       const home = mkdtempSync(path.join(tmpdir(), "r2d-real-manager-"));
       directories.push(home);
       const logger = pino({ level: "silent" });
@@ -408,13 +412,19 @@ describe("trusted normalized Lark recovery callback", () => {
         undefined,
         { workspaceId: "r2d-controlled" },
       );
-      const stream = manager.streamAgent(agent.id, "PRIVATE original immutable input");
+      const stream = manager.streamAgent(
+        agent.id,
+        "PRIVATE original immutable input",
+        withStartupSignal
+          ? { startupSignal: new AbortController().signal, maxThinkingTokens: 128 }
+          : undefined,
+      );
       let transport: LarkConversationTransport | undefined;
       try {
         await stream.next();
         let cards!: LarkCardEventHandlers;
         let payload!: LarkSendMessageInput;
-        transport = new LarkConversationTransport({
+        transport = await LarkConversationTransport.open({
           agentManager: manager,
           logger,
           receiptsPath: path.join(home, "receipts.json"),
@@ -473,6 +483,10 @@ describe("trusted normalized Lark recovery callback", () => {
           })
           .parse(operation.binding);
         expect(originalInput.prompt).toBe("PRIVATE original immutable input");
+        if (withStartupSignal) {
+          expect(operation.originalInput).toMatchObject({ options: { maxThinkingTokens: 128 } });
+          expect(JSON.stringify(operation.originalInput)).not.toContain("startupSignal");
+        }
         expect(privateBinding.confirmedBy.clientId).toBe("lark:app:user");
         expect(privateBinding.confirmedBy.sessionId).toBeTypeOf("string");
         expect(JSON.stringify({ card, receipt, reply })).not.toContain("PRIVATE");
@@ -480,11 +494,12 @@ describe("trusted normalized Lark recovery callback", () => {
         const evidenceDirectory = process.env.PASEO_R2D_EVIDENCE_DIR;
         if (evidenceDirectory) {
           mkdirSync(evidenceDirectory, { recursive: true });
-          writeFileSync(path.join(evidenceDirectory, `${kind}-private-store.json`), rawStore, {
+          const label = `${kind}${withStartupSignal ? "-startup" : ""}`;
+          writeFileSync(path.join(evidenceDirectory, `${label}-private-store.json`), rawStore, {
             flag: "wx",
           });
           writeFileSync(
-            path.join(evidenceDirectory, `${kind}-public-observation.json`),
+            path.join(evidenceDirectory, `${label}-public-observation.json`),
             JSON.stringify(
               { payload, event, receipt, reply, nativeStartCalls: start.mock.calls.length },
               null,

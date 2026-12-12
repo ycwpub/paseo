@@ -37,6 +37,7 @@ async function fixture(label: string, wait: "overloaded" | "rate_limit" = "overl
   const consumers: Promise<void>[] = [];
   let send!: (message: unknown) => void;
   let session!: AgentSession;
+  let native!: Pick<AgentSession, "startTurn" | "setModel">;
   let available = true;
   let ids = [original, compatible, incompatible];
   const client = new ClaudeAgentClient({
@@ -114,6 +115,7 @@ async function fixture(label: string, wait: "overloaded" | "rate_limit" = "overl
     vi.spyOn(session, "startRecoveryTurn");
     vi.spyOn(session, "interrupt");
     vi.spyOn(session, "setModel");
+    native = { startTurn: session.startTurn, setModel: session.setModel };
     session.subscribe((event) => events.push(event));
     return session;
   });
@@ -136,6 +138,7 @@ async function fixture(label: string, wait: "overloaded" | "rate_limit" = "overl
       modeId: "default",
       thinkingOptionId: "off",
       featureValues: { fast_mode: true },
+      providerOptions: { fast_mode: true },
     },
     undefined,
     { workspaceId: "q1-thinking-workspace" },
@@ -187,10 +190,10 @@ async function fixture(label: string, wait: "overloaded" | "rate_limit" = "overl
             disk: physical(),
             runtime: await session.getRuntimeInfo(),
             calls: {
-              start: vi.mocked(session.startTurn).mock.calls,
+              start: vi.mocked(native.startTurn).mock.calls,
               recoveryStart: vi.mocked(session.startRecoveryTurn!).mock.calls.map(([p]) => p),
               interrupt: vi.mocked(session.interrupt).mock.calls.length,
-              model: vi.mocked(session.setModel!).mock.calls,
+              model: vi.mocked(native.setModel!).mock.calls,
               queryModels,
             },
             launches,
@@ -227,6 +230,7 @@ async function fixture(label: string, wait: "overloaded" | "rate_limit" = "overl
     agent,
     state,
     session,
+    native,
     storage,
     store,
     prompts,
@@ -246,9 +250,9 @@ async function fixture(label: string, wait: "overloaded" | "rate_limit" = "overl
     assertNoEffect: async () => {
       await manager.flushForShutdown();
       expect(session.interrupt).not.toHaveBeenCalled();
-      expect(session.setModel).not.toHaveBeenCalled();
+      expect(native.setModel).not.toHaveBeenCalled();
       expect(session.startRecoveryTurn).not.toHaveBeenCalled();
-      expect(session.startTurn).toHaveBeenCalledOnce();
+      expect(native.startTurn).toHaveBeenCalledOnce();
       expect(prompts).toHaveLength(1);
       expect(queryModels).toEqual([]);
       expect(state().activeForegroundTurnId).toBe(turnId);
@@ -358,7 +362,7 @@ describe("Claude recovery preserves captured thinking policy", () => {
       });
       expect(f.queryModels).toEqual([compatible]);
       expect(f.session.interrupt).toHaveBeenCalledOnce();
-      expect(f.session.startTurn).toHaveBeenCalledOnce();
+      expect(f.native.startTurn).toHaveBeenCalledOnce();
       expect(f.session.startRecoveryTurn).toHaveBeenCalledOnce();
       expect(f.prompts.map((prompt) => prompt.message.content)).toEqual([
         [{ type: "text", text: input }],

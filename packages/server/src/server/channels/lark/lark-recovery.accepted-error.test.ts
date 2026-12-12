@@ -109,6 +109,9 @@ async function setup(kind: "once" | "fixed", partial = true) {
     }),
     close: async () => {},
   };
+  // AgentManager wraps session methods; retain the controlled native spies before registration.
+  const startSpy = session.startTurn;
+  const interruptSpy = session.interrupt;
   const provider: AgentClient = {
     provider: "codex",
     capabilities,
@@ -161,7 +164,7 @@ async function setup(kind: "once" | "fixed", partial = true) {
       substitute: { enabled: false, openId: null, name: null },
     },
   };
-  const transport = new LarkConversationTransport({
+  const transport = await LarkConversationTransport.open({
     agentManager: manager,
     logger,
     receiptsPath: join(home, "receipts.json"),
@@ -261,6 +264,8 @@ async function setup(kind: "once" | "fixed", partial = true) {
     agent,
     manager,
     session,
+    startSpy,
+    interruptSpy,
     transport,
     action,
     trace,
@@ -352,8 +357,8 @@ describe("actual normalized authorized accepted-plus-error receipt reads", () =>
       });
       expect((await f.read("confirm")).toast).toEqual(reply.toast);
       expect(f.confirmSpy).toHaveBeenCalledTimes(1);
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
-      expect(f.session.interrupt).toHaveBeenCalledTimes(1);
+      expect(f.startSpy).toHaveBeenCalledTimes(2);
+      expect(f.interruptSpy).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(reply)).not.toContain("Recovery conversation");
       expect(JSON.stringify(reply)).not.toContain("PRIVATE");
       f.authorize(false);
@@ -362,7 +367,7 @@ describe("actual normalized authorized accepted-plus-error receipt reads", () =>
       f.authorize(true);
       expect((await f.read()).toast.type).toBe("error");
       expect(f.confirmSpy).toHaveBeenCalledTimes(1);
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.startSpy).toHaveBeenCalledTimes(2);
       await f.save("revoked-and-pruned", rejected);
     } finally {
       await f.close();
@@ -398,7 +403,7 @@ describe("actual normalized authorized accepted-plus-error receipt reads", () =>
         error: expect.any(String),
       });
       expect(f.confirmSpy).toHaveBeenCalledTimes(1);
-      expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+      expect(f.startSpy).toHaveBeenCalledTimes(2);
     } finally {
       await f.close();
     }
@@ -426,7 +431,7 @@ describe("actual normalized authorized accepted-plus-error receipt reads", () =>
           await f.save("independent-restoration-error", failed);
         }
         expect(f.confirmSpy).toHaveBeenCalledTimes(1);
-        expect(f.session.startTurn).toHaveBeenCalledTimes(2);
+        expect(f.startSpy).toHaveBeenCalledTimes(2);
         await f.save("clean-read", reply);
       } finally {
         await f.close();

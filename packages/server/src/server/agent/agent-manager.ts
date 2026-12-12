@@ -829,6 +829,26 @@ function toProviderRunOptions(options?: AgentPromptSubmissionOptions): AgentRunO
   return providerOptions;
 }
 
+function snapshotPromptSubmission(
+  prompt: AgentPromptInput,
+  options?: AgentPromptSubmissionOptions,
+): { prompt: AgentPromptInput; options?: AgentPromptSubmissionOptions } {
+  try {
+    const { startupSignal, ...serializableOptions } = options ?? {};
+    const input = structuredClone({
+      prompt,
+      options: options ? serializableOptions : undefined,
+    });
+    return {
+      prompt: input.prompt,
+      options: startupSignal ? { ...input.options, startupSignal } : input.options,
+    };
+  } catch {
+    // Legacy non-serializable inputs remain runnable but cannot be recovered.
+    return { prompt, options };
+  }
+}
+
 function toProviderSteerOptions(options?: AgentPromptSteerOptions): AgentSteerOptions | undefined {
   if (!options) return undefined;
   const { uploadedImages: _, allowReplace: _allowReplace, ...providerOptions } = options;
@@ -2743,7 +2763,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
       resolvedAgentId,
-      { env: effectiveEnv },
+      { env: effectiveEnv, resolveDefaultModel: history !== "keep" },
     );
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
@@ -2891,7 +2911,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
       resolvedAgentId,
-      { purpose, env: runtimeEnv },
+      { purpose, env: runtimeEnv, resolveDefaultModel: false },
     );
     const client = this.requireClient(handle.provider);
     const available = await client.isAvailable();
@@ -5093,7 +5113,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
+    return this.runRecoveryPolicyMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(
         agentId,
         async (agent) => {
@@ -5121,30 +5141,40 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
-      this.withLiveInteractiveSessionUnlocked(
-        agentId,
-        async (agent) => {
-          const normalizedModelId =
-            typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
+    return this.runRecoveryPolicyMutation(
+      agentId,
+      () =>
+        this.withLiveInteractiveSessionUnlocked(
+          agentId,
+          async (agent) => {
+            const normalizedModelId =
+              typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
 
-          const selection = await agent.session.setModel?.(normalizedModelId);
-          await this.drainSessionEvents(agentId);
+            const selection = await agent.session.setModel?.(normalizedModelId);
+            await this.drainSessionEvents(agentId);
 
-          // A reset clears the preference even when the provider retains its active model.
-          let effectiveModelId = normalizedModelId;
-          if (normalizedModelId !== null && selection) effectiveModelId = selection.model;
+            // A reset clears the preference even when the provider retains its active model.
+            let effectiveModelId = normalizedModelId;
+            if (normalizedModelId !== null && selection) effectiveModelId = selection.model;
 
-          agent.config.model = effectiveModelId ?? undefined;
-          if (agent.runtimeInfo) {
-            agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
-          }
-          this.refreshSessionPersistence(agent);
-          this.touchUpdatedAt(agent);
-          this.emitState(agent);
-        },
-        options,
-      ),
+            agent.config.model = effectiveModelId ?? undefined;
+            agent.labels = {
+              ...agent.labels,
+              "paseo.recovery.model.source": effectiveModelId === null ? "provider" : "config",
+              "paseo.recovery.model.revision": String(
+                Number(agent.labels?.["paseo.recovery.model.revision"] ?? 0) + 1,
+              ),
+            };
+            if (agent.runtimeInfo) {
+              agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
+            }
+            this.refreshSessionPersistence(agent);
+            this.touchUpdatedAt(agent);
+            this.emitState(agent);
+          },
+          options,
+        ),
+      true,
     );
   }
 
@@ -5307,7 +5337,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<AgentProviderNotice | null> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
+    return this.runRecoveryPolicyMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(
         agentId,
         async (agent) => {
@@ -5356,7 +5386,7 @@ export class AgentManager {
     options?: { expectedProvider?: AgentProvider },
   ): Promise<void> {
     this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
-    return this.runLifecycleMutation(agentId, () =>
+    return this.runRecoveryPolicyMutation(agentId, () =>
       this.withLiveInteractiveSessionUnlocked(
         agentId,
         async (agent) => {
@@ -5997,6 +6027,24 @@ export class AgentManager {
     if (!record.internal) this.dispatchStoredAgentState(record);
   }
 
+  private runRecoveryPolicyMutation<T>(
+    agentId: string,
+    mutation: () => Promise<T>,
+    explicitModel = false,
+  ): Promise<T> {
+    // Retire recovery as soon as intent arrives, then wait for its foreground side effects.
+    const settleLost = this.confirmedRecovery.invalidatePolicy(agentId, explicitModel);
+    return this.runLifecycleMutation(agentId, () =>
+      this.runForegroundMutation(agentId, async () => {
+        // An in-progress receipt write may have held the store lock at invalidation time.
+        settleLost?.();
+        const agent = this.agents.get(agentId);
+        if (agent && !explicitModel) await this.confirmedRecovery.beforeInput(agent);
+        return mutation();
+      }),
+    );
+  }
+
   private async runLifecycleMutation<T>(
     agentId: string,
     mutation: () => Promise<T>,
@@ -6364,6 +6412,10 @@ export class AgentManager {
       );
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await awaitAdmission(this.settleOpenRewind(agent, { judge: false }), signal);
+      await awaitAdmission(
+        this.runForegroundMutation(agentId, () => this.confirmedRecovery.beforeInput(agent)),
+        signal,
+      );
       const contextualPrompt = composer
         ? await awaitAdmission(
             composer.compose(agent, prompt, { runToken: pendingRun.token }),
@@ -6382,13 +6434,10 @@ export class AgentManager {
       if (pendingRun.settled) throw new Error("Agent run was canceled before admission");
       this.assertOriginalRunRuntime(agentId, options?.originalSession);
       this.assertForegroundRuntimeActive(agent);
+      const providerOptions = toProviderRunOptions(options);
       await awaitAdmission(
         Promise.resolve(
-          this.invocationAccounting?.beforeStart(
-            agent,
-            pendingRun.token,
-            toProviderRunOptions(options),
-          ),
+          this.invocationAccounting?.beforeStart(agent, pendingRun.token, providerOptions),
         ),
         signal,
       );
@@ -6396,11 +6445,17 @@ export class AgentManager {
       if (pendingRun.settled) throw new Error("Agent run was canceled during admission");
       await this.assertOriginalRunAdmission(agentId, options?.originalSession);
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
+      // Startup cancellation belongs to admission and must not be persisted or replayed.
+      const { startupSignal: _startupSignal, ...recoveryOptions } = providerOptions ?? {};
+      this.confirmedRecovery.capture(agent, pendingRun.token, {
+        prompt: effectivePrompt,
+        ...(providerOptions ? { options: recoveryOptions } : {}),
+      });
       invokedProvider = true;
       const result = await this.startProviderTurnWithStartupCancellation(
         agent,
         effectivePrompt,
-        toProviderRunOptions(options),
+        providerOptions,
       );
       startedTurnId = result.turnId;
       signal?.throwIfAborted();
@@ -6980,6 +7035,7 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
+    ({ prompt, options } = snapshotPromptSubmission(prompt, options));
     if (this.originalRecoveryCandidates.has(agentId))
       this.assertOriginalAgentRuntimeAvailable(agentId);
     this.assertOriginalRunRuntime(agentId, options?.originalSession);
@@ -11534,17 +11590,19 @@ export class AgentManager {
   }
 
   async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
-    const agent = this.requireAgent(agentId);
-
-    if (!agent.session.setFeature) {
-      throw new Error("Agent session does not support setting features");
-    }
-
-    await agent.session.setFeature(featureId, value);
-    await this.drainSessionEvents(agentId);
-    agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
-    this.touchUpdatedAt(agent);
-    this.emitState(agent);
+    this.assertSettingsMutationAllowedDuringSwitch(agentId);
+    return this.runRecoveryPolicyMutation(agentId, () =>
+      this.withLiveInteractiveSessionUnlocked(agentId, async (agent) => {
+        if (!agent.session.setFeature) {
+          throw new Error("Agent session does not support setting features");
+        }
+        await agent.session.setFeature(featureId, value);
+        await this.drainSessionEvents(agentId);
+        agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
+        this.touchUpdatedAt(agent);
+        this.emitState(agent);
+      }),
+    );
   }
 
   private async startProviderTurnWithStartupCancellation(

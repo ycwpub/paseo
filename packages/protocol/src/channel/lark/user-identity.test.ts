@@ -16,6 +16,55 @@ const target = {
   provider: "codex",
 };
 describe("personal substitute protocol", () => {
+  it("accepts bounded direct contact searches and preserves optional email", () => {
+    const action = { op: "user_search", accountId: "a", queries: ["张", "zhang@example.com"] };
+    const request = { type: "channel.lark.user_identity.manage.request", requestId: "r", action };
+    expect(LarkUserIdentityRequestSchema.parse(request).action).toEqual(action);
+    expect(
+      LarkUserIdentityRequestSchema.safeParse({ ...request, action: { ...action, queries: [" "] } })
+        .success,
+    ).toBe(false);
+    expect(
+      LarkUserIdentityRequestSchema.safeParse({
+        ...request,
+        action: { ...action, queries: Array(11).fill("张") },
+      }).success,
+    ).toBe(false);
+    const users = [
+      { id: "2", name: "张", email: "zhang@example.com" },
+      { id: "3", name: "李" },
+    ];
+    expect(
+      LarkUserIdentityResponseSchema.parse({
+        type: "channel.lark.user_identity.manage.response",
+        payload: { requestId: "r", accounts: [], modes: [], error: null, users },
+      }).payload.users,
+    ).toEqual(users);
+  });
+  it("preserves optional group-only scope on both requests and query responses", () => {
+    const action = { op: "chats", accountId: "personal-1", background: true, groupsOnly: true };
+    expect(
+      LarkUserIdentityRequestSchema.parse({
+        type: "channel.lark.user_identity.manage.request",
+        requestId: "r",
+        action,
+      }).action,
+    ).toEqual(action);
+    const chatQuery = { complete: true, missingTimeCount: 0, groupsOnly: true };
+    expect(
+      LarkUserIdentityResponseSchema.parse({
+        type: "channel.lark.user_identity.manage.response",
+        payload: { requestId: "r", accounts: [], modes: [], error: null, chats: [], chatQuery },
+      }).payload.chatQuery,
+    ).toEqual(chatQuery);
+    expect(
+      LarkUserIdentityRequestSchema.parse({
+        type: "channel.lark.user_identity.manage.request",
+        requestId: "r",
+        action: { op: "chats", accountId: "personal-1" },
+      }).action,
+    ).not.toHaveProperty("groupsOnly");
+  });
   it("defaults new personal modes to disabled and draft review without a bot", () => {
     const mode = LarkUserModeInputSchema.parse({
       identityType: "user",

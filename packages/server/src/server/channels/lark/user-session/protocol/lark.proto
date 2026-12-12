@@ -1,6 +1,50 @@
 syntax = "proto3";
 package lark;
 
+// Minimal wire-compatible subset of the desktop UNIVERSAL_SEARCH command (11021).
+message usearch {
+  message UniversalSearchRequest { SearchCommonRequestHeader header = 1; }
+  message SearchCommonRequestHeader {
+    string search_session = 1;
+    int32 session_seq_id = 2;
+    string query = 3;
+    string pagination_token = 4;
+    SearchContext search_context = 5;
+    string locale = 6;
+    int32 page_size = 11;
+  }
+  message SearchContext { repeated EntityItem entity_items = 2; }
+  message EntityItem { int32 type = 1; }
+  message UniversalSearchResponse {
+    SearchCommonResponseHeader header = 1;
+    repeated SearchResult results = 2;
+    repeated FailedEntityInfo failed_entity_infos = 5;
+    repeated FailedEntityInfo partial_failure_entities = 6;
+  }
+  message FailedEntityInfo {}
+  message SearchCommonResponseHeader {
+    string search_session = 1;
+    int32 session_seq_id = 2;
+    int32 total = 3;
+    bool has_more = 4;
+    string pagination_token = 5;
+    int32 error_code = 9;
+  }
+  message SearchResult {
+    string id = 1;
+    int32 type = 2;
+    string title_highlighted = 3;
+    ResultMeta result_meta = 7;
+  }
+  message ResultMeta { UserMeta user_meta = 1; }
+  message UserMeta {
+    string id = 1;
+    string mail_address = 4;
+    string enterprise_mail_address = 9;
+    map<string, string> i18n_names = 11;
+  }
+}
+
 message Frame {
   uint64 seqid = 1;
   uint64 logid = 2;

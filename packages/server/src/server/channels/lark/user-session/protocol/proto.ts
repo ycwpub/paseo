@@ -100,6 +100,71 @@ export interface LarkChatterInfo {
   type?: number;
 }
 
+export interface LarkContactInfo {
+  id: string;
+  name: string;
+  email: string;
+}
+export const encodeContactSearchRequest = (
+  query: string,
+  session: string,
+  sequence: number,
+  token: string,
+): Buffer =>
+  encodeObject("usearch.UniversalSearchRequest", {
+    header: {
+      search_session: session,
+      session_seq_id: sequence,
+      query,
+      pagination_token: token,
+      search_context: { entity_items: [{ type: 1 }] },
+      locale: "zh_CN",
+      page_size: 50,
+    },
+  });
+export const decodeContactSearchResponse = (payload: Buffer) => {
+  const response = decodeObject<{
+    header?: { error_code?: number; has_more?: boolean; pagination_token?: string };
+    failed_entity_infos?: unknown[];
+    partial_failure_entities?: unknown[];
+    results?: Array<{
+      id?: string;
+      type?: number;
+      title_highlighted?: string;
+      result_meta?: {
+        user_meta?: {
+          mail_address?: string;
+          enterprise_mail_address?: string;
+          i18n_names?: Record<string, string>;
+        };
+      };
+    }>;
+  }>("usearch.UniversalSearchResponse", payload);
+  return {
+    valid:
+      !!response.header &&
+      !response.header.error_code &&
+      !response.failed_entity_infos?.length &&
+      !response.partial_failure_entities?.length,
+    hasMore: response.header?.has_more === true,
+    token: response.header?.pagination_token ?? "",
+    users: (response.results ?? [])
+      .filter((user) => user.type === 1 && /^\d+$/u.test(user.id ?? ""))
+      .map((user) => {
+        const meta = user.result_meta?.user_meta;
+        const names = meta?.i18n_names;
+        return {
+          id: user.id!,
+          name: (names?.zh_cn || names?.zh_CN || user.title_highlighted || names?.en_us || "")
+            .replace(/<[^>]*>/gu, "")
+            .replace(/\p{Cc}/gu, "")
+            .trim(),
+          email: (meta?.mail_address || meta?.enterprise_mail_address || "").trim(),
+        };
+      }),
+  };
+};
+
 export interface LarkFeedCard {
   id: string;
   type: number;

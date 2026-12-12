@@ -7,7 +7,7 @@ import { LarkUserStore } from "./store.js";
 import { LarkUserRuntime, personalEvent } from "./runtime.js";
 import { decodeMessage } from "./protocol/proto.js";
 import type { LarkProtocolClientHandlers, LarkProtocolClientLike } from "./protocol/client.js";
-import type { LarkIncomingMessage } from "./protocol/proto.js";
+import type { LarkContactInfo, LarkIncomingMessage } from "./protocol/proto.js";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -30,6 +30,66 @@ const message = (id: string, chatId = "10", fromId = "2"): LarkIncomingMessage =
   threadId: "",
   raw: {},
 });
+it("caches only unrestricted group queries and keeps full-directory and time-range reads independent", async () => {
+  const s = await setup();
+  const lookup = vi.fn(async () => [
+    {
+      id: "10",
+      name: "测试群",
+      type: 2,
+      memberCount: 2,
+      userCount: 2,
+      chatMode: 1,
+      lastMessagePosition: 1,
+      avatarUrl: "",
+      updateTime: Date.now(),
+    },
+  ]);
+  s.client.listChats = lookup;
+  const group = await s.runtime.chats(s.account.id, { groupsOnly: true });
+  expect(group.chatQuery).toMatchObject({ groupsOnly: true, complete: true });
+  expect(await s.runtime.chats(s.account.id, { groupsOnly: true, background: true })).toEqual(
+    group,
+  );
+  expect(lookup).toHaveBeenCalledTimes(1);
+  await s.runtime.chats(s.account.id);
+  await s.runtime.chats(s.account.id, { groupsOnly: true, startTime: "2026-12-01T00:00:00Z" });
+  expect(lookup).toHaveBeenCalledTimes(3);
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now + 300_001);
+  try {
+    await s.runtime.chats(s.account.id, { groupsOnly: true });
+    expect(lookup).toHaveBeenCalledTimes(4);
+  } finally {
+    clock.mockRestore();
+  }
+  await s.runtime.stop();
+  await s.runtime.start();
+  await s.runtime.chats(s.account.id, { groupsOnly: true });
+  expect(lookup).toHaveBeenCalledTimes(5);
+});
+
+it("does not cache an aborted group query even if the client completes late", async () => {
+  const s = await setup();
+  let finish!: () => void;
+  s.client.listChats = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      }),
+  );
+  const query = await s.runtime.chats(s.account.id, { groupsOnly: true, background: true });
+  await s.runtime.chats(s.account.id, {
+    groupsOnly: true,
+    queryId: query.chatQuery.queryId,
+    cancel: true,
+  });
+  finish();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  s.client.listChats = vi.fn(async () => []);
+  await s.runtime.chats(s.account.id, { groupsOnly: true });
+  expect(s.client.listChats).toHaveBeenCalledTimes(1);
+});
 it("queries users through the selected personal connection and refuses unavailable accounts", async () => {
   const s = await setup();
   s.client.resolveUsers = vi.fn(async () => [
@@ -40,6 +100,52 @@ it("queries users through the selected personal connection and refuses unavailab
   expect(s.client.resolveUsers).toHaveBeenCalledWith(["2"]);
   await expect(s.runtime.users("other-account", ["2"])).rejects.toThrow("请先登录");
   expect(s.sendText).not.toHaveBeenCalled();
+});
+it("searches personal contacts without reading chats, shares concurrent queries and preserves emails", async () => {
+  const s = await setup();
+  const users = [{ id: "2", name: "张同学", email: "zhang@example.com" }];
+  s.client.searchUsers = vi.fn(async () => users);
+  s.client.listChats = vi.fn(async () => []);
+  expect(
+    await Promise.all([
+      s.runtime.searchUsers(s.account.id, [" 张同学 ", "张同学"]),
+      s.runtime.searchUsers(s.account.id, ["张同学"]),
+    ]),
+  ).toEqual([users, users]);
+  await s.runtime.searchUsers(s.account.id, ["张同学"]);
+  expect(s.client.searchUsers).toHaveBeenCalledTimes(1);
+  expect(s.client.listChats).not.toHaveBeenCalled();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_001);
+  try {
+    await s.runtime.searchUsers(s.account.id, ["张同学"]);
+  } finally {
+    clock.mockRestore();
+  }
+  expect(s.client.searchUsers).toHaveBeenCalledTimes(2);
+  await s.runtime.stop();
+  await s.runtime.start();
+  await s.runtime.searchUsers(s.account.id, ["张同学"]);
+  expect(s.client.searchUsers).toHaveBeenCalledTimes(3);
+  expect(s.sendText).not.toHaveBeenCalled();
+});
+it("rejects contacts from a replaced connection and never caches failures", async () => {
+  const s = await setup();
+  s.client.searchUsers = vi.fn().mockRejectedValueOnce(new Error("failed")).mockResolvedValue([]);
+  await expect(s.runtime.searchUsers(s.account.id, ["张"])).rejects.toThrow();
+  await s.runtime.searchUsers(s.account.id, ["张"]);
+  expect(s.client.searchUsers).toHaveBeenCalledTimes(2);
+  let finish!: (value: LarkContactInfo[]) => void;
+  s.client.searchUsers = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = s.runtime.searchUsers(s.account.id, ["李"]);
+  await s.runtime.stop();
+  await s.runtime.start();
+  finish([{ id: "2", name: "李", email: "li@example.com" }]);
+  await expect(pending).rejects.toThrow("连接已变化");
 });
 it("persists edited drafts and hides deleted tasks without readmitting their source", async () => {
   const s = await setup();

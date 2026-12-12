@@ -40,6 +40,7 @@ import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import {
   resolveLarkTaskIdentities,
+  assertLarkTaskIdentityPair,
   larkTaskIdentityKey,
   type LarkTaskIdentity,
   type LarkTaskIdentitySnapshot,
@@ -3361,9 +3362,10 @@ export class LarkChannelService {
 
   private normalizeTaskIdentityConfig<
     T extends TaskIdentityConfig & { answerEvaluationEnabled?: boolean },
-  >(input: T): T {
+  >(input: T, allowBotReply = false): T {
     if (!this.usesTaskIdentity(input)) return input;
     const { read, reply } = resolveLarkTaskIdentities(input);
+    assertLarkTaskIdentityPair(read, reply, allowBotReply);
     for (const identity of [read, reply]) {
       this.assertTaskIdentityConfigured(identity);
     }
@@ -3410,12 +3412,24 @@ export class LarkChannelService {
         }),
       ),
     };
-    const effective = taskAuthorityConfig(normalized);
+    this.validateTaskIdentityDirectory(normalized);
+    return normalized;
+  }
+
+  private validateTaskIdentityDirectory(config: TaskIdentityConfig): void {
+    const { read, reply } = resolveLarkTaskIdentities(config);
+    const effective = taskAuthorityConfig(config);
+    for (const mapping of effective.replyChatBindings ?? []) {
+      if (read.type === "user" && !/^\d+$/u.test(mapping.sourceChatId))
+        throw new Error("个人账号原会话必须使用数字 ID");
+      resolveTaskReplyChat(config, mapping.sourceChatId);
+    }
+    if (read.type === "user" && reply.type === "bot" && !effective.replyChatBindings?.length)
+      throw new Error("用户读取、机器人回答须先配置回答会话映射");
     if (read.type === "user" && effective.listenChats?.some((id) => !/^\d+$/u.test(id)))
       throw new Error("个人监听必须使用所选账号的数字会话 ID");
     if (read.type === "bot" && effective.listenChats?.some((id) => /^\d+$/u.test(id)))
       throw new Error("机器人监听不能使用个人数字会话 ID");
-    return normalized;
   }
 
   private assertTaskIdentityConfigured(identity: LarkTaskIdentity): void {
@@ -5227,7 +5241,7 @@ export class LarkChannelService {
   }
 
   async createSubstituteMode(input: LarkSubstituteModeCreateInput): Promise<LarkSubstituteMode> {
-    input = this.normalizeTaskIdentityConfig(input);
+    input = this.normalizeTaskIdentityConfig(input, true);
     if (this.usesTaskIdentity(input)) {
       // Personal and mixed identities do not require a bot's OAuth substitute identity.
     } else if (input.enabled) {
@@ -5250,7 +5264,7 @@ export class LarkChannelService {
     input: LarkSubstituteModeUpdateInput,
   ): Promise<LarkSubstituteMode> {
     const previousCwd = this.substituteModeStore.get(modeId)?.target.cwd?.trim() ?? null;
-    input = this.normalizeTaskIdentityConfig(input);
+    input = this.normalizeTaskIdentityConfig(input, true);
     const previous = this.substituteModeStore.get(modeId);
     if (this.usesTaskIdentity(input)) {
       // Validation above checks the selected authorities independently.
@@ -5279,7 +5293,7 @@ export class LarkChannelService {
   async setSubstituteModeEnabled(modeId: string, enabled: boolean): Promise<LarkSubstituteMode> {
     const current = this.substituteModeStore.get(modeId);
     if (enabled && current) {
-      if (this.usesTaskIdentity(current)) this.normalizeTaskIdentityConfig(current);
+      if (this.usesTaskIdentity(current)) this.normalizeTaskIdentityConfig(current, true);
       else this.requireSubstituteAuthorizedUser(current.botId);
     }
     const mode = await this.substituteModeStore.setEnabled(

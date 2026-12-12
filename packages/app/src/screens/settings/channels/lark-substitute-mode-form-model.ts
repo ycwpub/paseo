@@ -134,7 +134,7 @@ export function createSubstituteModeFormState(
   }
   return {
     ...createModeIdentityFields(mode, initialBot),
-    ...taskIdentityFormFields(mode),
+    ...taskIdentityFormFields(mode, true),
     ...createModeBehaviorFields(mode),
     autoArchiveDays: "1",
     ...createTimeFields(mode.activeTimeRanges[0]),
@@ -438,7 +438,7 @@ export function buildSubstituteModeInput(input: {
   validateRequiredFields(form, selectedBot);
   if (input.supportsVoiceMessageToggle === false && form.voiceMessageEnabled)
     throw new Error("请更新宿主后再启用自动语音消息");
-  const identityFields = buildTaskIdentityInput(form, input.supportsTaskIdentities);
+  const identityFields = buildTaskIdentityInput(form, input.supportsTaskIdentities, true);
   if (input.supportsTaskAnswerEvaluations === false && form.answerEvaluationEnabled) {
     throw new Error("请更新宿主后再启用回答评价卡片");
   }

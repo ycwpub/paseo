@@ -11,6 +11,7 @@ import { settingsStyles } from "@/styles/settings";
 import {
   taskFormIdentities,
   switchTaskIdentity,
+  switchTaskReplyIdentity,
   type LarkTaskIdentityForm,
 } from "./lark-task-identity-form";
 
@@ -39,11 +40,13 @@ function IdentitySelector({
   options,
   disabled,
   onSelect,
+  label = "身份",
 }: {
   identity: LarkTaskIdentity;
   options: IdentityOption[];
   disabled?: boolean;
   onSelect: (identity: LarkTaskIdentity) => void;
+  label?: string;
 }) {
   const key = larkTaskIdentityKey(identity);
   const selected = useMemo(
@@ -59,7 +62,7 @@ function IdentitySelector({
   );
   return (
     <SelectField
-      label="身份"
+      label={label}
       value={key}
       selectedDisplay={selected}
       options={options}
@@ -77,14 +80,16 @@ export function LarkTaskIdentityFields<T extends IdentityForm>({
   accounts,
   disabled,
   onChange,
+  allowBotReply = false,
 }: {
   form: T;
   bots: readonly LarkChannelBotStatus[];
   accounts: readonly LarkUserAccount[];
   disabled?: boolean;
   onChange: (form: T) => void;
+  allowBotReply?: boolean;
 }) {
-  const { read, reply } = taskFormIdentities(form);
+  const { read, reply } = taskFormIdentities(form, allowBotReply);
   const replyMode = form.replyMode ?? (reply.type === "bot" ? "thread" : "direct");
   const options = [
     ...bots.map((bot) => ({
@@ -107,7 +112,11 @@ export function LarkTaskIdentityFields<T extends IdentityForm>({
     [form, onChange],
   );
   const selectIdentity = useCallback(
-    (next: LarkTaskIdentity) => onChange(switchTaskIdentity(form, next)),
+    (next: LarkTaskIdentity) => onChange(switchTaskIdentity(form, next, allowBotReply)),
+    [form, onChange, allowBotReply],
+  );
+  const selectReplyIdentity = useCallback(
+    (next: LarkTaskIdentity) => onChange(switchTaskReplyIdentity(form, next)),
     [form, onChange],
   );
   const updateReplyMode = useCallback(
@@ -134,9 +143,23 @@ export function LarkTaskIdentityFields<T extends IdentityForm>({
         disabled={disabled}
         onSelect={selectIdentity}
       />
+      {allowBotReply && read.type === "user" ? (
+        <IdentitySelector
+          label="回答身份"
+          identity={reply}
+          options={options.filter(
+            (option) =>
+              option.identity.type === "bot" || option.value === larkTaskIdentityKey(read),
+          )}
+          disabled={disabled}
+          onSelect={selectReplyIdentity}
+        />
+      ) : null}
       <Text style={settingsStyles.rowHint}>
-        所选身份同时用于读取和回答。身份切换对新任务生效，名单按账号保存；已有任务保留创建时的身份。个人账号的目录使用数字
-        ID。
+        {allowBotReply
+          ? "替身可用用户身份监听、机器人回答；也可使用同一身份读取和回答。"
+          : "所选身份同时用于读取和回答。"}
+        身份切换对新任务生效，名单按账号保存；已有任务保留创建时的身份。
       </Text>
       {reply.type === "user" ? (
         <Text style={settingsStyles.rowHint}>

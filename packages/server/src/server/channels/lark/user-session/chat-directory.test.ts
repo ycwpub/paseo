@@ -13,6 +13,14 @@ function pending(options: LarkChatDirectoryOptions) {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
   );
 }
+it("rejects changing a group-only query into a full directory while polling", () => {
+  const query = directory.start("one", { groupsOnly: true }, pending);
+  const id = query.chatQuery!.queryId!;
+  expect(() => directory.read("one", id, {})).toThrow(/范围/);
+  expect(directory.read("one", id, { groupsOnly: true }).chatQuery).toMatchObject({
+    groupsOnly: true,
+  });
+});
 it("rejects a different account or time range without exposing another query", () => {
   const range = { startTime: "2026-12-01T00:00:00Z" };
   const query = directory.start("one", range, pending);

@@ -88,6 +88,7 @@ type LarkChannelResponse = Extract<
       | "channel.lark.substitute.delete.response"
       | "channel.lark.substitute.reply.response"
       | "channel.lark.substitute_task.list.response"
+      | "channel.lark.substitute_task.review.response"
       | "channel.lark.substitute_task.scan.response"
       | "channel.lark.substitute_task.pause.response"
       | "channel.lark.substitute_task.retry.response"

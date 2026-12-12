@@ -5214,6 +5214,7 @@ export const ServerInfoStatusPayloadSchema = z
         larkTaskAnswerEvaluations: z.boolean().optional(),
         larkBotAnswerEvaluations: z.boolean().optional(),
         larkReplyMode: z.boolean().optional(),
+        larkUnifiedTasks: z.boolean().optional(),
         larkBotRetention: z.boolean().optional(),
         // COMPAT(larkPromptSettings): added in v0.19.2, remove gate after 2027-06-06.
         larkPromptSettings: z.boolean().optional(),

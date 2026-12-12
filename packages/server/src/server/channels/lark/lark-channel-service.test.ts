@@ -1232,6 +1232,62 @@ describe("LarkChannelService", () => {
       await h.service.stop();
     },
   );
+  test.each([false, true])(
+    "unified bot review holds group delivery, persists edits and approves exactly once (transport %s)",
+    async (useTransport) => {
+      const h = await createHarness();
+      const delivery = useTransport ? enableTransport(h) : null;
+      const mode = await userMentionMode(h);
+      await h.service.updateSubstituteMode(mode.id, { ...mode, sendMode: "review" });
+      await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+      h.lastMessages.set("agent-created", "生成的回答");
+      await h.emitAgentState("agent-created", "running");
+      await h.emitAgentState("agent-created", "idle");
+      const task = h.service.listSubstituteTasks()[0]!;
+      expect(task.status).toBe("review");
+      expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+      expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+      await expect(
+        h.service.replyToSubstituteConversation("agent-created", "绕过审核"),
+      ).rejects.toThrow("审核");
+      await h.service.reviewSubstituteTask(mode.id, task.id, "save", "审核后的回答");
+      expect(h.service.listSubstituteTasks()[0]?.draft).toBe("审核后的回答");
+      const results = await Promise.all([
+        h.service.reviewSubstituteTask(mode.id, task.id, "send"),
+        h.service.reviewSubstituteTask(mode.id, task.id, "send"),
+      ]);
+      expect(results).toEqual([true, true]);
+      expect(h.service.listSubstituteTasks()[0]).toMatchObject({
+        status: "sent",
+        delivery: { messageId: expect.any(String) },
+      });
+      if (delivery) expect(delivery.sent).toHaveLength(1);
+      else
+        expect(
+          h.adapter.replyToMessageInThread.mock.calls.length +
+            h.adapter.replyInThread.mock.calls.length,
+        ).toBe(1);
+      await h.service.stop();
+    },
+  );
+  test("unified bot review refuses changed authority before delivery", async () => {
+    const h = await createHarness();
+    const mode = await userMentionMode(h);
+    await h.service.updateSubstituteMode(mode.id, { ...mode, sendMode: "review" });
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    h.lastMessages.set("agent-created", "生成的回答");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    const task = h.service.listSubstituteTasks()[0]!;
+    vi.mocked(h.userOAuthService.getStatus).mockReturnValue({
+      ...h.userOAuthService.getStatus("cli_test"),
+      openId: "ou_replacement",
+    });
+    await expect(h.service.reviewSubstituteTask(mode.id, task.id, "send")).rejects.toThrow();
+    expect(h.service.listSubstituteTasks()[0]).toMatchObject({ status: "failed" });
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
   test("never invites or replies when a group substitute answer rejects the question", async () => {
     const h = await createHarness();
     vi.mocked(h.adapter.listChatBots).mockResolvedValue([]);
@@ -1613,9 +1669,11 @@ describe("LarkChannelService", () => {
     expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
     expect(transport.sent).toHaveLength(1);
     expect(h.service.listSubstituteTasks()[0]?.status).toBe("completed");
-    await h.service.replyToSubstituteConversation("agent-created", "improved private answer");
+    await expect(
+      h.service.replyToSubstituteConversation("agent-created", "improved private answer"),
+    ).rejects.toThrow("已有发送记录");
     expect(h.adapter.addBotToChat).not.toHaveBeenCalled();
-    expect(transport.sent).toHaveLength(2);
+    expect(transport.sent).toHaveLength(1);
     await h.service.stop();
   });
 
@@ -4917,170 +4975,188 @@ describe("LarkChannelService", () => {
     }
   });
 
-  test("generates a private substitute answer before forwarding and replying in the relay group", async () => {
-    const harness = await createHarness({ withPrivatePoller: true });
-    const createTime = Date.now() - 20 * 60 * 1_000;
-    let privateMessages = [
-      {
-        message_id: "om_private_question",
-        chat_id: "oc_private_source",
-        create_time: String(createTime),
-        sender: {
-          id: "ou_private_peer",
-          id_type: "open_id",
-          sender_type: "user",
-          sender_name: "私聊用户",
-        },
-        body: { content: JSON.stringify({ text: "一个商家可以同时使用两种分账方式吗？" }) },
-      },
-    ];
-    harness.adapter.searchPrivateMessagesAsUser = vi.fn(async () => privateMessages);
-    harness.adapter.createSubstituteRelayChat = vi.fn(async () => "oc_private_relay");
-    harness.adapter.sendTextWithResult = vi.fn(async () => ({
-      threadId: null,
-      messageId: "om_forwarded_private_question",
-    }));
-    const storedMode = await harness.service.createSubstituteMode({
-      name: "私聊替身测试",
-      enabled: false,
-      botId: harness.botId,
-      privateScan: {
-        enabled: true,
-        intervalMinutes: 30,
-        lookbackMinutes: 60,
-        excludeRecentMinutes: 10,
-      },
-      groupScan: {
-        enabled: false,
-        intervalMinutes: 30,
-        lookbackMinutes: 60,
-        excludeRecentMinutes: 10,
-      },
-      disclosure: { enabled: true, prompt: "【代授权用户回复】" },
-      customPrompt: "只回答工作相关问题",
-      delaySeconds: 600,
-      autoArchiveAgent: true,
-      activeTimeRanges: [],
-      audienceAllowlist: [
+  test.each(["auto", "review"] as const)(
+    "generates a private substitute answer before forwarding and replying in the relay group (%s)",
+    async (sendMode) => {
+      const harness = await createHarness({ withPrivatePoller: true });
+      const createTime = Date.now() - 20 * 60 * 1_000;
+      let privateMessages = [
         {
-          id: "allow-private-peer",
-          type: "user",
-          openId: "ou_private_peer",
-          name: "私聊用户",
-          email: null,
+          message_id: "om_private_question",
+          chat_id: "oc_private_source",
+          create_time: String(createTime),
+          sender: {
+            id: "ou_private_peer",
+            id_type: "open_id",
+            sender_type: "user",
+            sender_name: "私聊用户",
+          },
+          body: { content: JSON.stringify({ text: "一个商家可以同时使用两种分账方式吗？" }) },
         },
-      ],
-      audienceDenylist: [],
-      questionAllowlist: [],
-      questionDenylist: [],
-      allowlist: [],
-      denylist: [],
-      target: {
-        kind: "workspace",
-        provider: "aiden_codex",
-        model: "gpt-5.5",
-        cwd: "/repo",
-        workspaceId: null,
-      },
-    });
-    const privatePoller = (
-      harness.service as unknown as { substitutePrivatePoller: LarkSubstitutePrivatePoller }
-    ).substitutePrivatePoller;
-
-    const scan = privatePoller.runMode({ ...storedMode, enabled: true });
-
-    await vi.waitFor(() => expect(harness.createAgent).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(harness.createAgent).mock.calls[0]![0]).not.toHaveProperty("background");
-    expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
-    expect(harness.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
-    expect(harness.adapter.sendTextWithResult).not.toHaveBeenCalled();
-    expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual([
-      expect.objectContaining({
-        modeId: storedMode.id,
-        source: "private_scan",
-        chatId: "oc_private_source",
-        messageId: "om_private_question",
-        status: "running",
-        agentId: "agent-created",
-      }),
-    ]);
-
-    harness.lastMessages.set("agent-created", "可以，具体取决于业务和支付渠道配置。");
-    await harness.emitAgentState("agent-created", "running");
-    await harness.emitAgentState("agent-created", "idle");
-    await scan;
-
-    // Scanning releases before the independent private reply finishes.
-    await vi.waitFor(() =>
-      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(1),
-    );
-    expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
-    expect(harness.adapter.sendTextWithResult).toHaveBeenCalledWith(
-      expect.anything(),
-      "oc_private_relay",
-      expect.stringContaining('【替身私聊转发】<at user_id="ou_private_peer"></at>'),
-    );
-    expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
-      expect.anything(),
-      "om_forwarded_private_question",
-      '<at user_id="ou_private_peer"></at> 【代授权用户回复】可以，具体取决于业务和支付渠道配置。',
-    );
-    expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual([
-      expect.objectContaining({
-        status: "completed",
-        agentId: "agent-created",
-        error: null,
-      }),
-    ]);
-    expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledWith("agent-created");
-
-    privateMessages = [
-      {
-        message_id: "om_private_follow_up",
-        chat_id: "oc_private_source",
-        create_time: String(createTime + 1_000),
-        sender: {
-          id: "ou_private_peer",
-          id_type: "open_id",
-          sender_type: "user",
-          sender_name: "私聊用户",
+      ];
+      harness.adapter.searchPrivateMessagesAsUser = vi.fn(async () => privateMessages);
+      harness.adapter.createSubstituteRelayChat = vi.fn(async () => "oc_private_relay");
+      harness.adapter.sendTextWithResult = vi.fn(async () => ({
+        threadId: null,
+        messageId: "om_forwarded_private_question",
+      }));
+      const storedMode = await harness.service.createSubstituteMode({
+        name: "私聊替身测试",
+        enabled: false,
+        sendMode,
+        botId: harness.botId,
+        privateScan: {
+          enabled: true,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
         },
-        body: { content: JSON.stringify({ text: "那第二个问题呢？" }) },
-      },
-    ];
-    const followUpScan = privatePoller.runMode({ ...storedMode, enabled: true });
-    await vi.waitFor(() => expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(2));
+        groupScan: {
+          enabled: false,
+          intervalMinutes: 30,
+          lookbackMinutes: 60,
+          excludeRecentMinutes: 10,
+        },
+        disclosure: { enabled: true, prompt: "【代授权用户回复】" },
+        customPrompt: "只回答工作相关问题",
+        delaySeconds: 600,
+        autoArchiveAgent: true,
+        activeTimeRanges: [],
+        audienceAllowlist: [
+          {
+            id: "allow-private-peer",
+            type: "user",
+            openId: "ou_private_peer",
+            name: "私聊用户",
+            email: null,
+          },
+        ],
+        audienceDenylist: [],
+        questionAllowlist: [],
+        questionDenylist: [],
+        allowlist: [],
+        denylist: [],
+        target: {
+          kind: "workspace",
+          provider: "aiden_codex",
+          model: "gpt-5.5",
+          cwd: "/repo",
+          workspaceId: null,
+        },
+      });
+      const privatePoller = (
+        harness.service as unknown as { substitutePrivatePoller: LarkSubstitutePrivatePoller }
+      ).substitutePrivatePoller;
 
-    expect(harness.createAgent).toHaveBeenCalledTimes(1);
-    expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual(
-      expect.arrayContaining([
+      const enabledMode = await harness.service.setSubstituteModeEnabled(storedMode.id, true);
+      const scan = privatePoller.runMode(enabledMode);
+
+      await vi.waitFor(() => expect(harness.createAgent).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(harness.createAgent).mock.calls[0]![0]).not.toHaveProperty("background");
+      expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+      expect(harness.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
+      expect(harness.adapter.sendTextWithResult).not.toHaveBeenCalled();
+      expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual([
         expect.objectContaining({
+          modeId: storedMode.id,
+          source: "private_scan",
+          chatId: "oc_private_source",
           messageId: "om_private_question",
+          status: "running",
           agentId: "agent-created",
         }),
+      ]);
+
+      harness.lastMessages.set("agent-created", "可以，具体取决于业务和支付渠道配置。");
+      await harness.emitAgentState("agent-created", "running");
+      await harness.emitAgentState("agent-created", "idle");
+      await scan;
+      if (sendMode === "review") {
+        await vi.waitFor(() =>
+          expect(harness.service.listSubstituteTasks(storedMode.id)[0]?.status).toBe("review"),
+        );
+        expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+        expect(harness.agentManager.archiveAgentForClient).not.toHaveBeenCalled();
+        const task = harness.service.listSubstituteTasks(storedMode.id)[0]!;
+        await harness.service.reviewSubstituteTask(storedMode.id, task.id, "send");
+      }
+
+      // Scanning releases before the independent private reply finishes.
+      await vi.waitFor(() =>
+        expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(1),
+      );
+      expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
+      expect(harness.adapter.sendTextWithResult).toHaveBeenCalledWith(
+        expect.anything(),
+        "oc_private_relay",
+        expect.stringContaining('【替身私聊转发】<at user_id="ou_private_peer"></at>'),
+      );
+      expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
+        expect.anything(),
+        "om_forwarded_private_question",
+        '<at user_id="ou_private_peer"></at> 【代授权用户回复】可以，具体取决于业务和支付渠道配置。',
+      );
+      expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual([
         expect.objectContaining({
-          messageId: "om_private_follow_up",
+          status: sendMode === "auto" ? "completed" : "sent",
           agentId: "agent-created",
+          error: null,
         }),
-      ]),
-    );
+      ]);
+      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledWith("agent-created");
+      if (sendMode === "review") {
+        await harness.service.stop();
+        return;
+      }
 
-    harness.lastMessages.set("agent-created", "第二个问题的回答。");
-    await harness.emitAgentState("agent-created", "running");
-    await harness.emitAgentState("agent-created", "idle");
-    await followUpScan;
+      privateMessages = [
+        {
+          message_id: "om_private_follow_up",
+          chat_id: "oc_private_source",
+          create_time: String(createTime + 1_000),
+          sender: {
+            id: "ou_private_peer",
+            id_type: "open_id",
+            sender_type: "user",
+            sender_name: "私聊用户",
+          },
+          body: { content: JSON.stringify({ text: "那第二个问题呢？" }) },
+        },
+      ];
+      const followUpScan = privatePoller.runMode({ ...storedMode, enabled: true });
+      await vi.waitFor(() => expect(harness.agentManager.streamAgent).toHaveBeenCalledTimes(2));
 
-    await vi.waitFor(() =>
-      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2),
-    );
-    expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
-    expect(harness.adapter.replyToMessageInThread).toHaveBeenLastCalledWith(
-      expect.anything(),
-      "om_forwarded_private_question",
-      '<at user_id="ou_private_peer"></at> 【代授权用户回复】第二个问题的回答。',
-    );
-    expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2);
-  });
+      expect(harness.createAgent).toHaveBeenCalledTimes(1);
+      expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            messageId: "om_private_question",
+            agentId: "agent-created",
+          }),
+          expect.objectContaining({
+            messageId: "om_private_follow_up",
+            agentId: "agent-created",
+          }),
+        ]),
+      );
+
+      harness.lastMessages.set("agent-created", "第二个问题的回答。");
+      await harness.emitAgentState("agent-created", "running");
+      await harness.emitAgentState("agent-created", "idle");
+      await followUpScan;
+
+      await vi.waitFor(() =>
+        expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2),
+      );
+      expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
+      expect(harness.adapter.replyToMessageInThread).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "om_forwarded_private_question",
+        '<at user_id="ou_private_peer"></at> 【代授权用户回复】第二个问题的回答。',
+      );
+      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2);
+    },
+  );
 
   test.each([
     ["plan", "thread"],

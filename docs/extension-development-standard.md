@@ -429,7 +429,11 @@ node scripts/check-upstream-file-budget.mjs \
 普通群通过根消息 ID 发现话题，话题群通过独立位置发现，使用独立话题位置读取回复和上下文。
 原生卡片资源补取位于 `user-session/protocol/card-backfill.ts`，解析新版正文并保留失败重试。
 同一替身入口支持机器人与用户身份切换，使用独立 RPC 和 `larkUserIdentity` 门控。
-共享 service/session/client 只负责接线，不改变原机器人流程。
+`larkUnifiedTasks` 门控统一任务管理：个人身份新增批量操作、保存草稿和单替身窗口扫描；
+机器人审核协调器位于 `lark-task-review.ts`，私有发送上下文位于 `lark-task-review-context.ts`。
+三条机器人回答路径均先持久化审核状态及发送账本，旧机器人配置默认自动发送。
+两种身份共享 `lark-task-reply-controls.tsx` 的草稿与回执控件，保持独立认证和发送适配器。
+暂停恢复复用机器人 retry RPC；已发送或未知发送均不能走重试和显式补发。
 账号与配置版本在投递前重新校验；中断或未知发送不得自动重试。
 验收覆盖本地 Protobuf HTTP/WS、多页顺序、真实隔离 daemon RPC、Project、
 Agent/JSON/SQLite 落盘及 Chromium 配置与审核。使用和平台实测边界见

@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { LarkSubstituteTask, LarkSubstituteTaskScanRange } from "@getpaseo/protocol/messages";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostFeature } from "@/runtime/host-features";
 
 function queryKey(serverId: string, modeId: string) {
   return ["lark-substitute-tasks", serverId, modeId] as const;
@@ -11,6 +12,7 @@ function queryKey(serverId: string, modeId: string) {
 export function useLarkSubstituteTasks(serverId: string, modeId: string, enabled = true) {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
+  const supportsUnifiedTasks = useHostFeature(serverId, "larkUnifiedTasks");
   const queryClient = useQueryClient();
   const key = useMemo(() => queryKey(serverId, modeId), [modeId, serverId]);
   const query = useFetchQuery({
@@ -81,6 +83,15 @@ export function useLarkSubstituteTasks(serverId: string, modeId: string, enabled
   );
 
   return {
+    supportsUnifiedTasks,
+    reviewTask: async (taskId: string, decision: "save" | "send" | "discard", body?: string) => {
+      if (!client) throw new Error("主机未连接");
+      return mutation.mutateAsync(async () => {
+        const result = await client.reviewLarkSubstituteTask(modeId, taskId, decision, body);
+        if (result.error) throw new Error(result.error);
+        return result.tasks;
+      });
+    },
     tasks: (query.data ?? []) as LarkSubstituteTask[],
     isLoading: query.isLoading,
     isMutating: mutation.isPending,

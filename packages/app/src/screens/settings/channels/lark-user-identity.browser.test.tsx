@@ -8,6 +8,8 @@ import { LarkUserIdentityPanel } from "./lark-user-identity-panel";
 import { LarkSubstituteModeSection } from "./lark-substitute-mode-section";
 import { LarkUserAccountAddPage, LarkUserTasksPage } from "./lark-user-identity-pages";
 import { LarkUserChatDirectory } from "./lark-user-chat-directory";
+import { LarkUserTaskList } from "./lark-user-task-list";
+import { LarkTaskReplyControls } from "./lark-task-reply-controls";
 import {
   LarkUnifiedSubstituteEditor,
   type LarkSubstituteSelection,
@@ -248,7 +250,9 @@ test("starts and cancels QR login and offers a paused review configuration", asy
   });
   await page.getByRole("button", { name: "返回列表", exact: true }).click();
   await createUserMode();
-  await expect.element(page.getByText("先审核后发送", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "发送方式 (先审核后发送)", exact: true }))
+    .toBeVisible();
   await expect.element(page.getByText("默认停用；保存后手动启用。", { exact: true })).toBeVisible();
 });
 
@@ -256,11 +260,11 @@ const account = {
   id: "personal",
   userId: "1",
   name: "本人",
-  region: "feishu",
+  region: "feishu" as const,
   version: 1,
-  state: "connected",
+  state: "connected" as const,
   error: null,
-  updatedAt: "now",
+  updatedAt: "2026-12-12T10:00:00.000Z",
 };
 const mode: LarkUserMode = {
   ...LarkUserModeInputSchema.parse({
@@ -271,8 +275,8 @@ const mode: LarkUserMode = {
   }),
   id: "mode",
   revision: 1,
-  createdAt: "now",
-  updatedAt: "now",
+  createdAt: "2026-12-12T10:00:00.000Z",
+  updatedAt: "2026-12-12T10:00:00.000Z",
 };
 test("saves a Project-bound paused mode with an editable rule tree", async () => {
   state.client.manageLarkUserIdentity.mockResolvedValue({
@@ -334,10 +338,11 @@ test("edits and approves a draft, refreshes the sent state and prevents another 
     agentId: "agent",
     error: null,
     delivery: null,
-    createdAt: "now",
-    updatedAt: "now",
+    createdAt: "2026-12-12T10:00:00.000Z",
+    updatedAt: "2026-12-12T10:00:00.000Z",
   };
   state.client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op === "save_draft") task = { ...task, draft: action.body };
     if (action.op === "review")
       task = {
         ...task,
@@ -349,10 +354,17 @@ test("edits and approves a draft, refreshes the sent state and prevents another 
   });
   mount();
   await page.getByRole("button", { name: "任务列表", exact: true }).click();
-  await page.getByRole("button", { name: "待审核 · 同事 · /ai 问题", exact: true }).click();
   await page.getByRole("textbox", { name: "回答草稿", exact: true }).fill("人工确认的回答");
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  expect(state.client.manageLarkUserIdentity).toHaveBeenCalledWith({
+    op: "save_draft",
+    taskId: "task",
+    body: "人工确认的回答",
+  });
   await page.getByRole("button", { name: "审核并发送", exact: true }).click();
-  await expect.element(page.getByText("发送消息 ID：999", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("发送请求：123 · 消息 ID：999", { exact: true }))
+    .toBeVisible();
   expect(state.client.manageLarkUserIdentity).toHaveBeenCalledWith({
     op: "review",
     taskId: "task",
@@ -364,6 +376,104 @@ test("edits and approves a draft, refreshes the sent state and prevents another 
     .not.toBeInTheDocument();
 });
 
+const enabledMode = { ...mode, enabled: true };
+const botReviewDraft = { status: "review", draft: "机器人草稿" };
+const botUnknownReply = {
+  status: "unknown",
+  draft: "机器人草稿",
+  delivery: { requestId: "request", messageId: null },
+};
+test("unified personal task bulk actions and manual scan work at narrow width", async () => {
+  await page.viewport(320, 900);
+  const task: LarkUserTask = {
+    id: "paused-task",
+    identityType: "user",
+    accountId: "personal",
+    userId: "1",
+    accountVersion: 1,
+    modeId: mode.id,
+    modeRevision: mode.revision,
+    source: "backfill",
+    status: "paused",
+    draft: "",
+    agentId: null,
+    error: null,
+    delivery: null,
+    createdAt: "2026-12-12T10:00:00.000Z",
+    updatedAt: "2026-12-12T10:00:00.000Z",
+    message: {
+      messageId: "11",
+      chatId: "10",
+      senderId: "2",
+      chatType: "private",
+      content: "补偿问题",
+      chatName: "同事会话",
+      senderName: "同事",
+      createTime: 1,
+      position: 11,
+      rootId: "",
+      threadId: "",
+      raw: { fixture: true },
+    },
+  };
+  const request = vi.fn(async () => ({
+    requestId: "test",
+    accounts: [account],
+    modes: [mode],
+    tasks: [task],
+    error: null,
+  }));
+  const act = vi.fn(async () => ({
+    requestId: "test",
+    accounts: [account],
+    modes: [mode],
+    tasks: [task],
+    error: null,
+  }));
+  mount(<LarkUserTaskList mode={enabledMode} request={request} act={act} onClose={noop} />);
+  await page.getByRole("button", { name: "全选 / 取消全选", exact: true }).click();
+  await page.getByRole("button", { name: "恢复所选", exact: true }).click();
+  expect(act).toHaveBeenCalledWith({
+    op: "task_batch",
+    modeId: mode.id,
+    taskIds: [task.id],
+    operation: "resume",
+  });
+  await page.getByRole("textbox", { name: "回看分钟", exact: true }).fill("120");
+  await page.getByRole("textbox", { name: "忽略最近分钟", exact: true }).fill("15");
+  await page.getByRole("button", { name: "立即扫描", exact: true }).click();
+  expect(act).toHaveBeenCalledWith({
+    op: "scan",
+    modeId: mode.id,
+    lookbackMinutes: 120,
+    excludeRecentMinutes: 15,
+  });
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  await expect.element(page.getByText(/"fixture": true/)).toBeVisible();
+  expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(322);
+  await page.screenshot({
+    path: "/Users/bytedance/paseo/lark-unified-personal-tasks-20261212.png",
+    fullPage: true,
+  });
+});
+test("shared bot draft controls save and discard without exposing unknown-send actions", async () => {
+  const act = vi.fn(async () => undefined);
+  mount(<LarkTaskReplyControls task={botReviewDraft} disabled={false} act={act} />);
+  await page.getByRole("textbox", { name: "回答草稿", exact: true }).fill("已修改机器人草稿");
+  await page.getByRole("button", { name: "保存草稿", exact: true }).click();
+  expect(act).toHaveBeenCalledWith("save", "已修改机器人草稿");
+  await page.getByRole("button", { name: "丢弃草稿", exact: true }).click();
+  expect(act).toHaveBeenCalledWith("discard", "已修改机器人草稿");
+  flushSync(() =>
+    root?.render(<LarkTaskReplyControls task={botUnknownReply} disabled={false} act={act} />),
+  );
+  await expect
+    .element(page.getByText("请先在飞书核对发送结果；该任务不会自动重发。", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "审核并发送", exact: true }))
+    .not.toBeInTheDocument();
+});
 test("opens the unified editor and switches identity at narrow width without losing draft", async () => {
   await page.viewport(390, 844);
   mount();

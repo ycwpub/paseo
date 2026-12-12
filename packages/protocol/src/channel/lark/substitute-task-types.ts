@@ -14,6 +14,11 @@ export const LarkSubstituteTaskStatusSchema = z.enum([
   "completed",
   "skipped",
   "failed",
+  "review",
+  "sending",
+  "sent",
+  "discarded",
+  "unknown",
 ]);
 export type LarkSubstituteTaskStatus = z.infer<typeof LarkSubstituteTaskStatusSchema>;
 
@@ -48,5 +53,10 @@ export const LarkSubstituteTaskSchema = z.object({
   failureStage: LarkSubstituteTaskFailureStageSchema.nullable().default(null),
   createdAt: z.string(),
   updatedAt: z.string(),
+  draft: z.string().optional(),
+  delivery: z
+    .object({ requestId: z.string(), body: z.string(), messageId: z.string().nullable() })
+    .nullable()
+    .optional(),
 });
 export type LarkSubstituteTask = z.infer<typeof LarkSubstituteTaskSchema>;

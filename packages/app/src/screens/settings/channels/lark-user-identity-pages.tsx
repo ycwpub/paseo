@@ -120,9 +120,20 @@ export function LarkUserTasksPage({
   onBack: () => void;
 }) {
   const supported = useHostFeature(serverId, "larkUserIdentity");
+  const unified = useHostFeature(serverId, "larkUnifiedTasks");
   const data = useLarkUserIdentity(serverId, supported);
   if (!supported)
     return <Text style={settingsStyles.rowHint}>更新 Paseo daemon 后可使用用户身份替身。</Text>;
   if (!mode) return <Text style={settingsStyles.rowHint}>未找到替身模式。</Text>;
-  return <LarkUserTaskList mode={mode} request={data.request} act={data.act} onClose={onBack} />;
+  if (!unified)
+    return <Text style={settingsStyles.rowHint}>更新 Paseo daemon 后可使用统一任务管理。</Text>;
+  return (
+    <LarkUserTaskList
+      mode={mode}
+      serverId={serverId}
+      request={data.request}
+      act={data.act}
+      onClose={onBack}
+    />
+  );
 }

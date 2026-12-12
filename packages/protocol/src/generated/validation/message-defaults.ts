@@ -1134,6 +1134,7 @@ export const SESSION_OUTBOUND_DEFAULTS: Readonly<Record<string, DefaultsNode>> =
     p: { payload: { k: "o", p: { tasks: { k: "a", e: d61 } } } },
   },
   "channel.lark.substitute_task.list.response": d62,
+  "channel.lark.substitute_task.review.response": d62,
   "channel.lark.substitute_task.scan.response": d62,
   "channel.lark.substitute_task.pause.response": d62,
   "channel.lark.substitute_task.retry.response": d62,

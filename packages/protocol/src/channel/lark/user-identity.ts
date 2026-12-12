@@ -100,6 +100,7 @@ export const LarkUserTaskSchema = z.object({
   message: LarkUserMessageSchema,
   status: z.enum([
     "pending",
+    "paused",
     "running",
     "review",
     "sending",
@@ -164,6 +165,19 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     body: z.string().trim().min(1).max(64000).optional(),
   }),
   z.object({ op: z.literal("retry"), taskId: z.string() }),
+  z.object({ op: z.literal("save_draft"), taskId: z.string(), body: z.string().max(64000) }),
+  z.object({
+    op: z.literal("task_batch"),
+    modeId: z.string(),
+    taskIds: z.array(z.string().min(1)).min(1).max(500),
+    operation: z.enum(["pause", "resume", "retry", "delete"]),
+  }),
+  z.object({
+    op: z.literal("scan"),
+    modeId: z.string(),
+    lookbackMinutes: z.number().int().min(1).max(10080),
+    excludeRecentMinutes: z.number().int().min(0).max(10079),
+  }),
 ]);
 export type LarkUserIdentityAction = z.infer<typeof LarkUserIdentityActionSchema>;
 export const LarkUserIdentityRequestSchema = z.object({

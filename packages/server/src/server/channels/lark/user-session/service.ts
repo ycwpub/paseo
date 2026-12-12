@@ -81,6 +81,21 @@ export class LarkUserIdentityService {
         case "retry":
           await this.runtime.retry(action.taskId);
           break;
+        case "save_draft":
+          await this.runtime.saveDraft(action.taskId, action.body);
+          break;
+        case "task_batch":
+          await this.runtime.manageTasks(action.modeId, action.taskIds, action.operation);
+          result.tasks = this.store.tasks(action.modeId, 500);
+          break;
+        case "scan":
+          await this.runtime.scan(
+            action.modeId,
+            action.lookbackMinutes,
+            action.excludeRecentMinutes,
+          );
+          result.tasks = this.store.tasks(action.modeId, 500);
+          break;
       }
       return { requestId, ...this.store.snapshot(), ...result, error: null };
     } catch (error) {

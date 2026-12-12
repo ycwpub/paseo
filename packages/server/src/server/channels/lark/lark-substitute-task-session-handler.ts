@@ -18,6 +18,7 @@ type LarkSubstituteTaskSessionService = Pick<
   | "pauseSubstituteTasks"
   | "retrySubstituteTasks"
   | "deleteSubstituteTasks"
+  | "reviewSubstituteTask"
 >;
 
 type EmitResponse = (message: LarkSubstituteTaskSessionResponse) => void;
@@ -34,6 +35,22 @@ export async function handleLarkSubstituteTaskSessionRequest(
   emitResponse: EmitResponse,
 ): Promise<void> {
   switch (message.type) {
+    case "channel.lark.substitute_task.review.request":
+      await service.reviewSubstituteTask(
+        message.modeId,
+        message.taskId,
+        message.decision,
+        message.body,
+      );
+      emitResponse({
+        type: "channel.lark.substitute_task.review.response",
+        payload: {
+          requestId: message.requestId,
+          tasks: service.listSubstituteTasks(message.modeId),
+          error: null,
+        },
+      });
+      return;
     case "channel.lark.substitute_task.list.request":
       emitResponse({
         type: "channel.lark.substitute_task.list.response",
@@ -107,6 +124,12 @@ export function emitLarkSubstituteTaskSessionError(
 ): void {
   const tasks = service.listSubstituteTasks(message.modeId);
   switch (message.type) {
+    case "channel.lark.substitute_task.review.request":
+      emitResponse({
+        type: "channel.lark.substitute_task.review.response",
+        payload: { requestId: message.requestId, tasks, error },
+      });
+      return;
     case "channel.lark.substitute_task.list.request":
       emitResponse({
         type: "channel.lark.substitute_task.list.response",

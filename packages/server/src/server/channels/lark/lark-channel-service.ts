@@ -16,6 +16,8 @@ import { verifyLarkBotApplicationPermissions } from "./lark-bot-permission-verif
 import { LARK_RELAY_DISPATCH_TIMEOUT_MS } from "@getpaseo/client";
 import { PromptAdmission } from "../../agent/prompt-admission.js";
 import type pino from "pino";
+import { LarkTaskReview, larkTaskFingerprint } from "./lark-task-review.js";
+import type { LarkTaskReviewContext } from "./lark-task-review-context.js";
 import {
   getLarkSubstituteGroupScan,
   getLarkSubstituteMessageContext,
@@ -763,6 +765,7 @@ export class LarkChannelService {
   private readonly laneService: LarkLaneService | null;
   private readonly substituteModeStore: LarkSubstituteModeStore;
   private readonly substituteTaskStore: LarkSubstituteTaskStore;
+  private readonly taskReview: LarkTaskReview;
   private readonly groupMessageProcessorStore: LarkGroupMessageProcessorStore;
   private readonly groupMessageProcessorTaskStore: LarkGroupMessageProcessorTaskStore;
   private readonly substituteProjectSkillSync: LarkSubstituteProjectSkillSync;
@@ -918,6 +921,87 @@ export class LarkChannelService {
       options.paseoHome ?? path.dirname(path.dirname(options.store.getFilePath())),
     );
     this.groupMessageProcessorStore = new LarkGroupMessageProcessorStore(this.paseoHome);
+    this.taskReview = new LarkTaskReview({
+      store: this.substituteTaskStore,
+      validate: async (task, context) => {
+        const bot = this.requireSubstituteTaskBot(task.id, task.botId, context.appId);
+        const canDeliver = () =>
+          this.taskReplyFingerprint(task.modeId, task.botId) === context.fingerprint &&
+          this.hasSubstituteAuthority(task.botId, context.appId, task.modeId, context.openId) &&
+          !this.transport.sourceRevoked({
+            receivingBotId: task.botId,
+            receivingAppId: context.appId,
+            chatId: context.sourceChatId,
+            messageId: context.sourceMessageId,
+          });
+        if (!canDeliver() || (context.invocation && context.invocation.expiresAt <= Date.now()))
+          throw new Error("账号、替身配置或源消息已变化，请重新生成草稿。");
+        if (!context.privateSource)
+          await this.ensureSubstituteBotInGroup(bot.config, context.targetChatId, canDeliver);
+        if (!canDeliver()) throw new Error("发送权限已变化。");
+      },
+      send: async (task, context) => {
+        const bot = this.requireSubstituteTaskBot(task.id, task.botId, context.appId);
+        if (context.invocation) {
+          const sent = await this.transport.sendReviewedReply({
+            invocation: context.invocation,
+            turnId: context.turnId,
+            chatId: context.targetChatId,
+            replyMessageId: context.replyMessageId,
+            replyMode: context.direct ? "direct" : "thread",
+            text: prefixLarkReplyMention(task.draft ?? "", { openId: context.mentionOpenId }),
+            answerEvaluationEnabled: this.substituteAnswerEvaluationEnabled(task.modeId),
+          });
+          if (sent !== undefined) return sent;
+        }
+        return this.sendThreadTextSafe(
+          task.botId,
+          bot.config,
+          context.replyMessageId,
+          task.draft ?? "",
+          {
+            mention: { openId: context.mentionOpenId },
+            createThreadOnFirstReply: context.createThread,
+            directChatId: context.direct ? context.targetChatId : undefined,
+            substituteTrigger: {
+              source: context.privateSource ? "private_message" : "configured_target",
+              modeId: task.modeId,
+              configuredTarget: { openId: context.openId, name: null },
+              observedMention: {
+                key: null,
+                name: null,
+                openId: context.openId,
+                userId: null,
+                appId: null,
+                idType: "open_id",
+              },
+            },
+          },
+        );
+      },
+      finish: async (task, context, receipt) => {
+        if (task.agentId) {
+          if (context.createThread && receipt.threadId)
+            await this.store.recordThreadConversation(task.botId, {
+              agentId: task.agentId,
+              chatId: context.targetChatId,
+              threadId: receipt.threadId,
+              rootMessageId: context.rootMessageId ?? context.replyMessageId,
+              userId: context.userId ?? `lark-user:${context.mentionOpenId ?? "unknown"}`,
+              title: context.title ?? task.content,
+              now: new Date().toISOString(),
+            });
+          await this.store.markConversationOutbound(
+            task.botId,
+            task.agentId,
+            context.targetChatId,
+            receipt.threadId ?? "",
+            new Date().toISOString(),
+          );
+          await this.autoArchiveSubstituteAgent(task.id, task.agentId);
+        }
+      },
+    });
     this.groupMessageProcessorTaskStore = new LarkGroupMessageProcessorTaskStore(this.paseoHome);
     this.substituteProjectSkillSync = new LarkSubstituteProjectSkillSync({
       paseoHome: this.paseoHome,
@@ -1826,7 +1910,8 @@ export class LarkChannelService {
     )
       return true;
     const blocked = (task: { agentId: string | null; status: string }) =>
-      task.agentId === agentId && !["completed", "skipped"].includes(task.status);
+      task.agentId === agentId &&
+      !["completed", "skipped", "sent", "discarded"].includes(task.status);
     return (
       this.substituteTaskStore.listAgentMetadata(agentId).some(blocked) ||
       this.groupMessageProcessorTaskStore.listAgentMetadata(agentId).some(blocked)
@@ -2064,6 +2149,8 @@ export class LarkChannelService {
     const task = tasks
       .filter((entry) => entry.agentId === agentId)
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0];
+    if (task && (task.delivery || this.substituteModeStore.get(task.modeId)?.sendMode === "review"))
+      throw new Error("请在任务列表审核发送；已有发送记录的任务不会重发。");
     const reply = await sendLarkSubstituteAgentReply(
       {
         paseoHome: this.paseoHome,
@@ -2195,13 +2282,47 @@ export class LarkChannelService {
     }
     return pausedTaskIds;
   }
+  reviewSubstituteTask(
+    modeId: string,
+    taskId: string,
+    decision: "save" | "send" | "discard",
+    body?: string,
+  ) {
+    return this.taskReview.act(modeId, taskId, decision, body);
+  }
+  private taskReplyFingerprint(modeId: string, botId: string) {
+    const bot = this.store.getBot(botId);
+    return larkTaskFingerprint([
+      this.substituteModeStore.get(modeId),
+      bot?.config.appId,
+      bot?.config.appSecret,
+    ]);
+  }
+  private taskReplyContext(
+    taskId: string,
+    target: Omit<LarkTaskReviewContext, "fingerprint" | "appId" | "openId">,
+  ): LarkTaskReviewContext {
+    const task = this.substituteTaskStore.get(taskId);
+    const authority = this.substituteTaskStore.getDeliveryAuthority(taskId);
+    if (!task || !authority) throw new Error("缺少任务发送身份，请重新生成草稿。");
+    return {
+      ...target,
+      ...(task.agentId ? this.transport.reviewContext(task.agentId) : {}),
+      appId: authority.appId,
+      openId: authority.openId,
+      fingerprint: authority.fingerprint ?? this.taskReplyFingerprint(task.modeId, task.botId),
+    };
+  }
 
   async retrySubstituteTasks(taskIds: readonly string[], modeId?: string): Promise<string[]> {
     const scopedTaskIds = this.getScopedSubstituteTaskIds(taskIds, modeId);
     const originalTasks = new Map(
       scopedTaskIds
         .map((taskId) => this.substituteTaskStore.get(taskId))
-        .filter((task): task is LarkSubstituteTask => task?.status === "failed")
+        .filter(
+          (task): task is LarkSubstituteTask =>
+            task?.status === "failed" || task?.status === "paused",
+        )
         .map((task) => [task.id, task]),
     );
     const retriedTaskIds = await this.substituteTaskStore.resetFailedForRetry(
@@ -2270,6 +2391,12 @@ export class LarkChannelService {
       configuredBotId: mode.botId,
       bot: this.store.getBot(task.botId),
     });
+    const retryAuthority = this.substituteTaskStore.getDeliveryAuthority(task.id);
+    if (retryAuthority)
+      await this.substituteTaskStore.bindDeliveryAuthority(task.id, task.messageId, {
+        ...retryAuthority,
+        fingerprint: this.taskReplyFingerprint(task.modeId, task.botId),
+      });
     await this.substituteTaskStore.markRunning(task.id, new Date().toISOString());
     requireLarkTaskBotIdentity({
       task: { botId: task.botId, botAppId: storedBot.config.appId ?? undefined },
@@ -3024,7 +3151,7 @@ export class LarkChannelService {
           input.event.messageId,
           "oauth",
           undefined,
-          false,
+          true,
           input.matchedMode.mode.replyMode,
         )
       ) {
@@ -3088,35 +3215,60 @@ export class LarkChannelService {
       throw new Error("飞书机器人不存在");
     }
     const modeId = this.substituteTaskStore.get(input.prepared.taskId)?.modeId;
-    const delivered = await this.transport.complete(
-      input.prepared.agentId,
-      prefixLarkReplyMention(input.prepared.text, { openId: input.source.openId }),
-      input.source.messageId,
-      { chatId: input.relayChatId, replyMessageId: input.forwardedMessageId },
-      this.substituteAnswerEvaluationEnabled(modeId),
+    const send = async () => {
+      const delivered = await this.transport.complete(
+        input.prepared.agentId,
+        prefixLarkReplyMention(input.prepared.text, { openId: input.source.openId }),
+        input.source.messageId,
+        { chatId: input.relayChatId, replyMessageId: input.forwardedMessageId },
+        this.substituteAnswerEvaluationEnabled(modeId),
+      );
+      const sent =
+        delivered === undefined
+          ? await this.sendThreadTextSafe(
+              input.botId,
+              storedBot.config,
+              input.forwardedMessageId,
+              input.prepared.text,
+              {
+                mention: { openId: input.source.openId },
+                substituteTrigger: input.prepared.trigger,
+                createThreadOnFirstReply: true,
+                directChatId:
+                  effectiveLarkReplyMode(this.substituteModeStore.get(modeId ?? "")?.replyMode, {
+                    messageId: input.source.messageId,
+                    threadId: input.prepared.source?.threadId,
+                  }) === "direct"
+                    ? input.relayChatId
+                    : undefined,
+              },
+            )
+          : delivered;
+      return sent;
+    };
+    const result = await this.taskReview.complete(
+      input.prepared.taskId,
+      input.prepared.text,
+      this.taskReplyContext(input.prepared.taskId, {
+        sourceChatId: input.source.chatId,
+        sourceMessageId: input.source.messageId,
+        targetChatId: input.relayChatId,
+        replyMessageId: input.forwardedMessageId,
+        direct:
+          effectiveLarkReplyMode(this.substituteModeStore.get(modeId ?? "")?.replyMode, {
+            messageId: input.source.messageId,
+            threadId: input.prepared.source?.threadId,
+          }) === "direct",
+        createThread: true,
+        privateSource: true,
+        mentionOpenId: input.source.openId,
+      }),
+      this.substituteModeStore.get(modeId ?? "")?.sendMode ?? "auto",
+      send,
     );
-    const sent =
-      delivered === undefined
-        ? await this.sendThreadTextSafe(
-            input.botId,
-            storedBot.config,
-            input.forwardedMessageId,
-            input.prepared.text,
-            {
-              mention: { openId: input.source.openId },
-              substituteTrigger: input.prepared.trigger,
-              createThreadOnFirstReply: true,
-              directChatId:
-                effectiveLarkReplyMode(this.substituteModeStore.get(modeId ?? "")?.replyMode, {
-                  messageId: input.source.messageId,
-                  threadId: input.prepared.source?.threadId,
-                }) === "direct"
-                  ? input.relayChatId
-                  : undefined,
-            },
-          )
-        : delivered;
     await this.transport.release(input.prepared.agentId, input.source.messageId);
+    if (result.held) return;
+    const sent = result.sent;
     if (!sent) {
       const error = "发送替身回答失败";
       await this.completeSubstituteTask(input.prepared.taskId, "failed", error, "reply");
@@ -4547,6 +4699,7 @@ export class LarkChannelService {
         appId,
         openId: matchedMode.substituteUser.openId,
         chatType: event.chatType?.toLowerCase() === "p2p" ? "p2p" : "group",
+        fingerprint: this.taskReplyFingerprint(matchedMode.mode.id, botId),
       });
     return task.id;
   }
@@ -4558,6 +4711,12 @@ export class LarkChannelService {
     failureStage: LarkSubstituteTaskFailureStage | null = null,
   ): Promise<void> {
     if (!taskId) return;
+    if (
+      ["review", "sending", "sent", "unknown", "discarded"].includes(
+        this.substituteTaskStore.get(taskId)?.status ?? "",
+      )
+    )
+      return;
     await this.substituteTaskStore.markCompleted(
       taskId,
       status,
@@ -6506,6 +6665,7 @@ export class LarkChannelService {
     return this.substituteAnswerEvaluationEnabled(relay.substituteTrigger.modeId);
   }
 
+  // oxlint-disable-next-line complexity -- Legacy delivery and unified review share final relay bookkeeping.
   private async deliverCompletedAgentRelay(
     agent: ManagedAgent,
     relay: PendingRelay,
@@ -6528,30 +6688,64 @@ export class LarkChannelService {
       );
       return false;
     }
-    if (!(await this.prepareSubstituteDelivery(agent.id, relay, storedBot.config, text)))
+    const needsReview =
+      relay.substituteTrigger &&
+      this.substituteModeStore.get(relay.substituteTrigger.modeId ?? "")?.sendMode === "review";
+    if (
+      !needsReview &&
+      !(await this.prepareSubstituteDelivery(agent.id, relay, storedBot.config, text))
+    )
       return false;
-    const delivered = await this.transport.complete(
-      agent.id,
-      prefixLarkReplyMention(substituteReply, { openId: mentionUserOpenId }),
-      relay.sourceMessageId,
-      undefined,
-      this.relayAnswerEvaluationEnabled(relay),
-    );
-    const sent =
-      delivered === undefined
-        ? await this.sendThreadTextSafe(
-            relay.botId,
-            storedBot.config,
-            relay.replyMessageId,
-            substituteReply,
-            {
-              mention: { openId: mentionUserOpenId },
-              substituteTrigger: relay.substituteTrigger,
-              createThreadOnFirstReply: relay.createThreadOnReply,
-              directChatId: this.relayDirectChatId(relay),
-            },
-          )
-        : delivered;
+    const send = async () => {
+      const delivered = await this.transport.complete(
+        agent.id,
+        prefixLarkReplyMention(substituteReply, { openId: mentionUserOpenId }),
+        relay.sourceMessageId,
+        undefined,
+        this.relayAnswerEvaluationEnabled(relay),
+      );
+      const sent =
+        delivered === undefined
+          ? await this.sendThreadTextSafe(
+              relay.botId,
+              storedBot.config,
+              relay.replyMessageId,
+              substituteReply,
+              {
+                mention: { openId: mentionUserOpenId },
+                substituteTrigger: relay.substituteTrigger,
+                createThreadOnFirstReply: relay.createThreadOnReply,
+                directChatId: this.relayDirectChatId(relay),
+              },
+            )
+          : delivered;
+      return sent;
+    };
+    let sent: SentLarkThreadMessage | null;
+    if (relay.substituteTaskId && relay.substituteTrigger) {
+      const result = await this.taskReview.complete(
+        relay.substituteTaskId,
+        substituteReply,
+        this.taskReplyContext(relay.substituteTaskId, {
+          sourceChatId: relay.chatId,
+          sourceMessageId: relay.sourceMessageId,
+          targetChatId: relay.chatId,
+          replyMessageId: relay.replyMessageId,
+          direct: !!this.relayDirectChatId(relay),
+          createThread: relay.createThreadOnReply,
+          privateSource: relay.substituteTrigger.source === "private_message",
+          mentionOpenId: mentionUserOpenId,
+          rootMessageId: relay.rootMessageId,
+          userId: relay.userId,
+          title: relay.title,
+        }),
+        this.substituteModeStore.get(relay.substituteTrigger.modeId ?? "")?.sendMode ?? "auto",
+        send,
+      );
+      await this.transport.release(agent.id, relay.sourceMessageId);
+      if (result.held) return false;
+      sent = result.sent ? { ...result.sent, threadId: result.sent.threadId ?? null } : null;
+    } else sent = await send();
     await this.transport.release(agent.id, relay.sourceMessageId);
     const resolvedThreadId = sent?.threadId ?? relay.threadId;
     if (sent && relay.createThreadOnReply && resolvedThreadId) {

@@ -524,7 +524,7 @@ describe("Formal automatic voice expiry", () => {
         expiresAt: initial + 86400_000,
       } as LarkInvocationContext;
       const make = () =>
-        new LarkChannelTransport({
+        LarkChannelTransport.open({
           paseoHome: dir,
           answersPath: path.join(dir, "answers.json"),
           voiceSummariesPath: path.join(dir, "voice.json"),
@@ -544,7 +544,7 @@ describe("Formal automatic voice expiry", () => {
           authorizedOpenId: () => "user",
           onCancelled() {},
         });
-      let bridge = make();
+      let bridge = await make();
       const complete = async () => {
         bridge.register(context, "root", "sender");
         await bridge.handleAgentEvent({
@@ -566,14 +566,14 @@ describe("Formal automatic voice expiry", () => {
         expect(first.binding.expiresAt).toBe(evaluation.policySnapshot.larkVoiceExpiresAt);
         await bridge.close();
         clock.mockReturnValue(initial + 300_000);
-        bridge = make();
+        bridge = await make();
         await complete();
         expect(
           JSON.parse(readFileSync(path.join(dir, "voice.json"), "utf8")).jobs[0].binding,
         ).toEqual(first.binding);
         await bridge.close();
         clock.mockReturnValue(initial + 365 * 86400_000);
-        bridge = make();
+        bridge = await make();
         expect(JSON.parse(readFileSync(path.join(dir, "voice.json"), "utf8")).jobs).toHaveLength(0);
       } finally {
         await bridge.close();

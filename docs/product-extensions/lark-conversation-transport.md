@@ -22,14 +22,21 @@ Agent or permission queue. The callback answers the original `AgentManager` pend
   message, `null` for suppressed/failed delivery, or `undefined` only for an unsupported legacy
   adapter. Only `undefined` may fall back to the channel's legacy send.
 - `discard(agentId, preserveBinding?, sourceMessageId?)` handles policy skips. Pass the captured
-  source message so a delayed skip cannot revoke a replacement's card. Discard cancels its captured
+  source message so a delayed skip cannot revoke a replacement's answer. Discard cancels its captured
   binding before awaiting revocation and removes it only if it still owns the map entry afterward.
   Await source-scoped `release` after completion and `close` during channel stop.
 
 Final routing remains the existing user directive, bot mention routing, substitute disclosure,
 human mention prefix, thread bookkeeping, local substitute relay, and task completion sequence.
-Incomplete routing markers and policy-skip markers never enter streamed content. Private answers
-and AI-filtered processor answers remain buffered until policy acceptance.
+Incomplete routing markers and policy-skip markers never enter published answers. All assistant
+drafts remain local until completion and policy acceptance. Plain answers, mentions and bare links
+use ordinary `text` messages. Markdown headings, lists, styles and links use ordinary `post`
+messages; image references remain links. Long answers split into ordered ordinary messages while
+preserving Unicode, atomic mentions and formatting. Tables retain their cells together in each
+ordinary post row. Code examples keep mention syntax literal. The first receipt registers the existing
+thread routing. Permission, question, evaluation and voice controls keep their interactive cards;
+answer length and Markdown never select a card. Reviewed and substitute answers follow the same
+ordinary-message builder.
 
 ## Recovery
 
@@ -59,7 +66,7 @@ is not the queue head. Providers accepting steer continue the same turn; other p
 the ordinary composer action's replacement behavior. A failed send retains the queued item and
 the previous in-flight reply binding. New and replacement turns must reach provider startup
 acceptance before the item is consumed. Service terminal bookkeeping and state-driven permission
-delivery are staged together with stream delivery until admission commits or rolls back.
+delivery are staged together with final answer delivery until admission commits or rolls back.
 Queue mutations share an absolute 160-second admission deadline starting before serialization,
 covering preparation, history, loading, steer, and startup. Iterator startup is additionally
 limited to 60 seconds or the remaining admission budget. The client RPC allows 180 seconds.
@@ -83,8 +90,10 @@ Receipts in `channels/lark-delivery-receipts.json` contain UUIDs, digests, messa
 status and timestamps, not prompts or credentials. One daemon owns the file. Terminal receipts
 expire after seven days; pending sends and revocations are preserved. Both receipt collections are
 bounded at 5,000. Active streams and invocation bindings are bounded at 512; streaming retains one
-in-flight write and one replaceable snapshot. A final answer exceeding the card limit revokes its
-partial card and uses the existing text splitter.
+in-flight write and one replaceable snapshot for explicit stream consumers. Ordinary channel
+answers use at most 3,000 UTF-16 units per text chunk or 16,000 serialized UTF-8 bytes per post.
+Invocation-local receipts ensure discard and send/delete races revoke only that invocation's
+ordinary messages, including ambiguous sends recovered with the original payload and UUID.
 
 An unknown remote send outcome must not create a fresh delivery UUID. Recovery can resend the
 same UUID to discover the message reference before deleting it. If the original request never
@@ -97,7 +106,8 @@ deletion.
 Focused tests cover callback bot/app/chat/user/message/nonce binding, expiration, single consumption,
 permission follow-ups across repeated group checkpoints, same-invocation attribution, sequence
 ordering, legacy fallback, source recall, cross-chat receipts, retry UUIDs, send/delete races,
-replacement-safe policy skips, stream cleanup, and sensitive SDK logging.
+replacement-safe policy skips, ordinary answer formatting and splitting, explicit stream cleanup,
+and sensitive SDK logging.
 SDK `Client`, `WSClient`, and `EventDispatcher` use isolated loggers with numeric-only summaries and
 a per-client HTTP error sanitizer. The SDK's shared HTTP object is never mutated.
 

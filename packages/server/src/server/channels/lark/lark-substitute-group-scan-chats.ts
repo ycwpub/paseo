@@ -1,4 +1,9 @@
-import type { LarkDirectoryChat, LarkSubstituteMode } from "@getpaseo/protocol/messages";
+import type {
+  LarkDirectoryChat,
+  LarkSubstituteMode,
+  LarkRuleTree,
+} from "@getpaseo/protocol/messages";
+import { getLarkRuleTreeChatIds } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import { larkRuleTreeMayMatchChat } from "./lark-rule-tree.js";
 import { hasGroupSubstituteAudienceAllowlist } from "./lark-substitute-audience-policy.js";
 import {
@@ -19,30 +24,45 @@ function matchesRegex(name: string, pattern: string): boolean {
   }
 }
 
+function selectTreeGroupScanChats(
+  tree: LarkRuleTree | null,
+  appId: string | null | undefined,
+  directoryChats: readonly LarkDirectoryChat[],
+): LarkSubstituteGroupScanChat[] {
+  const selected = new Map<string, LarkSubstituteGroupScanChat>();
+  const pending = tree ? [tree] : [];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.type !== "leaf") {
+      pending.push(...node.children);
+      continue;
+    }
+    if (node.scope !== "conversation") continue;
+    const candidates =
+      node.rule.type === "group"
+        ? [{ chatId: node.rule.chatId, name: node.rule.name }]
+        : (getLarkRuleTreeChatIds(node) ?? []).map((chatId) => ({ chatId, name: null }));
+    for (const chat of candidates) {
+      if (!larkRuleTreeMayMatchChat(tree, chat)) continue;
+      selected.set(chat.chatId, chat);
+    }
+  }
+  for (const chat of directoryChats) {
+    if (chat.appId === appId && larkRuleTreeMayMatchChat(tree, chat))
+      selected.set(chat.chatId, { chatId: chat.chatId, name: chat.name });
+  }
+  return [...selected.values()];
+}
+
 export function selectLarkSubstituteGroupScanChats(
   mode: LarkSubstituteMode,
   appId: string | null | undefined,
   directoryChats: readonly LarkDirectoryChat[],
 ): LarkSubstituteGroupScanChat[] {
   if (!hasGroupSubstituteAudienceAllowlist(mode)) return [];
+  if (mode.audienceAllowTree !== undefined)
+    return selectTreeGroupScanChats(mode.audienceAllowTree, appId, directoryChats);
   const selected = new Map<string, LarkSubstituteGroupScanChat>();
-  if (mode.audienceAllowTree !== undefined) {
-    const tree = mode.audienceAllowTree;
-    const pending = tree ? [tree] : [];
-    while (pending.length) {
-      const node = pending.pop()!;
-      if (node.type !== "leaf") pending.push(...node.children);
-      else if (node.scope === "conversation" && node.rule.type === "group") {
-        const chat = { chatId: node.rule.chatId, name: node.rule.name };
-        if (larkRuleTreeMayMatchChat(tree, chat)) selected.set(chat.chatId, chat);
-      }
-    }
-    for (const chat of directoryChats) {
-      if (chat.appId === appId && larkRuleTreeMayMatchChat(tree, chat))
-        selected.set(chat.chatId, { chatId: chat.chatId, name: chat.name });
-    }
-    return [...selected.values()];
-  }
   const groups = getLarkSubstituteRuleLists(mode).audienceAllowRuleGroups;
   const rules = getLarkSubstituteConversationRules(groups);
   for (const rule of rules) {

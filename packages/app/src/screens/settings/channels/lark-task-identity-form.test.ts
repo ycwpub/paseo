@@ -34,9 +34,19 @@ describe("task identity form", () => {
       provider: "codex",
       listenChats: [],
     });
-    expect(switchTaskReadIdentity(switched, bot)).toMatchObject({
-      audienceAllowTree: tree,
-      listenChats: ["oc-old"],
+    const restored = switchTaskReadIdentity(switched, bot);
+    expect(restored).toMatchObject({
+      audienceAllowTree: {
+        type: "and",
+        children: [
+          tree,
+          {
+            scope: "conversation",
+            rule: { type: "python", script: 'result = value in ["oc-old"]' },
+          },
+        ],
+      },
+      listenChats: [],
     });
   });
   it("preserves an independently selected sender when the reader changes", () => {

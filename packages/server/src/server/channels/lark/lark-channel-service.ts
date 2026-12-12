@@ -1,4 +1,6 @@
 import path from "node:path";
+import { getLarkAudienceRuleTree } from "@getpaseo/protocol/channel/lark/rule-tree";
+import { getLarkRuleTreeChatIds } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
 import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
 import { LarkUserIdentityService } from "./user-session/service.js";
@@ -2187,8 +2189,10 @@ export class LarkChannelService {
   }
 
   private isIdentityListening(config: TaskIdentityConfig, chatId: string): boolean {
-    const chats = taskAuthorityConfig(config).listenChats;
-    return !chats?.length || chats.includes(chatId);
+    const chats = getLarkRuleTreeChatIds(
+      getLarkAudienceRuleTree(taskAuthorityConfig(config), "allow"),
+    );
+    return chats === null || chats.includes(chatId);
   }
 
   private excludesPersonalTaskEvent(
@@ -2384,12 +2388,7 @@ export class LarkChannelService {
     source: "listener" | "scan",
   ): Promise<boolean> {
     mode = taskAuthorityConfig(mode);
-    if (
-      !mode.enabled ||
-      !this.isIdentityListening(mode, event.chatId) ||
-      (mode.triggerPrefix && !event.text.trim().startsWith(mode.triggerPrefix))
-    )
-      return false;
+    if (!mode.enabled) return false;
     const identity = this.captureTaskIdentity(mode);
     const read = identity.read;
     const account =
@@ -4649,8 +4648,6 @@ export class LarkChannelService {
         (processor) =>
           larkTaskIdentityKey(resolveLarkTaskIdentities(processor).read) ===
             larkTaskIdentityKey(readIdentity) &&
-          (!processor.listenChats?.length || processor.listenChats.includes(event.chatId)) &&
-          (!processor.triggerPrefix || event.text.trim().startsWith(processor.triggerPrefix)) &&
           (!processorId || processor.id === processorId) &&
           processor.enabled &&
           (source === "listener" ? processor.realtime.enabled : processor.scan.enabled),

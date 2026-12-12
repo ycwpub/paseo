@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -24,6 +24,34 @@ const processorInput = {
 };
 
 describe("Lark group message processor stores", () => {
+  test("loads old fields into editable trees and persists removal across restart", async () => {
+    const home = createHome();
+    try {
+      const store = await LarkGroupMessageProcessorStore.open(home);
+      const created = await store.create(processorInput, "2026-12-12T00:00:00.000Z");
+      const file = path.join(home, "channels", "lark-group-processors.json");
+      const payload = JSON.parse(readFileSync(file, "utf8"));
+      payload.processors[0].listenChats = ["oc-group"];
+      payload.processors[0].triggerPrefix = "/work";
+      writeFileSync(file, JSON.stringify(payload));
+      const loaded = (await LarkGroupMessageProcessorStore.open(home)).get(created.id)!;
+      expect(loaded.listenChats).toEqual([]);
+      expect(loaded.triggerPrefix).toBe("");
+      expect(JSON.stringify(loaded.audienceAllowTree)).toContain("result = value in");
+      expect(JSON.stringify(loaded.messageAllowTree)).toContain("startswith");
+      expect((await LarkGroupMessageProcessorStore.open(home)).get(created.id)).toEqual(loaded);
+      const updated = await store.update(
+        created.id,
+        { ...loaded, audienceAllowTree: null, messageAllowTree: null },
+        "2026-12-12T01:00:00.000Z",
+      );
+      expect(updated?.audienceAllowTree).toBeNull();
+      expect(updated?.messageAllowTree).toBeNull();
+      expect((await LarkGroupMessageProcessorStore.open(home)).get(created.id)).toEqual(updated);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
   test("keeps each processor in place across toggles, edits and restart", async () => {
     const home = createHome();
     const store = await LarkGroupMessageProcessorStore.open(home);

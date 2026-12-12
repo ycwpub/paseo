@@ -92,7 +92,12 @@ it("migrates personal configurations once with stable IDs and review, leaving la
     expect(store.get("old")).toMatchObject({
       botId: "",
       readIdentity: { type: "user", accountId: "account" },
-      triggerPrefix: "/ai",
+      triggerPrefix: "",
+      messageAllowTree: {
+        type: "leaf",
+        scope: "message",
+        rule: { type: "python", script: 'result = message_text.strip().startswith("/ai")' },
+      },
       sendMode: "review",
       delaySeconds: 0,
       messageContext: {

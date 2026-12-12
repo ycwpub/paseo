@@ -12,8 +12,13 @@ import { LarkUnifiedSubstituteEditor } from "./lark-unified-substitute-editor";
 import { LarkGroupMessageProcessorEditor } from "./lark-group-message-processor-editor";
 import { useLarkTaskDirectory } from "./use-lark-task-directory";
 import { taskFormIdentities } from "./lark-task-identity-form";
-import { createSubstituteModeFormState } from "./lark-substitute-mode-form-model";
-import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
+import {
+  buildSubstituteModeInput,
+  createSubstituteModeFormState,
+} from "./lark-substitute-mode-form-model";
+import { LarkRuleTreeEditor } from "./lark-rule-tree-editor";
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
+import type { LarkChannelBotStatus, LarkRuleTree } from "@getpaseo/protocol/messages";
 import { LarkUserAccountSchema } from "@getpaseo/protocol/channel/lark/user-identity";
 import type {
   LarkTaskIdentityDelivery,
@@ -161,11 +166,77 @@ function mount(children: React.ReactNode) {
     ),
   );
 }
+function TriggerTreeHarness() {
+  const [form, setForm] = useState(() =>
+    migrateLarkTriggerRules({
+      ...createSubstituteModeFormState(null, bots),
+      name: "工作替身",
+      botId: "bot-a",
+      provider: "codex",
+      model: "gpt",
+      cwd: "/tmp",
+      listenChats: ["oc-group"],
+      triggerPrefix: "/ai",
+      audienceAllowTree: {
+        id: "all",
+        type: "leaf" as const,
+        scope: "conversation" as const,
+        rule: { id: "all", type: "all" as const },
+      },
+    }),
+  );
+  const [saved, setSaved] = useState("");
+  const updateMessageTree = useCallback(
+    (messageAllowTree: LarkRuleTree | null) => setForm({ ...form, messageAllowTree }),
+    [form],
+  );
+  const save = useCallback(
+    () => setSaved(JSON.stringify(buildSubstituteModeInput({ form, selectedBot: bots[0]! }))),
+    [form],
+  );
+  return (
+    <>
+      <LarkTaskIdentityFields form={form} bots={bots} accounts={accounts} onChange={setForm} />
+      <LarkRuleTreeEditor
+        label="消息白名单"
+        hint="正文条件"
+        stage="message"
+        tree={form.messageAllowTree ?? null}
+        onChange={updateMessageTree}
+      />
+      <button type="button" onClick={save}>
+        保存条件
+      </button>
+      <div data-testid="saved-rules">{saved}</div>
+    </>
+  );
+}
+
+test("migrated prefix is edited and saved through the message whitelist", async () => {
+  mount(<TriggerTreeHarness />);
+  const script = page.getByRole("textbox").first();
+  await expect.element(script).toHaveValue('result = message_text.strip().startswith("/ai")');
+  await script.fill('result = "工作" in message_text');
+  await page.getByRole("button", { name: "保存条件" }).click();
+  const saved = page.getByTestId("saved-rules");
+  await expect.element(saved).toHaveTextContent('"triggerPrefix":""');
+  await expect.element(saved).toHaveTextContent('"listenChats":[]');
+  await expect.element(saved).toHaveTextContent("oc-group");
+  await expect.element(saved).toHaveTextContent("工作");
+  await expect.element(saved).not.toHaveTextContent("startswith");
+});
+
 function IdentityHarness() {
   const [form, setForm] = useState(() => ({
     ...createSubstituteModeFormState(null, bots),
     name: "保留业务配置",
     listenChats: ["oc-group"],
+    audienceAllowTree: {
+      id: "all",
+      type: "leaf" as const,
+      scope: "conversation" as const,
+      rule: { id: "all", type: "all" as const },
+    },
   }));
   const identity = taskFormIdentities(form).read;
   const directory = useLarkTaskDirectory({
@@ -184,6 +255,7 @@ function IdentityHarness() {
     <>
       <LarkTaskIdentityFields form={form} bots={bots} accounts={accounts} onChange={setForm} />
       <div data-testid="business-name">{form.name}</div>
+      <div data-testid="audience-tree">{JSON.stringify(form.audienceAllowTree)}</div>
       <div data-testid="chat-names">
         {directory.directory?.chats.map((chat) => chat.name).join(",")}
       </div>
@@ -211,9 +283,13 @@ test("reader switch restores bot chat IDs and uses only personal chat directory"
   });
   await page.getByRole("button", { name: "读取身份" }).click();
   await page.getByText("机器人 · 结算机器人", { exact: true }).click();
+  await expect.element(page.getByTestId("audience-tree")).toHaveTextContent("oc-group");
   await expect
     .element(page.getByRole("textbox", { name: "监听会话 ID（可选）" }))
-    .toHaveValue("oc-group");
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("textbox", { name: "触发前缀（可选）" }))
+    .not.toBeInTheDocument();
 });
 test("independent sender exposes explicit mapping and review controls", async () => {
   mount(<IdentityHarness />);
@@ -254,6 +330,12 @@ test("capable substitute editor keeps full business fields after choosing person
   await expect.element(page.getByText("群聊获取后文消息数", { exact: true })).toBeVisible();
   await expect.element(page.getByText("用户/群白名单", { exact: true })).toBeVisible();
   await expect.element(page.getByRole("button", { name: "模型提供方" })).toBeVisible();
+  await expect
+    .element(page.getByRole("textbox", { name: "监听会话 ID（可选）" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("textbox", { name: "触发前缀（可选）" }))
+    .not.toBeInTheDocument();
   await expect.element(page.getByTestId("bot-oauth")).not.toBeInTheDocument();
 });
 test("personal group processor retains AI and Bash modes plus scan and retention fields", async () => {
@@ -271,6 +353,12 @@ test("personal group processor retains AI and Bash modes plus scan and retention
   await page.getByText("用户 · 张同学", { exact: true }).click();
   await expect.element(page.getByText("定时扫描", { exact: true })).toBeVisible();
   await expect.element(page.getByText("前文消息数量", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("textbox", { name: "监听会话 ID（可选）" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("textbox", { name: "触发前缀（可选）" }))
+    .not.toBeInTheDocument();
   await page.getByRole("button", { name: "处理类型" }).click();
   await page.getByText("Bash处理", { exact: true }).click();
   await expect.element(page.getByText("Bash 脚本", { exact: true })).toBeVisible();

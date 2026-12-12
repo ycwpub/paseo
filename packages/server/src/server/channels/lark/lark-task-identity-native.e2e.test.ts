@@ -85,6 +85,7 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
         target,
         allowlist: [{ id: "all", type: "all" }],
         listenChats: ["10"],
+        triggerPrefix: "/ai",
         messageContext: {
           privatePreviousMessageCount: 0,
           groupPreviousMessageCount: 0,
@@ -94,13 +95,17 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     );
     expect(created.error).toBeNull();
     const mode = created.mode!;
+    expect(mode.listenChats).toEqual([]);
+    expect(mode.triggerPrefix).toBe("");
+    expect(JSON.stringify(mode.audienceAllowTree)).toContain("10");
+    expect(JSON.stringify(mode.messageAllowTree)).toContain("startswith");
     const message = (id: string, chatId: string, chatType = 1) => ({
       messageId: id,
       chatId,
       fromId: "2",
       type: 4,
       chatType,
-      content: "question without forced prefix",
+      content: "  /ai question from whitelist  ",
       createTime: Date.now(),
       position: Number(id),
       cid: "",
@@ -111,6 +116,9 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
       threadId: "",
       raw: {},
     });
+    await handlers.onMessage({ ...message("9", "10"), content: "question missing prefix" });
+    await handlers.onMessage(message("8", "99"));
+    expect(channel.listSubstituteTasks(mode.id)).toEqual([]);
     await handlers.onMessage(message("11", "10"));
     await vi.waitFor(
       () =>

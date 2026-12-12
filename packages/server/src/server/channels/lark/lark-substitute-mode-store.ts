@@ -17,6 +17,7 @@ import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-fi
 import type { StoredLarkChannelBot } from "./lark-channel-store.js";
 import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
 import type { LarkRuleTree } from "@getpaseo/protocol/channel/lark/rule-tree";
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 
 const LARK_SUBSTITUTE_MODE_STORE_VERSION = 4;
 const LarkSubstituteModeStorePayloadSchema = z.object({
@@ -73,7 +74,9 @@ function migrateStoredMode(value: unknown, storedVersion: number): LarkSubstitut
               : mode.delaySeconds,
         }
       : {};
-  return LarkSubstituteModeSchema.parse({ ...mode, ...legacyDefaults, activeTimeRanges });
+  return migrateLarkTriggerRules(
+    LarkSubstituteModeSchema.parse({ ...mode, ...legacyDefaults, activeTimeRanges }),
+  );
 }
 
 function legacyModeName(bot: StoredLarkChannelBot): string {
@@ -85,6 +88,13 @@ function personalScopeType(scope: LarkUserMode["listenScope"]): "private" | "all
   if (scope === "private") return "private";
   if (scope === "group") return "all_groups";
   return "all";
+}
+
+function personalAudienceTree(legacy: LarkUserMode, scope: LarkRuleTree): LarkRuleTree | null {
+  if (legacy.audienceAllowTree === null) return null;
+  return legacy.audienceAllowTree
+    ? { id: "personal-scope-and-rules", type: "and", children: [scope, legacy.audienceAllowTree] }
+    : scope;
 }
 
 export class LarkSubstituteModeStore {
@@ -154,41 +164,37 @@ export class LarkSubstituteModeStore {
               type: personalScopeType(legacy.listenScope),
             },
           };
-          const audienceAllowTree: LarkRuleTree = legacy.audienceAllowTree
-            ? {
-                id: "personal-scope-and-rules",
-                type: "and",
-                children: [scope, legacy.audienceAllowTree],
-              }
-            : scope;
+          const audienceAllowTree = personalAudienceTree(legacy, scope);
           modes.push(
-            LarkSubstituteModeSchema.parse({
-              ...legacy,
-              botId: "",
-              readIdentity: identity,
-              replyIdentity: identity,
-              audienceAllowTree,
-              identityBindings: [
-                {
-                  identity,
-                  audienceAllowTree,
-                  audienceDenyTree: legacy.audienceDenyTree,
-                  messageAllowTree: legacy.messageAllowTree,
-                  messageDenyTree: legacy.messageDenyTree,
-                  listenChats: legacy.listenChats,
+            migrateLarkTriggerRules(
+              LarkSubstituteModeSchema.parse({
+                ...legacy,
+                botId: "",
+                readIdentity: identity,
+                replyIdentity: identity,
+                audienceAllowTree,
+                identityBindings: [
+                  {
+                    identity,
+                    audienceAllowTree,
+                    audienceDenyTree: legacy.audienceDenyTree,
+                    messageAllowTree: legacy.messageAllowTree,
+                    messageDenyTree: legacy.messageDenyTree,
+                    listenChats: legacy.listenChats,
+                  },
+                ],
+                disclosure: {
+                  enabled: !!legacy.replySignature.trim(),
+                  prompt: legacy.replySignature,
                 },
-              ],
-              disclosure: {
-                enabled: !!legacy.replySignature.trim(),
-                prompt: legacy.replySignature,
-              },
-              delaySeconds: 0,
-              messageContext: {
-                privatePreviousMessageCount: legacy.contextMessages,
-                groupPreviousMessageCount: legacy.contextMessages,
-                groupFollowingMessageCount: 0,
-              },
-            }),
+                delaySeconds: 0,
+                messageContext: {
+                  privatePreviousMessageCount: legacy.contextMessages,
+                  groupPreviousMessageCount: legacy.contextMessages,
+                  groupFollowingMessageCount: 0,
+                },
+              }),
+            ),
           );
         }
         migrated.add(legacy.id);
@@ -202,13 +208,15 @@ export class LarkSubstituteModeStore {
     return await this.operations.run(async () => {
       this.ensureLoaded();
       const parsed = LarkSubstituteModeCreateInputSchema.parse(input);
-      const mode = LarkSubstituteModeSchema.parse({
-        ...parsed,
-        voiceMessageEnabled: parsed.voiceMessageEnabled === true,
-        id: randomUUID(),
-        createdAt: now,
-        updatedAt: now,
-      });
+      const mode = migrateLarkTriggerRules(
+        LarkSubstituteModeSchema.parse({
+          ...parsed,
+          voiceMessageEnabled: parsed.voiceMessageEnabled === true,
+          id: randomUUID(),
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
       await this.persist({ ...this.payload, modes: [...this.payload.modes, mode] });
       return cloneMode(mode);
     });
@@ -225,12 +233,14 @@ export class LarkSubstituteModeStore {
       const index = this.payload.modes.findIndex((entry) => entry.id === id);
       if (index < 0) return null;
       const current = this.payload.modes[index]!;
-      const updated = LarkSubstituteModeSchema.parse({
-        ...parsed,
-        id,
-        createdAt: current.createdAt,
-        updatedAt: now,
-      });
+      const updated = migrateLarkTriggerRules(
+        LarkSubstituteModeSchema.parse({
+          ...parsed,
+          id,
+          createdAt: current.createdAt,
+          updatedAt: now,
+        }),
+      );
       const modes = [...this.payload.modes];
       modes[index] = updated;
       await this.persist({ ...this.payload, modes });
@@ -330,7 +340,10 @@ export class LarkSubstituteModeStore {
         modes: stored.modes.map((mode) => migrateStoredMode(mode, stored.version)),
       });
       this.payload = migrated;
-      if (stored.version !== LARK_SUBSTITUTE_MODE_STORE_VERSION) {
+      if (
+        stored.version !== LARK_SUBSTITUTE_MODE_STORE_VERSION ||
+        JSON.stringify(stored.modes) !== JSON.stringify(migrated.modes)
+      ) {
         await this.persist(migrated);
       }
     }

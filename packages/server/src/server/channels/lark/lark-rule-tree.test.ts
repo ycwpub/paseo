@@ -2,6 +2,64 @@ import { expect, test, vi } from "vitest";
 import type { LarkRuleTree } from "@getpaseo/protocol/messages";
 import { evaluateLarkRuleTree, evaluateLarkRuleTreePolicy } from "./lark-rule-tree.js";
 import { evaluateLarkPythonMessagePredicate } from "./lark-python-message-predicate.js";
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
+import {
+  getLarkAudienceRuleTree,
+  getLarkMessageRuleTree,
+} from "@getpaseo/protocol/channel/lark/rule-tree";
+
+test.each(["group", "p2p"] as const)(
+  "migrated ID and prefix predicates preserve %s eligibility with real Python",
+  async (chatType) => {
+    const config = migrateLarkTriggerRules({
+      listenChats: ["100"],
+      triggerPrefix: "/ai",
+      audienceAllowTree: {
+        id: "all",
+        type: "leaf" as const,
+        scope: "conversation" as const,
+        rule: { id: "all", type: "all" as const },
+      },
+      messageAllowTree: {
+        id: "contains",
+        type: "leaf" as const,
+        scope: "message" as const,
+        rule: { id: "work", type: "contains" as const, value: "工作" },
+      },
+      messageDenyTree: {
+        id: "deny",
+        type: "leaf" as const,
+        scope: "message" as const,
+        rule: { id: "deny", type: "contains" as const, value: "忽略" },
+      },
+    });
+    for (const [chatId, text, accepted] of [
+      ["100", "  /ai 工作  ", true],
+      ["200", "/ai 工作", false],
+      ["100", "工作 /ai", false],
+      ["100", "/ai 生活", false],
+      ["100", "/ai 工作 忽略", false],
+    ] as const) {
+      const context = {
+        event: { ...event, chatId, chatType, text },
+        pythonOptions: { timeoutMs: 3000 },
+      };
+      const audience = await evaluateLarkRuleTreePolicy(
+        getLarkAudienceRuleTree(config, "allow"),
+        getLarkAudienceRuleTree(config, "deny"),
+        context,
+        true,
+      );
+      const message = await evaluateLarkRuleTreePolicy(
+        getLarkMessageRuleTree(config, "allow"),
+        getLarkMessageRuleTree(config, "deny"),
+        context,
+        false,
+      );
+      expect(audience.proceed && message.proceed).toBe(accepted);
+    }
+  },
+);
 
 const ai = (id: string): LarkRuleTree => ({
   id,

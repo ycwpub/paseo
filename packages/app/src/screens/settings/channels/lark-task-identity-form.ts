@@ -1,4 +1,5 @@
 import type { LarkRuleTree } from "@getpaseo/protocol/messages";
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import { resolveLarkRuleFormTrees, type LarkRuleFormFields } from "./lark-rule-tree-form-model";
 import {
   LarkTaskIdentitySchema,
@@ -57,6 +58,7 @@ export function switchTaskReadIdentity<T extends IdentityForm>(
   form: T,
   next: LarkTaskIdentity,
 ): T & IdentityForm {
+  form = migrateLarkTriggerRules(form);
   const current = taskFormIdentities(form);
   const oldKey = larkTaskIdentityKey(current.read);
   const nextKey = larkTaskIdentityKey(next);

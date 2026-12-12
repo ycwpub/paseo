@@ -1,3 +1,4 @@
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
@@ -124,6 +125,7 @@ export function createSubstituteModeFormState(
   mode: LarkSubstituteMode | null | undefined,
   bots: LarkChannelBotStatus[],
 ): LarkSubstituteModeFormState {
+  if (mode) mode = migrateLarkTriggerRules(mode);
   const initialBot = bots.find((bot) => bot.id === mode?.botId) ?? bots[0] ?? null;
   const initialTarget = getInitialTarget(mode, initialBot);
   if (!mode) {
@@ -426,7 +428,8 @@ export function buildSubstituteModeInput(input: {
   supportsVoiceMessageToggle?: boolean;
   supportsTaskIdentities?: boolean;
 }): LarkSubstituteModeCreateInput {
-  const { form, selectedBot, mode } = input;
+  const { selectedBot, mode } = input;
+  const form = migrateLarkTriggerRules(input.form);
   validateRequiredFields(form, selectedBot);
   if (input.supportsVoiceMessageToggle === false && form.voiceMessageEnabled)
     throw new Error("请更新宿主后再启用自动语音消息");

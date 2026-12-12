@@ -188,11 +188,6 @@ export function LarkTaskIdentityFields<T extends IdentityForm>({
     },
     [form, onChange],
   );
-  const updateListenChats = useCallback(
-    (value: string) => setField("listenChats", value.split(/\s+/u).filter(Boolean)),
-    [setField],
-  );
-  const updatePrefix = useCallback((value: string) => setField("triggerPrefix", value), [setField]);
   const updateReplyMode = useCallback(
     (value: "direct" | "quote" | "thread") => setField("replyMode", value),
     [setField],
@@ -243,7 +238,7 @@ export function LarkTaskIdentityFields<T extends IdentityForm>({
         );
       })}
       <Text style={settingsStyles.rowHint}>
-        身份切换对新任务生效。名单和监听会话按读取账号保存；已有任务保留创建时的身份。个人账号的目录使用数字
+        身份切换对新任务生效。名单按读取账号保存；已有任务保留创建时的身份。个人账号的目录使用数字
         ID。
       </Text>
       {reply.type === "user" ? (
@@ -251,26 +246,6 @@ export function LarkTaskIdentityFields<T extends IdentityForm>({
           用户身份按个人账号协议发送；不支持机器人 CardKit 评价按钮。可选先审核后发送。
         </Text>
       ) : null}
-      <Field
-        label="监听会话 ID（可选）"
-        hint="每行一个读取身份下的会话 ID；留空按名单和该身份的可见会话处理。"
-      >
-        <FormTextInput
-          accessibilityLabel="监听会话 ID（可选）"
-          multiline
-          editable={!disabled}
-          value={(form.listenChats ?? []).join("\n")}
-          onChangeText={updateListenChats}
-        />
-      </Field>
-      <Field label="触发前缀（可选）" hint="留空不要求前缀，仍需满足名单、时间和其他触发条件。">
-        <FormTextInput
-          accessibilityLabel="触发前缀（可选）"
-          editable={!disabled}
-          value={form.triggerPrefix ?? ""}
-          onChangeText={updatePrefix}
-        />
-      </Field>
       <SelectField
         label="回答方式"
         value={replyMode}

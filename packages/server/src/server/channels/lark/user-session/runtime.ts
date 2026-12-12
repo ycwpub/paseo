@@ -1,10 +1,19 @@
 import { createHash } from "node:crypto";
-import type { LarkUserMode, LarkUserTask } from "@getpaseo/protocol/channel/lark/user-identity";
+import type {
+  LarkUserMode,
+  LarkUserTask,
+  LarkUserIdentityAction,
+} from "@getpaseo/protocol/channel/lark/user-identity";
 import { LarkUserMessageSchema } from "@getpaseo/protocol/channel/lark/user-identity";
 import type { NormalizedLarkMessageEvent } from "../lark-message-format.js";
 import { evaluateLarkRuleTreePolicy } from "../lark-rule-tree.js";
 import { isLarkMessageActiveTime } from "../lark-message-rule-matcher.js";
-import { LarkProtocolClient, type LarkProtocolClientLike } from "./protocol/client.js";
+import {
+  LarkProtocolClient,
+  type LarkProtocolClientLike,
+  type LarkChatDirectoryOptions,
+} from "./protocol/client.js";
+import { LarkChatDirectory } from "./chat-directory.js";
 import type { LarkIncomingMessage } from "./protocol/proto.js";
 import { LarkUserStore } from "./store.js";
 import { resolvePersonalReplyTarget } from "./reply-target.js";
@@ -54,6 +63,7 @@ export class LarkUserRuntime {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly agents = new Map<string, string>();
   private readonly background = new Set<Promise<unknown>>();
+  private readonly directory = new LarkChatDirectory();
   constructor(
     private readonly options: {
       store: LarkUserStore;
@@ -84,6 +94,7 @@ export class LarkUserRuntime {
   }
   async stop() {
     this.running = false;
+    this.directory.stop();
     clearInterval(this.timer);
     const connections = [...this.connections.values()];
     this.connections.clear();
@@ -94,6 +105,7 @@ export class LarkUserRuntime {
     for (const [id, c] of this.connections) {
       const account = this.store.account(id);
       if (!account || account.version !== c.version || !this.store.credentials(id)) {
+        this.directory.cancel(id);
         this.connections.delete(id);
         await c.client.stop();
       }
@@ -117,6 +129,7 @@ export class LarkUserRuntime {
           ),
         onStatus: (status) => {
           if (this.connections.get(account.id) !== connection) return;
+          if (status.state === "expired") this.directory.cancel(account.id);
           let error: string | null = null;
           if (status.error)
             error =
@@ -164,7 +177,10 @@ export class LarkUserRuntime {
     })();
     return connection.syncing;
   }
-  async chats(accountId: string, range: { startTime?: string; endTime?: string } = {}) {
+  async chats(
+    accountId: string,
+    range: Omit<Extract<LarkUserIdentityAction, { op: "chats" }>, "op" | "accountId"> = {},
+  ) {
     const start = range.startTime ? Date.parse(range.startTime) : -Infinity;
     const end = range.endTime ? Date.parse(range.endTime) : Infinity;
     if (Number.isNaN(start) || Number.isNaN(end) || start > end)
@@ -172,7 +188,25 @@ export class LarkUserRuntime {
     const connection = this.connections.get(accountId);
     if (!connection) throw new LarkUserError("请先登录并连接该个人账号。");
     if (!connection.client.listChats) throw new LarkUserError("当前连接不支持读取个人会话列表。");
-    const chats = await connection.client.listChats(range);
+    const queryRange = { startTime: range.startTime, endTime: range.endTime };
+    if (range.queryId)
+      return this.directory.read(accountId, range.queryId, queryRange, range.cancel);
+    if (range.cancel) throw new LarkUserError("取消会话读取需要指定查询 ID。");
+    if (range.background)
+      return this.directory.start(accountId, queryRange, (options) =>
+        this.readChats(connection, queryRange, options),
+      );
+    return this.readChats(connection, queryRange);
+  }
+
+  private async readChats(
+    connection: Connection,
+    range: { startTime?: string; endTime?: string },
+    options?: LarkChatDirectoryOptions,
+  ) {
+    const chats = await connection.client.listChats!(range, options);
+    const start = range.startTime ? Date.parse(range.startTime) : -Infinity;
+    const end = range.endTime ? Date.parse(range.endTime) : Infinity;
     const hasRange = !!(range.startTime || range.endTime);
     const knownTime = (time: number) => Number.isFinite(time) && time > 0;
     return {

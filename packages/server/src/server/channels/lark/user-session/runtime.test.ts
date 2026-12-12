@@ -176,6 +176,32 @@ async function setup(
     receive: (m: LarkIncomingMessage) => handlers.onMessage(m),
   };
 }
+it("returns background directory progress immediately and cancels its HTTP work", async () => {
+  const s = await setup();
+  let signal!: AbortSignal;
+  s.client.listChats = async (_range, options) => {
+    signal = options!.signal!;
+    options!.onProgress!({ stage: "feed", pages: 1, discovered: 100, processed: 1, total: 0 });
+    return new Promise((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+    );
+  };
+  const pending = await s.runtime.chats(s.account.id, { background: true });
+  expect(pending.chatQuery).toMatchObject({
+    complete: false,
+    progress: { stage: "feed", pages: 1, discovered: 100 },
+  });
+  expect(pending.chats).toBeUndefined();
+  const queryId = pending.chatQuery.queryId;
+  expect(typeof queryId).toBe("string");
+  const cancelled = await s.runtime.chats(s.account.id, {
+    background: true,
+    queryId,
+    cancel: true,
+  });
+  expect(cancelled.chatQuery).toMatchObject({ complete: false, progress: { stage: "cancelled" } });
+  expect(signal.aborted).toBe(true);
+});
 it("deduplicates realtime/backfill, ignores self echoes and sends an edited reviewed draft once", async () => {
   const s = await setup();
   await s.receive(message("11"));

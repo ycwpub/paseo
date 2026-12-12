@@ -753,6 +753,7 @@ test("sends explicit local time bounds and distinguishes an empty result from lo
   expect(state.client.manageLarkUserIdentity).toHaveBeenCalledWith({
     op: "chats",
     accountId: "personal",
+    background: true,
     startTime: new Date("2026-12-10T09:00").toISOString(),
     endTime: new Date("2026-12-11T18:00").toISOString(),
   });
@@ -762,6 +763,174 @@ test("sends explicit local time bounds and distinguishes an empty result from lo
   await expect
     .element(page.getByText("另有 1 个会话缺少活跃时间，未计入时间范围结果。", { exact: true }))
     .toBeVisible();
+});
+test("shows page progress and cancels the matching background query", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => ({
+    accounts: [],
+    modes: [],
+    error: null,
+    chatQuery: {
+      complete: false,
+      missingTimeCount: 0,
+      queryId: "query-1",
+      progress: {
+        stage: action.cancel ? "cancelled" : "feed",
+        pages: 147,
+        discovered: 13128,
+        processed: 147,
+        total: 0,
+      },
+    },
+  }));
+  mountDirectory();
+  await page.getByRole("button", { name: "读取会话", exact: true }).click();
+  await expect
+    .element(page.getByText("正在读取目录：147 页，已发现 13128 个会话。", { exact: true }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "取消读取", exact: true }).click();
+  expect(state.client.manageLarkUserIdentity).toHaveBeenCalledWith(
+    expect.objectContaining({
+      op: "chats",
+      accountId: "personal",
+      queryId: "query-1",
+      cancel: true,
+    }),
+  );
+  await expect.element(page.getByRole("button", { name: "读取会话", exact: true })).toBeEnabled();
+  await expect.element(page.getByText("已取消本次读取。", { exact: true })).toBeVisible();
+  await page.screenshot({ path: "/Users/bytedance/paseo/lark-directory-cancelled-20261212.png" });
+});
+test("polls a background directory until the complete result arrives", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => ({
+    accounts: [],
+    modes: [],
+    error: null,
+    chats: action.queryId
+      ? [{ id: "10", name: "查询完成", type: "group", memberCount: 2 }]
+      : undefined,
+    chatQuery: {
+      complete: !!action.queryId,
+      missingTimeCount: 0,
+      queryId: "query-1",
+      progress: {
+        stage: action.queryId ? "complete" : "details",
+        pages: 147,
+        discovered: 13128,
+        processed: 100,
+        total: 13128,
+      },
+    },
+  }));
+  mountDirectory();
+  await page.getByRole("button", { name: "读取会话", exact: true }).click();
+  await expect
+    .element(page.getByText("正在读取会话详情：100 / 13128。", { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("查询完成", { exact: true })).toBeVisible();
+  expect(state.client.manageLarkUserIdentity).toHaveBeenCalledTimes(2);
+});
+test("cancels a late-created query after the user stops waiting for its initial response", async () => {
+  let finish!: (value: object) => void;
+  state.client.manageLarkUserIdentity.mockImplementation((action) =>
+    action.cancel
+      ? Promise.resolve({ accounts: [], modes: [], error: null })
+      : new Promise((resolve) => {
+          finish = resolve;
+        }),
+  );
+  mountDirectory();
+  await page.getByRole("button", { name: "读取会话", exact: true }).click();
+  await page.getByRole("button", { name: "取消读取", exact: true }).click();
+  finish({
+    accounts: [],
+    modes: [],
+    error: null,
+    chatQuery: { complete: false, queryId: "late", missingTimeCount: 0 },
+  });
+  await expect.poll(() => state.client.manageLarkUserIdentity.mock.calls.length).toBe(2);
+  expect(state.client.manageLarkUserIdentity).toHaveBeenLastCalledWith(
+    expect.objectContaining({ queryId: "late", cancel: true }),
+  );
+  await expect.element(page.getByRole("button", { name: "读取会话", exact: true })).toBeEnabled();
+});
+test("stops loading with a visible error when the host disconnects", async () => {
+  let finish!: (value: object) => void;
+  state.client.manageLarkUserIdentity.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  function ConnectionFlow() {
+    const [connected, setConnected] = useState(true);
+    const disconnect = useCallback(() => setConnected(false), []);
+    return (
+      <>
+        <button type="button" onClick={disconnect}>
+          断开主机
+        </button>
+        <LarkUserChatDirectory
+          accountId="personal"
+          accountName="本人"
+          connected={connected}
+          request={state.client.manageLarkUserIdentity}
+          onLoaded={noop}
+          onBack={noop}
+        />
+      </>
+    );
+  }
+  mount(<ConnectionFlow />);
+  await page.getByRole("button", { name: "读取会话", exact: true }).click();
+  await page.getByRole("button", { name: "断开主机", exact: true }).click();
+  try {
+    await expect
+      .element(page.getByText("主机连接已变化，读取已停止，请重新连接后重试。", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "取消读取", exact: true }))
+      .not.toBeInTheDocument();
+  } finally {
+    finish({
+      accounts: [],
+      modes: [],
+      error: null,
+      chats: [],
+      chatQuery: { complete: true, missingTimeCount: 0 },
+    });
+  }
+});
+test("renders at most one page for 13128 chats while searching all loaded names", async () => {
+  state.client.manageLarkUserIdentity.mockResolvedValue({
+    accounts: [],
+    modes: [],
+    error: null,
+    chats: Array.from({ length: 13128 }, (_, index) => ({
+      id: String(index + 10),
+      name: `群${index}`,
+      type: "group",
+      memberCount: 2,
+    })),
+    chatQuery: { complete: true, missingTimeCount: 0 },
+  });
+  mountDirectory();
+  await page.getByRole("button", { name: "读取会话", exact: true }).click();
+  await expect
+    .element(page.getByText("共 13128 个会话，显示 13128 个", { exact: true }))
+    .toBeVisible();
+  expect(document.querySelectorAll("[aria-label^='复制'][aria-label$='的会话 ID']")).toHaveLength(
+    100,
+  );
+  await page.getByRole("button", { name: "下一页", exact: true }).click();
+  await expect.element(page.getByText("群100", { exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "按名称搜索", exact: true }).fill("群13127");
+  await expect.element(page.getByText("群13127", { exact: true })).toBeVisible();
+  expect(document.querySelectorAll("[aria-label^='复制'][aria-label$='的会话 ID']")).toHaveLength(
+    1,
+  );
+  await page.screenshot({
+    path: "/Users/bytedance/paseo/lark-directory-large-search-20261212.png",
+  });
 });
 test.each(["2026-02-30 09:00", "wrong", "2026-12-12 09:00"])(
   "rejects invalid/reversed range %s without requesting chats",

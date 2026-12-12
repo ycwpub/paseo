@@ -70,6 +70,23 @@ it("keeps ordinary account operations within the existing one minute deadline", 
     vi.useRealTimers();
   }
 });
+it("bounds background directory start and polling calls to one minute", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new LarkUserIdentityRpcClient(delayedRequest(65_000));
+    const start = expect(
+      client.manage({ op: "chats", accountId: "account", background: true }),
+    ).rejects.toThrow("Request timed out");
+    const poll = expect(
+      client.manage({ op: "chats", accountId: "account", queryId: "query" }),
+    ).rejects.toThrow("Request timed out");
+    await vi.advanceTimersByTimeAsync(60_000);
+    await Promise.all([start, poll]);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
 
 it("bounds stalled directory reads to fifteen minutes", async () => {
   vi.useFakeTimers();

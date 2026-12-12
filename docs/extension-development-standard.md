@@ -443,6 +443,9 @@ node scripts/check-upstream-file-budget.mjs \
 话题补拉与根消息索引独立位于 `user-session/protocol/thread-backfill.ts`；
 普通群通过根消息 ID 发现话题，话题群通过独立位置发现，使用独立话题位置读取回复和上下文。
 原生卡片资源补取位于 `user-session/protocol/card-backfill.ts`，解析新版正文并保留失败重试。
+完整会话目录由 `user-session/chat-directory.ts` 管理后台进度、取消与查询生命周期；
+`protocol/private-chat-names.ts` 批量补查姓名并设置全局截止，目录查询不读取卡片正文。
+页面按 100 项分页展示，名称搜索覆盖全部结果；旧客户端同步读取仍可使用。
 同一替身入口支持机器人与用户身份切换，使用独立 RPC 和 `larkUserIdentity` 门控。
 `larkUnifiedTasks` 门控统一任务管理：个人身份新增批量操作、保存草稿和单替身窗口扫描；
 机器人审核协调器位于 `lark-task-review.ts`，私有发送上下文位于 `lark-task-review-context.ts`。

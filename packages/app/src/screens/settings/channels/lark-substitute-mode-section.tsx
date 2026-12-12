@@ -40,10 +40,17 @@ export function LarkSubstituteModeSection({
 }) {
   const supported = useHostFeature(serverId, "larkSubstituteModes");
   const userSupported = useHostFeature(serverId, "larkUserIdentity");
+  const identitiesSupported = useHostFeature(serverId, "larkTaskIdentities");
   const userData = useLarkUserIdentity(serverId, userSupported);
   const { act: actUser } = userData;
   const tasksSupported = useHostFeature(serverId, "larkSubstituteTasks");
   const substituteModes = useLarkSubstituteModes(serverId, supported);
+  const legacyModes = userData.modes.filter(
+    (mode) => !identitiesSupported || !substituteModes.modes.some((entry) => entry.id === mode.id),
+  );
+  const migratedModes = identitiesSupported
+    ? userData.modes.filter((mode) => substituteModes.modes.some((entry) => entry.id === mode.id))
+    : [];
   const [error, setError] = useState<string | null>(null);
   const handleEnabledChange = useCallback(
     (modeId: string, nextEnabled: boolean) => {
@@ -95,7 +102,7 @@ export function LarkSubstituteModeSection({
   }
 
   return (
-    <SettingsSection title={`替身模式（${substituteModes.modes.length + userData.modes.length}）`}>
+    <SettingsSection title={`替身模式（${substituteModes.modes.length + legacyModes.length}）`}>
       <View style={styles.listHeader}>
         <Text style={settingsStyles.rowHint}>
           创建时选择机器人或用户身份，配置对应的账号、触发规则和回答方式。
@@ -125,7 +132,7 @@ export function LarkSubstituteModeSection({
             onDelete={handleDelete}
           />
         ))}
-        {userData.modes.map((mode, index) => (
+        {legacyModes.map((mode, index) => (
           <LarkUserModeRow
             key={`user:${mode.id}`}
             mode={mode}
@@ -140,7 +147,7 @@ export function LarkSubstituteModeSection({
             onDelete={handleUserDelete}
           />
         ))}
-        {substituteModes.modes.length + userData.modes.length === 0 ? (
+        {substituteModes.modes.length + legacyModes.length === 0 ? (
           <View style={settingsStyles.row}>
             <Text style={settingsStyles.rowHint}>
               {substituteModes.isLoading || userData.loading
@@ -150,7 +157,29 @@ export function LarkSubstituteModeSection({
           </View>
         ) : null}
       </View>
+      {migratedModes.map((mode) => (
+        <LarkUserModeHistoryButton
+          key={`history:${mode.id}`}
+          mode={mode}
+          onOpenTasks={onOpenUserTasks}
+        />
+      ))}
     </SettingsSection>
+  );
+}
+
+function LarkUserModeHistoryButton({
+  mode,
+  onOpenTasks,
+}: {
+  mode: LarkUserMode;
+  onOpenTasks: (mode: LarkUserMode) => void;
+}) {
+  const openTasks = useCallback(() => onOpenTasks(mode), [mode, onOpenTasks]);
+  return (
+    <Button variant="outline" onPress={openTasks}>
+      {mode.name} · 旧个人身份任务
+    </Button>
   );
 }
 

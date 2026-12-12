@@ -97,6 +97,57 @@ async function harness(answers = false) {
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it.each(["", "root"])(
+    "keeps streaming, evaluation, voice and permissions for non-thread bot target %s",
+    async (root) => {
+      const h = await harness(true);
+      try {
+        h.adapter.startEvents.mockResolvedValue({ close: async () => {} });
+        await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+        h.bridge.register(h.context(), root, "oauth", (text) => text, false, false);
+        await h.bridge.handleAgentEvent({
+          type: "agent_stream",
+          agentId: "agent",
+          event: { type: "turn_started", provider: "claude", turnId: "turn" },
+        });
+        await h.timeline("draft");
+        h.manager.getPendingPermissions.mockReturnValue([
+          { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
+        ]);
+        await h.bridge.handleAgentEvent({
+          type: "agent_stream",
+          agentId: "agent",
+          event: {
+            type: "permission_requested",
+            provider: "claude",
+            request: { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
+          },
+        });
+        expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
+        expect(JSON.stringify(h.adapter.sendMessage.mock.calls[1]![1])).toContain("Run command");
+        h.manager.getPendingPermissions.mockReturnValue([]);
+        const voice = vi
+          .spyOn(h.bridge.conversation, "publishVoiceSummary")
+          .mockResolvedValue(null);
+        expect(await h.bridge.complete("agent", "answer", "source", undefined, true)).toMatchObject(
+          { messageId: "owned" },
+        );
+        expect(h.adapter.finalizeCard).toHaveBeenCalled();
+        expect(h.adapter.sendMessage.mock.calls[0]![1]).toMatchObject({
+          replyMessageId: root,
+          replyInThread: false,
+        });
+        expect(
+          h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")?.policySnapshot
+            .larkEvaluationCard,
+        ).toMatchObject({ status: "sent" });
+        expect(voice).toHaveBeenCalledTimes(1);
+      } finally {
+        await h.bridge.close();
+      }
+    },
+  );
+
   it.each(["turn", "source"] as const)(
     "awaits failed cancellation persistence and still cleans up %s",
     async (kind) => {

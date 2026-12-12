@@ -33,12 +33,17 @@ import {
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
 import { channelAutoArchiveInput } from "@/projects/config/project-auto-archive";
 import { validateLarkRuleFormTrees, type LarkRuleFormTrees } from "./lark-rule-tree-form-model";
+import {
+  buildTaskIdentityInput,
+  taskIdentityFormFields,
+  type LarkTaskIdentityForm,
+} from "./lark-task-identity-form";
 
 export const TARGET_WORKSPACE = "workspace";
 export const TARGET_ASSISTANT_PREFIX = "assistant:";
 export const TARGET_TEAM_PREFIX = "team:";
 
-export interface LarkSubstituteModeFormState extends LarkRuleFormTrees {
+export interface LarkSubstituteModeFormState extends LarkRuleFormTrees, LarkTaskIdentityForm {
   name: string;
   enabled: boolean;
   taskListScope: LarkTaskListScope;
@@ -123,6 +128,7 @@ export function createSubstituteModeFormState(
   }
   return {
     ...createModeIdentityFields(mode, initialBot),
+    ...taskIdentityFormFields(mode),
     ...createModeBehaviorFields(mode),
     autoArchiveDays: "1",
     ...createTimeFields(mode.activeTimeRanges[0]),
@@ -390,7 +396,8 @@ function validateRequiredFields(
   selectedBot: LarkChannelBotStatus | null,
 ): void {
   if (!form.name.trim()) throw new Error("请输入替身模式名称");
-  if (!form.botId || !selectedBot) throw new Error("请选择飞书机器人");
+  if (form.readIdentity?.type !== "user" && (!form.botId || !selectedBot))
+    throw new Error("请选择飞书机器人");
   if (!form.provider) throw new Error("请选择模型提供方");
   if (!form.model) throw new Error("请选择模型");
 }
@@ -402,9 +409,11 @@ export function buildSubstituteModeInput(input: {
   archiveEdited?: boolean;
   supportsRuleTrees?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
+  supportsTaskIdentities?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { form, selectedBot, mode } = input;
   validateRequiredFields(form, selectedBot);
+  const identityFields = buildTaskIdentityInput(form, input.supportsTaskIdentities);
   if (input.supportsTaskAnswerEvaluations === false && form.answerEvaluationEnabled) {
     throw new Error("请更新宿主后再启用回答评价卡片");
   }
@@ -444,13 +453,14 @@ export function buildSubstituteModeInput(input: {
     throw new Error("群聊排除最近时间必须小于扫描范围");
   }
   return {
+    ...identityFields,
     name: form.name.trim(),
     enabled: form.enabled,
     ...(input.supportsTaskAnswerEvaluations !== false
       ? { answerEvaluationEnabled: form.answerEvaluationEnabled }
       : {}),
     taskListScope: form.taskListScope,
-    botId: form.botId as string,
+    botId: form.botId ?? "",
     groupScan: {
       enabled: form.groupScanEnabled,
       intervalMinutes: parseScanMinutes(form.groupScanIntervalMinutes, "群聊扫描间隔", 1),

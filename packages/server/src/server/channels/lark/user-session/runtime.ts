@@ -19,6 +19,12 @@ export interface PersonalAgentInput {
   classification?: boolean;
   onAgent?: (agentId: string) => Promise<void>;
 }
+export interface PersonalMessageObservation {
+  accountId: string;
+  version: number;
+  message: LarkIncomingMessage;
+  source: LarkUserTask["source"];
+}
 interface Connection {
   client: LarkProtocolClientLike;
   version: number;
@@ -54,6 +60,8 @@ export class LarkUserRuntime {
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly agents = new Map<string, string>();
   private readonly background = new Set<Promise<unknown>>();
+  private observer?: (input: PersonalMessageObservation) => Promise<boolean>;
+  private migrated: (modeId: string) => boolean = () => false;
   constructor(
     private readonly options: {
       store: LarkUserStore;
@@ -64,6 +72,32 @@ export class LarkUserRuntime {
   ) {}
   private get store() {
     return this.options.store;
+  }
+  observeMessages(
+    observer: (input: PersonalMessageObservation) => Promise<boolean>,
+    migrated: (modeId: string) => boolean,
+    sharedEnabled: (modeId: string) => boolean = () => true,
+  ) {
+    this.observer = observer;
+    this.migrated = migrated;
+    this.sharedEnabled = sharedEnabled;
+  }
+  private sharedEnabled: (modeId: string) => boolean = () => true;
+  requireConnection(accountId: string, version?: number) {
+    const account = this.store.account(accountId);
+    const connection = this.connections.get(accountId);
+    if (
+      !this.running ||
+      !account ||
+      !connection ||
+      !this.store.credentials(accountId) ||
+      account.state === "expired" ||
+      account.version !== connection.version ||
+      (version !== undefined && account.version !== version)
+    ) {
+      throw new LarkUserError("个人账号已退出、凭证已变化或连接不可用，请重新登录。");
+    }
+    return { account, client: connection.client };
   }
   private track(promise: Promise<unknown>) {
     this.background.add(promise);
@@ -139,7 +173,9 @@ export class LarkUserRuntime {
         const cursor = this.store.cursor(accountId) || until;
         const modes = this.store
           .snapshot()
-          .modes.filter((mode) => mode.accountId === accountId && mode.enabled);
+          .modes.filter(
+            (mode) => mode.accountId === accountId && mode.enabled && !this.migrated(mode.id),
+          );
         const chatIds =
           modes.length && modes.every((mode) => mode.listenChats.length)
             ? [...new Set(modes.flatMap((mode) => mode.listenChats))]
@@ -218,6 +254,7 @@ export class LarkUserRuntime {
       !this.running ||
       !account ||
       !mode?.enabled ||
+      (this.migrated(task.modeId) && !this.sharedEnabled(task.modeId)) ||
       mode.accountId !== task.accountId ||
       account.version !== task.accountVersion ||
       account.userId !== task.userId ||
@@ -251,8 +288,10 @@ export class LarkUserRuntime {
       this.store.isEcho(accountId, input.messageId, input.cid)
     )
       return false;
-    const modes = this.store.snapshot().modes.filter((m) => m.accountId === accountId && m.enabled);
-    let admitted = false;
+    let admitted = (await this.observer?.({ accountId, version, message: input, source })) ?? false;
+    const modes = this.store
+      .snapshot()
+      .modes.filter((m) => m.accountId === accountId && m.enabled && !this.migrated(m.id));
     for (const mode of modes) {
       const type = input.chatType === 1 ? "private" : "group";
       if (

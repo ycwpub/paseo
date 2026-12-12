@@ -29,6 +29,7 @@ import {
   LarkUserOAuthErrorAction,
 } from "./lark-user-oauth-error-action";
 import { useLarkSubstituteTasks } from "./use-lark-substitute-tasks";
+import { LarkTaskIdentityDetails } from "./lark-task-identity-details";
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -119,6 +120,14 @@ function TaskRow({
           {chat} · {sender}
         </Text>
         <LarkTaskMessageContent content={task.content} rawMessage={task.rawMessage} />
+        <LarkTaskIdentityDetails
+          key={`${task.id}:${task.identityDelivery?.requestId ?? ""}`}
+          serverId={serverId}
+          kind="substitute"
+          taskId={task.id}
+          identity={task.identity}
+          delivery={task.identityDelivery}
+        />
         <Text style={styles.metaText}>
           创建：{formatDate(task.createdAt)}
           {task.scheduledAt ? ` · 计划执行：${formatDate(task.scheduledAt)}` : ""}
@@ -146,7 +155,7 @@ function TaskRow({
             ) : null}
           </View>
         ) : null}
-        {task.status === "failed" ? (
+        {task.status === "failed" && !task.identityDelivery ? (
           <View style={styles.rowActions}>
             <Button size="sm" variant="outline" disabled={disabled} onPress={retry}>
               重试任务
@@ -182,7 +191,10 @@ export function LarkSubstituteTaskListPage({
     [selectedTasks],
   );
   const failedIds = useMemo(
-    () => selectedTasks.filter((task) => task.status === "failed").map((task) => task.id),
+    () =>
+      selectedTasks
+        .filter((task) => task.status === "failed" && !task.identityDelivery)
+        .map((task) => task.id),
     [selectedTasks],
   );
   const isBusy = tasks.isMutating || tasks.isScanning;

@@ -33,6 +33,7 @@ interface InvocationReply {
   streamingDisabled: boolean;
   deliveryDeferred: boolean;
   deliveryChatId?: string;
+  replyInThread?: boolean;
   stagedEvents?: AgentManagerEvent[];
 }
 
@@ -60,6 +61,9 @@ export interface LarkChannelTransportOptions {
   config(botId: string): StoredLarkChannelConfig | null;
   authorizedOpenId(context: LarkInvocationContext, owner: "sender" | "oauth"): string | null;
   onCancelled(agentId: string): void | Promise<void>;
+  canDeliver?(context: LarkInvocationContext): boolean;
+  prepareDelivery?(context: LarkInvocationContext, body: string): Promise<boolean>;
+  deliveryFailed?(context: LarkInvocationContext): Promise<void>;
   /** 评价 store 文件路径；仅在显式提供时启用最终回答评价卡片。 */
   answersPath?: string;
   /** 派单账本文件路径；与 dispatchSecretPath 同时提供时启用派单任务卡。 */
@@ -146,6 +150,7 @@ export class LarkChannelTransport {
     owner: InvocationReply["owner"],
     formatDraft?: InvocationReply["formatDraft"],
     deliveryDeferred = false,
+    replyInThread?: boolean,
   ): boolean {
     const registration = this.stage(
       context,
@@ -155,6 +160,7 @@ export class LarkChannelTransport {
       undefined,
       false,
       deliveryDeferred,
+      replyInThread,
     );
     if (!registration) return false;
     void registration.commit({ acceptSameTurn: false });
@@ -170,6 +176,7 @@ export class LarkChannelTransport {
       this.handleAgentEvent(event),
     detachReplay = false,
     deliveryDeferred = false,
+    replyInThread?: boolean,
   ): LarkTransportRegistration | null {
     if (!context.agentId || this.closed) return null;
     for (const [agentId, entry] of this.invocations) {
@@ -188,6 +195,7 @@ export class LarkChannelTransport {
       canceled: false,
       streamingDisabled: false,
       deliveryDeferred,
+      replyInThread,
       stagedEvents: [],
       // Registration precedes the new prompt, so the foreground turn still belongs to its predecessor.
       previousTurnId:
@@ -332,6 +340,7 @@ export class LarkChannelTransport {
       sourceMessageId: context.messageId,
       sourceChatId: context.chatId,
       deliveryId: `${context.agentId}:${context.invocationId}:${part}`,
+      ...(reply.replyInThread === undefined ? {} : { replyInThread: reply.replyInThread }),
     };
   }
 
@@ -340,6 +349,7 @@ export class LarkChannelTransport {
       !this.closed &&
       !reply.canceled &&
       reply.context.expiresAt > Date.now() &&
+      (this.options.canDeliver?.(reply.context) ?? true) &&
       !this.conversation?.isSourceRevoked(this.target(reply))
     );
   }
@@ -364,9 +374,12 @@ export class LarkChannelTransport {
 
   async handleAgentEvent(event: AgentManagerEvent): Promise<void> {
     if (this.closed || this.bufferStagedEvent(event)) return;
+    if (!(await this.prepareAgentEventDelivery(event))) return;
     try {
       await this.conversation.handleAgentEvent(event);
     } catch (error) {
+      const binding = this.agentEventBinding(event);
+      if (binding) await this.options.deliveryFailed?.(binding.context);
       this.options.logger.warn(
         {
           ...larkAgentEventLogContext(event),
@@ -376,6 +389,12 @@ export class LarkChannelTransport {
       );
     }
     if (event.type !== "agent_stream") return;
+    await this.handleAgentStream(event);
+  }
+
+  private async handleAgentStream(
+    event: Extract<AgentManagerEvent, { type: "agent_stream" }>,
+  ): Promise<void> {
     const reply = this.invocations.get(event.agentId);
     if (!reply || !this.isLive(reply)) return;
     const turnId = getAgentStreamEventTurnId(event.event);
@@ -405,6 +424,18 @@ export class LarkChannelTransport {
     )
       return;
     await this.updateDraft(reply, event.event.item.text);
+  }
+
+  private agentEventBinding(event: AgentManagerEvent): InvocationReply | undefined {
+    if (event.type === "agent_state") return this.invocations.get(event.agent.id);
+    if ("agentId" in event) return this.invocations.get(event.agentId);
+    return undefined;
+  }
+
+  private async prepareAgentEventDelivery(event: AgentManagerEvent): Promise<boolean> {
+    const binding = this.agentEventBinding(event);
+    if (!binding || binding.deliveryDeferred || !this.isLive(binding)) return true;
+    return await this.prepareDelivery(binding, "");
   }
 
   bufferStagedEvent(event: AgentManagerEvent): boolean {
@@ -449,6 +480,7 @@ export class LarkChannelTransport {
     if (!safeDraft.trim() || safeDraft.includes("<paseo-no-substitute-answer")) return;
     const text = reply.formatDraft(safeDraft);
     if (!text.trim()) return;
+    if (!(await this.prepareDelivery(reply, text))) return;
     try {
       reply.stream ??= this.conversation.startStream(
         this.target(reply),
@@ -458,6 +490,7 @@ export class LarkChannelTransport {
       const stream = await reply.stream;
       if (this.isLive(reply) && !reply.finishing) await stream.setText(text);
     } catch {
+      await this.options.deliveryFailed?.(reply.context);
       // An ambiguous send outcome must keep its UUID and card reference for final retry.
       this.options.logger.warn(
         { agentId: reply.context.agentId },
@@ -501,6 +534,11 @@ export class LarkChannelTransport {
       );
       return null;
     }
+  }
+
+  private async prepareDelivery(reply: InvocationReply, body: string): Promise<boolean> {
+    if (!this.isLive(reply)) return false;
+    return (await this.options.prepareDelivery?.(reply.context, body)) ?? true;
   }
 
   private async deliverFinal(

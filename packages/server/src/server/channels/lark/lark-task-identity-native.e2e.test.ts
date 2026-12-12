@@ -1,0 +1,235 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import os from "node:os";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
+import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
+import { DaemonClient } from "../../test-utils/daemon-client.js";
+import { LarkChannelService } from "./lark-channel-service.js";
+import {
+  LarkProtocolClient,
+  type LarkProtocolClientHandlers,
+} from "./user-session/protocol/client.js";
+import {
+  LarkSubstituteModeCreateInputSchema,
+  LarkGroupMessageProcessorCreateInputSchema,
+} from "@getpaseo/protocol/messages";
+
+it("pure-user shared substitute and group tasks use foreground native agents, pinned review, and Bash never sends stdout", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "lark-shared-native-"));
+  const channels: LarkChannelService[] = [];
+  let handlers!: LarkProtocolClientHandlers;
+  const original = LarkChannelService.prototype.start;
+  vi.spyOn(LarkChannelService.prototype, "start").mockImplementation(async function () {
+    channels.push(this);
+    await original.call(this);
+  });
+  vi.spyOn(LarkProtocolClient.prototype, "start").mockImplementation((h) => {
+    handlers = h;
+    h.onStatus({ state: "connected" });
+  });
+  vi.spyOn(LarkProtocolClient.prototype, "stop").mockImplementation(() => undefined);
+  vi.spyOn(LarkProtocolClient.prototype, "syncRecent").mockResolvedValue(0);
+  vi.spyOn(LarkProtocolClient.prototype, "listChats").mockResolvedValue([]);
+  vi.spyOn(LarkProtocolClient.prototype, "lookup").mockResolvedValue({
+    chats: new Map(),
+    chatters: new Map(),
+  });
+  vi.spyOn(LarkProtocolClient.prototype, "history").mockResolvedValue([]);
+  vi.spyOn(LarkProtocolClient.prototype, "recentHistory").mockResolvedValue([]);
+  const send = vi
+    .spyOn(LarkProtocolClient.prototype, "sendText")
+    .mockResolvedValue({ messageId: "999" });
+  let host: Awaited<ReturnType<typeof createTestPaseoDaemon>> | undefined;
+  let client: DaemonClient | undefined;
+  try {
+    host = await createTestPaseoDaemon({
+      paseoHomeRoot: root,
+      staticDir: root,
+      cleanup: false,
+      agentClients: createTestAgentClients(),
+      mcpEnabled: false,
+      pluginsEnabled: false,
+    });
+    client = new DaemonClient({ url: `ws://127.0.0.1:${host.port}/ws`, appVersion: "0.19.2" });
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    expect(client.getLastServerInfoMessage()?.features?.larkTaskIdentities).toBe(true);
+    const channel = channels[0]!;
+    const account = await channel.userIdentity.store.connect({
+      account: { userId: "1", name: "Owner" },
+      credentials: {
+        region: "feishu",
+        userId: "1",
+        cookies: { session: "isolated-only" },
+        savedAt: 1,
+        appKey: "key",
+        csrfToken: "csrf",
+        deviceId: "d",
+        webAppId: "1",
+      },
+    });
+    await channel.userIdentity.runtime.refresh();
+    const identity = { type: "user" as const, accountId: account.id };
+    const target = { kind: "workspace", provider: "claude", cwd: root, workspaceId: null };
+    const created = await client.createLarkSubstituteMode(
+      LarkSubstituteModeCreateInputSchema.parse({
+        name: "Shared personal",
+        botId: "",
+        readIdentity: identity,
+        enabled: true,
+        sendMode: "review",
+        delaySeconds: 0,
+        disclosure: {},
+        target,
+        allowlist: [{ id: "all", type: "all" }],
+        listenChats: ["10"],
+        messageContext: {
+          privatePreviousMessageCount: 0,
+          groupPreviousMessageCount: 0,
+          groupFollowingMessageCount: 0,
+        },
+      }),
+    );
+    expect(created.error).toBeNull();
+    const mode = created.mode!;
+    const message = (id: string, chatId: string, chatType = 1) => ({
+      messageId: id,
+      chatId,
+      fromId: "2",
+      type: 4,
+      chatType,
+      content: "question without forced prefix",
+      createTime: Date.now(),
+      position: Number(id),
+      cid: "",
+      atUserIds: [],
+      atMe: false,
+      rootId: "",
+      parentId: "",
+      threadId: "",
+      raw: {},
+    });
+    await handlers.onMessage(message("11", "10"));
+    await vi.waitFor(
+      () =>
+        expect(channel.listSubstituteTasks(mode.id)).toEqual([
+          expect.objectContaining({
+            identityDelivery: expect.objectContaining({ status: "review" }),
+          }),
+        ]),
+      { timeout: 15000 },
+    );
+    const task = channel.listSubstituteTasks(mode.id)[0]!;
+    expect(host.daemon.agentManager.getAgent(task.agentId!)?.background).toBe(false);
+    expect(task.configurationSnapshot?.id).toBe(mode.id);
+    expect(send).not.toHaveBeenCalled();
+    await channel.updateSubstituteMode(mode.id, {
+      ...mode,
+      readIdentity: identity,
+      listenChats: ["20"],
+      replyMode: "thread",
+      customPrompt: "new prompt",
+    });
+    const results = await Promise.all([
+      client.manageLarkUserIdentity({
+        op: "task_review",
+        kind: "substitute",
+        taskId: task.id,
+        decision: "send",
+        body: "reviewed",
+      }),
+      channel.manageTaskIdentity("two", {
+        op: "task_review",
+        kind: "substitute",
+        taskId: task.id,
+        decision: "send",
+        body: "reviewed",
+      }),
+    ]);
+    expect(results.map((r) => r.error)).toEqual([null, null]);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0]).toMatchObject({ chatId: "10", text: "reviewed" });
+    const processor = await channel.createGroupMessageProcessor(
+      LarkGroupMessageProcessorCreateInputSchema.parse({
+        name: "Shared group",
+        botId: "",
+        readIdentity: identity,
+        enabled: true,
+        sendMode: "review",
+        target,
+        listenChats: ["30"],
+        realtime: { enabled: true, delaySeconds: 0 },
+        context: { previousMessageCount: 0, followingMessageCount: 0 },
+        replyPrompt: "answer",
+      }),
+    );
+    await handlers.onMessage(message("31", "30", 2));
+    await vi.waitFor(
+      () =>
+        expect(channel.listGroupMessageProcessorTasks(processor.id)).toEqual([
+          expect.objectContaining({
+            identityDelivery: expect.objectContaining({ status: "review" }),
+          }),
+        ]),
+      { timeout: 15000 },
+    );
+    const groupTask = channel.listGroupMessageProcessorTasks(processor.id)[0]!;
+    expect(host.daemon.agentManager.getAgent(groupTask.agentId!)?.background).toBe(false);
+    expect(
+      (
+        await channel.manageTaskIdentity("discard", {
+          op: "task_review",
+          kind: "group",
+          taskId: groupTask.id,
+          decision: "discard",
+        })
+      ).error,
+    ).toBeNull();
+    const bash = await channel.createGroupMessageProcessor(
+      LarkGroupMessageProcessorCreateInputSchema.parse({
+        name: "Shared bash",
+        botId: "",
+        readIdentity: identity,
+        enabled: true,
+        target,
+        listenChats: ["40"],
+        processingType: "bash",
+        bashScript: "printf shared-bash-output",
+        replyPrompt: "",
+        realtime: { enabled: true, delaySeconds: 0 },
+        context: { previousMessageCount: 0, followingMessageCount: 0 },
+      }),
+    );
+    await handlers.onMessage(message("41", "40", 2));
+    await vi.waitFor(
+      () => expect(channel.listGroupMessageProcessorTasks(bash.id)[0]?.status).toBe("completed"),
+      { timeout: 15000 },
+    );
+    expect(channel.listGroupMessageProcessorTasks(bash.id)[0]?.bashResult?.stdout).toBe(
+      "shared-bash-output",
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(channel.userIdentity.store.tasks()).toEqual([]);
+    await host.daemon.agentManager.flush();
+    const agent = await host.daemon.agentStorage.get(task.agentId!);
+    expect(agent?.labels["lark.substituteTaskId"]).toBe(task.id);
+    const db = new DatabaseSync(path.join(root, ".paseo", "paseo.db"), { readOnly: true });
+    try {
+      const rows = db
+        .prepare(
+          "SELECT count(*) AS n FROM timeline_rows r JOIN timeline_scopes s ON s.id = r.scope_id WHERE s.agent_id = ?",
+        )
+        .get(task.agentId) as { n: number };
+      expect(rows.n).toBeGreaterThan(0);
+    } finally {
+      db.close();
+    }
+  } finally {
+    await client?.close();
+    await host?.close();
+    vi.restoreAllMocks();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 60000);

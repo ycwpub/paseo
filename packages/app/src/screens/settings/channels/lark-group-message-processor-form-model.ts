@@ -16,6 +16,11 @@ import type { LarkProjectBindingMode } from "./lark-project-binding-fields";
 import { validateLarkPromptVariables } from "./lark-prompt-settings-form-model";
 import { channelAutoArchiveInput } from "@/projects/config/project-auto-archive";
 import {
+  buildTaskIdentityInput,
+  taskIdentityFormFields,
+  type LarkTaskIdentityForm,
+} from "./lark-task-identity-form";
+import {
   questionRulesToMessageRules,
   validateSubstituteRuleFormLists,
 } from "./lark-substitute-rule-form-model";
@@ -39,7 +44,7 @@ export type ProcessorRuleFields = LarkRuleFormTrees &
     | "activeTimeRanges"
   >;
 
-export interface ProcessorForm extends ProcessorRuleFields {
+export interface ProcessorForm extends ProcessorRuleFields, LarkTaskIdentityForm {
   name: string;
   enabled: boolean;
   answerEvaluationEnabled: boolean;
@@ -163,6 +168,7 @@ function storedProcessorForm(
   target: LarkChannelTarget | null,
 ): ProcessorForm {
   return {
+    ...taskIdentityFormFields(processor),
     name: processor.name,
     enabled: processor.enabled,
     answerEvaluationEnabled: processor.answerEvaluationEnabled === true,
@@ -249,7 +255,7 @@ export function validateProcessorForm(
   context: LarkGroupMessageProcessorCreateInput["context"];
 } {
   if (!form.name.trim()) throw new Error("请输入处理器名称");
-  if (!form.botId) throw new Error("请选择飞书机器人");
+  if (!form.botId && form.readIdentity?.type !== "user") throw new Error("请选择飞书机器人");
   if (form.processingType === "bash" && !supportsBash) {
     throw new Error("更新宿主后可使用 Bash 处理");
   }
@@ -308,6 +314,7 @@ export function buildProcessorInput(input: {
   archiveEdited?: boolean;
   supportsRuleTrees?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
+  supportsTaskIdentities?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
   assertProcessorAnswerEvaluationSupported(input.form, input.supportsTaskAnswerEvaluations);
@@ -316,6 +323,7 @@ export function buildProcessorInput(input: {
     throw new Error("请选择模型提供方");
   }
   return {
+    ...buildTaskIdentityInput(input.form, input.supportsTaskIdentities),
     name: input.form.name.trim(),
     enabled: input.form.enabled,
     ...(input.supportsTaskAnswerEvaluations !== false

@@ -58,6 +58,41 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test("preserves independently selected personal read and bot reply identities", () => {
+    const readIdentity = { type: "user", accountId: "personal" } as const;
+    const replyIdentity = { type: "bot", botId: "bot" } as const;
+    const saved = saveForm({
+      ...validForm(),
+      readIdentity,
+      replyIdentity,
+      replyChatBindings: [{ sourceChatId: "42", destinationChatId: "oc_group" }],
+    });
+    expect(saved).toMatchObject({ readIdentity, replyIdentity });
+    expect(createSubstituteModeFormState({ ...storedMode(), ...saved }, [testBot])).toMatchObject({
+      readIdentity,
+      replyIdentity,
+    });
+  });
+  test("personal substitute saves its full behavior without requiring a bot", () => {
+    const identity = { type: "user", accountId: "personal" } as const;
+    const saved = buildSubstituteModeInput({
+      form: {
+        ...validForm(),
+        botId: null,
+        readIdentity: identity,
+        replyIdentity: identity,
+        triggerPrefix: "",
+      },
+      selectedBot: null,
+    });
+    expect(saved).toMatchObject({
+      botId: "",
+      readIdentity: identity,
+      replyIdentity: identity,
+      delaySeconds: DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS,
+      triggerPrefix: "",
+    });
+  });
   test("defaults evaluation off for new and legacy modes and preserves explicit selection", () => {
     expect(validForm().answerEvaluationEnabled).toBe(false);
     expect(

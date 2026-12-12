@@ -789,6 +789,7 @@ export class LarkConversationTransport {
           ...payload,
           chatId: target.chatId,
           uuid,
+          ...(target.replyInThread === undefined ? {} : { replyInThread: target.replyInThread }),
           ...(signal ? { signal } : {}),
         }),
       signal,

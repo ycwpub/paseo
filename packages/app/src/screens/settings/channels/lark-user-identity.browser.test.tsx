@@ -47,7 +47,8 @@ vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeConnectionStatusSince: () => null,
 }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: () => state.capable,
+  useHostFeature: (_serverId: string, feature: string) =>
+    feature !== "larkTaskIdentities" && state.capable,
   useHostFeatureMap: () => ({}),
   useHostFeatureAvailability: () => state.capable,
   hostSupportsFeature: () => state.capable,

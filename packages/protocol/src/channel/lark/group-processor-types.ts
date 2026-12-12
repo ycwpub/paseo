@@ -3,6 +3,7 @@ import { z } from "zod";
 import { LarkChannelTargetSchema } from "./types.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import { LarkTaskListScopeSchema } from "./task-list-scope.js";
+import { LarkTaskIdentityConfigShape, LarkTaskIdentityTaskShape } from "./task-identity.js";
 import { LarkRuleTreeConfigShape, larkRuleTreeHasAI, type LarkRuleTree } from "./rule-tree.js";
 import { LarkSubstituteAudienceRuleGroupSchema } from "./substitute-audience-rule-groups.js";
 import {
@@ -170,10 +171,11 @@ export function hasLarkGroupProcessorBashCompatibleRules(
 
 const LarkGroupMessageProcessorObjectSchema = z.object({
   ...LarkRuleTreeConfigShape,
+  ...LarkTaskIdentityConfigShape,
   id: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
-  botId: z.string().trim().min(1),
+  botId: z.string().trim(),
   // Omitted on legacy tasks; runtime enables evaluation cards only for explicit true.
   answerEvaluationEnabled: z.boolean().optional(),
   // COMPAT(larkTaskListScope): added in v0.19.2, remove fallback after 2027-12-09.
@@ -284,10 +286,12 @@ export type LarkGroupMessageProcessorBashResult = z.infer<
 >;
 
 export const LarkGroupMessageProcessorTaskSchema = z.object({
+  ...LarkTaskIdentityTaskShape,
+  configurationSnapshot: LarkGroupMessageProcessorSchema.optional(),
   id: z.string().min(1),
   processorId: z.string().min(1),
   processorName: z.string().min(1),
-  botId: z.string().min(1),
+  botId: z.string(),
   botAppId: z.string().min(1).optional(),
   source: LarkGroupMessageProcessorTaskSourceSchema,
   processingType: LarkGroupMessageProcessorProcessingTypeSchema.optional(),

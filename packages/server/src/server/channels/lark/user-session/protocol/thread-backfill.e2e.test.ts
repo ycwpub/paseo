@@ -70,6 +70,55 @@ const replyEntry = (position: number) => [
   },
 ];
 
+it("starts selected-topic context at its own latest message position", async () => {
+  const client = new LarkProtocolClient({ credentials });
+  const gateway = client as unknown as {
+    gatewayRequest(command: number, payload: Buffer): Promise<Buffer>;
+  };
+  const request = vi.spyOn(gateway, "gatewayRequest").mockImplementation(async (command) => {
+    expect(command).toBe(8111);
+    return encode("threadFixture.IdsResponse", {
+      threads: { "1": { id: "1", channelId: "10", lastMessagePosition: 4 } },
+    });
+  });
+  const history = vi.spyOn(LarkThreadBackfill.prototype, "history").mockResolvedValue([]);
+  try {
+    await client.threadHistory("10", "1", Number.MAX_SAFE_INTEGER, 10);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(history).toHaveBeenCalledWith("10", "1", 4, 10);
+  } finally {
+    request.mockRestore();
+    history.mockRestore();
+  }
+});
+
+it("reads shared-task group history with topic backfill without dispatching runtime observers", async () => {
+  const client = new LarkProtocolClient({ credentials });
+  const chat = {
+    id: "10",
+    name: "group",
+    type: 2,
+    chatMode: 0,
+    userCount: 2,
+    memberCount: 2,
+    avatarUrl: "",
+    lastMessagePosition: 100,
+    lastThreadPosition: 1,
+  };
+  const lookup = vi
+    .spyOn(client, "lookup")
+    .mockResolvedValue({ chats: new Map([["10", chat]]), chatters: new Map() });
+  const collect = vi.spyOn(LarkThreadBackfill.prototype, "collect").mockResolvedValue([]);
+  try {
+    expect(await client.recentHistory("10", 1800000000000)).toEqual([]);
+    expect(lookup).toHaveBeenCalledWith(["10"], []);
+    expect(collect).toHaveBeenCalledWith(chat, 1800000000000);
+  } finally {
+    lookup.mockRestore();
+    collect.mockRestore();
+  }
+});
+
 it("uses a reply's thread position for realtime context while retaining its raw main position", () => {
   const reply = decodeMessage(
     { id: "reply", position: -3, threadPosition: 12, threadId: "root", chatId: "10" },

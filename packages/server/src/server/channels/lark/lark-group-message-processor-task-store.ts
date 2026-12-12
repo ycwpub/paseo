@@ -13,6 +13,7 @@ import {
 
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 import type { LarkBashResult } from "./lark-group-processor-bash.js";
+import type { LarkTaskIdentityDelivery } from "@getpaseo/protocol/channel/lark/task-identity";
 
 const STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -27,6 +28,8 @@ const PayloadSchema = z.object({
 type Payload = z.infer<typeof PayloadSchema>;
 
 export interface EnqueueLarkGroupMessageProcessorTaskInput {
+  identity?: LarkGroupMessageProcessorTask["identity"];
+  configurationSnapshot?: LarkGroupMessageProcessorTask["configurationSnapshot"];
   processingType?: "ai" | "bash";
   processorId: string;
   processorName: string;
@@ -185,6 +188,30 @@ export class LarkGroupMessageProcessorTaskStore {
         failureStage: null,
         updatedAt: now,
         ...(processingType ? { processingType, bashResult: undefined } : {}),
+      });
+    });
+  }
+
+  async beginIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identity || (task.identityDelivery && task.identityDelivery.status !== "review"))
+        return null;
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }
+
+  async updateIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identityDelivery || task.identityDelivery.requestId !== delivery.requestId)
+        throw new Error("投递请求不匹配");
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
       });
     });
   }
@@ -399,7 +426,12 @@ export class LarkGroupMessageProcessorTaskStore {
       const requested = new Set(taskIds);
       const retriedTaskIds: string[] = [];
       const tasks = this.payload.tasks.map((task) => {
-        if (!requested.has(task.id) || !["failed", "paused"].includes(task.status)) return task;
+        if (
+          !requested.has(task.id) ||
+          !["failed", "paused"].includes(task.status) ||
+          task.identityDelivery
+        )
+          return task;
         retriedTaskIds.push(task.id);
         return LarkGroupMessageProcessorTaskSchema.parse({
           ...task,
@@ -464,18 +496,29 @@ export class LarkGroupMessageProcessorTaskStore {
         JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
       const now = new Date().toISOString();
-      const tasks = parsed.tasks.map((task) =>
-        task.status === "pending" || task.status === "running"
-          ? LarkGroupMessageProcessorTaskSchema.parse({
-              ...task,
-              status: "failed",
-              completedAt: now,
-              error: "Paseo daemon 重启前任务未完成",
-              failureStage: "processing",
-              updatedAt: now,
-            })
-          : task,
-      );
+      const tasks = parsed.tasks.map((task) => {
+        if (task.identityDelivery?.status === "sending") {
+          return LarkGroupMessageProcessorTaskSchema.parse({
+            ...task,
+            identityDelivery: { ...task.identityDelivery, status: "unknown" },
+            status: "failed",
+            failureStage: "reply",
+            error: "发送结果未知，禁止自动重发",
+            updatedAt: now,
+          });
+        }
+        if (task.status === "pending" || task.status === "running") {
+          return LarkGroupMessageProcessorTaskSchema.parse({
+            ...task,
+            status: "failed",
+            completedAt: now,
+            error: "Paseo daemon 重启前任务未完成",
+            failureStage: "processing",
+            updatedAt: now,
+          });
+        }
+        return task;
+      });
       this.payload = { version: STORE_VERSION, tasks };
       if (tasks.some((task, index) => task !== parsed.tasks[index])) await this.persist(tasks);
     }

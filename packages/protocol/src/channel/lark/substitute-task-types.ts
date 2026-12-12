@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { LarkTaskIdentityTaskShape } from "./task-identity.js";
+import { LarkSubstituteModeSchema } from "./substitute-types.js";
 
 export const LarkSubstituteTaskSourceSchema = z.enum([
   "group_listener",
@@ -27,10 +29,12 @@ export const LarkSubstituteTaskFailureStageSchema = z.enum([
 export type LarkSubstituteTaskFailureStage = z.infer<typeof LarkSubstituteTaskFailureStageSchema>;
 
 export const LarkSubstituteTaskSchema = z.object({
+  ...LarkTaskIdentityTaskShape,
+  configurationSnapshot: LarkSubstituteModeSchema.optional(),
   id: z.string().min(1),
   modeId: z.string().min(1),
   modeName: z.string().min(1),
-  botId: z.string().min(1),
+  botId: z.string(),
   source: LarkSubstituteTaskSourceSchema,
   chatId: z.string().min(1),
   chatName: z.string().nullable(),

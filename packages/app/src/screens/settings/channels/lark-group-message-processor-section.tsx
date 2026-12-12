@@ -8,6 +8,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 import { useLarkGroupMessageProcessors } from "./use-lark-group-message-processors";
+import { resolveLarkTaskIdentities } from "@getpaseo/protocol/channel/lark/task-identity";
 
 function ProcessorRow({
   processor,
@@ -33,12 +34,21 @@ function ProcessorRow({
     [onEnabledChange, processor.id],
   );
   const remove = useCallback(() => onDelete(processor.id), [onDelete, processor.id]);
+  const identities = resolveLarkTaskIdentities(processor);
   return (
     <View style={styles.row}>
       <View style={settingsStyles.rowContent}>
         <Text style={settingsStyles.rowTitle}>{processor.name}</Text>
         <Text style={settingsStyles.rowHint}>
-          {processor.processingType === "bash" ? "Bash处理" : "AI处理"} · 实时监听
+          读取：
+          {identities.read.type === "user"
+            ? `用户 ${identities.read.accountId}`
+            : `机器人 ${identities.read.botId}`}{" "}
+          · 回答：
+          {identities.reply.type === "user"
+            ? `用户 ${identities.reply.accountId}`
+            : `机器人 ${identities.reply.botId}`}{" "}
+          · {processor.processingType === "bash" ? "Bash处理" : "AI处理"} · 实时监听
           {processor.realtime.enabled
             ? `等待 ${processor.realtime.delaySeconds} 秒`
             : "已关闭"} ·

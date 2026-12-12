@@ -13,6 +13,7 @@ import { LarkTaskWorkspaceAction } from "./lark-task-workspace-action";
 import { useLarkGroupMessageProcessorTasks } from "./use-lark-group-message-processor-tasks";
 import { LarkGroupMessageProcessorBashResult } from "./lark-group-message-processor-bash-result";
 import { canPauseGroupProcessorTask } from "./lark-group-message-processor-task-model";
+import { LarkTaskIdentityDetails } from "./lark-task-identity-details";
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -51,6 +52,14 @@ function TaskRow({
           {task.chatName ?? task.chatId} · {task.senderName ?? task.senderOpenId ?? "未知发送人"}
         </Text>
         <LarkTaskMessageContent content={task.content} rawMessage={task.rawMessage} />
+        <LarkTaskIdentityDetails
+          key={`${task.id}:${task.identityDelivery?.requestId ?? ""}`}
+          serverId={serverId}
+          kind="group"
+          taskId={task.id}
+          identity={task.identity}
+          delivery={task.identityDelivery}
+        />
         <Text style={settingsStyles.rowHint}>
           创建：{formatDate(task.createdAt)}
           {task.agentId ? ` · Agent：${task.agentId}` : ""}
@@ -131,7 +140,9 @@ export function LarkGroupMessageProcessorTaskListPage({
   }, [selectedTasks, state]);
   const retry = useCallback(() => {
     const ids = selectedTasks
-      .filter((task) => task.status === "failed" || task.status === "paused")
+      .filter(
+        (task) => !task.identityDelivery && (task.status === "failed" || task.status === "paused"),
+      )
       .map((task) => task.id);
     if (ids.length === 0) return;
     setError(null);
@@ -223,7 +234,10 @@ export function LarkGroupMessageProcessorTaskListPage({
             variant="outline"
             disabled={
               isBusy ||
-              !selectedTasks.some((task) => task.status === "failed" || task.status === "paused")
+              !selectedTasks.some(
+                (task) =>
+                  !task.identityDelivery && (task.status === "failed" || task.status === "paused"),
+              )
             }
             onPress={retry}
           >

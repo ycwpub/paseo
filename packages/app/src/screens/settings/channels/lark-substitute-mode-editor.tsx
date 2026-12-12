@@ -65,6 +65,9 @@ import type { LarkPromptSettings } from "./lark-prompt-settings-form-model";
 import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
 import { channelAutoArchiveDraftToForm } from "@/projects/config/project-auto-archive";
 import { useProjectAutoArchive } from "@/projects/config/use-project-auto-archive";
+import { LarkTaskIdentityFields } from "./lark-task-identity-fields";
+import { taskFormIdentities } from "./lark-task-identity-form";
+import { useLarkTaskDirectory } from "./use-lark-task-directory";
 
 const EMPTY_USERS: LarkDirectoryUser[] = [];
 const EMPTY_CHATS: LarkDirectoryChat[] = [];
@@ -310,6 +313,7 @@ function useSubstituteModeForm(
   const setCwd = useCallback((value: string) => updateField("cwd", value), [updateField]);
   return {
     form,
+    setForm,
     setPromptSettings,
     setName,
     setEnabled,
@@ -361,8 +365,14 @@ async function persistMode(
   await modes.create(input);
 }
 
-function AnswerIdentityField({ visible }: { visible: boolean | undefined }) {
-  if (visible === false) return null;
+function AnswerIdentityField({
+  visible,
+  supportsTaskIdentities,
+}: {
+  visible: boolean | undefined;
+  supportsTaskIdentities: boolean;
+}) {
+  if (supportsTaskIdentities || visible === false) return null;
   return (
     <Field
       label="回答身份"
@@ -370,6 +380,166 @@ function AnswerIdentityField({ visible }: { visible: boolean | undefined }) {
     >
       <FormTextInput value="机器人身份" editable={false} />
     </Field>
+  );
+}
+
+function SubstituteModeIdentityFields({
+  controller,
+  bots,
+  taskDirectory,
+  supported,
+  isSaving,
+  isMutating,
+  botOptions,
+}: {
+  controller: ReturnType<typeof useSubstituteModeForm>;
+  bots: LarkChannelBotStatus[];
+  taskDirectory: ReturnType<typeof useLarkTaskDirectory>;
+  supported: boolean;
+  isSaving: boolean;
+  isMutating: boolean;
+  botOptions: SelectFieldOption<string>[];
+}) {
+  const { form } = controller;
+  return (
+    <>
+      {supported ? (
+        <LarkTaskIdentityFields
+          form={form}
+          bots={bots}
+          accounts={taskDirectory.accounts}
+          disabled={isSaving || isMutating}
+          onChange={controller.setForm}
+        />
+      ) : (
+        <SelectField
+          label="飞书机器人"
+          value={form.botId}
+          selectedDisplay={optionDisplay(botOptions, form.botId)}
+          options={botOptions}
+          onChange={controller.setBotId}
+          placeholder="选择飞书机器人"
+          emptyText="暂无可用飞书机器人"
+        />
+      )}
+      {taskDirectory.error ? (
+        <Text style={settingsStyles.rowError}>{taskDirectory.error}</Text>
+      ) : null}
+    </>
+  );
+}
+
+function SubstituteModeScanFields({
+  controller,
+}: {
+  controller: ReturnType<typeof useSubstituteModeForm>;
+}) {
+  const { form } = controller;
+  const identities = taskFormIdentities(form);
+  const groupScanHint =
+    identities.read.type === "user"
+      ? "扫描个人账号可见或名单指定的群，按扫描范围、名单、时间和触发前缀补偿遗漏消息。"
+      : "扫描机器人已知或名单指定的群，补偿实时监听期间遗漏的 @ 授权替身用户消息；@ 机器人不会触发替身模式。";
+  let privateScanHint =
+    "授权用户未回复时，补偿扫描遗漏的私聊，并创建或复用包含授权用户、机器人和私聊用户的群聊。";
+  if (
+    identities.read.type === "user" &&
+    identities.reply.type === "user" &&
+    identities.read.accountId === identities.reply.accountId
+  ) {
+    privateScanHint = "授权用户未回复时，补偿扫描遗漏的私聊，在个人账号原会话回答。";
+  } else if (identities.read.type === "user" || identities.reply.type === "user") {
+    privateScanHint =
+      "授权用户未回复时，补偿扫描遗漏的私聊，按回答会话映射发送；须先配置对应身份可发送的会话。";
+  }
+  return (
+    <>
+      <View style={settingsStyles.card}>
+        <View style={settingsStyles.row}>
+          <View style={settingsStyles.rowContent}>
+            <Text style={settingsStyles.rowTitle}>主动监听群消息</Text>
+            <Text style={settingsStyles.rowHint}>
+              {identities.read.type === "user"
+                ? "监听个人账号可见的群消息，按名单、时间和触发前缀处理。"
+                : "机器人在群内时，仅实时监听并处理 @ 授权替身用户的消息；@ 机器人不会触发替身模式。"}
+            </Text>
+          </View>
+          <Text style={styles.enabledStatus}>已启用</Text>
+        </View>
+      </View>
+      <View style={styles.switchRow}>
+        <View style={settingsStyles.rowContent}>
+          <Text style={settingsStyles.rowTitle}>定时扫描群消息</Text>
+          <Text style={settingsStyles.rowHint}>{groupScanHint}</Text>
+        </View>
+        <Switch
+          value={form.groupScanEnabled}
+          onValueChange={controller.setGroupScanEnabled}
+          accessibilityLabel="定时扫描群消息"
+        />
+      </View>
+      {form.groupScanEnabled ? (
+        <View style={styles.inlineFields}>
+          <Field label="群聊扫描间隔（分钟）">
+            <FormTextInput
+              value={form.groupScanIntervalMinutes}
+              onChangeText={controller.setGroupScanIntervalMinutes}
+              keyboardType="number-pad"
+            />
+          </Field>
+          <Field label="群聊扫描范围（分钟）">
+            <FormTextInput
+              value={form.groupScanLookbackMinutes}
+              onChangeText={controller.setGroupScanLookbackMinutes}
+              keyboardType="number-pad"
+            />
+          </Field>
+          <Field label="群聊排除最近（分钟）" hint={LARK_SUBSTITUTE_SCAN_EXCLUDE_RECENT_HINT}>
+            <FormTextInput
+              value={form.groupScanExcludeRecentMinutes}
+              onChangeText={controller.setGroupScanExcludeRecentMinutes}
+              keyboardType="number-pad"
+            />
+          </Field>
+        </View>
+      ) : null}
+      <View style={styles.switchRow}>
+        <View style={settingsStyles.rowContent}>
+          <Text style={settingsStyles.rowTitle}>定时扫描新增私聊消息</Text>
+          <Text style={settingsStyles.rowHint}>{privateScanHint}</Text>
+        </View>
+        <Switch
+          value={form.privateScanEnabled}
+          onValueChange={controller.setPrivateScanEnabled}
+          accessibilityLabel="扫描新增私聊消息"
+        />
+      </View>
+      {form.privateScanEnabled ? (
+        <View style={styles.inlineFields}>
+          <Field label="扫描间隔（分钟）">
+            <FormTextInput
+              value={form.privateScanIntervalMinutes}
+              onChangeText={controller.setPrivateScanIntervalMinutes}
+              keyboardType="number-pad"
+            />
+          </Field>
+          <Field label="扫描范围（分钟）">
+            <FormTextInput
+              value={form.privateScanLookbackMinutes}
+              onChangeText={controller.setPrivateScanLookbackMinutes}
+              keyboardType="number-pad"
+            />
+          </Field>
+          <Field label="排除最近（分钟）" hint={LARK_SUBSTITUTE_SCAN_EXCLUDE_RECENT_HINT}>
+            <FormTextInput
+              value={form.privateScanExcludeRecentMinutes}
+              onChangeText={controller.setPrivateScanExcludeRecentMinutes}
+              keyboardType="number-pad"
+            />
+          </Field>
+        </View>
+      ) : null}
+    </>
   );
 }
 
@@ -400,12 +570,22 @@ export function LarkSubstituteModeEditor({
   const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
+  const supportsTaskIdentities = useHostFeature(serverId, "larkTaskIdentities");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const teams = useTeams(serverId, { enabled: supportsTeams });
   const providers = useProvidersSnapshot(serverId);
   const { projects } = useProjects();
   const controller = useSubstituteModeForm(mode, bots);
   const { form, setCwd } = controller;
+  const identities = taskFormIdentities(form);
+  const taskDirectory = useLarkTaskDirectory({
+    serverId,
+    supported: supportsTaskIdentities,
+    identity: identities.read,
+    directory,
+    resolveUsers: resolveDirectoryUsers,
+    resolveChats: resolveDirectoryChats,
+  });
   const [projectMode, setProjectMode] = useState<LarkProjectBindingMode>(
     mode ? "existing" : "create",
   );
@@ -444,9 +624,10 @@ export function LarkSubstituteModeEditor({
     () => buildProjectOptions(projects, serverId),
     [projects, serverId],
   );
-  const directoryUsers = getDirectoryUsers(directory);
-  const directoryChats = getDirectoryChats(directory);
-  const selectedBotAppId = getBotAppId(selectedBot);
+  const directoryUsers = getDirectoryUsers(taskDirectory.directory);
+  const directoryChats = getDirectoryChats(taskDirectory.directory);
+  const selectedBotAppId =
+    identities.read.type === "user" ? identities.read.accountId : getBotAppId(selectedBot);
   const ruleEditingDisabled = !selectedBotAppId;
   const audienceEditingDisabled = [ruleEditingDisabled, !supportsRuleTrees].includes(true);
   const messageEditingDisabled = [isSaving, !supportsRuleTrees].includes(true);
@@ -473,6 +654,7 @@ export function LarkSubstituteModeEditor({
         archiveEdited: archive.dirty,
         supportsRuleTrees,
         supportsTaskAnswerEvaluations,
+        supportsTaskIdentities,
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
       if (!archive.supported) delete baseInput.autoArchiveDays;
@@ -543,6 +725,7 @@ export function LarkSubstituteModeEditor({
     supportsRuleTrees,
     supportsTaskAnswerEvaluations,
     supportsTaskListScope,
+    supportsTaskIdentities,
     upsertProject,
   ]);
   const handleNameChange = useCallback(
@@ -597,115 +780,31 @@ export function LarkSubstituteModeEditor({
               placeholder="例如：工作时间替身"
             />
           </Field>
-          <SelectField
-            label="飞书机器人"
-            value={form.botId}
-            selectedDisplay={optionDisplay(botOptions, form.botId)}
-            options={botOptions}
-            onChange={controller.setBotId}
-            placeholder="选择飞书机器人"
-            emptyText="暂无可用飞书机器人"
+          <SubstituteModeIdentityFields
+            controller={controller}
+            bots={bots}
+            taskDirectory={taskDirectory}
+            supported={supportsTaskIdentities}
+            isSaving={isSaving}
+            isMutating={modes.isMutating}
+            botOptions={botOptions}
           />
           <LarkTaskListScopeField
             value={form.taskListScope}
             onChange={controller.setTaskListScope}
             supported={supportsTaskListScope}
           />
-          <AnswerIdentityField visible={showAnswerIdentity} />
+          <AnswerIdentityField
+            supportsTaskIdentities={supportsTaskIdentities}
+            visible={showAnswerIdentity}
+          />
           <LarkTaskAnswerEvaluationField
             checked={form.answerEvaluationEnabled}
             onToggle={controller.toggleAnswerEvaluation}
             supported={supportsTaskAnswerEvaluations}
             isSaving={isSaving}
           />
-          <View style={settingsStyles.card}>
-            <View style={settingsStyles.row}>
-              <View style={settingsStyles.rowContent}>
-                <Text style={settingsStyles.rowTitle}>主动监听群消息</Text>
-                <Text style={settingsStyles.rowHint}>
-                  机器人在群内时，仅实时监听并处理 @ 授权替身用户的消息；@ 机器人不会触发替身模式。
-                </Text>
-              </View>
-              <Text style={styles.enabledStatus}>已启用</Text>
-            </View>
-          </View>
-          <View style={styles.switchRow}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>定时扫描群消息</Text>
-              <Text style={settingsStyles.rowHint}>
-                扫描机器人已知或名单指定的群，补偿实时监听期间遗漏的 @ 授权替身用户消息；@
-                机器人不会触发替身模式。
-              </Text>
-            </View>
-            <Switch
-              value={form.groupScanEnabled}
-              onValueChange={controller.setGroupScanEnabled}
-              accessibilityLabel="定时扫描群消息"
-            />
-          </View>
-          {form.groupScanEnabled ? (
-            <View style={styles.inlineFields}>
-              <Field label="群聊扫描间隔（分钟）">
-                <FormTextInput
-                  value={form.groupScanIntervalMinutes}
-                  onChangeText={controller.setGroupScanIntervalMinutes}
-                  keyboardType="number-pad"
-                />
-              </Field>
-              <Field label="群聊扫描范围（分钟）">
-                <FormTextInput
-                  value={form.groupScanLookbackMinutes}
-                  onChangeText={controller.setGroupScanLookbackMinutes}
-                  keyboardType="number-pad"
-                />
-              </Field>
-              <Field label="群聊排除最近（分钟）" hint={LARK_SUBSTITUTE_SCAN_EXCLUDE_RECENT_HINT}>
-                <FormTextInput
-                  value={form.groupScanExcludeRecentMinutes}
-                  onChangeText={controller.setGroupScanExcludeRecentMinutes}
-                  keyboardType="number-pad"
-                />
-              </Field>
-            </View>
-          ) : null}
-          <View style={styles.switchRow}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>定时扫描新增私聊消息</Text>
-              <Text style={settingsStyles.rowHint}>
-                授权用户未回复时，补偿扫描遗漏的私聊，并创建或复用包含授权用户、机器人和私聊用户的群聊。
-              </Text>
-            </View>
-            <Switch
-              value={form.privateScanEnabled}
-              onValueChange={controller.setPrivateScanEnabled}
-              accessibilityLabel="扫描新增私聊消息"
-            />
-          </View>
-          {form.privateScanEnabled ? (
-            <View style={styles.inlineFields}>
-              <Field label="扫描间隔（分钟）">
-                <FormTextInput
-                  value={form.privateScanIntervalMinutes}
-                  onChangeText={controller.setPrivateScanIntervalMinutes}
-                  keyboardType="number-pad"
-                />
-              </Field>
-              <Field label="扫描范围（分钟）">
-                <FormTextInput
-                  value={form.privateScanLookbackMinutes}
-                  onChangeText={controller.setPrivateScanLookbackMinutes}
-                  keyboardType="number-pad"
-                />
-              </Field>
-              <Field label="排除最近（分钟）" hint={LARK_SUBSTITUTE_SCAN_EXCLUDE_RECENT_HINT}>
-                <FormTextInput
-                  value={form.privateScanExcludeRecentMinutes}
-                  onChangeText={controller.setPrivateScanExcludeRecentMinutes}
-                  keyboardType="number-pad"
-                />
-              </Field>
-            </View>
-          ) : null}
+          <SubstituteModeScanFields controller={controller} />
           <View style={styles.switchRow}>
             <View style={settingsStyles.rowContent}>
               <Text style={settingsStyles.rowTitle}>携带机器人回答提示</Text>
@@ -817,8 +916,8 @@ export function LarkSubstituteModeEditor({
             appId={selectedBotAppId}
             users={directoryUsers}
             chats={directoryChats}
-            resolveUsers={resolveDirectoryUsers}
-            resolveChats={resolveDirectoryChats}
+            resolveUsers={taskDirectory.resolveUsers}
+            resolveChats={taskDirectory.resolveChats}
             disabled={audienceEditingDisabled}
             onChange={controller.setAudienceAllowTree}
           />
@@ -830,8 +929,8 @@ export function LarkSubstituteModeEditor({
             appId={selectedBotAppId}
             users={directoryUsers}
             chats={directoryChats}
-            resolveUsers={resolveDirectoryUsers}
-            resolveChats={resolveDirectoryChats}
+            resolveUsers={taskDirectory.resolveUsers}
+            resolveChats={taskDirectory.resolveChats}
             disabled={audienceEditingDisabled}
             onChange={controller.setAudienceDenyTree}
           />
@@ -925,7 +1024,9 @@ export function LarkSubstituteModeEditor({
           </Button>
         </View>
       </SettingsSection>
-      {selectedBotAppId ? <LarkUserOAuthCard serverId={serverId} appId={selectedBotAppId} /> : null}
+      {identities.read.type === "bot" && selectedBotAppId ? (
+        <LarkUserOAuthCard serverId={serverId} appId={selectedBotAppId} />
+      ) : null}
     </View>
   );
 }

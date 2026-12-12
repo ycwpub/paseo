@@ -9,6 +9,7 @@ import { LarkChannelTargetSchema } from "./types.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import { LarkTaskListScopeSchema } from "./task-list-scope.js";
 import { LarkRuleTreeConfigShape } from "./rule-tree.js";
+import { LarkTaskIdentityConfigShape } from "./task-identity.js";
 
 const LarkSubstituteUserRuleSchema = z.object({
   id: z.string().min(1),
@@ -197,10 +198,11 @@ export function getLarkSubstituteGroupScan(
 
 const LarkSubstituteModeObjectSchema = z.object({
   ...LarkRuleTreeConfigShape,
+  ...LarkTaskIdentityConfigShape,
   id: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
-  botId: z.string().trim().min(1),
+  botId: z.string().trim(),
   // Omitted on legacy tasks; runtime enables evaluation cards only for explicit true.
   answerEvaluationEnabled: z.boolean().optional(),
   // COMPAT(larkTaskListScope): added in v0.19.2, remove fallback after 2027-12-09.

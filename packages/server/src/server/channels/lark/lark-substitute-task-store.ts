@@ -11,6 +11,7 @@ import {
   type LarkSubstituteTaskStatus,
 } from "@getpaseo/protocol/messages";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import type { LarkTaskIdentityDelivery } from "@getpaseo/protocol/channel/lark/task-identity";
 
 const LARK_SUBSTITUTE_TASK_STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -38,6 +39,8 @@ const LarkSubstituteTaskStorePayloadSchema = z.object({
 type LarkSubstituteTaskStorePayload = z.infer<typeof LarkSubstituteTaskStorePayloadSchema>;
 
 export interface EnqueueLarkSubstituteTaskInput {
+  identity?: LarkSubstituteTask["identity"];
+  configurationSnapshot?: LarkSubstituteTask["configurationSnapshot"];
   modeId: string;
   modeName: string;
   botId: string;
@@ -203,6 +206,7 @@ export class LarkSubstituteTaskStore {
           task.modeId === input.modeId &&
           task.chatId === input.chatId &&
           task.source === input.source &&
+          JSON.stringify(task.identity) === JSON.stringify(input.identity) &&
           task.status === "pending",
       );
       if (existingIndex >= 0 && !skipReason) {
@@ -253,6 +257,30 @@ export class LarkSubstituteTaskStore {
       });
       await this.persistTasks([...this.payload.tasks, task]);
       return cloneTask(task);
+    });
+  }
+
+  async beginIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identity || (task.identityDelivery && task.identityDelivery.status !== "review"))
+        return null;
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }
+
+  async updateIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identityDelivery || task.identityDelivery.requestId !== delivery.requestId)
+        throw new Error("投递请求不匹配");
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
+      });
     });
   }
 
@@ -501,7 +529,8 @@ export class LarkSubstituteTaskStore {
       const requested = new Set(taskIds);
       const retriedTaskIds: string[] = [];
       const tasks = this.payload.tasks.map((task) => {
-        if (!requested.has(task.id) || task.status !== "failed") return task;
+        if (!requested.has(task.id) || task.status !== "failed" || task.identityDelivery)
+          return task;
         retriedTaskIds.push(task.id);
         return LarkSubstituteTaskSchema.parse({
           ...task,
@@ -572,25 +601,38 @@ export class LarkSubstituteTaskStore {
         JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
       const now = new Date().toISOString();
-      const tasks = parsed.tasks.map((task) =>
-        task.status === "running" ||
-        (task.status === "pending" &&
-          !(
-            task.source === "group_listener" &&
-            task.scheduledAt &&
-            !task.agentId &&
-            parsed.deliveryAuthorities[task.id]?.chatType !== "p2p"
-          ))
-          ? LarkSubstituteTaskSchema.parse({
-              ...task,
-              status: "failed",
-              completedAt: now,
-              error: "Paseo daemon 重启前任务未完成",
-              failureStage: "processing",
-              updatedAt: now,
-            })
-          : task,
-      );
+      const tasks = parsed.tasks.map((task) => {
+        if (task.identityDelivery?.status === "sending") {
+          return LarkSubstituteTaskSchema.parse({
+            ...task,
+            identityDelivery: { ...task.identityDelivery, status: "unknown" },
+            status: "failed",
+            failureStage: "reply",
+            error: "发送结果未知，禁止自动重发",
+            updatedAt: now,
+          });
+        }
+        if (
+          task.status === "running" ||
+          (task.status === "pending" &&
+            !(
+              task.source === "group_listener" &&
+              task.scheduledAt &&
+              !task.agentId &&
+              parsed.deliveryAuthorities[task.id]?.chatType !== "p2p"
+            ))
+        ) {
+          return LarkSubstituteTaskSchema.parse({
+            ...task,
+            status: "failed",
+            completedAt: now,
+            error: "Paseo daemon 重启前任务未完成",
+            failureStage: "processing",
+            updatedAt: now,
+          });
+        }
+        return task;
+      });
       this.payload = { ...parsed, tasks };
       if (tasks.some((task, index) => task !== parsed.tasks[index])) {
         await this.persistTasks(tasks);

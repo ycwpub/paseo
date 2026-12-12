@@ -97,6 +97,26 @@ async function setup(
     receive: (m: LarkIncomingMessage) => handlers.onMessage(m),
   };
 }
+it("exposes a checked shared connection and observes enriched inputs without legacy admission", async () => {
+  const s = await setup();
+  const observed: LarkIncomingMessage[] = [];
+  s.runtime.observeMessages(
+    async ({ message: incoming }) => {
+      observed.push(incoming);
+      return true;
+    },
+    () => true,
+  );
+  expect(s.runtime.requireConnection(s.account.id, s.account.version).client).toBe(s.client);
+  expect(await s.receive(message("11"))).toBe(true);
+  expect(await s.receive(message("12", "10", "1"))).toBe(false);
+  expect(await s.receive({ ...message("13"), raw: { status: 2 } })).toBe(false);
+  await s.runtime.drain();
+  expect(observed.map((m) => m.messageId)).toEqual(["11"]);
+  expect(s.store.tasks()).toEqual([]);
+  await s.store.disconnect(s.account.id);
+  expect(() => s.runtime.requireConnection(s.account.id, s.account.version)).toThrow();
+});
 it("deduplicates realtime/backfill, ignores self echoes and sends an edited reviewed draft once", async () => {
   const s = await setup();
   await s.receive(message("11"));
@@ -427,4 +447,19 @@ it("does not send a draft after the runtime stops while its Agent is working", a
   await s.runtime.drain();
   expect(s.sendText).not.toHaveBeenCalled();
   expect(s.store.tasks()[0]?.status).toBe("failed");
+});
+it("blocks historical review and retry when the migrated shared mode is disabled or deleted", async () => {
+  const s = await setup();
+  await s.receive(message("11"));
+  await s.runtime.drain();
+  const task = s.store.tasks()[0]!;
+  s.runtime.observeMessages(
+    async () => false,
+    () => true,
+    () => false,
+  );
+  await expect(s.runtime.review(task.id, "send")).rejects.toThrow("配置");
+  await s.store.updateTask(task.id, { status: "failed", delivery: null });
+  await expect(s.runtime.retry(task.id)).rejects.toThrow("配置");
+  expect(s.sendText).not.toHaveBeenCalled();
 });

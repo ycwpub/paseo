@@ -1,5 +1,5 @@
 import { useCallback, useState, type ComponentProps } from "react";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import type { LarkSubstituteMode } from "@getpaseo/protocol/messages";
 import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
 import { SelectField } from "@/components/ui/select-field";
@@ -7,6 +7,8 @@ import { useHostFeature } from "@/runtime/host-features";
 import { LarkSubstituteModeEditor } from "./lark-substitute-mode-editor";
 import { LarkUserModeEditorPage } from "./lark-user-identity-pages";
 import { personalLayout } from "./lark-user-identity-layout";
+import { useLarkSubstituteModes } from "./use-lark-substitute-modes";
+import { settingsStyles } from "@/styles/settings";
 
 export type LarkSubstituteSelection =
   | { identity: "bot"; mode: LarkSubstituteMode }
@@ -18,16 +20,50 @@ const identities = [
 const displays = { bot: { label: "机器人身份" }, user: { label: "用户身份" } };
 const hidden = { display: "none" as const };
 
-export function LarkUnifiedSubstituteEditor({
+type UnifiedEditorProps = Omit<
+  ComponentProps<typeof LarkSubstituteModeEditor>,
+  "mode" | "showAnswerIdentity"
+> & {
+  selection?: LarkSubstituteSelection | null;
+  onCancel: () => void;
+  onChatDirectoryChange?: (onBack: (() => void) | null) => void;
+};
+
+export function LarkUnifiedSubstituteEditor(props: UnifiedEditorProps) {
+  const supported = useHostFeature(props.serverId, "larkTaskIdentities");
+  return supported ? <FullSubstituteEditor {...props} /> : <LegacySubstituteEditor {...props} />;
+}
+
+function FullSubstituteEditor({
+  selection,
+  onCancel: _onCancel,
+  onChatDirectoryChange: _onChatDirectoryChange,
+  ...props
+}: UnifiedEditorProps) {
+  const modes = useLarkSubstituteModes(props.serverId);
+  let mode: LarkSubstituteMode | null | undefined = null;
+  if (selection?.identity === "bot") {
+    mode = selection.mode;
+  } else if (selection) {
+    mode = modes.modes.find((entry) => entry.id === selection.mode.id);
+  }
+  if (selection?.identity === "user" && !mode)
+    return (
+      <Text style={settingsStyles.rowHint}>
+        {modes.isLoading
+          ? "正在加载已迁移的替身配置…"
+          : "该个人替身尚未迁移，请刷新宿主后重试。历史任务仍可在原入口查看。"}
+      </Text>
+    );
+  return <LarkSubstituteModeEditor {...props} mode={mode} />;
+}
+
+function LegacySubstituteEditor({
   selection,
   onCancel,
   onChatDirectoryChange,
   ...props
-}: Omit<ComponentProps<typeof LarkSubstituteModeEditor>, "mode" | "showAnswerIdentity"> & {
-  selection?: LarkSubstituteSelection | null;
-  onCancel: () => void;
-  onChatDirectoryChange?: (onBack: (() => void) | null) => void;
-}) {
+}: UnifiedEditorProps) {
   const userSupported = useHostFeature(props.serverId, "larkUserIdentity");
   const botSupported = useHostFeature(props.serverId, "larkSubstituteModes");
   const [identity, setIdentity] = useState<"bot" | "user">(

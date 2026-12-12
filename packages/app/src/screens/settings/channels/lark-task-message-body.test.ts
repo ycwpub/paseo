@@ -2,6 +2,27 @@ import { describe, expect, test } from "vitest";
 import { formatLarkTaskMessageBody } from "./lark-task-message-body";
 
 describe("formatLarkTaskMessageBody", () => {
+  test.each([4, 2, 14, 5])(
+    "shows decoded personal message content for protocol type %s instead of encoded bytes",
+    (type) => {
+      const rawMessage = { id: "personal-message", type, content: "CgTkuK3mlofjgII=" };
+      const before = JSON.stringify(rawMessage);
+      const text = "  中文😀\n正常消息正文  ";
+      expect(formatLarkTaskMessageBody(text, rawMessage)).toBe(text);
+      expect(JSON.stringify(rawMessage)).toBe(before);
+    },
+  );
+
+  test("does not expose encoded bytes when decoded personal content is empty", () => {
+    expect(formatLarkTaskMessageBody("", { type: 4, content: "CgA=" })).toBe("");
+  });
+
+  test("retains bot JSON formatting when its type is a string", () => {
+    expect(formatLarkTaskMessageBody("中文", { type: "text", content: '{"text":"中文"}' })).toBe(
+      '{\n  "text": "中文"\n}',
+    );
+  });
+
   test("displays original card structure and button values instead of normalized labels", () => {
     const card = {
       elements: [

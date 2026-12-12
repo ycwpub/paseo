@@ -11,6 +11,7 @@ import { LarkChatDirectoryField } from "./lark-directory-fields";
 import { UserRuleRow } from "./lark-substitute-rule-list-editor";
 import type { LarkSubstituteAudienceUserRule } from "@getpaseo/protocol/messages";
 import { LarkTaskIdentityDetails } from "./lark-task-identity-details";
+import { LarkTaskMessageContent } from "./lark-task-message-content";
 import { LarkUnifiedSubstituteEditor } from "./lark-unified-substitute-editor";
 import { LarkGroupMessageProcessorEditor } from "./lark-group-message-processor-editor";
 import { useLarkTaskDirectory } from "./use-lark-task-directory";
@@ -92,7 +93,10 @@ vi.mock("./use-lark-substitute-modes", () => ({
 vi.mock("./use-lark-group-message-processors", () => ({
   useLarkGroupMessageProcessors: () => ({ processors: [], isMutating: false }),
 }));
-const bots = [{ id: "bot-a", appId: "app-a", name: "结算机器人" }] as LarkChannelBotStatus[];
+const bots = [
+  { id: "bot-a", appId: "app-a", name: "结算机器人" },
+  { id: "unnamed-bot", appId: "app-b", name: null },
+] as LarkChannelBotStatus[];
 const account = LarkUserAccountSchema.parse({
   id: "account-a",
   region: "feishu",
@@ -104,6 +108,9 @@ const account = LarkUserAccountSchema.parse({
   updatedAt: "2026-12-12T00:00:00Z",
 });
 const accounts = [account];
+vi.mock("@/data/use-lark-channel-status", () => ({
+  useLarkChannelStatus: () => ({ data: { bots }, isLoading: false }),
+}));
 const reviewIdentity: LarkTaskIdentitySnapshot = {
   read: { type: "user", accountId: "old-account" },
   reply: { type: "user", accountId: "old-account" },
@@ -125,6 +132,25 @@ const unknownDelivery: LarkTaskIdentityDelivery = {
   chatId: "456",
   body: "已尝试发送",
   status: "unknown",
+};
+const twoUserIdentity: LarkTaskIdentitySnapshot = {
+  ...unknownIdentity,
+  read: { type: "user", accountId: "personal-second" },
+};
+const missingIdentity: LarkTaskIdentitySnapshot = {
+  ...unknownIdentity,
+  read: { type: "bot", botId: "removed-bot" },
+  reply: { type: "user", accountId: "personal-removed" },
+};
+const unnamedBotIdentity: LarkTaskIdentitySnapshot = {
+  ...unknownIdentity,
+  read: { type: "bot", botId: "unnamed-bot" },
+  reply: { type: "bot", botId: "bot-a" },
+};
+const personalRawMessage = {
+  id: "message",
+  type: 4,
+  content: "Ch3kuK3mlofwn5iACuato+W4uOa2iOaBr+ato+aWhw==",
 };
 function noop() {}
 
@@ -665,7 +691,7 @@ test("review submits the pinned task with edited body", async () => {
     />,
   );
   await expect
-    .element(page.getByText("任务身份 · 读取：用户 old-account · 回答：用户 old-account"))
+    .element(page.getByText("任务身份 · 读取：用户（姓名暂不可用） · 回答：用户（姓名暂不可用）"))
     .toBeVisible();
   await page.getByRole("textbox", { name: "回答草稿" }).fill("确认后的回答");
   await page.getByRole("button", { name: "审核并发送" }).click();
@@ -695,5 +721,97 @@ test("unknown delivery exposes no send or retry control", async () => {
     .element(page.getByText("请先在飞书核对发送结果。此任务不提供重发操作，以免重复发送。"))
     .toBeVisible();
   await expect.element(page.getByRole("button", { name: "审核并发送" })).not.toBeInTheDocument();
-  expect(state.client.manageLarkUserIdentity).not.toHaveBeenCalled();
+  expect(
+    state.client.manageLarkUserIdentity.mock.calls.some(([action]) => action.op === "task_review"),
+  ).toBe(false);
+});
+
+test("task details resolve the user and bot names independently", async () => {
+  mount(
+    <LarkTaskIdentityDetails
+      serverId="host"
+      kind="group"
+      taskId="known-task"
+      identity={unknownIdentity}
+    />,
+  );
+  await expect
+    .element(page.getByText("任务身份 · 读取：机器人 结算机器人 · 回答：用户 张同学"))
+    .toBeVisible();
+  expect(container?.textContent).not.toContain("account-a");
+  expect(container?.textContent).not.toContain("bot-a");
+});
+
+test("task details resolve different reading and replying user accounts by ID", async () => {
+  state.client.manageLarkUserIdentity.mockResolvedValue({
+    accounts: [account, { ...account, id: "personal-second", name: "李同学" }],
+    modes: [],
+    error: null,
+  });
+  mount(
+    <LarkTaskIdentityDetails
+      serverId="host"
+      kind="substitute"
+      taskId="two-users"
+      identity={twoUserIdentity}
+    />,
+  );
+  await expect
+    .element(page.getByText("任务身份 · 读取：用户 李同学 · 回答：用户 张同学"))
+    .toBeVisible();
+  expect(container?.textContent).not.toContain("personal-second");
+});
+
+test("task details do not use an unrelated user for a missing account or show an internal bot ID", async () => {
+  mount(
+    <LarkTaskIdentityDetails
+      serverId="host"
+      kind="group"
+      taskId="missing-task"
+      identity={missingIdentity}
+    />,
+  );
+  await expect
+    .element(page.getByText("任务身份 · 读取：机器人（名称暂不可用） · 回答：用户（姓名暂不可用）"))
+    .toBeVisible();
+  expect(container?.textContent).not.toContain("personal-removed");
+  expect(container?.textContent).not.toContain("张同学");
+});
+
+test("personal task message displays readable content while retaining the original protocol data", async () => {
+  mount(
+    <div data-testid="personal-message-preview">
+      <LarkTaskMessageContent content={"中文😀\n正常消息正文"} rawMessage={personalRawMessage} />
+    </div>,
+  );
+  expect(page.getByTestId("lark-task-message-text").element().textContent).toBe(
+    "中文😀\n正常消息正文",
+  );
+  await page.getByRole("button", { name: "展开消息内容", exact: true }).click();
+  expect(page.getByTestId("lark-task-message-text").element().textContent).toBe(
+    "中文😀\n正常消息正文",
+  );
+  await expect.element(page.getByText("消息内容", { exact: true })).toBeVisible();
+  await page
+    .getByTestId("personal-message-preview")
+    .screenshot({ path: "/tmp/paseo-lark-personal-message-display-20261212.png" });
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  expect(JSON.parse(page.getByTestId("lark-task-message-json").element().textContent!)).toEqual(
+    personalRawMessage,
+  );
+});
+
+test("task details handle missing bot names without displaying internal IDs", async () => {
+  mount(
+    <LarkTaskIdentityDetails
+      serverId="host"
+      kind="group"
+      taskId="unnamed"
+      identity={unnamedBotIdentity}
+    />,
+  );
+  await expect
+    .element(page.getByText("任务身份 · 读取：机器人（名称暂不可用） · 回答：机器人 结算机器人"))
+    .toBeVisible();
+  expect(container?.textContent).not.toContain("unnamed-bot");
 });

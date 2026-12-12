@@ -44,7 +44,9 @@ export function LarkTaskMessageContent({
           {textExpanded ? "收起消息文本" : "展开消息文本"}
         </Button>
       ) : null}
-      <Text style={styles.label}>消息内容（content JSON）</Text>
+      <Text style={styles.label}>
+        {typeof rawMessage?.type === "number" ? "消息内容" : "消息内容（content JSON）"}
+      </Text>
       <Text
         style={[styles.message, expanded && styles.expanded]}
         numberOfLines={expanded ? undefined : 3}

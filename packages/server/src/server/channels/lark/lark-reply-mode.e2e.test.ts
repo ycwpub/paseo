@@ -22,7 +22,12 @@ test("isolated daemon RPC persists independent reply modes and reads them back f
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
     expect(client.getLastServerInfoMessage()?.features?.larkReplyMode).toBe(true);
-    const configured = await client.configureLarkChannel({ createNew: true, name: "reply bot" });
+    const configured = await client.configureLarkChannel({
+      createNew: true,
+      name: "reply bot",
+      appId: "cli_isolated_reply_mode",
+      appSecret: "isolated-test-only",
+    });
     expect(configured.error).toBeNull();
     const bot = configured.status?.bots[0];
     if (!bot) throw new Error("Missing bot");

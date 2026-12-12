@@ -28,7 +28,7 @@ import type {
   LarkPrivateSubstituteReplyPreparation,
   LarkPrivateSubstituteReplyDeliveryInput,
 } from "./lark-substitute-private-poller.js";
-import type { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
+import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import type { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 import type { LarkUserOAuthService } from "./lark-user-oauth-service.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
@@ -92,13 +92,18 @@ function keepChannelConfiguration(): Promise<void> {
 
 describe("LarkChannelService", () => {
   let paseoHome: string;
+  let services: LarkChannelService[];
 
   beforeEach(async () => {
     paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-lark-service-"));
+    services = [];
   });
 
   afterEach(async () => {
     vi.useRealTimers();
+    for (const service of services) {
+      if (!asInternals<{ voiceStopped: boolean }>(service).voiceStopped) await service.stop();
+    }
     await rm(paseoHome, { recursive: true, force: true });
   });
 
@@ -1330,6 +1335,7 @@ describe("LarkChannelService", () => {
       userOAuthService,
       ...(preparation ? { resolveVoicePreparation: () => preparation } : {}),
     });
+    services.push(service);
     await service.initialize();
     const emitAgentState = async (agentId: string, lifecycle: ManagedAgent["lifecycle"]) =>
       (
@@ -2026,6 +2032,7 @@ describe("LarkChannelService", () => {
       const mode = await userMentionMode(h);
       await h.service.updateSubstituteMode(mode.id, { ...mode, sendMode: "review" });
       await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
       h.lastMessages.set("agent-created", "生成的回答");
       await h.emitAgentState("agent-created", "running");
       await h.emitAgentState("agent-created", "idle");
@@ -2038,6 +2045,14 @@ describe("LarkChannelService", () => {
       ).rejects.toThrow("审核");
       await h.service.reviewSubstituteTask(mode.id, task.id, "save", "审核后的回答");
       expect(h.service.listSubstituteTasks()[0]?.draft).toBe("审核后的回答");
+      const persisted = await LarkSubstituteTaskStore.open(paseoHome);
+      expect(persisted.get(task.id)?.draft).toBe("审核后的回答");
+      expect(persisted.getDeliveryAuthority(task.id)).toMatchObject({
+        appId: "cli_test",
+        openId: "ou_substitute",
+        chatType: "group",
+        fingerprint: expect.any(String),
+      });
       const results = await Promise.all([
         h.service.reviewSubstituteTask(mode.id, task.id, "send"),
         h.service.reviewSubstituteTask(mode.id, task.id, "send"),
@@ -2061,6 +2076,7 @@ describe("LarkChannelService", () => {
     const mode = await userMentionMode(h);
     await h.service.updateSubstituteMode(mode.id, { ...mode, sendMode: "review" });
     await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
     h.lastMessages.set("agent-created", "生成的回答");
     await h.emitAgentState("agent-created", "running");
     await h.emitAgentState("agent-created", "idle");
@@ -2073,6 +2089,50 @@ describe("LarkChannelService", () => {
     expect(h.service.listSubstituteTasks()[0]).toMatchObject({ status: "failed" });
     expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
     await h.service.stop();
+  });
+  test("keeps same-chat review tasks serialized while another chat continues", async () => {
+    const h = await createHarness();
+    const mode = await userMentionMode(h);
+    await h.service.updateSubstituteMode(mode.id, {
+      ...mode,
+      sendMode: "review",
+      audienceAllowlist: [{ id: "all", type: "all" }],
+    });
+    const source = userMentionEvent();
+    await h.service.handleIncomingEvent(h.botId, source);
+    await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+    h.lastMessages.set("agent-created", "待审核回答");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    const first = h.service.listSubstituteTasks(mode.id)[0]!;
+    expect(first.status).toBe("review");
+    await h.service.handleIncomingEvent(h.botId, {
+      ...source,
+      eventId: "queued-review",
+      messageId: "om-queued-review",
+    });
+    await h.service.handleIncomingEvent(h.botId, {
+      ...source,
+      eventId: "other-review",
+      messageId: "om-other-review",
+      chatId: "oc_other_group",
+    });
+    await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(2));
+    expect(h.service.listSubstituteTasks(mode.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ messageId: "om-queued-review", status: "pending" }),
+        expect.objectContaining({ messageId: "om-other-review", status: "running" }),
+      ]),
+    );
+    await h.service.reviewSubstituteTask(mode.id, first.id, "discard");
+    await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(3));
+    expect(h.service.listSubstituteTasks(mode.id)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ messageId: "om-queued-review", status: "running" }),
+      ]),
+    );
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
   });
   test("never invites or replies when a group substitute answer rejects the question", async () => {
     const h = await createHarness();
@@ -6110,17 +6170,17 @@ describe("LarkChannelService", () => {
     ["plan", "direct"],
     ["question", "direct"],
   ] as const)(
-    "retains a private %s checkpoint callback until the actual answer is ready (%s)",
+    "retains a private %s checkpoint until native approval and the actual answer (%s)",
     async (kind, replyMode) => {
       const h = await createHarness({ withPrivatePoller: true });
       const transport = enableTransport(h);
       const mode = await h.service.createSubstituteMode({
         name: "Private checkpoint",
-        enabled: false,
+        enabled: true,
         botId: h.botId,
         replyMode,
         privateScan: {
-          enabled: true,
+          enabled: false,
           intervalMinutes: 30,
           lookbackMinutes: 60,
           excludeRecentMinutes: 10,
@@ -6182,7 +6242,7 @@ describe("LarkChannelService", () => {
         supplementalEvents: [],
       });
       const settled = vi.fn();
-      void preparing.then(settled);
+      void preparing.then(settled, settled);
       await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
       await h.emitAgentState("agent-created", "running");
       const request = {
@@ -6213,36 +6273,12 @@ describe("LarkChannelService", () => {
       await h.emitAgentState("agent-created", "idle");
       expect(settled).not.toHaveBeenCalled();
       expect(h.service.listSubstituteTasks(mode.id)[0]!.status).toBe("running");
-      expect(transport.sent).toHaveLength(1);
-      expect(transport.sent[0]!.replyMessageId).toBe(
-        replyMode === "direct" ? undefined : source.messageId,
-      );
-      const card = JSON.parse(transport.sent[0]!.content);
-      const buttons = card.body.elements.find(
-        (element: { tag: string }) => element.tag === "column_set",
-      );
-      const value = buttons.columns[0].elements[0].behaviors[0].value;
-      vi.mocked(h.agentManager.respondToPermission).mockResolvedValueOnce({
-        followUpPrompt: "Produce the actual answer",
-      });
-      expect(
-        await transport.cards().onCardAction({
-          appId: "cli_test",
-          chatId: source.chatId,
-          userOpenId: "ou_substitute",
-          messageId: "om-card-1",
-          value,
-          formValue: kind === "question" ? { q0: "Yes" } : {},
-        }),
-      ).toMatchObject({ toast: { type: "success" } });
-      expect(h.agentManager.respondToPermission).toHaveBeenCalledTimes(1);
-      expect(h.agentManager.streamAgent).toHaveBeenLastCalledWith(
-        "agent-created",
-        "Produce the actual answer",
-        expect.objectContaining({
-          invocationAttribution: expect.objectContaining({ messageId: source.messageId }),
-        }),
-      );
+      // The bot cannot publish to the OAuth user's private chat. Approval stays in Paseo
+      // while delivery is deferred until the actual answer has a relay destination.
+      expect(transport.sent).toHaveLength(0);
+      expect(h.agentManager.getPendingPermissions("agent-created")).toEqual([request]);
+      expect(h.agentManager.respondToPermission).not.toHaveBeenCalled();
+      await h.agentManager.respondToPermission("agent-created", request.id, { behavior: "allow" });
       vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([]);
       await h.emitAgentState("agent-created", "idle");
       expect(settled).not.toHaveBeenCalled();
@@ -6259,12 +6295,12 @@ describe("LarkChannelService", () => {
         source,
         prepared,
       });
-      expect(transport.sent).toHaveLength(2);
-      expect(transport.sent[1]).toMatchObject({
+      expect(transport.sent).toHaveLength(1);
+      expect(transport.sent[0]).toMatchObject({
         chatId: "oc-private-relay",
         replyMessageId: replyMode === "direct" ? undefined : "om-forwarded",
       });
-      expect(JSON.parse(transport.sent[1]!.content).text).toContain("Actual answer");
+      expect(JSON.parse(transport.sent[0]!.content).text).toContain("Actual answer");
       expect(h.service.listSubstituteTasks(mode.id)[0]!.status).toBe("completed");
       await h.service.stop();
     },

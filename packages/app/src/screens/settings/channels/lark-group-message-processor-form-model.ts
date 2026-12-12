@@ -42,6 +42,7 @@ export type ProcessorRuleFields = LarkRuleFormTrees &
 export interface ProcessorForm extends ProcessorRuleFields {
   name: string;
   enabled: boolean;
+  replyMode: "thread" | "direct";
   answerEvaluationEnabled: boolean;
   taskListScope: LarkTaskListScope;
   botId: string;
@@ -128,6 +129,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
   return {
     name: "",
     enabled: true,
+    replyMode: "thread",
     answerEvaluationEnabled: false,
     taskListScope: "processed",
     botId,
@@ -165,6 +167,7 @@ function storedProcessorForm(
   return {
     name: processor.name,
     enabled: processor.enabled,
+    replyMode: processor.replyMode ?? "thread",
     answerEvaluationEnabled: processor.answerEvaluationEnabled === true,
     taskListScope: processor.taskListScope ?? "processed",
     botId: processor.botId,
@@ -307,6 +310,7 @@ export function buildProcessorInput(input: {
   isEditing?: boolean;
   archiveEdited?: boolean;
   supportsRuleTrees?: boolean;
+  supportsReplyMode?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
@@ -316,6 +320,7 @@ export function buildProcessorInput(input: {
     throw new Error("请选择模型提供方");
   }
   return {
+    ...(input.supportsReplyMode !== false ? { replyMode: input.form.replyMode } : {}),
     name: input.form.name.trim(),
     enabled: input.form.enabled,
     ...(input.supportsTaskAnswerEvaluations !== false

@@ -336,6 +336,7 @@ export class LarkChannelSession {
                 verificationToken: message.verificationToken,
                 clearEncryptKey: message.clearEncryptKey,
                 clearVerificationToken: message.clearVerificationToken,
+                replyMode: message.replyMode,
                 answerEvaluationEnabled: message.answerEvaluationEnabled,
                 autoArchiveAgent: message.autoArchiveAgent,
                 autoDeleteAgent: message.autoDeleteAgent,

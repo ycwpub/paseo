@@ -41,7 +41,7 @@ const LarkUserModeInputBaseSchema = z
     listenChats: z.array(PersonalId).max(200).default([]),
     contextMessages: z.number().int().min(0).max(100).default(10),
     sendMode: z.enum(["review", "auto"]).default("review"),
-    replyMode: z.enum(["direct", "quote", "thread"]).default("direct"),
+    replyMode: z.enum(["direct", "quote", "thread"]).default("thread"),
     replyInTopic: z.boolean().default(true),
     replySignature: z.string().max(1000).default("AI 替身自动回复，最终结论请以本人确认为准"),
     customPrompt: z

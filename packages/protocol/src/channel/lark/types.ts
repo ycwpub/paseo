@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkReplyModeSchema } from "./reply-mode.js";
 import { LarkDirectorySchema } from "./directory-types.js";
 import { LarkQueuedMessageSchema } from "./queued-message-types.js";
 
@@ -104,6 +105,8 @@ export const LarkChannelBotStatusSchema = z.object({
   hasEncryptKey: z.boolean(),
   hasVerificationToken: z.boolean(),
   domain: LarkChannelDomainSchema,
+  // COMPAT(larkReplyMode): optional for hosts and callers before v0.19.2; default thread.
+  replyMode: LarkReplyModeSchema.optional(),
   // COMPAT(larkBotAnswerEvaluations): added in v0.19.2, remove optional after 2027-06-11.
   answerEvaluationEnabled: z.boolean().optional(),
   // COMPAT(larkBotRetention): added in v0.19.2, remove optional after 2027-06-11.

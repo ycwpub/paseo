@@ -766,14 +766,14 @@ describe("LarkChannelService", () => {
     };
     prepare.cancellationSettlesResources = true;
     const h = await createHarness({ withVoice: true, preparation: prepare });
-    const second = h.store.configure({
+    const second = await h.store.configure({
       createNew: true,
       name: "Second bot",
       appId: "cli_second",
       appSecret: "secret",
       target: h.store.getBot(h.botId)!.config.target,
     });
-    h.store.setEnabled(second.id, true);
+    await h.store.setEnabled(second.id, true);
     const rawClose = vi.fn(() => {
       throw failure;
     });
@@ -782,6 +782,13 @@ describe("LarkChannelService", () => {
       .mockResolvedValueOnce({ close: rawClose })
       .mockResolvedValueOnce({ close: otherClose });
     await h.service.start();
+    expect(h.adapter.startEvents).toHaveBeenCalledTimes(2);
+    expect((await h.service.getStatus()).bots).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: h.botId, connectionStatus: "connected" }),
+        expect.objectContaining({ id: second.id, connectionStatus: "connected" }),
+      ]),
+    );
     const transport = (h.service as unknown as { transport: LarkChannelTransport }).transport;
     await transport.conversation.beginVoiceSummary(
       {
@@ -827,9 +834,9 @@ describe("LarkChannelService", () => {
       expect(state.subscriptions.size).toBe(0);
       expect(state.botIdentities.size).toBe(0);
       expect(state.botIdentityProbes.size).toBe(0);
-      expect(h.service.getStatus().bots.every((bot) => bot.connectionStatus === "disabled")).toBe(
-        true,
-      );
+      expect(
+        (await h.service.getStatus()).bots.every((bot) => bot.connectionStatus === "disabled"),
+      ).toBe(true);
       expect(h.service.supportsVoiceSummaries()).toBe(false);
       release();
       expect(await joined).toBe(failure);
@@ -1730,6 +1737,79 @@ describe("LarkChannelService", () => {
       },
     });
   }
+  test.each([
+    ["normal", "direct", null],
+    ["normal", "thread", null],
+    ["normal", "direct", "omt_1"],
+    ["substitute", "direct", null],
+    ["substitute", "thread", null],
+    ["substitute", "direct", "omt_1"],
+    ["processor", "direct", null],
+    ["processor", "thread", null],
+    ["processor", "direct", "omt_1"],
+  ] as const)(
+    "full %s service obeys reply modes and topic sources: %s / %s",
+    async (kind, replyMode, sourceThread) => {
+      const h = await createHarness({ withVoice: true });
+      const transport = enableTransport(h);
+      await h.store.configure({
+        botId: h.botId,
+        replyMode: kind === "normal" ? replyMode : "direct",
+      });
+      let configId: string | undefined;
+      if (kind === "substitute") {
+        const mode = await userMentionMode(h);
+        configId = mode.id;
+        await h.service.updateSubstituteMode(mode.id, { ...mode, replyMode });
+      } else if (kind === "processor") {
+        const processor = await createCheckpointProcessor(h);
+        configId = processor.id;
+        await h.service.updateGroupMessageProcessor(processor.id, { ...processor, replyMode });
+      }
+      try {
+        await h.service.start();
+        const source = kind === "substitute" ? userMentionEvent() : transportIncoming();
+        const failures = vi.spyOn(h.logger, "error");
+        await h.service.handleIncomingEvent(h.botId, {
+          ...source,
+          threadId: sourceThread,
+          rootMessageId: sourceThread ? "om-root" : null,
+          senderType: "user",
+          ...(kind === "processor" ? { mentions: [] } : {}),
+        });
+        expect(failures.mock.calls.map(([detail]) => detail)).toEqual([]);
+        await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+        if (replyMode === "direct" && !sourceThread)
+          expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+        await h.emitAgentEvent({
+          type: "agent_stream",
+          agentId: "agent-created",
+          event: { type: "turn_started", provider: "claude", turnId: "reply-mode-turn" },
+        });
+        await h.emitAgentState("agent-created", "running");
+        const taskId =
+          kind === "processor"
+            ? h.service.listGroupMessageProcessorTasks(configId!)[0]!.id
+            : undefined;
+        h.lastMessages.set(
+          "agent-created",
+          `Reply mode answer${taskId ? `\n<paseo_group_task_result>${JSON.stringify({ taskId, status: "completed" })}</paseo_group_task_result>` : ""}`,
+        );
+        await h.emitAgentState("agent-created", "idle");
+        const answer = transport.sent.find((input) => input.content.includes("Reply mode answer"));
+        expect(answer).toBeDefined();
+        if (replyMode === "direct" && !sourceThread) expect(answer?.replyMessageId).toBeUndefined();
+        else expect(answer?.replyMessageId).toBeTruthy();
+        if (kind === "substitute")
+          expect(h.service.listSubstituteTasks(configId!)[0]?.status).toBe("completed");
+        if (kind === "processor")
+          expect(h.service.listGroupMessageProcessorTasks(configId!)[0]?.status).toBe("completed");
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
+
   test.each([
     ["substitute", undefined],
     ["substitute", false],
@@ -4930,6 +5010,10 @@ describe("LarkChannelService", () => {
     await harness.emitAgentState("agent-created", "idle");
     await scan;
 
+    // Scanning releases before the independent private reply finishes.
+    await vi.waitFor(() =>
+      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(1),
+    );
     expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
     expect(harness.adapter.sendTextWithResult).toHaveBeenCalledWith(
       expect.anything(),
@@ -4986,6 +5070,9 @@ describe("LarkChannelService", () => {
     await harness.emitAgentState("agent-created", "idle");
     await followUpScan;
 
+    await vi.waitFor(() =>
+      expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2),
+    );
     expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
     expect(harness.adapter.replyToMessageInThread).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -4995,15 +5082,21 @@ describe("LarkChannelService", () => {
     expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2);
   });
 
-  test.each(["plan", "question"] as const)(
-    "retains a private %s checkpoint callback until the actual answer is ready",
-    async (kind) => {
+  test.each([
+    ["plan", "thread"],
+    ["question", "thread"],
+    ["plan", "direct"],
+    ["question", "direct"],
+  ] as const)(
+    "retains a private %s checkpoint callback until the actual answer is ready (%s)",
+    async (kind, replyMode) => {
       const h = await createHarness({ withPrivatePoller: true });
       const transport = enableTransport(h);
       const mode = await h.service.createSubstituteMode({
         name: "Private checkpoint",
         enabled: false,
         botId: h.botId,
+        replyMode,
         privateScan: {
           enabled: true,
           intervalMinutes: 30,
@@ -5099,6 +5192,9 @@ describe("LarkChannelService", () => {
       expect(settled).not.toHaveBeenCalled();
       expect(h.service.listSubstituteTasks(mode.id)[0]!.status).toBe("running");
       expect(transport.sent).toHaveLength(1);
+      expect(transport.sent[0]!.replyMessageId).toBe(
+        replyMode === "direct" ? undefined : source.messageId,
+      );
       const card = JSON.parse(transport.sent[0]!.content);
       const buttons = card.body.elements.find(
         (element: { tag: string }) => element.tag === "column_set",
@@ -5144,7 +5240,7 @@ describe("LarkChannelService", () => {
       expect(transport.sent).toHaveLength(2);
       expect(transport.sent[1]).toMatchObject({
         chatId: "oc-private-relay",
-        replyMessageId: "om-forwarded",
+        replyMessageId: replyMode === "direct" ? undefined : "om-forwarded",
       });
       expect(JSON.parse(transport.sent[1]!.content).text).toContain("Actual answer");
       expect(h.service.listSubstituteTasks(mode.id)[0]!.status).toBe("completed");

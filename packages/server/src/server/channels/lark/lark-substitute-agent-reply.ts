@@ -1,3 +1,5 @@
+import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
+import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
 import type {
   LarkSubstituteMode,
   LarkSubstituteReplyResult,
@@ -52,6 +54,7 @@ export interface LarkSubstituteAgentReplyDependencies {
     botId: string;
     config: StoredLarkChannelConfig;
     replyMessageId: string;
+    replyMode: LarkReplyMode;
     text: string;
     mentionOpenId: string | null;
   }): Promise<LarkSubstituteReplySendResult | null>;
@@ -185,6 +188,10 @@ export async function sendLarkSubstituteAgentReply(
     botId: binding.bot.id,
     config: binding.bot.config,
     replyMessageId,
+    replyMode: effectiveLarkReplyMode(mode.replyMode, {
+      messageId: task.messageId,
+      threadId: binding.conversation.threadId,
+    }),
     text: formatOptimizedReply(input.text, mode, task.senderOpenId),
     mentionOpenId: mentionOpenId(task, binding.conversation),
   });

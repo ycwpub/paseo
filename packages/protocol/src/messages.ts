@@ -5213,6 +5213,7 @@ export const ServerInfoStatusPayloadSchema = z
         larkRuleTrees: z.boolean().optional(),
         larkTaskAnswerEvaluations: z.boolean().optional(),
         larkBotAnswerEvaluations: z.boolean().optional(),
+        larkReplyMode: z.boolean().optional(),
         larkBotRetention: z.boolean().optional(),
         // COMPAT(larkPromptSettings): added in v0.19.2, remove gate after 2027-06-06.
         larkPromptSettings: z.boolean().optional(),

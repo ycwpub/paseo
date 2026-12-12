@@ -15,7 +15,7 @@ import type { LarkSendMessageInput } from "./lark-transport-types.js";
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
 
-async function harness(answers = false) {
+async function harness(answers = false, sourceThread: string | null = "thread") {
   const home = mkdtempSync(path.join(tmpdir(), "lark-bridge-"));
   dirs.push(home);
   let current: LarkInvocationContext = Object.freeze({
@@ -28,7 +28,7 @@ async function harness(answers = false) {
     userId: "user",
     userOpenId: "ou-user",
     chatId: "chat",
-    threadId: "thread",
+    threadId: sourceThread,
     rootMessageId: "root",
     messageId: "source",
     quotedMessageId: null,
@@ -97,6 +97,48 @@ async function harness(answers = false) {
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it.each([
+    { preferred: undefined, sourceThread: null, expected: "root" },
+    { preferred: "thread" as const, sourceThread: null, expected: "root" },
+    { preferred: "direct" as const, sourceThread: null, expected: undefined },
+    { preferred: "direct" as const, sourceThread: "thread", expected: "root" },
+  ])(
+    "routes final replies with preference $preferred and source $sourceThread",
+    async ({ preferred, sourceThread, expected }) => {
+      const h = await harness(false, sourceThread);
+      h.config.replyMode = preferred;
+      h.bridge.register(h.context(), "root", "sender");
+      await h.timeline("answer");
+      const result = await h.bridge.complete("agent", "answer", "source", undefined, false);
+      expect(result?.messageId).toBe("owned");
+      expect(h.adapter.sendMessage.mock.calls[0]?.[1].replyMessageId).toBe(expected);
+      await h.bridge.close();
+    },
+  );
+
+  it("uses task preferences independently of the bot for every direct chunk and streamed card", async () => {
+    const h = await harness(false, null);
+    h.config.replyMode = "thread";
+    h.bridge.register(h.context(), "root", "oauth", undefined, false, "direct");
+    await h.timeline("answer");
+    await h.bridge.complete("agent", "长".repeat(35000), "source", undefined, false);
+    expect(h.adapter.sendMessage.mock.calls.length).toBeGreaterThan(1);
+    expect(
+      h.adapter.sendMessage.mock.calls.every(([, input]) => input.replyMessageId === undefined),
+    ).toBe(true);
+    await h.bridge.close();
+    const stream = await harness(false, null);
+    stream.bridge.register(stream.context(), "root", "sender", (text) => text, false, "direct");
+    await stream.timeline("draft");
+    await stream.bridge.complete("agent", "final", "source", undefined, false);
+    expect(stream.adapter.sendMessage.mock.calls[0]?.[1]).toMatchObject({
+      msgType: "interactive",
+      chatId: "chat",
+    });
+    expect(stream.adapter.sendMessage.mock.calls[0]?.[1].replyMessageId).toBeUndefined();
+    await stream.bridge.close();
+  });
+
   it.each(["turn", "source"] as const)(
     "awaits failed cancellation persistence and still cleans up %s",
     async (kind) => {

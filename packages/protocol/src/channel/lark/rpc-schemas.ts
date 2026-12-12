@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkReplyModeSchema } from "./reply-mode.js";
 import {
   LarkChannelDomainSchema,
   LarkChannelStatusSchema,
@@ -65,6 +66,8 @@ export const LarkChannelConfigureRequestSchema = z.object({
   clearEncryptKey: z.boolean().optional(),
   clearVerificationToken: z.boolean().optional(),
   domain: LarkChannelDomainSchema.optional(),
+  // COMPAT(larkReplyMode): optional for hosts and callers before v0.19.2; default thread.
+  replyMode: LarkReplyModeSchema.optional(),
   answerEvaluationEnabled: z.boolean().optional(),
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),

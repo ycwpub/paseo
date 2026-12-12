@@ -5,6 +5,10 @@ import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import { z } from "zod";
 import {
+  LarkReplyModeSchema,
+  type LarkReplyMode,
+} from "@getpaseo/protocol/channel/lark/reply-mode";
+import {
   LarkChannelAuthorizedUserSchema,
   LarkChannelDomainSchema,
   LarkChannelPendingPairingSchema,
@@ -37,6 +41,7 @@ const LegacyStoredLarkChannelConfigBaseSchema = z.object({
   encryptKey: z.string().nullable(),
   verificationToken: z.string().nullable(),
   domain: LarkChannelDomainSchema,
+  replyMode: LarkReplyModeSchema.optional(),
   answerEvaluationEnabled: z.boolean().optional(),
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
@@ -167,6 +172,7 @@ export interface ConfigureLarkChannelStoreInput {
   clearEncryptKey?: boolean;
   clearVerificationToken?: boolean;
   domain?: StoredLarkChannelConfig["domain"];
+  replyMode?: LarkReplyMode;
   answerEvaluationEnabled?: boolean;
   autoArchiveAgent?: boolean;
   autoDeleteAgent?: boolean;
@@ -214,6 +220,7 @@ function applyBotReplySettings(
   config.autoArchiveAgent = autoArchiveAgent;
   config.autoDeleteAgent = autoDeleteAgent;
   if (input.autoArchiveDays !== undefined) config.autoArchiveDays = input.autoArchiveDays;
+  if (input.replyMode !== undefined) config.replyMode = input.replyMode;
   if (input.answerEvaluationEnabled !== undefined)
     config.answerEvaluationEnabled = input.answerEvaluationEnabled;
 }
@@ -226,6 +233,7 @@ function createDefaultConfig(): StoredLarkChannelConfig {
     encryptKey: null,
     verificationToken: null,
     domain: "feishu",
+    replyMode: "thread",
     answerEvaluationEnabled: false,
     autoArchiveAgent: false,
     autoDeleteAgent: false,
@@ -339,6 +347,7 @@ function normalizeBot(
     name: trimToNull(bot.name),
     config: {
       ...bot.config,
+      replyMode: bot.config.replyMode ?? "thread",
       answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
       autoArchiveAgent: bot.config.autoArchiveAgent === true,
       autoDeleteAgent: bot.config.autoDeleteAgent === true,
@@ -433,6 +442,7 @@ function buildBotStatus(
     hasEncryptKey: Boolean(bot.config.encryptKey),
     hasVerificationToken: Boolean(bot.config.verificationToken),
     domain: bot.config.domain,
+    replyMode: bot.config.replyMode ?? "thread",
     answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
     autoArchiveAgent: bot.config.autoArchiveAgent === true,
     autoDeleteAgent: bot.config.autoDeleteAgent === true,
@@ -455,6 +465,7 @@ function buildEmptyStatus(): Omit<LarkChannelStatus, "activeBotId" | "bots"> {
     hasEncryptKey: false,
     hasVerificationToken: false,
     domain: "feishu",
+    replyMode: "thread",
     answerEvaluationEnabled: false,
     autoArchiveAgent: false,
     autoDeleteAgent: false,
@@ -545,6 +556,7 @@ export class LarkChannelStore {
           hasEncryptKey: activeStatus.hasEncryptKey,
           hasVerificationToken: activeStatus.hasVerificationToken,
           domain: activeStatus.domain,
+          replyMode: activeStatus.replyMode,
           answerEvaluationEnabled: activeStatus.answerEvaluationEnabled,
           autoArchiveAgent: activeStatus.autoArchiveAgent,
           autoDeleteAgent: activeStatus.autoDeleteAgent,

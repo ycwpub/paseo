@@ -1149,6 +1149,33 @@ describe("LarkChannelSection", () => {
     await waitFor(() => expect(channelState.current.deleteBot).toHaveBeenCalledWith("bot-1"));
   });
 
+  test.each([undefined, "thread", "direct"] as const)(
+    "edits bot reply mode %s and saves the selection",
+    async (replyMode) => {
+      const bot = makeBot({ replyMode });
+      channelState.current.status = makeStatus([bot]);
+      channelState.current.configure.mockResolvedValue(makeStatus([bot]));
+      render(<LarkChannelSection serverId="server-1" />);
+      fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
+      const selected = replyMode === "direct" ? "直接回复" : "话题回复";
+      expect(screen.getByRole("button", { name: selected }).getAttribute("data-variant")).toBe(
+        "default",
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: selected === "直接回复" ? "话题回复" : "直接回复" }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(channelState.current.configure).toHaveBeenCalledWith(
+          expect.objectContaining({
+            botId: bot.id,
+            replyMode: replyMode === "direct" ? "thread" : "direct",
+          }),
+        ),
+      );
+    },
+  );
+
   test.each([undefined, false, true])(
     "edits direct bot evaluation preference %s independently",
     async (enabled) => {

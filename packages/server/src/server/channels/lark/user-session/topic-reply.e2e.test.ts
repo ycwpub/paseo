@@ -28,11 +28,23 @@ interface ReplyCase {
   rootId: string;
   threadId: string;
   replyMode: "direct" | "quote" | "thread";
+  replyInTopic?: boolean;
   sendMode: "auto" | "review";
   expectedRoot: string;
   expectedThread: boolean;
 }
 const cases: ReplyCase[] = [
+  {
+    name: "默认话题标记不覆盖主消息直接回复",
+    chatMode: 1,
+    rootId: "5",
+    threadId: "11",
+    replyMode: "direct",
+    replyInTopic: true,
+    sendMode: "auto",
+    expectedRoot: "",
+    expectedThread: false,
+  },
   {
     name: "普通群自动回复留在原话题",
     chatMode: 1,
@@ -184,7 +196,7 @@ it.each(cases)("$name（真实 HTTP/Protobuf 与持久化）", async (scenario) 
     enabled: true,
     listenScope: "group",
     replyMode: scenario.replyMode,
-    replyInTopic: false,
+    replyInTopic: scenario.replyInTopic ?? false,
     sendMode: scenario.sendMode,
     contextMessages: 0,
     target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },

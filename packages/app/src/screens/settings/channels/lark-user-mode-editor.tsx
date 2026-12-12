@@ -1,4 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Form controls and rule/time rows bind their current field or row; memoizing each callback has no memoized consumer. */
+import { LarkReplyModeField } from "./lark-reply-mode-field";
 import { useState } from "react";
 import { personalLayout } from "./lark-user-identity-layout";
 import { Text, View } from "react-native";
@@ -38,7 +39,7 @@ function initial(mode: LarkUserMode | null, accountId: string): LarkUserModeInpu
     listenChats: [],
     contextMessages: 10,
     sendMode: "review",
-    replyMode: "direct",
+    replyMode: "thread",
     replyInTopic: true,
     replySignature: "AI 替身自动回复，最终结论请以本人确认为准",
     customPrompt: "仅回答工作相关问题；禁止泄露隐私信息；禁止代替用户做承诺。",
@@ -267,22 +268,16 @@ export function LarkUserModeEditor({
         ]),
         (v) => patch("sendMode", v),
       )}
-      {select(
-        "回复方式",
-        form.replyMode,
-        choice([
-          ["direct", "直接回复"],
-          ["quote", "引用原消息"],
-          ["thread", "话题回复"],
-        ]),
-        (v) => patch("replyMode", v),
-      )}
-      <Text style={settingsStyles.rowTitle}>原消息在话题中时，在该话题回复</Text>
-      <Switch
-        value={form.replyInTopic}
-        onValueChange={(v) => patch("replyInTopic", v)}
-        accessibilityLabel="在原话题回复"
+      <LarkReplyModeField
+        value={form.replyMode === "direct" ? "direct" : "thread"}
+        onChange={(v) => patch("replyMode", v)}
+        disabled={busy}
       />
+      {form.replyMode === "quote" ? (
+        <Text style={settingsStyles.rowHint}>
+          当前保留旧版引用回复设置；选择按钮后切换到新的回复方式。
+        </Text>
+      ) : null}
       {input(
         "回复声明",
         form.replySignature,

@@ -361,7 +361,7 @@ describe("LarkChannelService", () => {
     });
     const runtime = h.service.getAgentDockRuntime()!;
     const key = capabilityKey([h.botId, "cli_test", event.chatId, "topic:omt_1"]);
-    expect(runtime.ledger.get("session-binding", key)).toBeUndefined();
+    expect(runtime.ledger.get("session-binding", key)).toBeNull();
     h.lastMessages.set("agent-created", "Done");
     await h.emitAgentState("agent-created", "running");
     await h.emitAgentState("agent-created", "idle");

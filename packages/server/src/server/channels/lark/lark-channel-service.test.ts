@@ -1706,7 +1706,7 @@ describe("LarkChannelService", () => {
       const original = await userMentionMode(h);
       const mode = await h.service.updateSubstituteMode(original.id, {
         ...original,
-        enabled: false,
+        enabled: true,
         answerEvaluationEnabled: enabled,
       });
       const source = {
@@ -1805,7 +1805,7 @@ describe("LarkChannelService", () => {
       const original = await userMentionMode(h);
       const mode = await h.service.updateSubstituteMode(original.id, {
         ...original,
-        enabled: false,
+        enabled: true,
         voiceMessageEnabled: enabled,
       });
       const source = {
@@ -1876,26 +1876,6 @@ describe("LarkChannelService", () => {
     },
   );
 
-  function createCheckpointProcessor(h: Awaited<ReturnType<typeof createHarness>>) {
-    return h.service.createGroupMessageProcessor({
-      name: "Checkpoint processor",
-      enabled: true,
-      botId: h.botId,
-      realtime: { enabled: true, delaySeconds: 0 },
-      scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
-      context: { previousMessageCount: 0, followingMessageCount: 0 },
-      replyPrompt: "Answer the question",
-      autoArchiveAgent: false,
-      target: {
-        kind: "workspace",
-        provider: "codex",
-        model: null,
-        cwd: "/repo",
-        workspaceId: null,
-        projectId: null,
-      },
-    });
-  }
   test.each([
     ["normal", "direct", null],
     ["normal", "thread", null],

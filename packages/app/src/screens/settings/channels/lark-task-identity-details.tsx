@@ -6,11 +6,15 @@ import type {
   LarkTaskIdentityDelivery,
   LarkTaskIdentitySnapshot,
 } from "@getpaseo/protocol/channel/lark/task-identity";
+import type { LarkUserAccount } from "@getpaseo/protocol/channel/lark/user-identity";
+import type { LarkChannelBotStatus } from "@getpaseo/protocol/messages";
+import { useLarkChannelStatus } from "@/data/use-lark-channel-status";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { settingsStyles } from "@/styles/settings";
+import { useLarkUserIdentity } from "./use-lark-user-identity";
 
 const deliveryLabels = {
   review: "待审核",
@@ -23,8 +27,43 @@ const styles = StyleSheet.create({
   details: { gap: 8 },
   actions: { flexDirection: "row", gap: 8 },
 });
-function identityLabel(identity: LarkTaskIdentity) {
-  return identity.type === "user" ? `用户 ${identity.accountId}` : `机器人 ${identity.botId}`;
+function identityLabel(
+  identity: LarkTaskIdentity,
+  accounts: LarkUserAccount[],
+  bots: LarkChannelBotStatus[],
+) {
+  if (identity.type === "user") {
+    const name = accounts.find((account) => account.id === identity.accountId)?.name.trim();
+    return name ? `用户 ${name}` : "用户（姓名暂不可用）";
+  }
+  const name = bots.find((bot) => bot.id === identity.botId)?.name?.trim();
+  return name ? `机器人 ${name}` : "机器人（名称暂不可用）";
+}
+
+function TaskIdentitySummary({
+  serverId,
+  identity,
+  supported,
+}: {
+  serverId: string;
+  identity: LarkTaskIdentitySnapshot;
+  supported: boolean;
+}) {
+  const { accounts } = useLarkUserIdentity(
+    serverId,
+    supported && (identity.read.type === "user" || identity.reply.type === "user"),
+  );
+  const channel = useLarkChannelStatus(
+    serverId,
+    supported && (identity.read.type === "bot" || identity.reply.type === "bot"),
+  );
+  const bots = channel.data?.bots ?? [];
+  return (
+    <Text style={settingsStyles.rowHint}>
+      任务身份 · 读取：{identityLabel(identity.read, accounts, bots)} · 回答：
+      {identityLabel(identity.reply, accounts, bots)}
+    </Text>
+  );
 }
 
 export function LarkTaskIdentityDetails(props: {
@@ -114,9 +153,7 @@ function TaskIdentityDetails({
   }
   return (
     <View style={styles.details}>
-      <Text style={settingsStyles.rowHint}>
-        任务身份 · 读取：{identityLabel(identity.read)} · 回答：{identityLabel(identity.reply)}
-      </Text>
+      <TaskIdentitySummary serverId={serverId} identity={identity} supported={supported} />
       {delivery ? (
         <Text style={settingsStyles.rowHint}>
           投递：{deliveryLabels[delivery.status]} · 回答会话：{delivery.chatId}

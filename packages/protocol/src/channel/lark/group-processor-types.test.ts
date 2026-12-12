@@ -67,7 +67,7 @@ describe("Lark group message processor types", () => {
       previousMessageCount: DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT,
       followingMessageCount: DEFAULT_LARK_GROUP_PROCESSOR_CONTEXT_COUNT,
     });
-    expect(processor.autoArchiveAgent).toBe(true);
+    expect(processor.autoArchiveAgent).toBe(false);
   });
   test("rejects a message rule with an unknown match type", () => {
     expect(() =>

@@ -6,6 +6,18 @@ const LarkSubstituteTaskListPayloadSchema = z.object({
   tasks: z.array(LarkSubstituteTaskSchema),
   error: z.string().nullable(),
 });
+export const LarkSubstituteTaskReviewRequestSchema = z.object({
+  type: z.literal("channel.lark.substitute_task.review.request"),
+  requestId: z.string(),
+  modeId: z.string().min(1),
+  taskId: z.string().min(1),
+  decision: z.enum(["save", "send", "discard"]),
+  body: z.string().max(64000).optional(),
+});
+export const LarkSubstituteTaskReviewResponseSchema = z.object({
+  type: z.literal("channel.lark.substitute_task.review.response"),
+  payload: LarkSubstituteTaskListPayloadSchema,
+});
 
 export const LarkSubstituteTaskListRequestSchema = z.object({
   type: z.literal("channel.lark.substitute_task.list.request"),

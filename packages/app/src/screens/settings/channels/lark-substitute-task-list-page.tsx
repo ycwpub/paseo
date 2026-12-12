@@ -29,6 +29,7 @@ import {
   LarkUserOAuthErrorAction,
 } from "./lark-user-oauth-error-action";
 import { useLarkSubstituteTasks } from "./use-lark-substitute-tasks";
+import { LarkTaskReplyControls, larkTaskStatusLabel } from "./lark-task-reply-controls";
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -61,6 +62,8 @@ function statusLabel(status: LarkSubstituteTaskStatus): string {
       return "已跳过";
     case "failed":
       return "失败";
+    default:
+      return larkTaskStatusLabel(status);
   }
 }
 
@@ -86,6 +89,7 @@ function TaskRow({
   disabled,
   onToggle,
   onRetry,
+  onReview,
 }: {
   serverId: string;
   botAppId: string | null;
@@ -94,9 +98,18 @@ function TaskRow({
   disabled: boolean;
   onToggle: (taskId: string) => void;
   onRetry: (taskId: string) => void;
+  onReview: (
+    taskId: string,
+    decision: "save" | "send" | "discard",
+    body: string,
+  ) => Promise<unknown>;
 }) {
   const toggle = useCallback(() => onToggle(task.id), [onToggle, task.id]);
   const retry = useCallback(() => onRetry(task.id), [onRetry, task.id]);
+  const review = useCallback(
+    (decision: "save" | "send" | "discard", body: string) => onReview(task.id, decision, body),
+    [onReview, task.id],
+  );
   const chat = task.chatName ? `${task.chatName}（${task.chatId}）` : task.chatId;
   const sender = task.senderName
     ? `${task.senderName}${task.senderOpenId ? `（${task.senderOpenId}）` : ""}`
@@ -112,7 +125,9 @@ function TaskRow({
       <View style={styles.taskContent}>
         <View style={styles.taskTitleRow}>
           <Text style={settingsStyles.rowTitle}>{task.modeName}</Text>
-          <Text style={styles.statusBadge}>{statusLabel(task.status)}</Text>
+          <Text style={styles.statusBadge}>
+            {task.status === "completed" && task.delivery ? "已发送" : statusLabel(task.status)}
+          </Text>
           <Text style={styles.sourceBadge}>{sourceLabel(task.source)}</Text>
         </View>
         <Text style={settingsStyles.rowHint}>
@@ -146,7 +161,8 @@ function TaskRow({
             ) : null}
           </View>
         ) : null}
-        {task.status === "failed" ? (
+        <LarkTaskReplyControls task={task} disabled={disabled} act={review} />
+        {task.status === "failed" && !task.delivery ? (
           <View style={styles.rowActions}>
             <Button size="sm" variant="outline" disabled={disabled} onPress={retry}>
               重试任务
@@ -182,8 +198,19 @@ export function LarkSubstituteTaskListPage({
     [selectedTasks],
   );
   const failedIds = useMemo(
-    () => selectedTasks.filter((task) => task.status === "failed").map((task) => task.id),
+    () =>
+      selectedTasks
+        .filter((task) => task.status === "failed" && !task.delivery)
+        .map((task) => task.id),
     [selectedTasks],
+  );
+  const pausedIds = useMemo(
+    () => selectedTasks.filter((task) => task.status === "paused").map((task) => task.id),
+    [selectedTasks],
+  );
+  const resumeUnsupported = useMemo(
+    () => !tasks.supportsUnifiedTasks || pausedIds.length === 0,
+    [tasks.supportsUnifiedTasks, pausedIds.length],
   );
   const isBusy = tasks.isMutating || tasks.isScanning;
   const allSelected = tasks.tasks.length > 0 && selectedTasks.length === tasks.tasks.length;
@@ -238,6 +265,7 @@ export function LarkSubstituteTaskListPage({
   const handleRetrySelected = useCallback(() => {
     handleRetry(failedIds);
   }, [failedIds, handleRetry]);
+  const handleResumeSelected = useCallback(() => handleRetry(pausedIds), [pausedIds, handleRetry]);
   const handleRetryOne = useCallback(
     (taskId: string) => {
       handleRetry([taskId]);
@@ -351,6 +379,14 @@ export function LarkSubstituteTaskListPage({
           </Button>
           <Button
             size="sm"
+            variant="outline"
+            disabled={resumeUnsupported || isBusy}
+            onPress={handleResumeSelected}
+          >
+            恢复任务
+          </Button>
+          <Button
+            size="sm"
             variant="destructive"
             disabled={selectedIds.size === 0 || isBusy}
             onPress={handleDelete}
@@ -377,6 +413,7 @@ export function LarkSubstituteTaskListPage({
               disabled={isBusy}
               onToggle={handleToggle}
               onRetry={handleRetryOne}
+              onReview={tasks.reviewTask}
             />
           ))
         ) : (

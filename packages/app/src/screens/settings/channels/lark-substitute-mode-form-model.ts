@@ -53,6 +53,7 @@ export interface LarkSubstituteModeFormState extends LarkRuleFormTrees {
   privateScanExcludeRecentMinutes: string;
   disclosureEnabled: boolean;
   replyMode: "thread" | "direct";
+  sendMode: "auto" | "review";
   answerEvaluationEnabled: boolean;
   disclosurePrompt: string;
   customPrompt: string;
@@ -154,6 +155,7 @@ function createDefaultFormState(
     ),
     disclosureEnabled: true,
     replyMode: "thread",
+    sendMode: "auto",
     answerEvaluationEnabled: false,
     disclosurePrompt: "【机器人代答】",
     customPrompt: DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
@@ -208,6 +210,7 @@ function createModeBehaviorFields(
   | "privateScanExcludeRecentMinutes"
   | "disclosureEnabled"
   | "replyMode"
+  | "sendMode"
   | "answerEvaluationEnabled"
   | "disclosurePrompt"
   | "customPrompt"
@@ -243,6 +246,7 @@ function createModeBehaviorFields(
     privateScanExcludeRecentMinutes: String(mode.privateScan.excludeRecentMinutes),
     disclosureEnabled: mode.disclosure.enabled,
     replyMode: mode.replyMode ?? "thread",
+    sendMode: mode.sendMode ?? "auto",
     answerEvaluationEnabled: mode.answerEvaluationEnabled === true,
     disclosurePrompt: mode.disclosure.prompt,
     customPrompt: mode.customPrompt,
@@ -406,6 +410,7 @@ export function buildSubstituteModeInput(input: {
   archiveEdited?: boolean;
   supportsRuleTrees?: boolean;
   supportsReplyMode?: boolean;
+  supportsUnifiedTasks?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { form, selectedBot, mode } = input;
@@ -450,6 +455,7 @@ export function buildSubstituteModeInput(input: {
   }
   return {
     ...(input.supportsReplyMode !== false ? { replyMode: form.replyMode } : {}),
+    ...(input.supportsUnifiedTasks !== false ? { sendMode: form.sendMode } : {}),
     name: form.name.trim(),
     enabled: form.enabled,
     ...(input.supportsTaskAnswerEvaluations !== false

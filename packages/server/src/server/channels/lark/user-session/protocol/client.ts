@@ -139,7 +139,11 @@ export interface LarkProtocolClientLike {
   listChats?(range?: LarkChatRange): Promise<LarkAvailableChat[]>;
   syncRecent?(
     sinceMs: number,
-    options?: { backfill?: boolean; chatIds?: string[] },
+    options?: {
+      backfill?: boolean;
+      chatIds?: string[];
+      onMessage?: (message: LarkIncomingMessage) => Promise<boolean>;
+    },
   ): Promise<number>;
   history?(chatId: string, beforePosition: number, limit: number): Promise<LarkIncomingMessage[]>;
   threadHistory?(
@@ -482,7 +486,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
 
   async syncRecent(
     sinceMs: number,
-    options: { backfill?: boolean; chatIds?: string[] } = {},
+    options: {
+      backfill?: boolean;
+      chatIds?: string[];
+      onMessage?: (message: LarkIncomingMessage) => Promise<boolean>;
+    } = {},
   ): Promise<number> {
     const cardsPayload = options.chatIds
       ? undefined
@@ -510,9 +518,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       }
       await this.cardBackfill.enrich(pending);
       for (const message of pending) {
-        const created = await this.handlers?.onMessage(message, {
-          backfill: options.backfill ?? true,
-        });
+        const created = options.onMessage
+          ? await options.onMessage(message)
+          : await this.handlers?.onMessage(message, {
+              backfill: options.backfill ?? true,
+            });
         if (created !== false) delivered++;
       }
     }

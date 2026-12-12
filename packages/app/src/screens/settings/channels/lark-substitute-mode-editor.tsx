@@ -1,4 +1,5 @@
 import { LarkReplyModeField } from "./lark-reply-mode-field";
+import { LarkSendModeField } from "./lark-send-mode-field";
 import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -174,6 +175,10 @@ function useSubstituteModeForm(
     [updateField],
   );
   const setBotId = useCallback((value: string) => updateField("botId", value), [updateField]);
+  const setSendMode = useCallback(
+    (value: "auto" | "review") => updateField("sendMode", value),
+    [updateField],
+  );
   const setGroupScanEnabled = useCallback(
     (value: boolean) => updateField("groupScanEnabled", value),
     [updateField],
@@ -338,6 +343,7 @@ function useSubstituteModeForm(
     setGroupFollowingMessageCount,
     setTaskListScope,
     setReplyMode,
+    setSendMode,
     setWeekdays,
     setStartTime,
     setEndTime,
@@ -405,6 +411,7 @@ export function LarkSubstituteModeEditor({
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
   const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
+  const supportsUnifiedTasks = useHostFeature(serverId, "larkUnifiedTasks");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
@@ -480,6 +487,7 @@ export function LarkSubstituteModeEditor({
         archiveEdited: archive.dirty,
         supportsRuleTrees,
         supportsReplyMode,
+        supportsUnifiedTasks,
         supportsTaskAnswerEvaluations,
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
@@ -550,6 +558,7 @@ export function LarkSubstituteModeEditor({
     supportsMessageRuleInput,
     supportsRuleTrees,
     supportsReplyMode,
+    supportsUnifiedTasks,
     supportsTaskAnswerEvaluations,
     supportsTaskListScope,
     upsertProject,
@@ -621,6 +630,12 @@ export function LarkSubstituteModeEditor({
             supported={supportsTaskListScope}
           />
           <AnswerIdentityField visible={showAnswerIdentity} />
+          <LarkSendModeField
+            value={form.sendMode}
+            onChange={controller.setSendMode}
+            supported={supportsUnifiedTasks}
+            disabled={isSaving}
+          />
           <LarkReplyModeField
             value={form.replyMode}
             onChange={controller.setReplyMode}

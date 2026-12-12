@@ -80,6 +80,7 @@ export const FEATURE_INBOUND_PERMISSION = {
   "channel.lark.substitute.delete.request": "daemon.manage",
   "channel.lark.substitute.reply.request": "daemon.manage",
   "channel.lark.substitute_task.list.request": "daemon.read",
+  "channel.lark.substitute_task.review.request": "daemon.manage",
   "channel.lark.substitute_task.scan.request": "daemon.manage",
   "channel.lark.substitute_task.pause.request": "daemon.manage",
   "channel.lark.substitute_task.retry.request": "daemon.manage",

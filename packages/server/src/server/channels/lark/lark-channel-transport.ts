@@ -687,6 +687,41 @@ export class LarkChannelTransport {
     }
   }
 
+  reviewContext(agentId: string) {
+    const reply = this.invocations.get(agentId);
+    return reply ? { invocation: structuredClone(reply.context), turnId: reply.turnId } : {};
+  }
+
+  async sendReviewedReply(input: {
+    invocation: LarkInvocationContext;
+    turnId?: string;
+    chatId: string;
+    replyMessageId: string;
+    replyMode: LarkReplyMode;
+    text: string;
+    answerEvaluationEnabled: boolean;
+  }) {
+    const reply: InvocationReply = {
+      context: input.invocation,
+      turnId: input.turnId,
+      deliveryChatId: input.chatId,
+      replyMessageId: input.replyMode === "thread" ? input.replyMessageId : undefined,
+      replyMode: input.replyMode,
+      owner: "oauth",
+      draft: input.text,
+      finishing: true,
+      canceled: false,
+      streamingDisabled: true,
+      deliveryDeferred: false,
+    };
+    const config = this.options.config(input.invocation.receivingBotId);
+    if (!config?.enabled || config.appId !== input.invocation.receivingAppId || !this.isLive(reply))
+      return null;
+    // Use a detached completed invocation so review cannot replace another running task.
+    if (!this.options.adapter.sendMessage) return undefined;
+    return this.deliverFinal(reply, input.text, config, input.answerEvaluationEnabled);
+  }
+
   async sendSubstituteReply(
     target: LarkDeliveryTarget,
     text: string,

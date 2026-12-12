@@ -30,7 +30,7 @@ const StoreSchema = z.object({
   accounts: z.array(LarkUserAccountSchema),
   credentials: z.record(z.string(), CredentialsSchema),
   modes: z.array(LarkUserModeSchema),
-  tasks: z.array(LarkUserTaskSchema),
+  tasks: z.array(LarkUserTaskSchema.extend({ hidden: z.boolean().optional() })),
   cursors: z.record(z.string(), z.number()),
 });
 type State = z.infer<typeof StoreSchema>;
@@ -120,13 +120,13 @@ export class LarkUserStore {
   tasks(modeId?: string, limit = 100) {
     return structuredClone(
       this.state.tasks
-        .filter((task) => !modeId || task.modeId === modeId)
+        .filter((task) => !task.hidden && (!modeId || task.modeId === modeId))
         .slice(-limit)
         .toReversed(),
     );
   }
   task(id: string) {
-    return structuredClone(this.state.tasks.find((task) => task.id === id));
+    return structuredClone(this.state.tasks.find((task) => task.id === id && !task.hidden));
   }
   cursor(accountId: string) {
     return this.state.cursors[accountId] ?? 0;
@@ -236,7 +236,7 @@ export class LarkUserStore {
     update: Partial<Pick<LarkUserTask, "status" | "draft" | "error" | "agentId" | "delivery">>,
   ) {
     return this.change((state) => {
-      const task = state.tasks.find((t) => t.id === id);
+      const task = state.tasks.find((t) => t.id === id && !t.hidden);
       if (!task) throw new Error("个人替身任务不存在");
       Object.assign(task, update, { updatedAt: new Date().toISOString() });
       return task;
@@ -247,6 +247,55 @@ export class LarkUserStore {
       const task = state.tasks.find((t) => t.id === id);
       if (!task) throw new LarkUserError("个人替身任务不存在");
       task.message = message;
+    });
+  }
+  async saveDraft(id: string, body: string) {
+    return this.change((state) => {
+      const task = state.tasks.find((t) => t.id === id && !t.hidden);
+      if (!task || task.status !== "review" || task.delivery)
+        throw new LarkUserError("仅未发送的待审核任务可编辑草稿。");
+      task.draft = body;
+      task.updatedAt = new Date().toISOString();
+    });
+  }
+  async claimTask(id: string) {
+    return this.change((state) => {
+      const task = state.tasks.find((t) => t.id === id && !t.hidden);
+      if (!task || task.status !== "pending") return false;
+      task.status = "running";
+      task.error = null;
+      return true;
+    });
+  }
+  async manageTasks(
+    modeId: string,
+    ids: string[],
+    operation: "pause" | "resume" | "retry" | "delete",
+  ) {
+    return this.change((state) => {
+      const tasks = [...new Set(ids)].map((id) =>
+        state.tasks.find((t) => t.id === id && !t.hidden),
+      );
+      if (tasks.some((t) => !t || t.modeId !== modeId))
+        throw new LarkUserError("所选任务不属于当前替身。");
+      const changed: string[] = [];
+      for (const task of tasks) {
+        if (!task) continue;
+        if (operation === "delete") {
+          if (task.status === "sending") continue;
+          task.hidden = true;
+        } else if (operation === "pause" && task.status === "pending") task.status = "paused";
+        else if (
+          (operation === "resume" && task.status === "paused") ||
+          (operation === "retry" && task.status === "failed" && !task.delivery)
+        ) {
+          task.status = "pending";
+          task.error = null;
+        } else continue;
+        task.updatedAt = new Date().toISOString();
+        changed.push(task.id);
+      }
+      return changed;
     });
   }
 }

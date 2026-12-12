@@ -123,6 +123,24 @@ export type FeatureRpcRequest = (params: {
 
 export class DaemonResourceRpcClient {
   constructor(private readonly sendRequest: FeatureRpcRequest) {}
+  reviewLarkSubstituteTask(
+    modeId: string,
+    taskId: string,
+    decision: "save" | "send" | "discard",
+    body?: string,
+  ) {
+    return this.request({
+      message: {
+        type: "channel.lark.substitute_task.review.request",
+        modeId,
+        taskId,
+        decision,
+        body,
+      },
+      responseType: "channel.lark.substitute_task.review.response",
+      timeout: 60000,
+    });
+  }
   manageLarkUserIdentity(
     action: LarkUserIdentityAction,
     options?: import("./lark-user-identity-rpc-client.js").LarkUserIdentityRequestOptions,

@@ -30,6 +30,85 @@ const message = (id: string, chatId = "10", fromId = "2"): LarkIncomingMessage =
   threadId: "",
   raw: {},
 });
+it("persists edited drafts and hides deleted tasks without readmitting their source", async () => {
+  const s = await setup();
+  await s.receive(message("711"));
+  await s.runtime.drain();
+  const task = s.store.tasks()[0]!;
+  await s.runtime.saveDraft(task.id, "持久草稿");
+  const reopened = new LarkUserStore(s.home);
+  await reopened.initialize();
+  expect(reopened.task(task.id)?.draft).toBe("持久草稿");
+  await s.runtime.manageTasks(s.mode.id, [task.id], "delete");
+  expect(s.store.tasks()).toHaveLength(0);
+  await s.receive(message("711"));
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(1);
+  const again = new LarkUserStore(s.home);
+  await again.initialize();
+  expect(again.tasks()).toHaveLength(0);
+  expect(await again.admit(task)).toBe(false);
+});
+it("bulk task operations reject foreign tasks before modifying eligible tasks", async () => {
+  const s = await setup();
+  await s.receive(message("712"));
+  await s.runtime.drain();
+  const task = s.store.tasks()[0]!;
+  await s.store.updateTask(task.id, { status: "pending" });
+  await expect(s.runtime.manageTasks(s.mode.id, [task.id, "foreign"], "pause")).rejects.toThrow();
+  expect(s.store.task(task.id)?.status).toBe("pending");
+  await s.runtime.manageTasks(s.mode.id, [task.id], "pause");
+  expect(s.store.task(task.id)?.status).toBe("paused");
+  const calls = s.run.mock.calls.length;
+  await s.runtime.manageTasks(s.mode.id, [task.id], "resume");
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(calls + 1);
+  expect(s.store.task(task.id)?.status).toBe("review");
+});
+it("deleting an in-flight automatic task suppresses its late delivery and retains dedupe", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const run = vi.fn(async () => {
+    await gate;
+    return { agentId: "agent", text: "迟到回答" };
+  });
+  const s = await setup(run, "auto");
+  await s.receive(message("714"));
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  const task = s.store.tasks()[0]!;
+  await s.runtime.manageTasks(s.mode.id, [task.id], "delete");
+  release();
+  await s.runtime.drain();
+  expect(s.sendText).not.toHaveBeenCalled();
+  await s.receive(message("714"));
+  await s.runtime.drain();
+  expect(run).toHaveBeenCalledTimes(1);
+  expect(s.store.tasks()).toEqual([]);
+});
+it("scans only the chosen mode and time window without changing the automatic cursor", async () => {
+  const s = await setup();
+  const other = await s.store.saveMode({ ...s.mode, name: "另一替身" });
+  const cursor = s.store.cursor(s.account.id);
+  const now = Date.now();
+  s.client.syncRecent = vi.fn(async (_since, options) => {
+    for (const [id, age] of [
+      ["721", 20],
+      ["722", 5],
+      ["723", 65],
+    ] as const)
+      await options?.onMessage?.({ ...message(id), createTime: now - age * 60000 });
+    return 1;
+  });
+  await s.runtime.scan(s.mode.id, 60, 10);
+  await s.runtime.drain();
+  expect(s.store.tasks(s.mode.id)).toHaveLength(1);
+  expect(s.store.tasks(s.mode.id)[0]?.message.messageId).toBe("721");
+  expect(s.store.tasks(other.id)).toHaveLength(0);
+  expect(s.store.cursor(s.account.id)).toBe(cursor);
+  await expect(s.runtime.scan(s.mode.id, 10, 10)).rejects.toThrow();
+});
 async function setup(
   run = vi.fn(async () => ({ agentId: "agent", text: "回答" })),
   sendMode: "review" | "auto" = "review",

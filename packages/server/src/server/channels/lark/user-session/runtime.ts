@@ -216,6 +216,7 @@ export class LarkUserRuntime {
     const connection = this.connections.get(task.accountId);
     if (
       !this.running ||
+      !this.store.task(task.id) ||
       !account ||
       !mode?.enabled ||
       mode.accountId !== task.accountId ||
@@ -235,6 +236,7 @@ export class LarkUserRuntime {
     version: number,
     input: LarkIncomingMessage,
     source: LarkUserTask["source"],
+    modeId?: string,
   ) {
     const account = this.store.account(accountId);
     if (
@@ -251,7 +253,9 @@ export class LarkUserRuntime {
       this.store.isEcho(accountId, input.messageId, input.cid)
     )
       return false;
-    const modes = this.store.snapshot().modes.filter((m) => m.accountId === accountId && m.enabled);
+    const modes = this.store
+      .snapshot()
+      .modes.filter((m) => m.accountId === accountId && m.enabled && (!modeId || m.id === modeId));
     let admitted = false;
     for (const mode of modes) {
       const type = input.chatType === 1 ? "private" : "group";
@@ -364,7 +368,7 @@ export class LarkUserRuntime {
     if (!task || task.status !== "pending") return;
     try {
       const { mode, client } = this.binding(task);
-      await this.store.updateTask(id, { status: "running", error: null });
+      if (!(await this.store.claimTask(id))) return;
       if (!(await this.allowed(task, mode, client))) {
         await this.store.updateTask(id, { status: "skipped" });
         return;
@@ -494,6 +498,52 @@ export class LarkUserRuntime {
       this.queue(`chat:${task.accountId}:${task.message.chatId}`, async () => {
         const current = this.store.task(id)!;
         if (current.status === "pending") await this.process(id);
+      }),
+    );
+  }
+  saveDraft(id: string, body: string) {
+    return this.queue(`delivery:${id}`, () => this.store.saveDraft(id, body));
+  }
+  async manageTasks(
+    modeId: string,
+    ids: string[],
+    operation: "pause" | "resume" | "retry" | "delete",
+  ) {
+    // Validate all scope and binding data before any task is changed.
+    for (const id of ids) {
+      const task = this.store.task(id);
+      if (!task || task.modeId !== modeId) throw new LarkUserError("所选任务不属于当前替身。");
+      if (operation === "resume" || operation === "retry") this.binding(task);
+    }
+    const changed = await this.store.manageTasks(modeId, ids, operation);
+    if (operation === "resume" || operation === "retry")
+      for (const id of changed) {
+        const task = this.store.task(id);
+        if (task) this.enqueueTask(task);
+      }
+    return changed;
+  }
+  async scan(modeId: string, lookbackMinutes: number, excludeRecentMinutes: number) {
+    if (excludeRecentMinutes >= lookbackMinutes)
+      throw new LarkUserError("忽略最近时间必须小于回看时间。");
+    const mode = this.store.mode(modeId);
+    if (!mode?.enabled) throw new LarkUserError("请先启用当前替身。");
+    const account = this.store.account(mode.accountId);
+    const connection = this.connections.get(mode.accountId);
+    if (!account || account.version !== connection?.version || !connection.client.syncRecent)
+      throw new LarkUserError("请先连接当前个人账号。");
+    const now = Date.now();
+    const start = now - lookbackMinutes * 60000;
+    const end = now - excludeRecentMinutes * 60000;
+    return this.queue(`scan:${modeId}`, () =>
+      connection.client.syncRecent!(start, {
+        backfill: true,
+        ...(mode.listenChats.length ? { chatIds: mode.listenChats } : {}),
+        onMessage: async (message) => {
+          const time = millis(message.createTime);
+          if (time < start || time > end) return false;
+          return this.receive(mode.accountId, account.version, message, "backfill", modeId);
+        },
       }),
     );
   }

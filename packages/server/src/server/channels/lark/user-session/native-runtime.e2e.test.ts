@@ -12,6 +12,7 @@ import {
 } from "../../../workspace-registry.js";
 import { generateProjectId, generateWorkspaceId } from "../../../workspace-registry-model.js";
 import { LarkChannelService } from "../lark-channel-service.js";
+import { LarkSubstituteTaskStore } from "../lark-substitute-task-store.js";
 import { LarkProtocolClient, type LarkProtocolClientHandlers } from "./protocol/client.js";
 import { LarkUserStore } from "./store.js";
 import { LarkUserModeInputSchema } from "@getpaseo/protocol/channel/lark/user-identity";
@@ -114,7 +115,58 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
     client = new DaemonClient({ url: `ws://127.0.0.1:${host.port}/ws` });
     await client.connect();
     expect(client.getLastServerInfoMessage()?.features?.larkUserIdentity).toBe(true);
+    expect(client.getLastServerInfoMessage()?.features?.larkUnifiedTasks).toBe(true);
     expect((await client.manageLarkUserIdentity({ op: "list" })).accounts).toEqual([]);
+    const botStore = (channel as unknown as { substituteTaskStore: LarkSubstituteTaskStore })
+      .substituteTaskStore;
+    const botTask = await botStore.enqueue(
+      {
+        modeId: "isolated-mode",
+        modeName: "隔离机器人",
+        botId: "isolated-bot",
+        source: "group_listener",
+        chatId: "isolated-chat",
+        chatName: null,
+        messageId: "isolated-message",
+        senderOpenId: "sender",
+        senderName: null,
+        content: "隔离审核验证",
+        scheduledAt: null,
+      },
+      timestamp,
+    );
+    await botStore.stageReview(botTask.id, "机器人待审核草稿", {
+      fingerprint: "private-fingerprint",
+      appId: "isolated-app",
+      openId: "isolated-owner",
+      sourceChatId: "isolated-chat",
+      sourceMessageId: "isolated-message",
+      targetChatId: "isolated-chat",
+      replyMessageId: "isolated-message",
+      direct: false,
+      createThread: true,
+      privateSource: false,
+      mentionOpenId: null,
+    });
+    const botSave = await client.reviewLarkSubstituteTask(
+      "isolated-mode",
+      botTask.id,
+      "save",
+      "保存后的机器人草稿",
+    );
+    expect(botSave.error).toBeNull();
+    expect(botSave.tasks[0]?.draft).toBe("保存后的机器人草稿");
+    expect(JSON.stringify(botSave)).not.toContain("private-fingerprint");
+    expect((await LarkSubstituteTaskStore.open(home)).get(botTask.id)?.draft).toBe(
+      "保存后的机器人草稿",
+    );
+    expect(
+      (await client.reviewLarkSubstituteTask("foreign-mode", botTask.id, "discard")).error,
+    ).toBeTruthy();
+    expect(
+      (await client.reviewLarkSubstituteTask("isolated-mode", botTask.id, "discard")).error,
+    ).toBeNull();
+    expect(botStore.get(botTask.id)?.status).toBe("discarded");
     const account = await channel.userIdentity.store.connect({
       account: { userId: "1", name: "本人" },
       credentials: {
@@ -199,6 +251,29 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
       decision: "send" as const,
       body: "人工审核后的回答",
     };
+    expect(
+      (
+        await client.manageLarkUserIdentity({
+          op: "save_draft",
+          taskId: task.id,
+          body: "持久保存的审核草稿",
+        })
+      ).error,
+    ).toBeNull();
+    const beforeReview = new LarkUserStore(home);
+    await beforeReview.initialize();
+    expect(beforeReview.task(task.id)?.draft).toBe("持久保存的审核草稿");
+    expect(
+      (
+        await client.manageLarkUserIdentity({
+          op: "task_batch",
+          modeId: saved.modes[0]!.id,
+          taskIds: [task.id, "foreign"],
+          operation: "delete",
+        })
+      ).error,
+    ).toBeTruthy();
+    expect(channel.userIdentity.store.task(task.id)?.status).toBe("review");
     const results = await Promise.all([
       client.manageLarkUserIdentity(review),
       client.manageLarkUserIdentity(review),
@@ -233,7 +308,7 @@ it("real daemon RPC, native AgentManager, Project, review delivery and SQLite su
       JSON.parse(await readFile(path.join(home, "projects", "projects.json"), "utf8"))[0].projectId,
     ).toBe(projectId);
     await writeFile(
-      "/private/tmp/paseo-personal-native-evidence-20261211.json",
+      "/private/tmp/paseo-unified-tasks-native-evidence-20261212.json",
       JSON.stringify(
         {
           daemonPort: host.port,

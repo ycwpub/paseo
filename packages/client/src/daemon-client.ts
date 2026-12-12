@@ -403,6 +403,14 @@ export class DaemonClient extends DaemonClientCore {
   ) {
     return this.resourceRpc.manageLarkUserIdentity(action, options);
   }
+  reviewLarkSubstituteTask(
+    modeId: string,
+    taskId: string,
+    decision: "save" | "send" | "discard",
+    body?: string,
+  ) {
+    return this.resourceRpc.reviewLarkSubstituteTask(modeId, taskId, decision, body);
+  }
 
   getLarkVoiceSummary(actionId: string, options?: LarkVoiceSummaryRequestOptions) {
     return this.resourceRpc.getLarkVoiceSummary(actionId, options);

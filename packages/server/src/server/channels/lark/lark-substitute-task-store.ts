@@ -11,12 +11,17 @@ import {
   type LarkSubstituteTaskStatus,
 } from "@getpaseo/protocol/messages";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import {
+  LarkTaskReviewContextSchema,
+  type LarkTaskReviewContext,
+} from "./lark-task-review-context.js";
 
 const LARK_SUBSTITUTE_TASK_STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
 const StoredTaskSchema = LarkSubstituteTaskSchema.extend({
   recordingOnly: z.boolean().optional(),
   hidden: z.boolean().optional(),
+  reviewContext: LarkTaskReviewContextSchema.optional(),
 });
 
 const LarkSubstituteTaskStorePayloadSchema = z.object({
@@ -30,6 +35,7 @@ const LarkSubstituteTaskStorePayloadSchema = z.object({
         appId: z.string().min(1),
         openId: z.string().min(1),
         chatType: z.enum(["group", "p2p"]).optional(),
+        fingerprint: z.string().optional(),
       }),
     )
     .default({}),
@@ -133,7 +139,7 @@ export class LarkSubstituteTaskStore {
 
   get(taskId: string): LarkSubstituteTask | null {
     this.ensureLoaded();
-    const task = this.payload.tasks.find((entry) => entry.id === taskId);
+    const task = this.payload.tasks.find((entry) => entry.id === taskId && !entry.hidden);
     return task ? cloneTask(task) : null;
   }
 
@@ -160,7 +166,7 @@ export class LarkSubstituteTaskStore {
   async bindDeliveryAuthority(
     taskId: string,
     messageId: string,
-    authority: { appId: string; openId: string; chatType?: "group" | "p2p" },
+    authority: { appId: string; openId: string; chatType?: "group" | "p2p"; fingerprint?: string },
   ): Promise<void> {
     return await this.operations.run(async () => {
       this.ensureLoaded();
@@ -174,13 +180,43 @@ export class LarkSubstituteTaskStore {
 
   getDeliveryAuthority(
     taskId: string,
-  ): { appId: string; openId: string; chatType?: "group" | "p2p" } | null {
+  ): { appId: string; openId: string; chatType?: "group" | "p2p"; fingerprint?: string } | null {
     this.ensureLoaded();
     const task = this.get(taskId);
     const authority = this.payload.deliveryAuthorities[taskId];
     if (!task || authority?.messageId !== task.messageId) return null;
     const { messageId: _messageId, ...identity } = authority;
     return identity;
+  }
+  getReviewContext(taskId: string): LarkTaskReviewContext | undefined {
+    return structuredClone(
+      this.payload.tasks.find((t) => t.id === taskId && !t.hidden)?.reviewContext,
+    );
+  }
+  async stageReview(taskId: string, draft: string, reviewContext: LarkTaskReviewContext) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task || task.delivery || !["running", "pending"].includes(task.status)) return null;
+      return this.update(taskId, {
+        status: "review",
+        draft,
+        reviewContext,
+        error: null,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }
+  async updateReply(
+    taskId: string,
+    expected: LarkSubstituteTaskStatus[],
+    patch: Partial<LarkSubstituteTask>,
+  ) {
+    return this.operations.run(async () => {
+      const stored = this.payload.tasks.find((t) => t.id === taskId && !t.hidden);
+      if (!stored || !expected.includes(stored.status))
+        throw new Error("任务状态已变化，请刷新后重试。");
+      return this.update(taskId, { ...patch, updatedAt: new Date().toISOString() });
+    });
   }
 
   async enqueue(
@@ -203,6 +239,7 @@ export class LarkSubstituteTaskStore {
           task.modeId === input.modeId &&
           task.chatId === input.chatId &&
           task.source === input.source &&
+          !task.hidden &&
           task.status === "pending",
       );
       if (existingIndex >= 0 && !skipReason) {
@@ -469,7 +506,7 @@ export class LarkSubstituteTaskStore {
       const requested = new Set(taskIds);
       const pausedTaskIds: string[] = [];
       const tasks = this.payload.tasks.map((task) => {
-        if (!requested.has(task.id) || task.status !== "pending") return task;
+        if (task.hidden || !requested.has(task.id) || task.status !== "pending") return task;
         pausedTaskIds.push(task.id);
         return LarkSubstituteTaskSchema.parse({
           ...task,
@@ -501,7 +538,13 @@ export class LarkSubstituteTaskStore {
       const requested = new Set(taskIds);
       const retriedTaskIds: string[] = [];
       const tasks = this.payload.tasks.map((task) => {
-        if (!requested.has(task.id) || task.status !== "failed") return task;
+        if (
+          task.hidden ||
+          !requested.has(task.id) ||
+          !["failed", "paused"].includes(task.status) ||
+          task.delivery
+        )
+          return task;
         retriedTaskIds.push(task.id);
         return LarkSubstituteTaskSchema.parse({
           ...task,
@@ -512,6 +555,8 @@ export class LarkSubstituteTaskStore {
           agentId: null,
           error: null,
           failureStage: null,
+          draft: undefined,
+          reviewContext: undefined,
           updatedAt: now,
         });
       });
@@ -524,10 +569,18 @@ export class LarkSubstituteTaskStore {
     return await this.operations.run(async () => {
       this.ensureLoaded();
       const requested = new Set(taskIds);
-      const existing = new Set(this.payload.tasks.map((task) => task.id));
+      const existing = new Set(
+        this.payload.tasks
+          .filter((t) => !t.hidden && t.status !== "sending")
+          .map((task) => task.id),
+      );
       const deletedTaskIds = taskIds.filter((taskId) => existing.has(taskId));
       if (deletedTaskIds.length === 0) return [];
-      await this.persistTasks(this.payload.tasks.filter((task) => !requested.has(task.id)));
+      await this.persistTasks(
+        this.payload.tasks.map((task) =>
+          requested.has(task.id) && existing.has(task.id) ? { ...task, hidden: true } : task,
+        ),
+      );
       return deletedTaskIds;
     });
   }
@@ -536,14 +589,14 @@ export class LarkSubstituteTaskStore {
     taskId: string,
     status: LarkSubstituteTaskStatus,
     now: string,
-    patch: Partial<LarkSubstituteTask>,
+    patch: Partial<z.infer<typeof StoredTaskSchema>>,
   ): Promise<LarkSubstituteTask | null> {
     return await this.update(taskId, { ...patch, status, updatedAt: now });
   }
 
   private async update(
     taskId: string,
-    patch: Partial<LarkSubstituteTask>,
+    patch: Partial<z.infer<typeof StoredTaskSchema>>,
   ): Promise<LarkSubstituteTask | null> {
     this.ensureLoaded();
     const index = this.payload.tasks.findIndex((task) => task.id === taskId);
@@ -572,16 +625,23 @@ export class LarkSubstituteTaskStore {
         JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
       const now = new Date().toISOString();
-      const tasks = parsed.tasks.map((task) =>
-        task.status === "running" ||
-        (task.status === "pending" &&
-          !(
-            task.source === "group_listener" &&
-            task.scheduledAt &&
-            !task.agentId &&
-            parsed.deliveryAuthorities[task.id]?.chatType !== "p2p"
-          ))
-          ? LarkSubstituteTaskSchema.parse({
+      const tasks = parsed.tasks.map((task) => {
+        if (task.status === "sending")
+          return StoredTaskSchema.parse({
+            ...task,
+            status: "unknown",
+            error: "发送期间服务退出，请在飞书核对结果。",
+            updatedAt: now,
+          });
+        return task.status === "running" ||
+          (task.status === "pending" &&
+            !(
+              task.source === "group_listener" &&
+              task.scheduledAt &&
+              !task.agentId &&
+              parsed.deliveryAuthorities[task.id]?.chatType !== "p2p"
+            ))
+          ? StoredTaskSchema.parse({
               ...task,
               status: "failed",
               completedAt: now,
@@ -589,8 +649,8 @@ export class LarkSubstituteTaskStore {
               failureStage: "processing",
               updatedAt: now,
             })
-          : task,
-      );
+          : task;
+      });
       this.payload = { ...parsed, tasks };
       if (tasks.some((task, index) => task !== parsed.tasks[index])) {
         await this.persistTasks(tasks);

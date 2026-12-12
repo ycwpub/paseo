@@ -49,6 +49,8 @@ function validateQuery(response: LarkUserIdentityResponse, action: ChatAction) {
   const query = response.chatQuery;
   const sameRange =
     query && query.startTime === action.startTime && query.endTime === action.endTime;
+  if (query && !!query.groupsOnly !== !!action.groupsOnly)
+    throw new Error("当前 daemon 未确认仅群聊查询，请更新 daemon 后重试。");
   const canPoll = query && query.queryId && query.progress;
   if (!sameRange || (!query.complete && !canPoll))
     throw new Error("当前 daemon 未确认完整的时间范围查询，请更新 daemon 后重试。");
@@ -154,7 +156,7 @@ export function useLarkChatDirectory({
       response = await request(action);
     }
   }
-  async function load({ throwOnError = false } = {}) {
+  async function load({ throwOnError = false, groupsOnly = false } = {}) {
     invalidate();
     const current = ++lifecycle.revision;
     lifecycle.reading = true;
@@ -170,6 +172,7 @@ export function useLarkChatDirectory({
         startTime,
         endTime,
         background: true,
+        ...(groupsOnly ? { groupsOnly: true } : {}),
       });
       if (!response || lifecycle.revision !== current) {
         if (throwOnError) throw new Error("账号或主机连接已变化，查询已停止，请重试。");

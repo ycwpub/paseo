@@ -5229,6 +5229,9 @@ export const ServerInfoStatusPayloadSchema = z
         larkSubstituteModes: z.boolean().optional(),
         // Personal login is separate from application user OAuth.
         larkUserIdentity: z.boolean().optional(),
+        // Group-only personal directories skip optional private-contact history reads.
+        larkPersonalGroupDirectory: z.boolean().optional(),
+        larkPersonalContactSearch: z.boolean().optional(),
         larkTaskIdentities: z.boolean().optional(),
         // COMPAT(larkMessageRuleInput): added in v0.7.0, remove gate after 2027-06-05.
         larkMessageRuleInput: z.boolean().optional(),

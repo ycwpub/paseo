@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildTaskIdentityInput,
   switchTaskIdentity,
+  switchTaskReplyIdentity,
   taskIdentityFormFields,
   taskFormIdentities,
 } from "./lark-task-identity-form";
@@ -18,6 +19,72 @@ describe("task identity form", () => {
   };
   it("defaults to the existing bot for both authorities", () => {
     expect(taskFormIdentities({ botId: "bot-a" })).toEqual({ read: bot, reply: bot });
+  });
+  it("preserves user reads and bot replies only for substitute forms", () => {
+    const input = {
+      botId: "bot-a",
+      readIdentity: user,
+      replyIdentity: bot,
+      answerEvaluationEnabled: true,
+      replyChatBindings: [{ sourceChatId: "123", destinationChatId: "oc-answer" }],
+    };
+    expect(taskFormIdentities(input, true)).toEqual({ read: user, reply: bot });
+    expect(switchTaskIdentity(input, user, true)).toMatchObject({ replyIdentity: bot });
+    expect(buildTaskIdentityInput(input, true, true)).toMatchObject({
+      readIdentity: user,
+      replyIdentity: bot,
+      replyChatBindings: [
+        {
+          sourceChatId: "123",
+          destinationChatId: "oc-answer",
+          readIdentity: user,
+          replyIdentity: bot,
+        },
+      ],
+    });
+    expect(taskIdentityFormFields(input).replyIdentity).toEqual(user);
+  });
+  it("changing only the substitute sender retains rules and clears old pair mappings", () => {
+    const personalTree: LarkRuleTree = {
+      ...tree,
+      rule: { id: "r", type: "group", chatId: "123", groupId: null, name: null },
+    };
+    const original = {
+      botId: "bot-a",
+      readIdentity: user,
+      replyIdentity: user,
+      audienceAllowTree: personalTree,
+      replyChatBindings: [{ sourceChatId: "123", destinationChatId: "456" }],
+      identityBindings: [
+        { identity: user, replyChatBindings: [{ sourceChatId: "123", destinationChatId: "456" }] },
+      ],
+    };
+    expect(switchTaskReplyIdentity(original, bot)).toMatchObject({
+      botId: "bot-a",
+      readIdentity: user,
+      replyIdentity: bot,
+      audienceAllowTree: personalTree,
+      replyChatBindings: [],
+      identityBindings: [{ identity: user, replyChatBindings: [] }],
+    });
+    expect(original.replyChatBindings).toHaveLength(1);
+    expect(() => switchTaskReplyIdentity({ ...original, readIdentity: bot }, user)).toThrow(
+      "同一身份",
+    );
+    expect(() => switchTaskReplyIdentity(original, { type: "user", accountId: "other" })).toThrow(
+      "同一身份",
+    );
+  });
+  it("requires explicit bot destinations for substitute mixed identities", () => {
+    const input = { botId: "bot-a", readIdentity: user, replyIdentity: bot };
+    expect(() => buildTaskIdentityInput(input, true, true)).toThrow("回答会话映射");
+    expect(() =>
+      buildTaskIdentityInput(
+        { ...input, replyChatBindings: [{ sourceChatId: "123", destinationChatId: "456" }] },
+        true,
+        true,
+      ),
+    ).toThrow("机器人回答会话");
   });
   it("uses the legacy reader when only a separate reply identity was stored", () => {
     expect(buildTaskIdentityInput({ botId: "bot-a", replyIdentity: user })).toMatchObject({

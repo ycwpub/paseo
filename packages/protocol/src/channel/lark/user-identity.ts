@@ -133,6 +133,7 @@ export type LarkUserChat = z.infer<typeof LarkUserChatSchema>;
 export const LarkUserChatRangeSchema = z.object({
   startTime: z.string().datetime({ offset: true }).optional(),
   endTime: z.string().datetime({ offset: true }).optional(),
+  groupsOnly: z.boolean().optional(),
 });
 export type LarkUserChatRange = z.infer<typeof LarkUserChatRangeSchema>;
 export const LarkUserChatProgressSchema = z.object({
@@ -158,6 +159,11 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     op: z.literal("users"),
     accountId: z.string(),
     userIds: z.array(PersonalId).min(1).max(50),
+  }),
+  z.object({
+    op: z.literal("user_search"),
+    accountId: z.string(),
+    queries: z.array(z.string().trim().min(1).max(256)).min(1).max(10),
   }),
   z.object({
     op: z.literal("chats"),
@@ -225,7 +231,9 @@ export const LarkUserIdentityResponseSchema = z.object({
     tasks: z.array(LarkUserTaskSchema).optional(),
     login: LarkUserLoginSchema.optional(),
     chats: z.array(LarkUserChatSchema).optional(),
-    users: z.array(z.object({ id: PersonalId, name: z.string() })).optional(),
+    users: z
+      .array(z.object({ id: PersonalId, name: z.string(), email: z.string().optional() }))
+      .optional(),
     chatQuery: z
       .object({
         ...LarkUserChatRangeSchema.shape,

@@ -70,6 +70,7 @@ import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
 import { channelAutoArchiveDraftToForm } from "@/projects/config/project-auto-archive";
 import { useProjectAutoArchive } from "@/projects/config/use-project-auto-archive";
 import { LarkTaskIdentityFields } from "./lark-task-identity-fields";
+import { LarkSubstituteReplyChatFields } from "./lark-substitute-reply-chat-fields";
 import { taskFormIdentities } from "./lark-task-identity-form";
 import { useLarkTaskDirectory } from "./use-lark-task-directory";
 
@@ -414,6 +415,8 @@ function SubstituteModeIdentityFields({
   isSaving,
   isMutating,
   botOptions,
+  chats,
+  resolveChats,
 }: {
   controller: ReturnType<typeof useSubstituteModeForm>;
   bots: LarkChannelBotStatus[];
@@ -422,12 +425,15 @@ function SubstituteModeIdentityFields({
   isSaving: boolean;
   isMutating: boolean;
   botOptions: SelectFieldOption<string>[];
+  chats: LarkDirectoryChat[];
+  resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
 }) {
   const { form } = controller;
   return (
     <>
       {supported ? (
         <LarkTaskIdentityFields
+          allowBotReply
           form={form}
           bots={bots}
           accounts={taskDirectory.accounts}
@@ -445,6 +451,16 @@ function SubstituteModeIdentityFields({
           emptyText="暂无可用飞书机器人"
         />
       )}
+      {supported ? (
+        <LarkSubstituteReplyChatFields
+          form={form}
+          bots={bots}
+          chats={chats}
+          resolveChats={resolveChats}
+          disabled={isSaving || isMutating}
+          onChange={controller.setForm}
+        />
+      ) : null}
       {taskDirectory.error ? (
         <Text style={settingsStyles.rowError}>{taskDirectory.error}</Text>
       ) : null}
@@ -458,7 +474,7 @@ function SubstituteModeScanFields({
   controller: ReturnType<typeof useSubstituteModeForm>;
 }) {
   const { form } = controller;
-  const identities = taskFormIdentities(form);
+  const identities = taskFormIdentities(form, true);
   const groupScanHint =
     identities.read.type === "user"
       ? "扫描个人账号可见或名单指定的群，仅补偿 @ 被替身用户的消息；仍需满足名单、时间和触发前缀。"
@@ -635,7 +651,7 @@ export function LarkSubstituteModeEditor({
   const { projects } = useProjects();
   const controller = useSubstituteModeForm(mode, bots);
   const { form, setCwd } = controller;
-  const identities = taskFormIdentities(form);
+  const identities = taskFormIdentities(form, true);
   const taskDirectory = useLarkTaskDirectory({
     serverId,
     supported: supportsTaskIdentities,
@@ -892,6 +908,8 @@ export function LarkSubstituteModeEditor({
             isSaving={isSaving}
             isMutating={modes.isMutating}
             botOptions={botOptions}
+            chats={getDirectoryChats(directory)}
+            resolveChats={resolveDirectoryChats}
           />
           <LarkTaskListScopeField
             value={form.taskListScope}

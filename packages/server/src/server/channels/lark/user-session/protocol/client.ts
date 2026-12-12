@@ -1,4 +1,5 @@
 import { crc32 } from "node:zlib";
+import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type { LarkAvatarCredentials } from "../types.js";
 import type { LarkUserChatProgress } from "@getpaseo/protocol/channel/lark/user-identity";
@@ -8,6 +9,7 @@ import {
   decodeBatchCopyMessages,
   decodeChatsResponse,
   decodeChattersResponse,
+  decodeContactSearchResponse,
   decodeCompleteFileUploadResponse,
   decodeCreateFileUploadResponse,
   decodeFeedCardsResponse,
@@ -31,6 +33,7 @@ import {
   encodePacket,
   encodePullChatsRequest,
   encodePullChattersRequest,
+  encodeContactSearchRequest,
   encodePullFeedCardsRequest,
   encodePullMessagesByIdsRequest,
   encodePullMessagesByPositionsRequest,
@@ -44,6 +47,7 @@ import {
   type LarkMention,
   type LarkChatInfo,
   type LarkChatterInfo,
+  type LarkContactInfo,
   type LarkIncomingMessage,
 } from "./proto.js";
 import { getRegion } from "./region.js";
@@ -71,6 +75,7 @@ export interface LarkAvailableChat extends LarkChatInfo {
 export interface LarkChatRange {
   startTime?: string;
   endTime?: string;
+  groupsOnly?: boolean;
 }
 export interface LarkChatDirectoryOptions {
   signal?: AbortSignal;
@@ -146,6 +151,7 @@ export interface LarkProtocolClientLike {
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
   lookup?(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup>;
   resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
+  searchUsers?(query: string): Promise<LarkContactInfo[]>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
   listChats?(
     range?: LarkChatRange,
@@ -506,6 +512,35 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     return decodeChattersResponse(payload).filter((user) => userIds.includes(user.id));
   }
 
+  /** Read-only contact search; independent of private message history and chat directories. */
+  async searchUsers(query: string): Promise<LarkContactInfo[]> {
+    const trimmed = query.trim();
+    if (!trimmed || trimmed.length > 256)
+      throw new LarkProtocolError("LARK_CONTACT_QUERY", "请输入有效的联系人姓名或邮箱。");
+    const session = randomUUID();
+    const signal = AbortSignal.timeout(15_000);
+    const users = new Map<string, LarkContactInfo>();
+    const tokens = new Set<string>();
+    let token = "";
+    for (let page = 1; page <= 10; page++) {
+      const payload = await this.gatewayRequest(
+        11021,
+        encodeContactSearchRequest(trimmed, session, page, token),
+        undefined,
+        signal,
+      );
+      const response = decodeContactSearchResponse(payload);
+      if (!response.valid) throw new LarkProtocolError("LARK_CONTACT_SEARCH", "联系人搜索失败。");
+      for (const user of response.users) users.set(user.id, user);
+      if (!response.hasMore) return [...users.values()];
+      if (!response.token || tokens.has(response.token))
+        throw new LarkProtocolError("LARK_CONTACT_PAGINATION", "联系人搜索分页失败。");
+      tokens.add(response.token);
+      token = response.token;
+    }
+    throw new LarkProtocolError("LARK_CONTACT_LIMIT", "请缩小联系人搜索范围。");
+  }
+
   async lookup(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup> {
     const [chats, chatters] = await Promise.all([
       chatIds.length
@@ -674,6 +709,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     result.sort(
       (left, right) => right.updateTime - left.updateTime || left.id.localeCompare(right.id),
     );
+    if (range.groupsOnly) {
+      options.signal?.throwIfAborted();
+      report("complete", ids.length, ids.length);
+      return result.filter((chat) => chat.type !== 1);
+    }
     await this.privateNames.resolve(result, {
       signal: options.signal,
       onProgress: (processed, total) => report("names", processed, total),

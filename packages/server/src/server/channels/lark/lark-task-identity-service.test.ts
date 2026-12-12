@@ -21,7 +21,7 @@ interface IdentityServiceHarness {
   deliverIdentityTask(kind: string, taskId: string, body: string): Promise<void>;
   observePersonalTaskMessage(input: unknown): Promise<boolean>;
   substituteTaskStore: LarkSubstituteTaskStore;
-  normalizeTaskIdentityConfig(config: unknown): unknown;
+  normalizeTaskIdentityConfig(config: unknown, allowBotReply?: boolean): unknown;
   syncBotSubstitutePolling(): void;
   handleIdentitySubstituteAgentEvent(agent: unknown): Promise<boolean>;
   prepareIdentityTransportDelivery(context: unknown, body: string): Promise<boolean>;
@@ -204,10 +204,56 @@ it("allows bot evaluation for mapped personal reads but explicitly rejects perso
     answerEvaluationEnabled: true,
     replyChatBindings: [{ sourceChatId: "123", destinationChatId: "oc_destination" }],
   };
-  expect(service.normalizeTaskIdentityConfig(input)).toMatchObject({
+  expect(service.normalizeTaskIdentityConfig(input, true)).toMatchObject({
     replyIdentity: bot,
     answerEvaluationEnabled: true,
   });
+  expect(() => service.normalizeTaskIdentityConfig(input)).toThrow("同一身份");
+  expect(() =>
+    service.normalizeTaskIdentityConfig({ ...input, replyChatBindings: [] }, true),
+  ).toThrow("回答会话映射");
+  expect(() =>
+    service.normalizeTaskIdentityConfig(
+      {
+        ...input,
+        replyChatBindings: [{ sourceChatId: "oc_wrong", destinationChatId: "oc_destination" }],
+      },
+      true,
+    ),
+  ).toThrow("原会话必须使用数字");
+  expect(() =>
+    service.normalizeTaskIdentityConfig(
+      { ...input, replyChatBindings: [{ sourceChatId: "123", destinationChatId: "456" }] },
+      true,
+    ),
+  ).toThrow("个人会话数字 ID");
+  expect(() =>
+    service.normalizeTaskIdentityConfig(
+      {
+        ...input,
+        replyChatBindings: [
+          input.replyChatBindings[0],
+          { sourceChatId: "123", destinationChatId: "oc_other" },
+        ],
+      },
+      true,
+    ),
+  ).toThrow("映射存在冲突");
+  expect(() =>
+    service.normalizeTaskIdentityConfig({ ...input, readIdentity: bot, replyIdentity: user }, true),
+  ).toThrow("同一身份");
+  expect(() =>
+    service.normalizeTaskIdentityConfig(
+      { ...input, replyIdentity: { type: "user", accountId: "other" } },
+      true,
+    ),
+  ).toThrow("同一身份");
+  expect(() =>
+    service.normalizeTaskIdentityConfig(
+      { ...input, readIdentity: bot, replyIdentity: { type: "bot", botId: "other" } },
+      true,
+    ),
+  ).toThrow("同一身份");
   expect(() => service.normalizeTaskIdentityConfig({ ...input, replyIdentity: user })).toThrow(
     "个人回复身份不支持",
   );

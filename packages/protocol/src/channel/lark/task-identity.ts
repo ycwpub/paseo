@@ -69,6 +69,16 @@ export function larkTaskIdentityKey(identity: LarkTaskIdentity): string {
   return identity.type === "bot" ? `bot:${identity.botId}` : `user:${identity.accountId}`;
 }
 
+export function assertLarkTaskIdentityPair(
+  read: LarkTaskIdentity,
+  reply: LarkTaskIdentity,
+  allowBotReply = false,
+): void {
+  if (larkTaskIdentityKey(read) === larkTaskIdentityKey(reply)) return;
+  if (allowBotReply && read.type === "user" && reply.type === "bot") return;
+  throw new Error("读取与回答必须使用同一身份；仅替身模式支持用户读取、机器人回答");
+}
+
 export function resolveLarkTaskIdentities(config: {
   botId: string;
   readIdentity?: LarkTaskIdentity;

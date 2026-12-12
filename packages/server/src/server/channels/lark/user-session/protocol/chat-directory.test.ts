@@ -4,6 +4,110 @@ import { expect, it, vi } from "vitest";
 import { LarkProtocolClient } from "./client.js";
 import { decodePacket, encodePacket } from "./proto.js";
 
+it("group-only search reads every feed page without waiting for private history or names", async () => {
+  const commands: number[] = [];
+  const stages: string[] = [];
+  const client = fixture((cmd, request) => {
+    commands.push(cmd);
+    if (cmd === 1000) {
+      const value = root
+        .lookupType("lark.feed.PullFeedCardsRequest")
+        .decode(request) as unknown as { cursor: number };
+      return encode(
+        "feed.PullFeedCardsResponse",
+        Number(value.cursor ?? 0)
+          ? { cards: [{ id: "200", type: 1, updateTime: 1600000000 }] }
+          : {
+              cards: [
+                { id: "10", type: 1 },
+                { id: "20", type: 1 },
+              ],
+              nextCursor: 123,
+            },
+      );
+    }
+    if (cmd === 64)
+      return encode("chats.PullChatsByIdsResponse", {
+        chats: {
+          "10": { id: "10", type: 1, lastMessagePosition: 10 },
+          "20": { id: "20", type: 2, name: "新群" },
+          "200": { id: "200", type: 2, name: "较早的群" },
+        },
+      });
+    throw new Error("slow private metadata must not be requested");
+  });
+  expect(
+    await client.listChats({ groupsOnly: true }, { onProgress: (p) => stages.push(p.stage) }),
+  ).toMatchObject([
+    { id: "200", name: "较早的群" },
+    { id: "20", name: "新群" },
+  ]);
+  expect(commands).toEqual([1000, 1000, 64]);
+  expect(stages).not.toContain("names");
+  expect(stages.at(-1)).toBe("complete");
+});
+
+it("group-only directory failures still reject rather than returning incomplete groups", async () => {
+  const client = fixture((cmd) =>
+    encode(
+      cmd === 1000 ? "feed.PullFeedCardsResponse" : "chats.PullChatsByIdsResponse",
+      cmd === 1000 ? { cards: [{ id: "10", type: 1 }] } : { chats: {} },
+    ),
+  );
+  await expect(client.listChats({ groupsOnly: true })).rejects.toThrow(/详情未读取成功/);
+});
+
+it("a stalled private history consumes the full-directory budget but never delays group search", async () => {
+  vi.useFakeTimers();
+  const make = () =>
+    fixture((cmd, _request, signal) => {
+      if (cmd === 1000)
+        return encode("feed.PullFeedCardsResponse", {
+          cards: [
+            { id: "10", type: 1 },
+            { id: "20", type: 1 },
+          ],
+        });
+      if (cmd === 64)
+        return encode("chats.PullChatsByIdsResponse", {
+          chats: {
+            "10": { id: "10", type: 1, lastMessagePosition: 1 },
+            "20": { id: "20", type: 2, name: "目标群" },
+          },
+        });
+      return new Promise<never>((_, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+    });
+  let fullFinished = false,
+    groupFinished = false;
+  const full = make()
+    .listChats()
+    .then((value) => {
+      fullFinished = true;
+      return value;
+    });
+  const groups = make()
+    .listChats({ groupsOnly: true })
+    .then((value) => {
+      groupFinished = true;
+      return value;
+    });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(groupFinished).toBe(true);
+    expect(fullFinished).toBe(false);
+    expect(await groups).toMatchObject([{ id: "20", name: "目标群" }]);
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(fullFinished).toBe(true);
+    expect(await full).toHaveLength(2);
+  } finally {
+    await vi.advanceTimersByTimeAsync(10_001);
+    await Promise.allSettled([full, groups]);
+    vi.useRealTimers();
+  }
+});
+
 const root = protobuf.parse(readFileSync(new URL("./lark.proto", import.meta.url), "utf8"), {
   keepCase: true,
 }).root;

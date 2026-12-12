@@ -98,7 +98,7 @@ describe("substitute dialogue limits and editable prompts", () => {
     );
   });
 
-  test("aligns legacy personal read and bot reply identities when editing and saving", () => {
+  test("preserves personal read and bot reply identities when editing and saving", () => {
     const readIdentity = { type: "user", accountId: "personal" } as const;
     const replyIdentity = { type: "bot", botId: "bot" } as const;
     const saved = saveForm({
@@ -109,14 +109,16 @@ describe("substitute dialogue limits and editable prompts", () => {
     });
     expect(saved).toMatchObject({
       readIdentity,
-      replyIdentity: readIdentity,
-      replyChatBindings: [],
+      replyIdentity,
+      replyChatBindings: [
+        { sourceChatId: "42", destinationChatId: "oc_group", readIdentity, replyIdentity },
+      ],
     });
     expect(
       createSubstituteModeFormState({ ...storedMode(), readIdentity, replyIdentity }, [testBot]),
     ).toMatchObject({
       readIdentity,
-      replyIdentity: readIdentity,
+      replyIdentity,
     });
   });
   test("personal substitute saves its full behavior without requiring a bot", () => {

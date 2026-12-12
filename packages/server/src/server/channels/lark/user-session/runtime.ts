@@ -3,6 +3,8 @@ import type {
   LarkUserMode,
   LarkUserTask,
   LarkUserIdentityAction,
+  LarkUserChat,
+  LarkUserChatRange,
 } from "@getpaseo/protocol/channel/lark/user-identity";
 import { LarkUserMessageSchema } from "@getpaseo/protocol/channel/lark/user-identity";
 import type { NormalizedLarkMessageEvent } from "../lark-message-format.js";
@@ -15,6 +17,7 @@ import {
 } from "./protocol/client.js";
 import { LarkChatDirectory } from "./chat-directory.js";
 import type { LarkIncomingMessage } from "./protocol/proto.js";
+import type { LarkContactInfo } from "./protocol/proto.js";
 import { LarkUserStore } from "./store.js";
 import { resolvePersonalReplyTarget } from "./reply-target.js";
 import { LarkUserError, safePersonalError } from "./errors.js";
@@ -39,6 +42,10 @@ interface Connection {
   client: LarkProtocolClientLike;
   version: number;
   syncing?: Promise<void>;
+}
+interface DirectoryResult {
+  chats: LarkUserChat[];
+  chatQuery: LarkUserChatRange & { complete: boolean; missingTimeCount: number };
 }
 const millis = (n: number) => (n > 0 && n < 1e12 ? n * 1000 : n);
 
@@ -71,6 +78,22 @@ export class LarkUserRuntime {
   private readonly agents = new Map<string, string>();
   private readonly background = new Set<Promise<unknown>>();
   private readonly directory = new LarkChatDirectory();
+  // Connection ownership invalidates cached groups after logout or credential replacement.
+  private readonly groupDirectoryCache = new WeakMap<
+    Connection,
+    { expiresAt: number; value: DirectoryResult }
+  >();
+  private readonly contactCache = new WeakMap<
+    Connection,
+    Map<
+      string,
+      {
+        value?: LarkContactInfo[];
+        expiresAt: number;
+        pending?: Promise<LarkContactInfo[]>;
+      }
+    >
+  >();
   private observer?: (input: PersonalMessageObservation) => Promise<boolean>;
   private migrated: (modeId: string) => boolean = () => false;
   constructor(
@@ -225,10 +248,18 @@ export class LarkUserRuntime {
     const connection = this.connections.get(accountId);
     if (!connection) throw new LarkUserError("请先登录并连接该个人账号。");
     if (!connection.client.listChats) throw new LarkUserError("当前连接不支持读取个人会话列表。");
-    const queryRange = { startTime: range.startTime, endTime: range.endTime };
+    const queryRange = {
+      startTime: range.startTime,
+      endTime: range.endTime,
+      ...(range.groupsOnly ? { groupsOnly: true } : {}),
+    };
     if (range.queryId)
       return this.directory.read(accountId, range.queryId, queryRange, range.cancel);
     if (range.cancel) throw new LarkUserError("取消会话读取需要指定查询 ID。");
+    if (range.groupsOnly && !range.startTime && !range.endTime) {
+      const cached = this.groupDirectoryCache.get(connection);
+      if (cached && cached.expiresAt > Date.now()) return cached.value;
+    }
     if (range.background)
       return this.directory.start(accountId, queryRange, (options) =>
         this.readChats(connection, queryRange, options),
@@ -246,21 +277,74 @@ export class LarkUserRuntime {
       throw new LarkUserError("账号连接已变化，请重新查询。");
     return users
       .filter((user) => userIds.includes(user.id))
-      .map((user) => ({ id: user.id, name: user.name }));
+      .map((user) => ({
+        id: user.id,
+        name: user.name,
+        email: user.email || undefined,
+      }));
+  }
+
+  async searchUsers(accountId: string, queries: string[]) {
+    this.requireConnection(accountId);
+    const connection = this.connections.get(accountId)!;
+    if (!connection.client.searchUsers)
+      throw new LarkUserError("当前连接不支持联系人搜索，请更新 daemon。");
+    let cache = this.contactCache.get(connection);
+    if (!cache) this.contactCache.set(connection, (cache = new Map()));
+    const normalized = [
+      ...new Set(queries.map((query) => query.trim().toLocaleLowerCase()).filter(Boolean)),
+    ];
+    const results = await Promise.all(
+      normalized.map(async (query) => {
+        const hit = cache.get(query);
+        if (hit?.pending) return hit.pending;
+        if (hit?.value && hit.expiresAt > Date.now()) return hit.value;
+        const entry: NonNullable<typeof hit> = { expiresAt: 0 };
+        const pending = connection.client.searchUsers!(query)
+          .then((users) => {
+            this.requireConnection(accountId);
+            if (this.connections.get(accountId) !== connection)
+              throw new LarkUserError("账号连接已变化，请重新查询。");
+            entry.value = users;
+            entry.expiresAt = Date.now() + 300_000;
+            return users;
+          })
+          .finally(() => {
+            entry.pending = undefined;
+            if (!entry.value && cache.get(query) === entry) cache.delete(query);
+          });
+        entry.pending = pending;
+        cache.set(query, entry);
+        // Bound completed queries without evicting in-flight requests.
+        if (cache.size > 100) {
+          for (const [key, value] of cache) {
+            if (!value.pending && key !== query) cache.delete(key);
+            if (cache.size <= 100) break;
+          }
+        }
+        return pending;
+      }),
+    );
+    this.requireConnection(accountId);
+    if (this.connections.get(accountId) !== connection)
+      throw new LarkUserError("账号连接已变化，请重新查询。");
+    return [...new Map(results.flat().map((user) => [user.id, user])).values()];
   }
 
   private async readChats(
     connection: Connection,
-    range: { startTime?: string; endTime?: string },
+    range: LarkUserChatRange,
     options?: LarkChatDirectoryOptions,
-  ) {
+  ): Promise<DirectoryResult> {
     const chats = await connection.client.listChats!(range, options);
+    options?.signal?.throwIfAborted();
     const start = range.startTime ? Date.parse(range.startTime) : -Infinity;
     const end = range.endTime ? Date.parse(range.endTime) : Infinity;
     const hasRange = !!(range.startTime || range.endTime);
     const knownTime = (time: number) => Number.isFinite(time) && time > 0;
-    return {
+    const value: DirectoryResult = {
       chats: chats
+        .filter((chat) => !range.groupsOnly || chat.type !== 1)
         .filter(
           (chat) =>
             !hasRange ||
@@ -280,10 +364,18 @@ export class LarkUserRuntime {
       chatQuery: {
         startTime: range.startTime,
         endTime: range.endTime,
+        ...(range.groupsOnly ? { groupsOnly: true } : {}),
         complete: true,
-        missingTimeCount: hasRange ? chats.filter((chat) => !knownTime(chat.updateTime)).length : 0,
+        missingTimeCount: hasRange
+          ? chats.filter(
+              (chat) => (!range.groupsOnly || chat.type !== 1) && !knownTime(chat.updateTime),
+            ).length
+          : 0,
       },
     };
+    if (range.groupsOnly && !hasRange)
+      this.groupDirectoryCache.set(connection, { value, expiresAt: Date.now() + 300_000 });
+    return value;
   }
   private queue<T>(key: string, work: () => Promise<T>): Promise<T> {
     const next = (this.queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(work);

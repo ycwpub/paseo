@@ -3149,6 +3149,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(larkSubstituteModes): added in v0.7.0, remove gate after 2027-09-04.
         larkSubstituteModes: true,
         larkUserIdentity: true,
+        larkPersonalGroupDirectory: true,
+        larkPersonalContactSearch: true,
         larkUnifiedTasks: true,
         // COMPAT(larkTaskIdentities): added in v0.19.2; gate shared task identity editors.
         larkTaskIdentities: true,

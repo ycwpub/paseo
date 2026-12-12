@@ -68,7 +68,11 @@ export class LarkChatDirectory {
   read(accountId: string, id: string, range: LarkUserChatRange, cancel = false): DirectoryResult {
     const query = this.queries.get(accountId);
     if (!query || query.id !== id) throw new LarkUserError("会话读取已结束或取消，请重新读取。");
-    if (range.startTime !== query.range.startTime || range.endTime !== query.range.endTime)
+    if (
+      range.startTime !== query.range.startTime ||
+      range.endTime !== query.range.endTime ||
+      !!range.groupsOnly !== !!query.range.groupsOnly
+    )
       throw new LarkUserError("会话读取的时间范围已变化，请重新读取。");
     if (cancel) {
       query.progress = { ...query.progress, stage: "cancelled" };

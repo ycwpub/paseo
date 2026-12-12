@@ -160,7 +160,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     includeInvocationContext: true,
     promptVariables: [],
     maxBotDialogueRounds: String(DEFAULT_LARK_BOT_DIALOGUE_ROUNDS),
-    autoArchiveAgent: true,
+    autoArchiveAgent: false,
     autoDeleteAgent: false,
     autoArchiveDays: "1",
     ...targetFormValues(target),

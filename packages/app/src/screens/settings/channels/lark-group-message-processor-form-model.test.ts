@@ -560,6 +560,8 @@ describe("group message processor form", () => {
 
   test("starts new processors at ten rounds with the shared safe reply prompt", () => {
     const form = validForm();
+    expect(form.autoArchiveAgent).toBe(false);
+    expect(saveForm(form).autoArchiveAgent).toBe(false);
     expect(form.maxBotDialogueRounds).toBe("10");
     expect(form.replyPrompt).toBe(messages.DEFAULT_LARK_GROUP_PROCESSOR_REPLY_PROMPT);
     expect(form.replyPrompt).toContain("禁止泄露隐私信息");

@@ -760,7 +760,7 @@ const d65: DefaultsNode = {
       k: "d",
       v: "结合群聊上下文，直接回答当前工作问题。仅回答工作相关问题；禁止泄露隐私信息；禁止代替用户做承诺。",
     },
-    autoArchiveAgent: { k: "d", v: true },
+    autoArchiveAgent: { k: "d", v: false },
   },
 };
 const d66: DefaultsNode = { k: "a", e: d65 };

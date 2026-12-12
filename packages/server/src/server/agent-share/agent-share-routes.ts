@@ -67,7 +67,9 @@ export async function createAgentShareHttpResponse(
         "Access-Control-Allow-Origin": "*",
         "Content-Disposition": `inline; filename="paseo-conversation-${snapshot.id}.png"`,
       },
-      body: await renderAgentSharePng(snapshot),
+      body: snapshot.imageBase64
+        ? Buffer.from(snapshot.imageBase64, "base64")
+        : await renderAgentSharePng(snapshot),
     };
   }
   return {

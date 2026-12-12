@@ -150,6 +150,102 @@ function acknowledgeObservation(ws: FakeWebSocket, subscriptionId: string): void
   );
 }
 
+test("agent.setParent sends native addresses and a required CAS guard", async () => {
+  const { client, ws } = await connectClient({
+    agentParentTransfer: true,
+    ownedSubscriptions: true,
+  });
+  const agent = client.agents.ref("child");
+  const parent = { serverId: "srv_sdk_test", agentId: "successor" };
+  const expectedParent = { serverId: "srv_sdk_test", agentId: "predecessor" };
+  const result = agent.setParent(parent, { expectedParent });
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1)).type).toBe("agent.parent.set.request"),
+  );
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({
+    type: "agent.parent.set.request",
+    agentId: "child",
+    parent,
+    expectedParent,
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent.parent.set.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "child",
+        accepted: true,
+        error: null,
+      },
+    }),
+  );
+  await result;
+  await client.close();
+});
+
+test("agent.setParent supports guarded detachment and propagates conflicts", async () => {
+  const { client, ws } = await connectClient({
+    agentParentTransfer: true,
+    ownedSubscriptions: true,
+  });
+  const result = client.agents.ref("child").setParent(null, { expectedParent: "old" });
+  const rejected = expect(result).rejects.toThrow("Native parent changed");
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1)).type).toBe("agent.parent.set.request"),
+  );
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({ parent: null, expectedParent: "old" });
+  ws.message(
+    sessionMessage({
+      type: "agent.parent.set.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "child",
+        accepted: false,
+        error: "Native parent changed",
+      },
+    }),
+  );
+  await rejected;
+  await client.close();
+});
+
+test("native parent transfer and guarded retirement require the host capability", async () => {
+  const { client, ws } = await connectClient();
+  const count = ws.sent.length;
+  const agent = client.agents.ref("child");
+  await expect(agent.setParent("new", { expectedParent: null })).rejects.toThrow("Update the host");
+  await expect(agent.archive({ requireNoChildren: true })).rejects.toThrow("Update the host");
+  expect(ws.sent).toHaveLength(count);
+  await client.close();
+});
+
+test("SDK guarded retirement sends the native archive guard", async () => {
+  const { client, ws } = await connectClient({
+    agentParentTransfer: true,
+    ownedSubscriptions: true,
+  });
+  const result = client.agents.ref("predecessor").archive({ requireNoChildren: true });
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(ws.sent.at(-1)).type).toBe("archive_agent_request"),
+  );
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({ agentId: "predecessor", requireNoChildren: true });
+  ws.message(
+    sessionMessage({
+      type: "agent_archived",
+      payload: {
+        requestId: request.requestId,
+        agentId: "predecessor",
+        archivedAt: "2026-12-12T00:00:00.000Z",
+      },
+    }),
+  );
+  await expect(result).resolves.toEqual({ archivedAt: "2026-12-12T00:00:00.000Z" });
+  await client.close();
+});
+
 async function observeAgents(client: PaseoClient, ws: FakeWebSocket): Promise<string> {
   const ready = client.agents.list({ subscribe: {} });
   acknowledgeObservation(ws, "agents-sdk");

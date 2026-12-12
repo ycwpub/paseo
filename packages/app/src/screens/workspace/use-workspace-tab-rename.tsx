@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useMemo, useCallback, useState } from "react";
 import { type QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
@@ -97,12 +97,14 @@ export function useWorkspaceTabRename(
 }
 
 export interface WorkspaceTabRenameModalProps {
+  serverId?: string;
   renamingTab: RenamingTabState | null;
   onClose: () => void;
   onSubmit: (nextTitle: string) => Promise<void>;
 }
 
 export function WorkspaceTabRenameModal({
+  serverId,
   renamingTab,
   onClose,
   onSubmit,
@@ -116,9 +118,26 @@ export function WorkspaceTabRenameModal({
   const testID = renamingTab
     ? `workspace-tab-rename-modal-${renamingTab.kind}-${renamingTab.id}`
     : undefined;
+  const tabTitleAssist = useMemo<import("@/plugins/text-assist").HostTextAssistOptions | undefined>(
+    () =>
+      serverId
+        ? {
+            serverId,
+            mode: "title_generate",
+            label: "Tab title",
+            resetKey: renamingTab?.id,
+            context: {
+              purpose: renamingTab?.kind === "terminal" ? "Terminal title" : "Agent title",
+              sessionTitle: initialValue,
+            },
+          }
+        : undefined,
+    [serverId, renamingTab, initialValue],
+  );
   return (
     <AdaptiveRenameModal
       visible={renamingTab !== null}
+      textAssist={tabTitleAssist}
       title={title}
       initialValue={initialValue}
       submitLabel={t("workspace.tabs.menu.rename")}

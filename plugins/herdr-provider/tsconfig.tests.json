@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "index.server.ts",
+    "server/**/*.ts",
+    "shared/**/*.ts",
+    "../../packages/server/src/server/node-sqlite.d.ts"
+  ],
+  "exclude": []
+}

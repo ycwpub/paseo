@@ -40,6 +40,11 @@ interface InvocationReply {
   stagedEvents?: AgentManagerEvent[];
 }
 
+function safeStreamingDraft(draft: string): string {
+  const marker = draft.lastIndexOf("<");
+  return marker >= 0 && !draft.slice(marker).includes(">") ? draft.slice(0, marker) : draft;
+}
+
 export interface LarkTransportRegistration {
   readonly previousTurnCompleted: boolean;
   commit(options: { acceptSameTurn: boolean }): Promise<void>;
@@ -71,6 +76,10 @@ export interface LarkChannelTransportOptions {
   canDeliver?(context: LarkInvocationContext): boolean;
   prepareDelivery?(context: LarkInvocationContext, body: string): Promise<boolean>;
   deliveryFailed?(context: LarkInvocationContext): Promise<void>;
+  onStreamDelivered?(
+    context: LarkInvocationContext,
+    receipt: { messageId: string; threadId: string | null },
+  ): Promise<void>;
   /** 评价 store 文件路径；仅在显式提供时启用最终回答评价卡片。 */
   answersPath?: string;
   /** 派单账本文件路径；与 dispatchSecretPath 同时提供时启用派单任务卡。 */
@@ -487,11 +496,7 @@ export class LarkChannelTransport {
       reply.draft = "";
       return;
     }
-    const marker = reply.draft.lastIndexOf("<");
-    const safeDraft =
-      marker >= 0 && !reply.draft.slice(marker).includes(">")
-        ? reply.draft.slice(0, marker)
-        : reply.draft;
+    const safeDraft = safeStreamingDraft(reply.draft);
     if (!safeDraft.trim() || safeDraft.includes("<paseo-no-substitute-answer")) return;
     const text = reply.formatDraft(safeDraft);
     if (!text.trim()) return;
@@ -503,6 +508,11 @@ export class LarkChannelTransport {
         reply.replyMessageId,
       );
       const stream = await reply.stream;
+      if (this.isLive(reply))
+        await this.options.onStreamDelivered?.(reply.context, {
+          messageId: stream.messageId,
+          threadId: stream.threadId,
+        });
       if (this.isLive(reply) && !reply.finishing) await stream.setText(text);
     } catch {
       await this.options.deliveryFailed?.(reply.context);

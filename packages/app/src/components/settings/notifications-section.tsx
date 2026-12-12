@@ -5,6 +5,7 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { normalizeNotificationPreferences } from "@getpaseo/protocol/notification-preferences";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { BrowserNotificationsSection } from "@/components/settings/browser-notifications-section";
 import {
   collectNotificationPlugins,
   hasConnectedHostMissingPushPreferences,
@@ -299,6 +300,7 @@ export function NotificationsSection() {
         </View>
       </SettingsSection>
 
+      <BrowserNotificationsSection />
       <DesktopNotificationsSection />
     </View>
   );

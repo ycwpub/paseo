@@ -117,6 +117,7 @@ export class UsageSourceRegistry {
   private defaults = new Map<string, KnownReport>();
   private defaultsByScope = new Map<string, Map<string, KnownReport>>();
   private readonly byAgent = new Map<string, Map<string, KnownReport>>();
+  private readonly agentScopes = new Map<string, string>();
   private readonly byTarget = new Map<string, TargetScope>();
   private readonly targetDiscovery = new Map<string, Promise<Map<string, KnownReport>>>();
   private readonly cache = new Map<
@@ -180,10 +181,13 @@ export class UsageSourceRegistry {
    * With no app listening, only reports a client already listed take the observation.
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
+    const scopeKey = usageSessionKey(this.agents.usageSession(agentId));
+    this.invalidateAgentScope(agentId, scopeKey);
     const reports =
       this.listeners.size > 0 || this.byTarget.size > 0
         ? await this.observedReports(agentId)
         : (this.byAgent.get(agentId) ?? new Map<string, KnownReport>());
+    if (usageSessionKey(this.agents.usageSession(agentId)) !== scopeKey) return;
     for (const [id, report] of reports) {
       if (
         report.source.id === observation.sourceId &&
@@ -202,18 +206,29 @@ export class UsageSourceRegistry {
       return new Map();
     }
     const observed = this.observedAgents.get(agentId);
-    if (observed?.sessionKey === session.sessionKey) return observed.reports;
+    const sessionKey = usageSessionKey(session)!;
+    if (observed?.sessionKey === sessionKey) return observed.reports;
     const reports = this.discover({
       scope: {
         kind: "session",
         provider: session.provider,
         model: session.model,
+        nativeSessionId: session.nativeSessionId,
         env: session.env,
         launch: session.launch,
       },
     });
-    this.observedAgents.set(agentId, { sessionKey: session.sessionKey, reports });
+    this.observedAgents.set(agentId, { sessionKey, reports });
     return reports;
+  }
+
+  private invalidateAgentScope(agentId: string, scopeKey: string | undefined): void {
+    if (this.agentScopes.get(agentId) !== scopeKey || !scopeKey) {
+      this.byAgent.delete(agentId);
+      this.agentScopes.delete(agentId);
+    }
+    if (this.observedAgents.get(agentId)?.sessionKey !== scopeKey || !scopeKey)
+      this.observedAgents.delete(agentId);
   }
 
   private mergeObservation(id: string, observation: UsageObservation): void {
@@ -573,7 +588,10 @@ export class UsageSourceRegistry {
 
   private pruneAgents(): void {
     for (const id of this.byAgent.keys()) {
-      if (!this.agents.hasAgent(id)) this.byAgent.delete(id);
+      this.invalidateAgentScope(
+        id,
+        this.agents.hasAgent(id) ? usageSessionKey(this.agents.usageSession(id)) : undefined,
+      );
     }
     for (const id of this.observedAgents.keys()) {
       if (!this.agents.hasAgent(id)) this.observedAgents.delete(id);
@@ -583,6 +601,8 @@ export class UsageSourceRegistry {
 
   private async discoverAgent(agentId: string): Promise<Map<string, KnownReport>> {
     const session = this.agents.usageSession(agentId);
+    const scopeKey = usageSessionKey(session);
+    this.invalidateAgentScope(agentId, scopeKey);
     if (!session) {
       this.byAgent.delete(agentId);
       return new Map();
@@ -593,21 +613,22 @@ export class UsageSourceRegistry {
         kind: "session",
         provider: session.provider,
         model: session.model,
+        nativeSessionId: session.nativeSessionId,
         env: session.env,
         launch: session.launch,
       },
     });
     const current = this.agents.usageSession(agentId);
-    if (
-      current?.sessionKey !== session.sessionKey ||
-      current.provider !== session.provider ||
-      current.model !== session.model
-    ) {
-      if (this.byAgent.get(agentId) === previous) this.byAgent.delete(agentId);
+    if (usageSessionKey(current) !== scopeKey) {
+      if (this.byAgent.get(agentId) === previous) {
+        this.byAgent.delete(agentId);
+        this.agentScopes.delete(agentId);
+      }
       return new Map();
     }
 
     this.byAgent.set(agentId, reports);
+    this.agentScopes.set(agentId, scopeKey!);
     return reports;
   }
 
@@ -861,6 +882,17 @@ export class UsageSourceRegistry {
       return { status: "error", error: error instanceof Error ? error.message : String(error) };
     }
   }
+}
+
+function usageSessionKey(session: AgentUsageSession | null): string | undefined {
+  return session
+    ? JSON.stringify([
+        session.sessionKey,
+        session.provider,
+        session.model ?? null,
+        session.nativeSessionId ?? null,
+      ])
+    : undefined;
 }
 
 function compareTargetReports(a: TargetUsageReport, b: TargetUsageReport): number {

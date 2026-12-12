@@ -23,6 +23,7 @@ export interface LarkMessagePayload {
 export interface LarkSendMessageInput extends LarkMessagePayload {
   chatId: string;
   uuid: string;
+  inThread?: boolean;
   signal?: AbortSignal;
   replyInThread?: boolean;
 }
@@ -56,7 +57,13 @@ export interface LarkCardActionResult {
 export interface LarkCardEventHandlers {
   onCardAction(action: LarkCardAction): Promise<LarkCardActionResult>;
   onMessageDeleted?(event: LarkMessageDeletedEvent): Promise<void>;
+  onReaction?(event: LarkReactionEvent): Promise<void>;
 }
+
+export type LarkReactionEvent = Omit<
+  import("./agent-dock/reactions.js").LarkReaction,
+  "botId" | "chatId"
+>;
 
 export interface LarkMessageDeletedEvent {
   appId: string;

@@ -5,6 +5,34 @@ import { darkTheme } from "@/styles/theme";
 import { appearanceStyleBoundaryKey } from "./appearance-style-boundary";
 
 describe("appearanceStyleBoundaryKey", () => {
+  it.each([
+    "surface0",
+    "surface3",
+    "surface4",
+    "surfaceElevated",
+    "surfaceBubbleUser",
+    "surfaceCode",
+    "foregroundInverse",
+    "accentForeground",
+    "surfaceHover",
+    "surfaceSelected",
+    "surfaceSidebar",
+    "surfaceSidebarHover",
+    "surfaceSidebarSelected",
+    "foregroundExtraMuted",
+    "foregroundSidebarHover",
+    "foregroundSidebarSelected",
+    "borderAccent",
+    "ring",
+    "statusSuccess",
+    "statusWarning",
+    "statusDanger",
+    "statusInfo",
+  ] as const)("refreshes cached content when only %s changes", (role) => {
+    const changed = { ...darkTheme, colors: { ...darkTheme.colors, [role]: "#123456" } };
+    expect(appearanceStyleBoundaryKey(changed)).not.toBe(appearanceStyleBoundaryKey(darkTheme));
+  });
+
   it("changes when content size changes without any other appearance token changing", () => {
     const contentOnlyChange = {
       ...darkTheme,
@@ -20,7 +48,7 @@ describe("appearanceStyleBoundaryKey", () => {
 // This is a placement contract against the production JSX, not a simulated native mount.
 // Native Gesture Handler/Fabric lifetime behavior is verified on the release app.
 describe("retained native gesture host appearance placement", () => {
-  it.each([["../app/_layout.tsx", ["sidebarChrome", "themedSidebarChrome"], true]] as const)(
+  it.each([["../app/_layout.tsx", ["sidebarChrome"], false]] as const)(
     "keeps native hosts outside appearance keys in %s",
     (path, hosts, hasWebKeys) => {
       const source = ts.createSourceFile(

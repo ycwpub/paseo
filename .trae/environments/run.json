@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "defaultActionId": "workbench-sandbox",
+  "actions": [
+    {
+      "id": "workbench-sandbox",
+      "name": "协作工作台沙箱",
+      "command": "node packages/cli/dist/index.js dev up",
+      "cwd": ".",
+      "background": true,
+      "source": "agent",
+      "readiness": { "outputPatterns": ["\"url\": \"http://127.0.0.1:"], "timeoutMs": 60000 },
+      "open": { "type": "preview", "url": "http://127.0.0.1:50767", "urlFromOutput": true }
+    }
+  ]
+}

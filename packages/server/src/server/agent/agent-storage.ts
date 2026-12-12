@@ -3,6 +3,13 @@ import path from "node:path";
 import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import {
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+  parentAddressLabels,
+} from "@getpaseo/protocol/agent-labels";
+import { assertExpectedParent } from "./agent-parent.js";
 
 import { writeJsonFileAtomic } from "../atomic-file.js";
 import {
@@ -385,6 +392,43 @@ export class AgentStorage {
     await (this.pendingWrites.get(agentId) ?? Promise.resolve());
   }
 
+  async setParent(
+    agentId: string,
+    parent: AgentAddress | null,
+    options: {
+      expectedParent: AgentAddress | null;
+      serverId: string;
+      onCommitted: (record: StoredAgentRecord) => void;
+    },
+  ): Promise<StoredAgentRecord> {
+    await this.load();
+    let committed: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || this.deleting.has(agentId)) throw new Error(`Agent not found: ${agentId}`);
+        if (record.archivedAt) throw new Error("Cannot transfer an archived agent");
+        assertExpectedParent(record, options.expectedParent, options.serverId);
+        const labels = { ...record.labels };
+        delete labels[PARENT_AGENT_ID_LABEL];
+        delete labels[PARENT_SERVER_ID_LABEL];
+        if (parent) Object.assign(labels, parentAddressLabels(parent));
+        const updatedAt = new Date(
+          Math.max(Date.now(), Date.parse(record.updatedAt) + 1),
+        ).toISOString();
+        return { ...record, labels, updatedAt };
+      },
+      undefined,
+      undefined,
+      (record) => {
+        committed = record;
+        options.onCommitted(record);
+      },
+    );
+    if (!committed) throw new Error("Parent transfer was not persisted");
+    return committed;
+  }
+
   async setLarkReplyFailed(
     agentId: string,
     failed: boolean,
@@ -452,6 +496,7 @@ export class AgentStorage {
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
     expectedRecord?: StoredAgentRecord,
     isCurrent?: () => boolean,
+    onCommitted?: (record: StoredAgentRecord) => void,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
     const next = prev
@@ -468,6 +513,7 @@ export class AgentStorage {
         const record = mutate(existing);
         if (!record) return undefined;
         await this.writeRecord(record);
+        onCommitted?.(record);
         return undefined;
       });
 

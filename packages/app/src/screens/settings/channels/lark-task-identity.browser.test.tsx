@@ -25,6 +25,11 @@ const state = vi.hoisted(() => ({
   resolveUsers: vi.fn(async () => []),
   resolveChats: vi.fn(async () => []),
 }));
+// Text-assist behavior is verified separately; this harness exercises task identities.
+vi.mock("@/plugins/text-assist", () => ({
+  HostTextAssistControl: () => null,
+  HostTextAssistScope: ({ children }: { children: import("react").ReactNode }) => children,
+}));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => state.client,
   useHostRuntimeIsConnected: () => true,

@@ -1384,6 +1384,7 @@ export const DeleteAgentRequestMessageSchema = z.object({
 export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
   agentId: z.string(),
+  requireNoChildren: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -2727,6 +2728,23 @@ export const AgentDetachRequestMessageSchema = z.object({
 
 export const AgentDetachResponseMessageSchema = z.object({
   type: z.literal("agent.detach.response"),
+  payload: AgentActionResponsePayloadSchema,
+});
+
+const AgentParentReferenceSchema = z
+  .union([z.string(), z.object({ serverId: z.string(), agentId: z.string() })])
+  .nullable();
+
+export const AgentSetParentRequestMessageSchema = z.object({
+  type: z.literal("agent.parent.set.request"),
+  agentId: z.string(),
+  parent: AgentParentReferenceSchema,
+  expectedParent: AgentParentReferenceSchema,
+  requestId: z.string(),
+});
+
+export const AgentSetParentResponseMessageSchema = z.object({
+  type: z.literal("agent.parent.set.response"),
   payload: AgentActionResponsePayloadSchema,
 });
 
@@ -4265,6 +4283,7 @@ export type SessionInboundSchemaOptions = [
   typeof SetAgentFeatureRequestMessageSchema,
   typeof AgentConfigApplyRequestMessageSchema,
   typeof AgentDetachRequestMessageSchema,
+  typeof AgentSetParentRequestMessageSchema,
   typeof AgentRewindRequestMessageSchema,
   typeof AgentPermissionResponseMessageSchema,
   typeof DiffSubscribeRequestSchema,
@@ -4540,6 +4559,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   SetAgentFeatureRequestMessageSchema,
   AgentConfigApplyRequestMessageSchema,
   AgentDetachRequestMessageSchema,
+  AgentSetParentRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   DiffSubscribeRequestSchema,
@@ -5142,6 +5162,7 @@ export const ServerInfoStatusPayloadSchema = z
         ownedSubscriptions: z.boolean().optional(),
         providerOptionControls: z.boolean().optional(),
         entityMetadata: z.boolean().optional(),
+        agentParentTransfer: z.boolean().optional(),
         diffSubscription: z.boolean().optional(),
         binaryChunkingV1: z.boolean().optional(),
         // COMPAT(frameCodecs): added in v0.20.0, keep optional while older daemons omit frame codecs.
@@ -9236,6 +9257,7 @@ type SessionOutboundSchemaTuple = [
   typeof SetAgentFeatureResponseMessageSchema,
   typeof AgentConfigApplyResponseMessageSchema,
   typeof AgentDetachResponseMessageSchema,
+  typeof AgentSetParentResponseMessageSchema,
   typeof AgentRewindResponseMessageSchema,
   typeof UpdateAgentResponseMessageSchema,
   typeof ProjectRenameResponseSchema,
@@ -9541,6 +9563,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   SetAgentFeatureResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentDetachResponseMessageSchema,
+  AgentSetParentResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,

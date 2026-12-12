@@ -212,6 +212,7 @@ interface RemoteTunnelExposure {
 }
 
 interface PluginRuntimeDependencies {
+  nativeHost?: (pluginId: string, input: unknown) => Promise<unknown>;
   settingsDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
@@ -387,6 +388,7 @@ function send(child: PluginChild, message: PluginProcessRequest): Promise<void> 
 }
 
 export class PluginRuntime {
+  private nativeHost: PluginRuntimeDependencies["nativeHost"];
   private readonly plugins = new Map<string, LoadedPlugin>();
   private readonly pendingEvents = new Set<Promise<void>>();
   private readonly logTails = new Map<string, PluginLogTail>();
@@ -406,6 +408,7 @@ export class PluginRuntime {
     this.logger = logger.child({ module: "plugins" });
     this.spawnChild = dependencies.spawnChild ?? spawnPluginChild;
     this.sessionHost = dependencies.sessionHost ?? null;
+    this.nativeHost = dependencies.nativeHost;
     this.notifications = new PluginNotificationDispatcher({
       deliver: (notification) => this.sessionHost?.sendPluginNotification?.(notification),
     });
@@ -422,6 +425,11 @@ export class PluginRuntime {
     if (this.plugins.size > 0)
       throw new Error("Cannot replace the plugin session host while running");
     this.sessionHost = sessionHost;
+  }
+
+  bindNativeHost(host: NonNullable<PluginRuntimeDependencies["nativeHost"]>): void {
+    if (this.plugins.size > 0) throw new Error("Cannot replace native host while plugins run");
+    this.nativeHost = host;
   }
 
   subscribe(listener: (pluginId: string, error?: string) => void): () => void {
@@ -1277,6 +1285,9 @@ export class PluginRuntime {
               });
             } else if (message.type === "paseo_close") {
               session.socket.peerClosed();
+            } else if (message.type === "native.request") {
+              // Contributions may audit native state before their ready catalogue is published.
+              void this.handleNativeRequest({ id: pluginId, child }, message);
             } else if (message.type === "ready") {
               if (settled) return;
               settled = true;
@@ -1440,6 +1451,10 @@ export class PluginRuntime {
       void this.handleNotificationSend(loaded, message);
       return;
     }
+    if (message.type === "native.request") {
+      void this.handleNativeRequest(loaded, message);
+      return;
+    }
     if (message.type !== "result" && message.type !== "error") return;
     const pending = loaded.pending.get(message.requestId);
     if (!pending) return;
@@ -1471,6 +1486,29 @@ export class PluginRuntime {
       return true;
     }
     return false;
+  }
+
+  private async handleNativeRequest(
+    loaded: Pick<LoadedPlugin, "id" | "child">,
+    message: Extract<PluginProcessMessage, { type: "native.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.nativeHost) throw new Error("Native host is unavailable");
+      const result = await this.nativeHost(loaded.id, message.input);
+      if (loaded.child?.connected)
+        await send(loaded.child, {
+          type: "native.result",
+          requestId: message.requestId,
+          result,
+        }).catch(() => undefined);
+    } catch {
+      if (loaded.child?.connected)
+        await send(loaded.child, {
+          type: "native.error",
+          requestId: message.requestId,
+          error: "Native operation failed or is unavailable",
+        }).catch(() => undefined);
+    }
   }
 
   private async handleNotificationSend(

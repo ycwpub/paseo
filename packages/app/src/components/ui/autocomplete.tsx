@@ -373,7 +373,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     flexShrink: 1,
     // Keep a complete selectable row (36), list padding (8), and borders (2).
     minHeight: 46,
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceElevated,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius.lg,
@@ -396,7 +396,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     paddingVertical: theme.spacing[2],
   },
   itemActive: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   itemIcon: {
     width: 16,

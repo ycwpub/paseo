@@ -222,6 +222,7 @@ function AgentProfileControlRow({
 }
 
 function AgentProfileAdvancedFields({
+  serverId,
   model,
   state,
   controlSize,
@@ -229,6 +230,7 @@ function AgentProfileAdvancedFields({
   onThinkingSelectChange,
   onThinkingSegmentChange,
 }: {
+  serverId: string;
   model: AgentProfileFormModel;
   state: AgentProfileFormState;
   controlSize: ControlSize;
@@ -276,6 +278,33 @@ function AgentProfileAdvancedFields({
     [state.controlsPending],
   );
 
+  const systemPromptAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "prompt_optimize",
+      label: "System prompt",
+      context: () => ({
+        purpose: "Agent profile system instructions",
+        agentName: state.name,
+        model: state.modelId,
+        extra: state.notes,
+      }),
+    }),
+    [serverId, state],
+  );
+  const profileNotesAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "description_polish",
+      label: "Profile notes",
+      context: () => ({ purpose: "Agent profile", agentName: state.name }),
+    }),
+    [serverId, state],
+  );
   return (
     <>
       {state.disclosure.showModeField ? (
@@ -310,6 +339,7 @@ function AgentProfileAdvancedFields({
       >
         <FormTextInput
           initialValue={state.systemPrompt}
+          textAssist={systemPromptAssist}
           onChangeText={model.setSystemPrompt}
           placeholder={t("settings.host.agentProfiles.systemPromptPlaceholder")}
           multiline
@@ -329,6 +359,7 @@ function AgentProfileAdvancedFields({
       >
         <FormTextInput
           initialValue={state.notes}
+          textAssist={profileNotesAssist}
           onChangeText={model.setNotes}
           placeholder={t("settings.host.agentProfiles.notesPlaceholder")}
           multiline
@@ -556,6 +587,7 @@ export function AgentProfileFormFields({
 
   const advancedFields = (
     <AgentProfileAdvancedFields
+      serverId={serverId}
       model={model}
       state={state}
       controlSize={controlSize}
@@ -565,6 +597,17 @@ export function AgentProfileFormFields({
     />
   );
 
+  const profileNameAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "title_generate",
+      label: "Profile name",
+      context: () => ({ purpose: "Agent profile", extra: state.systemPrompt || state.notes }),
+    }),
+    [serverId, state],
+  );
   return (
     <View style={styles.body}>
       <Field label={t("settings.host.agentProfiles.modelLabel")} testID="agent-profile-model-field">
@@ -601,6 +644,7 @@ export function AgentProfileFormFields({
           <View style={styles.nameInputWrap}>
             <FormTextInput
               ref={nameInputRef}
+              textAssist={profileNameAssist}
               initialValue={state.name}
               onChangeText={model.setName}
               placeholder={t("settings.host.agentProfiles.namePlaceholder")}

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useMemo, useCallback, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkMessageRuleInput, LarkPromptVariable } from "@getpaseo/protocol/messages";
@@ -90,12 +90,14 @@ function RegexInputField({
 }
 
 function PromptVariableFields({
+  serverId,
   variable,
   index,
   disabled,
   onChange,
   onRemove,
 }: {
+  serverId: string;
   variable: LarkPromptVariable;
   index: number;
   disabled: boolean;
@@ -137,6 +139,23 @@ function PromptVariableFields({
     [index, onChange, variable],
   );
   const remove = useCallback(() => onRemove(index), [index, onRemove]);
+  const variableRegexAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "regex_generate",
+      label: `正则表达式 ${number}`,
+      context: () => ({
+        purpose: "Extract Lark prompt variable",
+        variables: [variable.name],
+        extra: JSON.stringify(
+          ("input" in variable ? variable.input : undefined) ?? { type: "message_text" },
+        ),
+      }),
+    }),
+    [serverId, number, variable],
+  );
   return (
     <View style={styles.variable}>
       <Field
@@ -172,6 +191,7 @@ function PromptVariableFields({
           <Field label={`正则表达式 ${number}`} hint="提取第一个捕获组，没有捕获组时使用完整匹配。">
             <FormTextInput
               value={variable.pattern}
+              textAssist={variableRegexAssist}
               onChangeText={changePattern}
               placeholder="order=(\\w+)"
               accessibilityLabel={`正则表达式 ${number}`}
@@ -311,6 +331,7 @@ export function LarkPromptSettingsFields({
       {settings.promptVariables.map((variable, index) => (
         <PromptVariableFields
           key={rowIds[index]}
+          serverId={serverId}
           variable={variable}
           index={index}
           disabled={disabled}

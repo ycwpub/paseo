@@ -295,6 +295,81 @@ export class LarkInteractionService {
     }
   }
 
+  reactionTarget(
+    botId: string,
+    appId: string,
+    messageId: string,
+  ): import("./agent-dock/reactions.js").ReactionTarget | null {
+    const entry = [...this.entries.values()].find(
+      (candidate) =>
+        candidate.binding.botId === botId &&
+        candidate.binding.appId === appId &&
+        candidate.messageId === messageId &&
+        this.now() < candidate.expiresAt,
+    );
+    if (!entry) return null;
+    const pending =
+      !entry.consumed &&
+      this.ports
+        .getPending(entry.binding.agentId)
+        .some((request) => request.id === entry.request.id);
+    const recommended =
+      entry.questions.length === 1 &&
+      !entry.questions[0]!.multiple &&
+      entry.questions[0]!.options.filter((option) => /\(recommended\)|（推荐）/i.test(option))
+        .length === 1;
+    return {
+      id: `permission:${entry.request.id}`,
+      botId,
+      appId,
+      chatId: entry.binding.chatId,
+      messageId,
+      agentId: entry.binding.agentId,
+      operatorOpenId: entry.binding.userOpenId,
+      pending,
+      kind: entry.request.kind === "question" ? "question" : "permission",
+      unambiguousRecommendation: recommended,
+    };
+  }
+
+  async confirmReaction(
+    target: import("./agent-dock/reactions.js").ReactionTarget,
+    intent: "confirm" | "reject",
+    operator: import("./agent-dock/reactions.js").LarkReaction,
+  ): Promise<void> {
+    const entry = [...this.entries.values()].find(
+      (candidate) =>
+        candidate.binding.botId === target.botId &&
+        candidate.binding.appId === target.appId &&
+        candidate.messageId === target.messageId &&
+        candidate.binding.agentId === target.agentId,
+    );
+    if (!entry || entry.binding.userOpenId !== operator.operatorId)
+      throw new Error("Native reaction request unavailable");
+    const selected = actions(entry.request).find(
+      (action) => action.behavior === (intent === "confirm" ? "allow" : "deny"),
+    );
+    if (!selected) throw new Error("Native reaction response unavailable");
+    const recommendation = entry.questions[0]?.options.find((option) =>
+      /\(recommended\)|（推荐）/i.test(option),
+    );
+    const response = await this.handleAction(target.botId, {
+      appId: operator.appId,
+      chatId: operator.chatId,
+      messageId: operator.messageId,
+      userOpenId: operator.operatorId,
+      value: {
+        kind: "paseo_permission",
+        nonce: entry.nonce,
+        actionId: selected.id,
+        requestId: entry.request.id,
+      },
+      formValue: recommendation ? { q0: recommendation } : {},
+    });
+    if (response.toast.type !== "success")
+      throw new Error("Native reaction response did not succeed");
+  }
+
   async handleAction(botId: string, action: LarkCardAction): Promise<LarkCardActionResult> {
     const entry =
       typeof action.value.nonce === "string" ? this.nonces.get(action.value.nonce) : undefined;

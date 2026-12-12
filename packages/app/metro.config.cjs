@@ -1,6 +1,7 @@
 const { getDefaultConfig } = require("expo/metro-config");
 const { resolve } = require("metro-resolver");
 const path = require("path");
+const { existsSync } = require("fs");
 
 const projectRoot = __dirname;
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
@@ -20,7 +21,9 @@ const config = getDefaultConfig(projectRoot);
 if (!config.resolver.assetExts.includes("woff2")) {
   config.resolver.assetExts.push("woff2");
 }
-config.cacheVersion = isWatchdogBuild ? "watchdog" : "standard";
+// Expo's dependency transforms include the route root. Shared node_modules
+// must not reuse a context compiled for a different checkout.
+config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}:${projectRoot}`;
 const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
 
 // Keep app exports deterministic across dev machines and CI. Metro's Watchman
@@ -80,6 +83,17 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
 }
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  // Shared plugin source uses NodeNext .js specifiers while Metro consumes TypeScript.
+  if (
+    (moduleName.startsWith("./") || moduleName.startsWith("../")) &&
+    moduleName.endsWith(".js") &&
+    context.originModulePath.startsWith(path.resolve(projectRoot, "../../plugins") + path.sep)
+  ) {
+    const stem = path.resolve(path.dirname(context.originModulePath), moduleName.slice(0, -3));
+    if (!existsSync(`${stem}.js`) && (existsSync(`${stem}.ts`) || existsSync(`${stem}.tsx`))) {
+      return resolveWithCustomWebOverlay(context, stem, platform);
+    }
+  }
   // Expo Router supplies a vendored navigation context. Resolve application
   // hooks to that same instance instead of the separately installed package.
   if (moduleName === "@react-navigation/native") {

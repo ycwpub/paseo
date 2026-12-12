@@ -1,0 +1,13 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": [
+    "./**/*.ts",
+    "./**/*.tsx",
+    "../../shared/companion.ts",
+    "../../shared/pets.ts",
+    "../../client/companion.tsx",
+    "../../client/pets.tsx",
+    "../../client/web.ts"
+  ],
+  "exclude": []
+}

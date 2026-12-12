@@ -1,4 +1,8 @@
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
+import { createChannelActions } from "./channels.js";
+import { createShareActions } from "./shares.js";
+export type { PaseoShareActions } from "./shares.js";
+export type { PaseoChannelActions } from "./channels.js";
 export type { TerminalReplayEvent, TerminalStreamEvent } from "./terminal-stream-router.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
@@ -637,8 +641,13 @@ export interface PaseoAgentHandle {
    * rejecting.
    */
   commands(options?: PaseoAgentCommandsOptions): Promise<PaseoAgentCommandsResult>;
-  archive(): Promise<{ archivedAt: string }>;
+  archive(options?: { requireNoChildren?: boolean }): Promise<{ archivedAt: string }>;
   detach(): Promise<void>;
+  /** Durable native parent CAS. Requires the host's `agentParentTransfer` capability. */
+  setParent(
+    parent: string | AgentAddress | null,
+    options: { expectedParent: string | AgentAddress | null },
+  ): Promise<void>;
   subscribe(handler: (update: PaseoAgentUpdate) => void): () => void;
 }
 
@@ -761,6 +770,9 @@ export interface PaseoConfigActions {
 }
 
 export interface PaseoApi {
+  /** Native channels, present on SDK versions that expose their authenticated RPCs. */
+  readonly channels?: import("./channels.js").PaseoChannelActions;
+  readonly shares?: import("./shares.js").PaseoShareActions;
   readonly hosts: PaseoHostActions;
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
@@ -1078,6 +1090,8 @@ export function createPaseoApi(
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
     },
+    channels: createChannelActions(daemonClient),
+    shares: createShareActions(daemonClient),
   };
 }
 
@@ -1423,8 +1437,10 @@ function createAgentHandleFactory(
         return result;
       },
       commands: (options) => daemonClient.listCommands({ agentId: id, ...options }),
-      archive: async () => {
-        const result = await daemonClient.archiveAgent(id);
+      archive: async (options) => {
+        const result = options
+          ? await daemonClient.archiveAgent(id, options)
+          : await daemonClient.archiveAgent(id);
         if (current) {
           current = { ...current, archivedAt: result.archivedAt };
         }
@@ -1433,6 +1449,7 @@ function createAgentHandleFactory(
       detach: async () => {
         await daemonClient.detachAgent(id);
       },
+      setParent: (parent, options) => daemonClient.setAgentParent(id, parent, options),
       subscribe: (handler) =>
         listen((update) => {
           if (update.kind === "upsert" && update.agent.id === id) {

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -27,6 +28,19 @@ export function LarkGroupMessageProcessorProcessingFields({
   onReplyPromptChange: (value: string) => void;
   onBashScriptChange: (value: string) => void;
 }) {
+  const replyPromptAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      mode: "prompt_optimize",
+      label: "回答提示词",
+      context: {
+        purpose: "Lark group message processor",
+        variables: ["message", "context", "lark_invocation_context"],
+      },
+    }),
+    [],
+  );
   return (
     <View style={styles.content}>
       <SelectField
@@ -73,6 +87,7 @@ export function LarkGroupMessageProcessorProcessingFields({
         <Field label="回答提示词">
           <FormTextInput
             value={form.replyPrompt}
+            textAssist={replyPromptAssist}
             onChangeText={onReplyPromptChange}
             accessibilityLabel="回答提示词"
             multiline

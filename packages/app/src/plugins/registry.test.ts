@@ -6,6 +6,11 @@ import { pluginRegistry as registry } from "./registry";
 
 const audio = { play: async () => 0 };
 
+vi.mock("@getpaseo/client", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  createPaseoApi: () => ({ dispose: async () => {} }),
+}));
+
 vi.mock("./navigation", () => ({
   createPluginNavigation: () => ({}),
 }));
@@ -47,6 +52,7 @@ function bundle(marker: string): string {
     module.exports.default = function(plugin) {
       function Surface() { return ${JSON.stringify(marker)}; }
       plugin.addSurface("main", Surface);
+      plugin.addOverlay({ id: "pet", Component: Surface });
       plugin.addSidebarItem({ id: "main", title: "Example", icon: "Blocks", surface: "main" });
       plugin.addWorkspacePanel({ id: "review", title: "Review", icon: "Blocks", context: "workspace", Component: Surface });
       plugin.addCommandCenterItem({ id: "open-review", title: "Open review", icon: "Blocks", context: "workspace", onSelect() {} });
@@ -82,6 +88,30 @@ afterEach(() => {
 });
 
 describe("PluginRegistry", () => {
+  it("owns overlays per host and preserves them until reload or removal", async () => {
+    const clientBundle = bundle("same");
+    pluginRegistry.installCatalog("host-a", [{ id: "pet", clientBundle }]);
+    pluginRegistry.installCatalog("host-b", [{ id: "pet", clientBundle }]);
+    const [a, b] = pluginRegistry.getSnapshot();
+    expect(a?.overlays?.map((overlay) => overlay.id)).toEqual(["pet"]);
+    expect(b?.overlays?.map((overlay) => overlay.id)).toEqual(["pet"]);
+    pluginRegistry.installCatalog("host-a", [{ id: "pet", clientBundle }]);
+    expect(pluginRegistry.getSnapshot()[0]?.lifetime).toBe(a?.lifetime);
+    expect(pluginRegistry.getSnapshot()[0]?.overlays).toBe(a?.overlays);
+    pluginRegistry.installCatalog("host-a", [{ id: "pet", clientBundle }], {
+      replacePluginId: "pet",
+    });
+    expect(a?.lifetime.signal.aborted).toBe(true);
+    expect(pluginRegistry.getSnapshot()[0]?.lifetime).not.toBe(a?.lifetime);
+    expect(pluginRegistry.getSnapshot()[1]?.lifetime).toBe(b?.lifetime);
+    await Promise.resolve();
+    expect(a?.overlays).toEqual([]);
+    pluginRegistry.removeHost("host-b");
+    await Promise.resolve();
+    expect(b?.overlays).toEqual([]);
+    expect(pluginRegistry.getSnapshot().map((plugin) => plugin.serverId)).toEqual(["host-a"]);
+  });
+
   it("publishes synchronous setup once after storing the installation", () => {
     const snapshots: string[][] = [];
     const unsubscribe = pluginRegistry.subscribe(() => {

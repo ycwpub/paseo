@@ -11,6 +11,8 @@ export type {
   PluginFilePanelContribution,
   PluginFilePanelProps,
   PluginSurfaceProps,
+  PluginOverlayProps,
+  PluginOverlayContribution,
   PluginScreenProps,
   PluginPopoverProps,
   PluginScreenParams,

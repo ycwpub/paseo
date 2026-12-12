@@ -45,6 +45,7 @@ import type {
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
 import { parsePluginThemeContribution } from "./themes";
+import { applyPluginAppearance } from "@/appearance/plugin-selection";
 import { evaluatePluginSource } from "./uncaught-errors";
 
 const CONTRIBUTION_ID = /^[a-z][a-z0-9-]*$/;
@@ -167,6 +168,7 @@ export function runPluginClientBundle(
   const id = installation.pluginId;
   const collector: Omit<EvaluatedPlugin, "id" | "cleanup"> = {
     surfaces: [],
+    overlays: [],
     settingsScreens: [],
     sidebarViews: [],
     sidebarItems: { header: [], footer: [] },
@@ -186,6 +188,7 @@ export function runPluginClientBundle(
     notificationOpenHandlers: [],
   };
   const surfaceIds = new Set<string>();
+  const overlayIds = new Set<string>();
   const sidebarViewIds = new Set<string>();
   const settingsScreenIds = new Set<string>();
   const sidebarItemIds: Record<PluginSidebarSection, Set<string>> = {
@@ -328,6 +331,11 @@ export function runPluginClientBundle(
   }
   const pluginContext: PluginClientContext = {
     ...runtime,
+    applyTheme(input) {
+      if (input.themeId && !themeIds.has(input.themeId))
+        return Promise.reject(new Error("Theme is not registered by this plugin"));
+      return applyPluginAppearance({ ...input, serverId: installation.serverId });
+    },
     addSettingsScreen(contribution) {
       const screenId = requireId(contribution.id, "settings screen id");
       if (settingsScreenIds.has(screenId))
@@ -355,6 +363,24 @@ export function runPluginClientBundle(
         collector.surfaces,
         { id: normalizedId, title, Component: contribution.Component },
         () => surfaceIds.delete(normalizedId),
+      );
+    },
+    addOverlay(contribution) {
+      if (stopped) throw new Error("Plugin has stopped");
+      if (typeof contribution !== "object" || contribution === null) {
+        throw new Error("addOverlay takes { id, Component }");
+      }
+      if (typeof contribution.id !== "string") throw new Error("Invalid overlay id");
+      const normalizedId = requireId(contribution.id, "overlay id");
+      if (overlayIds.has(normalizedId)) throw new Error(`Duplicate overlay: ${normalizedId}`);
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Overlay ${normalizedId} is not a component`);
+      }
+      overlayIds.add(normalizedId);
+      return register(
+        collector.overlays,
+        { id: normalizedId, Component: contribution.Component },
+        () => overlayIds.delete(normalizedId),
       );
     },
     addComposerItem(contribution) {
@@ -764,6 +790,7 @@ export function runPluginClientBundle(
     id,
     cleanup,
     surfaces: collector.surfaces,
+    overlays: collector.overlays,
     settingsScreens: collector.settingsScreens,
     sidebarViews: collector.sidebarViews,
     sidebarItems: collector.sidebarItems,

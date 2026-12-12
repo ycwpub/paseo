@@ -13,6 +13,7 @@ import { withOutput, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget } from "../../utils/daemon-target.js";
 import { parseTimeoutMs, rejectRemovedLaunchFlags } from "./local-daemon.js";
+import { assertDaemonControlAllowed } from "./self-guard.js";
 
 export function daemonRestartCommand(): Command {
   return rejectRemovedLaunchFlags(
@@ -31,6 +32,7 @@ type DaemonStatus = DaemonGetStatusResponse["payload"];
 
 export async function runRestartCommand(options: CommandOptions, _command: Command) {
   const target = options.daemonTarget;
+  assertDaemonControlAllowed("restart", target);
   const deadline = Date.now() + parseTimeoutMs(options.timeout);
   const remaining = () => Math.max(1, deadline - Date.now());
   const killTerminals = options.killTerminals === true;

@@ -9,6 +9,7 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { useBrowserNotifications } from "@/notifications/use-browser-notifications";
 import { createNotificationOpenRouter } from "../model";
 import { createNotificationOpenSource } from "../source";
 
@@ -59,6 +60,7 @@ const notificationRouter = createNotificationOpenRouter({
 export function NotificationOpenRouter({ startupBlocked }: { startupBlocked: boolean }) {
   const root = useRootNavigationState();
   const pathname = usePathname();
+  useBrowserNotifications(pathname);
   const registryStatus = useHostRegistryStatus();
   const selectionHydrated = useIsLastWorkspaceSelectionHydrated();
   // Index routes redirect during startup. Let their final leaf commit before dispatching a tap.

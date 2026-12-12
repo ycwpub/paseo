@@ -45,7 +45,8 @@ import {
   type SessionState,
 } from "@/stores/session-store";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
-import { sendOsNotification } from "@/utils/os-notifications";
+import { recordBrowserNotification, sendOsNotification } from "@/utils/os-notifications";
+import { browserSessionKey } from "@/notifications/browser-center";
 import { handleAgentTurnIsland, showAgentAttentionIsland } from "@/desktop/island/agent-island";
 import { signalDesktopAttention } from "@/desktop/attention/desktop-attention";
 import {
@@ -68,7 +69,13 @@ import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import { applyCheckoutStatusUpdateFromEvent } from "@/git/checkout-status-cache";
 import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
-import { resolveAgentAttentionNotification } from "./session-notifications";
+import {
+  agentBrowserNotificationEvent,
+  deliverPluginOsNotification,
+  getCurrentNotificationPreferences,
+  resolveAgentAttentionNotification,
+  shouldDispatchAgentAttentionNotification,
+} from "./session-notifications";
 import { UsageNotificationConsumer } from "@/usage/usage-notification-consumer";
 import { RunLivenessNotificationConsumer } from "@/agent-stream/wait-state/run-liveness-notification-consumer";
 
@@ -304,7 +311,12 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         reason: params.reason,
         notification,
       });
-      if (!params.shouldNotify || params.reason === "error") {
+      const browserNotification = agentBrowserNotificationEvent(serverId, params);
+      recordBrowserNotification({
+        ...browserNotification,
+        title: notification?.title,
+      });
+      if (!shouldDispatchAgentAttentionNotification(params)) {
         return;
       }
       const isActivelyVisible = getIsAppActivelyVisible(appState);
@@ -328,6 +340,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         title: notification.title,
         body: notification.body,
         data: notification.data,
+        browserNotification,
       });
     },
     [serverId],
@@ -792,12 +805,25 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       if (message.type !== "terminal_attention_required") {
         return;
       }
+      const browserNotification = {
+        sessionKey: browserSessionKey(serverId, "terminal", message.payload.terminalId),
+        // Terminal attention has no wire event id. Coalesce contemporaneous copies only;
+        // later commands with the same title must remain eligible for reminders.
+        eventId: `${serverId}/terminal/${message.payload.terminalId}:${message.payload.reason}:${message.payload.title}:${message.payload.body ?? ""}:${Math.floor(Date.now() / 1000)}`,
+        at: Date.now(),
+        reason:
+          message.payload.reason === "needs_input"
+            ? ("permission" as const)
+            : ("finished" as const),
+      };
+      recordBrowserNotification({ ...browserNotification, title: message.payload.title });
       if (!message.payload.shouldNotify) {
         return;
       }
       void sendOsNotification({
         title: message.payload.title,
         body: message.payload.body,
+        browserNotification,
         // serverId + workspaceId + terminalId route a tap to the terminal tab; cwd is
         // carried as a fallback identifier when the daemon resolved no workspace.
         data: {
@@ -806,6 +832,16 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           cwd: message.payload.cwd,
           ...(message.payload.workspaceId ? { workspaceId: message.payload.workspaceId } : {}),
         },
+      });
+    });
+
+    const unsubPluginNotification = onFeed("plugin.notification", (message) => {
+      if (message.type !== "plugin.notification") return;
+      deliverPluginOsNotification({
+        serverId,
+        payload: message.payload,
+        preferences: getCurrentNotificationPreferences(queryClient),
+        sendNotification: sendOsNotification,
       });
     });
 
@@ -824,6 +860,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       unsubTranscription();
       unsubVoiceInputState();
       unsubTerminalAttention();
+      unsubPluginNotification();
       void feeds.release().catch((error: unknown) => {
         console.warn("[Session] failed to release notification feeds", { serverId, error });
       });

@@ -1628,9 +1628,19 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
   const handleReset = useCallback(() => {
     setDraft(persistedPrompt);
   }, [persistedPrompt]);
+  const systemPromptAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "prompt_optimize",
+      label: "Host system prompt",
+      context: { purpose: "Additional system instructions for every agent on this host" },
+    }),
+    [serverId],
+  );
 
   if (!isConnected) return null;
-
   return (
     <>
       <View style={settingsStyles.card} testID="host-page-append-system-prompt-card">
@@ -1668,6 +1678,7 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
               multiline
               numberOfLines={3}
               testID="host-page-append-system-prompt-input"
+              textAssist={systemPromptAssist}
               accessibilityLabel={t("settings.host.orchestration.systemPrompt.accessibilityLabel")}
               value={draft}
               onChangeText={setDraft}

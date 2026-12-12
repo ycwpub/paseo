@@ -210,6 +210,8 @@ export type PluginProcessRequest =
   | { type: "provider.close"; connectionId: string }
   | { type: "notification.result"; requestId: string; result: PluginNotificationSendResult }
   | { type: "notification.error"; requestId: string; error: string }
+  | { type: "native.result"; requestId: string; result: unknown }
+  | { type: "native.error"; requestId: string; error: string }
   | { type: "shutdown" }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean }
   | { type: "paseo_close" };
@@ -260,6 +262,7 @@ export type PluginProcessMessage =
   | { type: "provider.event"; connectionId: string; event: ProviderEvent }
   | { type: "provider.closed"; connectionId: string; error?: string }
   | { type: "notification.send"; requestId: string; input: unknown }
+  | { type: "native.request"; requestId: string; input: unknown }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean }
   | { type: "paseo_close" };
 
@@ -530,6 +533,16 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
       })
       .strict(),
     z.object({ type: z.literal("shutdown") }).strict(),
+    z
+      .object({
+        type: z.literal("native.result"),
+        requestId: z.string().min(1),
+        result: z.unknown(),
+      })
+      .strict(),
+    z
+      .object({ type: z.literal("native.error"), requestId: z.string().min(1), error: z.string() })
+      .strict(),
     z.object({ type: z.literal("paseo_frame"), ...frameFields }).strict(),
     z.object({ type: z.literal("paseo_close") }).strict(),
   ],
@@ -653,6 +666,13 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
     z
       .object({
         type: z.literal("notification.send"),
+        requestId: z.string().min(1),
+        input: z.unknown(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("native.request"),
         requestId: z.string().min(1),
         input: z.unknown(),
       })

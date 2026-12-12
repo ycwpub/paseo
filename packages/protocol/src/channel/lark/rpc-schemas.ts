@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { LarkReplyModeSchema } from "./reply-mode.js";
+import { LarkAgentDockSettingsSchema } from "./agent-dock-types.js";
 import {
   LarkChannelDomainSchema,
   LarkChannelStatusSchema,
@@ -74,6 +75,7 @@ export const LarkChannelConfigureRequestSchema = z.object({
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  agentDock: LarkAgentDockSettingsSchema.optional(),
   target: LarkChannelTargetSchema.optional(),
   substitute: LarkChannelSubstituteSchema.optional(),
 });

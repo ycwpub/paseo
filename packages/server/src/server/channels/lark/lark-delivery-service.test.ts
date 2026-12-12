@@ -36,24 +36,26 @@ const payload: LarkMessagePayload = {
 describe("Lark durable delivery", () => {
   it("commits card intent before memory and cleans atomic temporary files on real rename failure", async () => {
     const file = storePath();
-    const service = new LarkDeliveryService({ filePath: file });
+    const service = await LarkDeliveryService.open({ filePath: file });
     mkdirSync(file);
     const create = vi.fn(async () => "card");
     await expect(service.prepareCard(target, create)).rejects.toThrow();
     expect(create).not.toHaveBeenCalled();
-    expect(service.get(target)).toBeNull();
+    await expect(service.get(target)).rejects.toThrow();
     expect(readdirSync(path.dirname(file))).toEqual(["receipts.json"]);
     rmSync(file, { recursive: true });
-    await expect(service.prepareCard(target, create)).resolves.toBe("card");
-    const receipt = service.get(target)!;
-    expect(new LarkDeliveryService({ filePath: file }).get(target)).toEqual(receipt);
+    await expect(service.prepareCard(target, create)).rejects.toThrow();
+    const recovered = await LarkDeliveryService.open({ filePath: file });
+    await expect(recovered.prepareCard(target, create)).resolves.toBe("card");
+    const receipt = await recovered.get(target);
+    expect(await (await LarkDeliveryService.open({ filePath: file })).get(target)).toEqual(receipt);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(statSync(path.dirname(file)).mode & 0o777).toBe(0o700);
   });
 
   it("never exposes an uncommitted card result or recreates its unknown operation after recovery", async () => {
     const file = storePath();
-    const service = new LarkDeliveryService({ filePath: file });
+    const service = await LarkDeliveryService.open({ filePath: file });
     let durable!: string;
     const create = vi.fn(async () => {
       durable = readFileSync(file, "utf8");
@@ -62,30 +64,30 @@ describe("Lark durable delivery", () => {
       return "remote-card";
     });
     await expect(service.prepareCard(target, create)).rejects.toThrow();
-    expect(service.get(target)).toMatchObject({ status: "pending" });
-    expect(service.get(target)?.cardId).toBeUndefined();
+    await expect(service.get(target)).rejects.toThrow();
     expect(readdirSync(path.dirname(file))).toEqual(["receipts.json"]);
     rmSync(file, { recursive: true });
     writeFileSync(file, durable, { mode: 0o600 });
-    for (const owner of [service, new LarkDeliveryService({ filePath: file })]) {
-      expect(owner.get(target)?.cardId).toBeUndefined();
-      expect(owner.get(target)?.uuid).toBe(JSON.parse(durable).receipts[0].uuid);
-      await expect(owner.prepareCard(target, create)).rejects.toThrow("unknown");
-    }
+    await expect(service.prepareCard(target, create)).rejects.toThrow();
+    const recovered = await LarkDeliveryService.open({ filePath: file });
+    expect((await recovered.get(target))?.cardId).toBeUndefined();
+    expect((await recovered.get(target))?.uuid).toBe(JSON.parse(durable).receipts[0].uuid);
+    await expect(recovered.prepareCard(target, create)).rejects.toThrow("unknown");
     expect(create).toHaveBeenCalledTimes(1);
   });
 
   it("single-flights card preparation and persists a definite null capability with the fixed UUID", async () => {
     const file = storePath();
-    const service = new LarkDeliveryService({ filePath: file });
+    const service = await LarkDeliveryService.open({ filePath: file });
     let release!: (id: string | null) => void;
     const create = vi.fn(() => new Promise<string | null>((resolve) => (release = resolve)));
     const first = service.prepareCard(target, create);
     const second = service.prepareCard(target, create);
-    const uuid = service.get(target)!.uuid;
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    const uuid = (await service.get(target))!.uuid;
     release(null);
     expect(await Promise.all([first, second])).toEqual([null, null]);
-    const restarted = new LarkDeliveryService({ filePath: file });
+    const restarted = await LarkDeliveryService.open({ filePath: file });
     expect(await restarted.prepareCard(target, create)).toBeNull();
     const receipt = await restarted.send(target, payload, async (id) => {
       expect(id).toBe(uuid);
@@ -97,20 +99,21 @@ describe("Lark durable delivery", () => {
 
   it("records a late definite card only on the original cancelled operation and preserves source recall", async () => {
     const file = storePath();
-    const service = new LarkDeliveryService({ filePath: file });
+    const service = await LarkDeliveryService.open({ filePath: file });
     const source = { ...target, sourceMessageId: "source" };
     const controller = new AbortController();
     let release!: (id: string) => void;
     const create = vi.fn(() => new Promise<string>((resolve) => (release = resolve)));
     const task = service.prepareCard(source, create, controller.signal);
-    const uuid = service.get(source)!.uuid;
+    await vi.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    const uuid = (await service.get(source))!.uuid;
     controller.abort(new Error("cancel"));
     await expect(task).rejects.toThrow("cancel");
     await expect(service.prepareCard(source, create)).rejects.toThrow("unknown");
-    service.recallSource("bot-a", { appId: "app-a", chatId: "chat-a", messageId: "source" });
+    await service.recallSource("bot-a", { appId: "app-a", chatId: "chat-a", messageId: "source" });
     release("late-card");
-    await vi.waitFor(() => expect(service.get(source)?.cardId).toBe("late-card"));
-    expect(new LarkDeliveryService({ filePath: file }).get(source)).toMatchObject({
+    await vi.waitFor(async () => expect((await service.get(source))?.cardId).toBe("late-card"));
+    expect(await (await LarkDeliveryService.open({ filePath: file })).get(source)).toMatchObject({
       uuid,
       cardId: "late-card",
       status: "revoke_requested",
@@ -121,17 +124,17 @@ describe("Lark durable delivery", () => {
 
   it("does not expose an uncommitted send intent or run the sender on persistence failure", async () => {
     const file = storePath();
-    const service = new LarkDeliveryService({ filePath: file });
+    const service = await LarkDeliveryService.open({ filePath: file });
     mkdirSync(file);
     const send = vi.fn(async () => ({ messageId: "om", threadId: null }));
     await expect(service.send(target, payload, send)).rejects.toThrow();
-    expect(service.get(target)).toBeNull();
+    await expect(service.get(target)).rejects.toThrow();
     expect(send).not.toHaveBeenCalled();
   });
 
   it("does not expose a false sent receipt after remote success but local persistence failure", async () => {
     const file = storePath();
-    const service = new LarkDeliveryService({ filePath: file });
+    const service = await LarkDeliveryService.open({ filePath: file });
     await expect(
       service.send(target, payload, async () => {
         rmSync(file);
@@ -139,12 +142,12 @@ describe("Lark durable delivery", () => {
         return { messageId: "om-sent", threadId: null };
       }),
     ).rejects.toThrow();
-    expect(service.get(target)).toMatchObject({ status: "pending", messageId: null });
+    await expect(service.get(target)).rejects.toThrow();
   });
 
   it("bounds an aborted sender and records its late definite receipt under the original uuid", async () => {
     const file = storePath();
-    const service = new LarkDeliveryService({ filePath: file });
+    const service = await LarkDeliveryService.open({ filePath: file });
     const controller = new AbortController();
     let resolve!: (value: { messageId: string; threadId: null }) => void;
     const task = service.send(
@@ -156,7 +159,7 @@ describe("Lark durable delivery", () => {
         }),
       controller.signal,
     );
-    const uuid = service.get(target)!.uuid;
+    const uuid = (await service.get(target))!.uuid;
     controller.abort(new Error("stop"));
     let timer!: ReturnType<typeof setTimeout>;
     const result = await Promise.race([
@@ -169,9 +172,9 @@ describe("Lark durable delivery", () => {
       }),
     ]).finally(() => clearTimeout(timer));
     resolve({ messageId: "om-late", threadId: null });
-    await vi.waitFor(() => expect(service.get(target)?.messageId).toBe("om-late"));
+    await vi.waitFor(async () => expect((await service.get(target))?.messageId).toBe("om-late"));
     expect(result).toBe("aborted");
-    expect(new LarkDeliveryService({ filePath: file }).get(target)).toMatchObject({
+    expect(await (await LarkDeliveryService.open({ filePath: file })).get(target)).toMatchObject({
       uuid,
       status: "sent",
       messageId: "om-late",

@@ -42,6 +42,35 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
+  it("restores browser sound and unread settings independently and upgrades old settings with defaults", async () => {
+    const deps = makeDeps();
+    expect((await loadAppSettingsFromStorage(deps)).browserNotifications).toEqual(
+      DEFAULT_CLIENT_SETTINGS.browserNotifications,
+    );
+    await saveAppSettings({
+      queryClient: new QueryClient(),
+      deps,
+      updates: {
+        browserNotifications: {
+          ...DEFAULT_CLIENT_SETTINGS.browserNotifications,
+          soundVolume: 0,
+          soundTheme: "crystal",
+          systemPopup: false,
+          sessionUnread: false,
+        },
+      },
+    });
+    const restored = await loadAppSettingsFromStorage(deps);
+    expect(restored.browserNotifications).toEqual({
+      ...DEFAULT_CLIENT_SETTINGS.browserNotifications,
+      soundVolume: 0,
+      soundTheme: "crystal",
+      systemPopup: false,
+      sessionUnread: false,
+    });
+    expect(restored.notifications).toEqual(DEFAULT_CLIENT_SETTINGS.notifications);
+    expect(restored.theme).toEqual(DEFAULT_CLIENT_SETTINGS.theme);
+  });
   it("migrates a persisted historical steer default to queue", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({

@@ -1,0 +1,11 @@
+{
+  "extends": "../../../../../tsconfig.server.typecheck.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "native-recovery*.ts",
+    "native-notifications*.ts",
+    "native-lark-client*.ts",
+    "native-workbench*.ts"
+  ],
+  "exclude": ["node_modules"]
+}

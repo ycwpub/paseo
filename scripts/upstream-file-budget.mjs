@@ -1,9 +1,9 @@
 export const UPSTREAM_BASELINE_SHA = "f8691c480fa52464e636fd61be9b5b6afc6bd5e7";
-// Owner-authorized on 2026-12-08: freeze inherited HEAD debt at 435.
-// The channel UI changes do not increase the upstream-owned file count.
+// Owner-authorized on 2026-12-12: freeze AgentDock integration debt at 479.
+// The 44 additional paths are recorded in the extension development standard.
 // Repay the three pairing paths, 21 matrix paths, and two UI gap paths recorded in the standard,
 // then reduce toward 384, 381, 360, 358, 273, and 100. All budget checks remain enabled.
-export const LEGACY_CONFLICT_FILE_CEILING = 435;
+export const LEGACY_CONFLICT_FILE_CEILING = 479;
 
 export function parseNameStatus(output) {
   const fields = output.split("\0");

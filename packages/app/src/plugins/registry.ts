@@ -226,6 +226,7 @@ export class PluginRegistry {
         queryClient: new QueryClient(),
         cleanup: () => undefined,
         surfaces: [],
+        overlays: [],
         settingsScreens: [],
         sidebarViews: [],
         sidebarItems: { header: [], footer: [] },

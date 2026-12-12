@@ -10,6 +10,7 @@ import {
   type PluginTunnelProviderMetadata,
 } from "./plugin-process-protocol.js";
 import type { UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
+import { createPluginNativeBridge } from "@getpaseo/plugin/server";
 import type {
   SettingsDefinition,
   PluginRpcContract,
@@ -155,6 +156,33 @@ export function createPluginWorker(options: {
       reject: (error: Error) => void;
     }
   >();
+  const nativeRequests = new Map<
+    string,
+    {
+      resolve(result: unknown): void;
+      reject(error: Error): void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  const native = createPluginNativeBridge((input) => {
+    if (stopping) return Promise.reject(new Error("Plugin is stopping"));
+    const encoded = jsonTransportValue(input);
+    return new Promise<unknown>((resolve, reject) => {
+      const requestId = randomUUID();
+      const timer = setTimeout(() => {
+        nativeRequests.delete(requestId);
+        reject(new Error("Native operation timed out; delivery may be uncertain"));
+      }, 30000);
+      nativeRequests.set(requestId, { resolve, reject, timer });
+      try {
+        send({ type: "native.request", requestId, input: encoded });
+      } catch (error) {
+        nativeRequests.delete(requestId);
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  });
   let cleanup: (() => void | Promise<void>) | null = null;
   let daemonClient: DaemonClient | null = null;
   let paseo: PaseoApi | null = null;
@@ -600,6 +628,10 @@ export function createPluginWorker(options: {
         )
       : null;
     const contributedCleanup = contribute({
+      paseo,
+      dataDirectory: message.settingsDirectory ? `${message.settingsDirectory}/data` : undefined,
+      resourceDirectory: message.pluginDirectory,
+      native,
       handle,
       registerProvider,
       registerUsageSource,
@@ -670,6 +702,11 @@ export function createPluginWorker(options: {
     for (const pending of notificationRequests.values())
       pending.reject(new Error("Plugin is stopping"));
     notificationRequests.clear();
+    for (const pending of nativeRequests.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error("Plugin is stopping"));
+    }
+    nativeRequests.clear();
     worktreeManager = null;
     const currentCleanup = cleanup;
     cleanup = null;
@@ -849,6 +886,26 @@ export function createPluginWorker(options: {
     return true;
   }
 
+  function handleNativeMessage(message: PluginProcessRequest): boolean {
+    if (message.type !== "native.result" && message.type !== "native.error") return false;
+    const pending = nativeRequests.get(message.requestId);
+    if (!pending) return true;
+    nativeRequests.delete(message.requestId);
+    clearTimeout(pending.timer);
+    if (message.type === "native.result") pending.resolve(message.result);
+    else pending.reject(new Error(message.error));
+    return true;
+  }
+
+  function handleHostReply(
+    message: PluginProcessRequest,
+  ): message is Extract<
+    PluginProcessRequest,
+    { type: "native.result" | "native.error" | "notification.result" | "notification.error" }
+  > {
+    return handleNativeMessage(message) || handleNotificationMessage(message);
+  }
+
   function handleProviderConnectOrSend(
     message: PluginProcessRequest,
   ): message is Extract<
@@ -922,7 +979,7 @@ export function createPluginWorker(options: {
       void shutdown();
       return;
     }
-    if (handleNotificationMessage(message)) return;
+    if (handleHostReply(message)) return;
     if (stopping) {
       rejectWhileStopping(message);
       return;

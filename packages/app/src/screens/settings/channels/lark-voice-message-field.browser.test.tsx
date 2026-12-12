@@ -2,10 +2,13 @@ import React, { useCallback, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { page } from "vitest/browser";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { LarkVoiceMessageField } from "./lark-voice-message-field";
 import { LarkBotAnswerEvaluationToggle } from "./lark-bot-answer-evaluation-toggle";
 import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
+
+// These controls do not use text assist, whose behavior has a separate browser suite.
+vi.mock("@/plugins/text-assist", () => ({ HostTextAssistControl: () => null }));
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;

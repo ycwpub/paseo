@@ -378,9 +378,34 @@ export function LarkReminderEditor({
     reminders,
     targetOpenIds,
   ]);
+  const reminderNameAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "title_generate",
+      label: "提醒名称",
+      context: () => ({ purpose: "Lark scheduled reminder", extra: message }),
+    }),
+    [serverId, message],
+  );
+  const reminderMessageAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "message_polish",
+      label: "提醒消息",
+      context: () => ({
+        purpose: "Lark scheduled reminder",
+        sessionTitle: name,
+        scheduleSummary: `${frequencyMinutes} minutes`,
+      }),
+    }),
+    [serverId, name, frequencyMinutes],
+  );
 
   if (!supported) return <UpgradeRequiredCard />;
-
   return (
     <SettingsSection title={isEditing ? "编辑定时任务" : "创建定时任务"}>
       <View style={styles.formCard}>
@@ -388,7 +413,12 @@ export function LarkReminderEditor({
           任一被提醒人在任务启动后向该群发送消息，即视为已回复并自动停止。提醒间隔最短 1 分钟。
         </Text>
         <Field label="任务名称">
-          <FormTextInput value={name} onChangeText={setName} placeholder="例如：等待方案确认" />
+          <FormTextInput
+            value={name}
+            onChangeText={setName}
+            placeholder="例如：等待方案确认"
+            textAssist={reminderNameAssist}
+          />
         </Field>
         <SelectField
           label="飞书机器人"
@@ -416,6 +446,7 @@ export function LarkReminderEditor({
         <Field label="@ 提醒文案">
           <FormTextInput
             value={message}
+            textAssist={reminderMessageAssist}
             onChangeText={setMessage}
             placeholder="请确认并回复本消息"
             multiline

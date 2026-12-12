@@ -20,6 +20,10 @@ const AgentShareSnapshotSchema = z.object({
   title: z.string(),
   createdAt: z.string(),
   messages: z.array(AgentShareMessageSchema),
+  imageBase64: z
+    .string()
+    .max(12 * 1024 * 1024)
+    .optional(),
 });
 
 export type AgentShareMessage = z.infer<typeof AgentShareMessageSchema>;
@@ -29,6 +33,7 @@ export interface CreateAgentShareInput {
   agentId: string;
   title: string;
   messages: AgentShareMessage[];
+  imageBase64?: string;
 }
 
 interface AgentShareStoreOptions {
@@ -62,6 +67,7 @@ export class AgentShareStore {
         title: input.title,
         createdAt: this.now().toISOString(),
         messages: input.messages,
+        imageBase64: input.imageBase64,
       });
       const filePath = this.filePath(snapshot.id);
       await writePrivateFileAtomic(filePath, `${JSON.stringify(snapshot, null, 2)}\n`);

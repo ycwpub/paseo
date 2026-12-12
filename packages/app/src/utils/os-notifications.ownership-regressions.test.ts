@@ -102,6 +102,7 @@ describe("sendOsNotification", () => {
     const { sendOsNotification } = await loadModuleForPlatform("web");
     let current = true;
     const pending = sendOsNotification({ title: "Budget" }, () => current);
+    await vi.waitFor(() => expect(resolvePermission).toBeTypeOf("function"));
     current = false;
     resolvePermission("granted");
     expect(await pending).toBe(false);

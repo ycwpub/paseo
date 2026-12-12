@@ -290,6 +290,53 @@ export function InstructionTemplateEditorPage({
       setIsSaving(false);
     }
   }, [isSaving, onDone, patchConfig, template, templateId, templates, toast]);
+  const templateNameAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "title_generate",
+      label: "模板名称",
+      resetKey: templateId ?? "new",
+      context: () => ({
+        purpose: "Instruction template",
+        extra: draft.description || draft.content,
+      }),
+    }),
+    [serverId, templateId, draft],
+  );
+  const templateDescriptionAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "description_polish",
+      label: "模板说明",
+      resetKey: templateId ?? "new",
+      context: () => ({
+        purpose: "Instruction template",
+        sessionTitle: draft.name,
+        extra: draft.content,
+      }),
+    }),
+    [serverId, templateId, draft],
+  );
+  const templateContentAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "prompt_optimize",
+      label: "指令内容",
+      resetKey: templateId ?? "new",
+      context: () => ({
+        purpose: "Reusable instruction template",
+        sessionTitle: draft.name,
+        extra: draft.description,
+      }),
+    }),
+    [serverId, templateId, draft],
+  );
 
   if (isLoading) {
     return (
@@ -316,7 +363,6 @@ export function InstructionTemplateEditorPage({
       </View>
     );
   }
-
   return (
     <SettingsSection
       title={templateId ? "模板详情" : "新建模板"}
@@ -340,6 +386,7 @@ export function InstructionTemplateEditorPage({
           <Text style={styles.fieldLabel}>模板名称</Text>
           <FormTextInput
             value={draft.name}
+            textAssist={templateNameAssist}
             onChangeText={(name) => updateDraft({ name })}
             placeholder={t("settings.project.instructionTemplates.namePlaceholder")}
             placeholderTextColor={styles.placeholderColor.color}
@@ -352,6 +399,7 @@ export function InstructionTemplateEditorPage({
           <Text style={styles.fieldLabel}>模板说明</Text>
           <FormTextInput
             value={draft.description}
+            textAssist={templateDescriptionAssist}
             onChangeText={(description) => updateDraft({ description })}
             placeholder={t("settings.project.instructionTemplates.descriptionPlaceholder")}
             placeholderTextColor={styles.placeholderColor.color}
@@ -364,6 +412,7 @@ export function InstructionTemplateEditorPage({
           <Text style={styles.fieldLabel}>指令内容</Text>
           <FormTextInput
             value={draft.content}
+            textAssist={templateContentAssist}
             onChangeText={(content) => updateDraft({ content })}
             placeholder={t("settings.project.instructionTemplates.contentPlaceholder")}
             placeholderTextColor={styles.placeholderColor.color}

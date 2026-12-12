@@ -31,7 +31,7 @@ const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 const foregroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
-const successMapping = (theme: Theme) => ({ color: theme.colors.palette.green[500] });
+const successMapping = (theme: Theme) => ({ color: theme.colors.statusSuccess });
 
 /**
  * Height of the filled part of a row, which is also its hit target.
@@ -587,14 +587,14 @@ const styles = StyleSheet.create((theme) => ({
     outlineColor: "transparent",
   },
   itemHovered: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceHover,
   },
   itemPressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   // The row you are inside, not the value you chose. A chosen value is marked by its check.
   itemActive: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceHover,
   },
   itemDisabled: {
     opacity: 0.5,
@@ -615,7 +615,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.destructive,
   },
   itemTextSuccess: {
-    color: theme.colors.palette.green[500],
+    color: theme.colors.statusSuccess,
   },
   itemDescription: {
     marginTop: 2,

@@ -130,7 +130,7 @@ const OPAQUE_HIGH_CONTRAST_CONTROL: PluginThemeContribution = {
   },
 };
 
-const themes: Array<{ name: string; theme: Theme }> = [
+const themes: Array<{ name: string; theme: Theme; focusRing?: string }> = [
   ...THEME_OPTIONS.flatMap((option) =>
     "theme" in option ? [{ name: option.name, theme: option.theme as Theme }] : [],
   ),
@@ -146,6 +146,7 @@ const themes: Array<{ name: string; theme: Theme }> = [
   ].map((contribution) => ({
     name: `plugin ${contribution.name}`,
     theme: buildPluginTheme(contribution),
+    focusRing: contribution.colors.ring,
   })),
 ];
 
@@ -188,7 +189,7 @@ it("keeps Solarized Dark's selected workspace timestamp readable", () => {
   ).toBeGreaterThanOrEqual(2.5);
 });
 
-describe.each(themes)("$name", ({ theme }) => {
+describe.each(themes)("$name", ({ theme, focusRing }) => {
   const colors = theme.colors;
 
   it("separates a hovered and a selected sidebar row from the sidebar", () => {
@@ -258,7 +259,12 @@ describe.each(themes)("$name", ({ theme }) => {
     expect(contrastRatio(colors.surface3, colors.surface4)).toBeGreaterThanOrEqual(1.15);
   });
 
-  it("steps focus borders cleanly above resting borders and field surfaces", () => {
+  it("honors contributed rings or derives calm focus borders above resting surfaces", () => {
+    // Explicit plugin colors belong to the author; the calm contrast band constrains derived colors.
+    if (focusRing) {
+      expect(colors.borderFocus).toBe(focusRing);
+      return;
+    }
     const fieldSurface = paintedOver(colors.surface0, colors.surface1);
     const controlSurface = paintedOver(colors.surface0, colors.surface2);
     const paintedBorderAccent = paintedOver(fieldSurface, colors.borderAccent);

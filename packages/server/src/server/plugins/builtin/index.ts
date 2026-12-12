@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const builtinPlugins = [
+  "agent-dock-workbench",
   "antigravity-provider",
   "claude-usage-source",
   "cloudflared-tunnel",
@@ -12,9 +13,11 @@ export const builtinPlugins = [
   "fx-provider",
   "goose-provider",
   "grok-usage-source",
+  "herdr-provider",
   "hermes-provider",
   "hoplite-provider",
   "kimi-usage-source",
+  "magpie-usage-source",
   "minimax-usage-source",
   "muse-provider",
   "opencode-go-usage-source",

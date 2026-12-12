@@ -1,6 +1,6 @@
 import { Platform, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
-import { paintHexOver } from "@/utils/color";
+import { mixHexColors, paintHexOver } from "@/utils/color";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
 import {
   deriveBorderFocus,
@@ -172,14 +172,11 @@ const darkStatusColors = {
 // Dark surfaces swallow more of the tint, so the dark band runs a little stronger.
 function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
   return {
-    statusSuccessTint: `${colors.statusSuccess}${alphaHex}`,
-    statusDangerTint: `${colors.statusDanger}${alphaHex}`,
-    statusWarningTint: `${colors.statusWarning}${alphaHex}`,
+    statusSuccessTint: `${mixHexColors(colors.statusSuccess, colors.statusSuccess, 0)}${alphaHex}`,
+    statusDangerTint: `${mixHexColors(colors.statusDanger, colors.statusDanger, 0)}${alphaHex}`,
+    statusWarningTint: `${mixHexColors(colors.statusWarning, colors.statusWarning, 0)}${alphaHex}`,
   };
 }
-
-const lightStatusTints = statusTints(lightStatusColors, "1f"); // 12%
-const darkStatusTints = statusTints(darkStatusColors, "29"); // 16%
 
 // Status *dot* colors — the small filled discs on a sidebar row, and the glyphs that stand in
 // for them. Same four hues and the same generation rule as the status colors above, but its
@@ -225,7 +222,43 @@ const darkStatusDotColors = {
   statusDotRunning: "#5caaf6",
 };
 
-export interface LightThemeConfig {
+interface SemanticRoleOverrides {
+  surfaceElevated?: string;
+  surfaceBubbleUser?: string;
+  surfaceCode?: string;
+  foregroundInverse?: string;
+  statusSuccess?: string;
+  statusWarning?: string;
+  statusDanger?: string;
+  statusInfo?: string;
+}
+
+// Explicit status roles also own badge fills and workspace dots. Legacy palettes keep the
+// built-in text/dot bands, which intentionally have different contrast requirements.
+function semanticStatusColors(tint: SemanticRoleOverrides, scheme: "light" | "dark") {
+  const light = scheme === "light";
+  const base = light ? lightStatusColors : darkStatusColors;
+  const dots = light ? lightStatusDotColors : darkStatusDotColors;
+  const colors = {
+    ...base,
+    statusSuccess: tint.statusSuccess ?? base.statusSuccess,
+    statusWarning: tint.statusWarning ?? base.statusWarning,
+    statusDanger: tint.statusDanger ?? base.statusDanger,
+    statusInfo: tint.statusInfo ?? dots.statusDotRunning,
+  };
+  return {
+    ...colors,
+    ...statusTints(colors, light ? "1f" : "29"),
+    statusInfoTint: `${mixHexColors(colors.statusInfo, colors.statusInfo, 0)}${light ? "1f" : "29"}`,
+    ...dots,
+    statusDotSuccess: tint.statusSuccess ?? dots.statusDotSuccess,
+    statusDotWarning: tint.statusWarning ?? dots.statusDotWarning,
+    statusDotDanger: tint.statusDanger ?? dots.statusDotDanger,
+    statusDotRunning: tint.statusInfo ?? dots.statusDotRunning,
+  };
+}
+
+export interface LightThemeConfig extends SemanticRoleOverrides {
   surface0: string;
   surface1: string;
   surface2: string;
@@ -284,6 +317,9 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceElevated: tint.surfaceElevated ?? tint.surface1,
+    surfaceBubbleUser: tint.surfaceBubbleUser ?? tint.surface3,
+    surfaceCode: tint.surfaceCode ?? tint.surface2,
     surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
     surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
@@ -300,36 +336,37 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     foreground: tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    foregroundInverse: tint.foregroundInverse ?? tint.foreground,
 
     border: tint.border,
     borderAccent: tint.borderAccent,
-    borderFocus: deriveBorderFocus(
-      tint.borderAccent,
-      tint.foreground,
-      paintHexOver(tint.surface0, tint.surface1),
-      paintHexOver(tint.surface0, tint.surface2),
-    ),
+    borderFocus:
+      tint.ring ??
+      deriveBorderFocus(
+        tint.borderAccent,
+        tint.foreground,
+        paintHexOver(tint.surface0, tint.surface1),
+        paintHexOver(tint.surface0, tint.surface2),
+      ),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
     accentForeground: tint.accentForeground ?? tint.surface0,
 
-    destructive: tint.destructive,
-    destructiveForeground: tint.surface0,
-    success: tint.accent,
+    destructive: tint.statusDanger ?? tint.destructive,
+    destructiveForeground: tint.foregroundInverse ?? tint.surface0,
+    success: tint.statusSuccess ?? tint.accent,
 
     background: tint.surface0,
-    popover: tint.surface0,
+    popover: tint.surfaceElevated ?? tint.surface0,
     popoverForeground: tint.foreground,
     primary: tint.primary,
-    primaryForeground: tint.primaryForeground,
+    primaryForeground: tint.foregroundInverse ?? tint.primaryForeground,
     mutedForeground: tint.foregroundMuted,
     ring: tint.ring ?? tint.accent,
 
     ...lightDiffColors,
-    ...lightStatusColors,
-    ...lightStatusTints,
-    ...lightStatusDotColors,
+    ...semanticStatusColors(tint, "light"),
 
     terminal: {
       background: tint.surface0,
@@ -371,7 +408,7 @@ const lightSemanticColors = buildLightSemanticColors({
 // Dark theme variant builder
 // ---------------------------------------------------------------------------
 
-export interface DarkThemeConfig {
+export interface DarkThemeConfig extends SemanticRoleOverrides {
   surface0: string;
   surface1: string;
   surface2: string;
@@ -430,6 +467,9 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surface2: tint.surface2,
     surface3: tint.surface3,
     surface4: tint.surface4,
+    surfaceElevated: tint.surfaceElevated ?? tint.surface1,
+    surfaceBubbleUser: tint.surfaceBubbleUser ?? tint.surface3,
+    surfaceCode: tint.surfaceCode ?? tint.surface2,
     surfaceHover: tint.surfaceHover ?? surfaceStates.hover,
     surfaceSelected: tint.surfaceSelected ?? surfaceStates.selected,
     surfaceSidebar: tint.surfaceSidebar,
@@ -446,37 +486,38 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    foregroundInverse: tint.foregroundInverse ?? foreground,
 
     border: tint.border,
     borderAccent: tint.borderAccent,
-    borderFocus: deriveBorderFocus(
-      tint.borderAccent,
-      foreground,
-      paintHexOver(tint.surface0, tint.surface1),
-      paintHexOver(tint.surface0, tint.surface2),
-    ),
+    borderFocus:
+      tint.ring ??
+      deriveBorderFocus(
+        tint.borderAccent,
+        foreground,
+        paintHexOver(tint.surface0, tint.surface1),
+        paintHexOver(tint.surface0, tint.surface2),
+      ),
 
     accent: tint.accent,
     accentBright: tint.accentBright,
     accentForeground: tint.accentForeground ?? "#ffffff",
 
-    destructive: tint.destructive,
-    destructiveForeground: "#ffffff",
-    success: tint.accent,
+    destructive: tint.statusDanger ?? tint.destructive,
+    destructiveForeground: tint.foregroundInverse ?? "#ffffff",
+    success: tint.statusSuccess ?? tint.accent,
 
     // Legacy aliases (for gradual migration)
     background: tint.surface0,
-    popover: tint.surface2,
+    popover: tint.surfaceElevated ?? tint.surface2,
     popoverForeground: foreground,
     primary: foreground,
-    primaryForeground: tint.surface0,
+    primaryForeground: tint.foregroundInverse ?? tint.surface0,
     mutedForeground: tint.foregroundMuted,
     ring,
 
     ...darkDiffColors,
-    ...darkStatusColors,
-    ...darkStatusTints,
-    ...darkStatusDotColors,
+    ...semanticStatusColors(tint, "dark"),
 
     terminal: {
       background: tint.surface0,

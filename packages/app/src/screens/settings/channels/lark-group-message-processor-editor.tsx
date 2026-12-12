@@ -11,6 +11,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { HostTextAssistScope } from "@/plugins/text-assist";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
@@ -550,222 +551,247 @@ export function LarkGroupMessageProcessorEditor({
     [isSaving, processors.isMutating, archive.blocked, form.processingType, supportsBash],
   );
 
+  const processorNameAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      mode: "title_generate",
+      label: "处理器名称",
+      context: () => ({ extra: form.replyPrompt }),
+    }),
+    [form],
+  );
+  const assistScope = useMemo<import("@/plugins/text-assist").HostTextAssistOptions>(
+    () => ({
+      serverId,
+      mode: "prompt_optimize",
+      resetKey: processor?.id ?? "new",
+      context: () => ({ purpose: "Lark group message processor", agentName: form.name }),
+    }),
+    [serverId, processor, form.name],
+  );
   return (
-    <SettingsSection title={processor ? "编辑群消息处理器" : "创建群消息处理器"}>
-      <View style={styles.content}>
-        <Field label="名称">
-          <FormTextInput value={form.name} onChangeText={updateName} />
-        </Field>
-        <ProcessorIdentityFields
-          form={form}
-          bots={bots}
-          taskDirectory={taskDirectory}
-          supported={supportsTaskIdentities}
-          isSaving={isSaving}
-          isMutating={processors.isMutating}
-          onChange={setForm}
-          onBotIdChange={updateBotId}
-          botOptions={botOptions}
-        />
-        <LarkGroupMessageProcessorProcessingFields
-          form={form}
-          supportsBash={supportsBash}
-          disabled={processors.isMutating}
-          onTypeChange={updateProcessingType}
-          onReplyPromptChange={updateReplyPrompt}
-          onBashScriptChange={updateBashScript}
-        />
-        <BashRuleAgentHelp processingType={form.processingType} supported={supportsBashAgent} />
-        {!supportsTaskIdentities ? (
-          <LarkReplyModeField
-            value={form.replyMode}
-            onChange={updateReplyMode}
-            supported={supportsReplyMode}
-            disabled={isSaving}
+    <HostTextAssistScope {...assistScope}>
+      <SettingsSection title={processor ? "编辑群消息处理器" : "创建群消息处理器"}>
+        <View style={styles.content}>
+          <Field label="名称">
+            <FormTextInput
+              value={form.name}
+              onChangeText={updateName}
+              textAssist={processorNameAssist}
+            />
+          </Field>
+          <ProcessorIdentityFields
+            form={form}
+            bots={bots}
+            taskDirectory={taskDirectory}
+            supported={supportsTaskIdentities}
+            isSaving={isSaving}
+            isMutating={processors.isMutating}
+            onChange={setForm}
+            onBotIdChange={updateBotId}
+            botOptions={botOptions}
           />
-        ) : null}
-        <LarkTaskAnswerEvaluationField
-          checked={form.answerEvaluationEnabled}
-          onToggle={toggleAnswerEvaluation}
-          supported={supportsTaskAnswerEvaluations}
-          isSaving={isSaving}
-        />
-        <LarkVoiceMessageField
-          checked={form.voiceMessageEnabled}
-          onToggle={toggleVoiceMessage}
-          supported={supportsVoiceMessageToggle}
-          isSaving={isSaving}
-        />
-        <SelectField
-          label="模型提供方"
-          value={form.provider || null}
-          selectedDisplay={optionDisplay(providerOptions, form.provider || null)}
-          options={providerOptions}
-          onChange={updateProvider}
-          placeholder="选择模型提供方"
-          emptyText="暂无可用模型提供方"
-          searchable
-        />
-        <SelectField
-          label="模型（可选）"
-          value={form.model || null}
-          selectedDisplay={optionDisplay(modelOptions, form.model || null)}
-          options={modelOptions}
-          onChange={updateModel}
-          placeholder="选择模型"
-          emptyText="该提供方暂无模型"
-          disabled={!form.provider}
-          searchable
-        />
-        <LarkAgentSettingsFields
-          providerEntry={selectedProvider}
-          model={form.model || null}
-          modeId={form.modeId}
-          thinkingOptionId={form.thinkingOptionId}
-          onModeChange={updateModeId}
-          onThinkingChange={updateThinkingOptionId}
-        />
-        <SelectField
-          label="助手或团队"
-          value={form.targetSelection}
-          selectedDisplay={optionDisplay(targetOptions, form.targetSelection)}
-          options={targetOptions}
-          onChange={updateTargetSelection}
-          placeholder="选择助手或团队"
-          emptyText="暂无助手或团队"
-          searchable
-        />
-        <LarkProjectBindingFields
-          mode={projectMode}
-          cwd={form.cwd}
-          newProjectName={newProjectName}
-          newProjectNameRevision={newProjectNameRevision}
-          supportsDirectorylessProjects={supportsDirectorylessProjects}
-          projectOptions={projectOptions}
-          selectedProjectDisplay={optionDisplay(projectOptions, form.cwd || null)}
-          defaultNameDescription="默认与群消息处理器名称相同"
-          testIDPrefix="lark-group-processor"
-          onModeChange={updateProjectMode}
-          onCwdChange={updateCwd}
-          onNewProjectNameChange={updateNewProjectName}
-        />
-        <AutoArchiveFields
-          taskPolicy
-          supported={archive.fieldsSupported}
-          deleteSupported={archive.deleteSupported}
-          value={archive.value}
-          onChange={archive.onChange}
-          disabled={isSaving || processors.isMutating}
-        />
-        <ProcessorSwitchRow
-          label="启用处理器"
-          field="enabled"
-          value={form.enabled}
-          update={updateBoolean}
-        />
-        <LarkTaskListScopeField
-          value={form.taskListScope}
-          onChange={updateTaskListScope}
-          supported={supportsTaskListScope}
-        />
-        <ProcessorSwitchRow
-          label="实时监听"
-          field="realtimeEnabled"
-          value={form.realtimeEnabled}
-          update={updateBoolean}
-        />
-        <ProcessorTextField
-          label="实时消息等待（秒）"
-          field="delaySeconds"
-          value={form.delaySeconds}
-          update={updateText}
-          keyboardType="number-pad"
-        />
-        <ProcessorSwitchRow
-          label="定时扫描"
-          field="scanEnabled"
-          value={form.scanEnabled}
-          update={updateBoolean}
-        />
-        <View style={styles.inlineFields}>
+          <LarkGroupMessageProcessorProcessingFields
+            form={form}
+            supportsBash={supportsBash}
+            disabled={processors.isMutating}
+            onTypeChange={updateProcessingType}
+            onReplyPromptChange={updateReplyPrompt}
+            onBashScriptChange={updateBashScript}
+          />
+          <BashRuleAgentHelp processingType={form.processingType} supported={supportsBashAgent} />
+          {!supportsTaskIdentities ? (
+            <LarkReplyModeField
+              value={form.replyMode}
+              onChange={updateReplyMode}
+              supported={supportsReplyMode}
+              disabled={isSaving}
+            />
+          ) : null}
+          <LarkTaskAnswerEvaluationField
+            checked={form.answerEvaluationEnabled}
+            onToggle={toggleAnswerEvaluation}
+            supported={supportsTaskAnswerEvaluations}
+            isSaving={isSaving}
+          />
+          <LarkVoiceMessageField
+            checked={form.voiceMessageEnabled}
+            onToggle={toggleVoiceMessage}
+            supported={supportsVoiceMessageToggle}
+            isSaving={isSaving}
+          />
+          <SelectField
+            label="模型提供方"
+            value={form.provider || null}
+            selectedDisplay={optionDisplay(providerOptions, form.provider || null)}
+            options={providerOptions}
+            onChange={updateProvider}
+            placeholder="选择模型提供方"
+            emptyText="暂无可用模型提供方"
+            searchable
+          />
+          <SelectField
+            label="模型（可选）"
+            value={form.model || null}
+            selectedDisplay={optionDisplay(modelOptions, form.model || null)}
+            options={modelOptions}
+            onChange={updateModel}
+            placeholder="选择模型"
+            emptyText="该提供方暂无模型"
+            disabled={!form.provider}
+            searchable
+          />
+          <LarkAgentSettingsFields
+            providerEntry={selectedProvider}
+            model={form.model || null}
+            modeId={form.modeId}
+            thinkingOptionId={form.thinkingOptionId}
+            onModeChange={updateModeId}
+            onThinkingChange={updateThinkingOptionId}
+          />
+          <SelectField
+            label="助手或团队"
+            value={form.targetSelection}
+            selectedDisplay={optionDisplay(targetOptions, form.targetSelection)}
+            options={targetOptions}
+            onChange={updateTargetSelection}
+            placeholder="选择助手或团队"
+            emptyText="暂无助手或团队"
+            searchable
+          />
+          <LarkProjectBindingFields
+            mode={projectMode}
+            cwd={form.cwd}
+            newProjectName={newProjectName}
+            newProjectNameRevision={newProjectNameRevision}
+            supportsDirectorylessProjects={supportsDirectorylessProjects}
+            projectOptions={projectOptions}
+            selectedProjectDisplay={optionDisplay(projectOptions, form.cwd || null)}
+            defaultNameDescription="默认与群消息处理器名称相同"
+            testIDPrefix="lark-group-processor"
+            onModeChange={updateProjectMode}
+            onCwdChange={updateCwd}
+            onNewProjectNameChange={updateNewProjectName}
+          />
+          <AutoArchiveFields
+            taskPolicy
+            supported={archive.fieldsSupported}
+            deleteSupported={archive.deleteSupported}
+            value={archive.value}
+            onChange={archive.onChange}
+            disabled={isSaving || processors.isMutating}
+          />
+          <ProcessorSwitchRow
+            label="启用处理器"
+            field="enabled"
+            value={form.enabled}
+            update={updateBoolean}
+          />
+          <LarkTaskListScopeField
+            value={form.taskListScope}
+            onChange={updateTaskListScope}
+            supported={supportsTaskListScope}
+          />
+          <ProcessorSwitchRow
+            label="实时监听"
+            field="realtimeEnabled"
+            value={form.realtimeEnabled}
+            update={updateBoolean}
+          />
           <ProcessorTextField
-            label="扫描间隔（分钟）"
-            field="scanIntervalMinutes"
-            value={form.scanIntervalMinutes}
+            label="实时消息等待（秒）"
+            field="delaySeconds"
+            value={form.delaySeconds}
             update={updateText}
             keyboardType="number-pad"
           />
+          <ProcessorSwitchRow
+            label="定时扫描"
+            field="scanEnabled"
+            value={form.scanEnabled}
+            update={updateBoolean}
+          />
+          <View style={styles.inlineFields}>
+            <ProcessorTextField
+              label="扫描间隔（分钟）"
+              field="scanIntervalMinutes"
+              value={form.scanIntervalMinutes}
+              update={updateText}
+              keyboardType="number-pad"
+            />
+            <ProcessorTextField
+              label="扫描范围（分钟）"
+              field="scanLookbackMinutes"
+              value={form.scanLookbackMinutes}
+              update={updateText}
+              keyboardType="number-pad"
+            />
+            <ProcessorTextField
+              label="排除最近（分钟）"
+              field="scanExcludeRecentMinutes"
+              value={form.scanExcludeRecentMinutes}
+              update={updateText}
+              keyboardType="number-pad"
+            />
+          </View>
+          <View style={styles.inlineFields}>
+            <ProcessorTextField
+              label="前文消息数量"
+              hint="仅用于显式 {{context}}，不会自动附加周边历史消息。"
+              field="previousMessageCount"
+              value={form.previousMessageCount}
+              update={updateText}
+              keyboardType="number-pad"
+            />
+            <ProcessorTextField
+              label="后文消息数量"
+              hint="仅用于显式 {{context}}，不会自动附加周边历史消息。"
+              field="followingMessageCount"
+              value={form.followingMessageCount}
+              update={updateText}
+              keyboardType="number-pad"
+            />
+          </View>
+          <LarkRuleTreeCompatibilityHint supported={supportsRuleTrees} />
+          <LarkGroupMessageProcessorRulesFields
+            fields={form}
+            appId={selectedBotAppId}
+            directory={taskDirectory.directory}
+            resolveDirectoryUsers={taskDirectory.resolveUsers}
+            resolveDirectoryChats={taskDirectory.resolveChats}
+            disabled={[processors.isMutating, isSaving, !supportsRuleTrees].includes(true)}
+            inputSupported={supportsMessageRuleInput}
+            onChange={updateRules}
+          />
           <ProcessorTextField
-            label="扫描范围（分钟）"
-            field="scanLookbackMinutes"
-            value={form.scanLookbackMinutes}
+            label="机器人最大对话轮次"
+            hint="同一话题内，本机器人每次自动回复计一轮，达到上限后停止；不同话题分别计数，独立消息各自计算。同一话题的新真人消息可开启新对话。"
+            field="maxBotDialogueRounds"
+            value={form.maxBotDialogueRounds}
             update={updateText}
             keyboardType="number-pad"
           />
-          <ProcessorTextField
-            label="排除最近（分钟）"
-            field="scanExcludeRecentMinutes"
-            value={form.scanExcludeRecentMinutes}
-            update={updateText}
-            keyboardType="number-pad"
+          <LarkPromptSettingsFields
+            serverId={serverId}
+            settings={form}
+            onChange={updatePromptSettings}
+            disabled={processors.isMutating}
+            showPromptInputs={form.processingType === "ai"}
           />
+          <LarkGroupMessageProcessorPromptHelp processingType={form.processingType} />
+          {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
+          <Button
+            variant="default"
+            loading={isSaving || processors.isMutating}
+            disabled={saveDisabled}
+            onPress={savePressed}
+          >
+            {processor ? "保存修改" : "创建群消息处理器"}
+          </Button>
         </View>
-        <View style={styles.inlineFields}>
-          <ProcessorTextField
-            label="前文消息数量"
-            hint="仅用于显式 {{context}}，不会自动附加周边历史消息。"
-            field="previousMessageCount"
-            value={form.previousMessageCount}
-            update={updateText}
-            keyboardType="number-pad"
-          />
-          <ProcessorTextField
-            label="后文消息数量"
-            hint="仅用于显式 {{context}}，不会自动附加周边历史消息。"
-            field="followingMessageCount"
-            value={form.followingMessageCount}
-            update={updateText}
-            keyboardType="number-pad"
-          />
-        </View>
-        <LarkRuleTreeCompatibilityHint supported={supportsRuleTrees} />
-        <LarkGroupMessageProcessorRulesFields
-          fields={form}
-          appId={selectedBotAppId}
-          directory={taskDirectory.directory}
-          resolveDirectoryUsers={taskDirectory.resolveUsers}
-          resolveDirectoryChats={taskDirectory.resolveChats}
-          disabled={[processors.isMutating, isSaving, !supportsRuleTrees].includes(true)}
-          inputSupported={supportsMessageRuleInput}
-          onChange={updateRules}
-        />
-        <ProcessorTextField
-          label="机器人最大对话轮次"
-          hint="同一话题内，本机器人每次自动回复计一轮，达到上限后停止；不同话题分别计数，独立消息各自计算。同一话题的新真人消息可开启新对话。"
-          field="maxBotDialogueRounds"
-          value={form.maxBotDialogueRounds}
-          update={updateText}
-          keyboardType="number-pad"
-        />
-        <LarkPromptSettingsFields
-          serverId={serverId}
-          settings={form}
-          onChange={updatePromptSettings}
-          disabled={processors.isMutating}
-          showPromptInputs={form.processingType === "ai"}
-        />
-        <LarkGroupMessageProcessorPromptHelp processingType={form.processingType} />
-        {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
-        <Button
-          variant="default"
-          loading={isSaving || processors.isMutating}
-          disabled={saveDisabled}
-          onPress={savePressed}
-        >
-          {processor ? "保存修改" : "创建群消息处理器"}
-        </Button>
-      </View>
-    </SettingsSection>
+      </SettingsSection>
+    </HostTextAssistScope>
   );
 }
 

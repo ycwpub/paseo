@@ -85,6 +85,8 @@ export const UsageScopeSchema = z.discriminatedUnion("kind", [
     kind: z.literal("session"),
     provider: z.string(),
     model: z.string().optional(),
+    /** Actual provider-native identity; distinct from the host session and persistence handle. */
+    nativeSessionId: z.string().min(1).max(512).optional(),
     env: z.record(z.string(), z.string()),
     launch: ProviderLaunchSchema.optional(),
   }),

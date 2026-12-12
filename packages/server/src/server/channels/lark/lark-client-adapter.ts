@@ -24,6 +24,7 @@ import { searchLarkUserMentions } from "./lark-user-mention-search.js";
 import { LarkSubstituteRelayChats } from "./lark-substitute-relay-chat.js";
 import { createLarkSdkLogger, safeLarkTransportError } from "./lark-sdk-logger.js";
 import { createLarkSdkHttp } from "./lark-sdk-http.js";
+import { normalizeReactionEvent } from "./agent-dock/reactions.js";
 import {
   LarkSdkTransport,
   normalizeLarkCardAction,
@@ -108,6 +109,10 @@ export interface LarkChannelClientAdapter extends LarkTransportClientFeatures {
     text: string,
   ): Promise<LarkThreadReplyResult>;
   listChatBots(config: StoredLarkChannelConfig, chatId: string): Promise<LarkChatBot[]>;
+  listChatMembers?(
+    config: StoredLarkChannelConfig,
+    chatId: string,
+  ): Promise<{ id: string; kind: "user"; name?: string }[]>;
   listBotChats?(config: StoredLarkChannelConfig): Promise<LarkResolvedChat[]>;
   addBotToChat?(
     config: StoredLarkChannelConfig,
@@ -393,6 +398,11 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
         const normalized = normalizeLarkMessageDeleted(event, credentials.appId);
         if (normalized) await cardHandlers?.onMessageDeleted?.(normalized);
       },
+      "im.message.reaction.created_v1": async (event: unknown) => {
+        const normalized = normalizeReactionEvent({ event });
+        if (normalized)
+          await cardHandlers?.onReaction?.({ ...normalized, appId: credentials.appId });
+      },
     });
     await wsClient.start({ eventDispatcher: dispatcher });
     this.logger.info(
@@ -511,6 +521,40 @@ export class OfficialLarkChannelClientAdapter implements LarkChannelClientAdapte
       summary,
       signal,
     );
+  }
+
+  async listChatMembers(
+    config: StoredLarkChannelConfig,
+    chatId: string,
+  ): Promise<{ id: string; kind: "user"; name?: string }[]> {
+    const client = createClient(config);
+    const members: { id: string; kind: "user"; name?: string }[] = [];
+    let pageToken: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const result = await larkGet(
+        client,
+        `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members`,
+        {
+          member_id_type: "open_id",
+          page_size: 100,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+      );
+      assertSuccess(result);
+      for (const item of messageListItems(result)) {
+        const raw = asRecord(item);
+        const id = recordString(raw, "member_id");
+        const name = recordString(raw, "name");
+        if (id) members.push({ id, kind: "user", ...(name ? { name } : {}) });
+      }
+      if (members.length > 500) throw new Error("Lark group member listing exceeds 500 members");
+      pageToken = result.data?.page_token;
+      if (pageToken && seen.has(pageToken))
+        throw new Error("Lark group member pagination did not advance");
+      if (pageToken) seen.add(pageToken);
+    } while (pageToken);
+    return members;
   }
 
   async listChatBots(config: StoredLarkChannelConfig, chatId: string): Promise<LarkChatBot[]> {

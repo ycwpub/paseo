@@ -234,6 +234,18 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/daemon/index.js")).createDaemonCommand(),
   },
   {
+    name: "dev",
+    args: [],
+    description: "管理当前仓库的隔离开发沙箱",
+    load: async () => (await import("./commands/dev.js")).createDevCommand(),
+  },
+  {
+    name: "workbench",
+    args: ["<method>"],
+    description: "调用协作工作台的类型化 RPC",
+    load: async () => (await import("./commands/workbench.js")).createWorkbenchCommand(),
+  },
+  {
     name: "hub",
     args: [],
     description: "Manage Paseo Hub",

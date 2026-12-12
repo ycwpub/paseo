@@ -3131,6 +3131,7 @@ export class VoiceAssistantWebSocketServer {
         workflowProtocolRevision: WORKFLOW_PROTOCOL_REVISION,
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: true,
+        agentParentTransfer: true,
         // COMPAT(larkChannel): added in v0.1.108, remove gate after 2027-01-13.
         larkChannel: true,
         ...(this.larkChannelService ? { lark_relay_queue_actions: true } : {}),

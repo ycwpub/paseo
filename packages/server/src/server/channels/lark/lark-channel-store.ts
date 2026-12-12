@@ -26,6 +26,10 @@ import {
 } from "@getpaseo/protocol/messages";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 import { larkBotCredentialFingerprint } from "./lark-bot-permission-binding.js";
+import {
+  LarkAgentDockSettingsSchema,
+  type LarkAgentDockSettings,
+} from "@getpaseo/protocol/channel/lark/agent-dock-types";
 
 const LARK_CHANNEL_STORE_VERSION = 5;
 const LEGACY_LARK_CHANNEL_STORE_VERSION_V4 = 4;
@@ -47,6 +51,7 @@ const LegacyStoredLarkChannelConfigBaseSchema = z.object({
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  agentDock: LarkAgentDockSettingsSchema.optional(),
   target: LarkChannelTargetSchema,
 });
 
@@ -179,6 +184,7 @@ export interface ConfigureLarkChannelStoreInput {
   autoArchiveAgent?: boolean;
   autoDeleteAgent?: boolean;
   autoArchiveDays?: number;
+  agentDock?: LarkAgentDockSettings;
   target?: LarkChannelTarget;
   substitute?: LarkChannelSubstitute;
 }
@@ -227,6 +233,8 @@ function applyBotReplySettings(
     config.answerEvaluationEnabled = input.answerEvaluationEnabled;
   if (input.voiceMessageEnabled !== undefined)
     config.voiceMessageEnabled = input.voiceMessageEnabled;
+  if (input.agentDock !== undefined)
+    config.agentDock = LarkAgentDockSettingsSchema.parse(input.agentDock);
 }
 
 function createDefaultConfig(): StoredLarkChannelConfig {
@@ -454,6 +462,7 @@ function buildBotStatus(
     autoArchiveAgent: bot.config.autoArchiveAgent === true,
     autoDeleteAgent: bot.config.autoDeleteAgent === true,
     autoArchiveDays: bot.config.autoArchiveDays ?? 1,
+    agentDock: bot.config.agentDock,
     target: bot.config.target,
     substitute: bot.config.substitute,
     bot: runtime.bot,
@@ -570,6 +579,7 @@ export class LarkChannelStore {
           autoArchiveAgent: activeStatus.autoArchiveAgent,
           autoDeleteAgent: activeStatus.autoDeleteAgent,
           autoArchiveDays: activeStatus.autoArchiveDays,
+          agentDock: activeStatus.agentDock,
           target: activeStatus.target,
           substitute: activeStatus.substitute,
           bot: activeStatus.bot,

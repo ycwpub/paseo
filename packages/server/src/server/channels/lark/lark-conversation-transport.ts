@@ -49,6 +49,9 @@ import {
   type LarkDeliveryTarget,
   type LarkMessagePayload,
   type LarkMessageDeletedEvent,
+  type LarkReactionEvent,
+  type LarkCardAction,
+  type LarkCardActionResult,
 } from "./lark-transport-types.js";
 import type { LarkTransportClientFeatures } from "./lark-transport-types.js";
 import { safeLarkTransportError } from "./lark-sdk-logger.js";
@@ -453,11 +456,25 @@ export class LarkConversationTransport {
       );
   }
 
+  reactionTarget(botId: string, appId: string, messageId: string) {
+    return this.interactions.reactionTarget(botId, appId, messageId);
+  }
+
+  confirmReaction(
+    target: import("./agent-dock/reactions.js").ReactionTarget,
+    intent: "confirm" | "reject",
+    operator: import("./agent-dock/reactions.js").LarkReaction,
+  ) {
+    return this.interactions.confirmReaction(target, intent, operator);
+  }
+
   async startBotEvents(
     botId: string,
     config: StoredLarkChannelConfig,
     handler: (event: NormalizedLarkMessageEvent) => Promise<void>,
     onMessageDeleted?: (event: LarkMessageDeletedEvent) => Promise<void>,
+    onReaction?: (event: LarkReactionEvent) => Promise<void>,
+    onOutputAction?: (action: LarkCardAction) => Promise<LarkCardActionResult>,
   ): Promise<LarkChannelEventSubscription> {
     if (this.closed) throw new Error("Lark conversation transport closed");
     this.subscriptions.get(botId)?.close();
@@ -471,11 +488,32 @@ export class LarkConversationTransport {
     let active = true;
     const subscription = await this.options.adapter
       .startEvents(config, handler, {
+        onReaction: async (event) => {
+          if (
+            !active ||
+            this.closed ||
+            this.botTokens.get(botId) !== token ||
+            event.appId !== config.appId
+          )
+            return;
+          await onReaction?.(event);
+        },
         onCardAction: (action) => {
-          if (!active || this.closed || this.botTokens.get(botId) !== token)
+          if (
+            !active ||
+            this.closed ||
+            this.botTokens.get(botId) !== token ||
+            action.appId !== config.appId
+          )
             return Promise.resolve({
               toast: { type: "error", content: "This bot connection is no longer active" },
             });
+          if (
+            (action.value.action === "agent_dock_output" ||
+              action.value.kind === "agent_dock_personal_route") &&
+            onOutputAction
+          )
+            return onOutputAction(action);
           return this.router.handleAction(botId, action);
         },
         onMessageDeleted: async (event) => {

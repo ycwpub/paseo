@@ -22,6 +22,7 @@ import type {
   PluginSidebarItemContribution as SDKPluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemContribution as SDKPluginWorkspaceRowBadgeItemContribution,
   PluginScreenContribution as SDKPluginScreenContribution,
+  PluginOverlayContribution,
   PluginSettingsScreenContribution as SDKPluginSettingsScreenContribution,
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
@@ -81,6 +82,7 @@ export interface EvaluatedPlugin {
   id: string;
   cleanup: PluginCleanup;
   surfaces: PluginScreenContribution[];
+  overlays: PluginOverlayContribution[];
   settingsScreens: PluginSettingsScreenContribution[];
   sidebarViews: PluginSidebarViewContribution<PluginText>[];
   sidebarItems: Record<PluginSidebarSection, PluginSidebarItemContribution[]>;
@@ -102,7 +104,9 @@ export interface EvaluatedPlugin {
   notificationOpenHandlers: PluginNotificationOpenHandler[];
 }
 
-export interface InstalledPlugin extends EvaluatedPlugin {
+export interface InstalledPlugin extends Omit<EvaluatedPlugin, "overlays"> {
+  /** Absent on installation snapshots created without overlay support. */
+  overlays?: PluginOverlayContribution[];
   lifetime: AbortController;
   /** Immutable presentation locale, refreshed without replacing the installation lifetime. */
   locale: string;
@@ -132,6 +136,7 @@ export type {
   PluginSidebarItemContribution,
   PluginWorkspaceRowBadgeItemContribution,
   PluginScreenContribution,
+  PluginOverlayContribution,
   PluginSettingsScreenContribution,
   PluginThemeContribution,
   PluginTimelineRendererContribution,

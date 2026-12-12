@@ -1,5 +1,19 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-12 AgentDock 协作工作台
+
+内置 `agent-dock-workbench` 迁入主会话、督办、传承与伙伴、看板、消息 Router、
+通知、断点恢复、文本辅助、语义主题、轨迹与图片导出、飞书群工具和运行工具。
+可选 `herdr-provider` 与 `magpie-usage-source` 复用原生 provider/usage 协议。
+Agent、权限、终端、队列和历史继续由 Paseo 原生 SDK 管理，扩展数据独立持久化。
+插件浮层在应用根部持续挂载；消息、Markdown、代码及菜单使用语义主题角色，
+原生表单提供可取消、可撤销的字段辅助。独立 dev sandbox 不占用正式端口。
+飞书整合保留统一任务审核、读取与回答身份、语音独立开关和原话题回复，
+新群范围、/fast、/btw、表情触发、输出卡片及同步使用相同原生授权与投递边界。
+验证包括隔离 daemon、真实 Codex、请求导出落盘与重载、Chromium 工作台及浮层。
+真实外发、引擎安装和 macOS 系统设置保持显式操作；使用说明见
+[协作工作台](../public-docs/plugins/agent-dock-workbench.md)。
+
 ## 2026-12-12 独立语音消息开关
 
 机器人、替身及群消息处理器独立配置 `voiceMessageEnabled`，缺省关闭。
@@ -349,7 +363,15 @@ On 2026-12-08, the owner explicitly authorized freezing the inherited `feature_p
 at 435 after the channel UI commit was blocked by the previous ceiling. Both the existing HEAD
 and the staged channel changes contain 435 upstream-owned changed paths; this change adds none.
 
-The checker uses 435 as the temporary hard non-growth ceiling while continuing to report the
+On 2026-12-12, the owner explicitly approved raising the frozen ceiling from 435 to 479 for
+the AgentDock migration, including the previously approved narrow consumer edits. The 44
+additional paths are listed in `agent-dock-shared-file-debt.md` and must be repaid by future
+extraction or restoration. Packaged plugins use SDK-owned channel schemas, Agent contracts
+and native resource directories. Their declared dependencies ship with the builtins; startup
+does not require the repository or network. Standalone compilation and package runtime checks
+verify this boundary. All checks remain enabled.
+
+The checker uses 479 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
 be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360, 358, 273, then 100,
 as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.

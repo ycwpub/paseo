@@ -1,0 +1,19 @@
+{
+  "name": "@getpaseo/agent-dock-workbench",
+  "version": "0.19.2",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@shikijs/core": "4.0.2",
+    "@shikijs/engine-javascript": "4.0.2",
+    "@shikijs/langs": "4.0.2",
+    "@shikijs/themes": "4.0.2",
+    "fflate": "0.8.2",
+    "json5": "2.2.3",
+    "markdown-it": "10.0.0",
+    "playwright": "1.58.2",
+    "qrcode": "1.5.4",
+    "sharp": "0.34.5",
+    "smol-toml": "1.6.0"
+  }
+}

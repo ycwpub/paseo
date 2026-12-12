@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.server.typecheck.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node", "vitest/globals"],
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": [
+    "src/server/agent/companion-archive.test.ts",
+    "src/server/channels/lark/agent-dock/native-drafts.test.ts",
+    "src/server/channels/lark/lark-sdk-transport.drafts.test.ts",
+    "src/server/plugins/builtin/companion-gaps.e2e.test.ts",
+    "src/executable-resolution/which.d.ts"
+  ],
+  "exclude": []
+}

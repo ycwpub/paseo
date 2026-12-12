@@ -164,8 +164,8 @@ const mutedForegroundColorMapping = (theme: Theme) => ({
   color: theme.colors.mutedForeground,
 });
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
-const infoColorMapping = (theme: Theme) => ({ color: theme.colors.palette.blue[300] });
-const warningColorMapping = (theme: Theme) => ({ color: theme.colors.palette.amber[500] });
+const infoColorMapping = (theme: Theme) => ({ color: theme.colors.statusInfo });
+const warningColorMapping = (theme: Theme) => ({ color: theme.colors.statusWarning });
 const SCROLL_EDGE_EPSILON = 0.5;
 
 // Font size for stream metadata (timestamps, durations, live elapsed timer).
@@ -294,7 +294,7 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[4],
   },
   bubble: {
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: theme.colors.surfaceBubbleUser,
     borderRadius: theme.borderRadius["2xl"],
     borderTopRightRadius: theme.borderRadius.sm,
     paddingHorizontal: theme.spacing[4],
@@ -1281,13 +1281,13 @@ const notificationStylesheet = StyleSheet.create((theme) => ({
     marginBottom: theme.spacing[1],
   },
   infoBg: {
-    backgroundColor: "rgba(147, 197, 253, 0.1)",
+    backgroundColor: theme.colors.statusInfoTint,
   },
   warningBg: {
-    backgroundColor: "rgba(245, 158, 11, 0.1)",
+    backgroundColor: theme.colors.statusWarningTint,
   },
   errorBg: {
-    backgroundColor: "rgba(239, 68, 68, 0.1)",
+    backgroundColor: theme.colors.statusDangerTint,
   },
   content: {
     paddingHorizontal: theme.spacing[3],

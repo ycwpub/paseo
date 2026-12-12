@@ -13,6 +13,7 @@ import type {
 import { DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { HostTextAssistScope } from "@/plugins/text-assist";
 import {
   SelectField,
   type SelectFieldDisplay,
@@ -821,8 +822,47 @@ export function LarkSubstituteModeEditor({
     setFormError(null);
   }, []);
 
+  const substituteNameAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      mode: "title_generate",
+      label: "替身名称",
+      context: () => ({ extra: form.customPrompt }),
+    }),
+    [form],
+  );
+  const replyDisclosureAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      mode: "message_polish",
+      label: "回答提示",
+      context: { purpose: "Disclosure identifying AI substitute replies" },
+    }),
+    [],
+  );
+  const substitutePromptAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      mode: "prompt_optimize",
+      label: "替身提示词",
+      context: { variables: ["message", "context", "lark_invocation_context"] },
+    }),
+    [],
+  );
+  const assistScope = useMemo<import("@/plugins/text-assist").HostTextAssistOptions>(
+    () => ({
+      serverId,
+      mode: "prompt_optimize",
+      resetKey: mode?.id ?? "new",
+      context: () => ({ purpose: "Lark substitute", agentName: form.name }),
+    }),
+    [serverId, mode, form.name],
+  );
   return (
-    <View style={styles.editor}>
+    <HostTextAssistScope {...assistScope} style={styles.editor}>
       <SettingsSection title={mode ? "编辑替身模式" : "创建替身模式"}>
         <View style={styles.form}>
           <View style={styles.switchRow}>
@@ -839,6 +879,7 @@ export function LarkSubstituteModeEditor({
           <Field label="名称">
             <FormTextInput
               value={form.name}
+              textAssist={substituteNameAssist}
               onChangeText={handleNameChange}
               placeholder="例如：工作时间替身"
             />
@@ -896,6 +937,7 @@ export function LarkSubstituteModeEditor({
             <Field label="回答提示">
               <FormTextInput
                 value={form.disclosurePrompt}
+                textAssist={replyDisclosureAssist}
                 onChangeText={controller.setDisclosurePrompt}
                 placeholder="【机器人代答】"
               />
@@ -904,6 +946,7 @@ export function LarkSubstituteModeEditor({
           <Field label="替身提示词" hint="作为该替身模式的附加系统要求发送给 Agent。">
             <FormTextInput
               value={form.customPrompt}
+              textAssist={substitutePromptAssist}
               onChangeText={controller.setCustomPrompt}
               placeholder={DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT}
               multiline
@@ -1103,7 +1146,7 @@ export function LarkSubstituteModeEditor({
       {identities.read.type === "bot" && selectedBotAppId ? (
         <LarkUserOAuthCard serverId={serverId} appId={selectedBotAppId} />
       ) : null}
-    </View>
+    </HostTextAssistScope>
   );
 }
 

@@ -1113,6 +1113,25 @@ sidebar content region. It returns cleanup. The user selects one view in Setting
 registration does not activate it. See [Build a sidebar view](sidebar-views.md) for the props,
 ref-based queries and actions, device state and theme tokens.
 
+## Persistent overlays
+
+`client.addOverlay({ id, Component })` mounts a non-modal surface at the app root, once for each
+plugin installation on each host. It stays mounted across screen and sidebar navigation, layout
+changes, and locale changes. The returned idempotent remover unmounts it; disabling, reloading,
+or removing the plugin or its host also releases it. An unchanged catalog reconnect preserves it.
+
+Import `PluginOverlayProps` and `PluginOverlayContribution` from `@getpaseo/plugin/client`.
+The component receives the current `theme`, installation `host`, `layout`, public `navigation`,
+and `openScreen({ screenId, params? })`, under the installation's normal RPC, subscription, state,
+translation, Paseo client, and query providers. Overlay IDs are unique within one installation
+and independent of screen IDs. Returning `null` leaves no layout gap.
+
+The host reserves no layout space, passes input through its full-size wrappers, and bounds plugin
+z-indices below app popovers and modal layers. Use React Native primitives and
+`pointerEvents="box-none"` on full-size views, with interactive controls limited to their visible
+area. Keep content within the host bounds; do not portal it outside the overlay host or use a
+full-screen input-blocking backdrop. Each contribution has its own error boundary.
+
 ## Screens and sidebar items
 
 A screen is a full page of plugin UI. A sidebar item is a component Paseo renders in the sidebar

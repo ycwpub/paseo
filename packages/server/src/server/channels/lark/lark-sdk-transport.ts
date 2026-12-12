@@ -56,7 +56,7 @@ export class LarkSdkTransport {
         content: input.content,
         uuid: input.uuid,
         ...(input.replyMessageId
-          ? { reply_in_thread: input.replyInThread !== false }
+          ? { reply_in_thread: input.replyInThread ?? input.inThread ?? true }
           : { receive_id: input.chatId }),
       },
       input.replyMessageId ? undefined : { receive_id_type: "chat_id" },

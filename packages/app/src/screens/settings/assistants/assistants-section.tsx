@@ -629,6 +629,42 @@ export function AssistantEditorPage({
   const handleOpenMemory = useCallback(() => {
     if (editingAssistantId) onOpenMemory?.(editingAssistantId);
   }, [editingAssistantId, onOpenMemory]);
+  const assistantNameAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "title_generate",
+      label: "助手名称",
+      resetKey: formResetKey,
+      context: () => ({ purpose: "Assistant", extra: description || prompt }),
+    }),
+    [serverId, formResetKey, description, prompt],
+  );
+  const assistantDescriptionAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "description_polish",
+      label: "助手描述",
+      resetKey: formResetKey,
+      context: () => ({ purpose: "Assistant", agentName: name, extra: prompt }),
+    }),
+    [serverId, formResetKey, name, prompt],
+  );
+  const assistantPromptAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId,
+      mode: "prompt_optimize",
+      label: "助手提示词",
+      resetKey: formResetKey,
+      context: () => ({ purpose: "Assistant instructions", agentName: name, extra: description }),
+    }),
+    [serverId, formResetKey, name, description],
+  );
 
   if (!supportsAssistants) {
     return <AssistantsUpgradeCard />;
@@ -645,7 +681,6 @@ export function AssistantEditorPage({
       </View>
     );
   }
-
   return (
     <View testID="assistant-editor-page">
       <SettingsSection title={assistantId ? "编辑助手" : "创建助手"}>
@@ -653,6 +688,7 @@ export function AssistantEditorPage({
           <Field label="名称" testID="assistant-name-field">
             <FormTextInput
               initialValue={name}
+              textAssist={assistantNameAssist}
               key={`assistant-name-${formResetKey}`}
               onChangeText={setName}
               placeholder="代码审查助手"
@@ -661,6 +697,7 @@ export function AssistantEditorPage({
           <Field label="描述" testID="assistant-description-field">
             <FormTextInput
               initialValue={description}
+              textAssist={assistantDescriptionAssist}
               key={`assistant-description-${formResetKey}`}
               onChangeText={setDescription}
               placeholder="审查代码并提出修复建议"
@@ -674,6 +711,7 @@ export function AssistantEditorPage({
                 numberOfLines={3}
                 key={`assistant-prompt-${formResetKey}`}
                 value={prompt}
+                textAssist={assistantPromptAssist}
                 onChangeText={setPrompt}
                 placeholder="使用 Markdown 描述该助手的行为规范。"
                 accessibilityLabel="助手提示词"

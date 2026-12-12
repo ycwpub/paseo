@@ -6,6 +6,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import type { HostTextAssistOptions } from "@/plugins/text-assist";
 
 export interface AdaptiveRenameModalProps {
   visible: boolean;
@@ -18,6 +19,7 @@ export interface AdaptiveRenameModalProps {
   validate?: (value: string) => string | null;
   maxLength?: number;
   testID?: string;
+  textAssist?: HostTextAssistOptions;
 }
 
 export function AdaptiveRenameModal({
@@ -31,6 +33,7 @@ export function AdaptiveRenameModal({
   validate,
   maxLength,
   testID,
+  textAssist,
 }: AdaptiveRenameModalProps) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(initialValue);
@@ -110,6 +113,13 @@ export function AdaptiveRenameModal({
   const cancelTestID = testID ? `${testID}-cancel` : undefined;
   const sheetHeader = useMemo<SheetHeader>(() => ({ title }), [title]);
 
+  const renameAssist = useMemo<import("@/plugins/text-assist").HostTextAssistOptions | undefined>(
+    () =>
+      textAssist
+        ? { ...textAssist, resetKey: `${String(textAssist.resetKey ?? "")}:${visible}` }
+        : undefined,
+    [textAssist, visible],
+  );
   return (
     <AdaptiveModalSheet
       visible={visible}
@@ -120,6 +130,7 @@ export function AdaptiveRenameModal({
       <View style={styles.body}>
         <FormTextInput
           ref={inputRef}
+          textAssist={renameAssist}
           initialValue={initialValue}
           onChangeText={handleChange}
           placeholder={placeholder}

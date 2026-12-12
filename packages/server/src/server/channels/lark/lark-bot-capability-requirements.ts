@@ -27,6 +27,7 @@ export const PASEO_LARK_CHANNEL_TENANT_SCOPES = [
   // Load message/thread history and reply as the application bot.
   "im:message:readonly",
   "im:message:send_as_bot",
+  "im:message.reactions:read",
 ] as const;
 
 export const PASEO_LARK_REMINDER_TENANT_SCOPES = [
@@ -128,7 +129,10 @@ export const PASEO_LARK_ALERT_TROUBLESHOOTER_USER_SCOPES = [
   "wiki:wiki:readonly",
 ] as const;
 
-export const PASEO_LARK_EVENT_SUBSCRIPTIONS = ["im.message.receive_v1"] as const;
+export const PASEO_LARK_EVENT_SUBSCRIPTIONS = [
+  "im.message.receive_v1",
+  "im.message.reaction.created_v1",
+] as const;
 
 /**
  * Interactive card callbacks share the same WebSocket subscription as message

@@ -113,7 +113,41 @@ it("resolves an unnamed private chat from its counterpart, never the current use
       },
     });
   });
-  expect(await client.listChats()).toMatchObject([{ id: "10", name: "张弛" }]);
+  expect(await client.listChats()).toMatchObject([{ id: "10", name: "张弛", counterpartId: "2" }]);
+});
+it("identifies named private counterparts without changing their display name", async () => {
+  const client = fixture((cmd) => {
+    if (cmd === 1000)
+      return encode("feed.PullFeedCardsResponse", { cards: [{ id: "10", type: 1 }] });
+    if (cmd === 64)
+      return encode("chats.PullChatsByIdsResponse", {
+        chats: { "10": { id: "10", type: 1, name: "张同学", lastMessagePosition: 1 } },
+      });
+    if (cmd === 43)
+      return encode("messages.PullMessagesByPositionsResponse", {
+        messages: { "11": { id: "11", chatId: "10", fromId: "2", position: 1 } },
+      });
+    return encode("chatters.PullChattersByIdsResponse", {
+      chatters: { "2": { id: "2", name: "张同学" } },
+    });
+  });
+  expect(await client.listChats()).toMatchObject([
+    { id: "10", name: "张同学", counterpartId: "2" },
+  ]);
+});
+it("numeric user lookup propagates transport failures instead of silently returning no matches", async () => {
+  const client = fixture(() => {
+    throw new Error("contact transport failed");
+  });
+  await expect(client.resolveUsers(["2"])).rejects.toThrow("contact transport failed");
+});
+it("numeric user lookup excludes unrelated users returned by the gateway", async () => {
+  const client = fixture(() =>
+    encode("chatters.PullChattersByIdsResponse", {
+      chatters: { "2": { id: "2", name: "张同学" }, "3": { id: "3", name: "另一用户" } },
+    }),
+  );
+  expect(await client.resolveUsers(["2"])).toMatchObject([{ id: "2", name: "张同学" }]);
 });
 it("batches private counterpart names instead of making one contact request per chat", async () => {
   const contactBatches: string[][] = [];

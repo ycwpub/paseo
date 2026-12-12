@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { LarkDirectoryChat, LarkDirectoryUser } from "@getpaseo/protocol/messages";
@@ -234,6 +234,14 @@ export function LarkChatDirectoryField({
   const [matches, setMatches] = useState<LarkDirectoryChat[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
+  const searchScope = useRef({ appId, resolveChats });
+  if (searchScope.current.appId !== appId || searchScope.current.resolveChats !== resolveChats)
+    searchScope.current = { appId, resolveChats };
+  useEffect(() => {
+    setMatches([]);
+    setError(null);
+    setResolving(false);
+  }, [appId, resolveChats]);
   const selected = findLarkDirectoryChat(chats, appId, chatId);
   const options = useMemo<SelectFieldOption<string>[]>(
     () =>
@@ -255,11 +263,11 @@ export function LarkChatDirectoryField({
 
   const handleResolve = useCallback(async () => {
     if (!appId.trim()) {
-      setError("请先选择已配置 App ID 和 App Secret 的飞书机器人");
+      setError("请先选择已连接的飞书身份");
       return;
     }
     if (!query.trim()) {
-      setError("请输入群名称或 oc_xxx");
+      setError("请输入群名称或群聊 ID");
       return;
     }
     const normalizedQuery = query.trim();
@@ -280,18 +288,22 @@ export function LarkChatDirectoryField({
     }
     setResolving(true);
     setError(null);
+    const currentScope = searchScope.current;
     try {
       const resolved = await resolveChats(appId.trim(), normalizedQuery);
+      if (searchScope.current !== currentScope) return;
       setMatches(resolved);
+      if (resolved.length === 0) setError(`未找到当前身份可见的群聊：${normalizedQuery}`);
       if (resolved.length === 1) {
         onChange(resolved[0]!.chatId);
         setQuery("");
       }
     } catch (resolveError) {
+      if (searchScope.current !== currentScope) return;
       setError(resolveError instanceof Error ? resolveError.message : String(resolveError));
       setMatches([]);
     } finally {
-      setResolving(false);
+      if (searchScope.current === currentScope) setResolving(false);
     }
   }, [allowDirectChatId, appId, onChange, query, resolveChats]);
   const handleClear = useCallback(() => onChange(""), [onChange]);
@@ -302,7 +314,7 @@ export function LarkChatDirectoryField({
         <FormTextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="输入群名称或 oc_xxx"
+          placeholder="输入群名称或群聊 ID"
           editable={!disabled && !resolving}
           style={styles.lookupInput}
           onSubmitEditing={handleResolve}

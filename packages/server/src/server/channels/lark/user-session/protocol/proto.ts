@@ -96,6 +96,8 @@ export interface LarkChatterInfo {
   name: string;
   avatarUrl: string;
   email: string;
+  /** Gateway Chatter.type: 1 = user, 2 = bot; absent in older responses. */
+  type?: number;
 }
 
 export interface LarkFeedCard {
@@ -230,12 +232,17 @@ export const decodeChattersResponse = (payload: Buffer): LarkChatterInfo[] => {
     "chatters.PullChattersByIdsResponse",
     payload,
   );
-  return Object.values(response.chatters ?? {}).map((chatter) => ({
-    id: String(chatter.id ?? ""),
-    name: String(chatter.name ?? chatter.enUsName ?? ""),
-    avatarUrl: normalizeAvatarUrl(String(chatter.avatarUrl ?? "")) || imageUrl(chatter.avatarImage),
-    email: String(chatter.email || chatter.enterpriseEmail || ""),
-  }));
+  return Object.values(response.chatters ?? {}).map((chatter) => {
+    const info: LarkChatterInfo = {
+      id: String(chatter.id ?? ""),
+      name: String(chatter.name ?? chatter.enUsName ?? ""),
+      avatarUrl:
+        normalizeAvatarUrl(String(chatter.avatarUrl ?? "")) || imageUrl(chatter.avatarImage),
+      email: String(chatter.email || chatter.enterpriseEmail || ""),
+    };
+    if (typeof chatter.type === "number") info.type = chatter.type;
+    return info;
+  });
 };
 
 export const encodePullFeedCardsRequest = (cursor?: number): Buffer =>

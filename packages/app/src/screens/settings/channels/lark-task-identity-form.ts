@@ -31,7 +31,9 @@ type IdentityForm = LarkTaskIdentityForm &
     answerEvaluationEnabled?: boolean;
   };
 
-export function taskIdentityFormFields(input: LarkTaskIdentityForm): LarkTaskIdentityForm {
+export function taskIdentityFormFields(
+  input: LarkTaskIdentityForm & { botId?: string | null },
+): LarkTaskIdentityForm {
   const fields: LarkTaskIdentityForm = {};
   for (const key of [
     "readIdentity",
@@ -46,45 +48,55 @@ export function taskIdentityFormFields(input: LarkTaskIdentityForm): LarkTaskIde
   ] as const) {
     if (input[key] !== undefined) Object.assign(fields, { [key]: input[key] });
   }
-  return fields;
+  if (!input.readIdentity && !input.replyIdentity) return fields;
+  // Keep the reader's directory and rules authoritative when editing older mixed identities.
+  const { read, reply } = resolveLarkTaskIdentities({ ...input, botId: input.botId ?? "" });
+  return {
+    ...fields,
+    readIdentity: read,
+    replyIdentity: read,
+    ...(fields.replyChatBindings
+      ? { replyChatBindings: sameIdentityReplyChats(fields.replyChatBindings, read, reply) }
+      : {}),
+    ...(fields.identityBindings
+      ? {
+          identityBindings: fields.identityBindings.map(normalizeDirectoryBinding),
+        }
+      : {}),
+  };
 }
 
 export function taskFormIdentities(form: IdentityForm) {
-  return resolveLarkTaskIdentities({ ...form, botId: form.botId ?? "" });
+  const { read } = resolveLarkTaskIdentities({ ...form, botId: form.botId ?? "" });
+  return { read, reply: read };
 }
 
-export function switchTaskReadIdentity<T extends IdentityForm>(
+export function switchTaskIdentity<T extends IdentityForm>(
   form: T,
   next: LarkTaskIdentity,
 ): T & IdentityForm {
   const current = taskFormIdentities(form);
   const oldKey = larkTaskIdentityKey(current.read);
   const nextKey = larkTaskIdentityKey(next);
-  if (oldKey === nextKey) return form;
-  const nextReply = larkTaskIdentityKey(current.reply) === oldKey ? next : current.reply;
+  const normalized = { ...form, ...taskIdentityFormFields(form) };
+  if (oldKey === nextKey) return { ...normalized, readIdentity: next, replyIdentity: next };
   const saved: LarkTaskDirectoryBinding = {
     identity: current.read,
     ...resolveLarkRuleFormTrees(form),
     listenChats: form.listenChats ?? [],
-    replyChatBindings: (form.replyChatBindings ?? []).map((entry) =>
-      bindReplyChat(
-        entry,
-        entry.readIdentity ?? current.read,
-        entry.replyIdentity ?? current.reply,
-      ),
-    ),
+    replyChatBindings: normalized.replyChatBindings ?? [],
   };
   const bindings = [
-    ...(form.identityBindings ?? []).filter(
+    ...(normalized.identityBindings ?? []).filter(
       (entry) => larkTaskIdentityKey(entry.identity) !== oldKey,
     ),
     saved,
   ];
   const restored = bindings.find((entry) => larkTaskIdentityKey(entry.identity) === nextKey);
   return {
-    ...form,
+    ...normalized,
     readIdentity: next,
-    replyIdentity: nextReply,
+    replyIdentity: next,
     identityBindings: bindings,
     ...(next.type === "bot" ? { botId: next.botId } : {}),
     audienceAllowTree: restored?.audienceAllowTree ?? null,
@@ -92,12 +104,7 @@ export function switchTaskReadIdentity<T extends IdentityForm>(
     messageAllowTree: restored?.messageAllowTree ?? null,
     messageDenyTree: restored?.messageDenyTree ?? null,
     listenChats: restored?.listenChats ?? [],
-    replyChatBindings: (restored?.replyChatBindings ?? []).filter(
-      (entry) =>
-        (!entry.readIdentity || larkTaskIdentityKey(entry.readIdentity) === nextKey) &&
-        (!entry.replyIdentity ||
-          larkTaskIdentityKey(entry.replyIdentity) === larkTaskIdentityKey(nextReply)),
-    ),
+    replyChatBindings: restored?.replyChatBindings ?? [],
   };
 }
 
@@ -107,22 +114,40 @@ export function buildTaskIdentityInput(
 ): LarkTaskIdentityForm {
   if (!form.readIdentity && !form.replyIdentity) return taskIdentityFormFields(form);
   if (supported === false) throw new Error("请更新宿主后再切换任务身份");
-  const { read, reply } = taskFormIdentities(form);
+  const fields = taskIdentityFormFields(form);
+  const normalized = { ...form, ...fields };
+  const { read, reply } = taskFormIdentities(normalized);
   LarkTaskIdentitySchema.parse(read);
   LarkTaskIdentitySchema.parse(reply);
-  validateTaskIdentityForm(form, read, reply);
+  validateTaskIdentityForm(normalized, read, reply);
+  return fields;
+}
+
+function normalizeDirectoryBinding(entry: LarkTaskDirectoryBinding): LarkTaskDirectoryBinding {
+  if (!entry.replyChatBindings) return entry;
   return {
-    ...taskIdentityFormFields(form),
-    readIdentity: read,
-    replyIdentity: reply,
-    ...(form.replyChatBindings
-      ? {
-          replyChatBindings: form.replyChatBindings.map((entry) =>
-            bindReplyChat(entry, read, reply),
-          ),
-        }
-      : {}),
+    ...entry,
+    replyChatBindings: sameIdentityReplyChats(
+      entry.replyChatBindings,
+      entry.identity,
+      entry.identity,
+    ),
   };
+}
+
+function sameIdentityReplyChats(
+  entries: LarkTaskReplyChatBinding[],
+  identity: LarkTaskIdentity,
+  originalReply: LarkTaskIdentity,
+): LarkTaskReplyChatBinding[] {
+  const key = larkTaskIdentityKey(identity);
+  return entries
+    .filter(
+      (entry) =>
+        larkTaskIdentityKey(entry.readIdentity ?? identity) === key &&
+        larkTaskIdentityKey(entry.replyIdentity ?? originalReply) === key,
+    )
+    .map((entry) => bindReplyChat(entry, identity, identity));
 }
 
 function bindReplyChat(
@@ -154,8 +179,6 @@ function validateTaskIdentityForm(
   for (const entry of form.replyChatBindings ?? []) {
     validateReplyChat(entry, read, reply);
   }
-  if (larkTaskIdentityKey(read) !== larkTaskIdentityKey(reply) && !form.replyChatBindings?.length)
-    throw new Error("读取与回答身份不同，请配置原会话到回答会话的映射");
 }
 
 function validateReplyChat(

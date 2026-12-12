@@ -24,28 +24,35 @@ export class LarkPrivateChatNames {
     private readonly contacts: (payload: Buffer, signal: AbortSignal) => Promise<Buffer>,
   ) {}
 
+  counterpartId(chatId: string) {
+    return this.peers.get(chatId);
+  }
+
   async resolve(
     chats: LarkChatInfo[],
     options: { signal?: AbortSignal; onProgress?: (processed: number, total: number) => void } = {},
   ) {
-    const unnamed = chats.filter(
+    const privateChats = chats.filter((chat) => chat.type === 1);
+    const unnamed = privateChats.filter(
       (chat) => chat.type === 1 && (!chat.name.trim() || /^(private|p2p)$/i.test(chat.name.trim())),
     );
     let processed = 0;
-    options.onProgress?.(processed, unnamed.length);
+    options.onProgress?.(processed, privateChats.length);
     await this.withBudget(options.signal, 10_000, async (signal) => {
-      for (let offset = 0; offset < unnamed.length && !signal.aborted; offset += 4) {
+      for (let offset = 0; offset < privateChats.length && !signal.aborted; offset += 4) {
         await Promise.all(
-          unnamed.slice(offset, offset + 4).map(async (chat) => {
+          privateChats.slice(offset, offset + 4).map(async (chat) => {
             await this.identify(chat, signal);
-            options.onProgress?.(++processed, unnamed.length);
+            options.onProgress?.(++processed, privateChats.length);
           }),
         );
       }
     });
     options.signal?.throwIfAborted();
     const userIds = [
-      ...new Set(unnamed.map((chat) => this.peers.get(chat.id)).filter((id) => id !== undefined)),
+      ...new Set(
+        privateChats.map((chat) => this.peers.get(chat.id)).filter((id) => id !== undefined),
+      ),
     ];
     const missing = userIds.filter((id) => (this.names.get(id)?.expiresAt ?? 0) <= Date.now());
     await this.withBudget(options.signal, 5_000, async (signal) => {
@@ -75,7 +82,6 @@ export class LarkPrivateChatNames {
   }
 
   private async identify(chat: LarkChatInfo, signal: AbortSignal) {
-    chat.name = "";
     if (this.peers.has(chat.id)) return;
     try {
       for (

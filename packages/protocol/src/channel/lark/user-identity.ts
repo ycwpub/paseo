@@ -127,6 +127,7 @@ export const LarkUserChatSchema = z.object({
   memberCount: z.number(),
   updatedAt: z.string().optional(),
   nameResolved: z.boolean().optional(),
+  counterpartId: PersonalId.optional(),
 });
 export type LarkUserChat = z.infer<typeof LarkUserChatSchema>;
 export const LarkUserChatRangeSchema = z.object({
@@ -153,6 +154,11 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     cookie: z.string().min(1).max(64000),
   }),
   z.object({ op: z.literal("logout"), accountId: z.string() }),
+  z.object({
+    op: z.literal("users"),
+    accountId: z.string(),
+    userIds: z.array(PersonalId).min(1).max(50),
+  }),
   z.object({
     op: z.literal("chats"),
     accountId: z.string(),
@@ -219,6 +225,7 @@ export const LarkUserIdentityResponseSchema = z.object({
     tasks: z.array(LarkUserTaskSchema).optional(),
     login: LarkUserLoginSchema.optional(),
     chats: z.array(LarkUserChatSchema).optional(),
+    users: z.array(z.object({ id: PersonalId, name: z.string() })).optional(),
     chatQuery: z
       .object({
         ...LarkUserChatRangeSchema.shape,

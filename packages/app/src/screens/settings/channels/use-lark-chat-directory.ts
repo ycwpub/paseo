@@ -154,7 +154,7 @@ export function useLarkChatDirectory({
       response = await request(action);
     }
   }
-  async function load() {
+  async function load({ throwOnError = false } = {}) {
     invalidate();
     const current = ++lifecycle.revision;
     lifecycle.reading = true;
@@ -171,13 +171,18 @@ export function useLarkChatDirectory({
         endTime,
         background: true,
       });
-      if (!response || lifecycle.revision !== current) return;
+      if (!response || lifecycle.revision !== current) {
+        if (throwOnError) throw new Error("账号或主机连接已变化，查询已停止，请重试。");
+        return;
+      }
       lifecycle.activeQuery = null;
       setResult(response);
       onLoaded(response.chats ?? []);
+      return response;
     } catch (reason) {
       if (lifecycle.revision === current)
         setError(reason instanceof Error ? reason.message : "会话读取失败");
+      if (throwOnError) throw reason;
     } finally {
       if (lifecycle.revision === current) {
         lifecycle.reading = false;

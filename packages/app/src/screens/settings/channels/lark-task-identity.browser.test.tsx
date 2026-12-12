@@ -7,6 +7,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { I18nextProvider } from "react-i18next";
 import { i18n } from "@/i18n/i18next";
 import { LarkTaskIdentityFields } from "./lark-task-identity-fields";
+import { LarkChatDirectoryField } from "./lark-directory-fields";
+import { UserRuleRow } from "./lark-substitute-rule-list-editor";
+import type { LarkSubstituteAudienceUserRule } from "@getpaseo/protocol/messages";
 import { LarkTaskIdentityDetails } from "./lark-task-identity-details";
 import { LarkUnifiedSubstituteEditor } from "./lark-unified-substitute-editor";
 import { LarkGroupMessageProcessorEditor } from "./lark-group-message-processor-editor";
@@ -123,6 +126,7 @@ function noop() {}
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 beforeEach(async () => {
+  await page.viewport(1280, 1000);
   await i18n.changeLanguage("zh-CN");
   state.client.manageLarkUserIdentity.mockReset();
   state.resolveUsers.mockClear();
@@ -188,6 +192,9 @@ function IdentityHarness() {
   return (
     <>
       <LarkTaskIdentityFields form={form} bots={bots} accounts={accounts} onChange={setForm} />
+      <div data-testid="identities">
+        {JSON.stringify({ read: form.readIdentity, reply: form.replyIdentity })}
+      </div>
       <div data-testid="business-name">{form.name}</div>
       <div data-testid="chat-names">
         {directory.directory?.chats.map((chat) => chat.name).join(",")}
@@ -198,12 +205,21 @@ function IdentityHarness() {
     </>
   );
 }
-test("reader switch restores bot chat IDs and uses only personal chat directory", async () => {
+test("single identity switch restores bot chat IDs and uses only personal chat directory", async () => {
   mount(<IdentityHarness />);
-  await page.getByRole("button", { name: "读取身份" }).click();
+  await expect.element(page.getByRole("button", { name: /^读取身份 \(/ })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /^回答身份 \(/ })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
+  await page.getByRole("button", { name: "解析个人群" }).click();
   await expect.element(page.getByTestId("chat-names")).toHaveTextContent("个人测试群");
   await expect.element(page.getByTestId("business-name")).toHaveTextContent("保留业务配置");
+  await expect.element(page.getByTestId("identities")).toHaveTextContent(
+    JSON.stringify({
+      read: { type: "user", accountId: "account-a" },
+      reply: { type: "user", accountId: "account-a" },
+    }),
+  );
   await page.getByRole("button", { name: "解析个人群" }).click();
   expect(state.resolveChats).not.toHaveBeenCalled();
   expect(state.resolveUsers).not.toHaveBeenCalled();
@@ -214,27 +230,270 @@ test("reader switch restores bot chat IDs and uses only personal chat directory"
     startTime: undefined,
     endTime: undefined,
   });
-  await page.getByRole("button", { name: "读取身份" }).click();
+  await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("机器人 · 结算机器人", { exact: true }).click();
+  await expect.element(page.getByTestId("identities")).toHaveTextContent(
+    JSON.stringify({
+      read: { type: "bot", botId: "bot-a" },
+      reply: { type: "bot", botId: "bot-a" },
+    }),
+  );
   await expect
     .element(page.getByRole("textbox", { name: "监听会话 ID（可选）" }))
     .toHaveValue("oc-group");
 });
-test("independent sender exposes explicit mapping and review controls", async () => {
+
+function SearchHarness() {
+  const [accountId, setAccountId] = useState("account-a");
+  const [chatId, setChatId] = useState("");
+  const [user, setUser] = useState<LarkSubstituteAudienceUserRule>({
+    id: "user-rule",
+    type: "user_open_id",
+    openId: "",
+    name: null,
+    email: null,
+  });
+  const directory = useLarkTaskDirectory({
+    serverId: "host",
+    supported: true,
+    identity: { type: "user", accountId },
+    directory: null,
+    resolveUsers: state.resolveUsers,
+    resolveChats: state.resolveChats,
+  });
+  const changeAccount = useCallback(() => {
+    setAccountId("account-b");
+    setChatId("");
+  }, []);
+  return (
+    <>
+      <button type="button" onClick={changeAccount}>
+        切换账号
+      </button>
+      <LarkChatDirectoryField
+        label="搜索群聊"
+        appId={accountId}
+        chatId={chatId}
+        chats={directory.directory?.chats ?? []}
+        resolveChats={directory.resolveChats}
+        onChange={setChatId}
+      />
+      <UserRuleRow
+        rule={user}
+        appId={accountId}
+        users={directory.directory?.users ?? []}
+        disabled={false}
+        groupOnly={false}
+        resolveUsers={directory.resolveUsers}
+        onChange={setUser}
+      />
+      <div data-testid="selected-chat">{chatId}</div>
+      <div data-testid="selected-user">{user.type === "user_open_id" ? user.openId : ""}</div>
+      <div data-testid="directory-users">
+        {directory.directory?.users.map((contact) => contact.displayName).join(",")}
+      </div>
+    </>
+  );
+}
+const searchResponse = (chats: object[]) => ({
+  requestId: "search",
+  accounts,
+  modes: [],
+  error: null,
+  chats,
+  chatQuery: { complete: true, missingTimeCount: 0 },
+});
+test("group search waits for personal directory and selects the group rather than a private chat", async () => {
+  let finish!: (value: unknown) => void;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) =>
+    action.op === "chats"
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : { requestId: "list", accounts, modes: [], error: null },
+  );
+  mount(<SearchHarness />);
+  expect(
+    state.client.manageLarkUserIdentity.mock.calls.filter(([a]) => a.op === "chats"),
+  ).toHaveLength(0);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("袁昌旺的");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.poll(() => !!finish).toBe(true);
+  expect(page.getByTestId("selected-chat").element().textContent).toBe("");
+  finish(
+    searchResponse([
+      { id: "555", name: "袁昌旺的私聊", type: "private", memberCount: 2 },
+      { id: "456", name: "袁昌旺的群", type: "group", memberCount: 4 },
+    ]),
+  );
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
+  expect(state.resolveChats).not.toHaveBeenCalled();
+});
+test("personal group search displays read failures and lets the user retry", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) =>
+    action.op === "chats"
+      ? { ...searchResponse([]), error: "个人账号已过期" }
+      : { accounts, modes: [], error: null },
+  );
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("测试");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByText("个人账号已过期", { exact: true })).toBeVisible();
+  state.client.manageLarkUserIdentity.mockImplementation(async () =>
+    searchResponse([{ id: "456", name: "测试群", type: "group", memberCount: 2 }]),
+  );
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
+});
+test("same-name groups require an explicit selection", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async () =>
+    searchResponse([
+      { id: "456", name: "测试群一", type: "group", memberCount: 2 },
+      { id: "789", name: "测试群二", type: "group", memberCount: 2 },
+    ]),
+  );
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("测试群");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByRole("button", { name: "选择匹配的群聊" })).toBeVisible();
+  expect(page.getByTestId("selected-chat").element().textContent).toBe("");
+  await page.getByRole("button", { name: "选择匹配的群聊" }).click();
+  await page.getByText("测试群二（789）", { exact: true }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("789");
+});
+test("group and user searches share one background directory query", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op !== "chats") return { accounts, modes: [], error: null };
+    if (!action.queryId)
+      return {
+        accounts,
+        modes: [],
+        error: null,
+        chatQuery: {
+          complete: false,
+          queryId: "background-query",
+          missingTimeCount: 0,
+          progress: { stage: "feed", pages: 1, discovered: 2, processed: 0, total: 2 },
+        },
+      };
+    return searchResponse([
+      { id: "456", name: "测试群", type: "group", memberCount: 2 },
+      { id: "555", name: "张同学", type: "private", memberCount: 2, counterpartId: "222" },
+    ]);
+  });
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("测试群");
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  const calls = state.client.manageLarkUserIdentity.mock.calls
+    .map(([action]) => action)
+    .filter((action) => action.op === "chats");
+  expect(calls.filter((action) => !action.queryId)).toHaveLength(1);
+  expect(calls.some((action) => action.queryId === "background-query")).toBe(true);
+});
+test("group ID search reuses the directory and reports no matching groups", async () => {
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("456");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("不存在");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByText("未找到当前身份可见的群聊：不存在")).toBeVisible();
+  expect(
+    state.client.manageLarkUserIdentity.mock.calls.filter(([a]) => a.op === "chats"),
+  ).toHaveLength(1);
+});
+test("switching accounts ignores late search results and loads the newly selected account", async () => {
+  let finish!: (value: unknown) => void;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op !== "chats") return { accounts, modes: [], error: null };
+    if (action.accountId === "account-a")
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return searchResponse([{ id: "789", name: "新账号测试群", type: "group", memberCount: 2 }]);
+  });
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("测试");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.poll(() => !!finish).toBe(true);
+  await page.getByRole("button", { name: "切换账号" }).click();
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("789");
+  finish(searchResponse([{ id: "456", name: "旧账号测试群", type: "group", memberCount: 2 }]));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("789");
+});
+test("personal user search uses the counterpart user ID rather than the private chat ID", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async () =>
+    searchResponse([
+      {
+        id: "555",
+        name: "袁昌旺",
+        type: "private",
+        memberCount: 2,
+        counterpartId: "222",
+        nameResolved: true,
+      },
+    ]),
+  );
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("袁昌旺");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  await expect.element(page.getByTestId("directory-users")).toHaveTextContent("袁昌旺");
+  expect(state.resolveUsers).not.toHaveBeenCalled();
+});
+test("numeric user search does not need a private conversation or a full directory scan", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => ({
+    accounts,
+    modes: [],
+    error: null,
+    ...(action.op === "users" ? { users: [{ id: "333", name: "李同学" }] } : {}),
+  }));
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("333");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("333");
+  expect(state.client.manageLarkUserIdentity).toHaveBeenCalledWith({
+    op: "users",
+    accountId: "account-a",
+    userIds: ["333"],
+  });
+  expect(state.client.manageLarkUserIdentity.mock.calls.some(([a]) => a.op === "chats")).toBe(
+    false,
+  );
+});
+test("user name search explains the limit when a private counterpart cannot be identified", async () => {
+  state.client.manageLarkUserIdentity.mockImplementation(async () =>
+    searchResponse([{ id: "555", name: "袁昌旺", type: "private", memberCount: 2 }]),
+  );
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("袁昌旺");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect
+    .element(
+      page.getByText(
+        "未找到已识别的联系人。姓名查询仅覆盖当前账号可识别的私聊联系人，也可输入数字用户 ID 查询。",
+      ),
+    )
+    .toBeVisible();
+  expect(page.getByTestId("selected-user").element().textContent).toBe("");
+});
+test("single identity keeps reply and review controls without cross-account mappings", async () => {
   mount(<IdentityHarness />);
-  await page.getByRole("button", { name: "回答身份" }).click();
+  await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
-  await expect.element(page.getByText("回答会话映射", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "添加映射" }).click();
-  await expect.element(page.getByRole("textbox", { name: "回答会话 ID 1" })).toBeVisible();
-  await page.getByRole("textbox", { name: "原会话 ID 1" }).fill("oc-first");
-  await page.getByRole("textbox", { name: "回答会话 ID 1" }).fill("111");
-  await page.getByRole("button", { name: "添加映射" }).click();
-  await page.getByRole("textbox", { name: "原会话 ID 2" }).fill("oc-second");
-  await page.getByRole("textbox", { name: "回答会话 ID 2" }).fill("222");
-  await page.getByRole("button", { name: "删除映射" }).first().click();
-  await expect.element(page.getByRole("textbox", { name: "原会话 ID 1" })).toHaveValue("oc-second");
-  await expect.element(page.getByRole("textbox", { name: "回答会话 ID 1" })).toHaveValue("222");
+  await expect.element(page.getByText("回答会话映射", { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "添加映射" })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: /^回答方式 \(/ }).click();
+  await page.getByText("引用回复", { exact: true }).click();
+  await expect
+    .element(page.getByRole("button", { name: /^回答方式 \(/ }))
+    .toHaveTextContent("引用回复");
   await page.getByRole("button", { name: "发送方式" }).click();
   await page.getByText("先审核后发送", { exact: true }).click();
   await expect
@@ -253,7 +512,7 @@ test("capable substitute editor keeps full business fields after choosing person
       onCancel={noop}
     />,
   );
-  await page.getByRole("button", { name: "读取身份" }).click();
+  await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
   await expect.element(page.getByText("定时扫描新增私聊消息", { exact: true })).toBeVisible();
   await expect.element(page.getByText("群聊获取后文消息数", { exact: true })).toBeVisible();
@@ -272,12 +531,14 @@ test("personal group processor retains AI and Bash modes plus scan and retention
       onSaved={noop}
     />,
   );
-  await page.getByRole("button", { name: "读取身份" }).click();
+  await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
   await expect.element(page.getByText("定时扫描", { exact: true })).toBeVisible();
   await expect.element(page.getByText("前文消息数量", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "处理类型" }).click();
-  await page.getByText("Bash处理", { exact: true }).click();
+  const processingType = page.getByRole("button", { name: /^处理类型 \(/ });
+  processingType.element().scrollIntoView({ block: "center" });
+  await processingType.click();
+  await page.getByRole("button", { name: "Bash处理", exact: true }).click();
   await expect.element(page.getByText("Bash 脚本", { exact: true })).toBeVisible();
 });
 test("review submits the pinned task with edited body", async () => {

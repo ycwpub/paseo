@@ -65,6 +65,7 @@ export interface LarkProtocolLookup {
 
 export interface LarkAvailableChat extends LarkChatInfo {
   updateTime: number;
+  counterpartId?: string;
 }
 export interface LarkChatRange {
   startTime?: string;
@@ -143,6 +144,7 @@ export interface LarkProtocolClientLike {
   }): Promise<{ messageId: string; threadId?: string }>;
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
   lookup?(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup>;
+  resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
   listChats?(
     range?: LarkChatRange,
@@ -484,6 +486,14 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     return messages;
   }
 
+  async resolveUsers(userIds: string[]): Promise<LarkChatterInfo[]> {
+    const payload = await this.gatewayRequest(
+      CMD_PULL_CHATTERS,
+      encodePullChattersRequest(userIds),
+    );
+    return decodeChattersResponse(payload).filter((user) => userIds.includes(user.id));
+  }
+
   async lookup(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup> {
     const [chats, chatters] = await Promise.all([
       chatIds.length
@@ -657,6 +667,9 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       onProgress: (processed, total) => report("names", processed, total),
     });
     options.signal?.throwIfAborted();
+    for (const chat of result) {
+      if (chat.type === 1) chat.counterpartId = this.privateNames.counterpartId(chat.id);
+    }
     report("complete", result.length, result.length);
     return result;
   }

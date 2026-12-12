@@ -30,6 +30,17 @@ const message = (id: string, chatId = "10", fromId = "2"): LarkIncomingMessage =
   threadId: "",
   raw: {},
 });
+it("queries users through the selected personal connection and refuses unavailable accounts", async () => {
+  const s = await setup();
+  s.client.resolveUsers = vi.fn(async () => [
+    { id: "2", name: "张同学" },
+    { id: "3", name: "另一用户" },
+  ]);
+  expect(await s.runtime.users(s.account.id, ["2", "2"])).toEqual([{ id: "2", name: "张同学" }]);
+  expect(s.client.resolveUsers).toHaveBeenCalledWith(["2"]);
+  await expect(s.runtime.users("other-account", ["2"])).rejects.toThrow("请先登录");
+  expect(s.sendText).not.toHaveBeenCalled();
+});
 it("persists edited drafts and hides deleted tasks without readmitting their source", async () => {
   const s = await setup();
   await s.receive(message("711"));
@@ -278,6 +289,80 @@ it("admits a robot card body once across realtime and backfill and persists its 
   const reopened = new LarkUserStore(s.home);
   await reopened.initialize();
   expect(reopened.task(task.id)?.message.content).toBe("/ai 你好");
+});
+
+it("uses chatter BOT identity for a USER-typed personal message and persists it for replay", async () => {
+  const s = await setup();
+  await s.store.saveMode(
+    {
+      ...s.mode,
+      audienceAllowTree: {
+        id: "bots",
+        type: "leaf",
+        scope: "conversation",
+        rule: { id: "bot", type: "bot" },
+      },
+    },
+    s.mode.id,
+  );
+  s.client.lookup = async () => ({
+    chats: new Map(),
+    chatters: new Map([
+      ["2", { id: "2", name: "袁昌旺的paseo_mac", type: 2, avatarUrl: "", email: "" }],
+    ]),
+  });
+  await s.receive({ ...message("22"), raw: { fromType: 1, type: 4 } });
+  await s.runtime.drain();
+  expect(s.run).toHaveBeenCalledTimes(1);
+  const task = s.store.tasks()[0]!;
+  expect(task.status).toBe("review");
+  expect(personalEvent(task).senderType).toBe("app");
+  const reopened = new LarkUserStore(s.home);
+  await reopened.initialize();
+  expect(personalEvent(reopened.task(task.id)!).senderType).toBe("app");
+  expect(s.sendText).not.toHaveBeenCalled();
+});
+
+it.each([1, undefined])(
+  "rejects a same-name human or unavailable sender type %s under a bot whitelist",
+  async (type) => {
+    const s = await setup();
+    await s.store.saveMode(
+      {
+        ...s.mode,
+        audienceAllowTree: {
+          id: "bots",
+          type: "leaf",
+          scope: "conversation",
+          rule: { id: "bot", type: "bot" },
+        },
+      },
+      s.mode.id,
+    );
+    s.client.lookup = async () => ({
+      chats: new Map(),
+      chatters: new Map([
+        ["2", { id: "2", name: "袁昌旺的paseo_mac", type, avatarUrl: "", email: "" }],
+      ]),
+    });
+    await s.receive({ ...message("23"), raw: { fromType: 1 } });
+    await s.runtime.drain();
+    expect(s.store.tasks()[0]?.status).toBe("skipped");
+    expect(s.run).not.toHaveBeenCalled();
+    expect(s.sendText).not.toHaveBeenCalled();
+  },
+);
+
+it("does not run or send when sender lookup fails", async () => {
+  const s = await setup();
+  s.client.lookup = async () => {
+    throw new Error("lookup unavailable");
+  };
+  await s.receive({ ...message("24"), raw: { fromType: 1 } });
+  await s.runtime.drain();
+  expect(s.store.tasks()[0]?.status).toBe("failed");
+  expect(s.run).not.toHaveBeenCalled();
+  expect(s.sendText).not.toHaveBeenCalled();
 });
 
 it("keeps self, sent echoes, non-prefix and empty card messages out of the task queue", async () => {

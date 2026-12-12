@@ -63,6 +63,16 @@ const message = (position: number): LarkIncomingMessage => ({
   createTime: 1000 + position,
   raw: { card: "enriched" },
 });
+it.each([
+  [{ fromType: 1, senderChatterType: 2 }, "app"],
+  [{ fromType: 2, senderChatterType: 1 }, "user"],
+  [{ fromType: 2 }, "app"],
+  [{ fromType: 1 }, "user"],
+  [{ fromType: 1, senderChatterType: 0 }, "user"],
+  [{}, "user"],
+])("uses verified sender identity and preserves the fallback for %j", (raw, senderType) => {
+  expect(personalTaskEvent({ ...message(3), raw }).senderType).toBe(senderType);
+});
 it("normalizes enriched cards, mentions and source topic without open-id conversion", () => {
   const event = personalTaskEvent(message(3), "chat", "sender");
   expect(event).toMatchObject({

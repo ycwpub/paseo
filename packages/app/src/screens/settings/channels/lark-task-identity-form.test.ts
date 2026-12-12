@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildTaskIdentityInput,
-  switchTaskReadIdentity,
+  switchTaskIdentity,
+  taskIdentityFormFields,
   taskFormIdentities,
 } from "./lark-task-identity-form";
 import type { LarkRuleTree } from "@getpaseo/protocol/messages";
@@ -18,6 +19,12 @@ describe("task identity form", () => {
   it("defaults to the existing bot for both authorities", () => {
     expect(taskFormIdentities({ botId: "bot-a" })).toEqual({ read: bot, reply: bot });
   });
+  it("uses the legacy reader when only a separate reply identity was stored", () => {
+    expect(buildTaskIdentityInput({ botId: "bot-a", replyIdentity: user })).toMatchObject({
+      readIdentity: bot,
+      replyIdentity: bot,
+    });
+  });
   it("restores each reader's rules without losing business settings", () => {
     const original = {
       botId: "bot-a",
@@ -26,7 +33,7 @@ describe("task identity form", () => {
       readIdentity: bot,
       listenChats: ["oc-old"],
     };
-    const switched = switchTaskReadIdentity(original, user);
+    const switched = switchTaskIdentity(original, user);
     expect(switched).toMatchObject({
       readIdentity: user,
       replyIdentity: user,
@@ -34,18 +41,18 @@ describe("task identity form", () => {
       provider: "codex",
       listenChats: [],
     });
-    expect(switchTaskReadIdentity(switched, bot)).toMatchObject({
+    expect(switchTaskIdentity(switched, bot)).toMatchObject({
       audienceAllowTree: tree,
       listenChats: ["oc-old"],
     });
   });
-  it("preserves an independently selected sender when the reader changes", () => {
+  it("switches both identities even when a legacy sender differs", () => {
     expect(
-      switchTaskReadIdentity(
+      switchTaskIdentity(
         { botId: "bot-a", readIdentity: bot, replyIdentity: { type: "bot", botId: "bot-b" } },
         user,
       ).replyIdentity,
-    ).toEqual({ type: "bot", botId: "bot-b" });
+    ).toEqual(user);
   });
   it("preserves effective legacy lists on a reader round trip", () => {
     const original = {
@@ -60,7 +67,7 @@ describe("task identity form", () => {
         },
       ],
     };
-    const restored = switchTaskReadIdentity(switchTaskReadIdentity(original, user), bot);
+    const restored = switchTaskIdentity(switchTaskIdentity(original, user), bot);
     expect(JSON.stringify(restored.audienceAllowTree)).toContain("oc-old");
   });
   it("does not restore a mapping pinned to another sender", () => {
@@ -71,8 +78,8 @@ describe("task identity form", () => {
       replyIdentity: otherBot,
       replyChatBindings: [{ sourceChatId: "oc-old", destinationChatId: "oc-other" }],
     };
-    const away = switchTaskReadIdentity(original, user);
-    const restored = switchTaskReadIdentity({ ...away, replyIdentity: bot }, bot);
+    const away = switchTaskIdentity(original, user);
+    const restored = switchTaskIdentity(away, bot);
     expect(restored.replyChatBindings).toEqual([]);
     expect(() => buildTaskIdentityInput(restored)).not.toThrow();
   });
@@ -84,26 +91,64 @@ describe("task identity form", () => {
       buildTaskIdentityInput({ botId: "", readIdentity: user, answerEvaluationEnabled: true }),
     ).toThrow("CardKit");
   });
-  it("requires valid explicit cross-account destination mapping", () => {
-    expect(() =>
-      buildTaskIdentityInput({ botId: "bot-a", readIdentity: bot, replyIdentity: user }),
-    ).toThrow("映射");
-    expect(() =>
-      buildTaskIdentityInput({
-        botId: "bot-a",
-        readIdentity: bot,
-        replyIdentity: user,
-        replyChatBindings: [{ sourceChatId: "oc-a", destinationChatId: "oc-b" }],
-      }),
-    ).toThrow("数字 ID");
+  it("aligns legacy identities on open and save and drops cross-account mappings", () => {
+    const legacy = {
+      botId: "bot-a",
+      readIdentity: bot,
+      replyIdentity: user,
+      replyChatBindings: [{ sourceChatId: "oc-a", destinationChatId: "123" }],
+    };
+    expect(taskIdentityFormFields(legacy)).toMatchObject({
+      readIdentity: bot,
+      replyIdentity: bot,
+      replyChatBindings: [],
+    });
+    expect(buildTaskIdentityInput(legacy)).toMatchObject({
+      readIdentity: bot,
+      replyIdentity: bot,
+      replyChatBindings: [],
+    });
+    expect(switchTaskIdentity(legacy, bot)).toMatchObject({
+      readIdentity: bot,
+      replyIdentity: bot,
+      replyChatBindings: [],
+    });
+  });
+  it("preserves valid same-account mappings and filters cached cross-account mappings", () => {
+    const valid = { sourceChatId: "oc-a", destinationChatId: "oc-b" };
+    const stale = { ...valid, replyIdentity: user };
+    const normalized = taskIdentityFormFields({
+      readIdentity: bot,
+      replyIdentity: bot,
+      replyChatBindings: [valid, stale],
+      identityBindings: [{ identity: bot, replyChatBindings: [valid, stale] }],
+    });
+    expect(normalized.replyChatBindings).toEqual([
+      { ...valid, readIdentity: bot, replyIdentity: bot },
+    ]);
+    expect(normalized.identityBindings?.[0].replyChatBindings).toEqual(
+      normalized.replyChatBindings,
+    );
     expect(
       buildTaskIdentityInput({
         botId: "bot-a",
         readIdentity: bot,
-        replyIdentity: user,
-        replyChatBindings: [{ sourceChatId: "oc-a", destinationChatId: "123" }],
+        replyIdentity: bot,
+        replyChatBindings: [valid],
       }).replyIdentity,
-    ).toEqual(user);
+    ).toEqual(bot);
+  });
+  it("does not mutate the original mixed configuration while aligning it", () => {
+    const original = {
+      botId: "bot-a",
+      readIdentity: bot,
+      replyIdentity: user,
+      replyChatBindings: [{ sourceChatId: "oc-a", destinationChatId: "123" }],
+    };
+    const snapshot = JSON.stringify(original);
+    buildTaskIdentityInput(original);
+    switchTaskIdentity(original, user);
+    expect(JSON.stringify(original)).toBe(snapshot);
   });
   it("accepts empty prefix and preserves legacy input on old hosts", () => {
     expect(

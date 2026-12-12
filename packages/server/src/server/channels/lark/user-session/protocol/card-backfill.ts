@@ -49,6 +49,7 @@ export class LarkCardBackfill {
         const body = resourceBody(content);
         if (body === undefined) this.gap();
         message.content = body.text;
+        message.raw.content = JSON.stringify({ ...JSON.parse(content), text: body.text });
         message.raw.cardStreaming = body.streaming;
       }
     }

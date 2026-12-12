@@ -78,6 +78,12 @@ it("loads native schema 2 card body, excludes summary/header/actions and preserv
   );
   await backfill.enrich([message]);
   expect(message.content).toBe("/ai 1+1");
+  const decodedContent = JSON.parse(String(message.raw.content));
+  expect(decodedContent.text).toBe("/ai 1+1");
+  expect(decodedContent.newBody.property.elements[0].property.value).toEqual({
+    content: "/ai false action",
+  });
+  expect(decodedContent.header.title.content).toBe("/ai false title");
   failed = true;
   await expect(backfill.enrich([message])).rejects.toMatchObject({ code: "LARK_BACKFILL_GAP" });
 });

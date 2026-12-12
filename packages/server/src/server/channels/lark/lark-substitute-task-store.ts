@@ -17,6 +17,7 @@ import {
   type LarkTaskReviewContext,
 } from "./lark-task-review-context.js";
 import type { LarkTaskIdentityDelivery } from "@getpaseo/protocol/channel/lark/task-identity";
+import { preconvertPersonalMessageContent } from "./user-session/protocol/proto.js";
 
 const LARK_SUBSTITUTE_TASK_STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -752,7 +753,11 @@ export class LarkSubstituteTaskStore {
         JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
       const now = new Date().toISOString();
-      const tasks = parsed.tasks.map((task) => {
+      const tasks = parsed.tasks.map((saved) => {
+        const rawMessage = saved.rawMessage
+          ? preconvertPersonalMessageContent(saved.rawMessage, saved.content)
+          : saved.rawMessage;
+        const task = rawMessage === saved.rawMessage ? saved : { ...saved, rawMessage };
         if (task.status === "sending")
           return StoredTaskSchema.parse({
             ...task,

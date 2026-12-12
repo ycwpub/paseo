@@ -9,6 +9,53 @@ describe("personal session private storage", () => {
   afterEach(async () => {
     await Promise.all(homes.splice(0).map((home) => rm(home, { recursive: true, force: true })));
   });
+  it("converts old personal task content and preserves its draft and delivery ledger", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "paseo-personal-content-"));
+    homes.push(home);
+    const store = new LarkUserStore(home);
+    await store.initialize();
+    const task = {
+      id: "task",
+      identityType: "user" as const,
+      accountId: "account",
+      userId: "42",
+      accountVersion: 1,
+      modeId: "mode",
+      modeRevision: 1,
+      source: "realtime" as const,
+      message: {
+        messageId: "123",
+        chatId: "456",
+        senderId: "789",
+        chatType: "group" as const,
+        content: "1+1",
+        chatName: "群",
+        senderName: "用户",
+        createTime: 1,
+        position: 1,
+        rootId: "",
+        threadId: "",
+        raw: { type: 4, content: "CgMxKzE=" },
+      },
+      status: "sent" as const,
+      draft: "2",
+      agentId: "agent",
+      error: null,
+      delivery: { requestId: "request", body: "2", messageId: "111" },
+      createdAt: "now",
+      updatedAt: "now",
+    };
+    await store.admit(task);
+    const reopened = new LarkUserStore(home);
+    await reopened.initialize();
+    const converted = reopened.task(task.id)!;
+    expect(JSON.parse(String(converted.message.raw.content))).toEqual({ text: "1+1" });
+    expect({ ...converted, message: task.message }).toEqual(task);
+    expect(JSON.parse(await readFile(store.filePath, "utf8")).tasks[0].message.raw.content).toBe(
+      converted.message.raw.content,
+    );
+  });
+
   it("atomically persists credentials with private permissions and excludes them from public reads", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "paseo-personal-store-"));
     homes.push(home);

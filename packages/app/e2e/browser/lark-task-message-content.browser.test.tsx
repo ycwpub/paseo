@@ -46,6 +46,37 @@ const longMessage = [
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
+const decodedPersonalBody = {
+  text: "1+1",
+  richText: {
+    elements: {
+      dictionary: {
+        p: { tag: 1, property: { content: "1+1" } },
+      },
+    },
+  },
+};
+const decodedPersonalMessage = {
+  id: "7718419900011678662",
+  type: 14,
+  content: JSON.stringify(decodedPersonalBody),
+};
+test("displays preconverted personal content in both content and original message views", async () => {
+  mountContent(
+    <div data-testid="lark-preconverted-message-preview">
+      <LarkTaskMessageContent content="1+1" rawMessage={decodedPersonalMessage} />
+    </div>,
+  );
+  expect(messageText().textContent).toBe(JSON.stringify(decodedPersonalBody, null, 2));
+  await page.getByRole("button", { name: "查看原始消息", exact: true }).click();
+  const raw = page.getByTestId("lark-task-message-json").element();
+  expect(JSON.parse(raw.textContent!).content).toBe(JSON.stringify(decodedPersonalBody));
+  expect(page.getByTestId("lark-task-message-normalized-text").element().textContent).toBe("1+1");
+  await page
+    .getByTestId("lark-preconverted-message-preview")
+    .screenshot({ path: "/private/tmp/paseo-lark-content-predecode-browser.png" });
+});
+
 function mountContent(children: React.ReactNode, width = 360) {
   container = document.createElement("div");
   container.style.width = `${width}px`;

@@ -2,6 +2,22 @@ import { describe, expect, test } from "vitest";
 import { formatLarkTaskMessageBody } from "./lark-task-message-body";
 
 describe("formatLarkTaskMessageBody", () => {
+  test("displays preconverted personal JSON including structured fields", () => {
+    const body = {
+      text: "1+1",
+      richText: {
+        elementIds: ["p"],
+        elements: {
+          dictionary: {
+            p: { tag: 1, property: { content: "1+1" } },
+          },
+        },
+      },
+    };
+    const raw = { type: 14, content: JSON.stringify(body) };
+    expect(formatLarkTaskMessageBody("1+1", raw)).toBe(JSON.stringify(body, null, 2));
+  });
+
   test.each([4, 2, 14, 5])(
     "shows decoded personal message content for protocol type %s instead of encoded bytes",
     (type) => {

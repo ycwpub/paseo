@@ -1,7 +1,38 @@
 import { describe, expect, test } from "vitest";
 import { evaluateLarkPythonMessagePredicate as evaluate } from "./lark-python-message-predicate.js";
+import { decodeMessage } from "./user-session/protocol/proto.js";
+import { personalTaskEvent } from "./lark-task-identity-adapter.js";
+import { resolveLarkMessageRuleInput } from "@getpaseo/protocol/channel/lark/message-rule-input";
+import { buildLarkPromptVariables, renderLarkPromptTemplate } from "./lark-prompt-variables.js";
 
 describe("evaluateLarkPythonMessagePredicate", () => {
+  test("uses preconverted personal content in field rules and real Python execution", async () => {
+    const message = decodeMessage({ type: 4, content: Buffer.from("0a03312b31", "hex") }, false);
+    const event = personalTaskEvent(message);
+    const value = resolveLarkMessageRuleInput({
+      input: { type: "raw_message", path: "message_content.text" },
+      text: event.text,
+      rawMessage: event.rawMessage,
+    });
+    expect(value).toBe("1+1");
+    const variables = await buildLarkPromptVariables({
+      event,
+      supplementalEvents: [],
+      name: "替身",
+      projectVariables: {},
+    });
+    const prompt = renderLarkPromptTemplate("{{message}}", variables);
+    expect(JSON.parse(JSON.parse(prompt).content)).toEqual({ text: "1+1" });
+    expect(variables.message_text).toBe("1+1");
+    expect(
+      await evaluate("result = message_content['text'] == message_text == value == '1+1'", value!, {
+        message: event.rawMessage,
+        messageText: event.text,
+        throwOnError: true,
+      }),
+    ).toBe(true);
+  });
+
   test("provides raw message, parsed content, and exact text without replacing selected value", async () => {
     const message = {
       message_id: "om_card",

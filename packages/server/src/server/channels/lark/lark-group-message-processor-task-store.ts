@@ -14,6 +14,7 @@ import {
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 import type { LarkBashResult } from "./lark-group-processor-bash.js";
 import type { LarkTaskIdentityDelivery } from "@getpaseo/protocol/channel/lark/task-identity";
+import { preconvertPersonalMessageContent } from "./user-session/protocol/proto.js";
 
 const STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -496,7 +497,11 @@ export class LarkGroupMessageProcessorTaskStore {
         JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
       const now = new Date().toISOString();
-      const tasks = parsed.tasks.map((task) => {
+      const tasks = parsed.tasks.map((saved) => {
+        const rawMessage = saved.rawMessage
+          ? preconvertPersonalMessageContent(saved.rawMessage, saved.content)
+          : saved.rawMessage;
+        const task = rawMessage === saved.rawMessage ? saved : { ...saved, rawMessage };
         if (task.identityDelivery?.status === "sending") {
           return LarkGroupMessageProcessorTaskSchema.parse({
             ...task,

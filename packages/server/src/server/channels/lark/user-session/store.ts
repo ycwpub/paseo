@@ -14,6 +14,7 @@ import {
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../../private-files.js";
 import type { LarkAvatarAccount, LarkUserCredentials } from "./types.js";
 import { LarkUserError } from "./errors.js";
+import { preconvertPersonalMessageContent } from "./protocol/proto.js";
 
 const CredentialsSchema = z.object({
   region: z.enum(["feishu", "lark"]),
@@ -77,6 +78,10 @@ export class LarkUserStore {
         for (const account of state.accounts)
           if (state.credentials[account.id]) account.state = "idle";
         for (const task of state.tasks) {
+          task.message.raw = preconvertPersonalMessageContent(
+            task.message.raw,
+            task.message.content,
+          );
           if (task.status === "sending") {
             task.status = "unknown";
             task.error = "发送期间服务退出，请在飞书核对结果；不会自动重发。";

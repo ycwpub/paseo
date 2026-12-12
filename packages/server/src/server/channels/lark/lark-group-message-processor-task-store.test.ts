@@ -37,6 +37,23 @@ afterEach(() => {
 });
 
 describe("LarkGroupMessageProcessorTaskStore raw message", () => {
+  it("converts personal source content in retained group tasks without changing their state", async () => {
+    const { home, store } = await setup();
+    const task = await store.enqueue(
+      { ...input, content: "1+1", rawMessage: { type: 4, content: "CgMxKzE=" } },
+      now,
+    );
+    await store.markCompleted(task.id, "completed", now);
+    const before = store.get(task.id)!;
+    const after = (await LarkGroupMessageProcessorTaskStore.open(home)).get(task.id)!;
+    expect(JSON.parse(String(after.rawMessage?.content))).toEqual({ text: "1+1" });
+    expect({ ...after, rawMessage: before.rawMessage }).toEqual(before);
+    const saved = JSON.parse(
+      readFileSync(path.join(home, "channels/lark-group-processor-tasks.json"), "utf8"),
+    );
+    expect(saved.tasks[0].rawMessage.content).toBe(after.rawMessage?.content);
+  });
+
   it("reads detached Agent metadata without serializing messages and follows persisted lifecycle changes", async () => {
     const { home, store } = await setup();
     const first = await store.enqueue({ ...input, rawMessage }, now);

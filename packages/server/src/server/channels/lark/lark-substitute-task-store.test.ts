@@ -23,6 +23,26 @@ const input = {
 };
 
 describe("LarkSubstituteTaskStore", () => {
+  it("preconverts retained personal content on load without requeueing or changing delivery", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "paseo-content-conversion-"));
+    const store = await LarkSubstituteTaskStore.open(home);
+    const task = await store.enqueue(
+      { ...input, content: "1+1", rawMessage: { type: 4, content: "CgMxKzE=", id: "source" } },
+      "2026-09-07T06:00:00.000Z",
+    );
+    await store.markCompleted(task.id, "completed", "2026-09-07T06:01:00.000Z");
+    const before = store.get(task.id)!;
+    const reopened = await LarkSubstituteTaskStore.open(home);
+    const converted = reopened.get(task.id)!;
+    expect(JSON.parse(String(converted.rawMessage?.content))).toEqual({ text: "1+1" });
+    expect({ ...converted, rawMessage: before.rawMessage }).toEqual(before);
+    const saved = JSON.parse(
+      readFileSync(path.join(home, "channels/lark-substitute-tasks.json"), "utf8"),
+    );
+    expect(saved.tasks[0].rawMessage.content).toBe(converted.rawMessage?.content);
+    expect((await LarkSubstituteTaskStore.open(home)).get(task.id)).toEqual(converted);
+  });
+
   it("reads detached Agent metadata without serializing messages and follows persisted lifecycle changes", async () => {
     const home = mkdtempSync(path.join(os.tmpdir(), "paseo-sub-metadata-"));
     const store = await LarkSubstituteTaskStore.open(home);

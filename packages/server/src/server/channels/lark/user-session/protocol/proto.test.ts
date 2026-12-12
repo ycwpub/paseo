@@ -10,6 +10,8 @@ import {
   decodeChatsResponse,
   decodeChattersResponse,
   decodeMessageContent,
+  decodeMessage,
+  preconvertPersonalMessageContent,
   decodePacket,
   decodePushMessages,
   decodePutFileResponse,
@@ -45,6 +47,69 @@ const encode = (name: string, value: Record<string, unknown>): Buffer =>
   );
 
 describe("Lark protocol protobuf", () => {
+  it("converts retained content idempotently and preserves an enriched or edited body", () => {
+    const raw = { type: 4, content: "CgMxKzE=", cid: "request" };
+    const converted = preconvertPersonalMessageContent(raw, "edited body");
+    expect(JSON.parse(String(converted.content))).toEqual({ text: "edited body" });
+    expect(preconvertPersonalMessageContent(converted, "edited body")).toBe(converted);
+    expect(raw.content).toBe("CgMxKzE=");
+    expect(preconvertPersonalMessageContent({ type: "text", content: "CgMxKzE=" }, "text")).toEqual(
+      { type: "text", content: "CgMxKzE=" },
+    );
+    expect(
+      JSON.parse(
+        String(
+          preconvertPersonalMessageContent({ type: 4, content: "not base64!" }, "text").content,
+        ),
+      ),
+    ).toEqual({ text: "text", decodeError: "消息解析失败" });
+  });
+
+  it.each([4, 2, 14])("preconverts type %s content before task processing", (type) => {
+    const property = encode("entities.RichTextElement.TextProperty", { content: "1+1 中文😀" });
+    const richText = {
+      elementIds: ["text"],
+      elements: {
+        dictionary: {
+          text: { tag: 1, property },
+        },
+      },
+    };
+    const contentTypes: Record<number, string> = {
+      4: "TextContent",
+      2: "PostContent",
+      14: "CardContent",
+    };
+    const bytes = encode(`messages.${contentTypes[type]}`, { richText });
+    const message = decodeMessage({ id: "message", type, content: bytes }, false);
+    const body = JSON.parse(String(message.raw.content));
+    expect(message.content).toBe("1+1 中文😀");
+    expect(body.text).toBe(message.content);
+    expect(body.richText.elements.dictionary.text.property).toEqual({ content: message.content });
+    expect(body.richText.elementIds).toEqual(["text"]);
+    expect(message.raw.content).not.toBe(bytes.toString("base64"));
+  });
+
+  it("preserves a JSON card's actions while deriving text only from its visible body", () => {
+    const card = {
+      elements: [
+        { tag: "markdown", content: "1+1" },
+        { tag: "button", value: { result_id: 123 } },
+      ],
+      header: { title: { content: "title" } },
+    };
+    const message = decodeMessage({ type: 14, content: Buffer.from(JSON.stringify(card)) }, false);
+    expect(JSON.parse(String(message.raw.content))).toEqual({ ...card, text: "1+1" });
+  });
+
+  it("does not leave malformed personal content as an encoded rule input", () => {
+    const message = decodeMessage({ type: 14, content: Buffer.from([255]) }, false);
+    expect(JSON.parse(String(message.raw.content))).toMatchObject({
+      text: "",
+      decodeError: "消息解析失败",
+    });
+  });
+
   it("retains the authoritative chatter type from field 9 of a gateway response", () => {
     // Independent wire fixture: map entry 123 -> Chatter { id: 123, type: BOT (2) }.
     // Field numbers and enum values verified against Lark's pb_server.desc.

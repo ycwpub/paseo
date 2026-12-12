@@ -460,6 +460,8 @@ export const decodeMessage = (
   atMe: boolean,
 ): LarkIncomingMessage => {
   const messageType = Number(message.type ?? 0);
+  const contentBytes = asBuffer(message.content);
+  const content = decodeMessageContent(messageType, contentBytes);
   const atUserIds = [
     ...((message.atOutChatterIds as string[] | undefined) ?? []),
     ...((message.atUserIdList as string[] | undefined) ?? []),
@@ -471,7 +473,7 @@ export const decodeMessage = (
     chatId: String(message.chatId ?? message.channelId ?? ""),
     chatType: Number(message.chatType ?? 0),
     createTime: Number(message.createTime ?? 0),
-    content: decodeMessageContent(messageType, asBuffer(message.content)),
+    content,
     rootId: String(message.rootId ?? ""),
     parentId: String(message.parentId ?? ""),
     threadId: String(message.threadId ?? ""),
@@ -487,7 +489,7 @@ export const decodeMessage = (
       id: message.id,
       type: message.type,
       status: message.status,
-      content: asBuffer(message.content).toString("base64"),
+      content: decodePersonalMessagePayload(messageType, contentBytes, content),
       fromId: message.fromId,
       fromType: message.fromType,
       chatId: message.chatId,
@@ -498,7 +500,7 @@ export const decodeMessage = (
       threadId: message.threadId,
       position: message.position,
       threadPosition: message.threadPosition,
-      ...(messageType === 14 ? { cardId: decodeCardResourceId(asBuffer(message.content)) } : {}),
+      ...(messageType === 14 ? { cardId: decodeCardResourceId(contentBytes) } : {}),
       createTime: message.createTime,
       cid: message.cid,
     },
@@ -1214,5 +1216,83 @@ export const decodeMessageContent = (messageType: number, content: Buffer): stri
   }
   return `[消息类型 ${messageType}]`;
 };
+
+/** Convert the wire body once, before it becomes message_content or Agent data. */
+export function decodePersonalMessagePayload(
+  messageType: number,
+  bytes: Buffer,
+  text = decodeMessageContent(messageType, bytes),
+): string {
+  try {
+    if (bytes.length > 256 * 1024) throw new Error("oversized content");
+    if (!bytes.length) return JSON.stringify({ text });
+    const json = bytes.toString("utf8").trim();
+    let body: Record<string, unknown>;
+    if (json.startsWith("{")) {
+      body = JSON.parse(json);
+    } else {
+      const contentTypes: Record<number, string> = {
+        4: "TextContent",
+        2: "PostContent",
+        14: "CardContent",
+      };
+      const contentType = contentTypes[messageType];
+      body = contentType ? decodeObject(`messages.${contentType}`, bytes) : {};
+      decodeRichTextProperties(body.richText as Record<string, unknown> | undefined);
+    }
+    return JSON.stringify({ ...body, text });
+  } catch {
+    return JSON.stringify({ text, decodeError: "消息解析失败" });
+  }
+}
+
+function decodeRichTextProperties(rich: Record<string, unknown> | undefined): void {
+  const elements = rich?.elements as
+    | { dictionary?: Record<string, Record<string, unknown>> }
+    | undefined;
+  const schemas: Record<number, string> = {
+    [TAG.TEXT]: "TextProperty",
+    [TAG.P]: "TextProperty",
+    [TAG.AT]: "AtProperty",
+    [TAG.A]: "AnchorProperty",
+    [TAG.LINK]: "AnchorProperty",
+    [TAG.CODE]: "CodeBlockProperty",
+    [TAG.CODE_BLOCK]: "CodeBlockProperty",
+  };
+  for (const element of Object.values(elements?.dictionary ?? {})) {
+    const bytes = asBuffer(element.property);
+    const propertyType = schemas[Number(element.tag)];
+    try {
+      if (!bytes.length) element.property = {};
+      else if (propertyType)
+        element.property = decodeObject(`entities.RichTextElement.${propertyType}`, bytes);
+      else element.property = { encoding: "base64", data: bytes.toString("base64") };
+    } catch {
+      element.property = { decodeError: "属性解析失败" };
+    }
+  }
+}
+
+// COMPAT(lark-personal-content): added in v0.19.2, remove after 2027-06-13.
+// Retained tasks used to save the protobuf body as Base64. Their text may have
+// been enriched or edited, so preserve it while converting the source structure.
+export function preconvertPersonalMessageContent(
+  raw: Record<string, unknown>,
+  text: string,
+): Record<string, unknown> {
+  if (typeof raw.type !== "number" || typeof raw.content !== "string") return raw;
+  try {
+    JSON.parse(raw.content);
+    return raw;
+  } catch {
+    const encoded = raw.content;
+    const bytes = Buffer.from(encoded, "base64");
+    const valid = bytes.toString("base64").replace(/=+$/u, "") === encoded.replace(/=+$/u, "");
+    const content = valid
+      ? decodePersonalMessagePayload(raw.type, bytes, text)
+      : JSON.stringify({ text, decodeError: "消息解析失败" });
+    return { ...raw, content };
+  }
+}
 
 export const requestId = (): string => generateRequestId();

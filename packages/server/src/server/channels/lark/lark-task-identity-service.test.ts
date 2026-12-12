@@ -353,9 +353,15 @@ it("keeps same-bot automatic substitute replies on the existing transport after 
   );
 });
 
-it.each([undefined, "direct", "quote", "thread"] as const)(
-  "preserves explicit bot reply mode %s",
-  async (replyMode) => {
+it.each(
+  ([undefined, "direct", "quote", "thread"] as const).flatMap((replyMode) => [
+    { replyMode, threadId: null, rootId: "om_quote" },
+    { replyMode, threadId: "omt_topic", rootId: "om_topic" },
+    { replyMode, threadId: "omt_topic", rootId: null },
+  ]),
+)(
+  "preserves bot reply mode $replyMode for thread $threadId and root $rootId",
+  async ({ replyMode, threadId, rootId }) => {
     const home = await mkdtemp(path.join(os.tmpdir(), "identity-bot-"));
     try {
       const tasks = await LarkSubstituteTaskStore.open(home);
@@ -382,7 +388,7 @@ it.each([undefined, "direct", "quote", "thread"] as const)(
           chatId: "oc_chat",
           chatName: null,
           messageId: "om_source",
-          rawMessage: { rootId: "om_topic", threadId: "omt_topic" },
+          rawMessage: { rootId, threadId },
           senderOpenId: "ou_peer",
           senderName: null,
           content: "question",
@@ -404,14 +410,14 @@ it.each([undefined, "direct", "quote", "thread"] as const)(
         },
       );
       await service.deliverIdentityTask("substitute", task.id, "answer");
-      expect(sendMessage.mock.calls[0]![1]).toMatchObject({
-        chatId: "oc_chat",
-        ...(replyMode === "direct"
-          ? {}
-          : { replyMessageId: "om_topic", replyInThread: replyMode !== "quote" }),
-      });
-      if (replyMode === "direct")
+      expect(sendMessage.mock.calls[0]![1]).toMatchObject({ chatId: "oc_chat" });
+      if (replyMode === "direct" && !threadId)
         expect(sendMessage.mock.calls[0]![1]).not.toHaveProperty("replyMessageId");
+      else
+        expect(sendMessage.mock.calls[0]![1]).toMatchObject({
+          replyMessageId: rootId ?? threadId,
+          replyInThread: Boolean(threadId) || replyMode !== "quote",
+        });
     } finally {
       await rm(home, { recursive: true, force: true });
     }

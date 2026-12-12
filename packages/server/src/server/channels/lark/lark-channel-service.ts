@@ -3448,10 +3448,11 @@ export class LarkChannelService {
     return source === "scan" ? ("group_scan" as const) : ("group_listener" as const);
   }
 
-  private isNativeIdentityConfig(
+  private usesBotSubstituteTransport(
     config: TaskIdentityConfig & { sendMode?: string; replyMode?: string },
   ): boolean {
-    return this.usesTaskIdentity(config) && !this.usesBotTaskTransport(config);
+    // The substitute transport also owns review, direct replies and private relay delivery.
+    return this.usesBotTaskTransport({ ...config, sendMode: "auto", replyMode: "thread" });
   }
 
   private isIdentityListening(config: TaskIdentityConfig, chatId: string): boolean {
@@ -3731,6 +3732,13 @@ export class LarkChannelService {
       },
       now.toISOString(),
     );
+    if (read.type === "bot" && bot.config.appId)
+      await this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
+        appId: bot.config.appId,
+        openId: matched.substituteUser.openId,
+        chatType: event.chatType === "p2p" ? "p2p" : "group",
+        fingerprint: this.taskReplyFingerprint(mode.id, bot.id),
+      });
     this.scheduleIdentitySubstitute(task, event, matched, delay);
     return true;
   }
@@ -3767,7 +3775,7 @@ export class LarkChannelService {
             other.modeId === task.modeId &&
             other.id !== task.id &&
             other.chatId === task.chatId &&
-            (other.status === "running" ||
+            (["running", "review", "sending"].includes(other.status) ||
               other.identityDelivery?.status === "review" ||
               (other.status === "pending" && other.createdAt < task.createdAt)),
         );
@@ -3829,7 +3837,7 @@ export class LarkChannelService {
       await this.completeSubstituteTask(task.id, "skipped");
       return;
     }
-    if (this.usesBotTaskTransport(mode) && task.identity.read.type === "bot") {
+    if (this.usesBotSubstituteTransport(mode) && task.identity.read.type === "bot") {
       await this.handleIncomingEvent(task.identity.read.botId, event, {
         substituteTaskId: task.id,
         matchedSubstituteMode: matched,
@@ -4132,7 +4140,7 @@ export class LarkChannelService {
       task.rawMessage && typeof task.rawMessage === "object"
         ? (task.rawMessage as Record<string, unknown>)
         : {};
-    return String(raw.rootId || raw.threadId || raw.root_id || task.messageId);
+    return String(raw.rootId || raw.root_id || raw.rootMessageId || raw.threadId || task.messageId);
   }
 
   private personalIdentitySourceTopic(
@@ -4218,15 +4226,19 @@ export class LarkChannelService {
       task.rawMessage && typeof task.rawMessage === "object"
         ? (task.rawMessage as Record<string, unknown>)
         : {};
-    const root = String(raw.rootId || raw.root_id || raw.rootMessageId || task.messageId);
+    const replyMode = effectiveLarkReplyMode(config.replyMode, {
+      messageId: task.messageId,
+      threadId: typeof raw.threadId === "string" ? raw.threadId : null,
+    });
+    const root = this.personalIdentityReplyRoot(task);
     const messageId = (
       await this.adapter.sendMessage(bot.config, {
         chatId: delivery.chatId,
         uuid: delivery.requestId,
         msgType: "text",
         content: JSON.stringify({ text: delivery.body }),
-        ...(sameAuthority && config.replyMode !== "direct"
-          ? { replyMessageId: root, replyInThread: config.replyMode !== "quote" }
+        ...(sameAuthority && replyMode !== "direct"
+          ? { replyMessageId: root, replyInThread: replyMode !== "quote" }
           : {}),
       })
     ).messageId;
@@ -4412,7 +4424,8 @@ export class LarkChannelService {
     const sameSource =
       larkTaskIdentityKey(identity.read) === larkTaskIdentityKey(identity.reply) &&
       chatId === task.chatId;
-    const topic = sameSource && config.replyMode !== "direct";
+    const replyMode = effectiveLarkReplyMode(config.replyMode, event);
+    const topic = sameSource && replyMode !== "direct";
     const owner = bot.config.appId
       ? this.userOAuthService?.getStatus(bot.config.appId)?.openId
       : null;
@@ -4432,7 +4445,7 @@ export class LarkChannelService {
       beforeTime: event.createTime,
     });
     const bound = await this.invocationContexts.bind(context, agentId, cwd);
-    const root = topic ? (event.rootMessageId ?? event.messageId) : "";
+    const root = topic ? (event.rootMessageId ?? event.threadId ?? event.messageId) : "";
     const draft = config.sendMode === "review" ? undefined : (formatDraft ?? ((text) => text));
     if (
       !this.transport.register(
@@ -4441,8 +4454,8 @@ export class LarkChannelService {
         "oauth",
         draft,
         false,
-        topic ? (config.replyMode ?? "thread") : "direct",
-        topic && config.replyMode !== "quote",
+        topic ? replyMode : "direct",
+        topic && replyMode !== "quote",
       )
     )
       throw new Error("机器人回复身份投递注册失败");
@@ -5071,7 +5084,10 @@ export class LarkChannelService {
     if (task.identityDelivery && task.identityDelivery.status !== "review")
       throw new Error("任务投递结果不能自动重试");
     this.requireTaskIdentity(task.identity!);
-    if (task.source === "private_scan" && this.usesBotTaskTransport(task.configurationSnapshot!)) {
+    if (
+      task.source === "private_scan" &&
+      this.usesBotSubstituteTransport(task.configurationSnapshot!)
+    ) {
       if (!this.substitutePrivatePoller) throw new Error("替身私聊扫描不可用");
       await this.substitutePrivatePoller.retryTask(task.configurationSnapshot!, task);
       return;
@@ -5624,7 +5640,10 @@ export class LarkChannelService {
   private async preparePrivateSubstituteReply(
     input: LarkPrivateSubstituteReplyPreparationInput,
   ): Promise<LarkPrivateSubstituteReplyPreparation> {
-    if (this.isNativeIdentityConfig(input.matchedMode.mode)) {
+    if (
+      this.usesTaskIdentity(input.matchedMode.mode) &&
+      !this.usesBotSubstituteTransport(input.matchedMode.mode)
+    ) {
       await this.admitIdentitySubstitute(input.matchedMode.mode, input.event, "scan");
       return { kind: "skip" };
     }

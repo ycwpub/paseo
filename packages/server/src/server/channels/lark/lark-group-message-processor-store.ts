@@ -24,7 +24,10 @@ const PayloadSchema = z.object({
 type Payload = z.infer<typeof PayloadSchema>;
 
 function cloneProcessor(processor: LarkGroupMessageProcessor): LarkGroupMessageProcessor {
-  return LarkGroupMessageProcessorSchema.parse(JSON.parse(JSON.stringify(processor)));
+  return LarkGroupMessageProcessorSchema.parse({
+    ...JSON.parse(JSON.stringify(processor)),
+    voiceMessageEnabled: processor.voiceMessageEnabled === true,
+  });
 }
 
 export class LarkGroupMessageProcessorStore {
@@ -73,6 +76,7 @@ export class LarkGroupMessageProcessorStore {
         throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
       const processor = LarkGroupMessageProcessorSchema.parse({
         ...LarkGroupMessageProcessorCreateInputSchema.parse(input),
+        voiceMessageEnabled: input.voiceMessageEnabled === true,
         id: randomUUID(),
         createdAt: now,
         updatedAt: now,

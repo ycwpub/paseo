@@ -43,6 +43,7 @@ const LegacyStoredLarkChannelConfigBaseSchema = z.object({
   domain: LarkChannelDomainSchema,
   replyMode: LarkReplyModeSchema.optional(),
   answerEvaluationEnabled: z.boolean().optional(),
+  voiceMessageEnabled: z.boolean().optional(),
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
@@ -174,6 +175,7 @@ export interface ConfigureLarkChannelStoreInput {
   domain?: StoredLarkChannelConfig["domain"];
   replyMode?: LarkReplyMode;
   answerEvaluationEnabled?: boolean;
+  voiceMessageEnabled?: boolean;
   autoArchiveAgent?: boolean;
   autoDeleteAgent?: boolean;
   autoArchiveDays?: number;
@@ -223,6 +225,8 @@ function applyBotReplySettings(
   if (input.replyMode !== undefined) config.replyMode = input.replyMode;
   if (input.answerEvaluationEnabled !== undefined)
     config.answerEvaluationEnabled = input.answerEvaluationEnabled;
+  if (input.voiceMessageEnabled !== undefined)
+    config.voiceMessageEnabled = input.voiceMessageEnabled;
 }
 
 function createDefaultConfig(): StoredLarkChannelConfig {
@@ -235,6 +239,7 @@ function createDefaultConfig(): StoredLarkChannelConfig {
     domain: "feishu",
     replyMode: "thread",
     answerEvaluationEnabled: false,
+    voiceMessageEnabled: false,
     autoArchiveAgent: false,
     autoDeleteAgent: false,
     autoArchiveDays: 1,
@@ -349,6 +354,7 @@ function normalizeBot(
       ...bot.config,
       replyMode: bot.config.replyMode ?? "thread",
       answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
+      voiceMessageEnabled: bot.config.voiceMessageEnabled === true,
       autoArchiveAgent: bot.config.autoArchiveAgent === true,
       autoDeleteAgent: bot.config.autoDeleteAgent === true,
       autoArchiveDays: bot.config.autoArchiveDays ?? 1,
@@ -444,6 +450,7 @@ function buildBotStatus(
     domain: bot.config.domain,
     replyMode: bot.config.replyMode ?? "thread",
     answerEvaluationEnabled: bot.config.answerEvaluationEnabled === true,
+    voiceMessageEnabled: bot.config.voiceMessageEnabled === true,
     autoArchiveAgent: bot.config.autoArchiveAgent === true,
     autoDeleteAgent: bot.config.autoDeleteAgent === true,
     autoArchiveDays: bot.config.autoArchiveDays ?? 1,
@@ -467,6 +474,7 @@ function buildEmptyStatus(): Omit<LarkChannelStatus, "activeBotId" | "bots"> {
     domain: "feishu",
     replyMode: "thread",
     answerEvaluationEnabled: false,
+    voiceMessageEnabled: false,
     autoArchiveAgent: false,
     autoDeleteAgent: false,
     autoArchiveDays: 1,
@@ -558,6 +566,7 @@ export class LarkChannelStore {
           domain: activeStatus.domain,
           replyMode: activeStatus.replyMode,
           answerEvaluationEnabled: activeStatus.answerEvaluationEnabled,
+          voiceMessageEnabled: activeStatus.voiceMessageEnabled,
           autoArchiveAgent: activeStatus.autoArchiveAgent,
           autoDeleteAgent: activeStatus.autoDeleteAgent,
           autoArchiveDays: activeStatus.autoArchiveDays,

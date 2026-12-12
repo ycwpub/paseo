@@ -31,7 +31,10 @@ const StoredLarkSubstituteModePayloadSchema = z.object({
 type LarkSubstituteModeStorePayload = z.infer<typeof LarkSubstituteModeStorePayloadSchema>;
 
 function cloneMode(mode: LarkSubstituteMode): LarkSubstituteMode {
-  return LarkSubstituteModeSchema.parse(JSON.parse(JSON.stringify(mode)));
+  return LarkSubstituteModeSchema.parse({
+    ...JSON.parse(JSON.stringify(mode)),
+    voiceMessageEnabled: mode.voiceMessageEnabled === true,
+  });
 }
 
 function migrateStoredMode(value: unknown, storedVersion: number): LarkSubstituteMode {
@@ -124,6 +127,7 @@ export class LarkSubstituteModeStore {
       const parsed = LarkSubstituteModeCreateInputSchema.parse(input);
       const mode = LarkSubstituteModeSchema.parse({
         ...parsed,
+        voiceMessageEnabled: parsed.voiceMessageEnabled === true,
         id: randomUUID(),
         createdAt: now,
         updatedAt: now,

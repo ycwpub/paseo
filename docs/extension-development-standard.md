@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-12 独立语音消息开关
+
+机器人、替身及群消息处理器独立配置 `voiceMessageEnabled`，缺省关闭。
+自动投递在准备语音、TTS 和上传前检查对应来源开关，与回答评价独立。
+审核草稿保持审核发送约束，发送后沿用该替身的语音设置。
+新字段可选，界面以 `larkVoiceMessageToggle` 门控；手动语音请求保持现有语义。
+验收覆盖来源隔离、协议与配置落盘、Chromium 以及审核投递的交叉回归。
+
 ## 2026-12-12 用户身份回复保留原话题
 
 用户身份替身的原消息来自话题时，自动和审核投递均使用原根消息，
@@ -410,6 +418,13 @@ node scripts/check-upstream-file-budget.mjs \
 ```
 
 ## Feature inventory
+
+### 飞书自动语音消息
+
+机器人与两类任务编辑页通过 `lark-voice-message-field.tsx` 设置独立语音开关。
+表单、存储、RPC 与传输使用可选 `voiceMessageEnabled`，默认关闭；
+自动语音与回答评价分别授权，未开启时不调用准备、合成和上传。
+`larkVoiceMessageToggle` 门控旧宿主；显式手动语音请求不受自动开关影响。
 
 ### 飞书回复方式
 

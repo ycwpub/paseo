@@ -69,6 +69,8 @@ export const LarkChannelConfigureRequestSchema = z.object({
   // COMPAT(larkReplyMode): optional for hosts and callers before v0.19.2; default thread.
   replyMode: LarkReplyModeSchema.optional(),
   answerEvaluationEnabled: z.boolean().optional(),
+  // COMPAT(larkVoiceMessageToggle): added in v0.19.2; omitted means off, retain optional on wire.
+  voiceMessageEnabled: z.boolean().optional(),
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),

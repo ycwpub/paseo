@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
+import { LarkVoiceMessageField } from "./lark-voice-message-field";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -223,6 +224,14 @@ function useSubstituteModeForm(
       })),
     [],
   );
+  const toggleVoiceMessage = useCallback(
+    () =>
+      setForm((current) => ({
+        ...current,
+        voiceMessageEnabled: !current.voiceMessageEnabled,
+      })),
+    [],
+  );
   const setDisclosurePrompt = useCallback(
     (value: string) => updateField("disclosurePrompt", value),
     [updateField],
@@ -334,6 +343,7 @@ function useSubstituteModeForm(
     setPrivateScanExcludeRecentMinutes,
     setDisclosureEnabled,
     toggleAnswerEvaluation,
+    toggleVoiceMessage,
     setDisclosurePrompt,
     setCustomPrompt,
     setMaxBotDialogueRounds,
@@ -413,6 +423,7 @@ export function LarkSubstituteModeEditor({
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const supportsUnifiedTasks = useHostFeature(serverId, "larkUnifiedTasks");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
+  const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const teams = useTeams(serverId, { enabled: supportsTeams });
@@ -489,6 +500,7 @@ export function LarkSubstituteModeEditor({
         supportsReplyMode,
         supportsUnifiedTasks,
         supportsTaskAnswerEvaluations,
+        supportsVoiceMessageToggle,
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
       if (!archive.supported) delete baseInput.autoArchiveDays;
@@ -560,6 +572,7 @@ export function LarkSubstituteModeEditor({
     supportsReplyMode,
     supportsUnifiedTasks,
     supportsTaskAnswerEvaluations,
+    supportsVoiceMessageToggle,
     supportsTaskListScope,
     upsertProject,
   ]);
@@ -646,6 +659,12 @@ export function LarkSubstituteModeEditor({
             checked={form.answerEvaluationEnabled}
             onToggle={controller.toggleAnswerEvaluation}
             supported={supportsTaskAnswerEvaluations}
+            isSaving={isSaving}
+          />
+          <LarkVoiceMessageField
+            checked={form.voiceMessageEnabled}
+            onToggle={controller.toggleVoiceMessage}
+            supported={supportsVoiceMessageToggle}
             isSaving={isSaving}
           />
           <View style={settingsStyles.card}>

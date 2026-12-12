@@ -951,6 +951,7 @@ export class LarkChannelService {
             replyMode: context.direct ? "direct" : "thread",
             text: prefixLarkReplyMention(task.draft ?? "", { openId: context.mentionOpenId }),
             answerEvaluationEnabled: this.substituteAnswerEvaluationEnabled(task.modeId),
+            voiceMessageEnabled: this.substituteVoiceMessageEnabled(task.modeId),
           });
           if (sent !== undefined) return sent;
         }
@@ -3222,6 +3223,7 @@ export class LarkChannelService {
         input.source.messageId,
         { chatId: input.relayChatId, replyMessageId: input.forwardedMessageId },
         this.substituteAnswerEvaluationEnabled(modeId),
+        this.substituteVoiceMessageEnabled(modeId),
       );
       const sent =
         delivered === undefined
@@ -6496,6 +6498,7 @@ export class LarkChannelService {
       relay.sourceMessageId,
       undefined,
       processor?.answerEvaluationEnabled === true,
+      this.taskVoiceMessageEnabled(processor),
     );
     const sent =
       delivered === undefined
@@ -6659,6 +6662,22 @@ export class LarkChannelService {
     );
   }
 
+  private substituteVoiceMessageEnabled(modeId?: string): boolean {
+    return Boolean(modeId && this.taskVoiceMessageEnabled(this.substituteModeStore.get(modeId)));
+  }
+
+  private taskVoiceMessageEnabled(
+    task: Pick<LarkSubstituteMode, "voiceMessageEnabled"> | null | undefined,
+  ): boolean {
+    return task?.voiceMessageEnabled === true;
+  }
+
+  private relayVoiceMessageEnabled(relay: PendingRelay): boolean {
+    if (!relay.substituteTrigger)
+      return this.store.getBot(relay.botId)?.config.voiceMessageEnabled === true;
+    return this.substituteVoiceMessageEnabled(relay.substituteTrigger.modeId);
+  }
+
   private relayAnswerEvaluationEnabled(relay: PendingRelay): boolean {
     if (!relay.substituteTrigger)
       return this.store.getBot(relay.botId)?.config.answerEvaluationEnabled === true;
@@ -6703,6 +6722,7 @@ export class LarkChannelService {
         relay.sourceMessageId,
         undefined,
         this.relayAnswerEvaluationEnabled(relay),
+        this.relayVoiceMessageEnabled(relay),
       );
       const sent =
         delivered === undefined

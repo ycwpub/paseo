@@ -3153,6 +3153,7 @@ export class VoiceAssistantWebSocketServer {
         larkMessageRuleInput: true,
         larkRuleTrees: true,
         larkTaskAnswerEvaluations: true,
+        larkVoiceMessageToggle: true,
         larkBotAnswerEvaluations: true,
         larkReplyMode: true,
         larkBotRetention: true,

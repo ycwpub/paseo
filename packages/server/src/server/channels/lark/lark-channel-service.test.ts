@@ -898,12 +898,14 @@ describe("LarkChannelService", () => {
       expect(JSON.stringify(h.service.getVoiceSummary(job.actionId))).not.toContain("secret");
       expect(h.service.cancelVoiceSummary(job.actionId).status).toBe("unknown");
       expect(cancel).toHaveBeenCalledTimes(1);
-      h.store.setEnabled(h.botId, false);
+      await h.store.setEnabled(h.botId, false);
+      expect(h.store.getBot(h.botId)?.config.enabled).toBe(false);
       expect(h.service.listVoiceSummaries()).toEqual([]);
       expect(() => h.service.getVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
       expect(() => h.service.cancelVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
       expect(cancel).toHaveBeenCalledTimes(1);
-      h.store.setEnabled(h.botId, true);
+      await h.store.setEnabled(h.botId, true);
+      expect(h.store.getBot(h.botId)?.config.enabled).toBe(true);
       job.binding.operator.openId = "ou_other";
       expect(() => h.service.cancelVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
       expect(cancel).toHaveBeenCalledTimes(1);
@@ -1795,6 +1797,105 @@ describe("LarkChannelService", () => {
       },
     });
   }
+  test.each([undefined, false, true])(
+    "private substitute applies voice preference %s to its relay answer",
+    async (enabled) => {
+      const h = await createHarness({ withPrivatePoller: true, withVoice: true });
+      const transport = enableTransport(h);
+      const original = await userMentionMode(h);
+      const mode = await h.service.updateSubstituteMode(original.id, {
+        ...original,
+        enabled: false,
+        voiceMessageEnabled: enabled,
+      });
+      const source = {
+        ...transportIncoming(),
+        chatType: "p2p",
+        threadId: null,
+        rootMessageId: null,
+        mentions: [],
+      };
+      const privateReplies = asInternals<{
+        preparePrivateSubstituteReply(
+          input: LarkPrivateSubstituteReplyPreparationInput,
+        ): Promise<LarkPrivateSubstituteReplyPreparation>;
+        deliverPrivateSubstituteReply(
+          input: LarkPrivateSubstituteReplyDeliveryInput,
+        ): Promise<void>;
+        transport: LarkChannelTransport;
+      }>(h.service);
+      const complete = vi.spyOn(privateReplies.transport, "complete");
+      try {
+        await h.service.start();
+        const preparing = privateReplies.preparePrivateSubstituteReply({
+          botId: h.botId,
+          modeId: mode.id,
+          matchedMode: {
+            mode,
+            substituteUser: { openId: "ou_substitute", name: "Substitute", email: null },
+            messageAllowRules: [],
+            messageDenyRules: [],
+            groupAllowRules: [],
+            groupDenyRules: [],
+            groupContext: null,
+          },
+          event: source,
+          supplementalEvents: [],
+        });
+        await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+        await h.emitAgentEvent({
+          type: "agent_stream",
+          agentId: "agent-created",
+          event: { type: "turn_started", provider: "claude", turnId: "private-evaluation" },
+        });
+        await h.emitAgentState("agent-created", "running");
+        h.lastMessages.set("agent-created", "Private completed answer");
+        await h.emitAgentState("agent-created", "idle");
+        const prepared = await preparing;
+        if (prepared.kind !== "answer") throw new Error("Expected private answer");
+        await privateReplies.deliverPrivateSubstituteReply({
+          botId: h.botId,
+          relayChatId: "oc-private-relay",
+          forwardedMessageId: "om-forwarded",
+          source,
+          prepared,
+        });
+        expect(complete.mock.calls.at(-1)?.[5]).toBe(enabled === true);
+        expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
+          0,
+        );
+        expect(transport.sent[0]).toMatchObject({
+          chatId: "oc-private-relay",
+          replyMessageId: "om-forwarded",
+        });
+        expect(transport.sent[0]?.content).toContain("Private completed answer");
+        expect(h.service.listSubstituteTasks(mode.id)[0]?.status).toBe("completed");
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
+
+  function createCheckpointProcessor(h: Awaited<ReturnType<typeof createHarness>>) {
+    return h.service.createGroupMessageProcessor({
+      name: "Checkpoint processor",
+      enabled: true,
+      botId: h.botId,
+      realtime: { enabled: true, delaySeconds: 0 },
+      scan: { enabled: false, intervalMinutes: 30, lookbackMinutes: 60, excludeRecentMinutes: 10 },
+      context: { previousMessageCount: 0, followingMessageCount: 0 },
+      replyPrompt: "Answer the question",
+      autoArchiveAgent: false,
+      target: {
+        kind: "workspace",
+        provider: "codex",
+        model: null,
+        cwd: "/repo",
+        workspaceId: null,
+        projectId: null,
+      },
+    });
+  }
   test.each([
     ["normal", "direct", null],
     ["normal", "thread", null],
@@ -1951,6 +2052,81 @@ describe("LarkChannelService", () => {
       }
     },
   );
+  test.each([
+    ["substitute", undefined],
+    ["substitute", false],
+    ["substitute", true],
+    ["processor", undefined],
+    ["processor", false],
+    ["processor", true],
+    ["normal", undefined],
+    ["normal", false],
+    ["normal", true],
+  ] as const)("routes %s voice preference %s through completed delivery", async (kind, enabled) => {
+    const h = await createHarness({ withVoice: true });
+    const transport = enableTransport(h);
+    await h.store.configure({
+      botId: h.botId,
+      voiceMessageEnabled: kind === "normal" ? enabled : enabled !== true,
+    });
+    let taskId: string | undefined;
+    let configId: string | undefined;
+    if (kind === "substitute") {
+      const mode = await userMentionMode(h);
+      configId = mode.id;
+      await h.service.updateSubstituteMode(mode.id, {
+        ...mode,
+        voiceMessageEnabled: enabled,
+      });
+    } else if (kind === "processor") {
+      const processor = await createCheckpointProcessor(h);
+      configId = processor.id;
+      await h.service.updateGroupMessageProcessor(processor.id, {
+        ...processor,
+        voiceMessageEnabled: enabled,
+      });
+    }
+    const bridge = asInternals<{ transport: LarkChannelTransport }>(h.service).transport;
+    const complete = vi.spyOn(bridge, "complete");
+    try {
+      await h.service.start();
+      await h.service.handleIncomingEvent(
+        h.botId,
+        kind === "substitute"
+          ? userMentionEvent()
+          : {
+              ...transportIncoming(),
+              senderType: "user",
+              ...(kind === "processor" ? { mentions: [] } : {}),
+            },
+      );
+      await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1));
+      await h.emitAgentEvent({
+        type: "agent_stream",
+        agentId: "agent-created",
+        event: { type: "turn_started", provider: "claude", turnId: "evaluation-turn" },
+      });
+      if (kind === "normal")
+        expect(vi.mocked(h.createAgent).mock.calls[0]![0]).toMatchObject({ background: false });
+      await h.emitAgentState("agent-created", "running");
+      if (kind === "processor") taskId = h.service.listGroupMessageProcessorTasks(configId!)[0]!.id;
+      h.lastMessages.set(
+        "agent-created",
+        `Completed answer${taskId ? `\n<paseo_group_task_result>${JSON.stringify({ taskId, status: "completed" })}</paseo_group_task_result>` : ""}`,
+      );
+      await h.emitAgentState("agent-created", "idle");
+      const shouldEvaluate = enabled === true;
+      expect(complete.mock.calls.at(-1)?.[5]).toBe(shouldEvaluate);
+      expect(transport.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(0);
+      expect(transport.sent.some((input) => input.content.includes("Completed answer"))).toBe(true);
+      if (kind === "processor")
+        expect(h.service.listGroupMessageProcessorTasks(configId!)[0]?.status).toBe("completed");
+      if (kind === "substitute")
+        expect(h.service.listSubstituteTasks(configId!)[0]?.status).toBe("completed");
+    } finally {
+      await h.service.stop();
+    }
+  });
   test.each([
     ["substitute", false, false],
     ["substitute", false, true],

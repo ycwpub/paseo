@@ -15,9 +15,16 @@ function fixture(options: {
   onCard?: (handlers: LarkCardEventHandlers) => void;
   unknown?: boolean;
   probePreparation?: boolean;
+  voice?: boolean;
+  evaluation?: boolean;
+  defaultOff?: boolean;
 }) {
   const now = Date.now();
-  const config = { appId: "app", enabled: true } as StoredLarkChannelConfig;
+  const config = {
+    appId: "app",
+    enabled: true,
+    voiceMessageEnabled: true,
+  } as StoredLarkChannelConfig;
   const context = {
     agentId: "agent",
     invocationId: "inv",
@@ -73,17 +80,26 @@ function fixture(options: {
     onCancelled() {},
   });
   const complete = async () => {
+    await bridge.initialize();
     bridge.register(context, "root", "sender");
     await bridge.handleAgentEvent({
       type: "agent_stream",
       agentId: "agent",
       event: { type: "turn_started", provider: "claude", turnId: "turn" },
     });
-    return await bridge.complete("agent", "original answer");
+    return await bridge.complete(
+      "agent",
+      "original answer",
+      undefined,
+      undefined,
+      options.evaluation ?? true,
+      options.defaultOff ? undefined : (options.voice ?? true),
+    );
   };
   return {
     bridge,
     config,
+    context,
     sent,
     resolveTts,
     synthesizeSpeech,
@@ -96,6 +112,92 @@ function fixture(options: {
 }
 
 describe("Formal automatic voice expiry", () => {
+  it.each([undefined, false, true])(
+    "reviewed replies honor the independent voice preference %s",
+    async (voiceMessageEnabled) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "voice-reviewed-"));
+      const h = fixture({ answers: true, dir });
+      try {
+        await h.bridge.initialize();
+        const result = await h.bridge.sendReviewedReply({
+          invocation: h.context,
+          turnId: "turn",
+          chatId: "chat",
+          replyMessageId: "root",
+          replyMode: "thread",
+          text: "审核后的回答",
+          answerEvaluationEnabled: false,
+          voiceMessageEnabled,
+        });
+        expect(result).toMatchObject({ messageId: "answer" });
+        expect(h.sent.some((input) => input.msgType === "text")).toBe(true);
+        expect(h.sent.some((input) => input.msgType === "audio")).toBe(
+          voiceMessageEnabled === true,
+        );
+        expect(h.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(0);
+        expect(h.synthesizeSpeech).toHaveBeenCalledTimes(voiceMessageEnabled === true ? 1 : 0);
+        expect(h.upload).toHaveBeenCalledTimes(voiceMessageEnabled === true ? 1 : 0);
+        expect(h.bridge.conversation.listVoiceSummaries()).toHaveLength(
+          voiceMessageEnabled === true ? 1 : 0,
+        );
+      } finally {
+        await h.bridge.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "voice defaults off and stays off with evaluation=%s",
+    async (evaluation) => {
+      for (const defaultOff of [true, false]) {
+        const dir = mkdtempSync(path.join(tmpdir(), "voice-off-"));
+        const h = fixture({
+          answers: true,
+          dir,
+          probePreparation: true,
+          voice: false,
+          evaluation,
+          defaultOff,
+        });
+        try {
+          await h.bridge.initialize();
+          await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+          expect(await h.complete()).toMatchObject({ messageId: "answer" });
+          expect(h.sent.some((input) => input.msgType === "text")).toBe(true);
+          expect(h.sent.some((input) => input.msgType === "audio")).toBe(false);
+          expect(h.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(
+            evaluation ? 1 : 0,
+          );
+          expect(h.resolvePreparation).not.toHaveBeenCalled();
+          expect(h.resolveTts).not.toHaveBeenCalled();
+          expect(h.upload).not.toHaveBeenCalled();
+          expect(h.bridge.conversation.listVoiceSummaries()).toEqual([]);
+          expect(existsSync(path.join(dir, "voice.json"))).toBe(false);
+        } finally {
+          await h.bridge.close();
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it("enabled voice synthesizes and sends audio with evaluation disabled", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "voice-independent-"));
+    const h = fixture({ answers: true, dir, voice: true, evaluation: false });
+    try {
+      await h.complete();
+      expect(h.synthesizeSpeech).toHaveBeenCalledOnce();
+      expect(h.upload).toHaveBeenCalledOnce();
+      expect(h.sent.some((input) => input.msgType === "audio")).toBe(true);
+      expect(h.sent.filter((input) => input.content.includes("回答评价"))).toHaveLength(0);
+      expect(h.bridge.conversation.listVoiceSummaries()[0]?.status).toBe("delivered");
+    } finally {
+      await h.bridge.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("does not authorize automatic voice after a physical canonical registration failure", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "b14-canonical-complete-"));
     const h = fixture({ answers: true, dir, probePreparation: true });
@@ -149,6 +251,10 @@ describe("Formal automatic voice expiry", () => {
       rmSync(path.join(dir, "answers.json"), { recursive: true });
       h.resolveTts.mockReturnValue(null);
       await h.complete();
+      const automaticJob = h.bridge.conversation.listVoiceSummaries()[0];
+      expect(automaticJob.status).toBe("unavailable");
+      expect(h.resolveTts).toHaveBeenCalledOnce();
+      expect(h.synthesizeSpeech).not.toHaveBeenCalled();
       const card = JSON.parse(h.sent.find((input) => input.msgType === "interactive")!.content);
       const values: Record<string, unknown>[] = [];
       const walk = (node: unknown): void => {
@@ -175,9 +281,13 @@ describe("Formal automatic voice expiry", () => {
       expect(
         (await callback(values.find((value) => value.rating === "positive")!)).toast.type,
       ).toBe("success");
+      expect(h.resolveTts).toHaveBeenCalledOnce();
       expect(
         (await callback(values.find((value) => value.kind === "paseo_voice")!)).toast.type,
       ).not.toBe("success");
+      await expect
+        .poll(() => h.bridge.conversation.listVoiceSummaries()[0]?.status)
+        .toBe("unavailable");
       expect(h.bridge.conversation.getAnswerEvaluation(first.carrierId)).toMatchObject({
         rating: "positive",
         operatorId: "user",
@@ -186,9 +296,20 @@ describe("Formal automatic voice expiry", () => {
       });
       const job = h.bridge.conversation.listVoiceSummaries()[0];
       expect(job.binding.expiresAt).toBe(first.policySnapshot.larkVoiceExpiresAt);
-      expect(h.resolveTts).toHaveBeenCalledOnce();
+      // The card click explicitly retries the unavailable automatic attempt.
+      expect(job.binding).toEqual(automaticJob.binding);
+      expect(job.operationId).not.toBe(automaticJob.operationId);
+      expect(h.resolveTts).toHaveBeenCalledTimes(2);
+      expect(h.synthesizeSpeech).not.toHaveBeenCalled();
       expect(h.upload).not.toHaveBeenCalled();
       expect(h.sent.some((input) => input.msgType === "audio")).toBe(false);
+      expect(JSON.parse(readFileSync(path.join(dir, "voice.json"), "utf8")).jobs).toHaveLength(1);
+      const voiceAction = values.find((value) => value.kind === "paseo_voice")!;
+      await callback({ ...voiceAction, operation: "query" });
+      await h.complete();
+      expect(h.resolveTts).toHaveBeenCalledTimes(2);
+      expect(h.bridge.conversation.listVoiceSummaries()[0].operationId).toBe(job.operationId);
+      expect(h.upload).not.toHaveBeenCalled();
     } finally {
       await h.bridge.close();
       rmSync(dir, { recursive: true, force: true });
@@ -387,7 +508,11 @@ describe("Formal automatic voice expiry", () => {
       const dir = mkdtempSync(path.join(tmpdir(), "b14-expiry-"));
       const initial = Date.now();
       const clock = vi.spyOn(Date, "now").mockReturnValue(initial);
-      const config = { appId: "app", enabled: true } as StoredLarkChannelConfig;
+      const config = {
+        appId: "app",
+        enabled: true,
+        voiceMessageEnabled: true,
+      } as StoredLarkChannelConfig;
       const context = {
         agentId: "agent",
         invocationId: "inv",
@@ -427,7 +552,7 @@ describe("Formal automatic voice expiry", () => {
           agentId: "agent",
           event: { type: "turn_started", provider: "claude", turnId: "turn" },
         });
-        await bridge.complete("agent", "original answer");
+        await bridge.complete("agent", "original answer", undefined, undefined, true, true);
       };
       try {
         if (card !== "no-events")

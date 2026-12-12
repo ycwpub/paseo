@@ -14,6 +14,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
+import { LarkVoiceMessageField } from "./lark-voice-message-field";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -188,6 +189,7 @@ export function LarkGroupMessageProcessorEditor({
   const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
+  const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
   const supportsBashAgent = useHostFeature(serverId, "larkGroupMessageProcessorBashAgent");
@@ -286,6 +288,12 @@ export function LarkGroupMessageProcessorEditor({
     setForm((current) => ({
       ...current,
       answerEvaluationEnabled: !current.answerEvaluationEnabled,
+    }));
+  }, []);
+  const toggleVoiceMessage = useCallback(() => {
+    setForm((current) => ({
+      ...current,
+      voiceMessageEnabled: !current.voiceMessageEnabled,
     }));
   }, []);
   const updateTaskListScope = useCallback((taskListScope: ProcessorForm["taskListScope"]) => {
@@ -398,6 +406,7 @@ export function LarkGroupMessageProcessorEditor({
         supportsRuleTrees,
         supportsReplyMode,
         supportsTaskAnswerEvaluations,
+        supportsVoiceMessageToggle,
       });
       if (!archive.supported) delete input.autoArchiveDays;
       if (!archive.deleteSupported) delete input.autoDeleteAgent;
@@ -436,6 +445,7 @@ export function LarkGroupMessageProcessorEditor({
     supportsRuleTrees,
     supportsReplyMode,
     supportsTaskAnswerEvaluations,
+    supportsVoiceMessageToggle,
     supportsTaskListScope,
     supportsBash,
     supportsBashAgent,
@@ -488,6 +498,12 @@ export function LarkGroupMessageProcessorEditor({
           checked={form.answerEvaluationEnabled}
           onToggle={toggleAnswerEvaluation}
           supported={supportsTaskAnswerEvaluations}
+          isSaving={isSaving}
+        />
+        <LarkVoiceMessageField
+          checked={form.voiceMessageEnabled}
+          onToggle={toggleVoiceMessage}
+          supported={supportsVoiceMessageToggle}
           isSaving={isSaving}
         />
         <SelectField

@@ -303,7 +303,12 @@ export const decodeThreadsResponse = (payload: Buffer): LarkThreadInfo[] =>
       "threads.PullThreadsByIDsResponse",
       payload,
     ).threads ?? {},
-  );
+  ).map((thread) => {
+    // A proto3 zero cursor is omitted on the wire. The first reply is at zero;
+    // missing thread metadata must be checked separately from this scalar default.
+    thread.lastMessagePosition ??= 0;
+    return thread;
+  });
 
 export const encodePullThreadsByPositionsRequest = (
   channelId: string,

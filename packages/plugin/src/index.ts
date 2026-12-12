@@ -1,4 +1,5 @@
 // Shared SDK entry. Keep runtime-specific imports and re-exports on /client or /server.
+export { nativeLarkConfigSchema } from "./server/native.js";
 export type {
   PluginTheme,
   PluginWorkspaceSnapshot,

@@ -17,6 +17,8 @@ import type { LarkChannelClientAdapter, LarkMessageGetOptions } from "./lark-cli
 import type { StoredLarkChannelConfig } from "./lark-channel-store.js";
 import { LarkChannelService } from "./lark-channel-service.js";
 import { LarkChannelStore } from "./lark-channel-store.js";
+import { LarkAgentDockSettingsSchema } from "@getpaseo/protocol/channel/lark/agent-dock-types";
+import { capabilityKey, LarkCapabilityLedger } from "./agent-dock/ledger.js";
 import { LarkDirectoryService } from "./lark-directory-service.js";
 import { LarkDirectoryStore } from "./lark-directory-store.js";
 import type { LarkSubstituteGroupPoller } from "./lark-substitute-group-poller.js";
@@ -106,6 +108,772 @@ describe("LarkChannelService", () => {
       service,
     ).substituteDebouncer.settled();
   }
+
+  test("activates native AgentDock factory and mutates fast mode through advertised controls", async () => {
+    const h = await createHarness();
+    enableTransport(h);
+    const event = transportIncoming();
+    await h.store.recordThreadConversation(h.botId, {
+      agentId: "native-fast",
+      chatId: event.chatId,
+      threadId: event.threadId!,
+      rootMessageId: event.rootMessageId,
+      userId: "ou_1",
+      title: "fast",
+      now: new Date().toISOString(),
+    });
+    h.agents.get("native-fast")!.controls = [
+      {
+        type: "select",
+        key: "service_tier",
+        label: "Speed",
+        choices: [
+          { value: "default", label: "Normal" },
+          { value: "priority", label: "Fast" },
+        ],
+      },
+    ];
+    h.agentManager.setAgentOptions = vi.fn(async () => {});
+    await h.service.start();
+    expect(h.service.getAgentDockRuntime()?.capabilities()).toMatchObject({
+      fast: true,
+      side: true,
+      regex: true,
+    });
+    await h.service.handleIncomingEvent(h.botId, { ...event, text: "/fast on" });
+    expect(h.agentManager.setAgentOptions).toHaveBeenCalledWith(
+      "native-fast",
+      { service_tier: "priority" },
+      { expectedProvider: "claude" },
+    );
+    expect(h.createAgent).not.toHaveBeenCalled();
+    await h.service.stop();
+  });
+
+  test("routes ordinary group scope through native create and relay without a synthetic topic", async () => {
+    const h = await createHarness();
+    enableTransport(h);
+    await h.service.configure({
+      botId: h.botId,
+      agentDock: LarkAgentDockSettingsSchema.parse({ sessionScope: "chat" }),
+    });
+    await h.service.start();
+    const event = {
+      ...transportIncoming(),
+      threadId: null,
+      rootMessageId: null,
+      chatType: "group",
+    };
+    await h.service.handleIncomingEvent(h.botId, event);
+    expect(h.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        labels: expect.objectContaining({ "lark.agentDock.scopeKey": "chat" }),
+      }),
+    );
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(h.service.getAgentDockRuntime()?.ledger.list("session-binding")).toHaveLength(1);
+    await h.service.stop();
+  });
+
+  test("creates a native parent-linked side Agent and persists regex trigger claims", async () => {
+    const h = await createHarness();
+    enableTransport(h);
+    const event = transportIncoming();
+    await h.store.recordThreadConversation(h.botId, {
+      agentId: "parent",
+      chatId: event.chatId,
+      threadId: event.threadId!,
+      rootMessageId: event.rootMessageId,
+      userId: "ou_1",
+      title: "parent",
+      now: new Date().toISOString(),
+    });
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, { ...event, text: "/btw side question" });
+    expect(h.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        labels: expect.objectContaining({ "paseo.parent-agent-id": "parent" }),
+        config: expect.objectContaining({
+          systemPrompt: expect.stringContaining("Independent side conversation"),
+        }),
+      }),
+    );
+    expect(h.service.getAgentDockRuntime()!.ledger.list("side-binding")).toHaveLength(1);
+    expect(h.store.findConversationByThread(h.botId, event.chatId, event.threadId!)?.agentId).toBe(
+      "parent",
+    );
+    await h.service.configure({
+      botId: h.botId,
+      agentDock: LarkAgentDockSettingsSchema.parse({
+        regexRules: [
+          { id: "r", chatId: event.chatId, pattern: "ERR", promptTemplate: "Fix {{matchedText}}" },
+        ],
+      }),
+    });
+    await h.service.handleIncomingEvent(h.botId, {
+      ...event,
+      eventId: "regex-event",
+      messageId: "regex-message",
+      threadId: null,
+      rootMessageId: null,
+      text: "ERR",
+    });
+    expect(h.service.getAgentDockRuntime()!.ledger.list("regex-hit")[0]?.data).toMatchObject({
+      status: "triggered",
+      matchedText: "ERR",
+    });
+    expect(JSON.stringify((await h.service.getStatus()).agentDockDiagnostics)).not.toContain(
+      "secret",
+    );
+    await h.service.stop();
+  });
+
+  test("continues native side threads without a prefix and preserves the parent topic", async () => {
+    const h = await createHarness();
+    enableTransport(h);
+    const event = transportIncoming();
+    await h.store.recordThreadConversation(h.botId, {
+      agentId: "parent",
+      chatId: event.chatId,
+      threadId: event.threadId!,
+      rootMessageId: event.rootMessageId,
+      userId: "ou_1",
+      title: "parent",
+      now: new Date().toISOString(),
+    });
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, { ...event, text: "/btw question" });
+    const runtime = h.service.getAgentDockRuntime()!;
+    const side = runtime.ledger.list("side-binding")[0]!;
+    expect(runtime.ledger.list("session-binding")).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          agentId: side.data.agentId,
+          continuation: true,
+          scopeKey: `root:${event.rootMessageId}`,
+        }),
+      }),
+    );
+    h.createAgent.mockClear();
+    await h.service.handleIncomingEvent(h.botId, {
+      ...event,
+      eventId: "next",
+      messageId: "next",
+      text: "follow up",
+    });
+    expect(h.createAgent).not.toHaveBeenCalled();
+    expect(h.service.getCurrentLarkInvocationContext(String(side.data.agentId))?.threadId).toBe(
+      event.threadId,
+    );
+    expect(h.store.findConversationByThread(h.botId, event.chatId, event.threadId!)?.agentId).toBe(
+      "parent",
+    );
+    await h.service.stop();
+  });
+
+  test("native AgentDock personal reactions resolve arbitrary sources and dispatch only locally", async () => {
+    const h = await createHarness();
+    const transport = enableTransport(h);
+    await h.service.start();
+    const account = await h.service.userIdentity.store.connect({
+      account: { userId: "42", name: "Personal" },
+      credentials: {
+        userId: "42",
+        region: "feishu",
+        cookies: { session: "isolated" },
+        deviceId: "d",
+        appKey: "k",
+        csrfToken: "c",
+        webAppId: "1",
+        savedAt: 1,
+      },
+    });
+    await h.service.configure({
+      botId: h.botId,
+      agentDock: LarkAgentDockSettingsSchema.parse({
+        personalReactions: [
+          { accountId: account.id, enabled: true, emoji: "OK", route: "independent" },
+        ],
+      }),
+    });
+    h.adapter.getMessage.mockResolvedValue({
+      message_id: "arbitrary",
+      chat_id: "oc_1",
+      body: { content: JSON.stringify({ text: "Investigate this" }) },
+      msg_type: "text",
+      sender: { id: "ou_1", id_type: "open_id", sender_type: "user" },
+    });
+    const event = {
+      appId: "cli_test",
+      messageId: "arbitrary",
+      emoji: "OK",
+      operatorId: "ou_1",
+      operatorIdentity: "open_id" as const,
+      operatorType: "user" as const,
+    };
+    await transport.cards().onReaction?.(event);
+    await transport.cards().onReaction?.(event);
+    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    expect(h.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        labels: expect.objectContaining({
+          "lark.userAccountId": account.id,
+          "lark.user.source": "emoji",
+        }),
+      }),
+    );
+    expect(h.adapter.replyToMessageInThread).not.toHaveBeenCalled();
+    expect(transport.sent).toEqual([]);
+    expect(h.service.getAgentDockRuntime()!.capabilities().personalReaction).toBe(true);
+    await h.service.stop();
+  });
+
+  test("persists a newly delivered side thread before completion and recovers its continuation", async () => {
+    const h = await createHarness();
+    enableTransport(h);
+    await h.service.start();
+    const event = {
+      ...transportIncoming(),
+      threadId: null,
+      rootMessageId: null,
+      text: "/btw question",
+    };
+    await h.service.handleIncomingEvent(h.botId, event);
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "turn_started", provider: "claude", turnId: "side" },
+    });
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "side",
+        item: { type: "assistant_message", text: "Working" },
+      },
+    });
+    const runtime = h.service.getAgentDockRuntime()!;
+    const key = capabilityKey([h.botId, "cli_test", event.chatId, "topic:omt_1"]);
+    expect(runtime.ledger.get("session-binding", key)?.data).toMatchObject({
+      agentId: "agent-created",
+      continuation: true,
+      replyMessageId: event.messageId,
+    });
+    const recovered = await LarkCapabilityLedger.open(runtime.ledger.filePath);
+    expect(recovered.get("session-binding", key)?.data).toEqual(
+      runtime.ledger.get("session-binding", key)?.data,
+    );
+    h.lastMessages.set("agent-created", "Done");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
+    h.createAgent.mockClear();
+    await h.service.handleIncomingEvent(h.botId, {
+      ...event,
+      eventId: "follow",
+      messageId: "follow",
+      threadId: "omt_1",
+      rootMessageId: event.messageId,
+      text: "follow-up",
+      mentions: [],
+    });
+    expect(h.createAgent).not.toHaveBeenCalled();
+    expect(h.service.getCurrentLarkInvocationContext("agent-created")?.messageId).toBe("follow");
+    await h.service.stop();
+  });
+
+  test("confirms native pending permission cards by an operator-locked reaction exactly once", async () => {
+    const h = await createHarness();
+    const transport = enableTransport(h);
+    const request = {
+      id: "emoji-req",
+      provider: "claude" as const,
+      kind: "tool" as const,
+      name: "Run",
+    };
+    vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "permission_requested", provider: "claude", request },
+    });
+    const event = {
+      appId: "cli_test",
+      messageId: "om-card-1",
+      emoji: "DONE",
+      operatorId: "ou_1",
+      operatorIdentity: "open_id" as const,
+      operatorType: "user" as const,
+    };
+    await transport.cards().onReaction?.({ ...event, operatorId: "ou-other" });
+    expect(h.agentManager.respondToPermission).not.toHaveBeenCalled();
+    await transport.cards().onReaction?.(event);
+    await transport.cards().onReaction?.(event);
+    expect(h.agentManager.respondToPermission).toHaveBeenCalledTimes(1);
+    expect(h.agentManager.respondToPermission).toHaveBeenCalledWith(
+      "agent-created",
+      request.id,
+      expect.objectContaining({ behavior: "allow" }),
+    );
+    await h.service.stop();
+  });
+
+  test.each([true, false])(
+    "native AgentDock reaction acknowledgment honors ackReply=%s",
+    async (ackReply) => {
+      const h = await createHarness();
+      const transport = enableTransport(h);
+      await h.service.configure({
+        botId: h.botId,
+        agentDock: LarkAgentDockSettingsSchema.parse({ reactionConfirmation: { ackReply } }),
+      });
+      const request = {
+        id: "ack-req",
+        provider: "claude" as const,
+        kind: "tool" as const,
+        name: "Run",
+      };
+      vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
+      await h.service.start();
+      await h.service.handleIncomingEvent(h.botId, transportIncoming());
+      await h.emitAgentEvent({
+        type: "agent_stream",
+        agentId: "agent-created",
+        event: { type: "permission_requested", provider: "claude", request },
+      });
+      const reaction = {
+        appId: "cli_test",
+        messageId: "om-card-1",
+        emoji: "DONE",
+        operatorId: "ou_1",
+        operatorIdentity: "open_id" as const,
+        operatorType: "user" as const,
+      };
+      await transport.cards().onReaction?.(reaction);
+      await transport.cards().onReaction?.(reaction);
+      expect(h.agentManager.respondToPermission).toHaveBeenCalledOnce();
+      const acknowledgments = transport.sent.filter((message) => message.msgType === "text");
+      expect(acknowledgments).toHaveLength(ackReply ? 1 : 0);
+      if (ackReply)
+        expect(acknowledgments[0]).toMatchObject({ chatId: "oc_1", replyMessageId: "om-card-1" });
+      await h.service.stop();
+    },
+  );
+
+  test("native AgentDock reaction rechecks configured access after the permission card was sent", async () => {
+    const h = await createHarness();
+    const transport = enableTransport(h);
+    const request = {
+      id: "policy-req",
+      provider: "claude" as const,
+      kind: "tool" as const,
+      name: "Run",
+    };
+    vi.mocked(h.agentManager.getPendingPermissions).mockReturnValue([request]);
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "agent-created",
+      event: { type: "permission_requested", provider: "claude", request },
+    });
+    await h.service.configure({
+      botId: h.botId,
+      agentDock: LarkAgentDockSettingsSchema.parse({ access: { allowedOpenIds: ["ou_other"] } }),
+    });
+    await transport.cards().onReaction?.({
+      appId: "cli_test",
+      messageId: "om-card-1",
+      emoji: "DONE",
+      operatorId: "ou_1",
+      operatorIdentity: "open_id",
+      operatorType: "user",
+    });
+    expect(h.agentManager.respondToPermission).not.toHaveBeenCalled();
+    expect(transport.sent.filter((message) => message.msgType === "text")).toHaveLength(0);
+    await h.service.stop();
+  });
+
+  test("native AgentDock regex listens without mentions and does not dispatch non-matches", async () => {
+    const h = await createHarness();
+    enableTransport(h);
+    await h.service.configure({
+      botId: h.botId,
+      agentDock: LarkAgentDockSettingsSchema.parse({
+        regexRules: [
+          {
+            id: "unmentioned",
+            chatId: "oc_1",
+            pattern: "ERR",
+            promptTemplate: "Fix {{matchedText}}",
+          },
+        ],
+      }),
+    });
+    await h.service.start();
+    const event = { ...transportIncoming(), mentions: [], threadId: null, rootMessageId: null };
+    await h.service.handleIncomingEvent(h.botId, {
+      ...event,
+      text: "nothing",
+      messageId: "unmatched",
+      eventId: "unmatched",
+    });
+    expect(h.createAgent).not.toHaveBeenCalled();
+    await h.service.handleIncomingEvent(h.botId, {
+      ...event,
+      text: "ERR",
+      messageId: "matched",
+      eventId: "matched",
+    });
+    expect(h.createAgent).toHaveBeenCalledOnce();
+    expect(h.service.getAgentDockRuntime()!.ledger.list("regex-hit")[0]?.data.status).toBe(
+      "triggered",
+    );
+    await h.service.stop();
+  });
+
+  test.each(["main", "thread"] as const)(
+    "native AgentDock regex honors %s reply mode",
+    async (replyMode) => {
+      const h = await createHarness();
+      const transport = enableTransport(h);
+      await h.service.configure({
+        botId: h.botId,
+        agentDock: LarkAgentDockSettingsSchema.parse({
+          regexRules: [
+            {
+              id: "mode",
+              chatId: "oc_1",
+              pattern: "ERR",
+              promptTemplate: "Fix {{matchedText}}",
+              replyMode,
+              threadPolicy: replyMode === "main" ? "every_match" : "first_only",
+            },
+          ],
+        }),
+      });
+      await h.service.start();
+      const event = transportIncoming();
+      await h.service.handleIncomingEvent(h.botId, { ...event, text: "ERR" });
+      h.lastMessages.set("agent-created", "Answer");
+      await h.emitAgentState("agent-created", "running");
+      await h.emitAgentState("agent-created", "idle");
+      expect(transport.sent[0]?.replyMessageId || undefined).toBe(
+        replyMode === "main" ? undefined : event.messageId,
+      );
+      expect(transport.sent.length).toBeGreaterThan(0);
+      const ledger = h.service.getAgentDockRuntime()!.ledger;
+      const topic = ledger.get(
+        "session-binding",
+        capabilityKey([h.botId, "cli_test", event.chatId, `topic:${event.threadId}`]),
+      );
+      expect(Boolean(topic?.data.continuation)).toBe(replyMode === "thread");
+      h.createAgent.mockClear();
+      await h.service.handleIncomingEvent(h.botId, {
+        ...event,
+        eventId: "follow",
+        messageId: "follow",
+        text: replyMode === "main" ? "ERR again" : "follow up",
+        mentions: [],
+      });
+      expect(h.createAgent).not.toHaveBeenCalled();
+      expect(h.service.getCurrentLarkInvocationContext("agent-created")?.messageId).toBe("follow");
+      await h.service.stop();
+    },
+  );
+
+  test("native AgentDock observes explicitly attributed turns and fences stale or unattributed events", async () => {
+    const event = transportIncoming();
+    const source = vi.fn(async () => ({
+      binding: {
+        botId: "pending",
+        appId: "cli_test",
+        chatId: event.chatId,
+        agentId: "observed",
+        replyMessageId: event.rootMessageId!,
+        operatorOpenId: "ou_1",
+      },
+      origin: "api",
+    }));
+    const h = await createHarness({ turnSource: source });
+    source.mockResolvedValue({
+      binding: { ...(await source()).binding, botId: h.botId },
+      origin: "api",
+    });
+    source.mockClear();
+    const transport = enableTransport(h);
+    await h.store.recordThreadConversation(h.botId, {
+      agentId: "observed",
+      chatId: event.chatId,
+      threadId: event.threadId!,
+      rootMessageId: event.rootMessageId,
+      userId: "ou_1",
+      title: "observed",
+      now: new Date().toISOString(),
+    });
+    await h.service.start();
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "observed",
+      event: { type: "turn_completed", provider: "claude", turnId: "unattributed" },
+    });
+    expect(transport.sent).toHaveLength(0);
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "observed",
+      event: { type: "turn_started", provider: "claude", turnId: "owned" },
+    });
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "observed",
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "stale",
+        item: { type: "assistant_message", text: "Wrong answer" },
+      },
+    });
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "observed",
+      event: {
+        type: "timeline",
+        provider: "claude",
+        turnId: "owned",
+        item: { type: "assistant_message", text: "Correct answer" },
+      },
+    });
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "observed",
+      event: { type: "turn_completed", provider: "claude", turnId: "owned" },
+    });
+    await h.emitAgentEvent({
+      type: "agent_stream",
+      agentId: "observed",
+      event: { type: "turn_completed", provider: "claude", turnId: "owned" },
+    });
+    expect(transport.sent).toHaveLength(1);
+    const completed = h.service.getAgentDockRuntime()!.ledger.list("sync-card")[0];
+    expect(completed?.data).toMatchObject({ turnId: "owned", status: "completed" });
+    expect(completed?.data.text).toContain("Correct answer");
+    expect(completed?.data.text).not.toContain("Wrong answer");
+    expect(source).toHaveBeenCalledOnce();
+    await h.service.stop();
+  });
+
+  test("native AgentDock sync uses owned durable topic delivery and rejects foreign scopes", async () => {
+    const h = await createHarness();
+    const transport = enableTransport(h);
+    const event = transportIncoming();
+    await h.store.recordThreadConversation(h.botId, {
+      agentId: "synced",
+      chatId: event.chatId,
+      threadId: event.threadId!,
+      rootMessageId: event.rootMessageId,
+      userId: "ou_1",
+      title: "sync",
+      now: new Date().toISOString(),
+    });
+    await h.service.start();
+    const binding = {
+      botId: h.botId,
+      appId: "cli_test",
+      chatId: event.chatId,
+      agentId: "synced",
+      replyMessageId: event.rootMessageId!,
+      operatorOpenId: "ou_1",
+    };
+    await h.service.syncAgentDockTurn(binding, {
+      turnId: "web-turn",
+      origin: "api",
+      state: "running",
+      text: "progress",
+    });
+    await h.service.syncAgentDockTurn(binding, {
+      turnId: "web-turn",
+      origin: "api",
+      state: "completed",
+      text: "answer",
+    });
+    expect(transport.sent).toHaveLength(1);
+    expect(transport.sent[0]?.replyMessageId).toBe(binding.replyMessageId);
+    expect(h.adapter.patchCard).toHaveBeenCalledOnce();
+    await expect(
+      h.service.syncAgentDockTurn(
+        { ...binding, chatId: "foreign" },
+        { turnId: "bad", origin: "api", state: "running", text: "no" },
+      ),
+    ).rejects.toThrow(/unauthorized/);
+    await expect(
+      h.service.syncAgentDockTurn(
+        { ...binding, replyMessageId: undefined },
+        { turnId: "bad2", origin: "api", state: "running", text: "no" },
+      ),
+    ).rejects.toThrow(/unauthorized/);
+    expect(transport.sent).toHaveLength(1);
+    await h.service.stop();
+  });
+
+  test("native AgentDock output cards submit through shared authority and lock callbacks", async () => {
+    const submit = vi.fn(async () => {});
+    const h = await createHarness({ outputSubmit: submit });
+    const transport = enableTransport(h);
+    const event = transportIncoming();
+    await h.store.recordThreadConversation(h.botId, {
+      agentId: "output",
+      chatId: event.chatId,
+      threadId: event.threadId!,
+      rootMessageId: event.rootMessageId,
+      userId: "ou_1",
+      title: "output",
+      now: new Date().toISOString(),
+    });
+    await h.service.start();
+    const binding = {
+      botId: h.botId,
+      appId: "cli_test",
+      chatId: event.chatId,
+      agentId: "output",
+      replyMessageId: event.rootMessageId!,
+      operatorOpenId: "ou_1",
+    };
+    await h.service.dispatchAgentDockOutput(binding, "turn", {
+      pluginId: "triage",
+      instanceId: "action",
+      kind: "action",
+      title: "Choose",
+      text: "Ready?",
+      actions: [{ id: "yes", label: "Yes" }],
+      operatorOpenId: "ou_1",
+    });
+    const action = {
+      appId: "cli_test",
+      chatId: event.chatId,
+      userOpenId: "ou_1",
+      messageId: "om-card-1",
+      value: { action: "agent_dock_output", actionId: "yes" },
+      formValue: {},
+    };
+    await transport.cards().onCardAction({ ...action, userOpenId: "foreign" });
+    expect(submit).not.toHaveBeenCalled();
+    expect(await transport.cards().onCardAction(action)).toMatchObject({
+      toast: { type: "success" },
+    });
+    await transport.cards().onCardAction(action);
+    expect(submit).toHaveBeenCalledOnce();
+    await h.service.stop();
+  });
+
+  test("native AgentDock sync reconciles an orphan sent before its metadata update", async () => {
+    const h = await createHarness();
+    const transport = enableTransport(h);
+    const event = transportIncoming();
+    await h.store.recordThreadConversation(h.botId, {
+      agentId: "orphan",
+      chatId: event.chatId,
+      threadId: event.threadId!,
+      rootMessageId: event.rootMessageId,
+      userId: "ou_1",
+      title: "orphan",
+      now: new Date().toISOString(),
+    });
+    await h.service.start();
+    const binding = {
+      botId: h.botId,
+      appId: "cli_test",
+      chatId: event.chatId,
+      agentId: "orphan",
+      replyMessageId: event.rootMessageId!,
+      operatorOpenId: "ou_1",
+    };
+    await h.service.syncAgentDockTurn(binding, {
+      turnId: "lost",
+      origin: "api",
+      state: "running",
+      text: "progress",
+    });
+    const runtime = h.service.getAgentDockRuntime()!;
+    const record = runtime.ledger.list("sync-card")[0]!;
+    const { messageId: _messageId, ...prepared } = record.data;
+    await runtime.ledger.set("sync-card", record.key, "pending", prepared);
+    expect(await runtime.sync!.recover()).toMatchObject({ interrupted: 1 });
+    expect(transport.sent).toHaveLength(1);
+    expect(h.adapter.patchCard).toHaveBeenCalledOnce();
+    await h.service.stop();
+  });
+
+  test("native AgentDock group tools preserve invocation and reply target ownership", async () => {
+    const h = await createHarness();
+    enableTransport(h);
+    h.adapter.listChatMembers = vi.fn(async () => [{ id: "ou_1", kind: "user", name: "Alice" }]);
+    await h.service.configure({
+      botId: h.botId,
+      agentDock: LarkAgentDockSettingsSchema.parse({
+        groupTools: { enabled: true, allowSend: true },
+      }),
+    });
+    await h.service.start();
+    await h.service.handleIncomingEvent(h.botId, transportIncoming());
+    const context = h.service.getCurrentLarkInvocationContext("agent-created")!;
+    const tools = h.service.getAgentDockRuntime()!.groupTools!;
+    expect(await tools.members("agent-created", context.invocationId)).toContainEqual({
+      id: "ou_1",
+      kind: "user",
+      name: "Alice",
+    });
+    await expect(tools.members("agent-created", "foreign-invocation")).rejects.toThrow(
+      /invocation/,
+    );
+    await expect(
+      tools.send("agent-created", context.invocationId, { text: "wrong lane", requestId: "x" }),
+    ).rejects.toThrow(/main-stream/);
+    h.adapter.getMessage = vi.fn(async () => ({
+      message_id: "foreign-message",
+      chat_id: "other-chat",
+      thread_id: context.threadId,
+      body: { content: JSON.stringify({ text: "foreign" }) },
+    }));
+    await expect(
+      tools.reply("agent-created", context.invocationId, {
+        messageId: "foreign-message",
+        text: "no",
+        requestId: "x",
+      }),
+    ).rejects.toThrow(/outside scope/);
+    await h.service.stop();
+  });
+
+  test.each([false, true])(
+    "native group tools respect the provider MCP capability %s",
+    async (supportsMcp) => {
+      const h = await createHarness({ supportsMcp });
+      enableTransport(h);
+      try {
+        await h.service.configure({
+          botId: h.botId,
+          agentDock: LarkAgentDockSettingsSchema.parse({
+            groupTools: { enabled: true, allowSend: false },
+          }),
+        });
+        await h.service.start();
+        await h.service.handleIncomingEvent(h.botId, transportIncoming());
+        const config = h.createAgent.mock.calls[0]![0].config;
+        expect(config?.systemPrompt).toContain("lark-group-tools");
+        expect(Boolean(config?.mcpServers?.paseo_lark_group)).toBe(supportsMcp);
+        if (supportsMcp)
+          expect(config?.mcpServers?.paseo_lark_group).toMatchObject({
+            type: "stdio",
+            args: expect.arrayContaining(["--stdio"]),
+          });
+      } finally {
+        await h.service.stop();
+      }
+    },
+  );
 
   test("checks legacy task retention and archive protection without reading full task lists", async () => {
     const h = await createHarness();
@@ -336,6 +1104,16 @@ describe("LarkChannelService", () => {
       preparation?: LarkVoicePreparation;
       userOAuthStatus?: LarkUserOAuthStatus;
       userOAuthStatuses?: Record<string, LarkUserOAuthStatus>;
+      outputSubmit?: import("./agent-dock/output.js").LarkOutputHost["submit"];
+      supportsMcp?: boolean;
+      turnSource?: (
+        agentId: string,
+        turnId: string,
+      ) => Promise<{
+        binding: import("./agent-dock/output.js").LarkOutputBinding;
+        origin: string;
+        syncOverride?: boolean;
+      } | null>;
     } = {},
   ) {
     const logger = pino({ level: "silent" });
@@ -535,7 +1313,13 @@ describe("LarkChannelService", () => {
       assistantStore,
       teamStore,
       logger,
-      host: { emitStatusChanged: vi.fn(), emitVoiceSummaryChanged: voiceChanged },
+      host: {
+        emitStatusChanged: vi.fn(),
+        emitVoiceSummaryChanged: voiceChanged,
+        agentDockOutputSubmit: options.outputSubmit,
+        agentDockTurnSource: options.turnSource,
+        agentDockSupportsMcp: () => options.supportsMcp === true,
+      },
       ...(options.withVoice
         ? {
             voiceSummariesPath: path.join(paseoHome, "voice.json"),
@@ -773,7 +1557,7 @@ describe("LarkChannelService", () => {
       appSecret: "secret",
       target: h.store.getBot(h.botId)!.config.target,
     });
-    h.store.setEnabled(second.id, true);
+    await h.store.setEnabled(second.id, true);
     const rawClose = vi.fn(() => {
       throw failure;
     });
@@ -814,7 +1598,7 @@ describe("LarkChannelService", () => {
       },
     );
     try {
-      for (let i = 0; i < 20; i++) await Promise.resolve();
+      await vi.waitFor(() => expect(preparationSignal.aborted).toBe(true));
       expect(outcome).toBe("pending");
       expect(preparationSignal.aborted).toBe(true);
       expect(otherClose).toHaveBeenCalledTimes(1);
@@ -827,9 +1611,9 @@ describe("LarkChannelService", () => {
       expect(state.subscriptions.size).toBe(0);
       expect(state.botIdentities.size).toBe(0);
       expect(state.botIdentityProbes.size).toBe(0);
-      expect(h.service.getStatus().bots.every((bot) => bot.connectionStatus === "disabled")).toBe(
-        true,
-      );
+      expect(
+        (await h.service.getStatus()).bots.every((bot) => bot.connectionStatus === "disabled"),
+      ).toBe(true);
       expect(h.service.supportsVoiceSummaries()).toBe(false);
       release();
       expect(await joined).toBe(failure);
@@ -891,12 +1675,12 @@ describe("LarkChannelService", () => {
       expect(JSON.stringify(h.service.getVoiceSummary(job.actionId))).not.toContain("secret");
       expect(h.service.cancelVoiceSummary(job.actionId).status).toBe("unknown");
       expect(cancel).toHaveBeenCalledTimes(1);
-      h.store.setEnabled(h.botId, false);
+      await h.store.setEnabled(h.botId, false);
       expect(h.service.listVoiceSummaries()).toEqual([]);
       expect(() => h.service.getVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
       expect(() => h.service.cancelVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
       expect(cancel).toHaveBeenCalledTimes(1);
-      h.store.setEnabled(h.botId, true);
+      await h.store.setEnabled(h.botId, true);
       job.binding.operator.openId = "ou_other";
       expect(() => h.service.cancelVoiceSummary(job.actionId)).toThrow("not_found_or_forbidden");
       expect(cancel).toHaveBeenCalledTimes(1);
@@ -4794,6 +5578,12 @@ describe("LarkChannelService", () => {
       await h.emitAgentState("agent-created", "running");
       await h.emitAgentState("agent-created", "idle");
       await scan;
+      await vi.waitFor(() =>
+        expect(h.service.listSubstituteTasks(mode.id)[0]).toMatchObject({
+          status: "failed",
+          failureStage: "reply",
+        }),
+      );
       const failed = h.service.listSubstituteTasks(mode.id)[0]!;
       expect(failed).toMatchObject({ status: "failed", failureStage: "reply" });
       let repeatFinished = false;
@@ -4930,6 +5720,9 @@ describe("LarkChannelService", () => {
     await harness.emitAgentState("agent-created", "idle");
     await scan;
 
+    await vi.waitFor(() =>
+      expect(harness.service.listSubstituteTasks(storedMode.id)[0]?.status).toBe("completed"),
+    );
     expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
     expect(harness.adapter.sendTextWithResult).toHaveBeenCalledWith(
       expect.anything(),
@@ -4986,6 +5779,11 @@ describe("LarkChannelService", () => {
     await harness.emitAgentState("agent-created", "idle");
     await followUpScan;
 
+    await vi.waitFor(() =>
+      expect(harness.service.listSubstituteTasks(storedMode.id)).toContainEqual(
+        expect.objectContaining({ messageId: "om_private_follow_up", status: "completed" }),
+      ),
+    );
     expect(harness.adapter.createSubstituteRelayChat).toHaveBeenCalledTimes(1);
     expect(harness.adapter.replyToMessageInThread).toHaveBeenLastCalledWith(
       expect.anything(),
@@ -5228,6 +6026,9 @@ describe("LarkChannelService", () => {
     await harness.emitAgentState("agent-created", "idle");
     await scan;
 
+    await vi.waitFor(() =>
+      expect(harness.service.listSubstituteTasks(storedMode.id)[0]?.status).toBe("skipped"),
+    );
     expect(harness.adapter.createSubstituteRelayChat).not.toHaveBeenCalled();
     expect(harness.adapter.sendTextWithResult).not.toHaveBeenCalled();
     expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();

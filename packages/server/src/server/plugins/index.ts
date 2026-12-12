@@ -82,6 +82,7 @@ interface PluginRuntimePort {
   stopAll(): Promise<void>;
   subscribe(listener: (pluginId: string, error?: string) => void): () => void;
   bindPaseoSessionHost(sessionHost: Parameters<PluginRuntime["bindPaseoSessionHost"]>[0]): void;
+  bindNativeHost(host: Parameters<PluginRuntime["bindNativeHost"]>[0]): void;
 }
 
 interface PluginServiceDependencies {
@@ -107,6 +108,7 @@ export class PluginService {
   private readonly managedSources: ManagedPluginSources | null;
   private readonly builtinPluginIds: ReadonlySet<string>;
   private readonly builtinPlugins: BuiltinPluginLoader;
+  private readonly builtinDirectories = new Map<string, string>();
   private readonly logger: pino.Logger;
   private readonly errors = new Map<string, string>();
   private readonly listedItems = new Map<string, PluginListItem>();
@@ -270,6 +272,9 @@ export class PluginService {
   bindPaseoSessionHost(sessionHost: Parameters<PluginRuntime["bindPaseoSessionHost"]>[0]): void {
     this.runtime.bindPaseoSessionHost(sessionHost);
   }
+  bindNativeHost(host: Parameters<PluginRuntime["bindNativeHost"]>[0]): void {
+    this.runtime.bindNativeHost(host);
+  }
 
   getProviderRegistrations(): readonly ProviderRegistration[] {
     return [...this.providers.values()].sort((left, right) => left.id.localeCompare(right.id));
@@ -309,6 +314,7 @@ export class PluginService {
     const config = this.configStore.get();
     this.globalStartsBlocked = config.pluginsEnabled !== true;
     await this.builtinPlugins.load(async (plugin) => {
+      this.builtinDirectories.set(plugin.id, plugin.directory);
       try {
         await this.runtime.startBuiltinPlugin?.(plugin);
         await this.publishProviderRegistrations(plugin.id, plugin.directory);
@@ -593,6 +599,18 @@ export class PluginService {
 
   async reloadPlugin(pluginId: string): Promise<PluginListItem> {
     return this.enqueue(async () => {
+      const builtinDirectory = this.builtinDirectories.get(pluginId);
+      if (builtinDirectory) {
+        await this.restart(async () => {
+          await this.stopPlugin(pluginId);
+          await this.runtime.startBuiltinPlugin?.({ id: pluginId, directory: builtinDirectory });
+          await this.publishProviderRegistrations(pluginId, builtinDirectory);
+          this.publishUsageSources(pluginId);
+          this.publishTunnelProviders(pluginId);
+        });
+        this.notify(pluginId);
+        return { id: pluginId, path: builtinDirectory, enabled: true, status: "running" };
+      }
       const source = this.requireEnabledSource(pluginId);
       if (this.configStore.get().pluginsEnabled !== true) {
         throw new Error("Plugins are globally disabled");

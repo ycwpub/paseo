@@ -54,7 +54,11 @@ describe("Lark bot capability requirements", () => {
     expect(requirements.userScopes).not.toContain("bitable:app");
     expect(requirements.userScopes).not.toContain("wiki:wiki");
     expect(requirements.userScopes).not.toContain("im:message.send_as_user");
-    expect(requirements.events).toEqual(["im.message.receive_v1"]);
+    expect(requirements.events).toEqual([
+      "im.message.reaction.created_v1",
+      "im.message.receive_v1",
+    ]);
+    expect(requirements.tenantScopes).toContain("im:message.reactions:read");
     expect(requirements.callbacks).toEqual(["card.action.trigger"]);
   });
 

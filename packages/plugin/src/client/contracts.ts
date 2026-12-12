@@ -92,6 +92,21 @@ export interface PluginScreenLocation {
 
 export interface PluginSurfaceProps extends PluginNavigableHostProps {}
 
+/** A persistent, non-modal surface on this installation's host, independent of navigation. */
+export interface PluginOverlayProps extends PluginSurfaceProps {
+  openScreen(input: PluginOpenScreenInput): void;
+}
+
+/**
+ * Mounted once per installation at the app root until removed or the plugin stops. The host
+ * reserves no layout space and keeps overlays below modal layers. Use pointerEvents="box-none"
+ * on full-size views so only the overlay's controls intercept input; do not portal outside it.
+ */
+export interface PluginOverlayContribution {
+  id: string;
+  Component: ComponentType<PluginOverlayProps>;
+}
+
 export interface PluginScreenProps extends PluginSurfaceProps {
   /** The params the screen was opened with; `{}` when none. */
   params: PluginScreenParams;
@@ -313,6 +328,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   playAudio(source: { base64: string; mimeType: string }): Promise<void>;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
+  /** Register a persistent, pointer-transparent host overlay. Returns an idempotent remover. */
+  addOverlay(contribution: PluginOverlayContribution): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;
   addSidebarHeaderItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
   addSidebarFooterItem(contribution: PluginSidebarItemContribution<PluginText>): PluginCleanup;
@@ -366,6 +383,8 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addComposerItem(contribution: PluginComposerItemContribution): PluginCleanup;
   addNewWorkspaceItem(contribution: PluginNewWorkspaceItemContribution): PluginCleanup;
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;
+  /** Apply an owned registered theme, or the host's light/dark/system preference. */
+  applyTheme?(input: { appearance: "light" | "dark" | "system"; themeId?: string }): Promise<void>;
   addFilePanel(contribution: PluginFilePanelContribution<PluginText>): PluginCleanup;
   addTimelineTransformer<ItemType extends AgentTimelineItem["type"]>(
     contribution: PluginTimelineTransformerContribution<ItemType>,

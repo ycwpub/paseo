@@ -9,6 +9,23 @@ export interface PluginTheme {
     readonly surface0: string;
     readonly surface1: string;
     readonly surface2: string;
+    /** Semantic roles supplied by newer hosts; older hosts may omit them. */
+    readonly surfaceElevated?: string;
+    readonly surfaceBubbleUser?: string;
+    readonly surfaceCode?: string;
+    readonly foregroundInverse?: string;
+    readonly surface3?: string;
+    readonly surface4?: string;
+    readonly surfaceHover?: string;
+    readonly surfaceSelected?: string;
+    readonly surfaceSidebar?: string;
+    readonly surfaceSidebarHover?: string;
+    readonly surfaceSidebarSelected?: string;
+    readonly foregroundExtraMuted?: string;
+    readonly foregroundSidebarHover?: string;
+    readonly foregroundSidebarSelected?: string;
+    readonly borderAccent?: string;
+    readonly ring?: string;
     readonly border: string;
     readonly foreground: string;
     readonly foregroundMuted: string;
@@ -17,6 +34,7 @@ export interface PluginTheme {
     readonly statusSuccess: string;
     readonly statusWarning: string;
     readonly statusDanger: string;
+    readonly statusInfo?: string;
   };
 }
 
@@ -103,6 +121,21 @@ export interface PluginThemeColors {
   surface3?: string;
   surface4?: string;
   foregroundExtraMuted?: string;
+  /** Floating panels, independent of the generic raised surface. */
+  elevated?: string;
+  /** User-message fill, independent of neutral controls. */
+  bubbleUser?: string;
+  /** Text on strong solid surfaces, independent of accent-button text. */
+  foregroundInverse?: string;
+  code?: string;
+  accentForeground?: string;
+  surfaceHover?: string;
+  surfaceSelected?: string;
+  borderAccent?: string;
+  statusSuccess?: string;
+  statusWarning?: string;
+  statusDanger?: string;
+  statusInfo?: string;
 }
 
 export interface PluginThemeContribution<Text extends PluginText = string> {

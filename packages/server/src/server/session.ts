@@ -1026,6 +1026,7 @@ export class Session {
   private clientCapabilities: ReadonlySet<ClientCapability>;
   private readonly projectLifecycleProjection = new ProjectLifecycleProjection();
   private readonly sessionId: string;
+  private readonly serverId: string | undefined;
   private readonly onMessage: (msg: SessionOutboundMessage) => void;
   private readonly onMessageToSource:
     | ((source: object, msg: SessionOutboundMessage) => void | Promise<void>)
@@ -1250,6 +1251,7 @@ export class Session {
     this.clientCapabilities = parseClientCapabilities(clientCapabilities);
     this.projectLifecycleProjection.update(clientCapabilities);
     this.sessionId = uuidv4();
+    this.serverId = serverId;
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
@@ -3937,6 +3939,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.parent.set.request":
+        return this.handleSetAgentParentRequest(msg);
       default:
         return undefined;
     }
@@ -4046,7 +4050,7 @@ export class Session {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
-        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, msg.requireNoChildren);
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
@@ -4830,10 +4834,14 @@ export class Session {
     });
   }
 
-  private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleArchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    requireNoChildren?: boolean,
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
 
-    const { archivedAt } = await this.archiveAgentForClose(agentId);
+    const { archivedAt } = await this.archiveAgentForClose(agentId, { requireNoChildren });
 
     this.emit({
       type: "agent_archived",
@@ -4847,6 +4855,7 @@ export class Session {
 
   private async archiveAgentForClose(
     agentId: string,
+    options?: { requireNoChildren?: boolean },
   ): Promise<{ agentId: string; archivedAt: string }> {
     const { archivedAt, record: archivedRecord } = await archiveAgentCommand(
       {
@@ -4855,6 +4864,7 @@ export class Session {
         logger: this.sessionLogger,
       },
       agentId,
+      options,
     );
 
     if (archivedRecord && this.agentUpdates.hasSubscription()) {
@@ -4865,6 +4875,46 @@ export class Session {
     }
 
     return { agentId, archivedAt };
+  }
+
+  private async handleSetAgentParentRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.parent.set.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.serverId) throw new Error("Host identity unavailable for parent transfer");
+      const record = await this.agentManager.setParent(msg.agentId, msg.parent, {
+        expectedParent: msg.expectedParent,
+        serverId: this.serverId,
+      });
+      const affected = new Set<string>();
+      if (record.workspaceId) affected.add(record.workspaceId);
+      for (const parent of [msg.expectedParent, msg.parent]) {
+        if (parent === null) continue;
+        const id = typeof parent === "string" ? parent : parent.agentId;
+        const root = await this.resolveDelegationRootWorkspaceId(id);
+        if (root) affected.add(root);
+      }
+      await this.emitWorkspaceUpdatesForWorkspaceIds(affected);
+      this.emit({
+        type: "agent.parent.set.response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          accepted: true,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.parent.set.response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to transfer native parent"),
+        },
+      });
+    }
   }
 
   private async handleDetachAgentRequest(agentId: string, requestId: string): Promise<void> {

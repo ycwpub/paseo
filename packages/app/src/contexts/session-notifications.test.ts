@@ -3,17 +3,56 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES,
   type NotificationPreferences,
 } from "@getpaseo/protocol/notification-preferences";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 import {
   deliverAgentAttentionOsNotification,
   deliverPluginOsNotification,
   deliverTerminalAttentionOsNotification,
   getCurrentNotificationPreferences,
+  shouldDispatchAgentAttentionNotification,
 } from "./session-notifications";
 
+const environment = vi.hoisted(() => ({ native: false, desktop: false }));
+vi.mock("@/constants/platform", () => ({
+  get isNative() {
+    return environment.native;
+  },
+  get isWeb() {
+    return !environment.native;
+  },
+}));
+vi.mock("@/desktop/host", () => ({
+  getDesktopHost: () =>
+    environment.desktop ? { notification: { sendNotification: async () => true } } : null,
+}));
+afterEach(() => {
+  environment.native = false;
+  environment.desktop = false;
+});
+
+it.each([
+  [false, false, "error", true, true],
+  [false, true, "error", true, false],
+  [true, false, "error", true, false],
+  [false, false, "finished", false, false],
+  [false, true, "permission", true, true],
+  [true, false, "finished", true, true],
+] as const)(
+  "retains native/desktop attention routing while allowing browser errors (%s, %s, %s, %s)",
+  (native, desktop, reason, shouldNotify, expected) => {
+    environment.native = native;
+    environment.desktop = desktop;
+    expect(shouldDispatchAgentAttentionNotification({ reason, shouldNotify })).toBe(expected);
+  },
+);
+
 function createNotificationRecorder() {
-  const sent: Array<{ title: string; body?: string; data?: Record<string, unknown> }> = [];
+  const sent: Array<{
+    title: string;
+    body?: string;
+    data?: Record<string, unknown>;
+  }> = [];
   return {
     sent,
     sendNotification: async (payload: {
@@ -259,7 +298,11 @@ describe("session OS notification filtering", () => {
       notificationId: "notif-1",
       title: "Build failed",
       body: "Check logs",
-      open: { type: "screen" as const, screenId: "report", params: { buildId: "42" } },
+      open: {
+        type: "screen" as const,
+        screenId: "report",
+        params: { buildId: "42" },
+      },
       data: { buildId: 42 },
       shouldNotify: true,
     };
@@ -316,7 +359,11 @@ describe("session OS notification filtering", () => {
     expect(
       deliverPluginOsNotification({
         serverId: "srv-1",
-        payload: { ...basePayload, pluginId: "deploy-watch", notificationId: "notif-2" },
+        payload: {
+          ...basePayload,
+          pluginId: "deploy-watch",
+          notificationId: "notif-2",
+        },
         preferences: mutedPreferences,
         sendNotification: recorder.sendNotification,
       }),
@@ -346,7 +393,7 @@ describe("session OS notification filtering", () => {
       }),
     ).toBe(true);
 
-    expect(recorder.sent).toEqual([
+    expect(recorder.sent.map(({ title, body, data }) => ({ title, body, data }))).toEqual([
       {
         title: "Build failed",
         body: "Check logs",
@@ -355,7 +402,11 @@ describe("session OS notification filtering", () => {
           serverId: "srv-1",
           pluginId: "deploy-watch",
           notificationId: "notif-2",
-          open: { type: "screen", screenId: "report", params: { buildId: "42" } },
+          open: {
+            type: "screen",
+            screenId: "report",
+            params: { buildId: "42" },
+          },
           data: { buildId: 42 },
         },
       },
@@ -367,7 +418,11 @@ describe("session OS notification filtering", () => {
           serverId: "srv-1",
           pluginId: "ci-alerts",
           notificationId: "notif-1",
-          open: { type: "screen", screenId: "report", params: { buildId: "42" } },
+          open: {
+            type: "screen",
+            screenId: "report",
+            params: { buildId: "42" },
+          },
           data: { buildId: 42 },
         },
       },

@@ -891,6 +891,33 @@ export function MessageRuleRow({
     () => onChange(removeRule(rules, rule.id)),
     [onChange, rule.id, rules],
   );
+  const rulePromptAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      mode: "prompt_optimize",
+      label: `AI 匹配描述 ${index + 1}`,
+      resetKey: rule.id,
+      context: { purpose: "Lark message admission rule" },
+    }),
+    [index, rule],
+  );
+  const ruleRegexAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      mode: "regex_generate",
+      label: `正则表达式 ${index + 1}`,
+      resetKey: rule.id,
+      context: {
+        purpose: "Lark message regex trigger",
+        extra: JSON.stringify(
+          ("input" in rule ? rule.input : undefined) ?? { type: "message_text" },
+        ),
+      },
+    }),
+    [index, rule],
+  );
   return (
     <View style={styles.questionRow}>
       <View style={styles.questionInput}>
@@ -915,6 +942,7 @@ export function MessageRuleRow({
         {rule.type === "ai" ? (
           <FormTextInput
             value={rule.description}
+            textAssist={rulePromptAssist}
             onChangeText={handleDescriptionChange}
             placeholder={`AI 描述 ${index + 1}，例如：研发和代码问题`}
             multiline
@@ -925,6 +953,7 @@ export function MessageRuleRow({
           <Field label="正则表达式">
             <FormTextInput
               value={rule.pattern}
+              textAssist={ruleRegexAssist}
               onChangeText={handlePatternChange}
               placeholder="例如：^研发.*问题$"
               editable={!disabled}

@@ -1867,7 +1867,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     paddingHorizontal: theme.spacing[3],
     gap: theme.spacing[2],
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceElevated,
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
     ...(IS_WEB ? {} : { marginHorizontal: theme.spacing[1] }),
@@ -1931,13 +1931,13 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surfaceHover,
   },
   comboboxItemHoveredElevated: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceHover,
   },
   comboboxItemPressed: {
     backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemPressedElevated: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   comboboxItemActive: {
     backgroundColor: theme.colors.surfaceSelected,
@@ -2029,7 +2029,7 @@ const styles = StyleSheet.create((theme) => ({
     left: 0,
   },
   desktopContainer: {
-    backgroundColor: theme.colors.surface0,
+    backgroundColor: theme.colors.popover,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
     borderColor: theme.colors.border,

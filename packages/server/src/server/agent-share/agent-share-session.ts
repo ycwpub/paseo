@@ -16,6 +16,9 @@ export class AgentShareSession {
     try {
       const share = await this.options.service.create(request.agentId, {
         includeDetails: request.includeDetails === true,
+        imageBase64: request.imageBase64,
+        title: request.title,
+        messages: request.messages,
       });
       this.options.emit({
         type: "agent.share.create.response",

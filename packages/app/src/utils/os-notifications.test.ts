@@ -5,6 +5,7 @@ interface MockNotificationOptions {
   body?: string;
   data?: Record<string, unknown>;
   icon?: string;
+  silent?: boolean;
 }
 
 interface MockNotificationInstance {
@@ -98,6 +99,122 @@ describe("sendOsNotification", () => {
     vi.restoreAllMocks();
     vi.resetModules();
     restoreGlobals();
+  });
+
+  it("claims repeated browser events once without introducing another click handler", async () => {
+    const created: MockNotificationInstance[] = [];
+    class Notification implements MockNotificationInstance {
+      static permission = "granted";
+      clickListeners: Array<(event: Event) => void> = [];
+      close = vi.fn();
+      constructor(
+        public title: string,
+        public options?: MockNotificationOptions,
+      ) {
+        created.push(this);
+      }
+      addEventListener(_type: string, listener: (event: Event) => void) {
+        this.clickListeners.push(listener);
+      }
+    }
+    vi.stubGlobal("Notification", Notification);
+    const { sendOsNotification } = await loadModuleForPlatform("web");
+    const payload = {
+      title: "Done",
+      browserNotification: {
+        eventId: "same-event",
+        sessionKey: "agent:one",
+        at: 123,
+        reason: "finished" as const,
+      },
+    };
+    expect(await sendOsNotification(payload)).toBe(true);
+    expect(await sendOsNotification(payload)).toBe(false);
+    expect(created).toHaveLength(1);
+    expect(created[0].clickListeners).toHaveLength(1);
+    vi.unstubAllGlobals();
+  });
+
+  it.each([{ soundEnabled: false }, { soundVolume: 0 }])(
+    "keeps browser popups silent when local sound is muted: %j",
+    async (patch) => {
+      const created: MockNotificationOptions[] = [];
+      class Notification {
+        static permission = "granted";
+        constructor(_title: string, options: MockNotificationOptions) {
+          created.push(options);
+        }
+        addEventListener() {}
+      }
+      vi.stubGlobal("Notification", Notification);
+      const { sendOsNotification } = await loadModuleForPlatform("web");
+      const { getBrowserNotificationCenter } = await import("@/notifications/browser-center");
+      const { DEFAULT_BROWSER_NOTIFICATION_PREFERENCES } =
+        await import("@/notifications/browser-preferences");
+      getBrowserNotificationCenter().start({
+        getViewedSessions: () => [],
+        getPreferences: () => ({
+          ...DEFAULT_BROWSER_NOTIFICATION_PREFERENCES,
+          ...patch,
+        }),
+      });
+      expect(
+        await sendOsNotification({
+          title: "Muted",
+          browserNotification: { eventId: "muted", at: 123 },
+        }),
+      ).toBe(true);
+      expect(created).toHaveLength(1);
+      expect(created[0].silent).toBe(true);
+      vi.unstubAllGlobals();
+    },
+  );
+
+  it.each(["ios", "android"] as const)(
+    "keeps %s push-only without browser state, sound or desktop sends",
+    async (platform) => {
+      const notification = vi.fn();
+      const sound = vi.fn();
+      const desktop = vi.fn(async () => true);
+      vi.stubGlobal("Notification", notification);
+      vi.stubGlobal("AudioContext", sound);
+      const { sendOsNotification, recordBrowserNotification } = await loadModuleForPlatform(
+        platform,
+        {
+          desktopHost: { notification: { sendNotification: desktop } },
+        },
+      );
+      recordBrowserNotification({
+        eventId: "native",
+        sessionKey: "host/agent/one",
+        at: 123,
+      });
+      expect(
+        await sendOsNotification({
+          title: "Native",
+          browserNotification: { eventId: "native", at: 123 },
+        }),
+      ).toBe(false);
+      expect(notification).not.toHaveBeenCalled();
+      expect(sound).not.toHaveBeenCalled();
+      expect(desktop).not.toHaveBeenCalled();
+      const { getBrowserNotificationCenter } = await import("@/notifications/browser-center");
+      expect(getBrowserNotificationCenter().getSnapshot()).toEqual({});
+      vi.unstubAllGlobals();
+    },
+  );
+
+  it("recovers from rejected permission requests rather than retaining a rejected in-flight promise", async () => {
+    const requestPermission = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Browser policy"))
+      .mockResolvedValueOnce("granted");
+    vi.stubGlobal("Notification", { permission: "default", requestPermission });
+    const { ensureOsNotificationPermission } = await loadModuleForPlatform("web");
+    expect(await ensureOsNotificationPermission()).toBe(false);
+    expect(await ensureOsNotificationPermission()).toBe(true);
+    expect(requestPermission).toHaveBeenCalledTimes(2);
+    vi.unstubAllGlobals();
   });
 
   it("dispatches a click event that the app can handle", async () => {

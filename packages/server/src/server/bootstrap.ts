@@ -380,6 +380,18 @@ import { ensureUnarchivedAgentLoaded } from "./agent/agent-loading.js";
 import { MiniappContactStore } from "./channels/miniapp/miniapp-contact-store.js";
 import { OfficialLarkChannelClientAdapter } from "./channels/lark/lark-client-adapter.js";
 import { LarkChannelService } from "./channels/lark/lark-channel-service.js";
+import { createLarkNativeHost } from "./channels/lark/agent-dock/native-host.js";
+import { NativeWorkbenchRecovery } from "./channels/lark/agent-dock/native-recovery.js";
+import { larkBotCredentialFingerprint } from "./channels/lark/lark-bot-permission-binding.js";
+import { NativeWorkbenchLark } from "./channels/lark/agent-dock/native-notifications.js";
+import { NativeWorkbenchDrafts } from "./channels/lark/agent-dock/native-drafts.js";
+import { createNativeWorkbenchLarkClient } from "./channels/lark/agent-dock/native-lark-client.js";
+import {
+  createNativeWorkbenchHost,
+  withNativeRecoveryCallbacks,
+} from "./channels/lark/agent-dock/native-workbench.js";
+import { createWorkbenchIngress } from "./plugins/builtin/workbench-ingress.js";
+import { isWorkbenchCompanionProtected } from "./plugins/builtin/workbench-protection.js";
 import { hasLarkTaskWorkspaceResources } from "./channels/lark/lark-task-workspace-resources.js";
 import { createLarkTaskWorkspaceArchiveHost } from "./channels/lark/lark-task-workspace-archive-host.js";
 import { LarkReminderService } from "./channels/lark/lark-reminder-service.js";
@@ -1473,6 +1485,23 @@ async function assemblePaseoDaemon({
   mountWebUi(app, config, logger);
 
   let localCredential: string | null = null;
+  const workbenchIngress = createWorkbenchIngress((pluginId, method, input) =>
+    pluginService.invokePluginRpc(pluginId, method, input),
+  );
+  const handleWorkbenchIngress = async (
+    request: express.Request,
+    response: express.Response,
+    next: express.NextFunction,
+  ) => {
+    try {
+      if (!(await workbenchIngress(request, response))) next();
+    } catch (error) {
+      next(error);
+    }
+  };
+  app.use((request, response, next) => {
+    void handleWorkbenchIngress(request, response, next);
+  });
   const passwordStore =
     config.auth?.passwordStore ??
     new DaemonPasswordStore({
@@ -1813,10 +1842,22 @@ async function assemblePaseoDaemon({
     agentManager.setDelegatedEgressRestricted(enabled),
   );
   await agentStorage.initialize();
+  const workbenchOwnsRestartRecovery = () =>
+    daemonConfigStore.get().pluginsEnabled === true &&
+    (dependencies.builtinPlugins?.ids.has("agent-dock-workbench") ?? true) &&
+    daemonConfigStore.get().plugins?.["agent-dock-workbench"]?.enabled !== false;
+  const nativeWorkbenchRecovery = new NativeWorkbenchRecovery(
+    path.join(config.paseoHome, "native-workbench-recovery.json"),
+    agentStorage,
+    agentManager,
+    async (record) =>
+      !record.workspaceId || !(await workspaceRegistry?.get(record.workspaceId))?.archivedAt,
+  );
+  await nativeWorkbenchRecovery.capture(workbenchOwnsRestartRecovery());
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
     settings: () => ({
-      enabled: daemonConfigStore.get().resumeOnStartup === true,
+      enabled: daemonConfigStore.get().resumeOnStartup === true && !workbenchOwnsRestartRecovery(),
       prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",
     }),
     eligible: async (record) =>
@@ -1847,6 +1888,7 @@ async function assemblePaseoDaemon({
     workspaceGitService,
     logger,
   });
+  await nativeWorkbenchRecovery.reconcileStartupOwnership();
   await workspaceLabelService.initialize();
   logger.info({ elapsed: elapsed() }, "Workspace registries bootstrapped");
   const teardownArchivedWorkspaceRuntime = (workspaceId: string): void => {
@@ -2448,7 +2490,76 @@ async function assemblePaseoDaemon({
     larkChannelStore,
     bambooBotCredentialStore,
   );
-  const larkChannelAdapter = new OfficialLarkChannelClientAdapter({ logger });
+  const officialLarkChannelAdapter = new OfficialLarkChannelClientAdapter({ logger });
+  const nativeWorkbenchLark = new NativeWorkbenchLark(
+    path.join(config.paseoHome, "native-workbench-lark.json"),
+    {
+      ...createNativeWorkbenchLarkClient(larkChannelStore, officialLarkChannelAdapter),
+      bots: () =>
+        larkChannelStore
+          .getBots()
+          .flatMap((bot) =>
+            bot.config.appId
+              ? [
+                  {
+                    id: bot.id,
+                    appId: bot.config.appId,
+                    fingerprint: larkBotCredentialFingerprint(bot.config),
+                    enabled: bot.config.enabled,
+                    owners: [],
+                    operators: bot.authorizedUsers.flatMap((user) =>
+                      user.openId ? [user.openId] : [],
+                    ),
+                  },
+                ]
+              : [],
+          ),
+      binding: (agentId) => larkChannelService.resolveAgentDockTurnBinding(agentId),
+      source: async (agentId) => {
+        const record = await agentStorage.get(agentId);
+        const chatId =
+          record?.labels["lark.sourceChatId"] ??
+          record?.labels["lark.chatId"] ??
+          larkChannelStore
+            .getBots()
+            .flatMap((bot) => bot.conversations)
+            .find((conversation) => conversation.agentId === agentId)?.chatId ??
+          null;
+        return {
+          source: chatId ? "lark" : String(record?.metadata.origin ?? "web"),
+          originalChatId: chatId,
+        };
+      },
+      invoke: (pluginId, method, input) => pluginService.invokePluginRpc(pluginId, method, input),
+    },
+  );
+  const nativeWorkbenchDrafts = new NativeWorkbenchDrafts({
+    bots: () =>
+      larkChannelStore.getBots().map((bot) => ({
+        id: bot.id,
+        config: bot.config,
+        authorizedOpenIds: bot.authorizedUsers.flatMap((user) =>
+          user.openId ? [user.openId] : [],
+        ),
+      })),
+    ownerExists: async (agentId) => {
+      const agent = await agentStorage.get(agentId);
+      return Boolean(agent && !agent.archivedAt);
+    },
+    binding: (agentId) => larkChannelService.resolveAgentDockTurnBinding(agentId),
+    chats: (appId, query) => larkChannelService.resolveDirectoryChats(appId, query),
+    users: (appId, queries) => larkChannelService.resolveDirectoryUsers(appId, queries),
+    message: (botConfig, messageId) => officialLarkChannelAdapter.getMessage(botConfig, messageId),
+    send: (botConfig, input) => officialLarkChannelAdapter.sendMessage(botConfig, input),
+  });
+  pluginRuntime.bindNativeHost(
+    createNativeWorkbenchHost(nativeWorkbenchRecovery, nativeWorkbenchLark, nativeWorkbenchDrafts),
+  );
+  const larkChannelAdapter = withNativeRecoveryCallbacks(
+    officialLarkChannelAdapter,
+    larkChannelStore,
+    nativeWorkbenchLark,
+  );
   const larkDirectoryStore = new LarkDirectoryStore({
     paseoHome: config.paseoHome,
     logger,
@@ -2608,6 +2719,17 @@ async function assemblePaseoDaemon({
       ]);
     },
     host: {
+      ...createLarkNativeHost({
+        manager: agentManager,
+        binding: (agentId) => larkChannelService.resolveAgentDockTurnBinding(agentId),
+        plugins: {
+          invoke: (pluginId, method, input) =>
+            pluginRuntime.invokePluginRpc(pluginId, method, input),
+        },
+      }),
+      agentDockSupportsMcp: (provider) =>
+        providerSnapshotManager.getAgentManagerProviderState().clients[provider]?.capabilities
+          .supportsMcpServers === true,
       emitVoiceSummaryChanged: (job) => {
         wsServer?.broadcast(
           wrapSessionMessage({
@@ -2981,6 +3103,9 @@ async function assemblePaseoDaemon({
   let inFlightIdleAgentCollection: Promise<void> | null = null;
   const collectIdleAgentRuntimes = async () => {
     const protectedAgentIds = await scheduleService.listActiveAgentTargetIds();
+    for (const agent of agentManager.listAgents({ includeInternal: true })) {
+      if (isWorkbenchCompanionProtected(agent)) protectedAgentIds.add(agent.id);
+    }
     if (idleAgentCollectionStopped) return;
     const cutoff = new Date(Date.now() - IDLE_AGENT_RUNTIME_TTL_MS);
     const result = await agentManager.collectIdleAgents({
@@ -3095,11 +3220,13 @@ async function assemblePaseoDaemon({
     enabled: daemonConfigStore.get().idleRuntimeCleanup !== false,
     runtimes: () => agentManager.getRuntimeCleanupCandidates(),
     isProtected: (agentId) =>
+      isWorkbenchCompanionProtected(agentManager.getAgent(agentId)) ||
       finishSubscriptions.hasPendingForCaller(agentId) ||
       (wsServer?.agentMessages.hasPending(agentId) ?? false),
     logger,
   });
   const protectedFromProjectArchive = (agentId: string) =>
+    isWorkbenchCompanionProtected(agentManager.getAgent(agentId)) ||
     finishSubscriptions.hasPendingForCaller(agentId) ||
     (wsServer?.agentMessages.hasPending(agentId) ?? false) ||
     larkChannelService.isProjectAutoArchiveProtected(agentId);
@@ -3118,6 +3245,7 @@ async function assemblePaseoDaemon({
     readPolicy: async (projectId, record) => {
       const current = await agentStorage.get(record.id);
       if (!current) return { enabled: false, days: 1 };
+      if (isWorkbenchCompanionProtected(current)) return { enabled: false, days: 1 };
       if (current.background && !larkChannelService.isTaskBackgroundEligible(current))
         return { enabled: false, days: 1 };
       const taskPolicy = larkChannelService.resolveTaskRetentionPolicy(current, projectId);

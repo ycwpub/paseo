@@ -22,6 +22,7 @@ import {
 import { PLUGIN_THEME_NAMES, PLUGIN_THEME_PREFERENCE, THEME_TO_UNISTYLES } from "@/styles/theme";
 import { applyAppearance } from "./apply";
 import { AppearanceSystemBars } from "./system-bars";
+import { registerPluginAppearanceHandler } from "./plugin-selection";
 
 interface ContributedThemes {
   options: PluginThemeOption[];
@@ -68,6 +69,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   const contentMaxWidth = resolveContentMaxWidth(settings);
   useEffect(() => {
     if (isLoading) return;
+    if (selected) rememberPluginThemeHost(selected);
     applyTheme({ preference: settings.theme, contributedTheme: selected });
     applyAppearance({
       uiFontFamily: settings.uiFontFamily,
@@ -103,6 +105,24 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     [updateSettings],
   );
   const value = useMemo(() => ({ options, selected, select }), [options, selected, select]);
+  useEffect(
+    () =>
+      registerPluginAppearanceHandler(async (input) => {
+        if (input.themeId) {
+          const option = options.find(
+            (theme) => theme.id === input.themeId && theme.serverId === input.serverId,
+          );
+          // The evaluator verified plugin ownership; catalog publication may follow this call.
+          if (option) rememberPluginThemeHost(option);
+          await updateSettings({ theme: PLUGIN_THEME_PREFERENCE, pluginThemeId: input.themeId });
+        } else {
+          await updateSettings({
+            theme: input.appearance === "system" ? "auto" : input.appearance,
+          });
+        }
+      }),
+    [options, updateSettings],
+  );
 
   // The first settings load changes appearance keys. Mount screens only after applying it
   // so startup does not destroy and recreate an already-visible workspace.

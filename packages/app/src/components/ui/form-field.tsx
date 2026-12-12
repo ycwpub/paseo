@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
 import type { Theme } from "@/styles/theme";
+import { HostTextAssistControl, type HostTextAssistOptions } from "@/plugins/text-assist";
 
 const FIELD_CHROME = { sm: "chromeSm", md: "chromeMd" } as const satisfies Record<
   ControlSize,
@@ -106,6 +107,8 @@ export function Field({
 }
 
 export interface FormTextInputProps extends EditingTextInputProps {
+  /** Opt-in contextual AI editing. Credentials and read-only fields must not opt in. */
+  textAssist?: HostTextAssistOptions;
   size?: ControlSize;
   /**
    * `default` draws the surface2 field frame; `flush` embeds seamlessly inside a card
@@ -409,6 +412,58 @@ function buildChromeStyle(options: {
   ];
 }
 
+function FormInputAssist({
+  children,
+  options,
+  editor,
+  onChangeText,
+  disabled,
+  resetKey,
+  maxLength,
+  label,
+}: {
+  children: ReactNode;
+  options?: HostTextAssistOptions;
+  editor: React.RefObject<EditingTextInputHandle | null>;
+  onChangeText: (text: string) => void;
+  disabled: boolean;
+  resetKey?: string | number;
+  maxLength?: number;
+  label?: string;
+}) {
+  const read = useCallback(() => editor.current?.getText() ?? "", [editor]);
+  const apply = useCallback(
+    (text: string) => {
+      editor.current?.replaceText(text);
+      onChangeText(text);
+    },
+    [editor, onChangeText],
+  );
+  if (!options) return children;
+  return (
+    <View>
+      {children}
+      <HostTextAssistControl
+        {...options}
+        label={options.label ?? label ?? "Text"}
+        resetKey={options.resetKey ?? resetKey}
+        maxLength={options.maxLength ?? maxLength}
+        getValue={read}
+        onChangeText={apply}
+        disabled={disabled}
+      />
+    </View>
+  );
+}
+
+function editableAssist(
+  options: HostTextAssistOptions | undefined,
+  secure: boolean | undefined,
+  onChange: unknown,
+) {
+  return secure || !onChange ? undefined : options;
+}
+
 export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputProps>(
   function FormTextInput(
     {
@@ -442,6 +497,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
       numberOfLines,
       textAlignVertical,
       testID,
+      textAssist,
       ...props
     },
     ref,
@@ -582,7 +638,7 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
       ],
     );
 
-    return (
+    const input = (
       <Pressable
         accessible={false}
         focusable={false}
@@ -628,6 +684,19 @@ export const FormTextInput = forwardRef<EditingTextInputHandle, FormTextInputPro
           trailing={trailing}
         />
       </Pressable>
+    );
+    return (
+      <FormInputAssist
+        options={editableAssist(textAssist, secureTextEntry, onChangeText)}
+        editor={inputRef}
+        onChangeText={handleChangeText}
+        disabled={isDisabled}
+        resetKey={resetKey}
+        maxLength={props.maxLength}
+        label={props.accessibilityLabel}
+      >
+        {input}
+      </FormInputAssist>
     );
   },
 );

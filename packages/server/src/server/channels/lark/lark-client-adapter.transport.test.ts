@@ -75,6 +75,43 @@ function adapter() {
 afterEach(() => vi.useRealTimers());
 
 describe("Official adapter transport and callback wiring", () => {
+  it("lists bounded group members using explicit open_id identities", async () => {
+    sdk.request.mockResolvedValue({
+      code: 0,
+      data: { items: [{ member_id: "ou-member", name: "Member" }], has_more: false },
+    });
+    expect(await adapter().listChatMembers(config, "oc-group")).toEqual([
+      { id: "ou-member", kind: "user", name: "Member" },
+    ]);
+    expect(sdk.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "/open-apis/im/v1/chats/oc-group/members",
+        params: expect.objectContaining({ member_id_type: "open_id", page_size: 100 }),
+      }),
+      undefined,
+    );
+  });
+
+  it("delivers normalized reactions without replacing user_id with open_id", async () => {
+    const onReaction = vi.fn(async () => {});
+    await adapter().startEvents(config, async () => {}, { onCardAction: vi.fn(), onReaction });
+    expect(sdk.handlers["im.message.reaction.created_v1"]).toBeDefined();
+    await sdk.handlers["im.message.reaction.created_v1"]!({
+      message_id: "om-r",
+      reaction_type: { emoji_type: "DONE" },
+      operator_type: "user",
+      user_id: { user_id: "internal-user" },
+    });
+    expect(onReaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        appId: "app-1",
+        messageId: "om-r",
+        operatorId: "internal-user",
+        operatorIdentity: "user_id",
+      }),
+    );
+  });
+
   it.each(["image", "file"] as const)(
     "downloads a private %s using user auth only",
     async (type) => {

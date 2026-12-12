@@ -15,7 +15,10 @@ import { APP_SETTINGS_QUERY_KEY, type AppSettings } from "@/hooks/use-settings/s
 import type { SessionState } from "@/stores/session-store";
 import type { StreamItem } from "@/types/stream";
 import { getIsAppActivelyVisible } from "@/utils/app-visibility";
+import { isNative } from "@/constants/platform";
+import { getDesktopHost } from "@/desktop/host";
 import { localizeAgentAttentionNotification } from "@/desktop/attention/agent-attention-policy";
+import { browserSessionKey, type BrowserNotificationEvent } from "@/notifications/browser-center";
 
 type TerminalAttentionPayload = Extract<
   SessionOutboundMessage,
@@ -31,7 +34,34 @@ export type OsNotificationSender = (payload: {
   title: string;
   body?: string;
   data?: Record<string, unknown>;
+  browserNotification?: BrowserNotificationEvent;
 }) => Promise<boolean>;
+
+export function shouldDispatchAgentAttentionNotification(params: {
+  shouldNotify: boolean;
+  reason: "finished" | "error" | "permission";
+}): boolean {
+  if (!params.shouldNotify) return false;
+  if (params.reason !== "error") return true;
+  return !isNative && !getDesktopHost()?.notification?.sendNotification;
+}
+
+export function agentBrowserNotificationEvent(
+  serverId: string,
+  params: {
+    agentId: string;
+    timestamp: string;
+    reason: "finished" | "error" | "permission";
+  },
+): BrowserNotificationEvent {
+  const sessionKey = browserSessionKey(serverId, "agent", params.agentId);
+  return {
+    sessionKey,
+    eventId: `${sessionKey}:${params.reason}:${params.timestamp}`,
+    at: new Date(params.timestamp).getTime(),
+    reason: params.reason,
+  };
+}
 
 export function getCurrentNotificationPreferences(
   queryClient: Pick<QueryClient, "getQueryData">,
@@ -173,6 +203,7 @@ export function deliverAgentAttentionOsNotification(input: {
     title: notification.title,
     body: notification.body,
     data: notification.data,
+    browserNotification: agentBrowserNotificationEvent(input.serverId, input.params),
   });
   return true;
 }
@@ -234,6 +265,15 @@ export function deliverPluginOsNotification(input: {
       notificationId: input.payload.notificationId,
       ...(input.payload.open ? { open: input.payload.open } : {}),
       ...(input.payload.data ? { data: input.payload.data } : {}),
+    },
+    browserNotification: {
+      eventId: `${input.serverId}/plugin/${input.payload.pluginId}/${input.payload.notificationId}`,
+      at: Date.now(),
+      ...(input.payload.open?.type === "agent"
+        ? {
+            sessionKey: browserSessionKey(input.serverId, "agent", input.payload.open.agentId),
+          }
+        : {}),
     },
   });
   return true;

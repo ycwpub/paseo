@@ -489,6 +489,8 @@ export type AgentStreamEvent =
     }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
   | { type: "session_metrics_updated"; provider: AgentProvider; metrics: AgentMetric[] }
+  /** Internal host metadata, consumed before publishing timeline/protocol events. */
+  | { type: "session_title_updated"; provider: AgentProvider; title: string }
   | {
       type: "mode_changed";
       provider: AgentProvider;
@@ -915,6 +917,7 @@ export interface AgentUsageSession {
   model?: string;
   env: Record<string, string>;
   sessionKey: string;
+  nativeSessionId?: string;
 }
 
 /** An enabled provider configured with its own env, supplied to host usage discovery. */
@@ -952,6 +955,8 @@ export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
   usageSession?(): AgentUsageSession | null;
+  /** Latest negotiated native title, including metadata received during session open. */
+  getNativeTitle?(): string | undefined;
   readonly provider: AgentProvider;
   readonly id: string | null;
   readonly capabilities: AgentCapabilityFlags;

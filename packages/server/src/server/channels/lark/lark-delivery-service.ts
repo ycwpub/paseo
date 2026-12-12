@@ -20,6 +20,7 @@ const ReceiptSchema = z.object({
   messageId: z.string().nullable(),
   threadId: z.string().nullable(),
   cardId: z.string().nullable().optional(),
+  cardPreparation: z.enum(["started", "complete"]).optional(),
   sourceMessageId: z.string().optional(),
   sourceChatId: z.string().optional(),
   updatedAt: z.number().finite().nonnegative().optional(),
@@ -316,6 +317,8 @@ export class LarkDeliveryService {
       if (known?.cardId !== undefined) return { task: Promise.resolve(known.cardId) };
       const active = this.preparing.get(key(target));
       if (active) return { task: active };
+      if (known?.cardPreparation === "started")
+        throw new LarkCardPreparationError("Lark card preparation outcome is unknown");
       if (!known && this.receipts.size >= this.maxEntries)
         throw new Error("Lark delivery receipt limit reached");
       const receipt: LarkDeliveryReceipt = known ?? {
@@ -327,6 +330,7 @@ export class LarkDeliveryService {
         threadId: null,
         updatedAt: this.now(),
       };
+      receipt.cardPreparation = "started";
       this.receipts.set(key(target), receipt);
       await this.persist();
       const task = abortable(
@@ -336,6 +340,7 @@ export class LarkDeliveryService {
             this.ensureLoaded();
             const current = this.receipts.get(key(target))!;
             current.cardId = cardId;
+            current.cardPreparation = "complete";
             current.updatedAt = this.now();
             await this.persist();
             return cardId;

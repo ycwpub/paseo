@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useMemo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import {
@@ -38,9 +38,26 @@ export function WorkspaceRenameModal({
     [setWorkspaceTitle],
   );
 
+  const workspaceTitleAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId: workspace.serverId,
+      mode: "title_generate",
+      label: "Workspace title",
+      resetKey: workspace.workspaceId,
+      context: {
+        purpose: "Workspace title",
+        cwd: workspace.name,
+        sessionTitle: workspace.title ?? workspace.name,
+      },
+    }),
+    [workspace],
+  );
   return (
     <AdaptiveRenameModal
       visible={visible}
+      textAssist={workspaceTitleAssist}
       title={t("sidebar.workspace.rename.title")}
       initialValue={workspaceRenameInitialValue(workspace)}
       placeholder={workspace.name}

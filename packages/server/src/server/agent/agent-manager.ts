@@ -1,4 +1,5 @@
 import { recoveryNativeAckTimeout } from "./recovery-native-ack.js";
+import { assertWorkbenchArchiveAllowed } from "../plugins/builtin/workbench-protection.js";
 import { freezeAgentAccountingSample } from "../usage/accounting-sample-freeze.js";
 import { copyAgentStreamEvent } from "./stream-metadata.js";
 import {
@@ -88,8 +89,16 @@ import {
   isDelegatedAgent,
   isOpenAgentTabLabel,
   PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import {
+  assertExpectedParent,
+  localParentAddress,
+  validateParentTransfer,
+  type SetAgentParentOptions,
+} from "./agent-parent.js";
 import { isProjectArchiveEligible } from "../project/project-auto-archive-service.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
@@ -1555,6 +1564,7 @@ export class AgentManager {
     { token: string; promise: Promise<void>; resolve: () => void; onRelease?: () => void }
   >();
   private readonly lifecycleMutationTails = new Map<string, LifecycleMutationTail>();
+  private parentMutationTail: Promise<void> = Promise.resolve();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   private readonly pendingSubmittedPrompts = new Map<
     string,
@@ -4565,14 +4575,22 @@ export class AgentManager {
     );
   }
 
-  async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, undefined, async () => {
+  async archiveAgentForClient(
+    agentId: string,
+    options?: { requireNoChildren?: boolean },
+  ): Promise<{ archivedAt: string }> {
+    const archive = async () => {
+      await this.assertArchiveAllowed(agentId);
       if (this.getAgent(agentId)) {
         if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
         await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
       }
-      return this.archiveAgentUnlocked(agentId);
-    });
+      return this.archiveAgentUnlocked(agentId, undefined, options);
+    };
+    // Guarded retirement must not share an unguarded archive's cached result.
+    return options?.requireNoChildren
+      ? this.runLifecycleMutation(agentId, archive)
+      : this.runAgentArchive(agentId, undefined, archive);
   }
 
   /** Automatic archive never interrupts a run or wins over a newer conversation update. */
@@ -4766,7 +4784,9 @@ export class AgentManager {
   private async archiveAgentUnlocked(
     agentId: string,
     requestedArchivedAt?: string,
+    options?: { requireNoChildren?: boolean },
   ): Promise<{ archivedAt: string }> {
+    await this.assertArchiveAllowed(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
       // A concurrent archive or runtime close may have retired or unloaded the live entry
@@ -4784,6 +4804,7 @@ export class AgentManager {
           const archived = await this.archiveSnapshotUnlocked(
             agentId,
             requestedArchivedAt ?? new Date().toISOString(),
+            options,
           );
           if (!archived.archivedAt) {
             throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
@@ -4823,7 +4844,7 @@ export class AgentManager {
       throw new Error(`Agent ${agentId} not found in storage after snapshot`);
     }
 
-    const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt);
+    const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt, options);
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId);
@@ -4835,6 +4856,37 @@ export class AgentManager {
     this.runs.discardAgentHistory(agentId);
 
     return { archivedAt };
+  }
+
+  private async assertArchiveAllowed(agentId: string): Promise<void> {
+    const records = new Map(
+      ((await this.registry?.listActive()) ?? []).map((record) => [record.id, record]),
+    );
+    const stored = await this.registry?.get(agentId);
+    if (stored) records.set(agentId, stored);
+    for (const agent of this.agents.values())
+      records.set(
+        agent.id,
+        toStoredAgentRecord(agent, { title: agent.config.title ?? null, internal: agent.internal }),
+      );
+    const targets: StoredAgentRecord[] = [];
+    const visited = new Set<string>();
+    const collect = (id: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      const parent = records.get(id);
+      if (!parent) return;
+      targets.push(parent);
+      for (const child of records.values())
+        if (
+          !child.archivedAt &&
+          getParentAgentIdFromLabels(child.labels) === id &&
+          (child.internal || !shouldDetachFromArchivedParent(parent, child))
+        )
+          collect(child.id);
+    };
+    collect(agentId);
+    await assertWorkbenchArchiveAllowed(this.paseoHome, targets);
   }
 
   // Children created via the MCP `create_agent` tool carry the parent-agent-id
@@ -4902,10 +4954,12 @@ export class AgentManager {
   private async markRecordArchived(
     record: StoredAgentRecord,
     archivedAt = new Date().toISOString(),
+    options?: { requireNoChildren?: boolean },
   ): Promise<ArchivedStoredAgentRecord> {
     const archivedRecord = await this.persistArchivedRecord(record, {
       archivedAt: record.archivedAt ?? archivedAt,
       updatedAt: archivedAt,
+      requireNoChildren: options?.requireNoChildren,
     });
 
     if (this.agents.has(record.id)) {
@@ -4921,10 +4975,28 @@ export class AgentManager {
 
   private async persistArchivedRecord(
     record: StoredAgentRecord,
-    options: { archivedAt: string; updatedAt: string },
+    options: { archivedAt: string; updatedAt: string; requireNoChildren?: boolean },
   ): Promise<ArchivedStoredAgentRecord> {
-    const archivedRecord = buildArchivedAgentRecord(record, options);
-    await this.requireRegistry().upsert(archivedRecord);
+    const archivedRecord = await this.runParentMutation(async () => {
+      const registry = this.requireRegistry();
+      await registry.settled(record.id);
+      const current = await registry.get(record.id);
+      if (!current) throw new Error(`Agent not found: ${record.id}`);
+      await this.assertArchiveAllowed(record.id);
+      if (options.requireNoChildren) {
+        const storedChildren = (await registry.listActive()).some(
+          (child) => getParentAgentIdFromLabels(child.labels) === record.id,
+        );
+        const liveChildren = Array.from(this.agents.values()).some(
+          (child) => getParentAgentIdFromLabels(child.labels) === record.id,
+        );
+        if (storedChildren || liveChildren)
+          throw new Error("Native parent still has children; retirement deferred");
+      }
+      const archived = buildArchivedAgentRecord(current, options);
+      await registry.upsert(archived);
+      return archived;
+    });
     if (!record.archivedAt && !record.internal) {
       this.pluginLifecycle?.emit("agent.archive.after", {
         agent: describeHookAgent(archivedRecord),
@@ -5462,6 +5534,23 @@ export class AgentManager {
   }
 
   private async writeLabels(agentId: string, patch: AgentLabelPatch): Promise<WriteLabelsResult> {
+    const changesParent =
+      Object.prototype.hasOwnProperty.call(patch, PARENT_AGENT_ID_LABEL) ||
+      Object.prototype.hasOwnProperty.call(patch, PARENT_SERVER_ID_LABEL);
+    if (changesParent)
+      return this.runParentMutation(async () => {
+        const parentId = patch[PARENT_AGENT_ID_LABEL];
+        if (parentId && (await this.registry?.get(parentId))?.archivedAt)
+          throw new Error("Cannot attach to an archived parent");
+        return this.writeLabelsUnlocked(agentId, patch);
+      });
+    return this.writeLabelsUnlocked(agentId, patch);
+  }
+
+  private async writeLabelsUnlocked(
+    agentId: string,
+    patch: AgentLabelPatch,
+  ): Promise<WriteLabelsResult> {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       liveAgent.labels = applyRecordPatch(liveAgent.labels, patch);
@@ -5495,6 +5584,65 @@ export class AgentManager {
     };
     await registry.upsert(nextRecord);
     return nextRecord;
+  }
+
+  async setParent(
+    agentId: string,
+    parent: string | AgentAddress | null,
+    options: SetAgentParentOptions,
+  ): Promise<StoredAgentRecord> {
+    const target = localParentAddress(parent, options.serverId);
+    const expected = localParentAddress(options.expectedParent, options.serverId);
+    return this.runLifecycleMutation(agentId, () =>
+      this.runParentMutation(async () => {
+        const registry = this.requireRegistry();
+        await registry.settled(agentId);
+        const record = await registry.get(agentId);
+        if (!record) throw new Error(`Agent not found: ${agentId}`);
+        assertExpectedParent(record, expected, options.serverId);
+        await validateParentTransfer(record, target, options.serverId, (id) => registry.get(id));
+        const updated = await registry.setParent(agentId, target, {
+          expectedParent: expected,
+          serverId: options.serverId,
+          // Update the live object before the next queued snapshot can read its labels.
+          onCommitted: (committed) => {
+            const live = this.agents.get(agentId);
+            if (live) {
+              live.labels = committed.labels;
+              live.updatedAt = new Date(committed.updatedAt);
+            }
+          },
+        });
+        const live = this.agents.get(agentId);
+        if (live) this.emitState(live, { persist: false });
+        else this.dispatchStoredAgentState(updated);
+        return updated;
+      }),
+    );
+  }
+
+  private runParentMutation<T>(mutation: () => Promise<T>): Promise<T> {
+    // Archive marking shares the graph lock, but releases it before entering child lanes.
+    const result = this.parentMutationTail.then(mutation);
+    this.parentMutationTail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private async registerNativeAgent(agent: ActiveManagedAgent): Promise<void> {
+    const parentId = getParentAgentIdFromLabels(agent.labels);
+    if (!parentId) {
+      this.agents.set(agent.id, agent);
+      return;
+    }
+    await this.runParentMutation(async () => {
+      if ((await this.registry?.get(parentId))?.archivedAt)
+        throw new Error("Cannot register a child of an archived parent");
+      // Guarded retirement also sees children whose first snapshot is not written yet.
+      this.agents.set(agent.id, agent);
+    });
   }
 
   async detachAgent(agentId: string): Promise<{
@@ -5638,12 +5786,14 @@ export class AgentManager {
   private async archiveSnapshotUnlocked(
     agentId: string,
     archivedAt: string,
+    options?: { requireNoChildren?: boolean },
   ): Promise<StoredAgentRecord> {
+    await this.assertArchiveAllowed(agentId);
     const registry = this.requireRegistry();
     // A stored-only archive can have waited behind a persisted resume. Reuse the
     // live archive transition so its newly acquired runtime is closed as well.
     if (this.agents.has(agentId)) {
-      await this.archiveAgentUnlocked(agentId, archivedAt);
+      await this.archiveAgentUnlocked(agentId, archivedAt, options);
       const archivedRecord = await registry.get(agentId);
       if (!archivedRecord) throw new Error(`Agent not found: ${agentId}`);
       return archivedRecord;
@@ -5658,6 +5808,7 @@ export class AgentManager {
     const nextRecord = await this.persistArchivedRecord(record, {
       archivedAt,
       updatedAt: archivedAt,
+      requireNoChildren: options?.requireNoChildren,
     });
 
     await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
@@ -8544,7 +8695,7 @@ export class AgentManager {
       const initialPersistedTitle = await this.resolveInitialPersistedTitle(
         resolvedAgentId,
         config,
-        options?.initialTitle ?? null,
+        session.getNativeTitle?.() ?? options?.initialTitle ?? null,
       );
       if (options?.ownership) this.assertSessionOwnership(agentId, options.ownership);
 
@@ -8595,7 +8746,7 @@ export class AgentManager {
         );
       }
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
-      this.agents.set(resolvedAgentId, managed);
+      await this.registerNativeAgent(managed);
       registered = true;
       // The agent now runs this launch, so its plugin open describes the running session.
       this.pluginSessions?.sessionLaunched(resolvedAgentId);
@@ -9154,6 +9305,10 @@ export class AgentManager {
     event: AgentStreamEvent,
   ): Promise<void> {
     if (this.agents.get(agent.id) !== agent) return;
+    if (event.type === "session_title_updated") {
+      await this.setTitle(agent.id, event.title);
+      return;
+    }
     if (event.type === "provider_subagent") {
       const update = await this.providerSubagents.apply(agent.id, event.provider, event.event);
       if (!update) return;

@@ -822,6 +822,8 @@ class ProviderRuntimeSession {
   config: ProviderConfigState = { models: [], modes: [], thinkingOptions: [] };
   commands: ProviderCommand[] = [];
   persistence: ProviderPersistence | null = null;
+  nativeSessionId: string | undefined;
+  nativeTitle: string | undefined;
 
   constructor(
     private readonly runtime: ProviderRuntime,
@@ -978,10 +980,9 @@ class ProviderRuntimeSession {
   }
 
   accept(event: ProviderEvent): void {
+    if (!this.acceptsMetadata(event)) return;
     if (event.type === "session.opened") {
       event = { ...event, capabilities: this.normalizeSessionCapabilities(event.capabilities) };
-    }
-    if (event.type === "session.opened") {
       this.capabilities = [...event.capabilities];
       this.persistence = this.restoration === "core" ? (event.persistence ?? null) : null;
       return;
@@ -1006,6 +1007,7 @@ class ProviderRuntimeSession {
       if (event.type === "session.closed") this.closedByProvider = true;
       if (this.terminal) return;
       this.terminal = true;
+      this.nativeSessionId = undefined;
       const runtimeError =
         event.type === "session.runtime_failed" ? new Error(event.error.message) : null;
       if (runtimeError) this.runtimeFailure = runtimeError;
@@ -1018,11 +1020,21 @@ class ProviderRuntimeSession {
     this.publish(event);
   }
 
+  private acceptsMetadata(event: ProviderEvent): boolean {
+    if (event.type !== "session.title" && event.type !== "session.native_identity") return true;
+    return (
+      !this.terminal &&
+      this.connection.capabilities.includes(event.type) &&
+      this.capabilities.includes(event.type)
+    );
+  }
+
   hasPendingOpen(): boolean {
     return this.openRequest !== null;
   }
 
   connectionClosed(error = new Error("Provider connection closed")): void {
+    this.nativeSessionId = undefined;
     // Closing fails only an interrupted turn. An idle session goes stale, and its next prompt
     // reopens it from persistence.
     if (!this.terminal && this.activeTurnIds.size > 0) {
@@ -1056,6 +1068,9 @@ class ProviderRuntimeSession {
   }
 
   private publish(event: ProviderEvent): void {
+    if (event.type === "session.title") this.nativeTitle = event.title;
+    if (event.type === "session.native_identity")
+      this.nativeSessionId = event.nativeSessionId ?? undefined;
     if (event.type === "session.turn") {
       if (event.state === "started") this.activeTurnIds.add(event.turnId);
       else this.activeTurnIds.delete(event.turnId);
@@ -1082,7 +1097,14 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
       connection.onEvent((event) => {
         // An event kind this daemon does not know is dropped; the connection stays open.
         const parsed = parseProviderEvent(event);
-        if (parsed) listener(parsed);
+        if (
+          parsed &&
+          !(
+            (parsed.type === "session.title" || parsed.type === "session.native_identity") &&
+            !capabilities.includes(parsed.type)
+          )
+        )
+          listener(parsed);
       }),
     close: () => connection.close(),
   };
@@ -1546,8 +1568,17 @@ class PluginAgentSession implements AgentSession {
       model: this.bridge.config.model,
       env: this.usageLaunch.env,
       launch: this.usageLaunch,
-      sessionKey: this.bridge.id,
+      sessionKey: JSON.stringify([
+        this.bridge.id,
+        this.bridge.nativeSessionId ?? null,
+        this.bridge.config.model ?? null,
+      ]),
+      nativeSessionId: this.bridge.nativeSessionId,
     };
+  }
+
+  getNativeTitle(): string | undefined {
+    return this.bridge.nativeTitle;
   }
 
   get id(): string {
@@ -1837,6 +1868,8 @@ class PluginAgentSession implements AgentSession {
 
   private translate(event: ProviderEvent): AgentStreamEvent[] {
     switch (event.type) {
+      case "session.title":
+        return [{ type: "session_title_updated", provider: this.provider, title: event.title }];
       case "session.turn":
         return [this.translateTurn(event)];
       case "session.usage":

@@ -1,5 +1,5 @@
 /* oxlint-disable react-perf/jsx-no-new-function-as-prop -- Form controls and rule/time rows bind their current field or row; memoizing each callback has no memoized consumer. */
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { personalLayout } from "./lark-user-identity-layout";
 import { Text, View } from "react-native";
 import {
@@ -12,6 +12,7 @@ import {
 import type { LarkRuleTree, LarkChannelTarget } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { HostTextAssistScope } from "@/plugins/text-assist";
 import { SelectField, type SelectFieldOption } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { useProjects } from "@/hooks/use-projects";
@@ -151,6 +152,18 @@ export function LarkUserModeEditor({
       emptyText="暂无选项"
     />
   );
+  const nameAssist = useMemo<import("@/plugins/text-assist").HostTextAssistOptions>(
+    () => ({ mode: "title_generate", label: "名称" }),
+    [],
+  );
+  const promptAssist = useMemo<import("@/plugins/text-assist").HostTextAssistOptions>(
+    () => ({
+      mode: "prompt_optimize",
+      label: "自定义提示词",
+      context: { variables: ["message", "context", "lark_invocation_context"] },
+    }),
+    [],
+  );
   const input = (
     label: string,
     value: string,
@@ -161,6 +174,7 @@ export function LarkUserModeEditor({
     <Field label={label} hint={hint}>
       <FormTextInput
         value={value}
+        textAssist={userFieldAssist(label, nameAssist, promptAssist)}
         onChangeText={change}
         multiline={multiline}
         accessibilityLabel={label}
@@ -168,8 +182,17 @@ export function LarkUserModeEditor({
     </Field>
   );
   const retention = form.autoDeleteAgent ? "delete" : "keep";
+  const assistScope = useMemo<import("@/plugins/text-assist").HostTextAssistOptions>(
+    () => ({
+      serverId,
+      mode: "prompt_optimize",
+      resetKey: mode?.id ?? "new",
+      context: () => ({ purpose: "Lark user identity substitute", agentName: form.name }),
+    }),
+    [serverId, mode, form.name],
+  );
   return (
-    <View style={personalLayout.editor}>
+    <HostTextAssistScope {...assistScope} style={personalLayout.editor}>
       <Text style={settingsStyles.rowTitle}>{mode ? "编辑用户身份替身" : "创建用户身份替身"}</Text>
       <Text style={settingsStyles.rowHint}>默认停用；保存后手动启用。</Text>
       <Switch
@@ -401,6 +424,16 @@ export function LarkUserModeEditor({
           取消编辑
         </Button>
       </View>
-    </View>
+    </HostTextAssistScope>
   );
+}
+
+function userFieldAssist(
+  label: string,
+  name: import("@/plugins/text-assist").HostTextAssistOptions,
+  prompt: import("@/plugins/text-assist").HostTextAssistOptions,
+) {
+  if (label === "名称") return name;
+  if (label === "自定义提示词") return prompt;
+  return undefined;
 }

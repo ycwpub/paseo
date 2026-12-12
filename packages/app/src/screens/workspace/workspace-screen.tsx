@@ -3640,6 +3640,7 @@ function WorkspaceScreenContent({
           onImported={navigateToImportedAgent}
         />
         <WorkspaceTabRenameModal
+          serverId={serverId}
           renamingTab={isRouteFocused ? renamingTab : null}
           onSubmit={handleRenameModalSubmit}
           onClose={handleRenameModalClose}

@@ -1,0 +1,11 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": [
+    "../boards/**/*.ts",
+    "../boards/**/*.tsx",
+    "../router/**/*.ts",
+    "../notifications/**/*.ts",
+    "../recovery/**/*.ts"
+  ],
+  "exclude": []
+}

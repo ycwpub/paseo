@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { PluginSummary } from "@getpaseo/protocol/messages";
+import type { PluginListItem, PluginSummary } from "@getpaseo/protocol/messages";
 import type { OutputSchema } from "../../output/index.js";
 import { withPluginManagementClient, withPluginSourceClient } from "./shared.js";
 import type { DaemonTarget } from "../../utils/daemon-target.js";
@@ -84,14 +84,45 @@ export async function actOnUnifiedPlugin(
 ): Promise<PluginSummary> {
   return withPluginManagementClient(target, async (client) => {
     if (action === "reload") {
-      await client.reloadPlugin(pluginId);
-      return requireUnifiedPlugin(await client.listUnifiedPlugins({ refresh: true }), pluginId);
+      const runtime = await client.reloadPlugin(pluginId);
+      const result = await client.listUnifiedPlugins({ refresh: true });
+      if (result.error) throw new Error(result.error);
+      return (
+        result.plugins.find((plugin) => plugin.pluginId === pluginId || plugin.id === pluginId) ??
+        runtimeSummary(runtime)
+      );
     }
     const result = await client.setPluginEnabled(pluginId, action === "enable");
     if (result.error) throw new Error(result.error);
     if (!result.plugin) throw new Error(`Plugin not found: ${pluginId}`);
     return result.plugin;
   });
+}
+
+// Bundled plugins have a runtime identity without a user-installed source entry.
+function runtimeSummary(runtime: PluginListItem): PluginSummary {
+  return {
+    id: `runtime:${runtime.id}`,
+    pluginId: runtime.id,
+    name: runtime.id,
+    displayName: runtime.name ?? runtime.id,
+    version: "0.0.0",
+    description: runtime.description ?? "Paseo 运行时插件",
+    keywords: [],
+    sourceType: runtime.source === "git" ? "git" : "local",
+    sourcePath: runtime.path,
+    installed: true,
+    enabled: runtime.enabled,
+    installable: false,
+    updateAvailable: false,
+    skills: [],
+    mcpServers: [],
+    httpServices: [],
+    apps: [],
+    runtime,
+    unsupportedComponents: [],
+    warnings: runtime.error ? [runtime.error] : [],
+  };
 }
 
 export async function removeUnifiedPlugin(

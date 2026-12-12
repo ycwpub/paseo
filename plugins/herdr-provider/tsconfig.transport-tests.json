@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "index.server.ts",
+    "shared/**/*.ts",
+    "server/blocked.test.ts",
+    "server/managed.test.ts",
+    "server/launch.test.ts",
+    "server/terminal-bridge.test.ts",
+    "server/terminal-rpc.test.ts",
+    "server/transcript.test.ts",
+    "server/transcript-upstream.test.ts"
+  ],
+  "exclude": []
+}

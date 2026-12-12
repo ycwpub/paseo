@@ -1,0 +1,5 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": ["./*.ts", "../../shared/creative.ts", "../../client/creative.tsx"],
+  "exclude": ["./*.test.ts"]
+}

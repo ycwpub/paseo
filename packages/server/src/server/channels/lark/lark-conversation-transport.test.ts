@@ -337,7 +337,7 @@ describe("Lark runnable conversation facade", () => {
       port.mockImplementationOnce(() => new Promise<void>((done) => (release = done)));
       try {
         const first = h.transport.startStream(target, config);
-        expect(h.transport.startStream(target, config)).toBe(first);
+        expect(await h.transport.startStream(target, config)).toBe(await first);
         const old = await first;
         old.setText("active");
         old.setText("queued");
@@ -351,7 +351,7 @@ describe("Lark runnable conversation facade", () => {
         expect(maps.streamControllers.size).toBe(0);
         expect(vi.getTimerCount()).toBe(0);
         expect(old as unknown).toMatchObject({ state: "closed", pending: null, pumping: null });
-        expect(() => old.setText("late")).toThrow("closed");
+        await expect(old.setText("late")).rejects.toThrow("closed");
         const replacement = await h.transport.startStream(target, config);
         expect(maps.streams.size).toBe(1);
         const calls = port.mock.calls.length;
@@ -393,7 +393,7 @@ describe("Lark runnable conversation facade", () => {
       try {
         await expect(h.transport.startStream(target, config)).rejects.toThrow();
         expect(h.api.sendMessage).not.toHaveBeenCalled();
-        expect(h.transport.getReceipt(target)?.cardId).toBeUndefined();
+        await expect(h.transport.getReceipt(target)).rejects.toThrow();
         const maps = h.transport as unknown as {
           streams: Map<unknown, unknown>;
           streamControllers: Map<unknown, unknown>;
@@ -402,15 +402,28 @@ describe("Lark runnable conversation facade", () => {
         expect(maps.streamControllers.size).toBe(0);
         expect(h.api.createCard).toHaveBeenCalledTimes(phase === "intent" ? 0 : 1);
         rmSync(h.receiptsPath, { recursive: true });
-        if (phase === "result") {
-          writeFileSync(h.receiptsPath, durable, { mode: 0o600 });
-          await expect(h.transport.startStream(target, config)).rejects.toThrow("unknown");
-          expect(h.api.createCard).toHaveBeenCalledTimes(1);
-          expect(h.api.sendMessage).not.toHaveBeenCalled();
-        } else {
-          const stream = await h.transport.startStream(target, config);
-          await stream.finish("recovered");
-          expect(h.api.createCard).toHaveBeenCalledTimes(1);
+        if (phase === "result") writeFileSync(h.receiptsPath, durable, { mode: 0o600 });
+        await expect(h.transport.startStream(target, config)).rejects.toThrow();
+        await h.transport.close();
+        const recovered = await LarkConversationTransport.open({
+          adapter: h.api,
+          agentManager: h.manager,
+          logger: h.logger,
+          receiptsPath: h.receiptsPath,
+          resolveBindings: h.resolveBindings,
+        });
+        try {
+          if (phase === "result") {
+            await expect(recovered.startStream(target, config)).rejects.toThrow("unknown");
+            expect(h.api.createCard).toHaveBeenCalledTimes(1);
+            expect(h.api.sendMessage).not.toHaveBeenCalled();
+          } else {
+            const stream = await recovered.startStream(target, config);
+            await stream.finish("recovered");
+            expect(h.api.createCard).toHaveBeenCalledTimes(1);
+          }
+        } finally {
+          await recovered.close();
         }
       } finally {
         await h.transport.close();

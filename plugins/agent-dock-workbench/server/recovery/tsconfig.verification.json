@@ -1,0 +1,10 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": [
+    "*.ts",
+    "../notifications/*.ts",
+    "../../shared/recovery.ts",
+    "../../shared/notifications.ts"
+  ],
+  "exclude": ["node_modules"]
+}

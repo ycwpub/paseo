@@ -34,7 +34,13 @@ const listUnifiedPluginsFromClient = vi.fn(async () => ({
   error: null,
 }));
 
-const client = { listUnifiedPlugins: listUnifiedPluginsFromClient };
+const reloadPlugin = vi.fn(async (id: string) => ({
+  id,
+  path: "/bundled/workbench",
+  enabled: true,
+  status: "running" as const,
+}));
+const client = { listUnifiedPlugins: listUnifiedPluginsFromClient, reloadPlugin };
 
 vi.mock("./shared.js", () => ({
   withPluginManagementClient: vi.fn(
@@ -47,7 +53,7 @@ vi.mock("./shared.js", () => ({
   ),
 }));
 
-import { listUnifiedPlugins, unifiedPluginSchema } from "./unified-catalog.js";
+import { actOnUnifiedPlugin, listUnifiedPlugins, unifiedPluginSchema } from "./unified-catalog.js";
 
 describe("unified plugin CLI catalog", () => {
   beforeEach(() => {
@@ -64,5 +70,18 @@ describe("unified plugin CLI catalog", () => {
       runtime: { status: "running" },
     });
     expect(unifiedPluginSchema.idField(plugins[0]!)).toBe("example");
+  });
+
+  it("reports a successfully reloaded bundled plugin absent from the configured catalog", async () => {
+    const plugin = await actOnUnifiedPlugin("reload", "agent-dock-workbench", {
+      kind: "instance",
+      home: "/tmp/sandbox",
+    });
+    expect(reloadPlugin).toHaveBeenCalledWith("agent-dock-workbench");
+    expect(plugin).toMatchObject({
+      pluginId: "agent-dock-workbench",
+      installed: true,
+      runtime: { status: "running", path: "/bundled/workbench" },
+    });
   });
 });

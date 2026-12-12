@@ -4,6 +4,7 @@ import {
   type ComposerEditingSession,
 } from "./editing-session";
 import type { ComposerTextSource } from "./text-source";
+import { ComposerTextAssist } from "@/plugins/text-assist";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -1657,6 +1658,10 @@ function ComposerContentImpl({
     `message-input:${serverId}:${agentId}:${Math.random().toString(36).slice(2)}`,
   );
 
+  const assistContext = useCallback(
+    () => ({ purpose: "Agent message", agentName: agentId, cwd }),
+    [agentId, cwd],
+  );
   const replaceUserInput = useCallback(
     (text: string, selection?: { start: number; end: number }) => {
       if (messageInputRef.current) {
@@ -3321,6 +3326,17 @@ function ComposerContentImpl({
           dataSet={isFullscreen ? undefined : CHAT_COLUMN_RAIL_DATASET}
         >
           <View style={inputAreaContentStyle}>
+            {inputMode === "chat" ? (
+              <ComposerTextAssist
+                serverId={serverId}
+                label="Message"
+                resetKey={`${agentId}:${inputMode}`}
+                text={textSource}
+                onChangeText={replaceUserInput}
+                disabled={isComposerLocked}
+                context={assistContext}
+              />
+            ) : null}
             {localQueueList}
             <LarkRelayQueueView queue={larkQueue} />
             {queueEditNotice}

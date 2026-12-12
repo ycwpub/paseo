@@ -16,6 +16,8 @@ export const PROVIDER_CAPABILITIES = [
   "session.launch_wrap",
   "session.list",
   "session.metrics",
+  "session.title",
+  "session.native_identity",
   "session.persistence",
   "session.revert.both",
   "session.revert.conversation",
@@ -785,6 +787,10 @@ export type ProviderEvent =
       metrics?: readonly ProviderMetric[];
     }
   | { type: "session.usage"; sessionId: string; turnId?: string; usage: ProviderUsage }
+  /** Negotiated native title update; does not change the persistence handle. */
+  | { type: "session.title"; sessionId: string; title: string }
+  /** Negotiated native CLI identity, or null when it is unknown/cleared. Never a host UUID. */
+  | { type: "session.native_identity"; sessionId: string; nativeSessionId: string | null }
   | {
       type: "session.metrics";
       sessionId: string;
@@ -1646,6 +1652,25 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       type: z.literal("session.metrics"),
       sessionId: idSchema,
       metrics: z.array(metricSchema),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.title"),
+      sessionId: idSchema,
+      title: z.string().trim().min(1).max(4096),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.native_identity"),
+      sessionId: idSchema,
+      nativeSessionId: z
+        .string()
+        .min(1)
+        .max(512)
+        .refine((id) => !id.includes(String.fromCharCode(0)))
+        .nullable(),
     })
     .strip(),
   z

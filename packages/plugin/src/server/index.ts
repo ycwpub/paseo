@@ -5,6 +5,7 @@ export type {
   UsageBalance,
   UsageDetail,
 } from "./usage.js";
+export * from "./native.js";
 export type {
   PluginHandlerContext,
   PluginServerContext,

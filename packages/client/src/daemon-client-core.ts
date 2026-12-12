@@ -1,3 +1,4 @@
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type {
   MiniappContactInput,
   Team,
@@ -4190,11 +4191,20 @@ export class DaemonClientCore {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(
+    agentId: string,
+    options?: { requireNoChildren?: boolean },
+  ): Promise<{ archivedAt: string }> {
+    if (
+      options?.requireNoChildren &&
+      this.getLastServerInfoMessage()?.features?.agentParentTransfer !== true
+    )
+      throw new Error("Update the host for guarded native retirement.");
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "archive_agent_request",
       agentId,
+      ...options,
       requestId,
     });
     const result = await this.sendRequest({
@@ -4212,6 +4222,24 @@ export class DaemonClientCore {
       },
     });
     return { archivedAt: result.archivedAt };
+  }
+
+  async setAgentParent(
+    agentId: string,
+    parent: string | AgentAddress | null,
+    options: { expectedParent: string | AgentAddress | null },
+  ): Promise<void> {
+    if (this.getLastServerInfoMessage()?.features?.agentParentTransfer !== true)
+      throw new Error("Update the host to transfer an agent's native parent.");
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.parent.set.response">({
+      message: {
+        type: "agent.parent.set.request",
+        agentId,
+        parent,
+        expectedParent: options.expectedParent,
+      },
+    });
+    if (!payload.accepted) throw new Error(payload.error ?? "Native parent transfer rejected");
   }
 
   async detachAgent(agentId: string): Promise<void> {
@@ -9626,6 +9654,9 @@ export class DaemonClientCore {
         type: "agent.share.create.request",
         agentId: options.agentId,
         ...(options.includeDetails === true ? { includeDetails: true } : {}),
+        ...(options.imageBase64 !== undefined ? { imageBase64: options.imageBase64 } : {}),
+        ...(options.title !== undefined ? { title: options.title } : {}),
+        ...(options.messages !== undefined ? { messages: options.messages } : {}),
       },
     });
   }

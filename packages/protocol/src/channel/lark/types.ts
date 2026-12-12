@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LarkDirectorySchema } from "./directory-types.js";
 import { LarkQueuedMessageSchema } from "./queued-message-types.js";
+import { LarkAgentDockSettingsSchema } from "./agent-dock-types.js";
 
 export const LarkChannelDomainSchema = z.enum(["feishu", "lark"]);
 export type LarkChannelDomain = z.infer<typeof LarkChannelDomainSchema>;
@@ -110,6 +111,7 @@ export const LarkChannelBotStatusSchema = z.object({
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),
   autoArchiveDays: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  agentDock: LarkAgentDockSettingsSchema.optional(),
   target: LarkChannelTargetSchema,
   substitute: LarkChannelSubstituteSchema.default({
     enabled: false,
@@ -132,5 +134,11 @@ export const LarkChannelStatusSchema = LarkChannelBotStatusSchema.omit({
   directory: LarkDirectorySchema.optional(),
   // COMPAT(larkRelayQueue): added in v0.7.0, remove optional parsing after 2027-06-02.
   queuedMessages: z.array(LarkQueuedMessageSchema).optional(),
+  agentDockDiagnostics: z
+    .object({
+      capabilities: z.record(z.string(), z.boolean()),
+      records: z.array(z.record(z.string(), z.unknown())).max(200),
+    })
+    .optional(),
 });
 export type LarkChannelStatus = z.infer<typeof LarkChannelStatusSchema>;

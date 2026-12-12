@@ -43,6 +43,12 @@ export interface PluginSettings<Schema extends ZodType> {
 }
 
 export interface PluginServerContext extends PluginLifecycleRegistration {
+  /** Optional typed native host operations, scoped to this plugin's installed identity. */
+  readonly native?: import("./native.js").PluginNativeBridge;
+  /** Connected daemon API for registration-time background initialization. */
+  readonly paseo?: PaseoApi;
+  /** Host-scoped private storage; absent on older hosts. Never use a checkout for mutable state. */
+  readonly dataDirectory?: string;
   registerSettings<Schema extends ZodType>(
     definition: import("../settings.js").SettingsDefinition<Schema>,
   ): PluginSettings<Schema>;

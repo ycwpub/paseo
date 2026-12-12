@@ -536,6 +536,40 @@ function ScheduleFormFields({
   cadenceError,
   mutationServerId,
 }: ScheduleFormFieldsProps): ReactElement {
+  const scheduleNameAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () => ({
+      serverId: mutationServerId,
+      mode: "title_generate",
+      label: "定时任务名称",
+      context: () => ({
+        purpose: "Scheduled task",
+        scheduleSummary: JSON.stringify(state.cadence),
+        extra: state.prompt,
+      }),
+    }),
+    [mutationServerId, state],
+  );
+  const schedulePromptAssist = useMemo<
+    import("@/plugins/text-assist").HostTextAssistOptions | undefined
+  >(
+    () =>
+      state.targetKind === "bash"
+        ? undefined
+        : {
+            serverId: mutationServerId,
+            mode: "prompt_optimize",
+            label: "定时任务提示词",
+            context: () => ({
+              purpose: "Scheduled agent task",
+              sessionTitle: state.name,
+              scheduleSummary: JSON.stringify(state.cadence),
+            }),
+          },
+    [state, mutationServerId],
+  );
+
   if (state.targetKind === "agent") {
     return (
       <>
@@ -550,13 +584,13 @@ function ScheduleFormFields({
       </>
     );
   }
-
   return (
     <>
       <Field label="名称">
         <FormTextInput
           size={controlSize}
           testID="schedule-name-input"
+          textAssist={scheduleNameAssist}
           accessibilityLabel="定时任务名称"
           initialValue={state.name}
           onChangeText={model.setName}
@@ -574,6 +608,7 @@ function ScheduleFormFields({
         <FormTextInput
           size={controlSize}
           testID="schedule-prompt-input"
+          textAssist={schedulePromptAssist}
           accessibilityLabel={state.targetKind === "bash" ? "命令" : "提示词"}
           initialValue={state.prompt}
           onChangeText={model.setPrompt}

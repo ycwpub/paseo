@@ -2,11 +2,17 @@ import { Asset } from "expo-asset";
 import { getDesktopHost } from "@/desktop/host";
 import { parseNotificationOpenTarget, WEB_NOTIFICATION_CLICK_EVENT } from "@/notification-open";
 import { isNative } from "@/constants/platform";
+import {
+  getBrowserNotificationCenter,
+  type BrowserNotificationEvent,
+} from "@/notifications/browser-center";
+import { playBrowserNotificationSound } from "@/notifications/browser-sound";
 
 interface OsNotificationPayload {
   title: string;
   body?: string;
   data?: Record<string, unknown>;
+  browserNotification?: BrowserNotificationEvent;
 }
 
 export interface WebNotificationClickDetail {
@@ -15,6 +21,7 @@ export interface WebNotificationClickDetail {
 
 interface WebNotificationInstance {
   addEventListener: (type: "click", listener: (event: Event) => void) => void;
+  close?: () => void;
 }
 
 let permissionRequest: Promise<boolean> | null = null;
@@ -46,6 +53,8 @@ function getWebNotificationConstructor(): {
       body?: string;
       data?: Record<string, unknown>;
       icon?: string;
+      silent?: boolean;
+      tag?: string;
     },
   ): unknown;
 } | null {
@@ -56,7 +65,13 @@ function getWebNotificationConstructor(): {
         requestPermission?: () => Promise<string>;
         new (
           title: string,
-          options?: { body?: string; data?: Record<string, unknown>; icon?: string },
+          options?: {
+            body?: string;
+            data?: Record<string, unknown>;
+            icon?: string;
+            silent?: boolean;
+            tag?: string;
+          },
         ): unknown;
       };
     }
@@ -78,14 +93,19 @@ async function ensureNotificationPermission(): Promise<boolean> {
   if (permissionRequest) {
     return permissionRequest;
   }
-  permissionRequest = Promise.resolve(
-    NotificationConstructor.requestPermission
-      ? NotificationConstructor.requestPermission()
-      : "denied",
-  ).then((permission) => permission === "granted");
-  const result = await permissionRequest;
-  permissionRequest = null;
-  return result;
+  permissionRequest = Promise.resolve()
+    .then(() =>
+      NotificationConstructor.requestPermission
+        ? NotificationConstructor.requestPermission()
+        : "denied",
+    )
+    .then((permission) => permission === "granted")
+    .catch(() => false);
+  try {
+    return await permissionRequest;
+  } finally {
+    permissionRequest = null;
+  }
 }
 
 export async function ensureOsNotificationPermission(): Promise<boolean> {
@@ -135,13 +155,30 @@ function dispatchWebNotificationClick(detail: WebNotificationClickDetail): boole
 function attachWebClickHandler(
   notification: WebNotificationInstance,
   data: Record<string, unknown> | undefined,
+  sessionKey?: string,
 ): void {
   notification.addEventListener("click", () => {
+    if (sessionKey) getBrowserNotificationCenter().clearSession(sessionKey);
+    notification.close?.();
     globalThis.focus?.();
     if (hasNotificationClickTarget(data)) {
       dispatchWebNotificationClick({ data });
     }
   });
+}
+
+export function recordBrowserNotification(event: BrowserNotificationEvent): void {
+  if (isNative || getDesktopNotificationSender()) return;
+  getBrowserNotificationCenter().record(event);
+}
+
+function browserEvent(payload: OsNotificationPayload): BrowserNotificationEvent {
+  if (payload.browserNotification) return payload.browserNotification;
+  const identity = JSON.stringify([payload.title, payload.body, payload.data]);
+  let hash = 2166136261;
+  for (let i = 0; i < identity.length; i++)
+    hash = Math.imul(hash ^ identity.charCodeAt(i), 16777619);
+  return { eventId: `local:${hash >>> 0}`, at: Date.now() };
 }
 
 export async function sendOsNotification(
@@ -157,22 +194,49 @@ export async function sendOsNotification(
   const desktopNotificationSender = getDesktopNotificationSender();
   if (desktopNotificationSender) {
     if (!isCurrent()) return false;
-    return await desktopNotificationSender(payload);
+    return await desktopNotificationSender({
+      title: payload.title,
+      body: payload.body,
+      data: payload.data,
+    });
   }
 
+  const center = getBrowserNotificationCenter();
+  const event = browserEvent(payload);
+  center.record({ ...event, title: payload.title });
+  const initialDecision = center.decision(event);
+  if (
+    (!initialDecision.popup && !initialDecision.sound) ||
+    !(await center.claim(event.eventId)) ||
+    !isCurrent()
+  )
+    return false;
+  const decision = center.decision(event);
+  const prefs = center.preferences();
+  const playedSound = decision.sound
+    ? await playBrowserNotificationSound(prefs.soundTheme, event.reason, prefs.soundVolume)
+    : false;
+  if (!decision.popup || !isCurrent()) return playedSound;
   const NotificationConstructor = getWebNotificationConstructor();
   if (NotificationConstructor) {
     const granted = await ensureNotificationPermission();
-    if (granted && isCurrent()) {
-      const notification = new NotificationConstructor(payload.title, {
-        body: payload.body,
-        data: payload.data,
-        icon: getWebNotificationIconUrl(),
-      }) as WebNotificationInstance;
-      attachWebClickHandler(notification, payload.data);
-      return true;
+    if (granted && isCurrent() && center.decision(event).popup) {
+      try {
+        const notification = new NotificationConstructor(payload.title, {
+          body: payload.body,
+          data: payload.data,
+          icon: getWebNotificationIconUrl(),
+          // Local sound preferences own all audio, including mute and zero volume.
+          silent: true,
+          tag: event.sessionKey,
+        }) as WebNotificationInstance;
+        attachWebClickHandler(notification, payload.data, event.sessionKey);
+        return true;
+      } catch {
+        /* Some mobile browsers require Service Worker notifications. */
+      }
     }
   }
 
-  return false;
+  return playedSound;
 }

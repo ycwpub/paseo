@@ -1,4 +1,28 @@
 import path from "node:path";
+import { LarkAgentDockSettingsSchema } from "@getpaseo/protocol/channel/lark/agent-dock-types";
+import {
+  LarkAgentDockRuntime,
+  type LarkFeatureIncomingContext,
+  type LarkFeatureIncomingHost,
+} from "./agent-dock/runtime.js";
+import type {
+  LarkCardOutputHost,
+  LarkOutputBinding,
+  LarkOutputHost,
+  LarkOutputSpec,
+  LarkTurnSyncHost,
+  SyncTurn,
+} from "./agent-dock/output.js";
+import { capabilityKey } from "./agent-dock/ledger.js";
+import { LarkNativePersonalReactions } from "./agent-dock/native-personal.js";
+import { LarkGroupToolEntrypoint } from "./agent-dock/group-entrypoint.js";
+import { checkLarkAccess } from "./agent-dock/access.js";
+import {
+  LarkNativeTurnObserver,
+  type LarkNativeTurnObserverHost,
+} from "./agent-dock/turn-observer.js";
+import { parseFastCommand, matchSideChat, groupSessionScope } from "./agent-dock/commands.js";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { LarkUserIdentityService } from "./user-session/service.js";
 import { personalAgentRunner } from "./user-session/agent-runner.js";
 import { personalRetention } from "./user-session/retention.js";
@@ -233,6 +257,7 @@ import {
 import {
   getLarkHistoryAnchor,
   getLarkRelayQuoteIdentity,
+  readLarkInvocationContext,
   LarkInvocationContextStore,
   type LarkInvocationContext,
 } from "./lark-invocation-context.js";
@@ -299,6 +324,13 @@ export type LarkChannelRequest = Extract<
 >;
 
 export interface LarkChannelServiceHost {
+  agentDockRuntime?: LarkAgentDockRuntime;
+  /** Shared output-plugin authority, supplied by the registry; never substitute free-text turns. */
+  agentDockOutputSubmit?: LarkOutputHost["submit"];
+  /** Shared observer knows queued/background turns that are not the foreground Agent turn. */
+  agentDockTurnLive?: LarkTurnSyncHost["live"];
+  agentDockTurnSource?: LarkNativeTurnObserverHost["source"];
+  agentDockSupportsMcp?: (provider: string) => boolean;
   emitStatusChanged: (status: LarkChannelStatus) => void;
   emitVoiceSummaryChanged?: (job: ReturnType<typeof projectLarkVoiceSummary>) => void;
   emitSubstituteModesChanged?: (modes: LarkSubstituteMode[]) => void;
@@ -325,6 +357,7 @@ interface PendingRelay {
   rootMessageId: string;
   userId: string;
   title: string;
+  agentDockBindingKey?: string;
 }
 
 interface PendingGroupMessageProcessorRelay {
@@ -357,6 +390,9 @@ interface RelayToExistingAgentInput {
   supplementalEvents: NormalizedLarkMessageEvent[];
   substituteTaskId: string | null;
   createThreadOnReply: boolean;
+  /** AgentDock scopes own a durable mapping; do not replace a legacy parent topic binding. */
+  preserveConversationBinding?: boolean;
+  agentDockBindingKey?: string;
 }
 
 interface ResolvedLarkThread {
@@ -734,6 +770,7 @@ export class LarkChannelService {
       this.substitutePrivatePoller?.initialize(),
       this.substituteUserMentionPoller?.initialize(),
     ]);
+    await this.initializeAgentDockRuntime();
     this.syncRuntimeBots();
     this.unsubscribeAgentEvents = this.agentManager.subscribe((event) => {
       void this.handleAgentManagerEvent(event).catch((error) => {
@@ -855,7 +892,29 @@ export class LarkChannelService {
     this.agentManager = options.agentManager;
     this.agentStorage = options.agentStorage;
     this.agentMessages = options.agentMessages;
-    this.createAgent = options.createAgent;
+    this.createAgent = async (input) => {
+      const bot = input.labels?.["lark.botId"]
+        ? this.store.getBot(input.labels["lark.botId"])
+        : null;
+      if (!bot || !LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {}).groupTools.enabled)
+        return options.createAgent(input);
+      const entry = await this.ensureAgentDockGroupEntrypoint();
+      const provider = input.kind === "mcp" ? input.provider.split("/")[0]! : input.config.provider;
+      const mcp = entry.launch(this.host.agentDockSupportsMcp?.(provider) === true);
+      const config = {
+        ...input.config,
+        systemPrompt: [
+          input.config?.systemPrompt,
+          `For the current authorized Lark session use: ${process.execPath} ${JSON.stringify(entry.clientPath)} <members|peers|history|wait|send|reply> '<JSON arguments>'. Never change injected PASEO_AGENT_ID or PASEO_AGENT_IDENTITY; no credentials or bot/chat overrides.`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        ...(mcp ? { mcpServers: { ...input.config?.mcpServers, paseo_lark_group: mcp } } : {}),
+      };
+      return input.kind === "session"
+        ? options.createAgent({ ...input, config: { ...input.config, ...config } })
+        : options.createAgent({ ...input, config });
+    };
     this.userIdentity = new LarkUserIdentityService(this.paseoHome, {
       run: personalAgentRunner({
         createAgent: this.createAgent,
@@ -984,6 +1043,16 @@ export class LarkChannelService {
           this.pendingRelays.delete(agentId);
           this.pendingGroupMessageProcessorRelays.delete(agentId);
         }
+      },
+      onStreamDelivered: async (context, receipt) => {
+        if (!context.agentId) return;
+        const relay = this.pendingRelays.get(context.agentId);
+        if (!relay || relay.sourceMessageId !== context.messageId) return;
+        await this.recordAgentDockThreadContinuation(
+          relay,
+          context.receivingAppId,
+          receipt.threadId,
+        );
       },
     });
     this.unsubscribeVoiceChanges = this.transport.conversation.onVoiceSummaryChanged((job) => {
@@ -1151,6 +1220,7 @@ export class LarkChannelService {
     this.syncRuntimeBots();
     const status = {
       ...this.store.getStatus({ byBotId: this.runtimes }),
+      agentDockDiagnostics: this.host.agentDockRuntime?.diagnostics(),
       queuedMessages: snapshotLarkRelayQueue(this.queuedRelays, (relay) =>
         this.relayQueueActions.isEditing(relay.agentId, relay),
       ),
@@ -1158,6 +1228,1198 @@ export class LarkChannelService {
     return this.directoryService
       ? { ...status, directory: this.directoryService.getState() }
       : status;
+  }
+
+  private agentDockInitialization: Promise<void> | null = null;
+  private agentDockTurnObserver: LarkNativeTurnObserver | null = null;
+  private agentDockGroupEntrypoint: LarkGroupToolEntrypoint | null = null;
+
+  private async ensureAgentDockGroupEntrypoint(): Promise<LarkGroupToolEntrypoint> {
+    if (this.voiceStopped) throw new Error("Lark channel stopped");
+    this.agentDockGroupEntrypoint ??= new LarkGroupToolEntrypoint(this.paseoHome, {
+      current: async (agentId, credential, requestedInvocation) => {
+        const current = this.getCurrentLarkInvocationContext(agentId);
+        if (!current || (requestedInvocation && requestedInvocation !== current.invocationId))
+          throw new Error("Latest native Lark invocation required");
+        await readLarkInvocationContext({
+          paseoHome: this.paseoHome,
+          agentId,
+          invocationId: current.invocationId,
+          agentIdentityCredential: credential,
+        });
+        const tools = this.host.agentDockRuntime?.groupTools;
+        if (!tools) throw new Error("Native group tools unavailable");
+        return { invocationId: current.invocationId, tools };
+      },
+    });
+    await this.agentDockGroupEntrypoint.start();
+    return this.agentDockGroupEntrypoint;
+  }
+
+  /** Native initialize already calls this; bootstrap does not need a second runtime. */
+  async initializeAgentDockRuntime(): Promise<void> {
+    await (this.agentDockInitialization ??= (async () => {
+      if (!this.host.agentDockRuntime)
+        this.host.agentDockRuntime = await this.buildAgentDockRuntime();
+      await this.host.agentDockRuntime.sync?.recover();
+      if (
+        this.store
+          .getBots()
+          .some(
+            (bot) =>
+              LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {}).groupTools.enabled,
+          )
+      )
+        await this.ensureAgentDockGroupEntrypoint();
+    })());
+    if (!this.voiceStopped && this.host.agentDockTurnSource && !this.agentDockTurnObserver) {
+      this.agentDockTurnObserver = new LarkNativeTurnObserver({
+        source: this.host.agentDockTurnSource,
+        blocked: (agentId) =>
+          this.voiceStopped ||
+          this.pendingRelays.has(agentId) ||
+          this.pendingGroupMessageProcessorRelays.has(agentId),
+        update: (binding, turn) => this.syncAgentDockTurn(binding, turn),
+      });
+    }
+  }
+
+  getAgentDockRuntime(): LarkAgentDockRuntime | undefined {
+    return this.host.agentDockRuntime;
+  }
+
+  async resolveAgentDockTurnBinding(agentId: string): Promise<LarkOutputBinding | null> {
+    const runtime = this.host.agentDockRuntime;
+    if (!runtime) return null;
+    const candidates: LarkOutputBinding[] = [];
+    for (const kind of ["session-binding", "side-binding"] as const) {
+      for (const record of runtime.ledger.list(kind)) {
+        const data = record.data;
+        if (
+          data.agentId !== agentId ||
+          typeof data.botId !== "string" ||
+          typeof data.appId !== "string" ||
+          typeof data.chatId !== "string" ||
+          typeof data.operatorOpenId !== "string"
+        )
+          continue;
+        candidates.push({
+          botId: data.botId,
+          appId: data.appId,
+          chatId: data.chatId,
+          agentId,
+          operatorOpenId: data.operatorOpenId,
+          replyMessageId: typeof data.replyMessageId === "string" ? data.replyMessageId : undefined,
+        });
+      }
+    }
+    if (!candidates.length) {
+      for (const bot of this.store.getBots()) {
+        if (!bot.config.enabled || !bot.config.appId) continue;
+        for (const conversation of bot.conversations) {
+          if (conversation.agentId !== agentId) continue;
+          const user = bot.authorizedUsers.find(
+            (entry) => entry.id === conversation.userId || entry.openId === conversation.userId,
+          );
+          if (user?.openId)
+            candidates.push({
+              botId: bot.id,
+              appId: bot.config.appId,
+              chatId: conversation.chatId,
+              agentId,
+              operatorOpenId: user.openId,
+              replyMessageId: conversation.rootMessageId ?? conversation.threadId,
+            });
+        }
+      }
+    }
+    const unique = new Map(
+      candidates.map((binding) => [
+        capabilityKey([
+          binding.botId,
+          binding.appId,
+          binding.chatId,
+          binding.replyMessageId,
+          binding.operatorOpenId,
+        ]),
+        binding,
+      ]),
+    );
+    return unique.size === 1 ? [...unique.values()][0]! : null;
+  }
+
+  private findAgentDockContinuation(
+    botId: string,
+    config: StoredLarkChannelConfig,
+    event: NormalizedLarkMessageEvent,
+  ) {
+    const runtime = this.host.agentDockRuntime;
+    for (const scope of [
+      event.threadId ? `topic:${event.threadId}` : null,
+      event.rootMessageId ? `root:${event.rootMessageId}` : null,
+    ]) {
+      if (!scope) continue;
+      const record = runtime?.ledger.get(
+        "session-binding",
+        capabilityKey([botId, config.appId, event.chatId, scope]),
+      );
+      if (record?.data.continuation === true) return record;
+    }
+    return null;
+  }
+
+  private async handleAgentDockIncoming(
+    botId: string,
+    prepared: PreparedLarkIncomingEvent,
+  ): Promise<boolean> {
+    const { effectiveConfig: config, event } = prepared;
+    const settings = LarkAgentDockSettingsSchema.parse(config.agentDock ?? {});
+    const runtime = this.host.agentDockRuntime;
+    const continuation = this.findAgentDockContinuation(botId, config, event);
+    if (continuation && continuation.data.continuation === true && runtime) {
+      return runtime.handleIncoming(botId, config.appId ?? "", event, {
+        ...settings,
+        regexRules: [],
+        sessionScope: "chat",
+      });
+    }
+    const regex = settings.regexRules.some((rule) => rule.enabled && rule.chatId === event.chatId);
+    if (this.host.agentDockRuntime) {
+      if (
+        await this.host.agentDockRuntime.handleIncoming(botId, config.appId ?? "", event, settings)
+      )
+        return true;
+      return !prepared.botMentioned && regex;
+    }
+    const restricted = Boolean(
+      settings.access.allowedOpenIds.length ||
+      settings.access.allowedEmails.length ||
+      settings.access.allowedBotOpenIds.length ||
+      !settings.access.peerBotsAllowed,
+    );
+    if (
+      !parseFastCommand(event.text) &&
+      matchSideChat(event.text, settings.sideConversation) === null &&
+      !settings.sessionScope &&
+      !regex &&
+      !restricted
+    )
+      return false;
+    await this.sendTextSafe(
+      botId,
+      config,
+      event.chatId,
+      "Native AgentDock channel runtime is not attached; this operation was not dispatched.",
+    );
+    return true;
+  }
+
+  async syncAgentDockTurn(binding: LarkOutputBinding, turn: SyncTurn): Promise<void> {
+    await this.initializeAgentDockRuntime();
+    const sync = this.host.agentDockRuntime?.sync;
+    if (!sync) throw new Error("Native Lark turn sync authority unavailable");
+    const bot = this.store.getBot(binding.botId);
+    if (!bot || bot.config.appId !== binding.appId)
+      throw new Error("Native Lark turn sync binding unauthorized");
+    const settings = LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {});
+    await sync.update(binding, turn, settings.turnSync, settings.trace);
+  }
+
+  async dispatchAgentDockOutput(
+    binding: LarkOutputBinding,
+    turnId: string,
+    spec: LarkOutputSpec,
+  ): Promise<void> {
+    await this.initializeAgentDockRuntime();
+    const output = this.host.agentDockRuntime?.output;
+    if (!output) throw new Error("Shared output-plugin submit authority unavailable");
+    if (spec.operatorOpenId && spec.operatorOpenId !== binding.operatorOpenId)
+      throw new Error("Lark output operator mismatch");
+    await output.dispatch(binding, turnId, spec);
+  }
+
+  private async buildAgentDockRuntime(): Promise<LarkAgentDockRuntime> {
+    const contexts = new WeakMap<
+      LarkFeatureIncomingContext,
+      {
+        botId: string;
+        config: StoredLarkChannelConfig;
+        event: NormalizedLarkMessageEvent;
+        participants: LarkMessageParticipants;
+      }
+    >();
+    const byMessage = new Map<string, LarkFeatureIncomingContext>();
+    const serial = new Map<string, Promise<void>>();
+    let runtime: LarkAgentDockRuntime;
+    const bindingKey = (binding: import("./agent-dock/commands.js").SideBinding) =>
+      capabilityKey([
+        binding.botId,
+        binding.appId,
+        binding.chatId,
+        binding.rootMessageId,
+        binding.scopeKey,
+        binding.operatorOpenId,
+      ]);
+    const sessionKey = (context: LarkFeatureIncomingContext, key: string) =>
+      capabilityKey([context.operator.botId, context.operator.appId, context.operator.chatId, key]);
+    const nativeAuthorize: LarkFeatureIncomingHost["authorize"] = async (operator) => {
+      const bot = this.store.getBot(operator.botId);
+      if (
+        this.voiceStopped ||
+        !bot?.config.enabled ||
+        bot.config.appId !== operator.appId ||
+        operator.operatorIdentity !== "open_id"
+      )
+        return false;
+      if (operator.operatorType === "user")
+        return Boolean(
+          this.store.findAuthorizedUser(operator.botId, {
+            openId: operator.operatorId,
+            unionId: null,
+            chatId: operator.chatId,
+          }),
+        );
+      if (operator.operatorType !== "bot") return false;
+      return (await this.adapter.listChatBots(bot.config, operator.chatId)).some(
+        (member) => member.openId === operator.operatorId,
+      );
+    };
+    const emails: LarkFeatureIncomingHost["emails"] = async (operator) => {
+      const bot = this.store.getBot(operator.botId);
+      const user =
+        bot && (await this.adapter.resolveUserByOpenId?.(bot.config, operator.operatorId));
+      return user?.email ? [user.email] : [];
+    };
+    const authorize: LarkFeatureIncomingHost["authorize"] = async (operator) => {
+      const bot = this.store.getBot(operator.botId);
+      return Boolean(
+        bot &&
+        (await checkLarkAccess(
+          LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {}).access,
+          operator,
+          { authorize: nativeAuthorize, emails },
+        )),
+      );
+    };
+    const source = async (context: LarkFeatureIncomingContext) => {
+      const value = contexts.get(context);
+      if (!value || !(await authorize(context.operator)))
+        throw new Error("Native Lark feature authority changed");
+      const current = this.store.getBot(value.botId);
+      if (
+        !current ||
+        larkBotCredentialFingerprint(current.config) !== larkBotCredentialFingerprint(value.config)
+      )
+        throw new Error("Native Lark feature application changed");
+      return { ...value, config: current.config };
+    };
+    const lookup = async (kind: "session-binding" | "side-binding", key: string, botId: string) => {
+      const record = runtime.ledger.get(kind, key);
+      const id = typeof record?.data.agentId === "string" ? record.data.agentId : null;
+      const agent = id ? await this.agentStorage.get(id) : null;
+      const bot = this.store.getBot(botId);
+      return agent &&
+        bot &&
+        isLarkTaskAgentReusable(agent) &&
+        hasLarkAgentBotBinding(agent.labels ?? {}, bot)
+        ? { agentId: agent.id }
+        : null;
+    };
+    const createFeatureSession = async (
+      context: LarkFeatureIncomingContext,
+      value: Awaited<ReturnType<typeof source>>,
+      event: NormalizedLarkMessageEvent,
+      input: Parameters<LarkFeatureIncomingHost["dispatch"]>[1],
+      key: string,
+      replyMessageId: string | undefined,
+      admission: PromptAdmission,
+    ) => {
+      const labels = {
+        channel: "lark",
+        ...createLarkAgentBotLabels({ id: value.botId, config: value.config }),
+        "lark.chatId": event.chatId,
+        "lark.threadId": event.threadId ?? "",
+        "lark.userId": value.participants.userId,
+        "lark.agentDock.scopeKey": input.scope?.key ?? "regex",
+        "lark.agentDock.operatorOpenId": context.operator.operatorId,
+      };
+      const target = this.resolveTarget(value.config, event, "", labels);
+      if (!target) throw new Error("Native Lark feature target unavailable");
+      const { snapshot } = await admission.wait(
+        this.createAgent({
+          kind: "mcp",
+          provider: target.provider,
+          title: event.topicName,
+          workspaceTitle: event.topicName,
+          config: {
+            title: event.topicName,
+            ...(target.model ? { model: target.model } : {}),
+            ...(target.modeId ? { modeId: target.modeId } : {}),
+            ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+            systemPrompt: LARK_CHANNEL_SYSTEM_PROMPT,
+          },
+          cwd: target.cwd,
+          workspaceId: target.workspaceId ?? undefined,
+          projectId: target.projectId ?? undefined,
+          labels: target.labels,
+          background: false,
+          notifyOnFinish: false,
+          promptFailure: "throw",
+        }),
+      );
+      await runtime.ledger.set("session-binding", key, "complete", {
+        agentId: snapshot.id,
+        botId: value.botId,
+        appId: context.operator.appId,
+        chatId: event.chatId,
+        scopeKey: input.scope?.key ?? "regex",
+        operatorOpenId: context.operator.operatorId,
+        replyMessageId,
+      });
+      return snapshot.id;
+    };
+    const existingAgent = async (
+      bot: StoredLarkChannelBot,
+      event: NormalizedLarkMessageEvent,
+      userId: string,
+      scopeKey: string,
+    ) => {
+      const existing = event.threadId
+        ? this.store.findConversationByThread(bot.id, event.chatId, event.threadId)
+        : null;
+      const scoped = await lookup(
+        "session-binding",
+        capabilityKey([bot.id, bot.config.appId, event.chatId, scopeKey]),
+        bot.id,
+      );
+      const rootScoped = event.rootMessageId
+        ? await lookup(
+            "session-binding",
+            capabilityKey([bot.id, bot.config.appId, event.chatId, `root:${event.rootMessageId}`]),
+            bot.id,
+          )
+        : null;
+      const settings = LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {});
+      const candidate =
+        scoped?.agentId ??
+        rootScoped?.agentId ??
+        (settings.sessionScope === "user" && existing?.userId !== userId
+          ? undefined
+          : existing?.agentId);
+      const record = candidate ? await this.agentStorage.get(candidate) : null;
+      return record &&
+        hasLarkAgentBotBinding(record.labels ?? {}, bot) &&
+        isLarkTaskAgentReusable(record)
+        ? record.id
+        : undefined;
+    };
+    const incoming: LarkFeatureIncomingHost = {
+      authorize,
+      emails,
+      resolve: async (botId, appId, raw) => {
+        const bot = this.store.getBot(botId);
+        if (!bot?.config.enabled || bot.config.appId !== appId) return null;
+        const event = raw as NormalizedLarkMessageEvent;
+        const user = this.store.findAuthorizedUser(botId, {
+          openId: event.openId,
+          unionId: event.unionId,
+          chatId: event.chatId,
+        });
+        const botIdentity = await this.resolveBotIdentityForEvent(botId, bot.config, event);
+        const participants = await this.resolveMessageParticipants({
+          botId,
+          config: bot.config,
+          event,
+          botIdentity,
+          authorizedUser: user,
+          substituteTrigger: null,
+          trustedSubstituteRelay: false,
+        });
+        if (!participants) return null;
+        const operator = {
+          botId,
+          appId,
+          chatId: event.chatId,
+          operatorId: event.openId ?? "",
+          operatorIdentity: "open_id" as const,
+          operatorType: isLarkBotAuthoredMessage(event) ? ("bot" as const) : ("user" as const),
+        };
+        if (!(await authorize(operator))) return null;
+        const settings = LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {});
+        const scope = groupSessionScope(
+          { ...event, userOpenId: operator.operatorId },
+          settings.sessionScope ?? "chat",
+        );
+        const agentId = await existingAgent(bot, event, participants.userId, scope.key);
+        const target = this.resolveTarget(bot.config, event);
+        if (!target) throw new Error("Native Lark target unavailable");
+        const context: LarkFeatureIncomingContext = {
+          operator,
+          agentId,
+          defaults: {
+            agentId,
+            provider: target.provider,
+            model: target.model ?? undefined,
+            cwd: target.cwd,
+            modeId: target.modeId ?? undefined,
+            thinkingOptionId: target.thinkingOptionId ?? undefined,
+          },
+          sideBinding: {
+            botId,
+            appId,
+            chatId: event.chatId,
+            rootMessageId: event.rootMessageId ?? event.threadId ?? event.messageId,
+            scopeKey: scope.key,
+            operatorOpenId: operator.operatorId,
+          },
+        };
+        contexts.set(context, { botId, config: bot.config, event, participants });
+        byMessage.set(capabilityKey([botId, appId, event.chatId, event.messageId]), context);
+        if (byMessage.size > 128) byMessage.delete(byMessage.keys().next().value!);
+        return context;
+      },
+      reply: async (context, text, deliveryId) => {
+        const value = await source(context);
+        await this.transport.conversation.sendText(
+          {
+            botId: value.botId,
+            appId: context.operator.appId,
+            chatId: value.event.chatId,
+            sourceMessageId: value.event.messageId,
+            deliveryId,
+          },
+          value.config,
+          text,
+          value.event.threadId ? value.event.messageId : undefined,
+        );
+      },
+      dispatch: async (context, input) => {
+        const key = sessionKey(
+          context,
+          input.independent
+            ? `side:${input.agentId}`
+            : (input.scope?.key ?? `agent:${input.agentId}`),
+        );
+        const task = (serial.get(key) ?? Promise.resolve())
+          .catch(() => {})
+          .then(async () => {
+            const value = await source(context);
+            const event = { ...value.event, text: input.prompt };
+            const threadId = event.threadId ?? "";
+            const replyMessageId = input.replyMode === "main" ? "" : event.messageId;
+            let syncReplyMessageId: string | undefined;
+            if (
+              input.replyMode !== "main" &&
+              (input.independent ||
+                input.replyMode === "thread" ||
+                event.threadId ||
+                event.rootMessageId)
+            )
+              syncReplyMessageId = event.rootMessageId ?? event.messageId;
+            const admission = new PromptAdmission(LARK_RELAY_DISPATCH_TIMEOUT_MS);
+            this.topicAgentAdmissions.add(admission);
+            try {
+              let agentId =
+                input.agentId ?? (await lookup("session-binding", key, value.botId))?.agentId;
+              if (!agentId) {
+                agentId = await createFeatureSession(
+                  context,
+                  value,
+                  event,
+                  input,
+                  key,
+                  syncReplyMessageId,
+                  admission,
+                );
+              }
+              if (input.independent || input.replyMode === "thread") {
+                const root = event.rootMessageId ?? event.messageId;
+                for (const scopeKey of [
+                  `root:${root}`,
+                  ...(event.threadId ? [`topic:${event.threadId}`] : []),
+                ]) {
+                  await runtime.ledger.set(
+                    "session-binding",
+                    sessionKey(context, scopeKey),
+                    "complete",
+                    {
+                      agentId,
+                      botId: value.botId,
+                      appId: context.operator.appId,
+                      chatId: event.chatId,
+                      scopeKey,
+                      operatorOpenId: context.operator.operatorId,
+                      replyMessageId: root,
+                      continuation: true,
+                    },
+                  );
+                }
+              }
+              if (!runtime.ledger.get("session-binding", key)) {
+                await runtime.ledger.set("session-binding", key, "complete", {
+                  agentId,
+                  botId: value.botId,
+                  appId: context.operator.appId,
+                  chatId: event.chatId,
+                  operatorOpenId: context.operator.operatorId,
+                  replyMessageId: syncReplyMessageId,
+                });
+              }
+              await source(context);
+              return await admission.wait(
+                this.relayToExistingAgent(
+                  {
+                    botId: value.botId,
+                    config: value.config,
+                    event,
+                    participants: value.participants,
+                    threadId,
+                    replyMessageId,
+                    agentId,
+                    previousMentionAt: null,
+                    nowIso: new Date().toISOString(),
+                    supplementalEvents: [],
+                    substituteTaskId: null,
+                    createThreadOnReply: input.replyMode !== "main" && !event.threadId,
+                    preserveConversationBinding: true,
+                    agentDockBindingKey: key,
+                  },
+                  admission,
+                ),
+              );
+            } finally {
+              admission.dispose();
+              this.topicAgentAdmissions.delete(admission);
+            }
+          });
+        serial.set(key, task);
+        try {
+          await task;
+        } finally {
+          if (serial.get(key) === task) serial.delete(key);
+        }
+      },
+    };
+    const groupConfig = (binding: import("./agent-dock/group-tools.js").LarkGroupToolBinding) => {
+      const bot = this.store.getBot(binding.botId);
+      const context = this.getCurrentLarkInvocationContext(binding.agentId);
+      if (
+        !bot?.config.enabled ||
+        bot.config.appId !== binding.appId ||
+        !context ||
+        context.invocationId !== binding.invocationId ||
+        context.historyBotId !== binding.botId ||
+        context.historyAppId !== binding.appId
+      )
+        throw new Error("Native group tool source identity unavailable");
+      return bot.config;
+    };
+    const groupMessage = (
+      raw: unknown,
+      chatId: string,
+    ): import("./agent-dock/group-tools.js").LarkGroupToolMessage | null => {
+      const message = normalizeLarkApiMessage(raw, chatId);
+      return message
+        ? {
+            messageId: message.messageId,
+            chatId: message.chatId,
+            threadId: message.threadId,
+            rootMessageId: message.rootMessageId,
+            createdAt: message.createTime ?? 0,
+            text: message.text,
+          }
+        : null;
+    };
+    const outputConfig = (binding: LarkOutputBinding) => {
+      const bot = this.store.getBot(binding.botId);
+      if (!bot?.config.enabled || bot.config.appId !== binding.appId)
+        throw new Error("Native Lark output binding unauthorized");
+      return bot.config;
+    };
+    const outputAuthorize = async (binding: LarkOutputBinding) => {
+      const bot = this.store.getBot(binding.botId);
+      if (
+        !bot ||
+        !binding.operatorOpenId ||
+        !(await authorize({
+          ...binding,
+          operatorId: binding.operatorOpenId,
+          operatorIdentity: "open_id",
+          operatorType: "user",
+        }))
+      )
+        return false;
+      const agent = await this.agentStorage.get(binding.agentId);
+      if (
+        !agent ||
+        !isLarkTaskAgentReusable(agent) ||
+        !hasLarkAgentBotBinding(agent.labels ?? {}, bot)
+      )
+        return false;
+      const conversation = bot.conversations.find(
+        (entry) =>
+          entry.agentId === binding.agentId &&
+          entry.chatId === binding.chatId &&
+          entry.userId === binding.operatorOpenId &&
+          Boolean(binding.replyMessageId) &&
+          (entry.rootMessageId === binding.replyMessageId ||
+            entry.threadId === binding.replyMessageId),
+      );
+      if (conversation) return true;
+      return (["session-binding", "side-binding"] as const).some((kind) =>
+        runtime.ledger
+          .list(kind)
+          .some(
+            (record) =>
+              record.data.agentId === binding.agentId &&
+              record.data.botId === binding.botId &&
+              record.data.appId === binding.appId &&
+              record.data.chatId === binding.chatId &&
+              record.data.operatorOpenId === binding.operatorOpenId &&
+              (record.data.replyMessageId ?? undefined) === binding.replyMessageId,
+          ),
+      );
+    };
+    const outputHost: LarkCardOutputHost = {
+      authorize: outputAuthorize,
+      send: async (binding, card, deliveryId) => {
+        if (!(await outputAuthorize(binding)))
+          throw new Error("Native Lark output binding unauthorized");
+        const receipt = await this.transport.conversation.send(
+          {
+            botId: binding.botId,
+            appId: binding.appId,
+            chatId: binding.chatId,
+            deliveryId,
+            sourceMessageId: binding.replyMessageId,
+          },
+          outputConfig(binding),
+          {
+            msgType: "interactive",
+            content: JSON.stringify(card),
+            replyMessageId: binding.replyMessageId,
+          },
+        );
+        if (!receipt.messageId) throw new Error("Native Lark output delivery has no message ID");
+        return { messageId: receipt.messageId };
+      },
+      patch: async (binding, messageId, card) => {
+        if (!(await outputAuthorize(binding)))
+          throw new Error("Native Lark output binding unauthorized");
+        const owned = (["sync-card", "output-card"] as const).some((kind) =>
+          runtime.ledger.list(kind).some((record) => {
+            const owner = record.data.binding as LarkOutputBinding | undefined;
+            if (
+              !owner ||
+              capabilityKey([
+                owner.botId,
+                owner.appId,
+                owner.chatId,
+                owner.agentId,
+                owner.replyMessageId,
+                owner.operatorOpenId,
+              ]) !==
+                capabilityKey([
+                  binding.botId,
+                  binding.appId,
+                  binding.chatId,
+                  binding.agentId,
+                  binding.replyMessageId,
+                  binding.operatorOpenId,
+                ])
+            )
+              return false;
+            const receipt = this.transport.conversation.getReceiptSync({
+              botId: binding.botId,
+              appId: binding.appId,
+              chatId: binding.chatId,
+              deliveryId: `${kind === "sync-card" ? "turn-sync" : "output-card"}:${record.key}`,
+            });
+            return receipt?.status === "sent" && receipt.messageId === messageId;
+          }),
+        );
+        if (!owned || !this.adapter.patchCard)
+          throw new Error("Native Lark output patch ownership unavailable");
+        await this.adapter.patchCard(outputConfig(binding), messageId, card);
+      },
+    };
+    runtime = await LarkAgentDockRuntime.open({
+      filePath: path.join(this.paseoHome, "channels", "lark-agent-dock.json"),
+      incoming,
+      fast: {
+        read: async (agentId) => {
+          const agent = this.agentManager.getAgent(agentId);
+          if (!agent) throw new Error("Native session unavailable");
+          const control = agent.controls?.find(
+            (option) => option.key === "service_tier" && option.type === "select",
+          );
+          return {
+            provider: agent.provider,
+            value:
+              typeof agent.effectiveOptions?.service_tier === "string"
+                ? agent.effectiveOptions.service_tier
+                : null,
+            choices:
+              control?.type === "select" ? control.choices.map((choice) => choice.value) : [],
+          };
+        },
+        set: async (agentId, value, expectedProvider) => {
+          const agent = this.agentManager.getAgent(agentId);
+          if (!agent || agent.provider !== expectedProvider)
+            throw new Error("Native provider changed");
+          await this.agentManager.setAgentOptions(
+            agentId,
+            { service_tier: value },
+            { expectedProvider: agent.provider },
+          );
+        },
+      },
+      side: {
+        authorize: (binding) =>
+          authorize({
+            ...binding,
+            operatorId: binding.operatorOpenId,
+            operatorIdentity: "open_id",
+            operatorType: "user",
+          }),
+        lookup: (binding) => lookup("side-binding", bindingKey(binding), binding.botId),
+        save: (binding, agentId) =>
+          runtime.ledger.set("side-binding", bindingKey(binding), "complete", {
+            ...binding,
+            agentId,
+          }),
+        parent: async (binding) => {
+          const threadId = binding.scopeKey.startsWith("topic:")
+            ? binding.scopeKey.slice(6)
+            : binding.rootMessageId;
+          const existing = this.store.findConversationByThread(
+            binding.botId,
+            binding.chatId,
+            threadId,
+          );
+          const scoped = await lookup(
+            "session-binding",
+            capabilityKey([binding.botId, binding.appId, binding.chatId, binding.scopeKey]),
+            binding.botId,
+          );
+          const agentId = existing?.agentId ?? scoped?.agentId;
+          const agent = agentId ? this.agentManager.getAgent(agentId) : null;
+          return agent
+            ? {
+                agentId: agent.id,
+                provider: agent.provider,
+                cwd: agent.cwd,
+                model: agent.config.model,
+                modeId: agent.config.modeId,
+                thinkingOptionId: agent.config.thinkingOptionId,
+              }
+            : null;
+        },
+        create: async (input) => {
+          const bot = this.store.getBot(input.binding.botId);
+          if (!bot || bot.config.appId !== input.binding.appId)
+            throw new Error("Native side bot unavailable");
+          const labels = {
+            channel: "lark",
+            ...createLarkAgentBotLabels(bot),
+            "lark.chatId": input.binding.chatId,
+            "lark.agentDock.scopeKey": `side:${input.binding.scopeKey}`,
+            "lark.agentDock.operatorOpenId": input.binding.operatorOpenId,
+            ...(input.parentAgentId ? { [PARENT_AGENT_ID_LABEL]: input.parentAgentId } : {}),
+          };
+          const { snapshot } = await this.createAgent({
+            kind: "mcp",
+            provider: input.provider,
+            title: "Lark side conversation",
+            config: {
+              ...(input.model ? { model: input.model } : {}),
+              ...(input.modeId ? { modeId: input.modeId } : {}),
+              ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
+              systemPrompt: `${LARK_CHANNEL_SYSTEM_PROMPT}\n${input.systemPrompt}`,
+            },
+            cwd: input.cwd ?? bot.config.target.cwd ?? this.paseoHome,
+            workspaceId: bot.config.target.workspaceId ?? undefined,
+            labels,
+            background: false,
+            notifyOnFinish: false,
+            promptFailure: "throw",
+          });
+          return { agentId: snapshot.id };
+        },
+      },
+      regexDispatch: async ({ rule, message, prompt }) => {
+        const context = byMessage.get(
+          capabilityKey([rule.botId, rule.appId, rule.chatId, message.messageId]),
+        );
+        if (!context) throw new Error("Native regex source unavailable");
+        let scope =
+          rule.threadPolicy === "first_only"
+            ? {
+                key: `regex:${rule.id}:${message.rootMessageId ?? message.threadId ?? message.messageId}`,
+                threadId: message.threadId ?? null,
+              }
+            : { key: `regex:${rule.id}:${message.messageId}`, threadId: message.threadId ?? null };
+        if (rule.replyMode === "main")
+          scope = groupSessionScope(
+            { ...contexts.get(context)!.event, userOpenId: context.operator.operatorId },
+            LarkAgentDockSettingsSchema.parse(contexts.get(context)!.config.agentDock ?? {})
+              .sessionScope ?? "chat",
+          );
+        await incoming.dispatch(context, {
+          event: contexts.get(context)!.event,
+          prompt,
+          scope,
+          ...(rule.replyMode === "main" && context.agentId ? { agentId: context.agentId } : {}),
+          replyMode: rule.replyMode,
+        });
+        const binding = await lookup("session-binding", sessionKey(context, scope.key), rule.botId);
+        if (!binding) throw new Error("Native regex dispatch not bound");
+        return binding;
+      },
+      reactionChat: async (botId, event) => {
+        const known = this.transport.conversation.reactionTarget(
+          botId,
+          event.appId,
+          event.messageId,
+        );
+        if (known) return known.chatId;
+        const bot = this.store.getBot(botId);
+        if (!bot?.config.enabled || bot.config.appId !== event.appId) return null;
+        const message = normalizeLarkApiMessage(
+          await this.adapter.getMessage(bot.config, event.messageId),
+          "",
+        );
+        return message?.messageId === event.messageId ? message.chatId : null;
+      },
+      reactions: {
+        target: async (event) =>
+          this.transport.conversation.reactionTarget(event.botId, event.appId, event.messageId),
+        authorize: async (event) => authorize(event),
+        submit: (target, intent, event) =>
+          this.transport.conversation.confirmReaction(target, intent, event),
+        ack: async (target, intent, deliveryId) => {
+          const operator = {
+            ...target,
+            operatorId: target.operatorOpenId,
+            operatorIdentity: "open_id" as const,
+            operatorType: "user" as const,
+          };
+          if (!(await authorize(operator)))
+            throw new Error("Lark reaction acknowledgment authority changed");
+          const bot = this.store.getBot(target.botId);
+          if (!bot) throw new Error("Lark reaction acknowledgment bot unavailable");
+          await this.transport.conversation.sendText(
+            {
+              botId: target.botId,
+              appId: target.appId,
+              chatId: target.chatId,
+              sourceMessageId: target.messageId,
+              deliveryId,
+            },
+            bot.config,
+            intent === "confirm" ? "Confirmation recorded." : "Rejection recorded.",
+            target.messageId,
+          );
+        },
+      },
+      sync: {
+        ...outputHost,
+        live: (binding, turnId) =>
+          this.host.agentDockTurnLive
+            ? this.host.agentDockTurnLive(binding, turnId)
+            : Promise.resolve(
+                this.agentManager.getAgent(binding.agentId)?.activeForegroundTurnId === turnId,
+              ),
+        delivered: async (binding, deliveryId) => {
+          const receipt = await this.transport.conversation.getReceipt({
+            botId: binding.botId,
+            appId: binding.appId,
+            chatId: binding.chatId,
+            deliveryId,
+          });
+          return receipt?.status === "sent" && receipt.messageId
+            ? { messageId: receipt.messageId }
+            : null;
+        },
+      },
+      ...(this.host.agentDockOutputSubmit
+        ? { output: { ...outputHost, submit: this.host.agentDockOutputSubmit } }
+        : {}),
+      groupTools: {
+        resolve: async (agentId, invocationId) => {
+          const context = this.getCurrentLarkInvocationContext(agentId);
+          if (!context || context.invocationId !== invocationId || context.expiresAt <= Date.now())
+            throw new Error("Native group tool invocation unavailable");
+          const bot = this.store.getBot(context.receivingBotId);
+          const agent = await this.agentStorage.get(agentId);
+          if (
+            !bot ||
+            bot.config.appId !== context.receivingAppId ||
+            !agent ||
+            !hasLarkAgentBotBinding(agent.labels ?? {}, bot)
+          )
+            throw new Error("Native group tool Agent ownership mismatch");
+          if (
+            !(await authorize({
+              botId: bot.id,
+              appId: context.receivingAppId,
+              chatId: context.chatId,
+              operatorId: context.userOpenId ?? "",
+              operatorIdentity: "open_id",
+              operatorType: "user",
+            }))
+          )
+            throw new Error("Native group tool operator no longer authorized");
+          const settings = LarkAgentDockSettingsSchema.parse(bot.config.agentDock ?? {});
+          return {
+            agentId,
+            invocationId,
+            botId: bot.id,
+            appId: context.receivingAppId,
+            chatId: context.chatId,
+            scope: context.historyScope,
+            threadId: context.threadId,
+            rootMessageId: context.rootMessageId,
+            enabled: settings.groupTools.enabled,
+            allowSend: settings.groupTools.allowSend,
+          };
+        },
+        members: async (binding) => {
+          const config = groupConfig(binding);
+          if (!this.adapter.listChatMembers)
+            throw new Error("Native adapter cannot read group members");
+          const [users, bots] = await Promise.all([
+            this.adapter.listChatMembers(config, binding.chatId),
+            this.adapter.listChatBots(config, binding.chatId),
+          ]);
+          return [
+            ...users,
+            ...bots.map((bot) => ({ id: bot.openId, kind: "bot" as const, name: bot.name })),
+          ];
+        },
+        peers: async (binding) => {
+          const bots = await this.adapter.listChatBots(groupConfig(binding), binding.chatId);
+          return this.store.getBots().flatMap((bot) => {
+            const identity = this.botIdentities.get(bot.id);
+            return identity && bots.some((member) => member.openId === identity.openId)
+              ? [{ memberId: identity.openId, appId: identity.appId, name: identity.name }]
+              : [];
+          });
+        },
+        history: async (binding, query) => {
+          const config = groupConfig(binding);
+          const offset = query.cursor === undefined ? 0 : Number(query.cursor);
+          if (!Number.isSafeInteger(offset) || offset < 0 || offset > 5000)
+            throw new Error("Native group history cursor invalid");
+          let rows: unknown[] | null = null;
+          if (binding.threadId)
+            rows = await this.adapter.listThreadMessages(config, binding.threadId, { pageSize: 0 });
+          else if (this.adapter.listChatMessages)
+            rows = await this.adapter.listChatMessages(config, binding.chatId, { pageSize: 0 });
+          if (!rows) throw new Error("Native adapter cannot read group history");
+          const messages = rows
+            .map((row) => groupMessage(row, binding.chatId))
+            .filter((message): message is NonNullable<typeof message> =>
+              Boolean(
+                message &&
+                message.chatId === binding.chatId &&
+                (binding.scope === "chat" ||
+                  (binding.threadId && message.threadId === binding.threadId) ||
+                  (binding.rootMessageId &&
+                    (message.messageId === binding.rootMessageId ||
+                      message.rootMessageId === binding.rootMessageId))),
+              ),
+            )
+            .sort((left, right) => left.createdAt - right.createdAt);
+          const limit = query.limit ?? 20;
+          return {
+            items: messages.slice(offset, offset + limit),
+            nextCursor: offset + limit < messages.length ? String(offset + limit) : null,
+          };
+        },
+        message: async (binding, messageId) =>
+          groupMessage(
+            await this.adapter.getMessage(groupConfig(binding), messageId),
+            binding.chatId,
+          ),
+        deliver: async (binding, input) => {
+          const config = groupConfig(binding);
+          const context = this.getCurrentLarkInvocationContext(binding.agentId)!;
+          const receipt = await this.transport.conversation.sendText(
+            {
+              botId: binding.botId,
+              appId: binding.appId,
+              chatId: binding.chatId,
+              sourceMessageId: context.messageId,
+              deliveryId: input.deliveryId,
+            },
+            config,
+            input.text,
+            input.replyMessageId,
+          );
+          if (!receipt.messageId) throw new Error("Native group tool delivery has no receipt");
+          return { messageId: receipt.messageId };
+        },
+      },
+    });
+    const personalFence = async (
+      accountId: string,
+      event: import("./agent-dock/reactions.js").LarkReaction,
+    ) => {
+      const account = this.userIdentity.store.account(accountId);
+      const bot = this.store.getBot(event.botId);
+      if (
+        !account ||
+        !this.userIdentity.store.credentials(accountId) ||
+        ["expired", "disconnected"].includes(account.state) ||
+        !bot ||
+        !(await authorize(event))
+      )
+        return null;
+      const setting = LarkAgentDockSettingsSchema.parse(
+        bot.config.agentDock ?? {},
+      ).personalReactions.find((entry) => entry.accountId === accountId && entry.enabled);
+      if (!setting || this.userIdentity.store.isEcho(accountId, event.messageId, "")) return null;
+      const modes = this.userIdentity.store
+        .snapshot()
+        .modes.filter((mode) => mode.accountId === accountId);
+      if (modes.length) {
+        const active = modes.filter((mode) => mode.enabled);
+        if (!active.length) return null;
+        if (!active.some((mode) => mode.listenChats.length === 0)) {
+          const chats = await this.adapter.listBotChats?.(bot.config);
+          const chat = chats?.find((entry) => entry.chatId === event.chatId);
+          if (!chat || !active.some((mode) => mode.listenChats.includes(chat.groupId))) return null;
+        }
+      }
+      return capabilityKey([
+        accountId,
+        account.version,
+        larkBotCredentialFingerprint(bot.config),
+        setting,
+        modes,
+      ]);
+    };
+    const personal = new LarkNativePersonalReactions(runtime.ledger, {
+      fence: personalFence,
+      message: async (accountId, event) => {
+        if (!(await personalFence(accountId, event))) return null;
+        const bot = this.store.getBot(event.botId)!;
+        const message = normalizeLarkApiMessage(
+          await this.adapter.getMessage(bot.config, event.messageId),
+          "",
+        );
+        return message?.messageId === event.messageId && message.chatId === event.chatId
+          ? {
+              messageId: message.messageId,
+              chatId: message.chatId,
+              text: message.text,
+              threadId: message.threadId ?? undefined,
+              rootMessageId: message.rootMessageId ?? undefined,
+            }
+          : null;
+      },
+      card: async (input, card) => {
+        if (!(await personalFence(input.accountId, input.event)))
+          throw new Error("Personal reaction authority changed");
+        const bot = this.store.getBot(input.event.botId)!;
+        const receipt = await this.transport.conversation.send(
+          {
+            botId: bot.id,
+            appId: input.event.appId,
+            chatId: input.event.chatId,
+            sourceMessageId: input.message.messageId,
+            deliveryId: `${input.deliveryId}:route`,
+          },
+          bot.config,
+          {
+            msgType: "interactive",
+            content: JSON.stringify(card),
+            replyMessageId: input.message.messageId,
+          },
+        );
+        if (!receipt.messageId) throw new Error("Personal reaction route receipt missing");
+        return { messageId: receipt.messageId };
+      },
+      main: async (input) => {
+        const ids = new Set(
+          this.userIdentity.store
+            .tasks(undefined, 2000)
+            .filter((task) => task.accountId === input.accountId && task.agentId)
+            .map((task) => task.agentId!),
+        );
+        const bound = runtime.ledger.get(
+          "side-binding",
+          capabilityKey(["personal-main", input.accountId]),
+        );
+        if (typeof bound?.data.agentId === "string") ids.add(bound.data.agentId);
+        const live = [...ids].filter(
+          (id) => this.agentManager.getAgent(id)?.labels["lark.userAccountId"] === input.accountId,
+        );
+        return live.length === 1 ? live[0]! : null;
+      },
+      independent: async (input) => {
+        const key = capabilityKey([
+          "personal-emoji",
+          input.accountId,
+          input.message.chatId,
+          input.message.threadId ?? input.message.rootMessageId ?? input.message.messageId,
+        ]);
+        const previous = runtime.ledger.get("side-binding", key);
+        const id = typeof previous?.data.agentId === "string" ? previous.data.agentId : null;
+        if (id && this.agentManager.getAgent(id)?.labels["lark.userAccountId"] === input.accountId)
+          return id;
+        const bot = this.store.getBot(input.event.botId)!;
+        const event = normalizeLarkApiMessage(
+          await this.adapter.getMessage(bot.config, input.message.messageId),
+          "",
+        );
+        if (!event || event.chatId !== input.event.chatId)
+          throw new Error("Personal reaction source unavailable");
+        const target = this.resolveTarget(bot.config, event, "", {
+          "lark.userAccountId": input.accountId,
+          "lark.user.source": "emoji",
+        });
+        if (!target) throw new Error("Personal reaction target unavailable");
+        const { snapshot } = await this.createAgent({
+          kind: "mcp",
+          title: "Lark personal reaction",
+          provider: target.provider,
+          config: {
+            ...(target.model ? { model: target.model } : {}),
+            systemPrompt:
+              "Analyze the reacted message. Results stay in this Paseo session; do not send a Lark reply.",
+          },
+          cwd: target.cwd,
+          workspaceId: target.workspaceId ?? undefined,
+          projectId: target.projectId ?? undefined,
+          labels: target.labels,
+          background: false,
+          notifyOnFinish: false,
+          promptFailure: "throw",
+        });
+        await runtime.ledger.set("side-binding", key, "complete", {
+          accountId: input.accountId,
+          agentId: snapshot.id,
+        });
+        return snapshot.id;
+      },
+      run: async (agentId, input) => {
+        if (!(await personalFence(input.accountId, input.event)))
+          throw new Error("Personal reaction account changed");
+        await sendPromptToAgent({
+          agentManager: this.agentManager,
+          agentMessages: this.agentMessages,
+          agentStorage: this.agentStorage,
+          agentId,
+          prompt: input.prompt,
+          unarchive: false,
+          logger: this.logger,
+        });
+      },
+    });
+    runtime.attachPersonalReactions(personal);
+    return runtime;
   }
 
   async resolveDirectoryUsers(appId: string, emails: readonly string[]) {
@@ -1407,6 +2669,10 @@ export class LarkChannelService {
 
   async stop(): Promise<void> {
     this.voiceStopped = true;
+    const observer = this.agentDockTurnObserver;
+    this.agentDockTurnObserver = null;
+    await observer?.close();
+    await this.agentDockGroupEntrypoint?.close();
     await this.userIdentity.stop();
     for (const admission of this.topicAgentAdmissions)
       admission.abort(new Error("Lark channel stopped during topic preparation"));
@@ -1511,6 +2777,8 @@ export class LarkChannelService {
     expectedCredentialFingerprint?: string,
   ): Promise<LarkChannelStatus> {
     const storedBot = await this.store.configure(input, expectedCredentialFingerprint);
+    if (LarkAgentDockSettingsSchema.parse(storedBot.config.agentDock ?? {}).groupTools.enabled)
+      await this.ensureAgentDockGroupEntrypoint();
     if (expectedCredentialFingerprint !== undefined) {
       this.assertBotApplicationPermissionBinding({
         botId: storedBot.id,
@@ -2542,6 +3810,8 @@ export class LarkChannelService {
       await this.completeSubstituteTask(substituteTaskId, "skipped");
       return;
     }
+
+    if (!substituteTrigger && (await this.handleAgentDockIncoming(botId, prepared))) return;
 
     const thread = await this.resolveThread(
       botId,
@@ -4701,6 +5971,13 @@ export class LarkChannelService {
     if (input.botMentioned || input.substituteTrigger) {
       return false;
     }
+    if (this.findAgentDockContinuation(input.botId, input.config, input.event)) return false;
+    if (
+      LarkAgentDockSettingsSchema.parse(input.config.agentDock ?? {}).regexRules.some(
+        (rule) => rule.enabled && rule.chatId === input.event.chatId,
+      )
+    )
+      return false;
     this.logger.debug(
       {
         botId: input.botId,
@@ -4866,6 +6143,20 @@ export class LarkChannelService {
         config,
         async (event) => this.handleObservedIncomingEvent(botId, event),
         async (event) => this.transport.handleMessageDeleted(botId, event),
+        async (event) => {
+          const current = this.store.getBot(botId);
+          if (!current || current.config.appId !== event.appId) return;
+          await this.host.agentDockRuntime?.handleReaction(
+            botId,
+            event,
+            LarkAgentDockSettingsSchema.parse(current.config.agentDock ?? {}),
+          );
+        },
+        (action) =>
+          this.host.agentDockRuntime?.handleOutputAction(botId, action) ??
+          Promise.resolve({
+            toast: { type: "error", content: "Native output authority unavailable" },
+          }),
       );
       this.subscriptions.set(botId, subscription);
       this.setRuntime(botId, {
@@ -5172,6 +6463,7 @@ export class LarkChannelService {
       rootMessageId: input.event.rootMessageId ?? input.event.messageId,
       userId: input.participants.userId,
       title: input.event.topicName,
+      agentDockBindingKey: input.agentDockBindingKey,
     };
     const { prompt, invocationContext, sourceAttachments } = await admission.wait(
       this.formatEventPromptWithHistory({
@@ -5231,7 +6523,7 @@ export class LarkChannelService {
           input.agentId,
           new Date().toISOString(),
         );
-      if (!input.createThreadOnReply)
+      if (!input.createThreadOnReply && !input.preserveConversationBinding)
         await this.store.recordThreadConversation(input.botId, {
           agentId: input.agentId,
           chatId: input.event.chatId,
@@ -6150,6 +7442,14 @@ export class LarkChannelService {
   ): Promise<void> {
     if (this.transport.bufferStagedEvent(event)) return;
     await this.transport.handleAgentEvent(event);
+    try {
+      await this.agentDockTurnObserver?.handle(event);
+    } catch (error) {
+      this.logger.warn(
+        { error: safeLarkTransportError(error) },
+        "Native Lark turn sync observer failed",
+      );
+    }
     if (
       await this.privateSubstituteAnswerWaiter.handle(event, {
         getLastAssistantMessage: (agentId) => this.agentManager.getLastAssistantMessage(agentId),
@@ -6433,6 +7733,50 @@ export class LarkChannelService {
     return this.substituteAnswerEvaluationEnabled(relay.substituteTrigger.modeId);
   }
 
+  private async recordAgentDockThreadContinuation(
+    relay: PendingRelay,
+    appId: string,
+    threadId: string | null,
+  ): Promise<void> {
+    if (!relay.agentDockBindingKey || !threadId) return;
+    const runtime = this.host.agentDockRuntime;
+    const previous = runtime?.ledger.get("session-binding", relay.agentDockBindingKey);
+    // Main-stream regex answers must not take ownership of the source topic.
+    if (!runtime || !previous || typeof previous.data.replyMessageId !== "string") return;
+    await runtime.ledger.set(
+      "session-binding",
+      capabilityKey([relay.botId, appId, relay.chatId, `topic:${threadId}`]),
+      "complete",
+      {
+        ...previous.data,
+        scopeKey: `topic:${threadId}`,
+        replyMessageId: relay.rootMessageId,
+        continuation: true,
+      },
+    );
+  }
+
+  private async recordCompletedRelayThread(
+    relay: PendingRelay,
+    appId: string,
+    threadId: string | null,
+  ): Promise<void> {
+    if (relay.agentDockBindingKey) {
+      await this.recordAgentDockThreadContinuation(relay, appId, threadId);
+      return;
+    }
+    if (!relay.createThreadOnReply || !threadId) return;
+    await this.store.recordThreadConversation(relay.botId, {
+      agentId: relay.agentId,
+      chatId: relay.chatId,
+      threadId,
+      rootMessageId: relay.rootMessageId,
+      userId: relay.userId,
+      title: relay.title,
+      now: new Date().toISOString(),
+    });
+  }
+
   private async deliverCompletedAgentRelay(
     agent: ManagedAgent,
     relay: PendingRelay,
@@ -6480,17 +7824,8 @@ export class LarkChannelService {
         : delivered;
     await this.transport.release(agent.id, relay.sourceMessageId);
     const resolvedThreadId = sent?.threadId ?? relay.threadId;
-    if (sent && relay.createThreadOnReply && resolvedThreadId) {
-      await this.store.recordThreadConversation(relay.botId, {
-        agentId: relay.agentId,
-        chatId: relay.chatId,
-        threadId: resolvedThreadId,
-        rootMessageId: relay.rootMessageId,
-        userId: relay.userId,
-        title: relay.title,
-        now: new Date().toISOString(),
-      });
-    }
+    if (sent)
+      await this.recordCompletedRelayThread(relay, storedBot.config.appId ?? "", resolvedThreadId);
     if (sent && !relay.substituteTrigger) {
       const relayMentionOpenIds = extractLarkMentionOpenIds(substituteReply);
       if (mentionUserOpenId && !relayMentionOpenIds.includes(mentionUserOpenId)) {

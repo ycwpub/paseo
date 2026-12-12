@@ -340,6 +340,7 @@ export class LarkChannelSession {
                 autoArchiveAgent: message.autoArchiveAgent,
                 autoDeleteAgent: message.autoDeleteAgent,
                 autoArchiveDays: message.autoArchiveDays,
+                agentDock: message.agentDock,
                 domain: message.domain,
                 target: message.target,
                 substitute: message.substitute,

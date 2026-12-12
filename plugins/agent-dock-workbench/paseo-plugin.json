@@ -1,0 +1,6 @@
+{
+  "id": "agent-dock-workbench",
+  "name": "协作工作台",
+  "description": "主会话、督办、看板、消息源、通知与创作工具",
+  "requirements": { "paseo": ">=0.19.2", "app": ">=0.19.2" }
+}

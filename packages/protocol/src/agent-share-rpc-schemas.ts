@@ -15,6 +15,21 @@ export const AgentShareCreateRequestSchema = z.object({
   requestId: z.string(),
   agentId: z.string().trim().min(1),
   includeDetails: z.boolean().optional(),
+  imageBase64: z
+    .string()
+    .max(12 * 1024 * 1024)
+    .optional(),
+  title: z.string().max(200).optional(),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant", "reasoning", "tool", "error"]),
+        text: z.string().max(100000),
+        timestamp: z.string().max(100),
+      }),
+    )
+    .max(200)
+    .optional(),
 });
 
 export const AgentShareCreateResponseSchema = z.object({

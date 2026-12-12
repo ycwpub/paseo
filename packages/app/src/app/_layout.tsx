@@ -136,6 +136,7 @@ import {
   parseServerIdFromPathname,
 } from "@/utils/host-routes";
 import { PluginCatalogSync } from "@/plugins";
+import { PluginOverlays } from "@/plugins/overlays";
 import { NotificationOpenRouter } from "@/notification-open/react";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 
@@ -481,6 +482,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   const surface = (
     <View style={layoutStyles.surfaceFill}>
       {workspaceChrome}
+      <PluginOverlays />
       <AddHostFlowHost />
       {!isCompactLayout && appChromeLayout.sidebarToggleOwner === "window" ? (
         <WindowChromeRegion corners="top-left">

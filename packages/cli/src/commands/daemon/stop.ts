@@ -9,6 +9,7 @@ import { withOutput, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget } from "../../utils/daemon-target.js";
 import { parseTimeoutMs } from "./local-daemon.js";
+import { assertDaemonControlAllowed } from "./self-guard.js";
 
 export function daemonStopCommand(): Command {
   return addJsonAndDaemonHostOptions(new Command("stop").description("Stop the selected daemon"))
@@ -40,6 +41,7 @@ export function createStopCommandRunner(deps: StopCommandDeps) {
 
 async function runStop(options: CommandOptions, deps: StopCommandDeps) {
   const target = options.daemonTarget;
+  assertDaemonControlAllowed("stop", target);
   const timeoutMs = parseTimeoutMs(options.timeout, 15_000);
   const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());

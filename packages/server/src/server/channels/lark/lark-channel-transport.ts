@@ -60,6 +60,10 @@ export interface LarkChannelTransportOptions {
   config(botId: string): StoredLarkChannelConfig | null;
   authorizedOpenId(context: LarkInvocationContext, owner: "sender" | "oauth"): string | null;
   onCancelled(agentId: string): void | Promise<void>;
+  onStreamDelivered?(
+    context: LarkInvocationContext,
+    receipt: { messageId: string; threadId: string | null },
+  ): Promise<void>;
   /** 评价 store 文件路径；仅在显式提供时启用最终回答评价卡片。 */
   answersPath?: string;
   /** 派单账本文件路径；与 dispatchSecretPath 同时提供时启用派单任务卡。 */
@@ -456,6 +460,11 @@ export class LarkChannelTransport {
         reply.replyMessageId,
       );
       const stream = await reply.stream;
+      if (this.isLive(reply))
+        await this.options.onStreamDelivered?.(reply.context, {
+          messageId: stream.messageId,
+          threadId: stream.threadId,
+        });
       if (this.isLive(reply) && !reply.finishing) await stream.setText(text);
     } catch {
       // An ambiguous send outcome must keep its UUID and card reference for final retry.

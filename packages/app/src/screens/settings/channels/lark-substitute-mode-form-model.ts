@@ -61,6 +61,7 @@ export interface LarkSubstituteModeFormState extends LarkRuleFormTrees, LarkTask
   replyMode: "thread" | "direct" | "quote";
   sendMode: "auto" | "review";
   answerEvaluationEnabled: boolean;
+  replyMentionSender: boolean;
   voiceMessageEnabled: boolean;
   disclosurePrompt: string;
   customPrompt: string;
@@ -166,6 +167,7 @@ function createDefaultFormState(
     replyMode: "thread",
     sendMode: "auto",
     answerEvaluationEnabled: false,
+    replyMentionSender: true,
     voiceMessageEnabled: false,
     disclosurePrompt: "【机器人代答】",
     customPrompt: DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
@@ -222,6 +224,7 @@ function createModeBehaviorFields(
   | "replyMode"
   | "sendMode"
   | "answerEvaluationEnabled"
+  | "replyMentionSender"
   | "voiceMessageEnabled"
   | "disclosurePrompt"
   | "customPrompt"
@@ -259,6 +262,7 @@ function createModeBehaviorFields(
     replyMode: mode.replyMode ?? "thread",
     sendMode: mode.sendMode ?? "auto",
     answerEvaluationEnabled: mode.answerEvaluationEnabled === true,
+    replyMentionSender: mode.replyMentionSender !== false,
     voiceMessageEnabled: mode.voiceMessageEnabled === true,
     disclosurePrompt: mode.disclosure.prompt,
     customPrompt: mode.customPrompt,
@@ -426,6 +430,7 @@ export function buildSubstituteModeInput(input: {
   supportsUnifiedTasks?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
   supportsVoiceMessageToggle?: boolean;
+  supportsReplyMentionSender?: boolean;
   supportsTaskIdentities?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { selectedBot, mode } = input;
@@ -474,6 +479,9 @@ export function buildSubstituteModeInput(input: {
   }
   return {
     ...(input.supportsReplyMode !== false ? { replyMode: form.replyMode } : {}),
+    ...(input.supportsReplyMentionSender !== false
+      ? { replyMentionSender: form.replyMentionSender }
+      : {}),
     ...(input.supportsUnifiedTasks !== false ? { sendMode: form.sendMode } : {}),
     ...identityFields,
     name: form.name.trim(),

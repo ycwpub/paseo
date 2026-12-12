@@ -16,6 +16,7 @@ import { SelectField, type SelectFieldOption } from "@/components/ui/select-fiel
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
 import { LarkVoiceMessageField } from "./lark-voice-message-field";
+import { LarkReplyMentionField } from "./lark-reply-mention-field";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -263,6 +264,7 @@ export function LarkGroupMessageProcessorEditor({
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
+  const supportsReplyMentionSender = useHostFeature(serverId, "larkReplyMentionSender");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsTaskIdentities = useHostFeature(serverId, "larkTaskIdentities");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
@@ -382,6 +384,9 @@ export function LarkGroupMessageProcessorEditor({
   const updateTaskListScope = useCallback((taskListScope: ProcessorForm["taskListScope"]) => {
     setForm((current) => ({ ...current, taskListScope }));
   }, []);
+  const toggleReplyMentionSender = useCallback(() => {
+    setForm((current) => ({ ...current, replyMentionSender: !current.replyMentionSender }));
+  }, []);
   const updateRules = useCallback((fields: ProcessorRuleFields) => {
     setForm((current) => ({ ...current, ...fields }));
   }, []);
@@ -495,6 +500,7 @@ export function LarkGroupMessageProcessorEditor({
         supportsReplyMode,
         supportsTaskAnswerEvaluations,
         supportsVoiceMessageToggle,
+        supportsReplyMentionSender,
         supportsTaskIdentities,
       });
       if (!archive.supported) delete input.autoArchiveDays;
@@ -535,6 +541,7 @@ export function LarkGroupMessageProcessorEditor({
     supportsReplyMode,
     supportsTaskAnswerEvaluations,
     supportsVoiceMessageToggle,
+    supportsReplyMentionSender,
     supportsTaskListScope,
     supportsTaskIdentities,
     supportsBash,
@@ -613,6 +620,12 @@ export function LarkGroupMessageProcessorEditor({
             checked={form.answerEvaluationEnabled}
             onToggle={toggleAnswerEvaluation}
             supported={supportsTaskAnswerEvaluations}
+            isSaving={isSaving}
+          />
+          <LarkReplyMentionField
+            checked={form.replyMentionSender}
+            onToggle={toggleReplyMentionSender}
+            supported={supportsReplyMentionSender}
             isSaving={isSaving}
           />
           <LarkVoiceMessageField

@@ -22,6 +22,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { LarkTaskAnswerEvaluationField } from "./lark-task-answer-evaluation-field";
 import { LarkVoiceMessageField } from "./lark-voice-message-field";
+import { LarkReplyMentionField } from "./lark-reply-mention-field";
 import { useAssistants } from "@/hooks/use-assistants";
 import { registerProjectDescriptor } from "@/hooks/open-project";
 import { useProjects } from "@/hooks/use-projects";
@@ -236,6 +237,10 @@ function useSubstituteModeForm(
       })),
     [],
   );
+  const toggleReplyMentionSender = useCallback(
+    () => setForm((current) => ({ ...current, replyMentionSender: !current.replyMentionSender })),
+    [],
+  );
   const setDisclosurePrompt = useCallback(
     (value: string) => updateField("disclosurePrompt", value),
     [updateField],
@@ -349,6 +354,7 @@ function useSubstituteModeForm(
     setDisclosureEnabled,
     toggleAnswerEvaluation,
     toggleVoiceMessage,
+    toggleReplyMentionSender,
     setDisclosurePrompt,
     setCustomPrompt,
     setMaxBotDialogueRounds,
@@ -627,6 +633,7 @@ export function LarkSubstituteModeEditor({
   const supportsUnifiedTasks = useHostFeature(serverId, "larkUnifiedTasks");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
+  const supportsReplyMentionSender = useHostFeature(serverId, "larkReplyMentionSender");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsTaskIdentities = useHostFeature(serverId, "larkTaskIdentities");
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
@@ -715,6 +722,7 @@ export function LarkSubstituteModeEditor({
         supportsUnifiedTasks,
         supportsTaskAnswerEvaluations,
         supportsVoiceMessageToggle,
+        supportsReplyMentionSender,
         supportsTaskIdentities,
       });
       if (!supportsTaskListScope) delete baseInput.taskListScope;
@@ -788,6 +796,7 @@ export function LarkSubstituteModeEditor({
     supportsUnifiedTasks,
     supportsTaskAnswerEvaluations,
     supportsVoiceMessageToggle,
+    supportsReplyMentionSender,
     supportsTaskListScope,
     supportsTaskIdentities,
     upsertProject,
@@ -913,6 +922,12 @@ export function LarkSubstituteModeEditor({
             checked={form.answerEvaluationEnabled}
             onToggle={controller.toggleAnswerEvaluation}
             supported={supportsTaskAnswerEvaluations}
+            isSaving={isSaving}
+          />
+          <LarkReplyMentionField
+            checked={form.replyMentionSender}
+            onToggle={controller.toggleReplyMentionSender}
+            supported={supportsReplyMentionSender}
             isSaving={isSaving}
           />
           <LarkVoiceMessageField

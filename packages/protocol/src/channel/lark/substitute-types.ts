@@ -206,6 +206,8 @@ const LarkSubstituteModeObjectSchema = z.object({
   botId: z.string().trim(),
   // COMPAT(larkReplyMode): optional for hosts and callers before v0.19.2; default thread.
   replyMode: LarkReplyModeSchema.optional(),
+  // COMPAT(larkReplyMentionSender): omitted on wire means enabled at runtime.
+  replyMentionSender: z.boolean().optional(),
   // COMPAT(larkUnifiedTasks): added in v0.19.2; legacy bot modes send automatically.
   sendMode: z.enum(["auto", "review"]).optional(),
   // Omitted on legacy tasks; runtime enables evaluation cards only for explicit true.

@@ -27,6 +27,7 @@ type Payload = z.infer<typeof PayloadSchema>;
 function cloneProcessor(processor: LarkGroupMessageProcessor): LarkGroupMessageProcessor {
   return LarkGroupMessageProcessorSchema.parse({
     ...JSON.parse(JSON.stringify(processor)),
+    replyMentionSender: processor.replyMentionSender !== false,
     voiceMessageEnabled: processor.voiceMessageEnabled === true,
   });
 }
@@ -78,6 +79,7 @@ export class LarkGroupMessageProcessorStore {
       const processor = migrateLarkTriggerRules(
         LarkGroupMessageProcessorSchema.parse({
           ...LarkGroupMessageProcessorCreateInputSchema.parse(input),
+          replyMentionSender: input.replyMentionSender !== false,
           voiceMessageEnabled: input.voiceMessageEnabled === true,
           id: randomUUID(),
           createdAt: now,
@@ -104,6 +106,7 @@ export class LarkGroupMessageProcessorStore {
       const updated = migrateLarkTriggerRules(
         LarkGroupMessageProcessorSchema.parse({
           ...LarkGroupMessageProcessorUpdateInputSchema.parse(input),
+          replyMentionSender: input.replyMentionSender ?? current.replyMentionSender ?? true,
           id,
           createdAt: current.createdAt,
           updatedAt: now,

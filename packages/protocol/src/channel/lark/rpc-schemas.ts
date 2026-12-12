@@ -69,6 +69,8 @@ export const LarkChannelConfigureRequestSchema = z.object({
   domain: LarkChannelDomainSchema.optional(),
   // COMPAT(larkReplyMode): optional for hosts and callers before v0.19.2; default thread.
   replyMode: LarkReplyModeSchema.optional(),
+  // COMPAT(larkReplyMentionSender): omitted on wire means enabled at runtime.
+  replyMentionSender: z.boolean().optional(),
   answerEvaluationEnabled: z.boolean().optional(),
   // COMPAT(larkVoiceMessageToggle): added in v0.19.2; omitted means off, retain optional on wire.
   voiceMessageEnabled: z.boolean().optional(),

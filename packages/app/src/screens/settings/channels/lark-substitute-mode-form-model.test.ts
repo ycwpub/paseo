@@ -58,6 +58,23 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test("sender mention defaults on, survives reopening, and is omitted for old hosts", () => {
+    expect(validForm().replyMentionSender).toBe(true);
+    for (const enabled of [false, true]) {
+      const saved = saveForm({ ...validForm(), replyMentionSender: enabled });
+      expect(saved.replyMentionSender).toBe(enabled);
+      expect(
+        createSubstituteModeFormState({ ...storedMode(), ...saved }, [testBot]).replyMentionSender,
+      ).toBe(enabled);
+    }
+    expect(
+      buildSubstituteModeInput({
+        form: validForm(),
+        selectedBot: testBot,
+        supportsReplyMentionSender: false,
+      }).replyMentionSender,
+    ).toBeUndefined();
+  });
   test("loads legacy triggers into trees and saves edits without hidden conditions", () => {
     const legacy = {
       ...storedMode(),

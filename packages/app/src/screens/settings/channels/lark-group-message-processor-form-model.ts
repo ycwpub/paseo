@@ -50,6 +50,7 @@ export interface ProcessorForm extends ProcessorRuleFields, LarkTaskIdentityForm
   enabled: boolean;
   replyMode: "thread" | "direct" | "quote";
   answerEvaluationEnabled: boolean;
+  replyMentionSender: boolean;
   voiceMessageEnabled: boolean;
   taskListScope: LarkTaskListScope;
   botId: string;
@@ -98,6 +99,7 @@ export type TextFormField =
 export type BooleanFormField =
   | "enabled"
   | "answerEvaluationEnabled"
+  | "replyMentionSender"
   | "voiceMessageEnabled"
   | "realtimeEnabled"
   | "scanEnabled"
@@ -139,6 +141,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     enabled: true,
     replyMode: "thread",
     answerEvaluationEnabled: false,
+    replyMentionSender: true,
     voiceMessageEnabled: false,
     taskListScope: "processed",
     botId,
@@ -179,6 +182,7 @@ function storedProcessorForm(
     enabled: processor.enabled,
     replyMode: processor.replyMode ?? "thread",
     answerEvaluationEnabled: processor.answerEvaluationEnabled === true,
+    replyMentionSender: processor.replyMentionSender !== false,
     voiceMessageEnabled: processor.voiceMessageEnabled === true,
     taskListScope: processor.taskListScope ?? "processed",
     botId: processor.botId,
@@ -325,6 +329,7 @@ export function buildProcessorInput(input: {
   supportsReplyMode?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
   supportsVoiceMessageToggle?: boolean;
+  supportsReplyMentionSender?: boolean;
   supportsTaskIdentities?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   input = { ...input, form: migrateLarkTriggerRules(input.form) };
@@ -338,6 +343,9 @@ export function buildProcessorInput(input: {
   }
   return {
     ...(input.supportsReplyMode !== false ? { replyMode: input.form.replyMode } : {}),
+    ...(input.supportsReplyMentionSender !== false
+      ? { replyMentionSender: input.form.replyMentionSender }
+      : {}),
     ...buildTaskIdentityInput(input.form, input.supportsTaskIdentities),
     name: input.form.name.trim(),
     enabled: input.form.enabled,

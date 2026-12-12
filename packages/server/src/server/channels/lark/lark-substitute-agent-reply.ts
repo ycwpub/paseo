@@ -1,5 +1,9 @@
 import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
 import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
+import {
+  extractLarkReplyMentionDirective,
+  shouldMentionLarkReplySender,
+} from "./lark-reply-mention.js";
 import type {
   LarkSubstituteMode,
   LarkSubstituteReplyResult,
@@ -193,7 +197,11 @@ export async function sendLarkSubstituteAgentReply(
       threadId: binding.conversation.threadId,
     }),
     text: formatOptimizedReply(input.text, mode, task.senderOpenId),
-    mentionOpenId: mentionOpenId(task, binding.conversation),
+    mentionOpenId:
+      shouldMentionLarkReplySender(mode, task.content) &&
+      extractLarkReplyMentionDirective(input.text).mentionUser
+        ? mentionOpenId(task, binding.conversation)
+        : null,
   });
   if (!sent) {
     throw new LarkSubstituteAgentReplyError("SEND_FAILED", "发送优化后的替身回复失败");

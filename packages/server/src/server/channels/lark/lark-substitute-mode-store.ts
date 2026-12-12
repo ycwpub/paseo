@@ -38,6 +38,7 @@ type LarkSubstituteModeStorePayload = z.infer<typeof LarkSubstituteModeStorePayl
 function cloneMode(mode: LarkSubstituteMode): LarkSubstituteMode {
   return LarkSubstituteModeSchema.parse({
     ...JSON.parse(JSON.stringify(mode)),
+    replyMentionSender: mode.replyMentionSender !== false,
     voiceMessageEnabled: mode.voiceMessageEnabled === true,
   });
 }
@@ -211,6 +212,7 @@ export class LarkSubstituteModeStore {
       const mode = migrateLarkTriggerRules(
         LarkSubstituteModeSchema.parse({
           ...parsed,
+          replyMentionSender: parsed.replyMentionSender !== false,
           voiceMessageEnabled: parsed.voiceMessageEnabled === true,
           id: randomUUID(),
           createdAt: now,
@@ -236,6 +238,7 @@ export class LarkSubstituteModeStore {
       const updated = migrateLarkTriggerRules(
         LarkSubstituteModeSchema.parse({
           ...parsed,
+          replyMentionSender: parsed.replyMentionSender ?? current.replyMentionSender ?? true,
           id,
           createdAt: current.createdAt,
           updatedAt: now,

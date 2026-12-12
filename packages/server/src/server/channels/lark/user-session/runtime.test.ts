@@ -60,6 +60,19 @@ it("persists edited drafts and hides deleted tasks without readmitting their sou
   expect(again.tasks()).toHaveLength(0);
   expect(await again.admit(task)).toBe(false);
 });
+it("does not observe or admit a card until its streaming body is final", async () => {
+  const s = await setup();
+  const observer = vi.fn().mockResolvedValue(false);
+  s.runtime.observeMessages(observer, () => false);
+  const input = { ...message("716"), type: 14, raw: { cardStreaming: true } };
+  expect(await s.receive(input)).toBe(false);
+  expect(observer).not.toHaveBeenCalled();
+  expect(s.store.tasks()).toEqual([]);
+  expect(await s.receive({ ...input, raw: { cardStreaming: false } })).toBe(true);
+  await s.runtime.drain();
+  expect(observer).toHaveBeenCalledTimes(1);
+  expect(s.run).toHaveBeenCalledTimes(1);
+});
 it("bulk task operations reject foreign tasks before modifying eligible tasks", async () => {
   const s = await setup();
   await s.receive(message("712"));

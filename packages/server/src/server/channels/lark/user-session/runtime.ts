@@ -317,6 +317,10 @@ export class LarkUserRuntime {
     }
     return { account, mode, client: connection.client };
   }
+  private isUnavailableSource(input: LarkIncomingMessage): boolean {
+    return input.raw.cardStreaming === true || input.raw.status === 2;
+  }
+
   async receive(
     accountId: string,
     version: number,
@@ -334,7 +338,7 @@ export class LarkUserRuntime {
       return false;
     if (
       ![2, 4, 14].includes(input.type) ||
-      input.raw.status === 2 ||
+      this.isUnavailableSource(input) ||
       input.fromId === account.userId ||
       this.store.isEcho(accountId, input.messageId, input.cid)
     )

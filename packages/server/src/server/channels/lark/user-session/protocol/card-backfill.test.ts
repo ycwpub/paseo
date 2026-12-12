@@ -81,3 +81,49 @@ it("loads native schema 2 card body, excludes summary/header/actions and preserv
   failed = true;
   await expect(backfill.enrich([message])).rejects.toMatchObject({ code: "LARK_BACKFILL_GAP" });
 });
+
+it.each(["streamingMode", "streaming_mode"])(
+  "preserves %s until the card is finalized",
+  async (key) => {
+    const message = decodeMessage(
+      { id: "reply", type: 14, content: encode("CardContent", { cardId: "card" }) },
+      false,
+    );
+    let streaming = true;
+    const backfill = new LarkCardBackfill(
+      async () =>
+        encode("Response", {
+          bizResults: {
+            reply: {
+              card: {
+                content: {
+                  card: JSON.stringify({
+                    config: { [key]: streaming },
+                    newBody: {
+                      property: {
+                        elements: [
+                          {
+                            tag: "markdown",
+                            property: { content: streaming ? "..." : "final answer" },
+                          },
+                        ],
+                      },
+                    },
+                  }),
+                },
+              },
+            },
+          },
+        }),
+      () => {
+        throw Error("gap");
+      },
+    );
+    await backfill.enrich([message]);
+    expect(message.raw.cardStreaming).toBe(true);
+    streaming = false;
+    await backfill.enrich([message]);
+    expect(message.content).toBe("final answer");
+    expect(message.raw.cardStreaming).toBe(false);
+  },
+);

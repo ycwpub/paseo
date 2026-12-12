@@ -7,14 +7,19 @@ import {
 
 /** schema 2 native cards carry an old-client placeholder in body and the real
  * body in newBody. Keep the existing parser's body-only allowlist. */
-function resourceBody(raw: string): string | undefined {
+function resourceBody(raw: string): { text: string; streaming: boolean } | undefined {
   if (raw.length > 256 * 1024) return undefined;
   try {
     const card = JSON.parse(raw);
     if (!card || typeof card !== "object" || Array.isArray(card)) return undefined;
     const body = card.newBody ?? card.body;
     if (!body || typeof body !== "object") return undefined;
-    return parseLarkInteractiveCardText(JSON.stringify({ body }), "body");
+    const text = parseLarkInteractiveCardText(JSON.stringify({ body }), "body");
+    if (text === undefined) return undefined;
+    return {
+      text,
+      streaming: card.config?.streamingMode === true || card.config?.streaming_mode === true,
+    };
   } catch {
     return undefined;
   }
@@ -41,9 +46,10 @@ export class LarkCardBackfill {
         const result = results[message.messageId];
         const content = result?.card?.content?.card;
         if (result?.errCode || !content) this.gap();
-        const text = resourceBody(content);
-        if (text === undefined) this.gap();
-        message.content = text;
+        const body = resourceBody(content);
+        if (body === undefined) this.gap();
+        message.content = body.text;
+        message.raw.cardStreaming = body.streaming;
       }
     }
   }

@@ -159,6 +159,80 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     expect(results.map((r) => r.error)).toEqual([null, null]);
     expect(send).toHaveBeenCalledTimes(1);
     expect(send.mock.calls[0]![0]).toMatchObject({ chatId: "10", text: "reviewed" });
+    const cardMode = await channel.createSubstituteMode(
+      LarkSubstituteModeCreateInputSchema.parse({
+        name: "Final cards",
+        botId: "",
+        readIdentity: identity,
+        enabled: true,
+        sendMode: "review",
+        delaySeconds: 1,
+        disclosure: {},
+        target,
+        allowlist: [{ id: "all", type: "all" }],
+        listenChats: ["50"],
+        triggerPrefix: "/ai",
+        messageContext: {
+          privatePreviousMessageCount: 0,
+          groupPreviousMessageCount: 0,
+          groupFollowingMessageCount: 0,
+        },
+      }),
+    );
+    const card = {
+      ...message("51", "50", 2),
+      type: 14,
+      content: "/ai ...",
+      raw: { type: 14, cardStreaming: true },
+    };
+    await handlers.onMessage(card);
+    expect(channel.listSubstituteTasks(cardMode.id)).toHaveLength(0);
+    await handlers.onMessage({
+      ...card,
+      raw: { type: 14, cardStreaming: false },
+      content: "/ai first final",
+    });
+    const firstCardTask = channel.listSubstituteTasks(cardMode.id)[0]!;
+    expect(firstCardTask.status).toBe("pending");
+    const finalCard = {
+      ...card,
+      raw: { type: 14, cardStreaming: false },
+      content: "/ai updated final question",
+    };
+    await handlers.onMessage(finalCard);
+    expect(channel.listSubstituteTasks(cardMode.id)).toEqual([
+      expect.objectContaining({
+        id: firstCardTask.id,
+        content: finalCard.content,
+        status: "pending",
+      }),
+    ]);
+    await handlers.onMessage(finalCard);
+    await vi.waitFor(
+      () =>
+        expect(channel.listSubstituteTasks(cardMode.id)[0]?.identityDelivery?.status).toBe(
+          "review",
+        ),
+      { timeout: 15000 },
+    );
+    const finalCardTask = channel.listSubstituteTasks(cardMode.id)[0]!;
+    expect(finalCardTask.rawMessage?.paseoSourceRevision).toBe(1);
+    await handlers.onMessage({ ...finalCard, content: "/ai later change after review" });
+    expect(channel.listSubstituteTasks(cardMode.id)[0]?.content).toBe(finalCard.content);
+    expect(
+      (
+        await client.manageLarkUserIdentity({
+          op: "task_review",
+          kind: "substitute",
+          taskId: finalCardTask.id,
+          decision: "send",
+          body: "final card answer",
+        })
+      ).error,
+    ).toBeNull();
+    expect(send).toHaveBeenCalledTimes(2);
+    await handlers.onMessage(finalCard);
+    expect(send).toHaveBeenCalledTimes(2);
     const processor = await channel.createGroupMessageProcessor(
       LarkGroupMessageProcessorCreateInputSchema.parse({
         name: "Shared group",
@@ -218,7 +292,7 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     expect(channel.listGroupMessageProcessorTasks(bash.id)[0]?.bashResult?.stdout).toBe(
       "shared-bash-output",
     );
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
     expect(channel.userIdentity.store.tasks()).toEqual([]);
     await host.daemon.agentManager.flush();
     const agent = await host.daemon.agentStorage.get(task.agentId!);

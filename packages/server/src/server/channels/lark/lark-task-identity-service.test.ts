@@ -23,6 +23,8 @@ interface IdentityServiceHarness {
   substituteTaskStore: LarkSubstituteTaskStore;
   normalizeTaskIdentityConfig(config: unknown): unknown;
   syncBotSubstitutePolling(): void;
+  handleIdentitySubstituteAgentEvent(agent: unknown): Promise<boolean>;
+  prepareIdentityTransportDelivery(context: unknown, body: string): Promise<boolean>;
 }
 
 it.each([
@@ -501,7 +503,7 @@ it("keeps same-bot automatic substitute replies on the existing transport after 
   const service: IdentityServiceHarness = Object.assign(
     Object.create(LarkChannelService.prototype),
     {
-      substituteTaskStore: { get: () => task },
+      substituteTaskStore: { get: () => task, isCurrentSource: () => true },
       substituteModeStore: { get: () => ({ ...config, botId: "new" }) },
       requireTaskIdentity: vi.fn(),
       handleIncomingEvent,
@@ -673,6 +675,154 @@ it("sends a pinned personal task after selector changes, but blocks logout and n
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+it("cannot send an old answer when the source refreshes during reply-target lookup", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "identity-source-race-"));
+  try {
+    const tasks = await LarkSubstituteTaskStore.open(home);
+    const now = new Date().toISOString();
+    const user = { type: "user" as const, accountId: "account" };
+    const config = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "",
+      readIdentity: user,
+      disclosure: {},
+      target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const input = {
+      modeId: "mode",
+      modeName: "mode",
+      botId: "",
+      source: "group_listener" as const,
+      chatId: "123",
+      chatName: null,
+      messageId: "456",
+      senderOpenId: "2",
+      senderName: null,
+      content: "old question",
+      rawMessage: { type: 14 },
+      scheduledAt: null,
+      configurationSnapshot: config,
+      refreshSource: true,
+      identity: { read: user, reply: user, configUpdatedAt: now },
+    };
+    const task = await tasks.enqueue(input, now);
+    let release!: () => void;
+    const lookup = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const send = vi.fn().mockResolvedValue("789");
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        substituteTaskStore: tasks,
+        assertIdentityTaskDelivery: vi.fn(),
+        personalIdentityReplyTarget: lookup,
+        sendIdentityTaskText: send,
+      },
+    );
+    const sending = service.deliverIdentityTask("substitute", task.id, "old answer");
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+    const current = await tasks.enqueue({ ...input, content: "final question" }, now);
+    release();
+    await sending;
+    expect(send).not.toHaveBeenCalled();
+    expect(tasks.get(task.id)).toMatchObject({ content: "final question", status: "pending" });
+    expect(tasks.get(task.id)?.identityDelivery).toBeUndefined();
+    lookup.mockResolvedValue(undefined);
+    await service.deliverIdentityTask("substitute", current.id, "final answer");
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content: "final question" }),
+      expect.objectContaining({ body: "final answer" }),
+      undefined,
+    );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it.each(["idle", "error"])(
+  "ignores an old Agent's %s event after the task binds a new Agent",
+  async (lifecycle) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "identity-agent-race-"));
+    try {
+      const tasks = await LarkSubstituteTaskStore.open(home);
+      const now = new Date().toISOString();
+      const user = { type: "user" as const, accountId: "account" };
+      const input = {
+        modeId: "mode",
+        modeName: "mode",
+        botId: "",
+        source: "group_listener" as const,
+        chatId: "123",
+        chatName: null,
+        messageId: "456",
+        senderOpenId: "2",
+        senderName: null,
+        content: "old",
+        scheduledAt: null,
+        refreshSource: true,
+        identity: { read: user, reply: user, configUpdatedAt: now },
+      };
+      const task = await tasks.enqueue(input, now);
+      await tasks.markRunning(task.id, now);
+      await tasks.attachAgent(task.id, "old-agent", now);
+      const current = await tasks.enqueue({ ...input, content: "final" }, now);
+      await tasks.markRunning(task.id, now);
+      await tasks.attachAgent(task.id, "new-agent", now, current);
+      const deliver = vi.fn();
+      const service: IdentityServiceHarness = Object.assign(
+        Object.create(LarkChannelService.prototype),
+        {
+          substituteTaskStore: tasks,
+          deliverIdentityTask: deliver,
+          identitySubstituteRelays: new Map([
+            ["old-agent", { taskId: task.id, hasSeenRunning: true }],
+          ]),
+        },
+      );
+      expect(await service.handleIdentitySubstituteAgentEvent({ id: "old-agent", lifecycle })).toBe(
+        true,
+      );
+      expect(deliver).not.toHaveBeenCalled();
+      expect(tasks.get(task.id)).toMatchObject({
+        content: "final",
+        status: "running",
+        agentId: "new-agent",
+      });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+it("does not let an old native Agent's bot stream claim the refreshed personal task", async () => {
+  const begin = vi.fn();
+  const service: IdentityServiceHarness = Object.assign(
+    Object.create(LarkChannelService.prototype),
+    {
+      identityTransportTask: () => ({
+        kind: "substitute",
+        task: {
+          id: "task",
+          agentId: "new-agent",
+          identity: { read: { type: "user", accountId: "personal" } },
+        },
+      }),
+      beginBotTaskDelivery: begin,
+    },
+  );
+  expect(
+    await service.prepareIdentityTransportDelivery({ agentId: "old-agent" }, "old answer"),
+  ).toBe(false);
+  expect(begin).not.toHaveBeenCalled();
 });
 
 it("rechecks a disabled config after durable intent and never sends", async () => {

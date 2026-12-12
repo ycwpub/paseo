@@ -182,10 +182,20 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     const card = {
       ...message("51", "50", 2),
       type: 14,
+      atUserIds: ["1"],
+      atMe: true,
       content: "/ai ...",
       raw: { type: 14, cardStreaming: true },
     };
     await handlers.onMessage(card);
+    expect(channel.listSubstituteTasks(cardMode.id)).toHaveLength(0);
+    await handlers.onMessage({
+      ...card,
+      atUserIds: [],
+      atMe: false,
+      raw: { type: 14, cardStreaming: false },
+      content: "/ai final without owner mention",
+    });
     expect(channel.listSubstituteTasks(cardMode.id)).toHaveLength(0);
     await handlers.onMessage({
       ...card,

@@ -333,7 +333,7 @@ describe("LarkChannelService", () => {
     await h.service.stop();
   });
 
-  test("persists a newly delivered side thread before completion and recovers its continuation", async () => {
+  test("persists a newly delivered side thread at completion and recovers its continuation", async () => {
     const h = await createHarness();
     enableTransport(h);
     await h.service.start();
@@ -361,6 +361,10 @@ describe("LarkChannelService", () => {
     });
     const runtime = h.service.getAgentDockRuntime()!;
     const key = capabilityKey([h.botId, "cli_test", event.chatId, "topic:omt_1"]);
+    expect(runtime.ledger.get("session-binding", key)).toBeUndefined();
+    h.lastMessages.set("agent-created", "Done");
+    await h.emitAgentState("agent-created", "running");
+    await h.emitAgentState("agent-created", "idle");
     expect(runtime.ledger.get("session-binding", key)?.data).toMatchObject({
       agentId: "agent-created",
       continuation: true,
@@ -370,9 +374,6 @@ describe("LarkChannelService", () => {
     expect(recovered.get("session-binding", key)?.data).toEqual(
       runtime.ledger.get("session-binding", key)?.data,
     );
-    h.lastMessages.set("agent-created", "Done");
-    await h.emitAgentState("agent-created", "running");
-    await h.emitAgentState("agent-created", "idle");
     h.createAgent.mockClear();
     await h.service.handleIncomingEvent(h.botId, {
       ...event,
@@ -3262,7 +3263,7 @@ describe("LarkChannelService", () => {
       expect(transport.sent).toHaveLength(1);
       expect(transport.sent[0]).toMatchObject({
         msgType: "text",
-        content: JSON.stringify({ text: '<at user_id="ou_1"></at> Replacement answer' }),
+        content: JSON.stringify({ text: "Replacement answer" }),
       });
       expect(h.adapter.streamCardContent).not.toHaveBeenCalled();
       await h.service.stop();

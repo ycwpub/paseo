@@ -708,7 +708,12 @@ it("sends a pinned personal task after selector changes, but blocks logout and n
     );
     await service.deliverIdentityTask("substitute", task.id, "answer");
     expect(sendText).toHaveBeenCalledWith(
-      expect.objectContaining({ chatId: "123", text: "answer", requestId: expect.any(String) }),
+      expect.objectContaining({
+        chatId: "123",
+        text: "@2 answer",
+        mentions: [{ userId: "2", content: "2", offset: 0 }],
+        requestId: expect.any(String),
+      }),
     );
     await service.deliverIdentityTask("substitute", task.id, "answer");
     expect(sendText).toHaveBeenCalledTimes(1);

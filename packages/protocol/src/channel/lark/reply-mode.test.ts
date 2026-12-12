@@ -18,7 +18,7 @@ test.each([
     target: { kind: "workspace", cwd: "/repo", workspaceId: null },
   };
   expect(schema.parse(input).replyMode).toBeUndefined();
-  for (const replyMode of ["thread", "direct"])
+  for (const replyMode of ["thread", "direct", "quote"])
     expect(schema.parse({ ...input, replyMode }).replyMode).toBe(replyMode);
-  expect(schema.safeParse({ ...input, replyMode: "quote" }).success).toBe(false);
+  expect(schema.safeParse({ ...input, replyMode: "unsupported" }).success).toBe(false);
 });

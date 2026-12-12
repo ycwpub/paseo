@@ -1,3 +1,4 @@
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import type {
   LarkChannelBotStatus,
   LarkChannelTarget,
@@ -210,6 +211,7 @@ export function formFromProcessor(
   processor: LarkGroupMessageProcessor | null | undefined,
   bots: readonly LarkChannelBotStatus[],
 ): ProcessorForm {
+  if (processor) processor = migrateLarkTriggerRules(processor);
   const target = processor?.target ?? bots[0]?.target ?? null;
   if (!processor) {
     return defaultProcessorForm(target, bots[0]?.id ?? "");
@@ -325,6 +327,7 @@ export function buildProcessorInput(input: {
   supportsVoiceMessageToggle?: boolean;
   supportsTaskIdentities?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
+  input = { ...input, form: migrateLarkTriggerRules(input.form) };
   if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
   assertProcessorAnswerEvaluationSupported(input.form, input.supportsTaskAnswerEvaluations);
   if (input.supportsVoiceMessageToggle === false && input.form.voiceMessageEnabled)

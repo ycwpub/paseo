@@ -15,6 +15,7 @@ import {
 } from "@getpaseo/protocol/messages";
 
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 
 const STORE_VERSION = 1;
 const PayloadSchema = z.object({
@@ -74,13 +75,15 @@ export class LarkGroupMessageProcessorStore {
       this.ensureLoaded();
       if (!hasLarkGroupProcessorBashCompatibleRules(input))
         throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
-      const processor = LarkGroupMessageProcessorSchema.parse({
-        ...LarkGroupMessageProcessorCreateInputSchema.parse(input),
-        voiceMessageEnabled: input.voiceMessageEnabled === true,
-        id: randomUUID(),
-        createdAt: now,
-        updatedAt: now,
-      });
+      const processor = migrateLarkTriggerRules(
+        LarkGroupMessageProcessorSchema.parse({
+          ...LarkGroupMessageProcessorCreateInputSchema.parse(input),
+          voiceMessageEnabled: input.voiceMessageEnabled === true,
+          id: randomUUID(),
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
       await this.persist([...this.payload.processors, processor]);
       return cloneProcessor(processor);
     });
@@ -98,12 +101,14 @@ export class LarkGroupMessageProcessorStore {
       if (!hasLarkGroupProcessorBashCompatibleRules(input))
         throw new Error(LARK_GROUP_PROCESSOR_BASH_RULE_ERROR);
       const current = this.payload.processors[index]!;
-      const updated = LarkGroupMessageProcessorSchema.parse({
-        ...LarkGroupMessageProcessorUpdateInputSchema.parse(input),
-        id,
-        createdAt: current.createdAt,
-        updatedAt: now,
-      });
+      const updated = migrateLarkTriggerRules(
+        LarkGroupMessageProcessorSchema.parse({
+          ...LarkGroupMessageProcessorUpdateInputSchema.parse(input),
+          id,
+          createdAt: current.createdAt,
+          updatedAt: now,
+        }),
+      );
       const processors = [...this.payload.processors];
       processors[index] = updated;
       await this.persist(processors);
@@ -150,9 +155,13 @@ export class LarkGroupMessageProcessorStore {
   private async load(): Promise<void> {
     if (await pathExists(this.filePath)) {
       await ensurePrivateFileAsync(this.filePath);
-      this.payload = PayloadSchema.parse(
+      const stored = PayloadSchema.parse(
         JSON.parse(await readFile(this.filePath, "utf8")) as unknown,
       );
+      const processors = stored.processors.map(migrateLarkTriggerRules);
+      this.payload = { ...stored, processors };
+      if (JSON.stringify(stored.processors) !== JSON.stringify(processors))
+        await this.persist(processors);
     }
     this.loaded = true;
   }

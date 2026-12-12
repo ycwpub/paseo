@@ -57,6 +57,87 @@ afterEach(() => {
 });
 
 describe("LarkSubstituteModeStore", () => {
+  test("moves legacy chat and prefix constraints into editable whitelist trees", async () => {
+    const home = createTempDir();
+    const store = await LarkSubstituteModeStore.open(home);
+    const audienceAllowTree = {
+      id: "audience",
+      type: "leaf" as const,
+      scope: "conversation" as const,
+      rule: { id: "all", type: "all" as const },
+    };
+    const messageAllowTree = {
+      id: "message",
+      type: "leaf" as const,
+      scope: "message" as const,
+      rule: { id: "work", type: "contains" as const, value: "工作" },
+    };
+    const mode = await store.create(
+      {
+        name: "personal",
+        enabled: true,
+        botId: "",
+        readIdentity: { type: "user", accountId: "account" },
+        replyIdentity: { type: "user", accountId: "account" },
+        listenChats: ["100", "200"],
+        triggerPrefix: "/ai",
+        audienceAllowTree,
+        messageAllowTree,
+        disclosure: { enabled: true, prompt: "替身" },
+        target: { kind: "workspace", cwd: "/repo", workspaceId: null },
+      },
+      "2026-12-12T00:00:00.000Z",
+    );
+    expect(mode.listenChats).toEqual([]);
+    expect(mode.triggerPrefix).toBe("");
+    expect(mode.audienceAllowTree).toMatchObject({
+      type: "and",
+      children: [
+        audienceAllowTree,
+        {
+          type: "leaf",
+          scope: "conversation",
+          rule: { type: "python", script: 'result = value in ["100","200"]' },
+        },
+      ],
+    });
+    expect(mode.messageAllowTree).toMatchObject({
+      type: "and",
+      children: [
+        messageAllowTree,
+        {
+          type: "leaf",
+          scope: "message",
+          rule: { type: "python", script: 'result = message_text.strip().startswith("/ai")' },
+        },
+      ],
+    });
+    expect((await LarkSubstituteModeStore.open(home)).get(mode.id)).toEqual(mode);
+    const saved = JSON.parse(readFileSync(store.getFilePath(), "utf8"));
+    expect(saved.modes[0]).toEqual(mode);
+    saved.modes[0] = {
+      ...mode,
+      listenChats: ["300"],
+      triggerPrefix: "/new",
+      audienceAllowTree,
+      messageAllowTree,
+    };
+    writeFileSync(store.getFilePath(), JSON.stringify(saved));
+    const reopened = await LarkSubstituteModeStore.open(home);
+    const loaded = reopened.get(mode.id)!;
+    expect(loaded.listenChats).toEqual([]);
+    expect(loaded.triggerPrefix).toBe("");
+    expect(JSON.stringify(loaded.audienceAllowTree)).toContain("300");
+    expect(JSON.parse(readFileSync(store.getFilePath(), "utf8")).modes[0]).toEqual(loaded);
+    const updated = await reopened.update(
+      mode.id,
+      { ...loaded, audienceAllowTree: null, messageAllowTree: null },
+      "2026-12-12T01:00:00.000Z",
+    );
+    expect(updated?.messageAllowTree).toBeNull();
+    expect((await LarkSubstituteModeStore.open(home)).get(mode.id)).toEqual(updated);
+  });
+
   test("keeps each mode in place across toggles, edits and restart", async () => {
     const home = createTempDir();
     const store = await LarkSubstituteModeStore.open(home);

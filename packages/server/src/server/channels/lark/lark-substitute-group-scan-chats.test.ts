@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { LarkDirectoryChat, LarkSubstituteMode } from "@getpaseo/protocol/messages";
 import { selectLarkSubstituteGroupScanChats } from "./lark-substitute-group-scan-chats.js";
+import { migrateLarkTriggerRules } from "@getpaseo/protocol/channel/lark/trigger-rules";
 
 function mode(audienceAllowlist: LarkSubstituteMode["audienceAllowlist"]): LarkSubstituteMode {
   return {
@@ -61,6 +62,16 @@ const chats: LarkDirectoryChat[] = [
 ];
 
 describe("selectLarkSubstituteGroupScanChats", () => {
+  test("scans migrated explicit chat IDs while excluding other known chats", () => {
+    const configured = migrateLarkTriggerRules({
+      ...mode([{ id: "all", type: "all" }]),
+      listenChats: ["oc_explicit", "oc_research"],
+    });
+    expect(selectLarkSubstituteGroupScanChats(configured, "cli_test", chats)).toEqual([
+      { chatId: "oc_explicit", name: null },
+      { chatId: "oc_research", name: "研发群" },
+    ]);
+  });
   test("does not scan any group when the group allowlist is empty", () => {
     expect(selectLarkSubstituteGroupScanChats(mode([]), "cli_test", chats)).toEqual([]);
   });

@@ -41,9 +41,19 @@ describe("task identity form", () => {
       provider: "codex",
       listenChats: [],
     });
-    expect(switchTaskIdentity(switched, bot)).toMatchObject({
-      audienceAllowTree: tree,
-      listenChats: ["oc-old"],
+    const restored = switchTaskIdentity(switched, bot);
+    expect(restored).toMatchObject({
+      audienceAllowTree: {
+        type: "and",
+        children: [
+          tree,
+          {
+            scope: "conversation",
+            rule: { type: "python", script: 'result = value in ["oc-old"]' },
+          },
+        ],
+      },
+      listenChats: [],
     });
   });
   it("switches both identities even when a legacy sender differs", () => {

@@ -9,10 +9,11 @@ import {
 } from "@getpaseo/protocol/channel/lark/task-identity";
 import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
+import type { LarkRuleTreeConfig } from "@getpaseo/protocol/channel/lark/rule-tree";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { personalSenderType } from "./user-session/personal-sender.js";
 
-export interface TaskIdentityConfig {
+export interface TaskIdentityConfig extends LarkRuleTreeConfig {
   botId: string;
   readIdentity?: LarkTaskIdentity;
   replyIdentity?: LarkTaskIdentity;

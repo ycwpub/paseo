@@ -4,6 +4,7 @@ import {
   type LarkDirectory,
 } from "@getpaseo/protocol/messages";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { getLarkRuleTreeChatIds } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import {
   matchesConversationRule,
   matchesUserRule,
@@ -186,7 +187,10 @@ export function larkRuleTreeMayMatchChat(
   if (rule.type === "private") return privateChat;
   if (rule.type === "all") return true;
   if (rule.type === "bot") return !privateChat;
-  if (rule.type === "python") return true;
+  if (rule.type === "python") {
+    const ids = getLarkRuleTreeChatIds(tree);
+    return ids === null || ids.includes(chat.chatId);
+  }
   if (privateChat) return false;
   if (rule.type === "group")
     return (

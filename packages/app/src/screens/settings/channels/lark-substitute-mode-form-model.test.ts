@@ -58,6 +58,34 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test("loads legacy triggers into trees and saves edits without hidden conditions", () => {
+    const legacy = {
+      ...storedMode(),
+      listenChats: ["oc-old"],
+      triggerPrefix: "/ai",
+      audienceAllowTree: {
+        id: "all",
+        type: "leaf" as const,
+        scope: "conversation" as const,
+        rule: { id: "all", type: "all" as const },
+      },
+    };
+    const form = createSubstituteModeFormState(legacy, [testBot]);
+    expect(form.listenChats).toEqual([]);
+    expect(form.triggerPrefix).toBe("");
+    expect(JSON.stringify(form.audienceAllowTree)).toContain("oc-old");
+    expect(JSON.stringify(form.messageAllowTree)).toContain("startswith");
+    const saved = saveForm({ ...form, audienceAllowTree: null, messageAllowTree: null });
+    expect(saved).toMatchObject({
+      listenChats: [],
+      triggerPrefix: "",
+      audienceAllowTree: null,
+      messageAllowTree: null,
+    });
+    const reopened = createSubstituteModeFormState({ ...legacy, ...saved }, [testBot]);
+    expect(reopened.audienceAllowTree).toBeNull();
+    expect(reopened.messageAllowTree).toBeNull();
+  });
   test("defaults reply mode to thread and preserves explicit direct through editing", () => {
     expect(validForm().replyMode).toBe("thread");
     expect(

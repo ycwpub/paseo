@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { LarkSubstituteMode } from "@getpaseo/protocol/messages";
 import { matchLarkSubstituteMode as matchMode } from "./lark-substitute-rule-matcher.js";
 
@@ -222,6 +222,33 @@ describe("matchLarkSubstituteMode", () => {
       }),
     ).toBeNull();
   });
+
+  test.each([[[]], [[{ ...groupEvent.mentions[0]!, openId: "ou_bot" }]]])(
+    "ignores unaddressed groups before whitelist tracking or Python evaluation: %j",
+    async (mentions) => {
+      const python = vi.fn().mockResolvedValue(true);
+      const onRejected = vi.fn();
+      expect(
+        await matchLarkSubstituteMode({
+          modes: [
+            mode({
+              taskListScope: "group_whitelist",
+              audienceAllowlist: [{ id: "all", type: "all" }],
+              messageAllowlist: [{ id: "script", type: "python", script: "result = True" }],
+            }),
+          ],
+          botId: "bot-1",
+          appId: "cli_test",
+          event: { ...groupEvent, mentions },
+          directory,
+          python,
+          onRejected,
+        }),
+      ).toBeNull();
+      expect(python).not.toHaveBeenCalled();
+      expect(onRejected).not.toHaveBeenCalled();
+    },
+  );
 
   test("applies deny rules before allow rules and returns question-type policies", async () => {
     const configured = mode({
@@ -773,7 +800,7 @@ describe("matchLarkSubstituteMode", () => {
     ).toBeNull();
   });
 
-  test("requires a bot-authored private message to mention the substitute user", async () => {
+  test("admits bot-authored private messages without requiring a mention", async () => {
     const configured = mode({
       audienceAllowRuleGroups: [
         {
@@ -799,7 +826,7 @@ describe("matchLarkSubstituteMode", () => {
         event: { ...botPrivateEvent, mentions: [] },
         directory,
       }),
-    ).toBeNull();
+    ).not.toBeNull();
     expect(
       await matchLarkSubstituteMode({
         modes: [configured],

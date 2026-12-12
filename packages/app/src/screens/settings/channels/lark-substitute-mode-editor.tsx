@@ -461,7 +461,7 @@ function SubstituteModeScanFields({
   const identities = taskFormIdentities(form);
   const groupScanHint =
     identities.read.type === "user"
-      ? "扫描个人账号可见或名单指定的群，按扫描范围、名单和时间补偿遗漏消息。"
+      ? "扫描个人账号可见或名单指定的群，仅补偿 @ 被替身用户的消息；仍需满足名单、时间和触发前缀。"
       : "扫描机器人已知或名单指定的群，补偿实时监听期间遗漏的 @ 授权替身用户消息；@ 机器人不会触发替身模式。";
   let privateScanHint =
     "授权用户未回复时，补偿扫描遗漏的私聊，并创建或复用包含授权用户、机器人和私聊用户的群聊。";
@@ -480,11 +480,11 @@ function SubstituteModeScanFields({
       <View style={settingsStyles.card}>
         <View style={settingsStyles.row}>
           <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>主动监听群消息</Text>
+            <Text style={settingsStyles.rowTitle}>主动监听私聊与群 @ 消息</Text>
             <Text style={settingsStyles.rowHint}>
               {identities.read.type === "user"
-                ? "监听个人账号可见的群消息，按名单和时间处理。"
-                : "机器人在群内时，仅实时监听并处理 @ 授权替身用户的消息；@ 机器人不会触发替身模式。"}
+                ? "监听全部私聊，以及群内 @ 被替身用户的消息；其他群消息不处理。仍需满足名单、时间和触发前缀。"
+                : "监听可读取的私聊；机器人在群内时，仅处理 @ 授权替身用户的群消息。@ 机器人和其他群消息不触发替身。"}
             </Text>
           </View>
           <Text style={styles.enabledStatus}>已启用</Text>

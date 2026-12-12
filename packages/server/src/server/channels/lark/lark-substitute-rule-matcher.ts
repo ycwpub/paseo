@@ -30,16 +30,11 @@ export function isLarkSubstituteModeActive(mode: LarkSubstituteMode, now: Date):
   return isLarkMessageActiveTime(mode.activeTimeRanges, now);
 }
 
-function modeIsTriggered(
+export function isLarkSubstituteMessageTriggered(
   authorizedUserOpenId: string,
   event: NormalizedLarkMessageEvent,
-  requireMention?: boolean,
 ): boolean {
-  if (requireMention === false) return true;
-  const isGroup = event.chatType?.toLowerCase() !== "p2p";
-  const senderType = event.senderType?.trim().toLocaleLowerCase();
-  const isBot = senderType === "app" || senderType === "bot";
-  if (!isGroup && !isBot) return true;
+  if (event.chatType?.toLowerCase() === "p2p") return true;
   return (event.mentions ?? []).some((mention) => mention.openId === authorizedUserOpenId);
 }
 
@@ -70,7 +65,6 @@ export async function matchLarkSubstituteMode(input: {
   event: NormalizedLarkMessageEvent;
   directory: LarkDirectory | null;
   authorizedUser: MatchedLarkSubstituteMode["substituteUser"] | null;
-  requireMention?: boolean;
   now?: Date;
   python?: LarkPythonPredicate;
   conversationContext?: LarkConversationRuleContext;
@@ -78,13 +72,14 @@ export async function matchLarkSubstituteMode(input: {
 }): Promise<MatchedLarkSubstituteMode | null> {
   if (!input.authorizedUser?.openId) return null;
   const now = input.now ?? new Date();
-  const triggered = modeIsTriggered(input.authorizedUser.openId, input.event, input.requireMention);
+  const triggered = isLarkSubstituteMessageTriggered(input.authorizedUser.openId, input.event);
+  if (!triggered) return null;
   const python = input.python ?? evaluateLarkPythonPredicate;
   for (const mode of input.modes) {
     if (!eligibleMode(mode, input.botId)) continue;
     const trackProgress = mode.taskListScope !== undefined && mode.taskListScope !== "processed";
     const active = isLarkSubstituteModeActive(mode, now);
-    if ((!triggered || !active) && !trackProgress) continue;
+    if (!active && !trackProgress) continue;
     const ruleLists = getLarkSubstituteRuleLists(mode);
     const audience = await evaluateLarkMessageAudienceRules(
       ruleLists,

@@ -588,8 +588,33 @@ test("capable substitute editor keeps full business fields after choosing person
       onCancel={noop}
     />,
   );
+  await expect.element(page.getByText("主动监听私聊与群 @ 消息", { exact: true })).toBeVisible();
+  await expect
+    .element(
+      page.getByText(
+        "监听可读取的私聊；机器人在群内时，仅处理 @ 授权替身用户的群消息。@ 机器人和其他群消息不触发替身。",
+        { exact: true },
+      ),
+    )
+    .toBeVisible();
   await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
+  await expect
+    .element(
+      page.getByText(
+        "监听全部私聊，以及群内 @ 被替身用户的消息；其他群消息不处理。仍需满足名单、时间和触发前缀。",
+        { exact: true },
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      page.getByText(
+        "扫描个人账号可见或名单指定的群，仅补偿 @ 被替身用户的消息；仍需满足名单、时间和触发前缀。",
+        { exact: true },
+      ),
+    )
+    .toBeVisible();
   await expect.element(page.getByText("定时扫描新增私聊消息", { exact: true })).toBeVisible();
   await expect.element(page.getByText("群聊获取后文消息数", { exact: true })).toBeVisible();
   await expect.element(page.getByText("用户/群白名单", { exact: true })).toBeVisible();

@@ -184,6 +184,7 @@ import {
   appendLarkSubstituteGroupCategoryContext,
 } from "./lark-substitute-group-category-context.js";
 import {
+  isLarkSubstituteMessageTriggered,
   matchLarkSubstituteMode,
   type MatchedLarkSubstituteMode,
 } from "./lark-substitute-rule-matcher.js";
@@ -3662,6 +3663,20 @@ export class LarkChannelService {
     );
   }
 
+  private resolveIdentitySubstituteUser(
+    read: LarkTaskIdentity,
+  ): MatchedLarkSubstituteMode["substituteUser"] | null {
+    if (read.type === "user") {
+      const { account } = this.userIdentity.runtime.requireConnection(read.accountId);
+      return { openId: account.userId, name: account.name, email: account.email ?? null };
+    }
+    const bot = this.identityReadBot(read);
+    const status = bot.config.appId ? this.userOAuthService?.getStatus(bot.config.appId) : null;
+    return status?.authorized && status.openId
+      ? { openId: status.openId, name: status.displayName, email: status.email }
+      : null;
+  }
+
   private async admitIdentitySubstitute(
     mode: LarkSubstituteMode,
     event: NormalizedLarkMessageEvent,
@@ -3672,22 +3687,14 @@ export class LarkChannelService {
     const identity = this.captureTaskIdentity(mode);
     const read = identity.read;
     const refreshSource = read.type === "user" && event.messageType === "interactive";
-    const account =
-      read.type === "user"
-        ? this.userIdentity.runtime.requireConnection(read.accountId).account
-        : null;
-    if (account && event.openId === account.userId) return false;
+    const authorized = this.resolveIdentitySubstituteUser(read);
+    if (
+      !authorized ||
+      (read.type === "user" && event.openId === authorized.openId) ||
+      !isLarkSubstituteMessageTriggered(authorized.openId, event)
+    )
+      return false;
     const bot = this.identityReadBot(read);
-    const authorized = account
-      ? { openId: account.userId, name: account.name, email: account.email ?? null }
-      : (() => {
-          const status = bot.config.appId
-            ? this.userOAuthService?.getStatus(bot.config.appId)
-            : null;
-          return status?.openId
-            ? { openId: status.openId, name: status.displayName, email: status.email }
-            : { openId: bot.id, name: null, email: null };
-        })();
     const directory = await this.taskIdentityDirectory(read, event);
     const matched = await matchLarkSubstituteMode({
       modes: [mode],
@@ -3696,7 +3703,6 @@ export class LarkChannelService {
       event,
       directory,
       authorizedUser: authorized,
-      requireMention: false,
       onRejected: async (rejected, reason) => {
         await this.substituteTaskStore.enqueue(
           {
@@ -3848,10 +3854,6 @@ export class LarkChannelService {
     )
       return;
     this.requireTaskIdentity(task.identity);
-    const user =
-      task.identity.read.type === "user"
-        ? this.userIdentity.runtime.requireConnection(task.identity.read.accountId).account
-        : null;
     const bot = this.identityReadBot(task.identity.read);
     const matched =
       admitted ??
@@ -3864,12 +3866,7 @@ export class LarkChannelService {
             : bot.config.appId,
         event,
         directory: await this.taskIdentityDirectory(task.identity.read, event),
-        requireMention: false,
-        authorizedUser: {
-          openId: user?.userId ?? bot.id,
-          name: user?.name ?? null,
-          email: user?.email ?? null,
-        },
+        authorizedUser: this.resolveIdentitySubstituteUser(task.identity.read),
       }));
     if (!matched) {
       await this.substituteTaskStore.markCompleted(

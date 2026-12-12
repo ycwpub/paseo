@@ -15,7 +15,8 @@ export class LarkUserIdentityRpcClient {
       ...options,
       message: { type: "channel.lark.user_identity.manage.request", action },
       responseType: "channel.lark.user_identity.manage.response",
-      timeout: 60_000,
+      // Large directories need multiple feed/detail pages and private-name lookups.
+      timeout: action.op === "chats" ? 900_000 : 60_000,
     }) as Promise<LarkUserIdentityResponse>;
   }
 }

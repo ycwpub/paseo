@@ -37,17 +37,23 @@ function fixture(reply: (command: number, request: Buffer) => Buffer) {
   });
 }
 it("reads later feed pages instead of silently limiting the directory to 100 chats", async () => {
-  const cursors: number[] = [];
+  const requests: Array<{ cursor: number; pullType: number; type: number; count: number }> = [];
   const client = fixture((cmd, request) => {
     if (cmd === 1000) {
       const value = root
         .lookupType("lark.feed.PullFeedCardsRequest")
-        .decode(request) as unknown as { cursor: number };
+        .decode(request) as unknown as {
+        cursor: number;
+        pullType: number;
+        type: number;
+        count: number;
+      };
       const cursor = Number(value.cursor ?? 0);
-      cursors.push(cursor);
+      requests.push({ cursor, pullType: value.pullType, type: value.type, count: value.count });
       return encode(
         "feed.PullFeedCardsResponse",
-        cursor
+        // Feishu returns the first page again for pullType=1, even with a cursor.
+        value.pullType === 2 && cursor === 123
           ? {
               cards: [{ id: "200", type: 1, updateTime: 1700000000 }],
               nextCursor: 0,
@@ -70,7 +76,10 @@ it("reads later feed pages instead of silently limiting the directory to 100 cha
     });
   });
   const chats = await client.listChats();
-  expect(cursors).toEqual([0, 123]);
+  expect(requests).toEqual([
+    { cursor: 0, pullType: 1, type: 1, count: 100 },
+    { cursor: 123, pullType: 2, type: 1, count: 100 },
+  ]);
   expect(chats).toHaveLength(101);
   expect(chats.find((c) => c.id === "200")?.updateTime).toBe(1700000000000);
 });

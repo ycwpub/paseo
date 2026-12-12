@@ -5,6 +5,8 @@ const messages: Record<string, string> = {
   LARK_QR_INIT_FAILED: "获取个人账号登录二维码失败，请重试。",
   LARK_APP_KEY_MISSING: "无法读取个人账号连接参数，请重新扫码或导入 Cookie。",
   LARK_SEND_REJECTED: "飞书未返回有效消息 ID，请在飞书核对发送结果。",
+  LARK_CHAT_PAGINATION: "个人会话列表分页失败，请重试；本次未返回完整列表。",
+  LARK_CHAT_INCOMPLETE: "部分个人会话详情未读取成功，请重试；本次未返回完整列表。",
 };
 // Remote errors may contain Cookie, ticket or URL query credentials. Never forward their text.
 export function safePersonalError(error: unknown): string {

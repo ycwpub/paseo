@@ -1,0 +1,86 @@
+import { expect, it, vi } from "vitest";
+import type { FeatureRpcRequest } from "./daemon-resource-rpc-client.js";
+import { LarkUserIdentityRpcClient } from "./lark-user-identity-rpc-client.js";
+
+function delayedRequest(delay: number): FeatureRpcRequest {
+  return ({ timeout, signal }) =>
+    new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => reject(new Error("Request timed out")), timeout);
+      const response = setTimeout(() => {
+        clearTimeout(deadline);
+        resolve({ requestId: "directory", accounts: [], modes: [], chats: [], error: null });
+      }, delay);
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(deadline);
+          clearTimeout(response);
+          reject(new Error("Request aborted"));
+        },
+        { once: true },
+      );
+    });
+}
+
+it("allows complete directory reads that take longer than one minute", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new LarkUserIdentityRpcClient(delayedRequest(65_000));
+    const result = expect(
+      client.manage({ op: "chats", accountId: "account" }),
+    ).resolves.toMatchObject({ error: null, chats: [] });
+    await Promise.all([result, vi.advanceTimersByTimeAsync(65_000)]);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+it("still aborts a directory request while waiting for its response", async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const client = new LarkUserIdentityRpcClient(delayedRequest(65_000));
+    const result = expect(
+      client.manage(
+        { op: "chats", accountId: "account" },
+        {
+          signal: controller.signal,
+        },
+      ),
+    ).rejects.toThrow("Request aborted");
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    await result;
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps ordinary account operations within the existing one minute deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new LarkUserIdentityRpcClient(delayedRequest(65_000));
+    const result = expect(client.manage({ op: "list" })).rejects.toThrow("Request timed out");
+    await vi.advanceTimersByTimeAsync(60_000);
+    await result;
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+it("bounds stalled directory reads to fifteen minutes", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new LarkUserIdentityRpcClient(delayedRequest(960_000));
+    const result = expect(client.manage({ op: "chats", accountId: "account" })).rejects.toThrow(
+      "Request timed out",
+    );
+    await Promise.all([result, vi.advanceTimersByTimeAsync(900_000)]);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});

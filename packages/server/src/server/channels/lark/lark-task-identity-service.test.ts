@@ -8,8 +8,13 @@ import { LarkChannelService } from "./lark-channel-service.js";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 import { LarkGroupMessageProcessorSchema } from "@getpaseo/protocol/messages";
+import { personalTaskEvent } from "./lark-task-identity-adapter.js";
+import { evaluateLarkRuleTreePolicy } from "./lark-rule-tree.js";
+import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 
 interface IdentityServiceHarness {
+  taskIdentityDirectory(identity: unknown, event: NormalizedLarkMessageEvent): Promise<unknown>;
   scanPersonalSubstitute(modeId: string): Promise<void>;
   syncPersonalSubstitutePolling(): void;
   executeIdentitySubstitute(...args: unknown[]): Promise<void>;
@@ -19,6 +24,164 @@ interface IdentityServiceHarness {
   normalizeTaskIdentityConfig(config: unknown): unknown;
   syncBotSubstitutePolling(): void;
 }
+
+it.each([
+  ["7718392746146270228", 4, "收到消息，处理中"],
+  ["7718392888572267518", 14, "你好，收到你的消息，来 @ 你一下 👋"],
+])(
+  "matches the bot whitelist for personal message %s with USER fromType",
+  async (id, type, content) => {
+    const event = personalTaskEvent({
+      messageId: id,
+      type,
+      content,
+      fromId: "7662292923593051339",
+      chatId: "7663111815336873258",
+      chatType: 2,
+      createTime: 1797078351,
+      rootId: "7718392737845808071",
+      threadId: "7718392737845808071",
+      parentId: "",
+      position: 1,
+      cid: "",
+      atUserIds: [],
+      atMe: false,
+      raw: { fromType: 1, type, status: 1 },
+    } as LarkIncomingMessage);
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        userIdentity: {
+          runtime: {
+            requireConnection: () => ({
+              client: {
+                lookup: async () => ({
+                  chats: new Map(),
+                  chatters: new Map([
+                    [event.openId, { id: event.openId, name: "袁昌旺的paseo_mac", type: 2 }],
+                  ]),
+                }),
+              },
+            }),
+          },
+        },
+      },
+    );
+    await service.taskIdentityDirectory({ type: "user", accountId: "personal" }, event);
+    const result = await evaluateLarkRuleTreePolicy(
+      {
+        id: "bots",
+        type: "leaf",
+        scope: "conversation",
+        rule: { id: "bot", type: "bot" },
+      },
+      null,
+      { event },
+      true,
+    );
+    expect(event.senderType).toBe("app");
+    expect(event.rawMessage).toMatchObject({ fromType: 1, senderChatterType: 2 });
+    expect(result.proceed).toBe(true);
+  },
+);
+
+it.each([1, 0, undefined])(
+  "does not treat a bot-like name as bot identity when chatter type is %s",
+  async (type) => {
+    const event = personalTaskEvent({
+      messageId: "human",
+      fromId: "human",
+      type: 4,
+      chatId: "123",
+      chatType: 2,
+      content: "收到消息，处理中",
+      createTime: 1,
+      rootId: "",
+      threadId: "",
+      parentId: "",
+      position: 1,
+      cid: "",
+      atUserIds: [],
+      atMe: false,
+      raw: { fromType: 1 },
+    });
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        userIdentity: {
+          runtime: {
+            requireConnection: () => ({
+              client: {
+                lookup: async () => ({
+                  chats: new Map(),
+                  chatters: new Map([
+                    [event.openId, { id: event.openId, name: "袁昌旺的paseo_mac", type }],
+                  ]),
+                }),
+              },
+            }),
+          },
+        },
+      },
+    );
+    await service.taskIdentityDirectory({ type: "user", accountId: "personal" }, event);
+    expect(
+      (
+        await evaluateLarkRuleTreePolicy(
+          {
+            id: "bots",
+            type: "leaf",
+            scope: "conversation",
+            rule: { id: "bot", type: "bot" },
+          },
+          null,
+          { event },
+          true,
+        )
+      ).proceed,
+    ).toBe(false);
+  },
+);
+
+it("does not upgrade a sender to bot when the gateway lookup fails", async () => {
+  const event = personalTaskEvent({
+    messageId: "failure",
+    fromId: "unknown",
+    type: 4,
+    chatId: "123",
+    chatType: 2,
+    content: "question",
+    createTime: 1,
+    rootId: "",
+    threadId: "",
+    parentId: "",
+    position: 1,
+    cid: "",
+    atUserIds: [],
+    atMe: false,
+    raw: { fromType: 1 },
+  });
+  const service: IdentityServiceHarness = Object.assign(
+    Object.create(LarkChannelService.prototype),
+    {
+      userIdentity: {
+        runtime: {
+          requireConnection: () => ({
+            client: {
+              lookup: async () => {
+                throw new Error("unavailable");
+              },
+            },
+          }),
+        },
+      },
+    },
+  );
+  await expect(
+    service.taskIdentityDirectory({ type: "user", accountId: "personal" }, event),
+  ).rejects.toThrow("unavailable");
+  expect(event.senderType).toBe("user");
+});
 
 it("allows bot evaluation for mapped personal reads but explicitly rejects personal evaluation", () => {
   const user = { type: "user" as const, accountId: "account" },

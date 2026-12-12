@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type {
@@ -79,7 +79,7 @@ function GroupRuleFields({
   return (
     <LarkChatDirectoryField
       label="群"
-      hint="通过群名称或 oc_xxx 搜索，并保存唯一 chatId"
+      hint="通过群名称或群聊 ID 搜索当前身份可见的群聊"
       appId={appId}
       chatId={rule.chatId}
       chats={chats}
@@ -240,6 +240,14 @@ function UserDirectoryFields({
   const [resolvedUsers, setResolvedUsers] = useState<LarkDirectoryUser[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
+  const searchScope = useRef({ appId, resolveUsers });
+  if (searchScope.current.appId !== appId || searchScope.current.resolveUsers !== resolveUsers)
+    searchScope.current = { appId, resolveUsers };
+  useEffect(() => {
+    setResolvedUsers([]);
+    setError(null);
+    setResolving(false);
+  }, [appId, resolveUsers]);
   const availableUsers = useMemo(() => {
     const merged = new Map<string, LarkDirectoryUser>();
     for (const user of [...users, ...resolvedUsers]) {
@@ -290,7 +298,7 @@ function UserDirectoryFields({
   const resolveUser = useCallback(async () => {
     const query = lookup.trim();
     if (!query) {
-      setError("请输入用户名称、邮箱或 ou_xxx");
+      setError("请输入用户名称、邮箱或用户 ID");
       return;
     }
     const normalized = query.toLocaleLowerCase();
@@ -307,8 +315,10 @@ function UserDirectoryFields({
     }
     setResolving(true);
     setError(null);
+    const currentScope = searchScope.current;
     try {
       const resolved = await resolveUsers(appId, [query]);
+      if (searchScope.current !== currentScope) return;
       setResolvedUsers((current) => [...current, ...resolved]);
       if (resolved.length === 1 && resolved[0]) {
         selectUser(resolved[0]);
@@ -319,9 +329,10 @@ function UserDirectoryFields({
         setError(`飞书未找到用户：${query}`);
       }
     } catch (lookupError) {
+      if (searchScope.current !== currentScope) return;
       setError(lookupError instanceof Error ? lookupError.message : String(lookupError));
     } finally {
-      setResolving(false);
+      if (searchScope.current === currentScope) setResolving(false);
     }
   }, [appId, availableUsers, lookup, resolveUsers, selectUser]);
   const changeIdentity = useCallback(
@@ -352,7 +363,7 @@ function UserDirectoryFields({
         <FormTextInput
           value={lookup}
           onChangeText={setLookup}
-          placeholder="输入用户名、邮箱或 ou_xxx，从飞书搜索"
+          placeholder="输入用户名、邮箱或用户 ID，从飞书搜索"
           editable={!disabled && !resolving}
           style={styles.lookupInput}
           onSubmitEditing={resolveUser}
@@ -374,7 +385,7 @@ function UserDirectoryFields({
         selectedDisplay={selectedDisplay}
         onSelect={selectUser}
         label="从通讯录选择用户"
-        placeholder="搜索通讯录中的用户名、邮箱或 ou_xxx"
+        placeholder="搜索通讯录中的用户名、邮箱或用户 ID"
         disabled={disabled}
         field={false}
       />

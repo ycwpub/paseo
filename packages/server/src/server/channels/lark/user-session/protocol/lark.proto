@@ -57,6 +57,8 @@ message chatters {
 
 message entities {
   enum ChatType { UNKNOWN_CHAT_TYPE = 0; P2P = 1; GROUP = 2; TOPIC_GROUP = 3; }
+  // Field and enum values verified against Lark's pb_server.desc (147.0.7727.149).
+  enum ChatterType { UNKNOWN_CHATTER = 0; USER = 1; BOT = 2; AI = 3; DOUBAO = 4; }
   message Image {
     string key = 1;
     repeated string urls = 2;
@@ -115,6 +117,7 @@ message entities {
     string id = 1;
     string name = 2;
     string avatarUrl = 5;
+    ChatterType type = 9;
     string enUsName = 14;
     string email = 25;
     Image avatarImage = 29;

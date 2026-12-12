@@ -82,6 +82,17 @@ describe("group message processor form", () => {
       replyIdentity: identity,
     });
   });
+  test("aligns a legacy group processor's read and reply identities", () => {
+    const readIdentity = { type: "user", accountId: "personal" } as const;
+    const replyIdentity = { type: "bot", botId: "bot" } as const;
+    const form = formFromProcessor({ ...storedProcessor(), readIdentity, replyIdentity }, []);
+    expect(form).toMatchObject({ readIdentity, replyIdentity: readIdentity });
+    expect(saveForm({ ...validForm(), readIdentity, replyIdentity })).toMatchObject({
+      readIdentity,
+      replyIdentity: readIdentity,
+    });
+  });
+
   test("defaults evaluation off for new and legacy processors and preserves explicit selection", () => {
     expect(validForm().answerEvaluationEnabled).toBe(false);
     expect(

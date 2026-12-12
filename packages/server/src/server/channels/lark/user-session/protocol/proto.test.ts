@@ -45,6 +45,13 @@ const encode = (name: string, value: Record<string, unknown>): Buffer =>
   );
 
 describe("Lark protocol protobuf", () => {
+  it("retains the authoritative chatter type from field 9 of a gateway response", () => {
+    // Independent wire fixture: map entry 123 -> Chatter { id: 123, type: BOT (2) }.
+    // Field numbers and enum values verified against Lark's pb_server.desc.
+    const payload = Buffer.from("0a0e0a0331323312070a033132334802", "hex");
+    expect(decodeChattersResponse(payload)[0]).toMatchObject({ id: "123", type: 2 });
+  });
+
   it("round-trips WS frames and packets", () => {
     const packet = encodePacket({
       payloadType: 1,

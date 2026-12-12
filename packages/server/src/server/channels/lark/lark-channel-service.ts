@@ -4,6 +4,7 @@ import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
 import { LarkUserIdentityService } from "./user-session/service.js";
 import { personalAgentRunner } from "./user-session/agent-runner.js";
 import { personalRetention } from "./user-session/retention.js";
+import { personalSenderType, withPersonalSenderType } from "./user-session/personal-sender.js";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import {
@@ -2238,6 +2239,9 @@ export class LarkChannelService {
     if (identity.type === "bot") return this.directoryService?.getState() ?? null;
     const { client } = this.userIdentity.runtime.requireConnection(identity.accountId);
     const lookup = await client.lookup?.([event.chatId], event.openId ? [event.openId] : []);
+    const sender = event.openId ? lookup?.chatters.get(event.openId) : undefined;
+    event.rawMessage = withPersonalSenderType(event.rawMessage ?? {}, sender?.type);
+    event.senderType = personalSenderType(event.rawMessage);
     const appId = larkTaskIdentityKey(identity),
       now = new Date().toISOString();
     return {

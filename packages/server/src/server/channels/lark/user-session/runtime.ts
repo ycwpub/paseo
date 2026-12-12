@@ -19,6 +19,7 @@ import { LarkUserStore } from "./store.js";
 import { resolvePersonalReplyTarget } from "./reply-target.js";
 import { LarkUserError, safePersonalError } from "./errors.js";
 import type { LarkUserCredentials } from "./types.js";
+import { personalSenderType, withPersonalSenderType } from "./personal-sender.js";
 
 export interface PersonalAgentInput {
   mode: LarkUserMode;
@@ -50,7 +51,7 @@ export function personalEvent(task: LarkUserTask): NormalizedLarkMessageEvent {
     chatType: m.chatType === "private" ? "p2p" : "group",
     messageType: m.raw.type === 14 ? "interactive" : "text",
     openId: m.senderId,
-    senderType: m.raw.fromType === 2 ? "app" : "user",
+    senderType: personalSenderType(m.raw),
     unionId: null,
     displayName: m.senderName,
     topicName: m.chatName,
@@ -235,6 +236,19 @@ export class LarkUserRuntime {
     return this.readChats(connection, queryRange);
   }
 
+  async users(accountId: string, userIds: string[]) {
+    const connection = this.connections.get(accountId);
+    if (!connection) throw new LarkUserError("请先登录并连接该个人账号。");
+    if (!connection.client.resolveUsers)
+      throw new LarkUserError("当前连接不支持查询用户，请更新 daemon。");
+    const users = await connection.client.resolveUsers([...new Set(userIds)]);
+    if (this.connections.get(accountId) !== connection)
+      throw new LarkUserError("账号连接已变化，请重新查询。");
+    return users
+      .filter((user) => userIds.includes(user.id))
+      .map((user) => ({ id: user.id, name: user.name }));
+  }
+
   private async readChats(
     connection: Connection,
     range: { startTime?: string; endTime?: string },
@@ -256,6 +270,7 @@ export class LarkUserRuntime {
           id: chat.id,
           name: chat.name.trim() || (chat.type === 1 ? "未读取到对方姓名" : "未命名群聊"),
           nameResolved: !!chat.name.trim(),
+          counterpartId: chat.type === 1 ? chat.counterpartId : undefined,
           type: chat.type === 1 ? ("private" as const) : ("group" as const),
           memberCount: chat.memberCount,
           updatedAt: knownTime(chat.updateTime)
@@ -389,6 +404,10 @@ export class LarkUserRuntime {
   }
   private async allowed(task: LarkUserTask, mode: LarkUserMode, client: LarkProtocolClientLike) {
     const lookup = await client.lookup?.([task.message.chatId], [task.message.senderId]);
+    task.message.raw = withPersonalSenderType(
+      task.message.raw,
+      lookup?.chatters.get(task.message.senderId)?.type,
+    );
     task.message.chatName = lookup?.chats.get(task.message.chatId)?.name ?? "";
     task.message.senderName =
       lookup?.chatters.get(task.message.senderId)?.name ?? task.message.senderId;

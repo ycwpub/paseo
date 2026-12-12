@@ -61,6 +61,9 @@ export class LarkUserIdentityService {
         case "chats":
           result = await this.runtime.chats(action.accountId, action);
           break;
+        case "users":
+          result.users = await this.runtime.users(action.accountId, action.userIds);
+          break;
         case "save":
           await this.store.saveMode(action.mode, action.modeId);
           await this.runtime.refresh();

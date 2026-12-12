@@ -10,6 +10,7 @@ import {
 import type { LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type { LarkIncomingMessage } from "./user-session/protocol/proto.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
+import { personalSenderType } from "./user-session/personal-sender.js";
 
 export interface TaskIdentityConfig {
   botId: string;
@@ -64,7 +65,7 @@ export function personalTaskEvent(
     chatType: message.chatType === 1 ? "p2p" : "group",
     messageType: message.type === 14 ? "interactive" : "text",
     openId: message.fromId,
-    senderType: message.raw.fromType === 2 ? "app" : "user",
+    senderType: personalSenderType(message.raw),
     unionId: null,
     displayName: senderName || message.fromId,
     topicName: chatName,

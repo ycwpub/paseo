@@ -1219,6 +1219,23 @@ describe("LarkChannelSection", () => {
     );
   });
 
+  test.each([undefined, false, true])("edits bot sender mention preference %s", async (enabled) => {
+    const bot = makeBot({ replyMentionSender: enabled });
+    channelState.current.status = makeStatus([bot]);
+    channelState.current.configure.mockResolvedValue(makeStatus([bot]));
+    render(<LarkChannelSection serverId="server-1" />);
+    fireEvent.click(screen.getByTestId("host-page-lark-bot-edit-bot-1"));
+    const toggle = screen.getByLabelText("回答时 @ 消息发送方") as HTMLInputElement;
+    expect(toggle.checked).toBe(enabled !== false);
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(channelState.current.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ botId: bot.id, replyMentionSender: enabled === false }),
+      ),
+    );
+  });
+
   test("creates and binds a same-name Project when adding a Lark bot", async () => {
     const existingBot = makeBot();
     const newBot = makeBot({
@@ -1710,7 +1727,7 @@ describe("LarkChannelSection", () => {
 
     render(<LarkChannelSection serverId="server-1" />);
     fireEvent.click(screen.getByTestId("host-page-lark-contacts-open"));
-    fireEvent.change(screen.getAllByPlaceholderText("输入群名称或 oc_xxx").at(-1)!, {
+    fireEvent.change(screen.getByPlaceholderText("输入群名称或群聊 ID"), {
       target: { value: "结算研发群" },
     });
     fireEvent.click(screen.getAllByRole("button", { name: "查询群聊" }).at(-1)!);

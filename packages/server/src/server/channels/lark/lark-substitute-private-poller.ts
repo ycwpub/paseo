@@ -71,6 +71,7 @@ export type LarkPrivateSubstituteReplyPreparation =
       taskId: string;
       agentId: string;
       text: string;
+      mentionSender?: boolean;
       trigger: LarkSubstituteTrigger;
       /** Hydrated source and cached images supplied by the channel service. */
       source?: NormalizedLarkMessageEvent;

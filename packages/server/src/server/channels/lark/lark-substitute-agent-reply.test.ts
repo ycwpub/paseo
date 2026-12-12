@@ -173,6 +173,25 @@ describe("sendLarkSubstituteAgentReply", () => {
     );
   });
 
+  it.each([
+    { enabled: false, source: "问题", text: "新的回答" },
+    { enabled: false, source: "问题", text: "<!-- paseo:lark-route=user -->新的回答" },
+    { enabled: true, source: "不要 @ 我", text: "新的回答" },
+    { enabled: true, source: "问题", text: "<!-- paseo:lark-route=none -->新的回答" },
+  ])(
+    "suppresses automatic mentions when opted out: $enabled / $source / $text",
+    async (scenario) => {
+      const deps = dependencies({
+        getMode: () => ({ ...mode(), replyMentionSender: scenario.enabled }),
+        listTasks: () => [{ ...task(), content: scenario.source }],
+      });
+      await sendLarkSubstituteAgentReply(deps, { agentId: "agent-1", text: scenario.text });
+      expect(deps.send).toHaveBeenCalledWith(
+        expect.objectContaining({ text: "【代答】新的回答", mentionOpenId: null }),
+      );
+    },
+  );
+
   it("rejects an Agent that is no longer in the substitute Project", async () => {
     const promise = sendLarkSubstituteAgentReply(
       dependencies({ getAgent: async () => ({ cwd: "/projects/other" }) }),

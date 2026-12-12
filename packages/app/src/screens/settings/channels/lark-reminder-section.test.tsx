@@ -372,7 +372,7 @@ describe("LarkReminderSection", () => {
     fireEvent.change(screen.getByPlaceholderText("例如：等待方案确认"), {
       target: { value: " 等待确认 " },
     });
-    fireEvent.change(screen.getByPlaceholderText("输入群名称或 oc_xxx"), {
+    fireEvent.change(screen.getByPlaceholderText("输入群名称或群聊 ID"), {
       target: { value: " 结算群 " },
     });
     fireEvent.click(screen.getByRole("button", { name: "查询群聊" }));
@@ -472,7 +472,7 @@ describe("LarkReminderSection", () => {
       },
     });
 
-    fireEvent.change(screen.getByPlaceholderText("输入群名称或 oc_xxx"), {
+    fireEvent.change(screen.getByPlaceholderText("输入群名称或群聊 ID"), {
       target: { value: "oc_group" },
     });
     fireEvent.click(screen.getByRole("button", { name: "查询群聊" }));
@@ -503,7 +503,7 @@ describe("LarkReminderSection", () => {
     );
     renderReminderEditor();
 
-    fireEvent.change(screen.getByPlaceholderText("输入群名称或 oc_xxx"), {
+    fireEvent.change(screen.getByPlaceholderText("输入群名称或群聊 ID"), {
       target: { value: "结算群" },
     });
     fireEvent.click(screen.getByRole("button", { name: "查询群聊" }));

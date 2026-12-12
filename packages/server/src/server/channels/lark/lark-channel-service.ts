@@ -31,6 +31,11 @@ import { LarkUserIdentityService } from "./user-session/service.js";
 import { personalAgentRunner } from "./user-session/agent-runner.js";
 import { personalRetention } from "./user-session/retention.js";
 import { personalSenderType, withPersonalSenderType } from "./user-session/personal-sender.js";
+import {
+  extractLarkReplyMentionDirective,
+  larkReplySenderId,
+  shouldMentionLarkReplySender,
+} from "./lark-reply-mention.js";
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
 import {
@@ -118,7 +123,6 @@ import {
 } from "./lark-channel-store.js";
 import {
   enrichLarkMessageEventFromApiMessage,
-  extractLarkUserMentionDirective,
   formatLarkAttachmentsHint,
   formatLarkCollaborationPrompt,
   formatLarkSubstitutePrompt,
@@ -519,17 +523,11 @@ interface LarkRoutingDiagnosticInput {
   substituteTrigger: LarkSubstituteTrigger | null;
 }
 
-const NO_REPLY_MENTION_PATTERNS = [
-  /(?:不要|不用|别|无需|不必)\s*(?:@|at|艾特|提及|tag|mention)/i,
-  /(?:不要|不用|别|无需|不必)\s*(?:再)?\s*(?:@|at|艾特|提及|tag|mention)\s*(?:我|这个人|用户)?/i,
-  /\b(?:no|dont|don't|do not|without)\s+(?:@|at|mention|tag)s?\b/i,
-];
-
 function shouldMentionLarkSender(event: NormalizedLarkMessageEvent): boolean {
   if (!event.openId) {
     return false;
   }
-  return !NO_REPLY_MENTION_PATTERNS.some((pattern) => pattern.test(event.text));
+  return shouldMentionLarkReplySender({}, event.text);
 }
 
 function isLarkBotAuthoredSubstituteReply(event: NormalizedLarkMessageEvent): boolean {
@@ -627,7 +625,8 @@ function prefixLarkReplyMention(text: string, mention: LarkReplyMentionOptions |
   if (!mention?.openId) {
     return text;
   }
-  return `<at user_id="${escapeLarkMentionAttribute(mention.openId)}"></at> ${text}`;
+  const tag = `<at user_id="${escapeLarkMentionAttribute(mention.openId)}"></at>`;
+  return text.includes(tag) ? text : `${tag} ${text}`;
 }
 
 function extractLarkMentionOpenIds(text: string): string[] {
@@ -683,6 +682,7 @@ function withSubstituteModeTarget(
   return {
     ...config,
     target: matched.mode.target,
+    replyMentionSender: matched.mode.replyMentionSender !== false,
     substitute: {
       enabled: true,
       openId: matched.substituteUser.openId,
@@ -4227,6 +4227,44 @@ export class LarkChannelService {
     };
   }
 
+  private taskReplySenderId(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    config = task.configurationSnapshot,
+  ): string | null {
+    config ??=
+      "modeId" in task
+        ? (this.substituteModeStore.get(task.modeId) ?? undefined)
+        : (this.groupMessageProcessorStore.get(task.processorId) ?? undefined);
+    if (!shouldMentionLarkReplySender(config ?? {}, task.content ?? "")) return null;
+    return task.identity ? larkReplySenderId(task.identity, task.senderOpenId) : task.senderOpenId;
+  }
+
+  private formatTaskReply(
+    text: string,
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask | null | undefined,
+  ): string {
+    if (!task) return text;
+    const answer = "processorId" in task ? readLarkGroupTaskResult(text, task.id).text : text;
+    const directive = extractLarkReplyMentionDirective(answer);
+    return prefixLarkReplyMention(directive.text, {
+      openId: directive.mentionUser ? this.taskReplySenderId(task) : null,
+    });
+  }
+
+  private personalTaskReplyInput(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    body: string,
+  ) {
+    const directive = extractLarkReplyMentionDirective(body);
+    const senderId = directive.mentionUser ? this.taskReplySenderId(task) : null;
+    if (!senderId) return { text: directive.text };
+    const name = task.senderName?.trim().replace(/^@/u, "") || senderId;
+    return {
+      text: `@${name} ${directive.text}`,
+      mentions: [{ userId: senderId, content: name, offset: 0 }],
+    };
+  }
+
   private async sendIdentityTaskText(
     task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
     delivery: { chatId: string; body: string; requestId: string },
@@ -4243,7 +4281,7 @@ export class LarkChannelService {
       const messageId = (
         await client.sendText({
           chatId: delivery.chatId,
-          text: delivery.body,
+          ...this.personalTaskReplyInput(task, delivery.body),
           requestId: delivery.requestId,
           ...target,
         })
@@ -4258,7 +4296,7 @@ export class LarkChannelService {
     ) {
       const sent = await this.transport.complete(
         task.agentId,
-        delivery.body,
+        this.formatTaskReply(delivery.body, task),
         task.messageId,
         undefined,
         task.configurationSnapshot?.answerEvaluationEnabled === true,
@@ -4287,7 +4325,7 @@ export class LarkChannelService {
         chatId: delivery.chatId,
         uuid: delivery.requestId,
         msgType: "text",
-        content: JSON.stringify({ text: delivery.body }),
+        content: JSON.stringify({ text: this.formatTaskReply(delivery.body, task) }),
         ...(sameAuthority && replyMode !== "direct"
           ? { replyMessageId: root, replyInThread: replyMode !== "quote" }
           : {}),
@@ -4536,7 +4574,10 @@ export class LarkChannelService {
     });
     const bound = await this.invocationContexts.bind(context, agentId, cwd);
     const root = topic ? (event.rootMessageId ?? event.threadId ?? event.messageId) : "";
-    const draft = config.sendMode === "review" ? undefined : (formatDraft ?? ((text) => text));
+    const draft =
+      config.sendMode === "review"
+        ? undefined
+        : (text: string) => this.formatTaskReply(formatDraft ? formatDraft(text) : text, task);
     if (
       !this.transport.register(
         bound,
@@ -5770,7 +5811,9 @@ export class LarkChannelService {
         addressedBots: [],
         userId: `lark-user:${input.event.openId ?? "unknown"}`,
         userName: input.event.displayName || null,
-        mentionUserOpenId: input.event.openId,
+        mentionUserOpenId: shouldMentionLarkReplySender(config, input.event.text)
+          ? input.event.openId
+          : null,
         userUnionId: input.event.unionId,
         substituteTrigger: trigger,
       };
@@ -5865,13 +5908,14 @@ export class LarkChannelService {
         await this.autoArchiveSubstituteAgent(taskId, agentId);
         return answer;
       }
-      const userDirective = extractLarkUserMentionDirective(answer.text);
+      const userDirective = extractLarkReplyMentionDirective(answer.text);
       const substituteReply = formatLarkSubstituteReply(userDirective.text, trigger);
       return {
         kind: "answer",
         taskId,
         agentId,
         text: substituteReply,
+        mentionSender: userDirective.mentionUser,
         trigger,
         attachments: sourceAttachments.attachments,
         source: sourceAttachments.event,
@@ -5900,7 +5944,10 @@ export class LarkChannelService {
       );
       throw new Error("飞书机器人不存在");
     }
-    const modeId = this.substituteTaskStore.get(input.prepared.taskId)?.modeId;
+    const task = this.substituteTaskStore.get(input.prepared.taskId);
+    const modeId = task?.modeId;
+    const mentionOpenId =
+      task && input.prepared.mentionSender !== false ? this.taskReplySenderId(task) : null;
     const send = async () => {
       if (
         (await this.beginBotTaskDelivery(
@@ -5913,7 +5960,7 @@ export class LarkChannelService {
         return null;
       const delivered = await this.transport.complete(
         input.prepared.agentId,
-        prefixLarkReplyMention(input.prepared.text, { openId: input.source.openId }),
+        prefixLarkReplyMention(input.prepared.text, { openId: mentionOpenId }),
         input.source.messageId,
         { chatId: input.relayChatId, replyMessageId: input.forwardedMessageId },
         this.substituteAnswerEvaluationEnabled(modeId),
@@ -5927,7 +5974,7 @@ export class LarkChannelService {
               input.forwardedMessageId,
               input.prepared.text,
               {
-                mention: { openId: input.source.openId },
+                mention: { openId: mentionOpenId },
                 substituteTrigger: input.prepared.trigger,
                 createThreadOnFirstReply: true,
                 directChatId:
@@ -5957,7 +6004,7 @@ export class LarkChannelService {
           }) === "direct",
         createThread: true,
         privateSource: true,
-        mentionOpenId: input.source.openId,
+        mentionOpenId,
       }),
       this.substituteModeStore.get(modeId ?? "")?.sendMode ?? "auto",
       send,
@@ -6735,7 +6782,7 @@ export class LarkChannelService {
         bound,
         event.rootMessageId ?? event.messageId,
         "oauth",
-        undefined,
+        processor.sendMode === "review" ? undefined : (text) => this.formatTaskReply(text, task),
         false,
         processor.replyMode ?? "thread",
       ),
@@ -7830,7 +7877,7 @@ export class LarkChannelService {
       addressedBots,
       userId: resolveLarkParticipantUserId(user, senderBot, input.event),
       userName: user?.displayName ?? input.event.displayName ?? null,
-      mentionUserOpenId: input.substituteTrigger ? input.event.openId : mentionUserOpenId,
+      mentionUserOpenId,
       userUnionId: user?.unionId ?? null,
       substituteTrigger: input.substituteTrigger,
     };
@@ -7841,6 +7888,8 @@ export class LarkChannelService {
       botId: string;
       event: NormalizedLarkMessageEvent;
       authorizedUser: LarkChannelAuthorizedUser | null;
+      config: StoredLarkChannelConfig;
+      substituteTrigger: LarkSubstituteTrigger | null;
     },
     senderBot: LarkChatBot | null,
   ): {
@@ -7856,11 +7905,18 @@ export class LarkChannelService {
           ) ?? null)
       : null;
     const user = senderBot ? (localReplyUser ?? chatUser) : input.authorizedUser;
+    let mentionUserOpenId =
+      input.event.localReplyMentionOpenId ??
+      (senderBot || shouldMentionLarkSender(input.event) ? (user?.openId ?? null) : null);
+    if (input.substituteTrigger) {
+      mentionUserOpenId = shouldMentionLarkReplySender(input.config, input.event.text)
+        ? input.event.openId
+        : null;
+    }
+    if (input.config.replyMentionSender === false) mentionUserOpenId = null;
     return {
       user,
-      mentionUserOpenId:
-        input.event.localReplyMentionOpenId ??
-        (senderBot || shouldMentionLarkSender(input.event) ? (user?.openId ?? null) : null),
+      mentionUserOpenId,
     };
   }
 
@@ -9135,7 +9191,7 @@ export class LarkChannelService {
   }
 
   private formatRelayReply(text: string, relay: PendingRelay) {
-    const directive = extractLarkUserMentionDirective(text);
+    const directive = extractLarkReplyMentionDirective(text);
     const routed = routeLarkReplyBotMentions(
       directive.text,
       relay.availableBots,
@@ -9457,9 +9513,10 @@ export class LarkChannelService {
     const result = readLarkGroupTaskResult(text, relay.taskId);
     const intent = await this.beginBotTaskDelivery("group", relay.taskId, result.text);
     if (intent === null) return;
+    const replyText = this.formatTaskReply(result.text, task);
     const delivered = await this.transport.complete(
       agent.id,
-      result.text,
+      replyText,
       relay.sourceMessageId,
       undefined,
       processor?.answerEvaluationEnabled === true,
@@ -9467,22 +9524,16 @@ export class LarkChannelService {
     );
     const sent =
       delivered === undefined
-        ? await this.sendThreadTextSafe(
-            relay.botId,
-            bot.config,
-            relay.replyMessageId,
-            result.text,
-            {
-              createThreadOnFirstReply: relay.createThreadOnReply,
-              directChatId:
-                effectiveLarkReplyMode(processor?.replyMode, {
-                  messageId: relay.sourceMessageId,
-                  threadId: relay.threadId,
-                }) === "direct"
-                  ? relay.chatId
-                  : undefined,
-            },
-          )
+        ? await this.sendThreadTextSafe(relay.botId, bot.config, relay.replyMessageId, replyText, {
+            createThreadOnFirstReply: relay.createThreadOnReply,
+            directChatId:
+              effectiveLarkReplyMode(processor?.replyMode, {
+                messageId: relay.sourceMessageId,
+                threadId: relay.threadId,
+              }) === "direct"
+                ? relay.chatId
+                : undefined,
+          })
         : delivered;
     await this.transport.release(agent.id, relay.sourceMessageId);
     await this.finishBotTaskDelivery("group", relay.taskId, sent?.messageId);

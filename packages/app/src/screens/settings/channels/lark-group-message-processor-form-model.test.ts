@@ -50,6 +50,25 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test("sender mention defaults on, survives reopening, and is omitted for old hosts", () => {
+    expect(validForm().replyMentionSender).toBe(true);
+    for (const enabled of [false, true]) {
+      const saved = saveForm({ ...validForm(), replyMentionSender: enabled });
+      expect(saved.replyMentionSender).toBe(enabled);
+      expect(formFromProcessor({ ...storedProcessor(), ...saved }, []).replyMentionSender).toBe(
+        enabled,
+      );
+    }
+    expect(
+      buildProcessorInput({
+        form: validForm(),
+        ...validateProcessorForm(validForm(), "existing"),
+        cwd: "/repo",
+        projectId: null,
+        supportsReplyMentionSender: false,
+      }).replyMentionSender,
+    ).toBeUndefined();
+  });
   test("loads legacy triggers into trees and saves edits without hidden conditions", () => {
     const legacy = {
       ...storedProcessor(),

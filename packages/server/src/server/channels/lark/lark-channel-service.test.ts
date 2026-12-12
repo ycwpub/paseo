@@ -3255,7 +3255,7 @@ describe("LarkChannelService", () => {
       expect(h.adapter.streamCardContent).toHaveBeenLastCalledWith(
         expect.anything(),
         "card",
-        "Replacement answer",
+        '<at user_id="ou_1"></at> Replacement answer',
         expect.any(Number),
         expect.any(String),
         expect.any(AbortSignal),
@@ -3951,7 +3951,7 @@ describe("LarkChannelService", () => {
         expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
           expect.anything(),
           "om_group_processor",
-          "请先检查发布日志和变更记录。",
+          '<at user_id="ou_1"></at> 请先检查发布日志和变更记录。',
         );
       }
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)[0]).toMatchObject({
@@ -5372,7 +5372,7 @@ describe("LarkChannelService", () => {
     );
   });
 
-  test("does not mention the human for an intermediate answer without a user directive", async () => {
+  test("does not mention the human for an intermediate answer with an explicit none directive", async () => {
     const harness = await createHarness();
     await harness.store.recordThreadConversation(harness.botId, {
       chatId: "oc_1",
@@ -5400,7 +5400,10 @@ describe("LarkChannelService", () => {
       mentions: botMention(),
     } satisfies NormalizedLarkMessageEvent);
 
-    harness.lastMessages.set("agent-progress", "正在处理，暂时不需要用户授权。");
+    harness.lastMessages.set(
+      "agent-progress",
+      "<!-- paseo:lark-route=none -->正在处理，暂时不需要用户授权。",
+    );
     await harness.emitAgentState("agent-progress", "running");
     await harness.emitAgentState("agent-progress", "idle");
 
@@ -5981,9 +5984,14 @@ describe("LarkChannelService", () => {
     }
   });
 
-  test.each(["auto", "review"] as const)(
-    "generates a private substitute answer before forwarding and replying in the relay group (%s)",
-    async (sendMode) => {
+  test.each([
+    { sendMode: "auto", replyMentionSender: true },
+    { sendMode: "review", replyMentionSender: true },
+    { sendMode: "auto", replyMentionSender: false },
+    { sendMode: "review", replyMentionSender: false },
+  ] as const)(
+    "generates a private substitute answer before forwarding and replying in the relay group ($sendMode / mention $replyMentionSender)",
+    async ({ sendMode, replyMentionSender }) => {
       const harness = await createHarness({ withPrivatePoller: true });
       const createTime = Date.now() - 20 * 60 * 1_000;
       let privateMessages = [
@@ -6010,6 +6018,7 @@ describe("LarkChannelService", () => {
         name: "私聊替身测试",
         enabled: false,
         sendMode,
+        replyMentionSender,
         botId: harness.botId,
         privateScan: {
           enabled: true,
@@ -6100,7 +6109,7 @@ describe("LarkChannelService", () => {
       expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
         expect.anything(),
         "om_forwarded_private_question",
-        '<at user_id="ou_private_peer"></at> 【代授权用户回复】可以，具体取决于业务和支付渠道配置。',
+        `${replyMentionSender ? '<at user_id="ou_private_peer"></at> ' : ""}【代授权用户回复】可以，具体取决于业务和支付渠道配置。`,
       );
       expect(harness.service.listSubstituteTasks(storedMode.id)).toEqual([
         expect.objectContaining({
@@ -6158,7 +6167,7 @@ describe("LarkChannelService", () => {
       expect(harness.adapter.replyToMessageInThread).toHaveBeenLastCalledWith(
         expect.anything(),
         "om_forwarded_private_question",
-        '<at user_id="ou_private_peer"></at> 【代授权用户回复】第二个问题的回答。',
+        `${replyMentionSender ? '<at user_id="ou_private_peer"></at> ' : ""}【代授权用户回复】第二个问题的回答。`,
       );
       expect(harness.agentManager.archiveAgentForClient).toHaveBeenCalledTimes(2);
     },
@@ -7041,7 +7050,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om_root",
-      "【代张三回复】1 + 1 = 2。",
+      '<at user_id="ou_1"></at> 【代张三回复】1 + 1 = 2。',
     );
   });
 
@@ -7094,7 +7103,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyToMessageInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om_new_substitute_topic",
-      "【代张三回复】2。",
+      '<at user_id="ou_1"></at> 【代张三回复】2。',
     );
     expect(
       harness.store.findConversationByThread(harness.botId, "oc_1", "omt_created"),
@@ -7180,13 +7189,13 @@ describe("LarkChannelService", () => {
       1,
       expect.anything(),
       "om_first",
-      "【代张三回复】第一个回答",
+      '<at user_id="ou_1"></at> 【代张三回复】第一个回答',
     );
     expect(harness.adapter.replyToMessageInThread).toHaveBeenNthCalledWith(
       2,
       expect.anything(),
       "om_second",
-      "【代张三回复】第二个回答",
+      '<at user_id="ou_1"></at> 【代张三回复】第二个回答',
     );
   });
 
@@ -7415,7 +7424,7 @@ describe("LarkChannelService", () => {
       expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
         expect.anything(),
         "om_root",
-        "【AI 协助回答】发布前已核对。",
+        '<at user_id="ou_1"></at> 【AI 协助回答】发布前已核对。',
       );
       expect(harness.service.listSubstituteTasks()[0]).toEqual(
         expect.objectContaining({ status: "completed" }),
@@ -7889,7 +7898,7 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyInThread).toHaveBeenCalledWith(
       expect.anything(),
       "om_substitute_from_bot_root",
-      "【代袁昌旺回复】可以上线。",
+      '<at user_id="ou_reviewer"></at> 【代袁昌旺回复】可以上线。',
     );
   });
 

@@ -49,6 +49,7 @@ import {
 import { getRegion } from "./region.js";
 import { LarkThreadBackfill } from "./thread-backfill.js";
 import { LarkCardBackfill } from "./card-backfill.js";
+import { LarkStreamingCardMessages } from "./streaming-card-messages.js";
 import { LarkPrivateChatNames } from "./private-chat-names.js";
 
 type Fetch = typeof globalThis.fetch;
@@ -245,6 +246,10 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     },
   );
 
+  private readonly streamingCards = new LarkStreamingCardMessages((messages) =>
+    this.cardBackfill.enrich(messages),
+  );
+
   constructor(input: { credentials: LarkAvatarCredentials; fetcher?: Fetch }) {
     this.credentials = input.credentials;
     this.fetcher = input.fetcher ?? fetch;
@@ -260,12 +265,14 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   start(handlers: LarkProtocolClientHandlers): void {
     if (this.running) return;
     this.handlers = handlers;
+    this.streamingCards.start();
     this.running = true;
     void this.runLoop();
   }
 
   stop(): void {
     this.running = false;
+    this.streamingCards.stop();
     this.clearHeartbeat();
     const ws = this.ws;
     this.ws = undefined;
@@ -430,7 +437,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         const messages = decodePushMessages(packet.payload ?? Buffer.alloc(0));
         await this.cardBackfill.enrich(messages);
         for (const message of messages) {
-          await this.handlers?.onMessage(message);
+          await this.streamingCards.accept(message, (final) => this.publishMessage(final));
         }
       } else if (cmd === CMD_PUSH_SID) {
         const sids = [packet.sid, ...(packet.compactedSids ?? []).map(String)].filter(
@@ -454,7 +461,8 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       .filter((message) => message.fromId)
       .sort((left, right) => left.position - right.position);
     await this.cardBackfill.enrich(messages);
-    for (const message of messages) await this.handlers?.onMessage(message);
+    for (const message of messages)
+      await this.streamingCards.accept(message, (final) => this.publishMessage(final));
   }
 
   private async pullSids(sids: string[]): Promise<void> {
@@ -464,9 +472,13 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       const messages = decodePushMessages(packet.payload);
       await this.cardBackfill.enrich(messages);
       for (const message of messages) {
-        await this.handlers?.onMessage(message);
+        await this.streamingCards.accept(message, (final) => this.publishMessage(final));
       }
     }
+  }
+
+  private async publishMessage(message: LarkIncomingMessage): Promise<boolean | void> {
+    return this.handlers?.onMessage(message);
   }
 
   private async pullMessagesByIds(messageIds: string[]): Promise<LarkIncomingMessage[]> {
@@ -547,11 +559,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       }
       await this.cardBackfill.enrich(pending);
       for (const message of pending) {
-        const created = options.onMessage
-          ? await options.onMessage(message)
-          : await this.handlers?.onMessage(message, {
-              backfill: options.backfill ?? true,
-            });
+        const created = await this.streamingCards.accept(message, async (final) =>
+          options.onMessage
+            ? options.onMessage(final)
+            : this.handlers?.onMessage(final, { backfill: options.backfill ?? true }),
+        );
         if (created !== false) delivered++;
       }
     }

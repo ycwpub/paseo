@@ -6,6 +6,53 @@ import { LarkSubstituteModeSchema } from "@getpaseo/protocol/messages";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import { LarkSubstituteModeStore } from "./lark-substitute-mode-store.js";
 import { LarkUserModeSchema } from "@getpaseo/protocol/channel/lark/user-identity";
+
+it.each(["pending", "running", "skipped", "failed"] as const)(
+  "refreshes an unsent %s task in place and keeps the final source after reopening",
+  async (status) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "lark-source-refresh-"));
+    try {
+      const store = await LarkSubstituteTaskStore.open(home);
+      const now = new Date().toISOString();
+      const user = { type: "user" as const, accountId: "personal" };
+      const input = {
+        modeId: "mode",
+        modeName: "mode",
+        botId: "",
+        source: "group_listener" as const,
+        chatId: "123",
+        chatName: null,
+        messageId: "456",
+        senderOpenId: "2",
+        senderName: null,
+        content: "...",
+        rawMessage: { type: 14 },
+        scheduledAt: null,
+        identity: { read: user, reply: user, configUpdatedAt: now },
+        refreshSource: true,
+      };
+      const task = await store.enqueue(input, now);
+      if (status === "running") await store.markRunning(task.id, now);
+      if (status === "skipped" || status === "failed")
+        await store.markCompleted(task.id, status, now);
+      const final = await store.enqueue({ ...input, content: "final question" }, now);
+      expect(final).toMatchObject({
+        id: task.id,
+        status: "pending",
+        content: "final question",
+        agentId: null,
+      });
+      expect(store.list()).toHaveLength(1);
+      const reopened = await LarkSubstituteTaskStore.open(home);
+      expect(reopened.get(task.id)?.content).toBe("final question");
+      await reopened.markCompleted(task.id, "skipped", now);
+      const duplicate = await reopened.enqueue({ ...input, content: "final question" }, now);
+      expect(duplicate.status).toBe("skipped");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
 it("pins admission before delay and durably claims a send once across physical reopen", async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), "lark-identity-store-"));
   try {
@@ -66,6 +113,143 @@ it("pins admission before delay and durably claims a send once across physical r
     expect(reopened.get(task.id)?.identityDelivery).toEqual({ ...delivery, status: "unknown" });
     expect(await reopened.beginIdentityDelivery(task.id, delivery)).toBeNull();
     expect(await reopened.resetFailedForRetry([task.id], now)).toEqual([]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+async function sourceFixture() {
+  const home = await mkdtemp(path.join(os.tmpdir(), "lark-source-guard-"));
+  const store = await LarkSubstituteTaskStore.open(home);
+  const now = new Date().toISOString();
+  const user = { type: "user" as const, accountId: "personal" };
+  const input = {
+    modeId: "mode",
+    modeName: "mode",
+    botId: "",
+    source: "group_listener" as const,
+    chatId: "123",
+    chatName: null,
+    messageId: "456",
+    senderOpenId: "2",
+    senderName: null,
+    content: "old",
+    rawMessage: { type: 14, paseoSourceRevision: 999 },
+    scheduledAt: null,
+    identity: { read: user, reply: user, configUpdatedAt: now },
+    refreshSource: true,
+  };
+  const task = await store.enqueue(input, now);
+  return { home, store, now, input, task };
+}
+
+it.each(["review", "sending", "sent", "unknown", "discarded"] as const)(
+  "never refreshes or requeues a task with %s identity delivery",
+  async (status) => {
+    const { home, store, now, input, task } = await sourceFixture();
+    try {
+      await store.beginIdentityDelivery(task.id, {
+        requestId: "delivery",
+        chatId: "123",
+        body: "answer",
+        status,
+      });
+      const updated = await store.enqueue({ ...input, content: "new" }, now);
+      expect(updated.content).toBe("old");
+      expect(updated.identityDelivery?.status).toBe(status);
+      expect(store.list()).toHaveLength(1);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it("blocks old claims, attachment, completion, and delivery even when content returns to its old value", async () => {
+  const { home, store, now, input, task } = await sourceFixture();
+  try {
+    expect(task.rawMessage?.paseoSourceRevision).toBe(0);
+    await store.markRunning(task.id, now);
+    await store.attachAgent(task.id, "old-agent", now);
+    await store.enqueue({ ...input, content: "new" }, now);
+    const current = await store.enqueue(input, now);
+    expect(current.rawMessage?.paseoSourceRevision).toBe(2);
+    expect(store.isCurrentSource(task)).toBe(false);
+    expect(
+      await store.markRunning(task.id, now, { onlyIfPending: true, expectedSource: task }),
+    ).toBeNull();
+    expect(await store.attachAgent(task.id, "old-agent", now, task)).toBeNull();
+    expect(await store.markCompleted(task.id, "skipped", now, null, null, task)).toBeNull();
+    const delivery = {
+      requestId: "old",
+      chatId: "123",
+      body: "old answer",
+      status: "sending" as const,
+    };
+    expect(await store.beginIdentityDelivery(task.id, delivery, task)).toBeNull();
+    expect(store.get(task.id)).toMatchObject({ status: "pending", agentId: null });
+    expect(
+      await store.beginIdentityDelivery(task.id, { ...delivery, requestId: "new" }, current),
+    ).not.toBeNull();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("does not refresh another authority, sender, chat, completed task, or legacy delivery", async () => {
+  const { home, store, now, input, task } = await sourceFixture();
+  try {
+    for (const patch of [
+      { chatId: "other" },
+      { senderOpenId: "other" },
+      { refreshSource: false },
+      { identity: { ...input.identity, configUpdatedAt: "different" } },
+    ])
+      expect((await store.enqueue({ ...input, ...patch, content: "new" }, now)).content).toBe(
+        "old",
+      );
+    await store.markCompleted(task.id, "completed", now);
+    expect((await store.enqueue({ ...input, content: "new" }, now)).content).toBe("old");
+    await store.updateReply(task.id, ["completed"], {
+      status: "review",
+      delivery: { requestId: "legacy", body: "answer", messageId: null },
+    });
+    expect((await store.enqueue({ ...input, content: "new" }, now)).content).toBe("old");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("invalidates an unsent task if the changed final card fails its rule", async () => {
+  const { home, store, now, input, task } = await sourceFixture();
+  try {
+    await store.markRunning(task.id, now);
+    const updated = await store.enqueue(
+      { ...input, content: "unmatched final" },
+      now,
+      "rule rejected",
+    );
+    expect(updated).toMatchObject({
+      id: task.id,
+      content: "unmatched final",
+      status: "skipped",
+      error: "rule rejected",
+      agentId: null,
+    });
+    expect(await store.markCompleted(task.id, "completed", now, null, null, task)).toBeNull();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+it("compares pinned identity values independently of property insertion order", async () => {
+  const { home, store, now, input, task } = await sourceFixture();
+  try {
+    const identity = {
+      configUpdatedAt: now,
+      reply: input.identity.reply,
+      read: input.identity.read,
+    };
+    const final = await store.enqueue({ ...input, identity, content: "final" }, now);
+    expect(final).toMatchObject({ id: task.id, content: "final", status: "pending" });
   } finally {
     await rm(home, { recursive: true, force: true });
   }

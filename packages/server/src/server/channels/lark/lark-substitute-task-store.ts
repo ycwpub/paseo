@@ -1,5 +1,6 @@
 import { StoreOperations, pathExists } from "../async-storage.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -45,6 +46,8 @@ const LarkSubstituteTaskStorePayloadSchema = z.object({
 type LarkSubstituteTaskStorePayload = z.infer<typeof LarkSubstituteTaskStorePayloadSchema>;
 
 export interface EnqueueLarkSubstituteTaskInput {
+  /** Refresh an unsent personal card task without changing its pinned authority. */
+  refreshSource?: boolean;
   identity?: LarkSubstituteTask["identity"];
   configurationSnapshot?: LarkSubstituteTask["configurationSnapshot"];
   modeId: string;
@@ -80,6 +83,45 @@ export interface RecordLarkSubstituteTaskFailureInput {
 
 function cloneTask(task: LarkSubstituteTask): LarkSubstituteTask {
   return LarkSubstituteTaskSchema.parse(JSON.parse(JSON.stringify(task)));
+}
+
+function sourceMetadata(raw: LarkSubstituteTask["rawMessage"]): string {
+  if (!raw || typeof raw !== "object") return "";
+  return JSON.stringify(
+    ["cardId", "cardStreaming", "threadId", "rootId", "parentId", "chatType"].map(
+      (key) => (raw as Record<string, unknown>)[key] ?? null,
+    ),
+  );
+}
+
+function sourceRevision(raw: LarkSubstituteTask["rawMessage"]): number {
+  const revision = raw && typeof raw === "object" ? raw.paseoSourceRevision : undefined;
+  return typeof revision === "number" && Number.isSafeInteger(revision) ? revision : 0;
+}
+
+function canRefreshSource(
+  current: z.infer<typeof StoredTaskSchema>,
+  input: EnqueueLarkSubstituteTaskInput,
+): boolean {
+  return Boolean(
+    input.refreshSource &&
+    !current.hidden &&
+    !current.delivery &&
+    !current.identityDelivery &&
+    ["pending", "running", "skipped", "failed", "review"].includes(current.status) &&
+    current.chatId === input.chatId &&
+    current.senderOpenId === input.senderOpenId &&
+    current.identity?.read.type === "user" &&
+    isDeepStrictEqual(current.identity, input.identity) &&
+    (current.content !== input.content ||
+      sourceMetadata(current.rawMessage) !== sourceMetadata(input.rawMessage)),
+  );
+}
+
+function initialSourceMessage(input: EnqueueLarkSubstituteTaskInput) {
+  return input.refreshSource
+    ? { ...structuredClone(input.rawMessage), paseoSourceRevision: 0 }
+    : structuredClone(input.rawMessage);
 }
 
 function resolveFailureRawMessage({
@@ -152,6 +194,19 @@ export class LarkSubstituteTaskStore {
       (entry) => entry.modeId === modeId && entry.messageId === messageId,
     );
     return task ? cloneTask(task) : null;
+  }
+
+  isCurrentSource(expected: LarkSubstituteTask): boolean {
+    const current = this.get(expected.id);
+    return Boolean(
+      current &&
+      current.messageId === expected.messageId &&
+      current.chatId === expected.chatId &&
+      current.senderOpenId === expected.senderOpenId &&
+      current.content === expected.content &&
+      sourceRevision(current.rawMessage) === sourceRevision(expected.rawMessage) &&
+      sourceMetadata(current.rawMessage) === sourceMetadata(expected.rawMessage),
+    );
   }
 
   hasMessage(modeId: string, messageId: string): boolean {
@@ -232,18 +287,20 @@ export class LarkSubstituteTaskStore {
       const recorded = this.payload.tasks.find(
         (task) => task.modeId === input.modeId && task.messageId === input.messageId,
       );
-      if (skipReason && recorded) {
-        if (recorded.recordingOnly) await this.markRejected(recorded.id, now, skipReason, true);
+      if (skipReason && recorded?.recordingOnly) {
+        await this.markRejected(recorded.id, now, skipReason, true);
         return this.get(recorded.id)!;
       }
-      if (recorded && !recorded.recordingOnly) return cloneTask(recorded);
+      if (recorded && !recorded.recordingOnly) {
+        return this.refreshRecordedSource(recorded, input, now, skipReason);
+      }
       const existingIndex = this.payload.tasks.findIndex(
         (task) =>
           task.modeId === input.modeId &&
           task.chatId === input.chatId &&
           task.source === input.source &&
           !task.hidden &&
-          JSON.stringify(task.identity) === JSON.stringify(input.identity) &&
+          isDeepStrictEqual(task.identity, input.identity) &&
           task.status === "pending",
       );
       if (existingIndex >= 0 && !skipReason) {
@@ -280,7 +337,7 @@ export class LarkSubstituteTaskStore {
       }
       const task = StoredTaskSchema.parse({
         ...input,
-        rawMessage: structuredClone(input.rawMessage),
+        rawMessage: initialSourceMessage(input),
         id: randomUUID(),
         status: skipReason ? "skipped" : "pending",
         recordingOnly: skipReason ? true : undefined,
@@ -297,8 +354,44 @@ export class LarkSubstituteTaskStore {
     });
   }
 
-  async beginIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+  private async refreshRecordedSource(
+    recorded: z.infer<typeof StoredTaskSchema>,
+    input: EnqueueLarkSubstituteTaskInput,
+    now: string,
+    skipReason?: string,
+  ): Promise<LarkSubstituteTask> {
+    if (!canRefreshSource(recorded, input)) return cloneTask(recorded);
+    const updated = StoredTaskSchema.parse({
+      ...recorded,
+      content: input.content,
+      rawMessage: {
+        ...input.rawMessage,
+        paseoSourceRevision: sourceRevision(recorded.rawMessage) + 1,
+      },
+      scheduledAt: input.scheduledAt,
+      status: skipReason ? "skipped" : "pending",
+      agentId: null,
+      startedAt: null,
+      completedAt: skipReason ? now : null,
+      draft: undefined,
+      reviewContext: undefined,
+      error: skipReason ?? null,
+      failureStage: null,
+      updatedAt: now,
+    });
+    await this.persistTasks(
+      this.payload.tasks.map((task) => (task.id === recorded.id ? updated : task)),
+    );
+    return cloneTask(updated);
+  }
+
+  async beginIdentityDelivery(
+    taskId: string,
+    delivery: LarkTaskIdentityDelivery,
+    expectedSource?: LarkSubstituteTask,
+  ) {
     return this.operations.run(async () => {
+      if (expectedSource && !this.isCurrentSource(expectedSource)) return null;
       const task = this.get(taskId);
       if (!task?.identity || (task.identityDelivery && task.identityDelivery.status !== "review"))
         return null;
@@ -324,9 +417,10 @@ export class LarkSubstituteTaskStore {
   async markRunning(
     taskId: string,
     now: string,
-    options?: { onlyIfPending: boolean },
+    options?: { onlyIfPending: boolean; expectedSource?: LarkSubstituteTask },
   ): Promise<LarkSubstituteTask | null> {
     return await this.operations.run(async () => {
+      if (options?.expectedSource && !this.isCurrentSource(options.expectedSource)) return null;
       if (options?.onlyIfPending && this.get(taskId)?.status !== "pending") return null;
       return await this.updateStatus(taskId, "running", now, {
         startedAt: now,
@@ -361,8 +455,10 @@ export class LarkSubstituteTaskStore {
     taskId: string,
     agentId: string,
     now: string,
+    expectedSource?: LarkSubstituteTask,
   ): Promise<LarkSubstituteTask | null> {
     return await this.operations.run(async () => {
+      if (expectedSource && !this.isCurrentSource(expectedSource)) return null;
       return await this.update(taskId, { agentId, updatedAt: now });
     });
   }
@@ -373,8 +469,10 @@ export class LarkSubstituteTaskStore {
     now: string,
     error: string | null = null,
     failureStage: LarkSubstituteTaskFailureStage | null = null,
+    expectedSource?: LarkSubstituteTask,
   ): Promise<LarkSubstituteTask | null> {
     return await this.operations.run(async () => {
+      if (expectedSource && !this.isCurrentSource(expectedSource)) return null;
       return await this.updateStatus(taskId, status, now, {
         completedAt: now,
         error,

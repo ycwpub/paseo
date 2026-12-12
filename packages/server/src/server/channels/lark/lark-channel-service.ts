@@ -38,6 +38,7 @@ import {
   larkTaskIdentityKey,
   type LarkTaskIdentity,
   type LarkTaskIdentitySnapshot,
+  type LarkTaskIdentityDelivery,
 } from "@getpaseo/protocol/channel/lark/task-identity";
 import {
   personalTaskEvent,
@@ -3556,8 +3557,7 @@ export class LarkChannelService {
   }
 
   private async observePersonalTaskMessage(input: PersonalMessageObservation): Promise<boolean> {
-    if (this.isPersonalTaskEcho(input.accountId, input.message.messageId, input.message.cid))
-      return false;
+    if (this.ignoresPersonalTaskObservation(input)) return false;
     const identity = { type: "user" as const, accountId: input.accountId };
     const event = personalTaskEvent(input.message);
     const directory = await this.taskIdentityDirectory(identity, event);
@@ -3612,6 +3612,13 @@ export class LarkChannelService {
     return admitted;
   }
 
+  private ignoresPersonalTaskObservation(input: PersonalMessageObservation): boolean {
+    return (
+      input.message.raw.cardStreaming === true ||
+      this.isPersonalTaskEcho(input.accountId, input.message.messageId, input.message.cid)
+    );
+  }
+
   private async personalSubstituteBackfillAllowed(
     mode: LarkSubstituteMode,
     event: NormalizedLarkMessageEvent,
@@ -3661,9 +3668,10 @@ export class LarkChannelService {
     source: "listener" | "scan",
   ): Promise<boolean> {
     mode = taskAuthorityConfig(mode);
-    if (!mode.enabled) return false;
+    if (this.ignoresIdentitySubstituteSource(mode, event)) return false;
     const identity = this.captureTaskIdentity(mode);
     const read = identity.read;
+    const refreshSource = read.type === "user" && event.messageType === "interactive";
     const account =
       read.type === "user"
         ? this.userIdentity.runtime.requireConnection(read.accountId).account
@@ -3706,6 +3714,7 @@ export class LarkChannelService {
             scheduledAt: null,
             identity,
             configurationSnapshot: mode,
+            refreshSource,
           },
           new Date().toISOString(),
           reason,
@@ -3713,7 +3722,8 @@ export class LarkChannelService {
       },
     });
     if (!matched) return false;
-    if (this.substituteTaskStore.getForMessage(mode.id, event.messageId)) return true;
+    const previous = this.substituteTaskStore.getForMessage(mode.id, event.messageId);
+    if (previous && read.type !== "user") return true;
     const now = new Date();
     const delay = source === "listener" ? mode.delaySeconds * 1000 : 0;
     const task = await this.substituteTaskStore.enqueue(
@@ -3732,9 +3742,11 @@ export class LarkChannelService {
         scheduledAt: delay ? new Date(now.getTime() + delay).toISOString() : null,
         identity,
         configurationSnapshot: mode,
+        refreshSource,
       },
       now.toISOString(),
     );
+    if (!this.shouldScheduleIdentitySubstitute(task, previous, event)) return true;
     if (read.type === "bot" && bot.config.appId)
       await this.substituteTaskStore.bindDeliveryAuthority(task.id, event.messageId, {
         appId: bot.config.appId,
@@ -3744,6 +3756,25 @@ export class LarkChannelService {
       });
     this.scheduleIdentitySubstitute(task, event, matched, delay);
     return true;
+  }
+
+  private ignoresIdentitySubstituteSource(
+    mode: LarkSubstituteMode,
+    event: NormalizedLarkMessageEvent,
+  ): boolean {
+    return !mode.enabled || event.rawMessage?.cardStreaming === true;
+  }
+
+  private shouldScheduleIdentitySubstitute(
+    task: LarkSubstituteTask,
+    previous: LarkSubstituteTask | null,
+    event: NormalizedLarkMessageEvent,
+  ): boolean {
+    return (
+      task.status === "pending" &&
+      task.content === event.text &&
+      (!previous || JSON.stringify(previous.rawMessage) !== JSON.stringify(task.rawMessage))
+    );
   }
 
   private identityTaskRaw(event: NormalizedLarkMessageEvent): Record<string, unknown> {
@@ -3771,6 +3802,7 @@ export class LarkChannelService {
       this.scheduledIdentitySubstituteTasks.delete(task.id);
       const current = this.substituteTaskStore.get(task.id);
       if (!current || current.status !== "pending" || this.voiceStopped) return;
+      if (!this.substituteTaskStore.isCurrentSource(task)) return;
       const blocked = this.substituteTaskStore
         .list()
         .some(
@@ -3786,12 +3818,14 @@ export class LarkChannelService {
         this.scheduleIdentitySubstitute(task, event, matched, 250);
         return;
       }
-      void this.executeIdentitySubstitute(task, event, matched).catch(async (error) => {
-        await this.completeSubstituteTask(
+      void this.executeIdentitySubstitute(current, event, matched).catch(async (error) => {
+        await this.substituteTaskStore.markCompleted(
           task.id,
           "failed",
+          new Date().toISOString(),
           formatLarkProcessingError(error),
           "processing",
+          current,
         );
       });
     }, delay);
@@ -3809,6 +3843,7 @@ export class LarkChannelService {
       !mode ||
       !task.identity ||
       !this.substituteModeStore.get(mode.id)?.enabled ||
+      !this.substituteTaskStore.isCurrentSource(task) ||
       this.substituteTaskStore.get(task.id)?.status !== "pending"
     )
       return;
@@ -3837,7 +3872,14 @@ export class LarkChannelService {
         },
       }));
     if (!matched) {
-      await this.completeSubstituteTask(task.id, "skipped");
+      await this.substituteTaskStore.markCompleted(
+        task.id,
+        "skipped",
+        new Date().toISOString(),
+        null,
+        null,
+        task,
+      );
       return;
     }
     if (this.usesBotSubstituteTransport(mode) && task.identity.read.type === "bot") {
@@ -3893,9 +3935,11 @@ export class LarkChannelService {
       "lark.replyIdentity": larkTaskIdentityKey(identity.reply),
     });
     if (!target) throw new Error("替身未配置可用的 Agent 目标");
-    await this.substituteTaskStore.markRunning(task.id, new Date().toISOString(), {
+    const claimed = await this.substituteTaskStore.markRunning(task.id, new Date().toISOString(), {
       onlyIfPending: true,
+      expectedSource: task,
     });
+    if (!claimed) return;
     const { snapshot } = await this.createAgent({
       kind: "mcp",
       provider: target.provider,
@@ -3909,7 +3953,13 @@ export class LarkChannelService {
       notifyOnFinish: false,
       promptFailure: "throw",
     });
-    await this.substituteTaskStore.attachAgent(task.id, snapshot.id, new Date().toISOString());
+    const attached = await this.substituteTaskStore.attachAgent(
+      task.id,
+      snapshot.id,
+      new Date().toISOString(),
+      task,
+    );
+    if (!attached) return;
     await this.registerIdentityBotTransport(task, event, snapshot.id, target.cwd, (text) =>
       formatLarkSubstituteReply(text, trigger),
     );
@@ -3918,6 +3968,7 @@ export class LarkChannelService {
       lastAssistantMessage: await this.agentManager.getLastAssistantMessage(snapshot.id),
       hasSeenRunning: false,
     });
+    if (!this.substituteTaskStore.isCurrentSource(task)) return;
     await sendPromptToAgent({
       agentManager: this.agentManager,
       agentMessages: this.agentMessages,
@@ -4254,11 +4305,13 @@ export class LarkChannelService {
     taskId: string,
     body: string,
     reviewed = false,
+    expectedSource?: LarkSubstituteTask,
   ): Promise<void> {
     const store =
       kind === "substitute" ? this.substituteTaskStore : this.groupMessageProcessorTaskStore;
     const task = store.get(taskId);
     if (!task?.identity || !task.configurationSnapshot) throw new Error("任务缺少身份快照");
+    if (expectedSource && !this.substituteTaskStore.isCurrentSource(expectedSource)) return;
     const config = task.configurationSnapshot;
     this.assertIdentityTaskDelivery(kind, task);
     const inFlightBot =
@@ -4270,9 +4323,7 @@ export class LarkChannelService {
     const chatId = resolveTaskReplyChat(config, task.chatId);
     const delivery = this.identityTaskDeliveryIntent(task, chatId, body, reviewed);
     const target = await this.personalIdentityReplyTarget(task, chatId);
-    const claimed = inFlightBot
-      ? await store.updateIdentityDelivery(taskId, delivery).then(() => true)
-      : await store.beginIdentityDelivery(taskId, delivery);
+    const claimed = await this.claimIdentityTaskDelivery(task, delivery, Boolean(inFlightBot));
     if (!claimed || delivery.status === "review") return;
     try {
       this.assertIdentityTaskDelivery(kind, task, true);
@@ -4313,11 +4364,27 @@ export class LarkChannelService {
     }
   }
 
+  private async claimIdentityTaskDelivery(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    delivery: LarkTaskIdentityDelivery,
+    inFlightBot: boolean,
+  ): Promise<boolean> {
+    const store = "modeId" in task ? this.substituteTaskStore : this.groupMessageProcessorTaskStore;
+    if (inFlightBot) {
+      await store.updateIdentityDelivery(task.id, delivery);
+      return true;
+    }
+    if ("modeId" in task)
+      return Boolean(await this.substituteTaskStore.beginIdentityDelivery(task.id, delivery, task));
+    return Boolean(await store.beginIdentityDelivery(task.id, delivery));
+  }
+
   private async beginBotTaskDelivery(
     kind: "substitute" | "group",
     taskId: string | null,
     body: string,
     destinationChatId?: string,
+    expectedSource?: LarkSubstituteTask,
   ) {
     if (!taskId) return undefined;
     const store =
@@ -4346,7 +4413,15 @@ export class LarkChannelService {
       body,
       status: "sending" as const,
     };
-    if (!(await store.beginIdentityDelivery(taskId, delivery))) return null;
+    const claimed =
+      "modeId" in task
+        ? await this.substituteTaskStore.beginIdentityDelivery(
+            taskId,
+            delivery,
+            expectedSource ?? task,
+          )
+        : await store.beginIdentityDelivery(taskId, delivery);
+    if (!claimed) return null;
     try {
       assertCurrent();
     } catch (error) {
@@ -4397,17 +4472,32 @@ export class LarkChannelService {
   ): Promise<boolean> {
     const binding = this.identityTransportTask(context);
     if (!binding?.task.identity) return true;
+    if (
+      binding.kind === "substitute" &&
+      binding.task.identity.read.type === "user" &&
+      binding.task.agentId !== context.agentId
+    )
+      return false;
     this.assertIdentityTaskDelivery(binding.kind, binding.task);
     if (binding.task.identityDelivery)
       return (
         binding.task.identityDelivery.status === "sending" ||
         binding.task.identityDelivery.status === "sent"
       );
-    return (await this.beginBotTaskDelivery(binding.kind, binding.task.id, body)) !== null;
+    return (
+      (await this.beginBotTaskDelivery(
+        binding.kind,
+        binding.task.id,
+        body,
+        undefined,
+        binding.kind === "substitute" ? binding.task : undefined,
+      )) !== null
+    );
   }
 
   private async failIdentityTransportDelivery(context: LarkInvocationContext): Promise<void> {
     const binding = this.identityTransportTask(context);
+    if (binding?.kind === "substitute" && binding.task.agentId !== context.agentId) return;
     if (binding) await this.finishBotTaskDelivery(binding.kind, binding.task.id);
   }
 
@@ -9220,17 +9310,24 @@ export class LarkChannelService {
     const event = { agent };
     const identityRelay = this.identitySubstituteRelays.get(event.agent.id);
     if (identityRelay) {
+      const task = this.substituteTaskStore.get(identityRelay.taskId);
+      if (!task || task.agentId !== event.agent.id) {
+        this.identitySubstituteRelays.delete(event.agent.id);
+        return true;
+      }
       if (event.agent.lifecycle === "running") {
         identityRelay.hasSeenRunning = true;
         return true;
       }
       if (event.agent.lifecycle === "error") {
         this.identitySubstituteRelays.delete(event.agent.id);
-        await this.completeSubstituteTask(
+        await this.substituteTaskStore.markCompleted(
           identityRelay.taskId,
           "failed",
+          new Date().toISOString(),
           event.agent.lastError ?? "Agent failed",
           "processing",
+          task,
         );
         return true;
       }
@@ -9250,10 +9347,17 @@ export class LarkChannelService {
         identityRelay.lastAssistantMessage,
       );
       if (!text) {
-        await this.completeSubstituteTask(identityRelay.taskId, "skipped");
+        await this.substituteTaskStore.markCompleted(
+          identityRelay.taskId,
+          "skipped",
+          new Date().toISOString(),
+          null,
+          null,
+          task,
+        );
         return true;
       }
-      await this.deliverIdentityTask("substitute", identityRelay.taskId, text);
+      await this.deliverIdentityTask("substitute", identityRelay.taskId, text, false, task);
       if (this.substituteTaskStore.get(identityRelay.taskId)?.identityDelivery?.status === "sent")
         await this.autoArchiveSubstituteAgent(identityRelay.taskId, event.agent.id);
       return true;

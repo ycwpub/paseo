@@ -36,7 +36,7 @@ const message = (id: string) => ({
   content: encode("cardWireFixture.Content", { cardId: `card-${id}` }),
 });
 
-function cardGateway(requests: string[][]) {
+function cardGateway(requests: string[][], card?: () => Record<string, unknown>) {
   return createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk) => chunks.push(chunk));
@@ -59,16 +59,18 @@ function cardGateway(requests: string[][]) {
               {
                 card: {
                   content: {
-                    card: JSON.stringify({
-                      body: { elements: [{ tag: "markdown", content: "Upgrade to view" }] },
-                      newBody: {
-                        property: {
-                          elements: [
-                            { tag: "markdown", property: { content: `/ai card ${bizId}` } },
-                          ],
+                    card: JSON.stringify(
+                      card?.() ?? {
+                        body: { elements: [{ tag: "markdown", content: "Upgrade to view" }] },
+                        newBody: {
+                          property: {
+                            elements: [
+                              { tag: "markdown", property: { content: `/ai card ${bizId}` } },
+                            ],
+                          },
                         },
                       },
-                    }),
+                    ),
                   },
                 },
               },
@@ -165,6 +167,76 @@ it("hydrates native card bodies through HTTP history and all three WS delivery f
     expect((await client.history("10", 6, 1))[0]?.content).toBe("/ai card 6");
     expect((await client.threadHistory("10", "root", 7, 1))[0]?.content).toBe("/ai card 7");
     expect(requests.flat().toSorted()).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
+  } finally {
+    client.stop();
+    ws.clients.forEach((peer) => peer.terminate());
+    await new Promise<void>((resolve) => ws.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 15000);
+
+it("waits for the final streaming card without blocking text or requiring another WS push", async () => {
+  let streaming = true;
+  const requests: string[][] = [];
+  const server = cardGateway(requests, () => ({
+    config: { streamingMode: streaming },
+    newBody: {
+      property: {
+        elements: [
+          { tag: "markdown", property: { content: streaming ? "..." : "@Owner final question" } },
+        ],
+      },
+    },
+  }));
+  const ws = new WebSocketServer({ server });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const client = new LarkProtocolClient({
+    credentials: {
+      region: "feishu",
+      userId: "1",
+      cookies: { session: "loopback" },
+      savedAt: 1,
+      appKey: "key",
+      csrfToken: "csrf",
+      deviceId: "d",
+      webAppId: "1",
+    },
+    fetcher: (_url, init) => fetch(`http://127.0.0.1:${port}`, init),
+  });
+  vi.spyOn(client as unknown as { buildWsUrl(): Promise<string> }, "buildWsUrl").mockResolvedValue(
+    `ws://127.0.0.1:${port}`,
+  );
+  const received: string[] = [];
+  try {
+    client.start({
+      onStatus: () => {},
+      onMessage: (m) => {
+        received.push(m.content);
+      },
+    });
+    await vi.waitFor(() => expect(ws.clients.size).toBe(1));
+    const payload = encode("messages.PushMessagesRequest", {
+      messages: {
+        "1": message("1"),
+        "2": {
+          id: "2",
+          chatId: "10",
+          fromId: "2",
+          type: 4,
+          chatType: 2,
+          content: encode("messages.TextContent", { text: "unrelated text" }),
+        },
+      },
+    });
+    ws.clients.forEach((peer) => peer.send(encodeFrame({ cmd: 6, payloadType: 1, payload })));
+    await vi.waitFor(() => expect(received).toContain("unrelated text"));
+    expect(received).toEqual(["unrelated text"]);
+    streaming = false;
+    await vi.waitFor(() => expect(received).toEqual(["unrelated text", "@Owner final question"]), {
+      timeout: 6000,
+    });
+    expect(requests.length).toBeGreaterThan(1);
   } finally {
     client.stop();
     ws.clients.forEach((peer) => peer.terminate());

@@ -44,6 +44,7 @@ export interface ProcessorForm extends ProcessorRuleFields {
   enabled: boolean;
   replyMode: "thread" | "direct";
   answerEvaluationEnabled: boolean;
+  voiceMessageEnabled: boolean;
   taskListScope: LarkTaskListScope;
   botId: string;
   realtimeEnabled: boolean;
@@ -91,6 +92,7 @@ export type TextFormField =
 export type BooleanFormField =
   | "enabled"
   | "answerEvaluationEnabled"
+  | "voiceMessageEnabled"
   | "realtimeEnabled"
   | "scanEnabled"
   | "autoArchiveAgent"
@@ -131,6 +133,7 @@ function defaultProcessorForm(target: LarkChannelTarget | null, botId: string): 
     enabled: true,
     replyMode: "thread",
     answerEvaluationEnabled: false,
+    voiceMessageEnabled: false,
     taskListScope: "processed",
     botId,
     realtimeEnabled: true,
@@ -169,6 +172,7 @@ function storedProcessorForm(
     enabled: processor.enabled,
     replyMode: processor.replyMode ?? "thread",
     answerEvaluationEnabled: processor.answerEvaluationEnabled === true,
+    voiceMessageEnabled: processor.voiceMessageEnabled === true,
     taskListScope: processor.taskListScope ?? "processed",
     botId: processor.botId,
     realtimeEnabled: processor.realtime.enabled,
@@ -312,9 +316,12 @@ export function buildProcessorInput(input: {
   supportsRuleTrees?: boolean;
   supportsReplyMode?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
+  supportsVoiceMessageToggle?: boolean;
 }): LarkGroupMessageProcessorCreateInput {
   if (input.supportsRuleTrees === false) throw new Error("请更新宿主后再保存规则树");
   assertProcessorAnswerEvaluationSupported(input.form, input.supportsTaskAnswerEvaluations);
+  if (input.supportsVoiceMessageToggle === false && input.form.voiceMessageEnabled)
+    throw new Error("请更新宿主后再启用自动语音消息");
   validateProcessingFields(input.form);
   if (larkRuleFormRequiresAgent(input.form) && !input.form.provider.trim()) {
     throw new Error("请选择模型提供方");
@@ -325,6 +332,9 @@ export function buildProcessorInput(input: {
     enabled: input.form.enabled,
     ...(input.supportsTaskAnswerEvaluations !== false
       ? { answerEvaluationEnabled: input.form.answerEvaluationEnabled }
+      : {}),
+    ...(input.supportsVoiceMessageToggle !== false
+      ? { voiceMessageEnabled: input.form.voiceMessageEnabled }
       : {}),
     ...(input.supportsTaskListScope !== false ? { taskListScope: input.form.taskListScope } : {}),
     botId: input.form.botId,

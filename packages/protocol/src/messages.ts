@@ -5212,6 +5212,7 @@ export const ServerInfoStatusPayloadSchema = z
         larkMessageRuleInput: z.boolean().optional(),
         larkRuleTrees: z.boolean().optional(),
         larkTaskAnswerEvaluations: z.boolean().optional(),
+        larkVoiceMessageToggle: z.boolean().optional(),
         larkBotAnswerEvaluations: z.boolean().optional(),
         larkReplyMode: z.boolean().optional(),
         larkBotRetention: z.boolean().optional(),

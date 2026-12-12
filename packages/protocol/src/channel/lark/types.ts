@@ -109,6 +109,8 @@ export const LarkChannelBotStatusSchema = z.object({
   replyMode: LarkReplyModeSchema.optional(),
   // COMPAT(larkBotAnswerEvaluations): added in v0.19.2, remove optional after 2027-06-11.
   answerEvaluationEnabled: z.boolean().optional(),
+  // COMPAT(larkVoiceMessageToggle): added in v0.19.2; omitted means off, retain optional on wire.
+  voiceMessageEnabled: z.boolean().optional(),
   // COMPAT(larkBotRetention): added in v0.19.2, remove optional after 2027-06-11.
   autoArchiveAgent: z.boolean().optional(),
   autoDeleteAgent: z.boolean().optional(),

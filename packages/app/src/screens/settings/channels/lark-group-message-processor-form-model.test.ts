@@ -90,6 +90,37 @@ describe("group message processor form", () => {
     expect(buildProcessorInput(input)).not.toHaveProperty("answerEvaluationEnabled");
   });
 
+  test("defaults voice off for new and legacy processors and preserves explicit selection", () => {
+    expect(validForm().voiceMessageEnabled).toBe(false);
+    expect(
+      formFromProcessor({ ...storedProcessor(), voiceMessageEnabled: undefined }, [])
+        .voiceMessageEnabled,
+    ).toBe(false);
+    for (const enabled of [true, false]) {
+      const saved = saveForm({ ...validForm(), voiceMessageEnabled: enabled });
+      expect(saved.voiceMessageEnabled).toBe(enabled);
+      expect(saved.answerEvaluationEnabled).toBe(false);
+      expect(formFromProcessor({ ...storedProcessor(), ...saved }, []).voiceMessageEnabled).toBe(
+        enabled,
+      );
+    }
+  });
+
+  test("does not silently save voice selection on unsupported hosts", () => {
+    const form = validForm();
+    const input = {
+      form,
+      ...validateProcessorForm(form, "existing"),
+      cwd: form.cwd,
+      projectId: null,
+      supportsVoiceMessageToggle: false,
+    };
+    expect(() =>
+      buildProcessorInput({ ...input, form: { ...form, voiceMessageEnabled: true } }),
+    ).toThrow("更新宿主");
+    expect(buildProcessorInput(input)).not.toHaveProperty("voiceMessageEnabled");
+  });
+
   test.each(["Allow", "Deny"] as const)(
     "renames and reopens oversized legacy audience%s without persisting an oversized tree",
     (side) => {

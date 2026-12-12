@@ -54,6 +54,7 @@ export interface LarkSubstituteModeFormState extends LarkRuleFormTrees {
   disclosureEnabled: boolean;
   replyMode: "thread" | "direct";
   answerEvaluationEnabled: boolean;
+  voiceMessageEnabled: boolean;
   disclosurePrompt: string;
   customPrompt: string;
   includeCurrentMessage: boolean;
@@ -155,6 +156,7 @@ function createDefaultFormState(
     disclosureEnabled: true,
     replyMode: "thread",
     answerEvaluationEnabled: false,
+    voiceMessageEnabled: false,
     disclosurePrompt: "【机器人代答】",
     customPrompt: DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
     includeCurrentMessage: true,
@@ -209,6 +211,7 @@ function createModeBehaviorFields(
   | "disclosureEnabled"
   | "replyMode"
   | "answerEvaluationEnabled"
+  | "voiceMessageEnabled"
   | "disclosurePrompt"
   | "customPrompt"
   | "includeCurrentMessage"
@@ -244,6 +247,7 @@ function createModeBehaviorFields(
     disclosureEnabled: mode.disclosure.enabled,
     replyMode: mode.replyMode ?? "thread",
     answerEvaluationEnabled: mode.answerEvaluationEnabled === true,
+    voiceMessageEnabled: mode.voiceMessageEnabled === true,
     disclosurePrompt: mode.disclosure.prompt,
     customPrompt: mode.customPrompt,
     includeCurrentMessage: mode.includeCurrentMessage ?? true,
@@ -407,9 +411,12 @@ export function buildSubstituteModeInput(input: {
   supportsRuleTrees?: boolean;
   supportsReplyMode?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
+  supportsVoiceMessageToggle?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { form, selectedBot, mode } = input;
   validateRequiredFields(form, selectedBot);
+  if (input.supportsVoiceMessageToggle === false && form.voiceMessageEnabled)
+    throw new Error("请更新宿主后再启用自动语音消息");
   if (input.supportsTaskAnswerEvaluations === false && form.answerEvaluationEnabled) {
     throw new Error("请更新宿主后再启用回答评价卡片");
   }
@@ -454,6 +461,9 @@ export function buildSubstituteModeInput(input: {
     enabled: form.enabled,
     ...(input.supportsTaskAnswerEvaluations !== false
       ? { answerEvaluationEnabled: form.answerEvaluationEnabled }
+      : {}),
+    ...(input.supportsVoiceMessageToggle !== false
+      ? { voiceMessageEnabled: form.voiceMessageEnabled }
       : {}),
     taskListScope: form.taskListScope,
     botId: form.botId as string,

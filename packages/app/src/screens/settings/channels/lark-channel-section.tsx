@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { LarkBotAnswerEvaluationToggle } from "./lark-bot-answer-evaluation-toggle";
+import { LarkVoiceMessageField } from "./lark-voice-message-field";
 import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
 import {
   autoArchiveDraftError,
@@ -355,7 +356,9 @@ interface CredentialsCardProps {
   replyMode: "thread" | "direct";
   supportsReplyMode: boolean;
   answerEvaluationEnabled: boolean;
+  voiceMessageEnabled: boolean;
   supportsBotAnswerEvaluations: boolean;
+  supportsVoiceMessageToggle: boolean;
   targetValue: string | null;
   botRetention: AutoArchiveDraft;
   supportsBotRetention: boolean;
@@ -395,6 +398,7 @@ interface CredentialsCardProps {
   onVerificationTokenChange: (value: string) => void;
   onReplyModeChange: (value: "thread" | "direct") => void;
   onAnswerEvaluationEnabledChange: (value: boolean) => void;
+  onVoiceMessageEnabledChange: (value: boolean) => void;
   onTargetChange: (value: string) => void;
   onProviderChange: (value: string) => void;
   onModelChange: (value: string) => void;
@@ -497,7 +501,9 @@ function buildConfigureInput(input: {
   replyMode: "thread" | "direct";
   supportsReplyMode: boolean;
   answerEvaluationEnabled: boolean;
+  voiceMessageEnabled: boolean;
   supportsBotAnswerEvaluations: boolean;
+  supportsVoiceMessageToggle: boolean;
   assistantId: string | null;
   botRetention: AutoArchiveDraft;
   supportsBotRetention: boolean;
@@ -525,6 +531,7 @@ function buildConfigureInput(input: {
     ...(input.supportsBotAnswerEvaluations
       ? { answerEvaluationEnabled: input.answerEvaluationEnabled }
       : {}),
+    ...(input.supportsVoiceMessageToggle ? { voiceMessageEnabled: input.voiceMessageEnabled } : {}),
     ...(input.supportsBotRetention
       ? channelAutoArchiveInput(channelAutoArchiveDraftToForm(input.botRetention), true)
       : {}),
@@ -689,6 +696,7 @@ function buildBotStatuses(status: LarkChannelStatus | null): LarkChannelBotStatu
       domain: status.domain,
       replyMode: status.replyMode,
       answerEvaluationEnabled: status.answerEvaluationEnabled,
+      voiceMessageEnabled: status.voiceMessageEnabled,
       autoArchiveAgent: status.autoArchiveAgent,
       autoDeleteAgent: status.autoDeleteAgent,
       autoArchiveDays: status.autoArchiveDays,
@@ -772,6 +780,11 @@ function SelectedBotUserOAuthCard({ serverId, appId }: { serverId: string; appId
 function CredentialsCard(props: CredentialsCardProps) {
   const selectedBotName = props.status ? getBotDisplayName(props.status) : null;
   const replySettingsDisabled = props.saving || !props.connected;
+  const { onVoiceMessageEnabledChange, voiceMessageEnabled } = props;
+  const toggleVoiceMessage = useCallback(
+    () => onVoiceMessageEnabledChange(!voiceMessageEnabled),
+    [onVoiceMessageEnabledChange, voiceMessageEnabled],
+  );
   return (
     <SettingsSection title={props.creating ? "新机器人配置" : "机器人配置"}>
       <View style={styles.formCard}>
@@ -832,6 +845,13 @@ function CredentialsCard(props: CredentialsCardProps) {
           supported={props.supportsBotAnswerEvaluations}
           disabled={replySettingsDisabled}
           onChange={props.onAnswerEvaluationEnabledChange}
+        />
+        <LarkVoiceMessageField
+          checked={props.voiceMessageEnabled}
+          onToggle={toggleVoiceMessage}
+          supported={props.supportsVoiceMessageToggle}
+          isSaving={replySettingsDisabled}
+          bot
         />
         {props.supportsBotRetention ? (
           <>
@@ -1384,6 +1404,7 @@ function useLarkBotFormSynchronization(input: {
   setVerificationToken: (value: string) => void;
   setReplyMode: (value: "thread" | "direct") => void;
   setAnswerEvaluationEnabled: (value: boolean) => void;
+  setVoiceMessageEnabled: (value: boolean) => void;
   setBotRetention: (value: AutoArchiveDraft) => void;
   setAssistantId: (value: string | null) => void;
   setTeamId: (value: string | null) => void;
@@ -1408,6 +1429,7 @@ function useLarkBotFormSynchronization(input: {
     setVerificationToken,
     setReplyMode,
     setAnswerEvaluationEnabled,
+    setVoiceMessageEnabled,
     setBotRetention,
     setAssistantId,
     setTeamId,
@@ -1432,6 +1454,7 @@ function useLarkBotFormSynchronization(input: {
       setVerificationToken("");
       setReplyMode("thread");
       setAnswerEvaluationEnabled(false);
+      setVoiceMessageEnabled(false);
       setBotRetention({ enabled: false, days: "1" });
       setAssistantId(null);
       setTeamId(null);
@@ -1454,6 +1477,7 @@ function useLarkBotFormSynchronization(input: {
     setVerificationToken("");
     setReplyMode(selectedBotStatus.replyMode ?? "thread");
     setAnswerEvaluationEnabled(selectedBotStatus.answerEvaluationEnabled === true);
+    setVoiceMessageEnabled(selectedBotStatus.voiceMessageEnabled === true);
     setBotRetention({
       enabled:
         selectedBotStatus.autoArchiveAgent === true || selectedBotStatus.autoDeleteAgent === true,
@@ -1489,6 +1513,7 @@ function useLarkBotFormSynchronization(input: {
     selectedBotStatus,
     setReplyMode,
     setAnswerEvaluationEnabled,
+    setVoiceMessageEnabled,
     setBotRetention,
     setAppId,
     setAppSecret,
@@ -1542,7 +1567,9 @@ function LarkChannelLoadedContent({
   const [replyMode, setReplyMode] = useState<"thread" | "direct">("thread");
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const [answerEvaluationEnabled, setAnswerEvaluationEnabled] = useState(false);
+  const [voiceMessageEnabled, setVoiceMessageEnabled] = useState(false);
   const supportsBotAnswerEvaluations = useHostFeature(serverId, "larkBotAnswerEvaluations");
+  const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
   const [botRetention, setBotRetention] = useState<AutoArchiveDraft>({ enabled: false, days: "1" });
   const supportsBotRetention = useHostFeature(serverId, "larkBotRetention");
   const supportsBotDelete = useHostFeature(serverId, "projectAutoDelete");
@@ -1631,6 +1658,7 @@ function LarkChannelLoadedContent({
     setVerificationToken,
     setReplyMode,
     setAnswerEvaluationEnabled,
+    setVoiceMessageEnabled,
     setBotRetention,
     setAssistantId,
     setTeamId,
@@ -1691,6 +1719,7 @@ function LarkChannelLoadedContent({
     setVerificationToken("");
     setReplyMode("thread");
     setAnswerEvaluationEnabled(false);
+    setVoiceMessageEnabled(false);
     setBotRetention({ enabled: false, days: "1" });
     setAssistantId(null);
     setTeamId(null);
@@ -1934,7 +1963,9 @@ function LarkChannelLoadedContent({
           replyMode,
           supportsReplyMode,
           answerEvaluationEnabled,
+          voiceMessageEnabled,
           supportsBotAnswerEvaluations,
+          supportsVoiceMessageToggle,
           botRetention,
           supportsBotRetention,
           assistantId,
@@ -1981,6 +2012,7 @@ function LarkChannelLoadedContent({
     replyMode,
     supportsReplyMode,
     answerEvaluationEnabled,
+    voiceMessageEnabled,
     appId,
     appSecret,
     assistantId,
@@ -2005,6 +2037,7 @@ function LarkChannelLoadedContent({
     setHasHydratedWorkspaces,
     supportsDirectorylessProjects,
     supportsBotAnswerEvaluations,
+    supportsVoiceMessageToggle,
     teamId,
     upsertProject,
     verificationToken,
@@ -2085,7 +2118,9 @@ function LarkChannelLoadedContent({
       supportsReplyMode={supportsReplyMode}
       onReplyModeChange={setReplyMode}
       answerEvaluationEnabled={answerEvaluationEnabled}
+      voiceMessageEnabled={voiceMessageEnabled}
       supportsBotAnswerEvaluations={supportsBotAnswerEvaluations}
+      supportsVoiceMessageToggle={supportsVoiceMessageToggle}
       botRetention={botRetention}
       supportsBotRetention={supportsBotRetention}
       supportsBotDelete={supportsBotDelete}
@@ -2124,6 +2159,7 @@ function LarkChannelLoadedContent({
       onEncryptKeyChange={setEncryptKey}
       onVerificationTokenChange={setVerificationToken}
       onAnswerEvaluationEnabledChange={setAnswerEvaluationEnabled}
+      onVoiceMessageEnabledChange={setVoiceMessageEnabled}
       onTargetChange={handleTargetChange}
       onProviderChange={handleProviderChange}
       onModelChange={handleModelChange}

@@ -102,6 +102,39 @@ describe("substitute dialogue limits and editable prompts", () => {
     ).not.toHaveProperty("answerEvaluationEnabled");
   });
 
+  test("defaults voice off for new and legacy modes and preserves explicit selection", () => {
+    expect(validForm().voiceMessageEnabled).toBe(false);
+    expect(
+      createSubstituteModeFormState({ ...storedMode(), voiceMessageEnabled: undefined }, [])
+        .voiceMessageEnabled,
+    ).toBe(false);
+    for (const enabled of [true, false]) {
+      const saved = saveForm({ ...validForm(), voiceMessageEnabled: enabled });
+      expect(saved.voiceMessageEnabled).toBe(enabled);
+      expect(saved.answerEvaluationEnabled).toBe(false);
+      expect(
+        createSubstituteModeFormState({ ...storedMode(), ...saved }, []).voiceMessageEnabled,
+      ).toBe(enabled);
+    }
+  });
+
+  test("does not silently save voice selection on unsupported hosts", () => {
+    expect(() =>
+      buildSubstituteModeInput({
+        form: { ...validForm(), voiceMessageEnabled: true },
+        selectedBot: testBot,
+        supportsVoiceMessageToggle: false,
+      }),
+    ).toThrow("更新宿主");
+    expect(
+      buildSubstituteModeInput({
+        form: validForm(),
+        selectedBot: testBot,
+        supportsVoiceMessageToggle: false,
+      }),
+    ).not.toHaveProperty("voiceMessageEnabled");
+  });
+
   test.each(["Allow", "Deny"] as const)(
     "renames and reopens oversized legacy audience%s without persisting an oversized tree",
     (side) => {

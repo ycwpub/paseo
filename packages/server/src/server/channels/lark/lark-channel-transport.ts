@@ -483,6 +483,7 @@ export class LarkChannelTransport {
     sourceMessageId?: string,
     destination?: { chatId: string; replyMessageId: string },
     answerEvaluationEnabled = true,
+    voiceMessageEnabled?: boolean,
   ): Promise<{ messageId: string | null; threadId: string | null } | null | undefined> {
     const reply = this.invocations.get(agentId);
     if (reply?.stagedEvents) return null;
@@ -504,7 +505,13 @@ export class LarkChannelTransport {
       return null;
     if (!this.options.adapter.sendMessage) return undefined;
     try {
-      return await this.deliverFinal(reply, text, config, answerEvaluationEnabled);
+      return await this.deliverFinal(
+        reply,
+        text,
+        config,
+        answerEvaluationEnabled,
+        voiceMessageEnabled === true,
+      );
     } catch {
       this.options.logger.warn(
         { agentId },
@@ -519,6 +526,7 @@ export class LarkChannelTransport {
     text: string,
     config: StoredLarkChannelConfig,
     answerEvaluationEnabled: boolean,
+    voiceMessageEnabled: boolean,
   ): Promise<{ messageId: string | null; threadId: string | null } | null> {
     if (reply.stream && Buffer.byteLength(text) <= 28_000) {
       let stream: LarkCardStream;
@@ -541,7 +549,7 @@ export class LarkChannelTransport {
         text,
         answerEvaluationEnabled,
       );
-      await this.publishVoiceSummary(reply, text, config);
+      if (voiceMessageEnabled) await this.publishVoiceSummary(reply, text, config);
       return { messageId: stream.messageId, threadId: stream.threadId };
     }
     if (reply.stream) await this.revokeReplyStream(reply, config);
@@ -569,7 +577,7 @@ export class LarkChannelTransport {
         text,
         answerEvaluationEnabled,
       );
-      await this.publishVoiceSummary(reply, text, config);
+      if (voiceMessageEnabled) await this.publishVoiceSummary(reply, text, config);
     }
     return first ?? null;
   }

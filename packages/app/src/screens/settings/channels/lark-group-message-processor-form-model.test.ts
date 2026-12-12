@@ -50,6 +50,16 @@ function storedProcessor(): LarkGroupMessageProcessor {
 }
 
 describe("group message processor form", () => {
+  test("defaults reply mode to thread and preserves direct through editing", () => {
+    expect(validForm().replyMode).toBe("thread");
+    expect(formFromProcessor({ ...storedProcessor(), replyMode: undefined }, []).replyMode).toBe(
+      "thread",
+    );
+    const saved = saveForm({ ...validForm(), replyMode: "direct" });
+    expect(saved.replyMode).toBe("direct");
+    expect(formFromProcessor({ ...storedProcessor(), ...saved }, []).replyMode).toBe("direct");
+  });
+
   test("defaults evaluation off for new and legacy processors and preserves explicit selection", () => {
     expect(validForm().answerEvaluationEnabled).toBe(false);
     expect(

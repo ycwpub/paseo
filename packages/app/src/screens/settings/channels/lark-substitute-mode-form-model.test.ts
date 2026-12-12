@@ -58,6 +58,18 @@ function storedMode(): LarkSubstituteMode {
 }
 
 describe("substitute dialogue limits and editable prompts", () => {
+  test("defaults reply mode to thread and preserves explicit direct through editing", () => {
+    expect(validForm().replyMode).toBe("thread");
+    expect(
+      createSubstituteModeFormState({ ...storedMode(), replyMode: undefined }, []).replyMode,
+    ).toBe("thread");
+    const saved = saveForm({ ...validForm(), replyMode: "direct" });
+    expect(saved.replyMode).toBe("direct");
+    expect(createSubstituteModeFormState({ ...storedMode(), ...saved }, []).replyMode).toBe(
+      "direct",
+    );
+  });
+
   test("defaults evaluation off for new and legacy modes and preserves explicit selection", () => {
     expect(validForm().answerEvaluationEnabled).toBe(false);
     expect(

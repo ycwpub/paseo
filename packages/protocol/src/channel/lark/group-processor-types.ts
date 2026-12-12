@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LarkReplyModeSchema } from "./reply-mode.js";
 
 import { LarkChannelTargetSchema } from "./types.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
@@ -174,6 +175,8 @@ const LarkGroupMessageProcessorObjectSchema = z.object({
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
   botId: z.string().trim().min(1),
+  // COMPAT(larkReplyMode): optional for hosts and callers before v0.19.2; default thread.
+  replyMode: LarkReplyModeSchema.optional(),
   // Omitted on legacy tasks; runtime enables evaluation cards only for explicit true.
   answerEvaluationEnabled: z.boolean().optional(),
   // COMPAT(larkTaskListScope): added in v0.19.2, remove fallback after 2027-12-09.

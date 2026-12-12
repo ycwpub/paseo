@@ -1,3 +1,4 @@
+import { LarkReplyModeField } from "./lark-reply-mode-field";
 import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -185,6 +186,7 @@ export function LarkGroupMessageProcessorEditor({
   const supportsTeams = useHostFeature(serverId, "teams");
   const supportsMessageRuleInput = useHostFeature(serverId, "larkMessageRuleInput");
   const supportsRuleTrees = useHostFeature(serverId, "larkRuleTrees");
+  const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
@@ -276,6 +278,9 @@ export function LarkGroupMessageProcessorEditor({
   );
   const updateBoolean = useCallback((field: BooleanFormField, value: boolean) => {
     setForm((current) => ({ ...current, [field]: value }));
+  }, []);
+  const updateReplyMode = useCallback((replyMode: ProcessorForm["replyMode"]) => {
+    setForm((current) => ({ ...current, replyMode }));
   }, []);
   const toggleAnswerEvaluation = useCallback(() => {
     setForm((current) => ({
@@ -391,6 +396,7 @@ export function LarkGroupMessageProcessorEditor({
         isEditing: Boolean(processor),
         archiveEdited: archive.dirty,
         supportsRuleTrees,
+        supportsReplyMode,
         supportsTaskAnswerEvaluations,
       });
       if (!archive.supported) delete input.autoArchiveDays;
@@ -428,6 +434,7 @@ export function LarkGroupMessageProcessorEditor({
     supportsDirectorylessProjects,
     supportsMessageRuleInput,
     supportsRuleTrees,
+    supportsReplyMode,
     supportsTaskAnswerEvaluations,
     supportsTaskListScope,
     supportsBash,
@@ -471,6 +478,12 @@ export function LarkGroupMessageProcessorEditor({
           onBashScriptChange={updateBashScript}
         />
         <BashRuleAgentHelp processingType={form.processingType} supported={supportsBashAgent} />
+        <LarkReplyModeField
+          value={form.replyMode}
+          onChange={updateReplyMode}
+          supported={supportsReplyMode}
+          disabled={isSaving}
+        />
         <LarkTaskAnswerEvaluationField
           checked={form.answerEvaluationEnabled}
           onToggle={toggleAnswerEvaluation}

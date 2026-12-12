@@ -52,6 +52,7 @@ export interface LarkSubstituteModeFormState extends LarkRuleFormTrees {
   privateScanLookbackMinutes: string;
   privateScanExcludeRecentMinutes: string;
   disclosureEnabled: boolean;
+  replyMode: "thread" | "direct";
   answerEvaluationEnabled: boolean;
   disclosurePrompt: string;
   customPrompt: string;
@@ -152,6 +153,7 @@ function createDefaultFormState(
       DEFAULT_LARK_SUBSTITUTE_PRIVATE_SCAN_EXCLUDE_RECENT_MINUTES,
     ),
     disclosureEnabled: true,
+    replyMode: "thread",
     answerEvaluationEnabled: false,
     disclosurePrompt: "【机器人代答】",
     customPrompt: DEFAULT_LARK_SUBSTITUTE_CUSTOM_PROMPT,
@@ -205,6 +207,7 @@ function createModeBehaviorFields(
   | "privateScanLookbackMinutes"
   | "privateScanExcludeRecentMinutes"
   | "disclosureEnabled"
+  | "replyMode"
   | "answerEvaluationEnabled"
   | "disclosurePrompt"
   | "customPrompt"
@@ -239,6 +242,7 @@ function createModeBehaviorFields(
     privateScanLookbackMinutes: String(mode.privateScan.lookbackMinutes),
     privateScanExcludeRecentMinutes: String(mode.privateScan.excludeRecentMinutes),
     disclosureEnabled: mode.disclosure.enabled,
+    replyMode: mode.replyMode ?? "thread",
     answerEvaluationEnabled: mode.answerEvaluationEnabled === true,
     disclosurePrompt: mode.disclosure.prompt,
     customPrompt: mode.customPrompt,
@@ -401,6 +405,7 @@ export function buildSubstituteModeInput(input: {
   mode?: LarkSubstituteMode | null;
   archiveEdited?: boolean;
   supportsRuleTrees?: boolean;
+  supportsReplyMode?: boolean;
   supportsTaskAnswerEvaluations?: boolean;
 }): LarkSubstituteModeCreateInput {
   const { form, selectedBot, mode } = input;
@@ -444,6 +449,7 @@ export function buildSubstituteModeInput(input: {
     throw new Error("群聊排除最近时间必须小于扫描范围");
   }
   return {
+    ...(input.supportsReplyMode !== false ? { replyMode: form.replyMode } : {}),
     name: form.name.trim(),
     enabled: form.enabled,
     ...(input.supportsTaskAnswerEvaluations !== false

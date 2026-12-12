@@ -14,8 +14,7 @@ function replyTarget(
   // Main-chat quotes carry rootId too; an independent threadId identifies a thread reply.
   const sourceInTopic =
     topicGroup || Boolean(message.threadId && message.threadId !== message.messageId);
-  const thread =
-    sourceInTopic || mode.replyMode === "thread" || (mode.replyInTopic && !!message.threadId);
+  const thread = sourceInTopic || mode.replyMode === "thread";
   const quote = !thread && mode.replyMode === "quote";
   if (!quote && !thread) return {};
   const rootId = sourceInTopic

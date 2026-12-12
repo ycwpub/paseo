@@ -1,4 +1,6 @@
 import path from "node:path";
+import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
+import { effectiveLarkReplyMode } from "./lark-reply-mode.js";
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import type { AgentManager, AgentManagerEvent } from "../../agent/agent-manager.js";
@@ -21,7 +23,8 @@ import type { LarkVoicePreparation } from "./lark-voice-summary-service.js";
 
 interface InvocationReply {
   context: LarkInvocationContext;
-  replyMessageId: string;
+  replyMessageId?: string;
+  replyMode: LarkReplyMode;
   formatDraft?: (text: string) => string;
   owner: "sender" | "oauth";
   turnId?: string;
@@ -146,6 +149,7 @@ export class LarkChannelTransport {
     owner: InvocationReply["owner"],
     formatDraft?: InvocationReply["formatDraft"],
     deliveryDeferred = false,
+    replyMode?: LarkReplyMode,
   ): boolean {
     const registration = this.stage(
       context,
@@ -155,6 +159,7 @@ export class LarkChannelTransport {
       undefined,
       false,
       deliveryDeferred,
+      replyMode,
     );
     if (!registration) return false;
     void registration.commit({ acceptSameTurn: false });
@@ -170,6 +175,7 @@ export class LarkChannelTransport {
       this.handleAgentEvent(event),
     detachReplay = false,
     deliveryDeferred = false,
+    replyMode?: LarkReplyMode,
   ): LarkTransportRegistration | null {
     if (!context.agentId || this.closed) return null;
     for (const [agentId, entry] of this.invocations) {
@@ -178,9 +184,14 @@ export class LarkChannelTransport {
         if (entry.stream) void entry.stream.then(async (stream) => stream.halt()).catch(() => {});
       }
     }
+    const mode = effectiveLarkReplyMode(
+      replyMode ?? this.options.config(context.receivingBotId)?.replyMode,
+      context,
+    );
     const reply: InvocationReply = {
       context,
-      replyMessageId,
+      replyMode: mode,
+      replyMessageId: mode === "thread" ? replyMessageId : undefined,
       owner,
       formatDraft,
       draft: "",
@@ -486,7 +497,7 @@ export class LarkChannelTransport {
     reply.deliveryDeferred = false;
     if (destination) {
       reply.deliveryChatId = destination.chatId;
-      reply.replyMessageId = destination.replyMessageId;
+      reply.replyMessageId = reply.replyMode === "thread" ? destination.replyMessageId : undefined;
     }
     const config = this.options.config(reply.context.receivingBotId);
     if (!this.isLive(reply) || !config?.enabled || config.appId !== reply.context.receivingAppId)
@@ -543,7 +554,7 @@ export class LarkChannelTransport {
         this.target(reply, `text:${index}`),
         config,
         chunk,
-        first?.messageId ?? reply.replyMessageId,
+        reply.replyMode === "thread" ? (first?.messageId ?? reply.replyMessageId) : undefined,
       );
       first ??= receipt;
       last = receipt;
@@ -680,6 +691,7 @@ export class LarkChannelTransport {
     target: LarkDeliveryTarget,
     text: string,
     replyMessageId: string,
+    replyMode: LarkReplyMode = "thread",
   ): Promise<{ messageId: string | null; threadId: string | null } | null> {
     const config = this.options.config(target.botId);
     const live = () =>
@@ -697,7 +709,7 @@ export class LarkChannelTransport {
         { ...target, deliveryId: `${target.deliveryId}:${version}:${index}` },
         config,
         chunk,
-        first?.messageId ?? replyMessageId,
+        replyMode === "thread" ? (first?.messageId ?? replyMessageId) : undefined,
       );
       first ??= receipt;
     }

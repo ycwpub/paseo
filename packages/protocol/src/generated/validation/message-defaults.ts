@@ -558,7 +558,7 @@ const d60: DefaultsNode = {
     listenChats: { k: "d", v: [] },
     contextMessages: { k: "d", v: 10 },
     sendMode: { k: "d", v: "review" },
-    replyMode: { k: "d", v: "direct" },
+    replyMode: { k: "d", v: "thread" },
     replyInTopic: { k: "d", v: true },
     replySignature: { k: "d", v: "AI 替身自动回复，最终结论请以本人确认为准" },
     customPrompt: d48,

@@ -18,6 +18,23 @@ describe("LarkChannelStore", () => {
     await rm(paseoHome, { recursive: true, force: true });
   });
 
+  test("persists independent reply modes, preserves omitted updates, and defaults legacy bots to topics", async () => {
+    const first = await store.configure({ createNew: true, name: "first" });
+    const second = await store.configure({ createNew: true, name: "second" });
+    expect(store.getStatus().bots.map((bot) => bot.replyMode)).toEqual(["thread", "thread"]);
+    await store.configure({ botId: first.id, replyMode: "direct" });
+    await store.configure({ botId: first.id, name: "renamed" });
+    const reopened = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    expect(reopened.getStatus().bots.find((bot) => bot.id === first.id)?.replyMode).toBe("direct");
+    expect(reopened.getStatus().bots.find((bot) => bot.id === second.id)?.replyMode).toBe("thread");
+    const payload = JSON.parse(await readFile(store.getFilePath(), "utf8"));
+    expect(payload.bots[0].config.replyMode).toBe("direct");
+    delete payload.bots[0].config.replyMode;
+    await writeFile(store.getFilePath(), JSON.stringify(payload));
+    const legacy = await LarkChannelStore.open({ paseoHome, logger: pino({ level: "silent" }) });
+    expect(legacy.getStatus().bots[0]?.replyMode).toBe("thread");
+  });
+
   test("persists independent bot retention settings and defaults legacy bots to one day", async () => {
     const first = await store.configure({ createNew: true, name: "first" });
     const second = await store.configure({ createNew: true, name: "second" });

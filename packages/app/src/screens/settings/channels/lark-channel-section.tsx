@@ -1,3 +1,4 @@
+import { LarkReplyModeField } from "./lark-reply-mode-field";
 import {
   useCallback,
   useEffect,
@@ -351,6 +352,8 @@ interface CredentialsCardProps {
   appSecret: string;
   encryptKey: string;
   verificationToken: string;
+  replyMode: "thread" | "direct";
+  supportsReplyMode: boolean;
   answerEvaluationEnabled: boolean;
   supportsBotAnswerEvaluations: boolean;
   targetValue: string | null;
@@ -390,6 +393,7 @@ interface CredentialsCardProps {
   onAppSecretChange: (value: string) => void;
   onEncryptKeyChange: (value: string) => void;
   onVerificationTokenChange: (value: string) => void;
+  onReplyModeChange: (value: "thread" | "direct") => void;
   onAnswerEvaluationEnabledChange: (value: boolean) => void;
   onTargetChange: (value: string) => void;
   onProviderChange: (value: string) => void;
@@ -490,6 +494,8 @@ function buildConfigureInput(input: {
   appSecret: string;
   encryptKey: string;
   verificationToken: string;
+  replyMode: "thread" | "direct";
+  supportsReplyMode: boolean;
   answerEvaluationEnabled: boolean;
   supportsBotAnswerEvaluations: boolean;
   assistantId: string | null;
@@ -515,6 +521,7 @@ function buildConfigureInput(input: {
     name: input.botName,
     ...secrets,
     domain: input.status?.domain ?? "feishu",
+    ...(input.supportsReplyMode ? { replyMode: input.replyMode } : {}),
     ...(input.supportsBotAnswerEvaluations
       ? { answerEvaluationEnabled: input.answerEvaluationEnabled }
       : {}),
@@ -680,6 +687,7 @@ function buildBotStatuses(status: LarkChannelStatus | null): LarkChannelBotStatu
       hasEncryptKey: status.hasEncryptKey,
       hasVerificationToken: status.hasVerificationToken,
       domain: status.domain,
+      replyMode: status.replyMode,
       answerEvaluationEnabled: status.answerEvaluationEnabled,
       autoArchiveAgent: status.autoArchiveAgent,
       autoDeleteAgent: status.autoDeleteAgent,
@@ -763,6 +771,7 @@ function SelectedBotUserOAuthCard({ serverId, appId }: { serverId: string; appId
 
 function CredentialsCard(props: CredentialsCardProps) {
   const selectedBotName = props.status ? getBotDisplayName(props.status) : null;
+  const replySettingsDisabled = props.saving || !props.connected;
   return (
     <SettingsSection title={props.creating ? "新机器人配置" : "机器人配置"}>
       <View style={styles.formCard}>
@@ -812,10 +821,16 @@ function CredentialsCard(props: CredentialsCardProps) {
           {props.showOptional ? "隐藏可选设置" : "显示可选设置"}
         </Button>
         {props.showOptional ? <OptionalCredentialFields {...props} /> : null}
+        <LarkReplyModeField
+          value={props.replyMode}
+          onChange={props.onReplyModeChange}
+          supported={props.supportsReplyMode}
+          disabled={replySettingsDisabled}
+        />
         <LarkBotAnswerEvaluationToggle
           enabled={props.answerEvaluationEnabled}
           supported={props.supportsBotAnswerEvaluations}
-          disabled={props.saving || !props.connected}
+          disabled={replySettingsDisabled}
           onChange={props.onAnswerEvaluationEnabledChange}
         />
         {props.supportsBotRetention ? (
@@ -1367,6 +1382,7 @@ function useLarkBotFormSynchronization(input: {
   setAppSecret: (value: string) => void;
   setEncryptKey: (value: string) => void;
   setVerificationToken: (value: string) => void;
+  setReplyMode: (value: "thread" | "direct") => void;
   setAnswerEvaluationEnabled: (value: boolean) => void;
   setBotRetention: (value: AutoArchiveDraft) => void;
   setAssistantId: (value: string | null) => void;
@@ -1390,6 +1406,7 @@ function useLarkBotFormSynchronization(input: {
     setAppSecret,
     setEncryptKey,
     setVerificationToken,
+    setReplyMode,
     setAnswerEvaluationEnabled,
     setBotRetention,
     setAssistantId,
@@ -1413,6 +1430,7 @@ function useLarkBotFormSynchronization(input: {
       setAppSecret("");
       setEncryptKey("");
       setVerificationToken("");
+      setReplyMode("thread");
       setAnswerEvaluationEnabled(false);
       setBotRetention({ enabled: false, days: "1" });
       setAssistantId(null);
@@ -1434,6 +1452,7 @@ function useLarkBotFormSynchronization(input: {
     setAppSecret("");
     setEncryptKey("");
     setVerificationToken("");
+    setReplyMode(selectedBotStatus.replyMode ?? "thread");
     setAnswerEvaluationEnabled(selectedBotStatus.answerEvaluationEnabled === true);
     setBotRetention({
       enabled:
@@ -1468,6 +1487,7 @@ function useLarkBotFormSynchronization(input: {
     incrementFormRevision,
     incrementNewProjectNameRevision,
     selectedBotStatus,
+    setReplyMode,
     setAnswerEvaluationEnabled,
     setBotRetention,
     setAppId,
@@ -1519,6 +1539,8 @@ function LarkChannelLoadedContent({
   const [appSecret, setAppSecret] = useState("");
   const [encryptKey, setEncryptKey] = useState("");
   const [verificationToken, setVerificationToken] = useState("");
+  const [replyMode, setReplyMode] = useState<"thread" | "direct">("thread");
+  const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const [answerEvaluationEnabled, setAnswerEvaluationEnabled] = useState(false);
   const supportsBotAnswerEvaluations = useHostFeature(serverId, "larkBotAnswerEvaluations");
   const [botRetention, setBotRetention] = useState<AutoArchiveDraft>({ enabled: false, days: "1" });
@@ -1607,6 +1629,7 @@ function LarkChannelLoadedContent({
     setAppSecret,
     setEncryptKey,
     setVerificationToken,
+    setReplyMode,
     setAnswerEvaluationEnabled,
     setBotRetention,
     setAssistantId,
@@ -1666,6 +1689,7 @@ function LarkChannelLoadedContent({
     setAppSecret("");
     setEncryptKey("");
     setVerificationToken("");
+    setReplyMode("thread");
     setAnswerEvaluationEnabled(false);
     setBotRetention({ enabled: false, days: "1" });
     setAssistantId(null);
@@ -1907,6 +1931,8 @@ function LarkChannelLoadedContent({
           appSecret,
           encryptKey,
           verificationToken,
+          replyMode,
+          supportsReplyMode,
           answerEvaluationEnabled,
           supportsBotAnswerEvaluations,
           botRetention,
@@ -1952,6 +1978,8 @@ function LarkChannelLoadedContent({
     botRetention,
     supportsBotRetention,
     supportsBotDelete,
+    replyMode,
+    supportsReplyMode,
     answerEvaluationEnabled,
     appId,
     appSecret,
@@ -2053,6 +2081,9 @@ function LarkChannelLoadedContent({
       appSecret={appSecret}
       encryptKey={encryptKey}
       verificationToken={verificationToken}
+      replyMode={replyMode}
+      supportsReplyMode={supportsReplyMode}
+      onReplyModeChange={setReplyMode}
       answerEvaluationEnabled={answerEvaluationEnabled}
       supportsBotAnswerEvaluations={supportsBotAnswerEvaluations}
       botRetention={botRetention}

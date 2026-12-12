@@ -124,6 +124,7 @@ describe("sendLarkSubstituteAgentReply", () => {
       botId: "bot-1",
       config: bot().config,
       replyMessageId: "om-forwarded",
+      replyMode: "thread",
       text: "【代答】这是优化后的答复",
       mentionOpenId: "ou-peer",
     });
@@ -137,6 +138,24 @@ describe("sendLarkSubstituteAgentReply", () => {
       threadId: "omt-topic",
       messageId: "om-optimized",
     });
+  });
+
+  it.each([
+    { preferred: "direct", threadId: "", expected: "direct" },
+    { preferred: "thread", threadId: "", expected: "thread" },
+    { preferred: "direct", threadId: "omt-topic", expected: "thread" },
+  ] as const)("preserves optimized reply routing: $preferred / $threadId", async (scenario) => {
+    const boundBot = bot();
+    boundBot.config.replyMode = "direct";
+    boundBot.conversations[0]!.threadId = scenario.threadId;
+    const deps = dependencies({
+      getMode: () => ({ ...mode(), replyMode: scenario.preferred }),
+      getBots: () => [boundBot],
+    });
+    await sendLarkSubstituteAgentReply(deps, { agentId: "agent-1", text: "优化后的回答" });
+    expect(deps.send).toHaveBeenCalledWith(
+      expect.objectContaining({ replyMode: scenario.expected }),
+    );
   });
 
   it("removes internal Lark routing directives before sending", async () => {

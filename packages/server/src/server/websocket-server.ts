@@ -3153,6 +3153,7 @@ export class VoiceAssistantWebSocketServer {
         larkRuleTrees: true,
         larkTaskAnswerEvaluations: true,
         larkBotAnswerEvaluations: true,
+        larkReplyMode: true,
         larkBotRetention: true,
         larkPromptSettings: true,
         // COMPAT(larkSubstituteTasks): added in v0.7.0, remove gate after 2027-09-07.

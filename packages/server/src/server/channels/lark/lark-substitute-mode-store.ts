@@ -15,16 +15,20 @@ import {
 } from "@getpaseo/protocol/messages";
 import { ensurePrivateFileAsync, writePrivateFileAtomic } from "../../private-files.js";
 import type { StoredLarkChannelBot } from "./lark-channel-store.js";
+import type { LarkUserMode } from "@getpaseo/protocol/channel/lark/user-identity";
+import type { LarkRuleTree } from "@getpaseo/protocol/channel/lark/rule-tree";
 
 const LARK_SUBSTITUTE_MODE_STORE_VERSION = 4;
 const LarkSubstituteModeStorePayloadSchema = z.object({
   version: z.literal(LARK_SUBSTITUTE_MODE_STORE_VERSION),
   migratedLegacyBotIds: z.array(z.string()),
+  migratedPersonalModeIds: z.array(z.string()).default([]),
   modes: z.array(LarkSubstituteModeSchema),
 });
 const StoredLarkSubstituteModePayloadSchema = z.object({
   version: z.number().int(),
   migratedLegacyBotIds: z.array(z.string()).default([]),
+  migratedPersonalModeIds: z.array(z.string()).default([]),
   modes: z.array(z.unknown()).default([]),
 });
 
@@ -77,6 +81,12 @@ function legacyModeName(bot: StoredLarkChannelBot): string {
   return `${botName} 的替身模式`;
 }
 
+function personalScopeType(scope: LarkUserMode["listenScope"]): "private" | "all_groups" | "all" {
+  if (scope === "private") return "private";
+  if (scope === "group") return "all_groups";
+  return "all";
+}
+
 export class LarkSubstituteModeStore {
   async initialize(): Promise<void> {
     return await this.operations.run(async () => {
@@ -96,6 +106,7 @@ export class LarkSubstituteModeStore {
   private payload: LarkSubstituteModeStorePayload = {
     version: LARK_SUBSTITUTE_MODE_STORE_VERSION,
     migratedLegacyBotIds: [],
+    migratedPersonalModeIds: [],
     modes: [],
   };
 
@@ -119,6 +130,72 @@ export class LarkSubstituteModeStore {
     this.ensureLoaded();
     const mode = this.payload.modes.find((entry) => entry.id === id);
     return mode ? cloneMode(mode) : null;
+  }
+
+  isPersonalModeMigrated(id: string): boolean {
+    return this.payload.migratedPersonalModeIds.includes(id);
+  }
+
+  async migratePersonalModes(legacyModes: readonly LarkUserMode[]): Promise<void> {
+    await this.operations.run(async () => {
+      this.ensureLoaded();
+      const migrated = new Set(this.payload.migratedPersonalModeIds);
+      const modes = [...this.payload.modes];
+      for (const legacy of legacyModes) {
+        if (migrated.has(legacy.id)) continue;
+        if (!modes.some((mode) => mode.id === legacy.id)) {
+          const identity = { type: "user" as const, accountId: legacy.accountId };
+          const scope: LarkRuleTree = {
+            id: "personal-scope",
+            type: "leaf",
+            scope: "conversation",
+            rule: {
+              id: "personal-scope",
+              type: personalScopeType(legacy.listenScope),
+            },
+          };
+          const audienceAllowTree: LarkRuleTree = legacy.audienceAllowTree
+            ? {
+                id: "personal-scope-and-rules",
+                type: "and",
+                children: [scope, legacy.audienceAllowTree],
+              }
+            : scope;
+          modes.push(
+            LarkSubstituteModeSchema.parse({
+              ...legacy,
+              botId: "",
+              readIdentity: identity,
+              replyIdentity: identity,
+              audienceAllowTree,
+              identityBindings: [
+                {
+                  identity,
+                  audienceAllowTree,
+                  audienceDenyTree: legacy.audienceDenyTree,
+                  messageAllowTree: legacy.messageAllowTree,
+                  messageDenyTree: legacy.messageDenyTree,
+                  listenChats: legacy.listenChats,
+                },
+              ],
+              disclosure: {
+                enabled: !!legacy.replySignature.trim(),
+                prompt: legacy.replySignature,
+              },
+              delaySeconds: 0,
+              messageContext: {
+                privatePreviousMessageCount: legacy.contextMessages,
+                groupPreviousMessageCount: legacy.contextMessages,
+                groupFollowingMessageCount: 0,
+              },
+            }),
+          );
+        }
+        migrated.add(legacy.id);
+      }
+      if (migrated.size !== this.payload.migratedPersonalModeIds.length)
+        await this.persist({ ...this.payload, modes, migratedPersonalModeIds: [...migrated] });
+    });
   }
 
   async create(input: LarkSubstituteModeCreateInput, now: string): Promise<LarkSubstituteMode> {
@@ -226,6 +303,7 @@ export class LarkSubstituteModeStore {
         await this.persist({
           version: LARK_SUBSTITUTE_MODE_STORE_VERSION,
           migratedLegacyBotIds: [...migrated],
+          migratedPersonalModeIds: this.payload.migratedPersonalModeIds,
           modes,
         });
       }
@@ -248,6 +326,7 @@ export class LarkSubstituteModeStore {
       const migrated = LarkSubstituteModeStorePayloadSchema.parse({
         version: LARK_SUBSTITUTE_MODE_STORE_VERSION,
         migratedLegacyBotIds: stored.migratedLegacyBotIds,
+        migratedPersonalModeIds: stored.migratedPersonalModeIds,
         modes: stored.modes.map((mode) => migrateStoredMode(mode, stored.version)),
       });
       this.payload = migrated;

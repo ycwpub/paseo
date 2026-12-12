@@ -30,7 +30,12 @@ export function isLarkSubstituteModeActive(mode: LarkSubstituteMode, now: Date):
   return isLarkMessageActiveTime(mode.activeTimeRanges, now);
 }
 
-function modeIsTriggered(authorizedUserOpenId: string, event: NormalizedLarkMessageEvent): boolean {
+function modeIsTriggered(
+  authorizedUserOpenId: string,
+  event: NormalizedLarkMessageEvent,
+  requireMention?: boolean,
+): boolean {
+  if (requireMention === false) return true;
   const isGroup = event.chatType?.toLowerCase() !== "p2p";
   const senderType = event.senderType?.trim().toLocaleLowerCase();
   const isBot = senderType === "app" || senderType === "bot";
@@ -65,6 +70,7 @@ export async function matchLarkSubstituteMode(input: {
   event: NormalizedLarkMessageEvent;
   directory: LarkDirectory | null;
   authorizedUser: MatchedLarkSubstituteMode["substituteUser"] | null;
+  requireMention?: boolean;
   now?: Date;
   python?: LarkPythonPredicate;
   conversationContext?: LarkConversationRuleContext;
@@ -72,7 +78,7 @@ export async function matchLarkSubstituteMode(input: {
 }): Promise<MatchedLarkSubstituteMode | null> {
   if (!input.authorizedUser?.openId) return null;
   const now = input.now ?? new Date();
-  const triggered = modeIsTriggered(input.authorizedUser.openId, input.event);
+  const triggered = modeIsTriggered(input.authorizedUser.openId, input.event, input.requireMention);
   const python = input.python ?? evaluateLarkPythonPredicate;
   for (const mode of input.modes) {
     if (!eligibleMode(mode, input.botId)) continue;

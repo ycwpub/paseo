@@ -193,6 +193,13 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     lookbackMinutes: z.number().int().min(1).max(10080),
     excludeRecentMinutes: z.number().int().min(0).max(10079),
   }),
+  z.object({
+    op: z.literal("task_review"),
+    kind: z.enum(["substitute", "group"]),
+    taskId: z.string(),
+    decision: z.enum(["send", "discard"]),
+    body: z.string().trim().min(1).max(64000).optional(),
+  }),
 ]);
 export type LarkUserIdentityAction = z.infer<typeof LarkUserIdentityActionSchema>;
 export const LarkUserIdentityRequestSchema = z.object({

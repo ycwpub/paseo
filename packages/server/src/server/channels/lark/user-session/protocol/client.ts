@@ -22,6 +22,7 @@ import {
   decodePutMessageResponse,
   decodePutReactionResponse,
   decodePutTransmitMessageResponse,
+  decodeThreadsResponse,
   decodeUploadFilePartResponse,
   encodeAckPacket,
   encodeCompleteFileUploadRequest,
@@ -34,6 +35,7 @@ import {
   encodePullMessagesByIdsRequest,
   encodePullMessagesByPositionsRequest,
   encodePullSidsRequest,
+  encodePullThreadsByIdsRequest,
   encodePutFileMessageRequest,
   encodePutImageMessageRequest,
   encodePutMessageRequest,
@@ -155,6 +157,8 @@ export interface LarkProtocolClientLike {
     },
   ): Promise<number>;
   history?(chatId: string, beforePosition: number, limit: number): Promise<LarkIncomingMessage[]>;
+  /** Read main messages and topic replies without invoking the live observer. */
+  recentHistory?(chatId: string, sinceMs: number): Promise<LarkIncomingMessage[]>;
   threadHistory?(
     chatId: string,
     threadId: string,
@@ -697,7 +701,32 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     limit: number,
   ): Promise<LarkIncomingMessage[]> {
     if (!chatId || !threadId || beforePosition < 0) return [];
-    const messages = await this.threadBackfill.history(chatId, threadId, beforePosition, limit);
+    let cursor = beforePosition;
+    // The initial request must resolve this topic's message cursor, not the
+    // group's unrelated topic-index position or an overflowing int32 sentinel.
+    if (cursor === Number.MAX_SAFE_INTEGER) {
+      const payload = await this.gatewayRequest(8111, encodePullThreadsByIdsRequest([threadId]));
+      const thread = decodeThreadsResponse(payload).find((entry) => entry.id === threadId);
+      if (
+        !thread ||
+        (thread.channelId && thread.channelId !== chatId) ||
+        thread.lastMessagePosition === undefined
+      )
+        throw new LarkProtocolError("LARK_THREAD_INCOMPLETE", "话题详情未读取成功，请重试。");
+      cursor = Number(thread.lastMessagePosition);
+    }
+    const messages = await this.threadBackfill.history(chatId, threadId, cursor, limit);
+    await this.cardBackfill.enrich(messages);
+    return messages;
+  }
+
+  async recentHistory(chatId: string, sinceMs: number): Promise<LarkIncomingMessage[]> {
+    const chat = (await this.lookup([chatId], [])).chats.get(chatId);
+    if (!chat) throw new LarkProtocolError("LARK_CHAT_INCOMPLETE", "会话详情未读取成功，请重试。");
+    const messages =
+      chat.type === 1
+        ? await this.collectMainMessages(chat, sinceMs)
+        : await this.threadBackfill.collect(chat, sinceMs);
     await this.cardBackfill.enrich(messages);
     return messages;
   }

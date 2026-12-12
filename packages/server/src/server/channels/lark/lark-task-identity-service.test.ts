@@ -1,0 +1,805 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import pino from "pino";
+import { expect, it, vi } from "vitest";
+import { LarkSubstituteModeSchema } from "@getpaseo/protocol/messages";
+import { LarkChannelService } from "./lark-channel-service.js";
+import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
+import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
+import { LarkGroupMessageProcessorSchema } from "@getpaseo/protocol/messages";
+
+interface IdentityServiceHarness {
+  scanPersonalSubstitute(modeId: string): Promise<void>;
+  syncPersonalSubstitutePolling(): void;
+  executeIdentitySubstitute(...args: unknown[]): Promise<void>;
+  deliverIdentityTask(kind: string, taskId: string, body: string): Promise<void>;
+  observePersonalTaskMessage(input: unknown): Promise<boolean>;
+  substituteTaskStore: LarkSubstituteTaskStore;
+  normalizeTaskIdentityConfig(config: unknown): unknown;
+  syncBotSubstitutePolling(): void;
+}
+
+it("allows bot evaluation for mapped personal reads but explicitly rejects personal evaluation", () => {
+  const user = { type: "user" as const, accountId: "account" },
+    bot = { type: "bot" as const, botId: "bot" };
+  const service: IdentityServiceHarness = Object.assign(
+    Object.create(LarkChannelService.prototype),
+    {
+      store: { getBot: () => ({ config: { appId: "app", appSecret: "secret" } }) },
+      userIdentity: { store: { account: () => ({ state: "connected" }), credentials: () => ({}) } },
+    },
+  );
+  const input = {
+    botId: "bot",
+    readIdentity: user,
+    replyIdentity: bot,
+    replyMode: "quote",
+    sendMode: "review",
+    answerEvaluationEnabled: true,
+    replyChatBindings: [{ sourceChatId: "123", destinationChatId: "oc_destination" }],
+  };
+  expect(service.normalizeTaskIdentityConfig(input)).toMatchObject({
+    replyIdentity: bot,
+    answerEvaluationEnabled: true,
+  });
+  expect(() => service.normalizeTaskIdentityConfig({ ...input, replyIdentity: user })).toThrow(
+    "个人回复身份不支持",
+  );
+});
+
+it("keeps explicitly selected bot modes on bot pollers and never submits personal modes", () => {
+  const now = new Date().toISOString();
+  const base = LarkSubstituteModeSchema.parse({
+    id: "bot-mode",
+    name: "mode",
+    enabled: true,
+    botId: "bot",
+    readIdentity: { type: "bot", botId: "bot" },
+    disclosure: {},
+    target: { kind: "workspace", provider: "claude", cwd: os.tmpdir(), workspaceId: null },
+    createdAt: now,
+    updatedAt: now,
+  });
+  const pollers = [vi.fn(), vi.fn(), vi.fn()];
+  const service: IdentityServiceHarness = Object.assign(
+    Object.create(LarkChannelService.prototype),
+    {
+      substituteModeStore: {
+        list: () => [
+          base,
+          { ...base, id: "user-mode", readIdentity: { type: "user", accountId: "account" } },
+        ],
+      },
+      substitutePrivatePoller: { sync: pollers[0] },
+      substituteGroupPoller: { sync: pollers[1] },
+      substituteUserMentionPoller: { sync: pollers[2] },
+    },
+  );
+  service.syncBotSubstitutePolling();
+  expect(pollers.map((poller) => poller.mock.calls)).toEqual([[[[base]]], [[[base]]], [[[base]]]]);
+});
+
+it.each(["substitute", "group"] as const)(
+  "resolves %s reply routing only once and rechecks disable during a deferred lookup",
+  async (kind) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "identity-lookup-guard-"));
+    try {
+      const now = new Date().toISOString(),
+        user = { type: "user" as const, accountId: "account" };
+      const common = {
+        id: "config",
+        name: "config",
+        enabled: true,
+        botId: "",
+        readIdentity: user,
+        disclosure: {},
+        target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+        createdAt: now,
+        updatedAt: now,
+      };
+      const config =
+        kind === "substitute"
+          ? LarkSubstituteModeSchema.parse(common)
+          : LarkGroupMessageProcessorSchema.parse(common);
+      const substitutes = await LarkSubstituteTaskStore.open(home),
+        groups = await LarkGroupMessageProcessorTaskStore.open(home);
+      const identity = {
+        read: user,
+        reply: user,
+        readAccountVersion: 1,
+        replyAccountVersion: 1,
+        readUserId: "1",
+        replyUserId: "1",
+        readRegion: "feishu" as const,
+        replyRegion: "feishu" as const,
+        configUpdatedAt: now,
+      };
+      const source = {
+        botId: "",
+        chatId: "123",
+        chatName: null,
+        messageId: "456",
+        senderOpenId: "2",
+        senderName: null,
+        content: "question",
+        scheduledAt: null,
+        identity,
+      };
+      const task =
+        kind === "substitute"
+          ? await substitutes.enqueue(
+              {
+                ...source,
+                modeId: "config",
+                modeName: "config",
+                source: "group_listener",
+                configurationSnapshot: LarkSubstituteModeSchema.parse(common),
+              },
+              now,
+            )
+          : await groups.enqueue(
+              {
+                ...source,
+                processorId: "config",
+                processorName: "config",
+                source: "listener",
+                configurationSnapshot: LarkGroupMessageProcessorSchema.parse(common),
+              },
+              now,
+            );
+      let release!: () => void;
+      const deferred = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const lookup = vi.fn(async () => {
+        await deferred;
+        return { chats: new Map(), chatters: new Map() };
+      });
+      const sendText = vi.fn().mockResolvedValue({ messageId: "789" });
+      let enabled = true;
+      const service: IdentityServiceHarness = Object.assign(
+        Object.create(LarkChannelService.prototype),
+        {
+          substituteTaskStore: substitutes,
+          groupMessageProcessorTaskStore: groups,
+          substituteModeStore: { get: () => ({ ...config, enabled }) },
+          groupMessageProcessorStore: { get: () => ({ ...config, enabled }) },
+          voiceStopped: false,
+          userIdentity: {
+            runtime: {
+              requireConnection: () => ({
+                account: { version: 1, userId: "1", region: "feishu" },
+                client: { lookup, sendText },
+              }),
+            },
+          },
+        },
+      );
+      const first = service.deliverIdentityTask(kind, task.id, "answer");
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(1));
+      enabled = false;
+      release();
+      await expect(first).rejects.toThrow("停用");
+      expect(sendText).not.toHaveBeenCalled();
+      enabled = true;
+      const store = kind === "substitute" ? substitutes : groups;
+      await store.updateIdentityDelivery(task.id, {
+        ...store.get(task.id)!.identityDelivery!,
+        status: "review",
+      });
+      lookup.mockClear();
+      await service.deliverIdentityTask(kind, task.id, "answer");
+      expect(sendText).toHaveBeenCalledTimes(1);
+      expect(lookup).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it("does not scan an unanswered private message after an owner reply inside the recent cutoff", async () => {
+  const now = new Date().toISOString();
+  const user = { type: "user" as const, accountId: "account" };
+  const mode = LarkSubstituteModeSchema.parse({
+    id: "mode",
+    name: "mode",
+    enabled: true,
+    botId: "",
+    readIdentity: user,
+    disclosure: {},
+    privateScan: {
+      enabled: true,
+      intervalMinutes: 30,
+      lookbackMinutes: 60,
+      excludeRecentMinutes: 10,
+    },
+    target: { kind: "workspace", provider: "claude", cwd: os.tmpdir(), workspaceId: null },
+    createdAt: now,
+    updatedAt: now,
+  });
+  const candidate = {
+    messageId: "11",
+    chatId: "10",
+    fromId: "2",
+    type: 4,
+    chatType: 1,
+    content: "question",
+    createTime: Date.now() - 30 * 60000,
+    position: 11,
+    cid: "",
+    atUserIds: [],
+    atMe: false,
+    rootId: "",
+    parentId: "",
+    threadId: "",
+    raw: {},
+  };
+  const history = vi.fn().mockResolvedValue([candidate]);
+  const admitIdentitySubstitute = vi.fn();
+  const service: IdentityServiceHarness = Object.assign(
+    Object.create(LarkChannelService.prototype),
+    {
+      substituteModeStore: { get: () => mode },
+      admitIdentitySubstitute,
+      isPersonalTaskEcho: () => false,
+      taskHistory: vi.fn().mockResolvedValue([{ openId: "1", createTime: Date.now() - 30000 }]),
+      userIdentity: {
+        store: { isEcho: () => false },
+        runtime: {
+          requireConnection: () => ({
+            account: { userId: "1" },
+            client: { listChats: async () => [{ id: "10", type: 1, name: "peer" }], history },
+          }),
+        },
+      },
+    },
+  );
+  await service.scanPersonalSubstitute("mode");
+  expect(admitIdentitySubstitute).not.toHaveBeenCalled();
+});
+
+it("keeps personal private and group scan timers at their own configured intervals", () => {
+  vi.useFakeTimers();
+  try {
+    const now = new Date().toISOString();
+    const mode = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "",
+      readIdentity: { type: "user", accountId: "account" },
+      disclosure: {},
+      privateScan: {
+        enabled: true,
+        intervalMinutes: 10,
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 0,
+      },
+      groupScan: {
+        enabled: true,
+        intervalMinutes: 30,
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 0,
+      },
+      target: { kind: "workspace", provider: "claude", cwd: os.tmpdir(), workspaceId: null },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const scanPersonalSubstitute = vi.fn().mockResolvedValue(undefined);
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        personalSubstituteTimers: new Map(),
+        substituteModeStore: { list: () => [mode] },
+        scanPersonalSubstitute,
+        logger: pino({ enabled: false }),
+      },
+    );
+    service.syncPersonalSubstitutePolling();
+    vi.advanceTimersByTime(20 * 60000);
+    expect(scanPersonalSubstitute.mock.calls).toEqual([
+      ["mode", undefined, "private"],
+      ["mode", undefined, "private"],
+    ]);
+    vi.advanceTimersByTime(10 * 60000);
+    expect(scanPersonalSubstitute.mock.calls.slice(2)).toEqual([
+      ["mode", undefined, "private"],
+      ["mode", undefined, "group"],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps same-bot automatic substitute replies on the existing transport after an identity edit", async () => {
+  const now = new Date().toISOString();
+  const bot = { type: "bot" as const, botId: "original" };
+  const config = LarkSubstituteModeSchema.parse({
+    id: "mode",
+    name: "mode",
+    enabled: true,
+    botId: "original",
+    readIdentity: bot,
+    disclosure: {},
+    target: { kind: "workspace", provider: "claude", cwd: os.tmpdir(), workspaceId: null },
+    createdAt: now,
+    updatedAt: now,
+  });
+  const task = {
+    id: "task",
+    modeId: "mode",
+    status: "pending",
+    configurationSnapshot: config,
+    identity: { read: bot, reply: bot, configUpdatedAt: now },
+  };
+  const event = { chatId: "oc_chat", messageId: "om_source", text: "question", chatType: "group" };
+  const handleIncomingEvent = vi.fn();
+  const service: IdentityServiceHarness = Object.assign(
+    Object.create(LarkChannelService.prototype),
+    {
+      substituteTaskStore: { get: () => task },
+      substituteModeStore: { get: () => ({ ...config, botId: "new" }) },
+      requireTaskIdentity: vi.fn(),
+      handleIncomingEvent,
+      identityReadBot: () => ({ id: "original", config: {} }),
+    },
+  );
+  await service.executeIdentitySubstitute(task, event, { mode: config });
+  expect(handleIncomingEvent).toHaveBeenCalledWith(
+    "original",
+    event,
+    expect.objectContaining({ substituteTaskId: "task", matchedSubstituteMode: { mode: config } }),
+  );
+});
+
+it.each([undefined, "direct", "quote", "thread"] as const)(
+  "preserves explicit bot reply mode %s",
+  async (replyMode) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "identity-bot-"));
+    try {
+      const tasks = await LarkSubstituteTaskStore.open(home);
+      const now = new Date().toISOString();
+      const bot = { type: "bot" as const, botId: "bot" };
+      const config = LarkSubstituteModeSchema.parse({
+        id: "mode",
+        name: "mode",
+        enabled: true,
+        botId: "bot",
+        readIdentity: bot,
+        replyMode,
+        disclosure: {},
+        target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+        createdAt: now,
+        updatedAt: now,
+      });
+      const task = await tasks.enqueue(
+        {
+          modeId: "mode",
+          modeName: "mode",
+          botId: "bot",
+          source: "group_listener",
+          chatId: "oc_chat",
+          chatName: null,
+          messageId: "om_source",
+          rawMessage: { rootId: "om_topic", threadId: "omt_topic" },
+          senderOpenId: "ou_peer",
+          senderName: null,
+          content: "question",
+          scheduledAt: null,
+          configurationSnapshot: config,
+          identity: { read: bot, reply: bot, configUpdatedAt: now },
+        },
+        now,
+      );
+      const sendMessage = vi.fn().mockResolvedValue({ messageId: "om_reply" });
+      const service: IdentityServiceHarness = Object.assign(
+        Object.create(LarkChannelService.prototype),
+        {
+          substituteTaskStore: tasks,
+          substituteModeStore: { get: () => config },
+          voiceStopped: false,
+          store: { getBot: () => ({ id: "bot", config: { enabled: true } }) },
+          adapter: { sendMessage },
+        },
+      );
+      await service.deliverIdentityTask("substitute", task.id, "answer");
+      expect(sendMessage.mock.calls[0]![1]).toMatchObject({
+        chatId: "oc_chat",
+        ...(replyMode === "direct"
+          ? {}
+          : { replyMessageId: "om_topic", replyInThread: replyMode !== "quote" }),
+      });
+      if (replyMode === "direct")
+        expect(sendMessage.mock.calls[0]![1]).not.toHaveProperty("replyMessageId");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it("sends a pinned personal task after selector changes, but blocks logout and never repeats unknown delivery", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "identity-service-"));
+  try {
+    const tasks = await LarkSubstituteTaskStore.open(home);
+    const now = new Date().toISOString();
+    const user = { type: "user" as const, accountId: "account" };
+    const config = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "",
+      readIdentity: user,
+      disclosure: {},
+      target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const task = await tasks.enqueue(
+      {
+        modeId: "mode",
+        modeName: "mode",
+        botId: "",
+        source: "group_listener",
+        chatId: "123",
+        chatName: null,
+        messageId: "456",
+        senderOpenId: "2",
+        senderName: null,
+        content: "question",
+        scheduledAt: null,
+        configurationSnapshot: config,
+        identity: {
+          read: user,
+          reply: user,
+          readAccountVersion: 1,
+          replyAccountVersion: 1,
+          readUserId: "1",
+          replyUserId: "1",
+          readRegion: "feishu",
+          replyRegion: "feishu",
+          configUpdatedAt: now,
+        },
+      },
+      now,
+    );
+    const sendText = vi.fn().mockResolvedValue({ messageId: "789" });
+    let loggedOut = false;
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        substituteTaskStore: tasks,
+        substituteModeStore: {
+          get: () => ({ ...config, replyIdentity: { type: "bot", botId: "new" } }),
+        },
+        store: { getBot: () => null },
+        logger: pino({ enabled: false }),
+        voiceStopped: false,
+        userIdentity: {
+          runtime: {
+            requireConnection: (_id: string, version?: number) => {
+              if (loggedOut || version !== 1) throw new Error("logged out");
+              return {
+                account: { version: 1, userId: "1", region: "feishu" },
+                client: { sendText },
+              };
+            },
+          },
+          store: { recordEcho: vi.fn() },
+        },
+      },
+    );
+    await service.deliverIdentityTask("substitute", task.id, "answer");
+    expect(sendText).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: "123", text: "answer", requestId: expect.any(String) }),
+    );
+    await service.deliverIdentityTask("substitute", task.id, "answer");
+    expect(sendText).toHaveBeenCalledTimes(1);
+    const next = await tasks.enqueue({ ...task, messageId: "457", scheduledAt: null }, now);
+    loggedOut = true;
+    await expect(service.deliverIdentityTask("substitute", next.id, "answer")).rejects.toThrow(
+      "logged out",
+    );
+    expect(sendText).toHaveBeenCalledTimes(1);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("rechecks a disabled config after durable intent and never sends", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "identity-disabled-"));
+  try {
+    const tasks = await LarkSubstituteTaskStore.open(home);
+    const now = new Date().toISOString(),
+      user = { type: "user" as const, accountId: "account" };
+    const config = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "",
+      readIdentity: user,
+      disclosure: {},
+      target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const task = await tasks.enqueue(
+      {
+        modeId: "mode",
+        modeName: "mode",
+        botId: "",
+        source: "group_listener",
+        chatId: "123",
+        chatName: null,
+        messageId: "456",
+        senderOpenId: "2",
+        senderName: null,
+        content: "question",
+        scheduledAt: null,
+        configurationSnapshot: config,
+        identity: {
+          read: user,
+          reply: user,
+          readAccountVersion: 1,
+          replyAccountVersion: 1,
+          readUserId: "1",
+          replyUserId: "1",
+          readRegion: "feishu",
+          replyRegion: "feishu",
+          configUpdatedAt: now,
+        },
+      },
+      now,
+    );
+    let enabled = true;
+    const begin = tasks.beginIdentityDelivery.bind(tasks);
+    vi.spyOn(tasks, "beginIdentityDelivery").mockImplementation(async (...args) => {
+      const result = await begin(...args);
+      enabled = false;
+      return result;
+    });
+    const sendText = vi.fn().mockResolvedValue({ messageId: "789" });
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        substituteTaskStore: tasks,
+        substituteModeStore: { get: () => ({ ...config, enabled }) },
+        voiceStopped: false,
+        userIdentity: {
+          runtime: {
+            requireConnection: () => ({
+              account: { version: 1, userId: "1", region: "feishu" },
+              client: { sendText },
+            }),
+          },
+        },
+      },
+    );
+    await expect(service.deliverIdentityTask("substitute", task.id, "answer")).rejects.toThrow(
+      "停用",
+    );
+    expect(sendText).not.toHaveBeenCalled();
+    expect(tasks.get(task.id)?.identityDelivery?.status).toBe("discarded");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it.each(["user-bot", "bot-user"] as const)(
+  "uses only the tagged mapped destination for %s replies",
+  async (direction) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "identity-mixed-"));
+    try {
+      const tasks = await LarkSubstituteTaskStore.open(home),
+        now = new Date().toISOString();
+      const user = { type: "user" as const, accountId: "account" },
+        bot = { type: "bot" as const, botId: "bot" };
+      const read = direction === "user-bot" ? user : bot,
+        reply = direction === "user-bot" ? bot : user;
+      const source = direction === "user-bot" ? "123" : "oc_source",
+        destination = direction === "user-bot" ? "oc_target" : "789";
+      const config = LarkSubstituteModeSchema.parse({
+        id: "mode",
+        name: "mode",
+        enabled: true,
+        botId: "bot",
+        readIdentity: read,
+        replyIdentity: reply,
+        disclosure: {},
+        replyChatBindings: [
+          {
+            sourceChatId: source,
+            destinationChatId: destination,
+            readIdentity: read,
+            replyIdentity: reply,
+          },
+        ],
+        target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+        createdAt: now,
+        updatedAt: now,
+      });
+      const task = await tasks.enqueue(
+        {
+          modeId: "mode",
+          modeName: "mode",
+          botId: "bot",
+          source: "group_listener",
+          chatId: source,
+          chatName: null,
+          messageId: "456",
+          senderOpenId: "2",
+          senderName: null,
+          content: "question",
+          scheduledAt: null,
+          configurationSnapshot: config,
+          identity: {
+            read,
+            reply,
+            readAccountVersion: 1,
+            replyAccountVersion: 1,
+            readUserId: "1",
+            replyUserId: "1",
+            readRegion: "feishu",
+            replyRegion: "feishu",
+            configUpdatedAt: now,
+          },
+        },
+        now,
+      );
+      const sendText = vi.fn().mockResolvedValue({ messageId: "999" }),
+        sendMessage = vi.fn().mockResolvedValue({ messageId: "om_reply" });
+      const service: IdentityServiceHarness = Object.assign(
+        Object.create(LarkChannelService.prototype),
+        {
+          substituteTaskStore: tasks,
+          substituteModeStore: { get: () => config },
+          voiceStopped: false,
+          store: { getBot: () => ({ id: "bot", config: { enabled: true } }) },
+          adapter: { sendMessage },
+          userIdentity: {
+            runtime: {
+              requireConnection: () => ({
+                account: { version: 1, userId: "1", region: "feishu" },
+                client: { sendText },
+              }),
+            },
+          },
+        },
+      );
+      await service.deliverIdentityTask("substitute", task.id, "answer");
+      expect(tasks.get(task.id)?.identityDelivery).toMatchObject({
+        chatId: destination,
+        status: "sent",
+      });
+      const payload =
+        direction === "user-bot" ? sendMessage.mock.calls[0]![1] : sendText.mock.calls[0]![0];
+      expect(payload).toMatchObject({ chatId: destination });
+      expect(payload).not.toHaveProperty("rootId");
+      expect(payload).not.toHaveProperty("replyMessageId");
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it("persists an uncertain send, exposes the error and never sends again after reopen", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "identity-uncertain-"));
+  try {
+    const tasks = await LarkSubstituteTaskStore.open(home),
+      now = new Date().toISOString();
+    const bot = { type: "bot" as const, botId: "bot" };
+    const config = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "bot",
+      readIdentity: bot,
+      disclosure: {},
+      target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const task = await tasks.enqueue(
+      {
+        modeId: "mode",
+        modeName: "mode",
+        botId: "bot",
+        source: "group_listener",
+        chatId: "oc_chat",
+        chatName: null,
+        messageId: "om_source",
+        senderOpenId: "ou_peer",
+        senderName: null,
+        content: "question",
+        scheduledAt: null,
+        configurationSnapshot: config,
+        identity: { read: bot, reply: bot, configUpdatedAt: now },
+      },
+      now,
+    );
+    const sendMessage = vi.fn().mockRejectedValue(new Error("lost ack"));
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        substituteTaskStore: tasks,
+        substituteModeStore: { get: () => config },
+        voiceStopped: false,
+        store: { getBot: () => ({ id: "bot", config: { enabled: true } }) },
+        adapter: { sendMessage },
+      },
+    );
+    await expect(service.deliverIdentityTask("substitute", task.id, "answer")).rejects.toThrow(
+      "lost ack",
+    );
+    service.substituteTaskStore = await LarkSubstituteTaskStore.open(home);
+    await service.deliverIdentityTask("substitute", task.id, "answer");
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(service.substituteTaskStore.get(task.id)!.identityDelivery!.status).toBe("unknown");
+    expect(await service.substituteTaskStore.resetFailedForRetry([task.id], now)).toEqual([]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it.each(["disabled", "outside", "replied"] as const)(
+  "backfill never admits %s private messages",
+  async (reason) => {
+    const now = new Date().toISOString(),
+      user = { type: "user" as const, accountId: "account" };
+    const mode = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      enabled: true,
+      botId: "",
+      readIdentity: user,
+      disclosure: {},
+      privateScan: {
+        enabled: reason !== "disabled",
+        intervalMinutes: 30,
+        lookbackMinutes: 60,
+        excludeRecentMinutes: 10,
+      },
+      target: { kind: "workspace", provider: "claude", cwd: os.tmpdir(), workspaceId: null },
+      createdAt: now,
+      updatedAt: now,
+    });
+    const admitIdentitySubstitute = vi.fn().mockResolvedValue(true);
+    const service: IdentityServiceHarness = Object.assign(
+      Object.create(LarkChannelService.prototype),
+      {
+        substituteModeStore: { list: () => [mode] },
+        substituteTaskStore: { list: () => [] },
+        groupMessageProcessorTaskStore: { list: () => [] },
+        groupMessageProcessorStore: { list: () => [] },
+        taskIdentityDirectory: async () => null,
+        admitIdentitySubstitute,
+        enqueueGroupMessageProcessorEvents: vi.fn().mockResolvedValue(false),
+        userIdentity: { runtime: { requireConnection: () => ({ account: { userId: "1" } }) } },
+        taskHistory: async () => [{ openId: "1", createTime: Date.now() - 1000 }],
+      },
+    );
+    await service.observePersonalTaskMessage({
+      accountId: "account",
+      version: 1,
+      source: "backfill",
+      message: {
+        messageId: "11",
+        chatId: "10",
+        fromId: "2",
+        type: 4,
+        chatType: 1,
+        content: "question",
+        createTime: Date.now() - (reason === "outside" ? 120 : 30) * 60000,
+        position: 11,
+        cid: "",
+        atUserIds: [],
+        atMe: false,
+        rootId: "",
+        parentId: "",
+        threadId: "",
+        raw: {},
+      },
+    });
+    expect(admitIdentitySubstitute).not.toHaveBeenCalled();
+  },
+);

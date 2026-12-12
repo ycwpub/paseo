@@ -15,6 +15,7 @@ import {
   LarkTaskReviewContextSchema,
   type LarkTaskReviewContext,
 } from "./lark-task-review-context.js";
+import type { LarkTaskIdentityDelivery } from "@getpaseo/protocol/channel/lark/task-identity";
 
 const LARK_SUBSTITUTE_TASK_STORE_VERSION = 1;
 const MAX_STORED_TASKS = 2_000;
@@ -44,6 +45,8 @@ const LarkSubstituteTaskStorePayloadSchema = z.object({
 type LarkSubstituteTaskStorePayload = z.infer<typeof LarkSubstituteTaskStorePayloadSchema>;
 
 export interface EnqueueLarkSubstituteTaskInput {
+  identity?: LarkSubstituteTask["identity"];
+  configurationSnapshot?: LarkSubstituteTask["configurationSnapshot"];
   modeId: string;
   modeName: string;
   botId: string;
@@ -240,6 +243,7 @@ export class LarkSubstituteTaskStore {
           task.chatId === input.chatId &&
           task.source === input.source &&
           !task.hidden &&
+          JSON.stringify(task.identity) === JSON.stringify(input.identity) &&
           task.status === "pending",
       );
       if (existingIndex >= 0 && !skipReason) {
@@ -290,6 +294,30 @@ export class LarkSubstituteTaskStore {
       });
       await this.persistTasks([...this.payload.tasks, task]);
       return cloneTask(task);
+    });
+  }
+
+  async beginIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identity || (task.identityDelivery && task.identityDelivery.status !== "review"))
+        return null;
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
+      });
+    });
+  }
+
+  async updateIdentityDelivery(taskId: string, delivery: LarkTaskIdentityDelivery) {
+    return this.operations.run(async () => {
+      const task = this.get(taskId);
+      if (!task?.identityDelivery || task.identityDelivery.requestId !== delivery.requestId)
+        throw new Error("投递请求不匹配");
+      return this.update(taskId, {
+        identityDelivery: delivery,
+        updatedAt: new Date().toISOString(),
+      });
     });
   }
 
@@ -542,7 +570,8 @@ export class LarkSubstituteTaskStore {
           task.hidden ||
           !requested.has(task.id) ||
           !["failed", "paused"].includes(task.status) ||
-          task.delivery
+          task.delivery ||
+          task.identityDelivery
         )
           return task;
         retriedTaskIds.push(task.id);
@@ -633,7 +662,18 @@ export class LarkSubstituteTaskStore {
             error: "发送期间服务退出，请在飞书核对结果。",
             updatedAt: now,
           });
-        return task.status === "running" ||
+        if (task.identityDelivery?.status === "sending") {
+          return StoredTaskSchema.parse({
+            ...task,
+            identityDelivery: { ...task.identityDelivery, status: "unknown" },
+            status: "failed",
+            failureStage: "reply",
+            error: "发送结果未知，禁止自动重发",
+            updatedAt: now,
+          });
+        }
+        if (
+          task.status === "running" ||
           (task.status === "pending" &&
             !(
               task.source === "group_listener" &&
@@ -641,15 +681,17 @@ export class LarkSubstituteTaskStore {
               !task.agentId &&
               parsed.deliveryAuthorities[task.id]?.chatType !== "p2p"
             ))
-          ? StoredTaskSchema.parse({
-              ...task,
-              status: "failed",
-              completedAt: now,
-              error: "Paseo daemon 重启前任务未完成",
-              failureStage: "processing",
-              updatedAt: now,
-            })
-          : task;
+        ) {
+          return StoredTaskSchema.parse({
+            ...task,
+            status: "failed",
+            completedAt: now,
+            error: "Paseo daemon 重启前任务未完成",
+            failureStage: "processing",
+            updatedAt: now,
+          });
+        }
+        return task;
       });
       this.payload = { ...parsed, tasks };
       if (tasks.some((task, index) => task !== parsed.tasks[index])) {

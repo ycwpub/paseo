@@ -36,6 +36,7 @@ interface InvocationReply {
   streamingDisabled: boolean;
   deliveryDeferred: boolean;
   deliveryChatId?: string;
+  replyInThread?: boolean;
   stagedEvents?: AgentManagerEvent[];
 }
 
@@ -54,6 +55,10 @@ interface AdmissionReplay {
   canceledPrevious: boolean;
 }
 
+function resolveReplyInThread(mode: LarkReplyMode, explicit?: boolean): boolean | undefined {
+  return explicit ?? (mode === "quote" ? false : undefined);
+}
+
 export interface LarkChannelTransportOptions {
   paseoHome: string;
   adapter: LarkChannelClientAdapter;
@@ -63,6 +68,9 @@ export interface LarkChannelTransportOptions {
   config(botId: string): StoredLarkChannelConfig | null;
   authorizedOpenId(context: LarkInvocationContext, owner: "sender" | "oauth"): string | null;
   onCancelled(agentId: string): void | Promise<void>;
+  canDeliver?(context: LarkInvocationContext): boolean;
+  prepareDelivery?(context: LarkInvocationContext, body: string): Promise<boolean>;
+  deliveryFailed?(context: LarkInvocationContext): Promise<void>;
   /** 评价 store 文件路径；仅在显式提供时启用最终回答评价卡片。 */
   answersPath?: string;
   /** 派单账本文件路径；与 dispatchSecretPath 同时提供时启用派单任务卡。 */
@@ -150,6 +158,7 @@ export class LarkChannelTransport {
     formatDraft?: InvocationReply["formatDraft"],
     deliveryDeferred = false,
     replyMode?: LarkReplyMode,
+    replyInThread?: boolean,
   ): boolean {
     const registration = this.stage(
       context,
@@ -160,6 +169,7 @@ export class LarkChannelTransport {
       false,
       deliveryDeferred,
       replyMode,
+      replyInThread,
     );
     if (!registration) return false;
     void registration.commit({ acceptSameTurn: false });
@@ -176,6 +186,7 @@ export class LarkChannelTransport {
     detachReplay = false,
     deliveryDeferred = false,
     replyMode?: LarkReplyMode,
+    replyInThread?: boolean,
   ): LarkTransportRegistration | null {
     if (!context.agentId || this.closed) return null;
     for (const [agentId, entry] of this.invocations) {
@@ -191,7 +202,7 @@ export class LarkChannelTransport {
     const reply: InvocationReply = {
       context,
       replyMode: mode,
-      replyMessageId: mode === "thread" ? replyMessageId : undefined,
+      replyMessageId: mode !== "direct" ? replyMessageId : undefined,
       owner,
       formatDraft,
       draft: "",
@@ -199,6 +210,7 @@ export class LarkChannelTransport {
       canceled: false,
       streamingDisabled: false,
       deliveryDeferred,
+      replyInThread: resolveReplyInThread(mode, replyInThread),
       stagedEvents: [],
       // Registration precedes the new prompt, so the foreground turn still belongs to its predecessor.
       previousTurnId:
@@ -343,6 +355,7 @@ export class LarkChannelTransport {
       sourceMessageId: context.messageId,
       sourceChatId: context.chatId,
       deliveryId: `${context.agentId}:${context.invocationId}:${part}`,
+      ...(reply.replyInThread === undefined ? {} : { replyInThread: reply.replyInThread }),
     };
   }
 
@@ -351,6 +364,7 @@ export class LarkChannelTransport {
       !this.closed &&
       !reply.canceled &&
       reply.context.expiresAt > Date.now() &&
+      (this.options.canDeliver?.(reply.context) ?? true) &&
       !this.conversation?.isSourceRevoked(this.target(reply))
     );
   }
@@ -375,9 +389,12 @@ export class LarkChannelTransport {
 
   async handleAgentEvent(event: AgentManagerEvent): Promise<void> {
     if (this.closed || this.bufferStagedEvent(event)) return;
+    if (!(await this.prepareAgentEventDelivery(event))) return;
     try {
       await this.conversation.handleAgentEvent(event);
     } catch (error) {
+      const binding = this.agentEventBinding(event);
+      if (binding) await this.options.deliveryFailed?.(binding.context);
       this.options.logger.warn(
         {
           ...larkAgentEventLogContext(event),
@@ -387,6 +404,12 @@ export class LarkChannelTransport {
       );
     }
     if (event.type !== "agent_stream") return;
+    await this.handleAgentStream(event);
+  }
+
+  private async handleAgentStream(
+    event: Extract<AgentManagerEvent, { type: "agent_stream" }>,
+  ): Promise<void> {
     const reply = this.invocations.get(event.agentId);
     if (!reply || !this.isLive(reply)) return;
     const turnId = getAgentStreamEventTurnId(event.event);
@@ -416,6 +439,18 @@ export class LarkChannelTransport {
     )
       return;
     await this.updateDraft(reply, event.event.item.text);
+  }
+
+  private agentEventBinding(event: AgentManagerEvent): InvocationReply | undefined {
+    if (event.type === "agent_state") return this.invocations.get(event.agent.id);
+    if ("agentId" in event) return this.invocations.get(event.agentId);
+    return undefined;
+  }
+
+  private async prepareAgentEventDelivery(event: AgentManagerEvent): Promise<boolean> {
+    const binding = this.agentEventBinding(event);
+    if (!binding || binding.deliveryDeferred || !this.isLive(binding)) return true;
+    return await this.prepareDelivery(binding, "");
   }
 
   bufferStagedEvent(event: AgentManagerEvent): boolean {
@@ -460,6 +495,7 @@ export class LarkChannelTransport {
     if (!safeDraft.trim() || safeDraft.includes("<paseo-no-substitute-answer")) return;
     const text = reply.formatDraft(safeDraft);
     if (!text.trim()) return;
+    if (!(await this.prepareDelivery(reply, text))) return;
     try {
       reply.stream ??= this.conversation.startStream(
         this.target(reply),
@@ -469,6 +505,7 @@ export class LarkChannelTransport {
       const stream = await reply.stream;
       if (this.isLive(reply) && !reply.finishing) await stream.setText(text);
     } catch {
+      await this.options.deliveryFailed?.(reply.context);
       // An ambiguous send outcome must keep its UUID and card reference for final retry.
       this.options.logger.warn(
         { agentId: reply.context.agentId },
@@ -498,7 +535,7 @@ export class LarkChannelTransport {
     reply.deliveryDeferred = false;
     if (destination) {
       reply.deliveryChatId = destination.chatId;
-      reply.replyMessageId = reply.replyMode === "thread" ? destination.replyMessageId : undefined;
+      reply.replyMessageId = reply.replyMode !== "direct" ? destination.replyMessageId : undefined;
     }
     const config = this.options.config(reply.context.receivingBotId);
     if (!this.isLive(reply) || !config?.enabled || config.appId !== reply.context.receivingAppId)
@@ -519,6 +556,11 @@ export class LarkChannelTransport {
       );
       return null;
     }
+  }
+
+  private async prepareDelivery(reply: InvocationReply, body: string): Promise<boolean> {
+    if (!this.isLive(reply)) return false;
+    return (await this.options.prepareDelivery?.(reply.context, body)) ?? true;
   }
 
   private async deliverFinal(
@@ -562,7 +604,7 @@ export class LarkChannelTransport {
         this.target(reply, `text:${index}`),
         config,
         chunk,
-        reply.replyMode === "thread" ? (first?.messageId ?? reply.replyMessageId) : undefined,
+        reply.replyMode !== "direct" ? (first?.messageId ?? reply.replyMessageId) : undefined,
       );
       first ??= receipt;
       last = receipt;
@@ -714,7 +756,8 @@ export class LarkChannelTransport {
       context: input.invocation,
       turnId: input.turnId,
       deliveryChatId: input.chatId,
-      replyMessageId: input.replyMode === "thread" ? input.replyMessageId : undefined,
+      replyMessageId: input.replyMode !== "direct" ? input.replyMessageId : undefined,
+      replyInThread: resolveReplyInThread(input.replyMode),
       replyMode: input.replyMode,
       owner: "oauth",
       draft: input.text,
@@ -756,10 +799,14 @@ export class LarkChannelTransport {
     for (const [index, chunk] of splitLarkText(text).entries()) {
       if (!live()) return null;
       const receipt = await this.conversation.sendText(
-        { ...target, deliveryId: `${target.deliveryId}:${version}:${index}` },
+        {
+          ...target,
+          replyInThread: resolveReplyInThread(replyMode, target.replyInThread),
+          deliveryId: `${target.deliveryId}:${version}:${index}`,
+        },
         config,
         chunk,
-        replyMode === "thread" ? (first?.messageId ?? replyMessageId) : undefined,
+        replyMode !== "direct" ? (first?.messageId ?? replyMessageId) : undefined,
       );
       first ??= receipt;
     }

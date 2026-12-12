@@ -353,7 +353,7 @@ interface CredentialsCardProps {
   appSecret: string;
   encryptKey: string;
   verificationToken: string;
-  replyMode: "thread" | "direct";
+  replyMode: "thread" | "direct" | "quote";
   supportsReplyMode: boolean;
   answerEvaluationEnabled: boolean;
   voiceMessageEnabled: boolean;
@@ -396,7 +396,7 @@ interface CredentialsCardProps {
   onAppSecretChange: (value: string) => void;
   onEncryptKeyChange: (value: string) => void;
   onVerificationTokenChange: (value: string) => void;
-  onReplyModeChange: (value: "thread" | "direct") => void;
+  onReplyModeChange: (value: "thread" | "direct" | "quote") => void;
   onAnswerEvaluationEnabledChange: (value: boolean) => void;
   onVoiceMessageEnabledChange: (value: boolean) => void;
   onTargetChange: (value: string) => void;
@@ -498,7 +498,7 @@ function buildConfigureInput(input: {
   appSecret: string;
   encryptKey: string;
   verificationToken: string;
-  replyMode: "thread" | "direct";
+  replyMode: "thread" | "direct" | "quote";
   supportsReplyMode: boolean;
   answerEvaluationEnabled: boolean;
   voiceMessageEnabled: boolean;
@@ -1402,7 +1402,7 @@ function useLarkBotFormSynchronization(input: {
   setAppSecret: (value: string) => void;
   setEncryptKey: (value: string) => void;
   setVerificationToken: (value: string) => void;
-  setReplyMode: (value: "thread" | "direct") => void;
+  setReplyMode: (value: "thread" | "direct" | "quote") => void;
   setAnswerEvaluationEnabled: (value: boolean) => void;
   setVoiceMessageEnabled: (value: boolean) => void;
   setBotRetention: (value: AutoArchiveDraft) => void;
@@ -1564,7 +1564,7 @@ function LarkChannelLoadedContent({
   const [appSecret, setAppSecret] = useState("");
   const [encryptKey, setEncryptKey] = useState("");
   const [verificationToken, setVerificationToken] = useState("");
-  const [replyMode, setReplyMode] = useState<"thread" | "direct">("thread");
+  const [replyMode, setReplyMode] = useState<"thread" | "direct" | "quote">("thread");
   const supportsReplyMode = useHostFeature(serverId, "larkReplyMode");
   const [answerEvaluationEnabled, setAnswerEvaluationEnabled] = useState(false);
   const [voiceMessageEnabled, setVoiceMessageEnabled] = useState(false);

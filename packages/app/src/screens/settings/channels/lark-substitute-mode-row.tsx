@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { settingsStyles } from "@/styles/settings";
 import { getLarkBotLabel } from "./lark-substitute-mode-form-model";
+import { resolveLarkTaskIdentities } from "@getpaseo/protocol/channel/lark/task-identity";
 
 export function LarkSubstituteModeRow({
   mode,
@@ -33,13 +34,25 @@ export function LarkSubstituteModeRow({
     [mode.id, onEnabledChange],
   );
   const handleDelete = useCallback(() => onDelete(mode.id), [mode.id, onDelete]);
+  const identities = resolveLarkTaskIdentities(mode);
+  let readLabel: string;
+  if (identities.read.type === "user") {
+    readLabel = `用户 ${identities.read.accountId}`;
+  } else if (bot) {
+    readLabel = getLarkBotLabel(bot);
+  } else {
+    readLabel = `机器人 ${identities.read.botId}`;
+  }
   return (
     <View style={bordered ? [styles.modeRow, settingsStyles.rowBorder] : styles.modeRow}>
       <View style={[settingsStyles.rowContent, styles.modeContent]}>
         <Text style={settingsStyles.rowTitle}>{mode.name}</Text>
         <Text style={settingsStyles.rowHint}>
-          授权用户 · {bot ? getLarkBotLabel(bot) : `机器人 ${mode.botId}`} · 延迟{" "}
-          {mode.delaySeconds} 秒 · 机器人身份回答 ·{" "}
+          读取：{readLabel} · 延迟 {mode.delaySeconds} 秒 ·{" "}
+          {identities.reply.type === "user"
+            ? `用户 ${identities.reply.accountId}`
+            : `机器人 ${identities.reply.botId}`}
+          身份回答 ·{" "}
           {mode.privateScan.enabled
             ? `私聊每 ${mode.privateScan.intervalMinutes} 分钟扫描`
             : "私聊扫描已关闭"}{" "}

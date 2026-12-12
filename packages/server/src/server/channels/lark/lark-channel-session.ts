@@ -238,7 +238,7 @@ export class LarkChannelSession {
     if (message.type === "channel.lark.user_identity.manage.request") {
       this.host.emit({
         type: "channel.lark.user_identity.manage.response",
-        payload: await this.service.userIdentity.manage(message.requestId, message.action),
+        payload: await this.service.manageTaskIdentity(message.requestId, message.action),
       });
       return;
     }

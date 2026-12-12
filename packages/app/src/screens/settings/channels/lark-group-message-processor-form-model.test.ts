@@ -60,6 +60,28 @@ describe("group message processor form", () => {
     expect(formFromProcessor({ ...storedProcessor(), ...saved }, []).replyMode).toBe("direct");
   });
 
+  test("keeps full Bash configuration while saving personal read and reply identities", () => {
+    const identity = { type: "user", accountId: "personal" } as const;
+    const form = {
+      ...validForm(),
+      botId: "",
+      processingType: "bash" as const,
+      bashScript: "printf '%s\\n' {{message_text}}",
+      readIdentity: identity,
+      replyIdentity: identity,
+    };
+    const saved = saveForm(form);
+    expect(saved).toMatchObject({
+      readIdentity: identity,
+      replyIdentity: identity,
+      processingType: "bash",
+      bashScript: form.bashScript,
+    });
+    expect(formFromProcessor({ ...storedProcessor(), ...saved }, [])).toMatchObject({
+      readIdentity: identity,
+      replyIdentity: identity,
+    });
+  });
   test("defaults evaluation off for new and legacy processors and preserves explicit selection", () => {
     expect(validForm().answerEvaluationEnabled).toBe(false);
     expect(

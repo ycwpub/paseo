@@ -11,6 +11,7 @@ export interface LarkDeliveryTarget {
   sourceMessageId?: string;
   /** Original chat when a bot answer is delivered into a separate relay chat. */
   sourceChatId?: string;
+  replyInThread?: boolean;
 }
 
 export interface LarkMessagePayload {
@@ -23,6 +24,7 @@ export interface LarkSendMessageInput extends LarkMessagePayload {
   chatId: string;
   uuid: string;
   signal?: AbortSignal;
+  replyInThread?: boolean;
 }
 
 /** 上传文件到飞书 IM 的输入；file_type 与 SDK im.v1.file.create 保持一致。 */

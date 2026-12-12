@@ -14,7 +14,7 @@ export function LarkReplyModeField({
   supported = true,
 }: {
   value: LarkReplyMode;
-  onChange: (value: LarkReplyMode) => void;
+  onChange: (value: "thread" | "direct") => void;
   disabled?: boolean;
   supported?: boolean;
 }) {

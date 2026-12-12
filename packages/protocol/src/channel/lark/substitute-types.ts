@@ -10,6 +10,7 @@ import { LarkChannelTargetSchema } from "./types.js";
 import { LarkPromptSettingsShape } from "./prompt-variables.js";
 import { LarkTaskListScopeSchema } from "./task-list-scope.js";
 import { LarkRuleTreeConfigShape } from "./rule-tree.js";
+import { LarkTaskIdentityConfigShape } from "./task-identity.js";
 
 const LarkSubstituteUserRuleSchema = z.object({
   id: z.string().min(1),
@@ -198,10 +199,11 @@ export function getLarkSubstituteGroupScan(
 
 const LarkSubstituteModeObjectSchema = z.object({
   ...LarkRuleTreeConfigShape,
+  ...LarkTaskIdentityConfigShape,
   id: z.string().min(1),
   name: z.string().trim().min(1).max(100),
   enabled: z.boolean(),
-  botId: z.string().trim().min(1),
+  botId: z.string().trim(),
   // COMPAT(larkReplyMode): optional for hosts and callers before v0.19.2; default thread.
   replyMode: LarkReplyModeSchema.optional(),
   // COMPAT(larkUnifiedTasks): added in v0.19.2; legacy bot modes send automatically.

@@ -451,6 +451,11 @@ node scripts/check-upstream-file-budget.mjs \
 机器人审核协调器位于 `lark-task-review.ts`，私有发送上下文位于 `lark-task-review-context.ts`。
 三条机器人回答路径均先持久化审核状态及发送账本，旧机器人配置默认自动发送。
 两种身份共享 `lark-task-reply-controls.tsx` 的草稿与回执控件，保持独立认证和发送适配器。
+`larkTaskIdentities` 门控统一配置中的独立读取/回答身份、个人账号名单与监听以及跨身份会话映射。
+`task-identity.ts` 定义身份快照，`lark-task-identity-adapter.ts` 接入个人历史与任务事件；
+任务创建时固定配置及两种身份，后续身份切换仅影响新任务。停用、退出或凭证变化仍禁止旧任务发送。
+身份投递账本与机器人审核流程共同保护实际发送，审核等待期间不提前占用发送记录；
+个人与机器人任务保留语音开关、回复方式和目录后台进度能力。
 暂停恢复复用机器人 retry RPC；已发送或未知发送均不能走重试和显式补发。
 账号与配置版本在投递前重新校验；中断或未知发送不得自动重试。
 验收覆盖本地 Protobuf HTTP/WS、多页顺序、真实隔离 daemon RPC、Project、

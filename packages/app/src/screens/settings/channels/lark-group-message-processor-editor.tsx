@@ -63,6 +63,9 @@ import { LarkTaskListScopeField } from "./lark-task-list-scope-field";
 import { AutoArchiveFields } from "@/projects/config/auto-archive-fields";
 import { channelAutoArchiveDraftToForm } from "@/projects/config/project-auto-archive";
 import { useProjectAutoArchive } from "@/projects/config/use-project-auto-archive";
+import { LarkTaskIdentityFields } from "./lark-task-identity-fields";
+import { taskFormIdentities, buildTaskIdentityInput } from "./lark-task-identity-form";
+import { useLarkTaskDirectory } from "./use-lark-task-directory";
 
 function optionDisplay<T extends string>(
   options: readonly SelectFieldOption<T>[],
@@ -164,6 +167,75 @@ function BashRuleAgentHelp({
   );
 }
 
+function getProcessorReadAppId({
+  identity,
+  bots,
+  botId,
+}: {
+  identity: ReturnType<typeof taskFormIdentities>["read"];
+  bots: readonly LarkChannelBotStatus[];
+  botId: string;
+}) {
+  return identity.type === "user"
+    ? identity.accountId
+    : (bots.find((bot) => bot.id === botId)?.appId ?? "");
+}
+
+function ProcessorIdentityFields({
+  form,
+  bots,
+  taskDirectory,
+  supported,
+  isSaving,
+  isMutating,
+  onChange,
+  onBotIdChange,
+  botOptions,
+}: {
+  form: ProcessorForm;
+  bots: readonly LarkChannelBotStatus[];
+  taskDirectory: ReturnType<typeof useLarkTaskDirectory>;
+  supported: boolean;
+  isSaving: boolean;
+  isMutating: boolean;
+  onChange: (form: ProcessorForm) => void;
+  onBotIdChange: (botId: string) => void;
+  botOptions: SelectFieldOption<string>[];
+}) {
+  const identities = taskFormIdentities(form);
+  return (
+    <>
+      {supported ? (
+        <LarkTaskIdentityFields
+          form={form}
+          bots={bots}
+          accounts={taskDirectory.accounts}
+          disabled={isSaving || isMutating}
+          onChange={onChange}
+        />
+      ) : (
+        <SelectField
+          label="飞书机器人"
+          value={form.botId}
+          selectedDisplay={optionDisplay(botOptions, form.botId)}
+          options={botOptions}
+          onChange={onBotIdChange}
+          placeholder="选择机器人"
+          emptyText="暂无可用飞书机器人"
+        />
+      )}
+      {taskDirectory.error ? (
+        <Text style={settingsStyles.rowError}>{taskDirectory.error}</Text>
+      ) : null}
+      <Text style={settingsStyles.rowHint}>
+        {identities.read.type === "user"
+          ? "处理器监听并扫描个人账号可见的群，名单、时间、AI 和 Bash 设置保持一致。"
+          : "请先将该机器人手动加入群。处理器只监听并扫描机器人已加入的群。"}
+      </Text>
+    </>
+  );
+}
+
 export function LarkGroupMessageProcessorEditor({
   serverId,
   bots,
@@ -191,6 +263,7 @@ export function LarkGroupMessageProcessorEditor({
   const supportsTaskAnswerEvaluations = useHostFeature(serverId, "larkTaskAnswerEvaluations");
   const supportsVoiceMessageToggle = useHostFeature(serverId, "larkVoiceMessageToggle");
   const supportsTaskListScope = useHostFeature(serverId, "larkTaskListScope");
+  const supportsTaskIdentities = useHostFeature(serverId, "larkTaskIdentities");
   const supportsBash = useHostFeature(serverId, "larkGroupMessageProcessorBash");
   const supportsBashAgent = useHostFeature(serverId, "larkGroupMessageProcessorBashAgent");
   const teams = useTeams(serverId, { enabled: supportsTeams });
@@ -198,6 +271,15 @@ export function LarkGroupMessageProcessorEditor({
   const supportsDirectorylessProjects = useHostFeature(serverId, "projectCreateDirectoryless");
   const { projects } = useProjects();
   const [form, setForm] = useState(() => formFromProcessor(processor, bots));
+  const identities = taskFormIdentities(form);
+  const taskDirectory = useLarkTaskDirectory({
+    serverId,
+    supported: supportsTaskIdentities,
+    identity: identities.read,
+    directory,
+    resolveUsers: resolveDirectoryUsers,
+    resolveChats: resolveDirectoryChats,
+  });
   const updatePromptSettings = useCallback((settings: LarkPromptSettings) => {
     setForm((current) => ({ ...current, ...settings }));
   }, []);
@@ -302,7 +384,11 @@ export function LarkGroupMessageProcessorEditor({
   const updateRules = useCallback((fields: ProcessorRuleFields) => {
     setForm((current) => ({ ...current, ...fields }));
   }, []);
-  const selectedBotAppId = bots.find((bot) => bot.id === form.botId)?.appId ?? "";
+  const selectedBotAppId = getProcessorReadAppId({
+    identity: identities.read,
+    bots,
+    botId: form.botId,
+  });
   const updateBotId = useCallback((botId: string) => {
     setForm((current) => ({ ...current, botId }));
   }, []);
@@ -362,6 +448,7 @@ export function LarkGroupMessageProcessorEditor({
       assertProcessorAnswerEvaluationSupported(form, supportsTaskAnswerEvaluations);
       if (!supportsRuleTrees) throw new Error("请更新宿主后再保存规则树");
       assertLarkMessageRuleInputSupported(form, supportsMessageRuleInput);
+      buildTaskIdentityInput(form, supportsTaskIdentities);
       const archiveForm = {
         ...form,
         ...channelAutoArchiveDraftToForm(archive.value),
@@ -407,6 +494,7 @@ export function LarkGroupMessageProcessorEditor({
         supportsReplyMode,
         supportsTaskAnswerEvaluations,
         supportsVoiceMessageToggle,
+        supportsTaskIdentities,
       });
       if (!archive.supported) delete input.autoArchiveDays;
       if (!archive.deleteSupported) delete input.autoDeleteAgent;
@@ -447,6 +535,7 @@ export function LarkGroupMessageProcessorEditor({
     supportsTaskAnswerEvaluations,
     supportsVoiceMessageToggle,
     supportsTaskListScope,
+    supportsTaskIdentities,
     supportsBash,
     supportsBashAgent,
     upsertProject,
@@ -467,18 +556,17 @@ export function LarkGroupMessageProcessorEditor({
         <Field label="名称">
           <FormTextInput value={form.name} onChangeText={updateName} />
         </Field>
-        <SelectField
-          label="飞书机器人"
-          value={form.botId}
-          selectedDisplay={optionDisplay(botOptions, form.botId)}
-          options={botOptions}
-          onChange={updateBotId}
-          placeholder="选择机器人"
-          emptyText="暂无可用飞书机器人"
+        <ProcessorIdentityFields
+          form={form}
+          bots={bots}
+          taskDirectory={taskDirectory}
+          supported={supportsTaskIdentities}
+          isSaving={isSaving}
+          isMutating={processors.isMutating}
+          onChange={setForm}
+          onBotIdChange={updateBotId}
+          botOptions={botOptions}
         />
-        <Text style={settingsStyles.rowHint}>
-          请先将该机器人手动加入群。处理器只监听并扫描机器人已加入的群。
-        </Text>
         <LarkGroupMessageProcessorProcessingFields
           form={form}
           supportsBash={supportsBash}
@@ -488,12 +576,14 @@ export function LarkGroupMessageProcessorEditor({
           onBashScriptChange={updateBashScript}
         />
         <BashRuleAgentHelp processingType={form.processingType} supported={supportsBashAgent} />
-        <LarkReplyModeField
-          value={form.replyMode}
-          onChange={updateReplyMode}
-          supported={supportsReplyMode}
-          disabled={isSaving}
-        />
+        {!supportsTaskIdentities ? (
+          <LarkReplyModeField
+            value={form.replyMode}
+            onChange={updateReplyMode}
+            supported={supportsReplyMode}
+            disabled={isSaving}
+          />
+        ) : null}
         <LarkTaskAnswerEvaluationField
           checked={form.answerEvaluationEnabled}
           onToggle={toggleAnswerEvaluation}
@@ -642,9 +732,9 @@ export function LarkGroupMessageProcessorEditor({
         <LarkGroupMessageProcessorRulesFields
           fields={form}
           appId={selectedBotAppId}
-          directory={directory}
-          resolveDirectoryUsers={resolveDirectoryUsers}
-          resolveDirectoryChats={resolveDirectoryChats}
+          directory={taskDirectory.directory}
+          resolveDirectoryUsers={taskDirectory.resolveUsers}
+          resolveDirectoryChats={taskDirectory.resolveChats}
           disabled={[processors.isMutating, isSaving, !supportsRuleTrees].includes(true)}
           inputSupported={supportsMessageRuleInput}
           onChange={updateRules}

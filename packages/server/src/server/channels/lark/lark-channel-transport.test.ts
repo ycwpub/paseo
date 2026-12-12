@@ -100,6 +100,7 @@ describe("Lark channel transport lifecycle", () => {
   it.each([
     { preferred: undefined, sourceThread: null, expected: "root" },
     { preferred: "thread" as const, sourceThread: null, expected: "root" },
+    { preferred: "quote" as const, sourceThread: null, expected: "root" },
     { preferred: "direct" as const, sourceThread: null, expected: undefined },
     { preferred: "direct" as const, sourceThread: "thread", expected: "root" },
   ])(
@@ -112,6 +113,8 @@ describe("Lark channel transport lifecycle", () => {
       const result = await h.bridge.complete("agent", "answer", "source", undefined, false);
       expect(result?.messageId).toBe("owned");
       expect(h.adapter.sendMessage.mock.calls[0]?.[1].replyMessageId).toBe(expected);
+      if (preferred === "quote")
+        expect(h.adapter.sendMessage.mock.calls[0]?.[1].replyInThread).toBe(false);
       await h.bridge.close();
     },
   );
@@ -139,6 +142,56 @@ describe("Lark channel transport lifecycle", () => {
     await stream.bridge.close();
   });
 
+  it.each(["", "root"])(
+    "keeps streaming, evaluation, voice and permissions for non-thread bot target %s",
+    async (root) => {
+      const h = await harness(true);
+      try {
+        h.adapter.startEvents.mockResolvedValue({ close: async () => {} });
+        await h.bridge.conversation.startBotEvents("bot", h.config, async () => {});
+        h.bridge.register(h.context(), root, "oauth", (text) => text, false, "thread", false);
+        await h.bridge.handleAgentEvent({
+          type: "agent_stream",
+          agentId: "agent",
+          event: { type: "turn_started", provider: "claude", turnId: "turn" },
+        });
+        await h.timeline("draft");
+        h.manager.getPendingPermissions.mockReturnValue([
+          { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
+        ]);
+        await h.bridge.handleAgentEvent({
+          type: "agent_stream",
+          agentId: "agent",
+          event: {
+            type: "permission_requested",
+            provider: "claude",
+            request: { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
+          },
+        });
+        expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
+        expect(JSON.stringify(h.adapter.sendMessage.mock.calls[1]![1])).toContain("Run command");
+        h.manager.getPendingPermissions.mockReturnValue([]);
+        const voice = vi
+          .spyOn(h.bridge.conversation, "publishVoiceSummary")
+          .mockResolvedValue(null);
+        expect(
+          await h.bridge.complete("agent", "answer", "source", undefined, true, true),
+        ).toMatchObject({ messageId: "owned" });
+        expect(h.adapter.finalizeCard).toHaveBeenCalled();
+        expect(h.adapter.sendMessage.mock.calls[0]![1]).toMatchObject({
+          replyMessageId: root,
+          replyInThread: false,
+        });
+        expect(
+          h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn")?.policySnapshot
+            .larkEvaluationCard,
+        ).toMatchObject({ status: "sent" });
+        expect(voice).toHaveBeenCalledTimes(1);
+      } finally {
+        await h.bridge.close();
+      }
+    },
+  );
   it.each(["turn", "source"] as const)(
     "awaits failed cancellation persistence and still cleans up %s",
     async (kind) => {
@@ -489,7 +542,9 @@ describe("Lark channel transport lifecycle", () => {
           .spyOn(h.bridge.conversation, "publishVoiceSummary")
           .mockResolvedValue(null);
         const text = streamed ? "final answer" : "a".repeat(40_000);
-        expect(await h.bridge.complete("agent", text, "source", undefined, enabled)).toMatchObject({
+        expect(
+          await h.bridge.complete("agent", text, "source", undefined, enabled, true),
+        ).toMatchObject({
           messageId: "owned",
         });
         const record = h.bridge.conversation.getAnswerEvaluation("answer:agent:invocation:turn");
@@ -528,7 +583,7 @@ describe("Lark channel transport lifecycle", () => {
       .spyOn(h.bridge.conversation, "publishVoiceSummary")
       .mockResolvedValue(null);
     const text = "a".repeat(40_000);
-    const result = await h.bridge.complete("agent", text);
+    const result = await h.bridge.complete("agent", text, undefined, undefined, true, true);
     expect(result?.messageId).toBe("chunk-1");
     expect(evaluate).toHaveBeenCalledTimes(1);
     expect(evaluate.mock.calls[0]?.[1]).toMatchObject({

@@ -15,8 +15,11 @@ export class LarkUserIdentityRpcClient {
       ...options,
       message: { type: "channel.lark.user_identity.manage.request", action },
       responseType: "channel.lark.user_identity.manage.response",
-      // Large directories need multiple feed/detail pages and private-name lookups.
-      timeout: action.op === "chats" ? 900_000 : 60_000,
+      // Background directory calls only start or poll a job; legacy callers await all pages.
+      timeout:
+        action.op === "chats" && !action.background && !action.queryId && !action.cancel
+          ? 900_000
+          : 60_000,
     }) as Promise<LarkUserIdentityResponse>;
   }
 }

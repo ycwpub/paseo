@@ -146,6 +146,27 @@ it("reads a complete directory through service and real HTTP protobuf without mo
     ]);
     expect(details.map((ids) => ids.length)).toEqual([50, 50, 1]);
 
+    const background = await service.manage("background", {
+      op: "chats",
+      accountId: account.id,
+      background: true,
+    });
+    expect(background.chatQuery).toMatchObject({ complete: false, progress: { stage: "feed" } });
+    expect(background.chats).toBeUndefined();
+    let completed = background;
+    for (let attempt = 0; attempt < 100 && !completed.chatQuery?.complete; attempt++) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      completed = await service.manage("poll", {
+        op: "chats",
+        accountId: account.id,
+        background: true,
+        queryId: background.chatQuery!.queryId,
+      });
+    }
+    expect(completed.error).toBeNull();
+    expect(completed.chatQuery).toMatchObject({ complete: true, progress: { stage: "complete" } });
+    expect(completed.chats).toEqual(result.chats);
+
     details.length = 0;
     const range = await service.manage("range", {
       op: "chats",

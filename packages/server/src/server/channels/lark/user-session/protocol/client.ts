@@ -1,6 +1,7 @@
 import { crc32 } from "node:zlib";
 import { WebSocket } from "ws";
 import type { LarkAvatarCredentials } from "../types.js";
+import type { LarkUserChatProgress } from "@getpaseo/protocol/channel/lark/user-identity";
 import { CookieJar } from "./auth.js";
 import { generateAccessKey, generateLongRequestId, generateRequestId } from "./ids.js";
 import {
@@ -46,6 +47,7 @@ import {
 import { getRegion } from "./region.js";
 import { LarkThreadBackfill } from "./thread-backfill.js";
 import { LarkCardBackfill } from "./card-backfill.js";
+import { LarkPrivateChatNames } from "./private-chat-names.js";
 
 type Fetch = typeof globalThis.fetch;
 
@@ -65,6 +67,10 @@ export interface LarkAvailableChat extends LarkChatInfo {
 export interface LarkChatRange {
   startTime?: string;
   endTime?: string;
+}
+export interface LarkChatDirectoryOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: LarkUserChatProgress) => void;
 }
 
 export interface LarkProtocolClientHandlers {
@@ -136,7 +142,10 @@ export interface LarkProtocolClientLike {
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
   lookup?(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
-  listChats?(range?: LarkChatRange): Promise<LarkAvailableChat[]>;
+  listChats?(
+    range?: LarkChatRange,
+    options?: LarkChatDirectoryOptions,
+  ): Promise<LarkAvailableChat[]>;
   syncRecent?(
     sinceMs: number,
     options?: { backfill?: boolean; chatIds?: string[] },
@@ -206,6 +215,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private readonly fetcher: Fetch;
   private readonly jar: CookieJar;
   private readonly region;
+  private readonly privateNames: LarkPrivateChatNames;
   private handlers?: LarkProtocolClientHandlers;
   private ws?: WebSocket;
   private heartbeat?: NodeJS.Timeout;
@@ -230,6 +240,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     this.fetcher = input.fetcher ?? fetch;
     this.jar = new CookieJar(input.credentials.cookies);
     this.region = getRegion(input.credentials.region);
+    this.privateNames = new LarkPrivateChatNames(
+      this.credentials.userId,
+      (chat, position, signal) => this.historyMetadata(chat.id, position, 100, signal),
+      (payload, signal) => this.gatewayRequest(CMD_PULL_CHATTERS, payload, undefined, signal),
+    );
   }
 
   start(handlers: LarkProtocolClientHandlers): void {
@@ -554,15 +569,27 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     return pending.sort((a, b) => a.position - b.position);
   }
 
-  async listChats(range: LarkChatRange = {}): Promise<LarkAvailableChat[]> {
+  async listChats(
+    range: LarkChatRange = {},
+    options: LarkChatDirectoryOptions = {},
+  ): Promise<LarkAvailableChat[]> {
     const updateTimes = new Map<string, number>();
     const cursors = new Set<number>();
     let cursor = 0;
+    let pages = 0;
+    const report = (stage: LarkUserChatProgress["stage"], processed: number, total: number) =>
+      options.onProgress?.({ stage, pages, discovered: updateTimes.size, processed, total });
+    report("feed", 0, 0);
     for (let page = 0; ; page++) {
       if (page >= 200 || cursors.has(cursor))
         throw new LarkProtocolError("LARK_CHAT_PAGINATION", "会话分页读取未完成，请稍后重试。");
       cursors.add(cursor);
-      const payload = await this.gatewayRequest(CMD_PULL_FEED, encodePullFeedCardsRequest(cursor));
+      const payload = await this.gatewayRequest(
+        CMD_PULL_FEED,
+        encodePullFeedCardsRequest(cursor),
+        undefined,
+        options.signal,
+      );
       for (const card of decodeFeedCardsResponse(payload)) {
         if (card.type !== 1 || !card.id) continue;
         updateTimes.set(
@@ -571,6 +598,8 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         );
       }
       cursor = decodeFeedCardsCursor(payload);
+      pages++;
+      report("feed", pages, 0);
       if (!cursor) break;
     }
     const start = range.startTime ? Date.parse(range.startTime) : -Infinity;
@@ -580,64 +609,59 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       .filter(([, time]) => !time || (time >= start && time <= end))
       .map(([id]) => id);
     const result: LarkAvailableChat[] = [];
-    for (let offset = 0; offset < ids.length; offset += 50) {
-      const batch = ids.slice(offset, offset + 50);
-      const payload = await this.gatewayRequest(CMD_PULL_CHATS, encodePullChatsRequest(batch));
-      const chats = new Map(decodeChatsResponse(payload).map((chat) => [chat.id, chat]));
-      for (const id of batch) {
-        const chat = chats.get(id);
-        if (!chat)
-          throw new LarkProtocolError("LARK_CHAT_INCOMPLETE", "部分会话详情未读取成功，请重试。");
-        result.push({ ...chat, updateTime: updateTimes.get(id) ?? 0 });
-      }
-    }
-    const unnamed = result.filter(
-      (chat) => chat.type === 1 && (!chat.name.trim() || /^(private|p2p)$/i.test(chat.name.trim())),
-    );
-    for (let offset = 0; offset < unnamed.length; offset += 4) {
+    report("details", 0, ids.length);
+    for (let offset = 0; offset < ids.length; offset += 200) {
       await Promise.all(
-        unnamed.slice(offset, offset + 4).map(async (chat) => {
-          chat.name = "";
-          try {
-            // Read only this private chat. Self-authored messages never identify the counterpart.
-            for (
-              let position = chat.lastMessagePosition, page = 0;
-              position > 0 && page < 10;
-              page++
-            ) {
-              const messages = await this.history(chat.id, position, 100);
-              const peer = messages.find(
-                (message) =>
-                  message.chatId === chat.id &&
-                  message.fromId &&
-                  message.fromId !== this.credentials.userId,
+        Array.from({ length: 4 }, async (_, index) => {
+          const batch = ids.slice(offset + index * 50, offset + (index + 1) * 50);
+          if (!batch.length) return;
+          const payload = await this.gatewayRequest(
+            CMD_PULL_CHATS,
+            encodePullChatsRequest(batch),
+            undefined,
+            options.signal,
+          );
+          const chats = new Map(decodeChatsResponse(payload).map((chat) => [chat.id, chat]));
+          for (const id of batch) {
+            const chat = chats.get(id);
+            if (!chat)
+              throw new LarkProtocolError(
+                "LARK_CHAT_INCOMPLETE",
+                "部分会话详情未读取成功，请重试。",
               );
-              if (peer) {
-                const payload = await this.gatewayRequest(
-                  CMD_PULL_CHATTERS,
-                  encodePullChattersRequest([peer.fromId]),
-                );
-                chat.name =
-                  decodeChattersResponse(payload).find((user) => user.id === peer.fromId)?.name ??
-                  "";
-                break;
-              }
-              if (!messages.length) break;
-              position = Math.max(0, position - 100);
-            }
-          } catch {
-            // A missing display name must not hide a usable chat ID.
+            result.push({ ...chat, updateTime: updateTimes.get(id) ?? 0 });
           }
+          report("details", result.length, ids.length);
         }),
       );
     }
-    return result.sort((left, right) => right.updateTime - left.updateTime);
+    result.sort(
+      (left, right) => right.updateTime - left.updateTime || left.id.localeCompare(right.id),
+    );
+    await this.privateNames.resolve(result, {
+      signal: options.signal,
+      onProgress: (processed, total) => report("names", processed, total),
+    });
+    options.signal?.throwIfAborted();
+    report("complete", result.length, result.length);
+    return result;
   }
 
   async history(
     chatId: string,
     beforePosition: number,
     limit: number,
+  ): Promise<LarkIncomingMessage[]> {
+    const messages = await this.historyMetadata(chatId, beforePosition, limit);
+    await this.cardBackfill.enrich(messages);
+    return messages;
+  }
+
+  private async historyMetadata(
+    chatId: string,
+    beforePosition: number,
+    limit: number,
+    signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]> {
     const end = Math.max(0, Math.floor(beforePosition));
     const count = Math.min(100, Math.max(1, Math.floor(limit)));
@@ -647,11 +671,12 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     const payload = await this.gatewayRequest(
       CMD_PULL_MESSAGES_BY_POSITIONS,
       encodePullMessagesByPositionsRequest(chatId, positions),
+      undefined,
+      signal,
     );
     const messages = decodePullMessagesByPositionsResponse(payload).sort(
       (left, right) => left.position - right.position,
     );
-    await this.cardBackfill.enrich(messages);
     return messages;
   }
 
@@ -1014,7 +1039,9 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     cmd: number,
     payload: Buffer,
     requestId = generateLongRequestId(),
+    signal?: AbortSignal,
   ): Promise<Buffer> {
+    signal?.throwIfAborted();
     const packet = {
       payloadType: 1,
       cmd,
@@ -1040,7 +1067,9 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         cookie: this.jar.header(),
       },
       body: new Uint8Array(encodePacket(packet)),
-      signal: AbortSignal.timeout(15_000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+        : AbortSignal.timeout(15_000),
     });
     this.jar.absorb(response.headers);
     if (!response.ok) {

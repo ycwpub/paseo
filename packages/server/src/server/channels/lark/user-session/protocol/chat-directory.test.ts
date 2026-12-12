@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import protobuf from "protobufjs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { LarkProtocolClient } from "./client.js";
 import { decodePacket, encodePacket } from "./proto.js";
 
@@ -11,7 +11,13 @@ function encode(name: string, value: object) {
   const type = root.lookupType(`lark.${name}`);
   return Buffer.from(type.encode(type.fromObject(value)).finish());
 }
-function fixture(reply: (command: number, request: Buffer) => Buffer) {
+function fixture(
+  reply: (
+    command: number,
+    request: Buffer,
+    signal?: AbortSignal | null,
+  ) => Buffer | Promise<Buffer>,
+) {
   return new LarkProtocolClient({
     credentials: {
       region: "feishu",
@@ -29,7 +35,7 @@ function fixture(reply: (command: number, request: Buffer) => Buffer) {
         encodePacket({
           payloadType: 1,
           cmd: packet.cmd,
-          payload: reply(Number(packet.cmd), packet.payload!),
+          payload: await reply(Number(packet.cmd), packet.payload!, init?.signal),
         }),
         { status: 200 },
       );
@@ -108,6 +114,95 @@ it("resolves an unnamed private chat from its counterpart, never the current use
     });
   });
   expect(await client.listChats()).toMatchObject([{ id: "10", name: "张弛" }]);
+});
+it("batches private counterpart names instead of making one contact request per chat", async () => {
+  const contactBatches: string[][] = [];
+  const client = fixture((cmd, request) => {
+    if (cmd === 1000)
+      return encode("feed.PullFeedCardsResponse", {
+        cards: ["10", "20", "30"].map((id) => ({ id, type: 1 })),
+      });
+    if (cmd === 64)
+      return encode("chats.PullChatsByIdsResponse", {
+        chats: Object.fromEntries(
+          ["10", "20", "30"].map((id) => [id, { id, type: 1, lastMessagePosition: 1 }]),
+        ),
+      });
+    if (cmd === 43) {
+      const value = root
+        .lookupType("lark.messages.PullMessagesByPositionsRequest")
+        .decode(request) as unknown as { chatId: string };
+      return encode("messages.PullMessagesByPositionsResponse", {
+        messages: {
+          [value.chatId]: { id: value.chatId, chatId: value.chatId, fromId: "2", position: 1 },
+        },
+      });
+    }
+    const value = root
+      .lookupType("lark.chatters.PullChattersByIdsRequest")
+      .decode(request) as unknown as { chatterIds: string[] };
+    contactBatches.push(value.chatterIds);
+    return encode("chatters.PullChattersByIdsResponse", {
+      chatters: { "2": { id: "2", name: "同事" } },
+    });
+  });
+  expect((await client.listChats()).map((chat) => chat.name)).toEqual(["同事", "同事", "同事"]);
+  expect(contactBatches).toEqual([["2"]]);
+  await client.listChats();
+  expect(contactBatches).toEqual([["2"]]);
+});
+it("identifies private peers from card metadata without requesting card resources", async () => {
+  const commands: number[] = [];
+  const client = fixture((cmd) => {
+    commands.push(cmd);
+    if (cmd === 1000)
+      return encode("feed.PullFeedCardsResponse", { cards: [{ id: "10", type: 1 }] });
+    if (cmd === 64)
+      return encode("chats.PullChatsByIdsResponse", {
+        chats: { "10": { id: "10", type: 1, lastMessagePosition: 1 } },
+      });
+    if (cmd === 43)
+      return encode("messages.PullMessagesByPositionsResponse", {
+        messages: { "11": { id: "11", chatId: "10", fromId: "2", type: 14, position: 1 } },
+      });
+    if (cmd === 46)
+      return encode("chatters.PullChattersByIdsResponse", {
+        chatters: { "2": { id: "2", name: "同事" } },
+      });
+    throw new Error("card resources must not be read for a name");
+  });
+  expect(await client.listChats()).toMatchObject([{ id: "10", name: "同事" }]);
+  expect(commands).toEqual([1000, 64, 43, 46]);
+});
+it("finishes the full directory when optional private metadata exceeds its global budget", async () => {
+  vi.useFakeTimers();
+  let release!: (value: Buffer) => void;
+  let finished = false;
+  const client = fixture((cmd, _request, signal) => {
+    if (cmd === 1000)
+      return encode("feed.PullFeedCardsResponse", { cards: [{ id: "10", type: 1 }] });
+    if (cmd === 64)
+      return encode("chats.PullChatsByIdsResponse", {
+        chats: { "10": { id: "10", type: 1, lastMessagePosition: 1 } },
+      });
+    return new Promise<Buffer>((resolve, reject) => {
+      release = resolve;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const result = client.listChats().then((chats) => {
+    finished = true;
+    return chats;
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(finished).toBe(true);
+    expect(await result).toMatchObject([{ id: "10", name: "" }]);
+  } finally {
+    release(encode("messages.PullMessagesByPositionsResponse", {}));
+    await result;
+    vi.useRealTimers();
+  }
 });
 it("rejects a repeated feed cursor instead of claiming the list is complete", async () => {
   const client = fixture((cmd) =>

@@ -133,6 +133,14 @@ export const LarkUserChatRangeSchema = z.object({
   endTime: z.string().datetime({ offset: true }).optional(),
 });
 export type LarkUserChatRange = z.infer<typeof LarkUserChatRangeSchema>;
+export const LarkUserChatProgressSchema = z.object({
+  stage: z.enum(["feed", "details", "names", "complete", "cancelled"]),
+  pages: z.number().int().nonnegative(),
+  discovered: z.number().int().nonnegative(),
+  processed: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
+export type LarkUserChatProgress = z.infer<typeof LarkUserChatProgressSchema>;
 export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("list") }),
   z.object({ op: z.literal("login_start"), region: z.enum(["feishu", "lark"]) }),
@@ -144,7 +152,14 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
     cookie: z.string().min(1).max(64000),
   }),
   z.object({ op: z.literal("logout"), accountId: z.string() }),
-  z.object({ op: z.literal("chats"), accountId: z.string(), ...LarkUserChatRangeSchema.shape }),
+  z.object({
+    op: z.literal("chats"),
+    accountId: z.string(),
+    ...LarkUserChatRangeSchema.shape,
+    background: z.boolean().optional(),
+    queryId: z.string().optional(),
+    cancel: z.boolean().optional(),
+  }),
   z.object({
     op: z.literal("save"),
     modeId: z.string().optional(),
@@ -188,6 +203,8 @@ export const LarkUserIdentityResponseSchema = z.object({
         ...LarkUserChatRangeSchema.shape,
         complete: z.boolean(),
         missingTimeCount: z.number().int().nonnegative(),
+        queryId: z.string().optional(),
+        progress: LarkUserChatProgressSchema.optional(),
       })
       .optional(),
     error: z.string().nullable(),

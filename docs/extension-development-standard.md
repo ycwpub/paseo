@@ -1574,3 +1574,20 @@ initial-value behavior so an empty prompt regression cannot be hidden by a contr
 - Run the API request, SDK logger, SDK HTTP, and adapter transport tests. Live verification must
   read real groups/messages and inject a DNS failure into an isolated Node request transport to
   prove both token and message read recovery and the three-attempt failure limit.
+
+## Lark personal chat directory pagination
+
+- `channels/lark/user-session/protocol/proto.ts` encodes initial feed reads with `pullType=1`
+  and nonzero-cursor continuation reads with `pullType=2`. The client retains repeated-cursor and
+  page-limit protection, deduplicates feed entries, and requires every requested chat detail.
+- `user-session/errors.ts` maps `LARK_CHAT_PAGINATION` and `LARK_CHAT_INCOMPLETE` to fixed safe
+  messages that explicitly state no complete list was returned. Unknown remote error text remains
+  private; directory failures must not imply that a connected account requires another login.
+- `packages/client/src/lark-user-identity-rpc-client.ts` allows up to 15 minutes for `chats`
+  requests, preserving cancellation and the one-minute deadline of other account operations.
+  Its fake-clock regression covers a successful reply after 65 seconds, early cancellation, and
+  the finite directory deadline.
+- Run the colocated chat-directory unit/HTTP protobuf end-to-end and error-mapping tests. Acceptance
+  covers more than 100 chats, overlapping pages, time filters, private counterpart names, failure
+  without a partial result or completeness marker, and unchanged private storage. Current-account
+  live acceptance reads the full directory without starting WS, triggering tasks, or sending messages.

@@ -97,6 +97,81 @@ async function harness(answers = false, sourceThread: string | null = "thread") 
 }
 
 describe("Lark channel transport lifecycle", () => {
+  it("uses an ordinary answer after buffering drafts without creating a card", async () => {
+    const h = await harness();
+    try {
+      h.bridge.register(h.context(), "root", "sender", (text) => text);
+      await h.timeline("unfinished draft");
+      expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+      expect(h.adapter.createCard).not.toHaveBeenCalled();
+      await h.bridge.complete(
+        "agent",
+        '<at user_id="ou-user"></at> 1+1=2',
+        "source",
+        undefined,
+        false,
+      );
+      expect(h.adapter.sendMessage).toHaveBeenCalledExactlyOnceWith(
+        h.config,
+        expect.objectContaining({
+          msgType: "text",
+          content: JSON.stringify({ text: '<at user_id="ou-user"></at> 1+1=2' }),
+          replyMessageId: "root",
+        }),
+      );
+      expect(h.adapter.patchCard).not.toHaveBeenCalled();
+      expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("uses an ordinary answer post for formatted content and preserves its mention", async () => {
+    const h = await harness();
+    try {
+      h.bridge.register(h.context(), "root", "sender");
+      await h.bridge.complete(
+        "agent",
+        '<at user_id="ou-user"></at> **结论**：[查看文档](https://example.com/docs)',
+        "source",
+        undefined,
+        false,
+      );
+      const input = h.adapter.sendMessage.mock.calls[0]![1];
+      expect(input.msgType).toBe("post");
+      expect(JSON.parse(input.content).zh_cn.content.flat()).toEqual(
+        expect.arrayContaining([
+          { tag: "at", user_id: "ou-user" },
+          { tag: "text", text: "结论", style: ["bold"] },
+          { tag: "a", text: "查看文档", href: "https://example.com/docs" },
+        ]),
+      );
+      expect(h.adapter.createCard).not.toHaveBeenCalled();
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
+  it("uses ordinary answer chunks that never split an emoji or a mention", async () => {
+    const h = await harness();
+    try {
+      h.bridge.register(h.context(), "root", "sender");
+      const text = "x".repeat(2999) + '😀<at user_id="ou-user"></at>' + "答".repeat(3500);
+      await h.bridge.complete("agent", text, "source", undefined, false);
+      const inputs = h.adapter.sendMessage.mock.calls.map(([, input]) => input);
+      expect(inputs.every((input) => input.msgType === "text")).toBe(true);
+      const chunks = inputs.map((input) => JSON.parse(input.content).text as string);
+      expect(chunks.join("")).toBe(text);
+      expect(chunks.every((chunk) => chunk.isWellFormed())).toBe(true);
+      expect(chunks.filter((chunk) => chunk.includes('<at user_id="ou-user"></at>'))).toHaveLength(
+        1,
+      );
+      expect(h.adapter.createCard).not.toHaveBeenCalled();
+    } finally {
+      await h.bridge.close();
+    }
+  });
+
   it.each([
     { preferred: undefined, sourceThread: null, expected: "root" },
     { preferred: "thread" as const, sourceThread: null, expected: "root" },
@@ -119,7 +194,7 @@ describe("Lark channel transport lifecycle", () => {
     },
   );
 
-  it("uses task preferences independently of the bot for every direct chunk and streamed card", async () => {
+  it("uses task preferences independently of the bot for every direct answer chunk", async () => {
     const h = await harness(false, null);
     h.config.replyMode = "thread";
     h.bridge.register(h.context(), "root", "oauth", undefined, false, "direct");
@@ -135,7 +210,7 @@ describe("Lark channel transport lifecycle", () => {
     await stream.timeline("draft");
     await stream.bridge.complete("agent", "final", "source", undefined, false);
     expect(stream.adapter.sendMessage.mock.calls[0]?.[1]).toMatchObject({
-      msgType: "interactive",
+      msgType: "text",
       chatId: "chat",
     });
     expect(stream.adapter.sendMessage.mock.calls[0]?.[1].replyMessageId).toBeUndefined();
@@ -143,7 +218,7 @@ describe("Lark channel transport lifecycle", () => {
   });
 
   it.each(["", "root"])(
-    "keeps streaming, evaluation, voice and permissions for non-thread bot target %s",
+    "keeps ordinary answers, evaluation, voice and permissions for non-thread bot target %s",
     async (root) => {
       const h = await harness(true);
       try {
@@ -168,8 +243,8 @@ describe("Lark channel transport lifecycle", () => {
             request: { id: "permission", provider: "claude", kind: "tool", name: "Run command" },
           },
         });
-        expect(h.adapter.sendMessage).toHaveBeenCalledTimes(2);
-        expect(JSON.stringify(h.adapter.sendMessage.mock.calls[1]![1])).toContain("Run command");
+        expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(h.adapter.sendMessage.mock.calls[0]![1])).toContain("Run command");
         h.manager.getPendingPermissions.mockReturnValue([]);
         const voice = vi
           .spyOn(h.bridge.conversation, "publishVoiceSummary")
@@ -177,8 +252,8 @@ describe("Lark channel transport lifecycle", () => {
         expect(
           await h.bridge.complete("agent", "answer", "source", undefined, true, true),
         ).toMatchObject({ messageId: "owned" });
-        expect(h.adapter.finalizeCard).toHaveBeenCalled();
-        expect(h.adapter.sendMessage.mock.calls[0]![1]).toMatchObject({
+        expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+        expect(h.adapter.sendMessage.mock.calls[1]![1]).toMatchObject({
           replyMessageId: root,
           replyInThread: false,
         });
@@ -209,7 +284,7 @@ describe("Lark channel transport lifecycle", () => {
           agentId: "agent",
           event: { type: "turn_canceled", provider: "claude", turnId: "turn", reason: "user" },
         });
-        expect(h.adapter.deleteMessage).toHaveBeenCalled();
+        expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
       } else {
         await h.bridge.handleMessageDeleted("bot", {
           appId: "app",
@@ -324,7 +399,7 @@ describe("Lark channel transport lifecycle", () => {
       await h.bridge.close();
     },
   );
-  it("does not discard a replacement stream for an older source", async () => {
+  it("does not discard a replacement answer for an older source", async () => {
     const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     const source = h.context().messageId;
@@ -337,21 +412,25 @@ describe("Lark channel transport lifecycle", () => {
       chatId: "chat",
       sourceChatId: "chat",
       sourceMessageId: "new-source",
-      deliveryId: "agent:new:card",
+      deliveryId: "agent:new:text:0",
     };
     const receipt = await h.bridge.conversation.getReceipt(target);
-    expect(receipt).toMatchObject({ status: "sent", messageId: "owned" });
+    expect(receipt).toBeNull();
     await h.bridge.discard("agent", false, source);
     expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
     expect(await h.bridge.conversation.getReceipt(target)).toEqual(receipt);
     expect(await h.bridge.complete("agent", "replacement final", "new-source")).toMatchObject({
       messageId: "owned",
     });
-    expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+    expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+    expect(await h.bridge.conversation.getReceipt(target)).toMatchObject({
+      status: "sent",
+      messageId: "owned",
+    });
     await h.bridge.close();
   });
 
-  it("suppresses in-flight finalization and preserves a replacement registered during discard", async () => {
+  it("suppresses an in-flight answer and preserves a replacement registered during discard", async () => {
     const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     let finishSend!: (result: { messageId: string; threadId: string }) => void;
@@ -361,22 +440,22 @@ describe("Lark channel transport lifecycle", () => {
           finishSend = resolve;
         }),
     );
-    const drafting = h.timeline("old draft");
-    await vi.waitFor(() => expect(finishSend).toBeTypeOf("function"));
+    await h.timeline("old draft");
     const completing = h.bridge.complete("agent", "old final", "source");
+    await vi.waitFor(() => expect(finishSend).toBeTypeOf("function"));
     const discarding = h.bridge.discard("agent");
     h.replaceContext();
     h.bridge.register(h.context(), "new-root", "sender", (text) => text);
     await h.timeline("replacement draft", "new-turn");
     finishSend({ messageId: "old-card", threadId: "thread" });
-    await Promise.all([drafting, discarding]);
+    await discarding;
     expect(await completing).toBeNull();
     expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
     expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "old-card");
     expect(await h.bridge.complete("agent", "replacement final", "new-source")).toMatchObject({
       messageId: "owned",
     });
-    expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+    expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
     await h.bridge.close();
   });
 
@@ -409,7 +488,7 @@ describe("Lark channel transport lifecycle", () => {
       expect(await h.bridge.complete("agent", "new answer", "new-source")).toMatchObject({
         messageId: "owned",
       });
-      expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+      expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
       await h.bridge.close();
     },
   );
@@ -450,23 +529,26 @@ describe("Lark channel transport lifecycle", () => {
       event: { type: "turn_started", provider: "claude", turnId: "new-turn" },
     });
     await h.timeline("new draft", "new-turn");
-    expect(h.adapter.sendMessage).toHaveBeenCalledExactlyOnceWith(
-      h.config,
-      expect.objectContaining({ replyMessageId: "new-root" }),
-    );
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
     expect(await h.bridge.complete("agent", "new answer", "new-source")).toMatchObject({
       messageId: "owned",
     });
+    expect(h.adapter.sendMessage).toHaveBeenCalledExactlyOnceWith(
+      h.config,
+      expect.objectContaining({ replyMessageId: "new-root", msgType: "text" }),
+    );
     await h.bridge.close();
   });
 
-  it("halts an unfinished card when releasing a disabled delivery", async () => {
+  it("never creates a draft card when releasing a disabled delivery", async () => {
     const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("draft");
     h.config.enabled = false;
     expect(await h.bridge.complete("agent", "final")).toBeNull();
     await h.bridge.release("agent", "source");
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+    expect(h.adapter.createCard).not.toHaveBeenCalled();
     expect(
       (h.bridge.conversation as unknown as { streams: Map<string, unknown> }).streams.size,
     ).toBe(0);
@@ -482,22 +564,21 @@ describe("Lark channel transport lifecycle", () => {
     expect(await h.bridge.complete("agent", "old", "source")).toBeNull();
     await h.bridge.release("agent", "source");
     await h.timeline("new");
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+    await h.bridge.complete("agent", "new final", "new-source", undefined, false);
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     await h.bridge.close();
   });
 
-  it("uses legacy patch fallback on CardKit create failure without a second send", async () => {
+  it("sends an ordinary answer without depending on CardKit availability", async () => {
     const h = await harness();
     h.adapter.createCard.mockRejectedValue(new Error("scope"));
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("draft");
     expect(await h.bridge.complete("agent", "final")).toMatchObject({ messageId: "owned" });
-    expect(h.adapter.patchCard).toHaveBeenLastCalledWith(
-      h.config,
-      "owned",
-      expect.anything(),
-      expect.any(AbortSignal),
-    );
+    expect(h.adapter.createCard).not.toHaveBeenCalled();
+    expect(h.adapter.patchCard).not.toHaveBeenCalled();
+    expect(h.adapter.sendMessage.mock.calls[0]![1].msgType).toBe("text");
     expect(h.adapter.sendMessage).toHaveBeenCalledTimes(1);
     await h.bridge.close();
   });
@@ -512,20 +593,21 @@ describe("Lark channel transport lifecycle", () => {
     await h.bridge.close();
   });
 
-  it("revokes an overflowing partial card and sends the complete chunked final answer", async () => {
+  it("keeps a long answer complete without creating or deleting a partial card", async () => {
     const h = await harness();
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("draft");
     const text = "a".repeat(40_000);
     await h.timeline(text);
     expect(await h.bridge.complete("agent", text)).toMatchObject({ messageId: "owned" });
-    expect(h.adapter.deleteMessage).toHaveBeenCalledTimes(1);
+    expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
+    expect(h.adapter.createCard).not.toHaveBeenCalled();
     expect(h.adapter.sendMessage.mock.calls.length).toBeGreaterThan(2);
     await h.bridge.close();
   });
 
   it.each([false, true])(
-    "controls evaluation card sending (%s) without affecting streamed or split answers and voice",
+    "controls evaluation card sending (%s) independently of ordinary answers and voice",
     async (enabled) => {
       for (const streamed of [false, true]) {
         const h = await harness(true);
@@ -558,8 +640,11 @@ describe("Lark channel transport lifecycle", () => {
             JSON.stringify(input).includes("回答评价"),
           ),
         ).toHaveLength(enabled ? 1 : 0);
-        if (streamed) expect(h.adapter.finalizeCard).toHaveBeenCalled();
-        else expect(h.adapter.sendMessage.mock.calls.length).toBeGreaterThan(1);
+        expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
+        expect(h.adapter.createCard).not.toHaveBeenCalled();
+        expect(
+          h.adapter.sendMessage.mock.calls.filter(([, input]) => input.msgType === "text").length,
+        ).toBe(streamed ? 1 : 14);
         await h.bridge.close();
       }
     },
@@ -690,7 +775,7 @@ describe("Lark channel transport lifecycle", () => {
     },
   );
 
-  it("recovers the original stream UUID after an ambiguous send before revoking and splitting a 40k final", async () => {
+  it("retries an ambiguously sent ordinary answer with its original UUID and complete chunks", async () => {
     const h = await harness();
     const uuids: string[] = [];
     h.adapter.sendMessage.mockImplementation(async (_config, input) => {
@@ -701,20 +786,21 @@ describe("Lark channel transport lifecycle", () => {
     });
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("partial");
+    expect(await h.bridge.complete("agent", "x".repeat(40_000))).toBeNull();
     expect(await h.bridge.complete("agent", "x".repeat(40_000))).toMatchObject({
-      messageId: "chunk-3",
+      messageId: "chunk-2",
     });
     expect(uuids[1]).toBe(uuids[0]);
-    expect(h.adapter.createCard).toHaveBeenCalledTimes(1);
-    expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(h.config, "initial-card");
+    expect(h.adapter.createCard).not.toHaveBeenCalled();
+    expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
     const chunks = h.adapter.sendMessage.mock.calls
-      .slice(2)
+      .slice(1)
       .map((call) => JSON.parse(call[1].content).text);
     expect(chunks.join("")).toBe("x".repeat(40_000));
     await h.bridge.close();
   });
 
-  it("revokes an ambiguously sent partial card on cancellation without finalizing its text", async () => {
+  it("revokes an ambiguously sent ordinary answer on cancellation using its original UUID", async () => {
     const h = await harness();
     const uuids: string[] = [];
     h.adapter.sendMessage.mockImplementation(async (_config, input) => {
@@ -724,6 +810,7 @@ describe("Lark channel transport lifecycle", () => {
     });
     h.bridge.register(h.context(), "root", "sender", (text) => text);
     await h.timeline("partial");
+    expect(await h.bridge.complete("agent", "partial")).toBeNull();
     await h.bridge.handleAgentEvent({
       type: "agent_stream",
       agentId: "agent",

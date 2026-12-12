@@ -3185,7 +3185,7 @@ describe("LarkChannelService", () => {
   );
 
   test.each(["normal", "processor"] as const)(
-    "keeps the replacement %s relay stream and receipt after a delayed policy skip",
+    "keeps the replacement %s ordinary answer and receipt after a delayed policy skip",
     async (relayType) => {
       const h = await createHarness();
       const transport = enableTransport(h);
@@ -3216,7 +3216,7 @@ describe("LarkChannelService", () => {
       await vi.waitFor(() => expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(2));
       const context = h.service.getCurrentLarkInvocationContext("agent-created")!;
       const bridge = (h.service as unknown as { transport: LarkChannelTransport }).transport;
-      // Processor output is normally buffered; exercise discard against an owned stream too.
+      // Exercise delayed discard after the replacement has an owned ordinary answer.
       if (processor) bridge.register(context, "om-root", "oauth", (text) => text);
       await h.emitAgentEvent({
         type: "agent_stream",
@@ -3234,13 +3234,21 @@ describe("LarkChannelService", () => {
           item: { type: "assistant_message", text: "Replacement draft" },
         },
       });
+      expect(transport.sent).toHaveLength(0);
+      await bridge.complete(
+        "agent-created",
+        "Replacement answer",
+        "om-replacement",
+        undefined,
+        false,
+      );
       const target = {
         botId: h.botId,
         appId: "cli_test",
         chatId: "oc_1",
         sourceChatId: "oc_1",
         sourceMessageId: "om-replacement",
-        deliveryId: `agent-created:${context.invocationId}:card`,
+        deliveryId: `agent-created:${context.invocationId}:text:0`,
       };
       const receipt = await bridge.conversation.getReceipt(target);
       expect(receipt).toMatchObject({ status: "sent", messageId: "om-card-1" });
@@ -3250,16 +3258,13 @@ describe("LarkChannelService", () => {
       expect(await bridge.conversation.getReceipt(target)).toEqual(receipt);
       h.lastMessages.set("agent-created", "Replacement answer");
       await h.emitAgentState("agent-created", "idle");
-      expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+      expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
       expect(transport.sent).toHaveLength(1);
-      expect(h.adapter.streamCardContent).toHaveBeenLastCalledWith(
-        expect.anything(),
-        "card",
-        '<at user_id="ou_1"></at> Replacement answer',
-        expect.any(Number),
-        expect.any(String),
-        expect.any(AbortSignal),
-      );
+      expect(transport.sent[0]).toMatchObject({
+        msgType: "text",
+        content: JSON.stringify({ text: '<at user_id="ou_1"></at> Replacement answer' }),
+      });
+      expect(h.adapter.streamCardContent).not.toHaveBeenCalled();
       await h.service.stop();
     },
   );
@@ -3301,7 +3306,7 @@ describe("LarkChannelService", () => {
     await h.service.stop();
   });
 
-  test("streams the actual turn and finalizes the same card with existing user mention routing", async () => {
+  test("sends the completed turn as ordinary text with existing user mention routing", async () => {
     const h = await createHarness();
     const transport = enableTransport(h);
     await h.service.start();
@@ -3324,18 +3329,16 @@ describe("LarkChannelService", () => {
         },
       });
     }
+    expect(transport.sent).toHaveLength(0);
     h.lastMessages.set("agent-created", "<!-- paseo:lark-route=user -->Answer");
     await h.emitAgentState("agent-created", "idle");
     expect(transport.sent).toHaveLength(1);
-    expect(h.adapter.streamCardContent).toHaveBeenLastCalledWith(
-      expect.anything(),
-      "card",
-      '<at user_id="ou_1"></at> Answer',
-      expect.any(Number),
-      expect.any(String),
-      expect.any(AbortSignal),
-    );
-    expect(h.adapter.finalizeCard).toHaveBeenCalledTimes(1);
+    expect(transport.sent[0]).toMatchObject({
+      msgType: "text",
+      content: JSON.stringify({ text: '<at user_id="ou_1"></at> Answer' }),
+    });
+    expect(h.adapter.streamCardContent).not.toHaveBeenCalled();
+    expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
     expect(h.adapter.replyInThread).not.toHaveBeenCalled();
     await h.service.stop();
   });
@@ -3430,8 +3433,8 @@ describe("LarkChannelService", () => {
     });
     await h.emitAgentState("agent-created", "idle");
     expect(h.adapter.finalizeCard).not.toHaveBeenCalled();
-    expect(h.adapter.deleteMessage).toHaveBeenCalledExactlyOnceWith(expect.anything(), "om-card-1");
-    expect(transport.sent).toHaveLength(1);
+    expect(h.adapter.deleteMessage).not.toHaveBeenCalled();
+    expect(transport.sent).toHaveLength(0);
     expect(h.adapter.replyInThread).not.toHaveBeenCalled();
     await h.service.stop();
   });

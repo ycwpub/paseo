@@ -13,9 +13,12 @@ import {
   larkAgentEventLogContext,
 } from "./lark-conversation-transport.js";
 import { safeLarkTransportError } from "./lark-sdk-logger.js";
-import type { LarkCardStream } from "./lark-card-stream.js";
-import type { LarkDeliveryTarget, LarkMessageDeletedEvent } from "./lark-transport-types.js";
-import { splitLarkText } from "./lark-message-format.js";
+import type {
+  LarkDeliveryTarget,
+  LarkMessageDeletedEvent,
+  LarkMessagePayload,
+} from "./lark-transport-types.js";
+import { buildLarkReplyMessages } from "./lark-reply-message.js";
 import type { TextToSpeechProvider } from "../../speech/speech-provider.js";
 import type { LarkAnswerEvaluationRecord } from "./lark-answer-evaluation-service.js";
 import type { LarkHandoffRecord } from "./lark-human-handoff-service.js";
@@ -25,24 +28,16 @@ interface InvocationReply {
   context: LarkInvocationContext;
   replyMessageId?: string;
   replyMode: LarkReplyMode;
-  formatDraft?: (text: string) => string;
   owner: "sender" | "oauth";
   turnId?: string;
   previousTurnId?: string;
-  draft: string;
-  stream?: Promise<LarkCardStream>;
+  deliveries: Array<{ target: LarkDeliveryTarget; payload: LarkMessagePayload }>;
   finishing: boolean;
   canceled: boolean;
-  streamingDisabled: boolean;
   deliveryDeferred: boolean;
   deliveryChatId?: string;
   replyInThread?: boolean;
   stagedEvents?: AgentManagerEvent[];
-}
-
-function safeStreamingDraft(draft: string): string {
-  const marker = draft.lastIndexOf("<");
-  return marker >= 0 && !draft.slice(marker).includes(">") ? draft.slice(0, marker) : draft;
 }
 
 export interface LarkTransportRegistration {
@@ -164,7 +159,7 @@ export class LarkChannelTransport {
     context: LarkInvocationContext,
     replyMessageId: string,
     owner: InvocationReply["owner"],
-    formatDraft?: InvocationReply["formatDraft"],
+    formatDraft?: (text: string) => string,
     deliveryDeferred = false,
     replyMode?: LarkReplyMode,
     replyInThread?: boolean,
@@ -189,7 +184,7 @@ export class LarkChannelTransport {
     context: LarkInvocationContext,
     replyMessageId: string,
     owner: InvocationReply["owner"],
-    formatDraft?: InvocationReply["formatDraft"],
+    _formatDraft?: (text: string) => string,
     replayEvent: (event: AgentManagerEvent) => Promise<void> = async (event) =>
       this.handleAgentEvent(event),
     detachReplay = false,
@@ -201,7 +196,6 @@ export class LarkChannelTransport {
     for (const [agentId, entry] of this.invocations) {
       if (entry.context.expiresAt <= Date.now()) {
         this.invocations.delete(agentId);
-        if (entry.stream) void entry.stream.then(async (stream) => stream.halt()).catch(() => {});
       }
     }
     const mode = effectiveLarkReplyMode(
@@ -213,11 +207,9 @@ export class LarkChannelTransport {
       replyMode: mode,
       replyMessageId: mode !== "direct" ? replyMessageId : undefined,
       owner,
-      formatDraft,
-      draft: "",
+      deliveries: [],
       finishing: false,
       canceled: false,
-      streamingDisabled: false,
       deliveryDeferred,
       replyInThread: resolveReplyInThread(mode, replyInThread),
       stagedEvents: [],
@@ -301,8 +293,6 @@ export class LarkChannelTransport {
           reply.turnId = reply.previousTurnId;
           reply.previousTurnId = undefined;
         }
-        if (previous?.stream)
-          void previous.stream.then(async (stream) => stream.halt()).catch(() => {});
         await deliverReplay(true, acceptSameTurn);
       },
       rollback: async () => {
@@ -438,16 +428,7 @@ export class LarkChannelTransport {
       }
       return;
     }
-    if (reply.finishing) return;
-    if (
-      event.event.type !== "timeline" ||
-      event.event.item.type !== "assistant_message" ||
-      !reply.formatDraft ||
-      reply.deliveryDeferred ||
-      reply.streamingDisabled
-    )
-      return;
-    await this.updateDraft(reply, event.event.item.text);
+    // Assistant deltas are local drafts. Only complete() may publish an ordinary answer.
   }
 
   private agentEventBinding(event: AgentManagerEvent): InvocationReply | undefined {
@@ -476,52 +457,6 @@ export class LarkChannelTransport {
         : event,
     );
     return true;
-  }
-
-  private async updateDraft(reply: InvocationReply, delta: string): Promise<void> {
-    if (!reply.formatDraft) return;
-    const config = this.options.config(reply.context.receivingBotId);
-    const api = this.options.adapter;
-    if (
-      !config?.enabled ||
-      config.appId !== reply.context.receivingAppId ||
-      !api.sendMessage ||
-      !api.patchCard
-    )
-      return;
-    // Only one bounded full snapshot is retained. Never publish incomplete routing markers.
-    reply.draft += delta;
-    if (Buffer.byteLength(reply.draft) > 28_000) {
-      reply.streamingDisabled = true;
-      reply.draft = "";
-      return;
-    }
-    const safeDraft = safeStreamingDraft(reply.draft);
-    if (!safeDraft.trim() || safeDraft.includes("<paseo-no-substitute-answer")) return;
-    const text = reply.formatDraft(safeDraft);
-    if (!text.trim()) return;
-    if (!(await this.prepareDelivery(reply, text))) return;
-    try {
-      reply.stream ??= this.conversation.startStream(
-        this.target(reply),
-        config,
-        reply.replyMessageId,
-      );
-      const stream = await reply.stream;
-      if (this.isLive(reply))
-        await this.options.onStreamDelivered?.(reply.context, {
-          messageId: stream.messageId,
-          threadId: stream.threadId,
-        });
-      if (this.isLive(reply) && !reply.finishing) await stream.setText(text);
-    } catch {
-      await this.options.deliveryFailed?.(reply.context);
-      // An ambiguous send outcome must keep its UUID and card reference for final retry.
-      this.options.logger.warn(
-        { agentId: reply.context.agentId },
-        "Lark stream requires final delivery recovery",
-      );
-    }
   }
 
   async complete(
@@ -580,42 +515,30 @@ export class LarkChannelTransport {
     answerEvaluationEnabled: boolean,
     voiceMessageEnabled: boolean,
   ): Promise<{ messageId: string | null; threadId: string | null } | null> {
-    if (reply.stream && Buffer.byteLength(text) <= 28_000) {
-      let stream: LarkCardStream;
-      try {
-        stream = await reply.stream;
-      } catch {
-        stream = await this.conversation.startStream(
-          this.target(reply),
-          config,
-          reply.replyMessageId,
-        );
-      }
-      if (!this.isLive(reply)) return null;
-      await stream.finish(text);
-      if (!this.isLive(reply)) return null;
-      await this.publishAnswerEvaluation(
-        reply,
-        { messageId: stream.messageId, cardId: stream.cardId, threadId: stream.threadId },
-        config,
-        text,
-        answerEvaluationEnabled,
-      );
-      if (voiceMessageEnabled) await this.publishVoiceSummary(reply, text, config);
-      return { messageId: stream.messageId, threadId: stream.threadId };
-    }
-    if (reply.stream) await this.revokeReplyStream(reply, config);
-    const chunks = splitLarkText(text);
+    if (!(await this.prepareDelivery(reply, text))) return null;
+    const chunks = buildLarkReplyMessages(text);
     let first: { messageId: string | null; threadId: string | null } | undefined;
     let last: { messageId: string | null; threadId: string | null } | undefined;
     for (const [index, chunk] of chunks.entries()) {
       if (!this.isLive(reply)) return null;
-      const receipt = await this.conversation.sendText(
-        this.target(reply, `text:${index}`),
-        config,
-        chunk,
-        reply.replyMode !== "direct" ? (first?.messageId ?? reply.replyMessageId) : undefined,
-      );
+      const target = this.target(reply, `text:${index}`);
+      const payload = {
+        ...chunk,
+        replyMessageId:
+          reply.replyMode !== "direct" ? (first?.messageId ?? reply.replyMessageId) : undefined,
+      };
+      if (!reply.deliveries.some((item) => item.target.deliveryId === target.deliveryId))
+        reply.deliveries.push({ target, payload });
+      const receipt = await this.conversation.send(target, config, payload);
+      if (!this.isLive(reply)) {
+        await this.conversation.revoke(target, config);
+        return null;
+      }
+      if (!first && receipt.messageId)
+        await this.options.onStreamDelivered?.(reply.context, {
+          messageId: receipt.messageId,
+          threadId: receipt.threadId,
+        });
       first ??= receipt;
       last = receipt;
     }
@@ -731,19 +654,19 @@ export class LarkChannelTransport {
     }
   }
 
-  private async revokeReplyStream(
+  private async revokeReplyDeliveries(
     reply: InvocationReply,
     config: StoredLarkChannelConfig,
   ): Promise<void> {
-    if (reply.stream) {
-      let stream: LarkCardStream | undefined;
+    for (const { target, payload } of reply.deliveries) {
+      if (!(await this.conversation.getReceipt(target))) continue;
       try {
-        stream = await reply.stream;
-      } catch {
-        // Recover the original UUID before replacing an ambiguously sent card.
+        await this.conversation.revoke(target, config);
+      } catch (error) {
+        const receipt = await this.conversation.getReceipt(target);
+        if (receipt?.status !== "revoke_requested" || receipt.messageId) throw error;
+        await this.conversation.recoverRevocation(target, config, payload);
       }
-      if (stream) await stream.revoke();
-      else await this.conversation.revokeStream(this.target(reply), config, reply.replyMessageId);
     }
   }
 
@@ -770,10 +693,9 @@ export class LarkChannelTransport {
       replyInThread: resolveReplyInThread(input.replyMode),
       replyMode: input.replyMode,
       owner: "oauth",
-      draft: input.text,
+      deliveries: [],
       finishing: true,
       canceled: false,
-      streamingDisabled: true,
       deliveryDeferred: false,
     };
     const config = this.options.config(input.invocation.receivingBotId);
@@ -806,17 +728,19 @@ export class LarkChannelTransport {
     if (!live() || !config) return null;
     const version = createHash("sha256").update(text).digest("hex");
     let first: { messageId: string | null; threadId: string | null } | undefined;
-    for (const [index, chunk] of splitLarkText(text).entries()) {
+    for (const [index, chunk] of buildLarkReplyMessages(text).entries()) {
       if (!live()) return null;
-      const receipt = await this.conversation.sendText(
+      const receipt = await this.conversation.send(
         {
           ...target,
           replyInThread: resolveReplyInThread(replyMode, target.replyInThread),
           deliveryId: `${target.deliveryId}:${version}:${index}`,
         },
         config,
-        chunk,
-        replyMode !== "direct" ? (first?.messageId ?? replyMessageId) : undefined,
+        {
+          ...chunk,
+          replyMessageId: replyMode !== "direct" ? (first?.messageId ?? replyMessageId) : undefined,
+        },
       );
       first ??= receipt;
     }
@@ -826,12 +750,12 @@ export class LarkChannelTransport {
   async discard(agentId: string, preserveBinding = false, sourceMessageId?: string): Promise<void> {
     const reply = this.invocations.get(agentId);
     if (!reply || (sourceMessageId && reply.context.messageId !== sourceMessageId)) return;
-    // Suppress a completion already awaiting this stream before revocation yields.
+    // Suppress in-flight final sends before revocation yields; keep replacement receipts separate.
     reply.canceled = true;
     const config = this.options.config(reply.context.receivingBotId);
     if (config?.appId === reply.context.receivingAppId)
-      await this.revokeReplyStream(reply, config).catch(() => {
-        this.options.logger.warn({ agentId }, "Lark discarded stream requires revocation recovery");
+      await this.revokeReplyDeliveries(reply, config).catch(() => {
+        this.options.logger.warn({ agentId }, "Lark discarded answer requires revocation recovery");
       });
     // A replacement registered during revocation owns its own binding and receipts.
     if (!preserveBinding && this.invocations.get(agentId) === reply)
@@ -883,7 +807,6 @@ export class LarkChannelTransport {
     const reply = this.invocations.get(agentId);
     if (!reply || (sourceMessageId && reply.context.messageId !== sourceMessageId)) return;
     this.invocations.delete(agentId);
-    if (reply.stream) await reply.stream.then(async (stream) => stream.halt()).catch(() => {});
   }
 
   /** 只读查询最终回答评价账本，透传给渠道服务。 */

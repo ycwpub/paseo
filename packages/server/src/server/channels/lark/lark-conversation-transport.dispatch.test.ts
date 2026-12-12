@@ -35,7 +35,7 @@ const intent: LarkDispatchIntent = {
   taskId: "task-1",
 };
 
-function harness(options: { withDispatch?: boolean } = {}) {
+async function harness(options: { withDispatch?: boolean } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "lark-dispatch-transport-"));
   directories.push(dir);
   let onCardAction!: (action: LarkCardAction) => Promise<LarkCardActionResult>;
@@ -67,7 +67,7 @@ function harness(options: { withDispatch?: boolean } = {}) {
     steerOrReplaceActiveTurn: vi.fn(),
     streamAgent: vi.fn(),
   };
-  const transport = new LarkConversationTransport({
+  const transport = await LarkConversationTransport.open({
     adapter: api,
     agentManager: manager,
     logger: pino({ level: "silent" }),
@@ -115,7 +115,7 @@ function dispatchValue(input: LarkSendMessageInput): Record<string, unknown> {
 
 describe("Lark conversation dispatch wiring", () => {
   it("publishes a dispatch card and routes paseo_dispatch to the dispatch handler", async () => {
-    const h = harness({ withDispatch: true });
+    const h = await harness({ withDispatch: true });
     // 先启动 bot 事件以建立 botToken，再发布派单任务卡。
     await h.transport.startBotEvents("bot", config, async () => {});
     const result = await h.transport.publishDispatch(binding, intent);
@@ -140,7 +140,7 @@ describe("Lark conversation dispatch wiring", () => {
   });
 
   it("returns null and falls through to interactions without dispatch paths", async () => {
-    const h = harness({ withDispatch: false });
+    const h = await harness({ withDispatch: false });
     await h.transport.startBotEvents("bot", config, async () => {});
     expect(await h.transport.publishDispatch(binding, intent)).toBeNull();
     expect(h.sent).toHaveLength(0);

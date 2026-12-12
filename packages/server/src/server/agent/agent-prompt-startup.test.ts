@@ -1,20 +1,47 @@
 import { expect, test, vi } from "vitest";
 import { startAgentRun } from "./agent-prompt.js";
 import type { AgentRunController } from "./agent-prompt.js";
+import { AgentRunState, type ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStreamEvent } from "./agent-sdk-types.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 
 function controller(iterator: AsyncGenerator<AgentStreamEvent>, replacement = false) {
+  const runs = new AgentRunState();
+  const owned = (start?: ForegroundPromptStart) => {
+    const run = runs.createPendingRun("agent");
+    start?.bind(run);
+    return (async function* () {
+      try {
+        for await (const event of iterator) {
+          if (event.type === "turn_started")
+            runs.settleForegroundStart(run, { status: "started", turnId: event.turnId! });
+          yield event;
+        }
+      } catch (error) {
+        runs.settleForegroundStart(run, {
+          status: "failed",
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      } finally {
+        runs.settleForegroundRun("agent", run.token);
+      }
+    })();
+  };
   return {
     getAgent: () => ({
       provider: "claude",
       activeForegroundTurnId: replacement ? "old-turn" : null,
     }),
-    tryRunOutOfBand: () => false,
+    tryRunOutOfBand: async () => false,
+    reloadStalePluginSession: async () => {},
     hasInFlightRun: () => replacement,
-    streamAgent: () => iterator,
-    replaceAgentRun: async () => iterator,
-    steerOrReplaceActiveTurn: async () => ({ status: "replaced", iterator }),
+    streamAgent: (_id, _prompt, _options, start) => owned(start),
+    replaceAgentRun: async (_id, _prompt, _options, start) => owned(start),
+    steerOrReplaceActiveTurn: async (_id, _prompt, _options, start) => ({
+      status: "replaced",
+      iterator: owned(start),
+    }),
   } as AgentRunController;
 }
 
@@ -73,7 +100,10 @@ test("opt-in startup waits for the iterator's accepted event, not preceding turn
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(settled).toBe(false);
   accept();
-  await expect(dispatch).resolves.toEqual({ disposition: "turn_started" });
+  await expect(dispatch).resolves.toEqual({
+    disposition: "turn_started",
+    started: expect.any(Promise),
+  });
 });
 
 test("ordinary prompt dispatch still returns before asynchronous startup failure", async () => {
@@ -85,11 +115,12 @@ test("ordinary prompt dispatch still returns before asynchronous startup failure
     await gate;
     yield { type: "turn_started", provider: "claude", turnId: "new-turn" } as const;
   })();
-  await expect(
-    startAgentRun(controller(iterator), "agent", "prompt", createTestLogger()),
-  ).resolves.toEqual({ disposition: "turn_started" });
+  const result = await startAgentRun(controller(iterator), "agent", "prompt", createTestLogger());
+  expect(result).toEqual({ disposition: "turn_started", started: expect.any(Promise) });
+  if (result.disposition !== "turn_started") throw new Error("Expected a foreground run");
+  const failed = expect(result.started).rejects.toThrow("late provider failure");
   reject(new Error("late provider failure"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await failed;
 });
 
 test("accepted same-turn steer stays immediate with startup waiting enabled", async () => {

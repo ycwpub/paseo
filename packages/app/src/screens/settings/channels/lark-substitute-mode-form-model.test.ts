@@ -490,7 +490,7 @@ describe("substitute dialogue limits and editable prompts", () => {
     "rejects invalid rounds %j",
     (rounds) => {
       expect(() => saveForm({ ...validForm(), maxBotDialogueRounds: rounds })).toThrow(
-        "机器人最大对话轮次必须是 1 到 100 的整数",
+        "机器人、用户最大对话轮次必须是 1 到 100 的整数",
       );
     },
   );

@@ -2553,6 +2553,7 @@ describe("LarkChannelService", () => {
         ...original,
         enabled: true,
         answerEvaluationEnabled: enabled,
+        maxBotDialogueRounds: 1,
       });
       const source = {
         ...transportIncoming(),
@@ -2616,6 +2617,32 @@ describe("LarkChannelService", () => {
         });
         expect(transport.sent[0]?.content).toContain("Private completed answer");
         expect(h.service.listSubstituteTasks(mode.id)[0]?.status).toBe("completed");
+        const overflow = { ...source, eventId: "private-overflow", messageId: "private-overflow" };
+        expect(
+          await privateReplies.preparePrivateSubstituteReply({
+            botId: h.botId,
+            modeId: mode.id,
+            matchedMode: {
+              mode,
+              substituteUser: { openId: "ou_substitute", name: "Substitute", email: null },
+              messageAllowRules: [],
+              messageDenyRules: [],
+              groupAllowRules: [],
+              groupDenyRules: [],
+              groupContext: null,
+            },
+            event: overflow,
+            supplementalEvents: [],
+          }),
+        ).toEqual({ kind: "skip" });
+        expect(h.agentManager.streamAgent).toHaveBeenCalledTimes(1);
+        expect(
+          h.service.listSubstituteTasks(mode.id).find((t) => t.messageId === overflow.messageId),
+        ).toMatchObject({
+          status: "skipped",
+          error: "机器人、用户对话已达到最大轮次",
+          agentId: null,
+        });
       } finally {
         await h.service.stop();
       }
@@ -7950,9 +7977,14 @@ describe("LarkChannelService", () => {
     expect(harness.adapter.replyToMessageInThread).not.toHaveBeenCalled();
   });
 
-  test.each([undefined, 2])(
-    "limits substitute replies between bots with configured cap %s",
-    async (maxBotDialogueRounds) => {
+  test.each([
+    { maxBotDialogueRounds: undefined, senderType: "bot" },
+    { maxBotDialogueRounds: 2, senderType: "bot" },
+    { maxBotDialogueRounds: undefined, senderType: "user" },
+    { maxBotDialogueRounds: 2, senderType: "user" },
+  ])(
+    "limits substitute replies with configured cap $maxBotDialogueRounds from $senderType",
+    async ({ maxBotDialogueRounds, senderType }) => {
       vi.useFakeTimers();
       const harness = await createHarness();
       await harness.store.configure({
@@ -7979,8 +8011,8 @@ describe("LarkChannelService", () => {
           rootMessageId: "om_bot_chain_root",
           openId: "ou_reviewer",
           unionId: null,
-          senderAppId: "cli_reviewer",
-          senderType: "bot",
+          senderAppId: senderType === "bot" ? "cli_reviewer" : null,
+          senderType,
           displayName: "Reviewer",
           topicName: "Bot reply chain",
           text: `@张三 第 ${index} 次机器人请求`,

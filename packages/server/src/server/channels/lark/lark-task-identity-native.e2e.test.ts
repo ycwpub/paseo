@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
@@ -80,6 +80,7 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
         readIdentity: identity,
         enabled: true,
         sendMode: "review",
+        maxBotDialogueRounds: 1,
         delaySeconds: 0,
         disclosure: {},
         target,
@@ -158,7 +159,21 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     ]);
     expect(results.map((r) => r.error)).toEqual([null, null]);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]![0]).toMatchObject({ chatId: "10", text: "reviewed" });
+    expect(send.mock.calls[0]![0]).toMatchObject({ chatId: "10", text: "@2 reviewed" });
+    await channel.updateSubstituteMode(mode.id, { ...mode, readIdentity: identity });
+    await handlers.onMessage(message("12", "10"));
+    await vi.waitFor(
+      () =>
+        expect(
+          channel.listSubstituteTasks(mode.id).find((t) => t.messageId === "12"),
+        ).toMatchObject({
+          status: "skipped",
+          error: "机器人、用户对话已达到最大轮次",
+          agentId: null,
+        }),
+      { timeout: 15000 },
+    );
+    expect(send).toHaveBeenCalledTimes(1);
     const cardMode = await channel.createSubstituteMode(
       LarkSubstituteModeCreateInputSchema.parse({
         name: "Final cards",
@@ -250,6 +265,7 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
         readIdentity: identity,
         enabled: true,
         sendMode: "review",
+        maxBotDialogueRounds: 1,
         target,
         listenChats: ["30"],
         realtime: { enabled: true, delaySeconds: 0 },
@@ -279,6 +295,18 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
         })
       ).error,
     ).toBeNull();
+    await handlers.onMessage(message("32", "30", 2));
+    await vi.waitFor(
+      () =>
+        expect(
+          channel.listGroupMessageProcessorTasks(processor.id).find((t) => t.messageId === "32"),
+        ).toMatchObject({
+          status: "skipped",
+          error: "机器人、用户对话已达到最大轮次",
+          agentId: null,
+        }),
+      { timeout: 15000 },
+    );
     const bash = await channel.createGroupMessageProcessor(
       LarkGroupMessageProcessorCreateInputSchema.parse({
         name: "Shared bash",
@@ -307,6 +335,21 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     await host.daemon.agentManager.flush();
     const agent = await host.daemon.agentStorage.get(task.agentId!);
     expect(agent?.labels["lark.substituteTaskId"]).toBe(task.id);
+    for (const [filename, messageId] of [
+      ["lark-substitute-tasks.json", "12"],
+      ["lark-group-processor-tasks.json", "32"],
+    ]) {
+      const stored = JSON.parse(
+        await readFile(path.join(root, ".paseo", "channels", filename), "utf8"),
+      );
+      expect(
+        stored.tasks.find((entry: { messageId: string }) => entry.messageId === messageId),
+      ).toMatchObject({
+        status: "skipped",
+        error: "机器人、用户对话已达到最大轮次",
+        agentId: null,
+      });
+    }
     const db = new DatabaseSync(path.join(root, ".paseo", "paseo.db"), { readOnly: true });
     try {
       const rows = db

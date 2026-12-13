@@ -47,6 +47,7 @@ import {
   encodePutMessageRequest,
   encodePutReactionRequest,
   encodePutTransmitMessageRequest,
+  LarkSearchEntityType,
   type LarkMention,
   type LarkChatInfo,
   type LarkChatterInfo,
@@ -528,7 +529,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
 
   /** Read-only contact search; independent of private message history and chat directories. */
   async searchUsers(query: string): Promise<LarkContactInfo[]> {
-    return (await this.searchDirectory(query, 1)).users;
+    return (await this.searchDirectory(query, LarkSearchEntityType.USER)).users;
   }
 
   /** Group names use the search index; numeric IDs read only the specified chat. */
@@ -536,7 +537,8 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     const trimmed = query.trim();
     if (!trimmed || trimmed.length > 256)
       throw new LarkProtocolError("LARK_GROUP_QUERY", "请输入有效的群名称或群聊 ID。");
-    if (!/^\d+$/u.test(trimmed)) return (await this.searchDirectory(query, 2)).groups;
+    if (!/^\d+$/u.test(trimmed))
+      return (await this.searchDirectory(query, LarkSearchEntityType.GROUP_CHAT)).groups;
     return this.withDirectoryDeadline(async (signal) => {
       const payload = await this.gatewayRequest(
         CMD_PULL_CHATS,
@@ -569,11 +571,11 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     }
   }
 
-  private async searchDirectory(query: string, entityType: 1 | 2) {
+  private async searchDirectory(query: string, entityType: 1 | 3) {
     const trimmed = query.trim();
     if (!trimmed || trimmed.length > 256)
       throw new LarkProtocolError(
-        entityType === 1 ? "LARK_CONTACT_QUERY" : "LARK_GROUP_QUERY",
+        entityType === LarkSearchEntityType.USER ? "LARK_CONTACT_QUERY" : "LARK_GROUP_QUERY",
         "请输入有效的搜索内容。",
       );
     const session = randomUUID();
@@ -581,7 +583,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     const groups = new Map<string, LarkUserChat>();
     const tokens = new Set<string>();
     let token = "";
-    const prefix = entityType === 1 ? "LARK_CONTACT" : "LARK_GROUP";
+    const prefix = entityType === LarkSearchEntityType.USER ? "LARK_CONTACT" : "LARK_GROUP";
     return this.withDirectoryDeadline(async (signal) => {
       for (let page = 1; page <= 10; page++) {
         const payload = await this.gatewayRequest(

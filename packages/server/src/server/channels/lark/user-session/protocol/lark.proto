@@ -3,6 +3,8 @@ package lark;
 
 // Minimal wire-compatible subset of the desktop UNIVERSAL_SEARCH command (11021).
 message usearch {
+  // Verified against desktop pb_server.desc (147.0.7727.149); distinct from entities.ChatType.
+  enum SearchEntityType { UNKNOWN_SEARCH_ENTITY = 0; USER = 1; BOT = 2; GROUP_CHAT = 3; }
   message UniversalSearchRequest { SearchCommonRequestHeader header = 1; }
   message SearchCommonRequestHeader {
     string search_session = 1;
@@ -14,7 +16,7 @@ message usearch {
     int32 page_size = 11;
   }
   message SearchContext { repeated EntityItem entity_items = 2; }
-  message EntityItem { int32 type = 1; }
+  message EntityItem { SearchEntityType type = 1; }
   message UniversalSearchResponse {
     SearchCommonResponseHeader header = 1;
     repeated SearchResult results = 2;
@@ -32,7 +34,7 @@ message usearch {
   }
   message SearchResult {
     string id = 1;
-    int32 type = 2;
+    SearchEntityType type = 2;
     string title_highlighted = 3;
     ResultMeta result_meta = 7;
   }

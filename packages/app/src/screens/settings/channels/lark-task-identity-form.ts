@@ -152,7 +152,19 @@ export function buildTaskIdentityInput(
     const { read, reply } = resolveLarkTaskIdentities({ ...form, botId: form.botId ?? "" });
     assertLarkTaskIdentityPair(read, reply, true);
   }
-  const fields = taskIdentityFormFields(form, allowBotReply);
+  let fields = taskIdentityFormFields(form, allowBotReply);
+  const selected = taskFormIdentities(form, allowBotReply);
+  if (selected.read.type === "user" && selected.reply.type === "bot") {
+    fields = {
+      ...fields,
+      replyChatBindings: [],
+      identityBindings: fields.identityBindings?.map((entry) =>
+        larkTaskIdentityKey(entry.identity) === larkTaskIdentityKey(selected.read)
+          ? { ...entry, replyChatBindings: [] }
+          : entry,
+      ),
+    };
+  }
   const normalized = { ...form, ...fields };
   const { read, reply } = taskFormIdentities(normalized, allowBotReply);
   LarkTaskIdentitySchema.parse(read);
@@ -206,8 +218,6 @@ function validateTaskIdentityForm(
   read: LarkTaskIdentity,
   reply: LarkTaskIdentity,
 ): void {
-  if (read.type === "user" && reply.type === "bot" && !form.replyChatBindings?.length)
-    throw new Error("用户读取、机器人回答须先配置回答会话映射");
   if (reply.type === "user" && form.answerEvaluationEnabled)
     throw new Error("用户身份不支持机器人 CardKit 评价按钮，请关闭回答评价后保存");
   if (read.type === "user" && (form.listenChats ?? []).some((id) => !/^\d+$/u.test(id)))

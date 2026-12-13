@@ -353,43 +353,26 @@ function SubstituteReplyHarness() {
   );
 }
 
-test("substitute reads as user, maps a bot group and saves the selected reply identity", async () => {
-  state.resolveChats.mockResolvedValueOnce([
-    {
-      appId: "app-a",
-      chatId: "oc-answer",
-      groupId: "group-answer",
-      name: "替身回答群",
-      updatedAt: "2026-12-12",
-    },
-  ]);
+test("substitute reads as user and saves automatic bot replies without mappings", async () => {
   mount(<SubstituteReplyHarness />);
   await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
   await page.getByRole("button", { name: /^回答身份 \(/ }).click();
   await page.getByText("机器人 · 结算机器人", { exact: true }).click();
-  await expect.element(page.getByText("回答会话映射", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "添加映射", exact: true }).click();
-  await page.getByPlaceholder("用户账号的数字会话 ID").fill("123456");
-  await page.getByPlaceholder("输入群名称或群聊 ID").fill("替身回答群");
-  await page.getByRole("button", { name: "查询群聊", exact: true }).click();
-  await expect.poll(() => state.resolveChats.mock.calls).toContainEqual(["app-a", "替身回答群"]);
-  await expect.element(page.getByTestId("reply-form")).toHaveTextContent("oc-answer");
+  await expect.element(page.getByText("机器人自动回答", { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/群消息在原群回答/)).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "添加映射" })).not.toBeInTheDocument();
   await page.getByRole("button", { name: "保存替身身份" }).click();
   await expect
     .element(page.getByTestId("saved-substitute"))
     .toHaveTextContent('"replyIdentity":{"type":"bot","botId":"bot-a"}');
   await expect
     .element(page.getByTestId("saved-substitute"))
-    .toHaveTextContent('"sourceChatId":"123456"');
-  await page.getByRole("button", { name: "添加映射", exact: true }).click();
-  await page.getByPlaceholder("用户账号的数字会话 ID").nth(1).fill("654321");
-  await page.getByRole("button", { name: "删除映射 1", exact: true }).click();
-  await expect.element(page.getByPlaceholder("用户账号的数字会话 ID")).toHaveValue("654321");
+    .toHaveTextContent('"replyChatBindings":[]');
+  expect(state.resolveChats).not.toHaveBeenCalled();
   await page.getByRole("button", { name: /^回答身份 \(/ }).click();
   await page.getByRole("button", { name: "用户 · 张同学", exact: true }).click();
-  await expect.element(page.getByText("回答会话映射", { exact: true })).not.toBeInTheDocument();
-  await expect.element(page.getByTestId("reply-form")).toHaveTextContent('"replyChatBindings":[]');
+  await expect.element(page.getByText("机器人自动回答", { exact: true })).not.toBeInTheDocument();
 });
 
 test("the actual substitute editor exposes bot reply only for a user reader", async () => {
@@ -409,7 +392,10 @@ test("the actual substitute editor exposes bot reply only for a user reader", as
   await page.getByText("用户 · 张同学", { exact: true }).click();
   await page.getByRole("button", { name: /^回答身份 \(/ }).click();
   await page.getByText("机器人 · 结算机器人", { exact: true }).click();
-  await expect.element(page.getByRole("button", { name: "添加映射", exact: true })).toBeVisible();
+  await expect.element(page.getByText("机器人自动回答", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "添加映射", exact: true }))
+    .not.toBeInTheDocument();
   await expect.element(page.getByText("用户/群白名单", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByRole("button", { name: "机器人 · 结算机器人", exact: true }).click();

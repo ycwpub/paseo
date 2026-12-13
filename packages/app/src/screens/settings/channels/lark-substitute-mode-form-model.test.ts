@@ -127,9 +127,7 @@ describe("substitute dialogue limits and editable prompts", () => {
     expect(saved).toMatchObject({
       readIdentity,
       replyIdentity,
-      replyChatBindings: [
-        { sourceChatId: "42", destinationChatId: "oc_group", readIdentity, replyIdentity },
-      ],
+      replyChatBindings: [],
     });
     expect(
       createSubstituteModeFormState({ ...storedMode(), readIdentity, replyIdentity }, [testBot]),

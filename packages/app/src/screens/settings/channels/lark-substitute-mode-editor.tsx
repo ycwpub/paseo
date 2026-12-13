@@ -495,7 +495,7 @@ function SubstituteModeScanFields({
     privateScanHint = "授权用户未回复时，补偿扫描遗漏的私聊，在个人账号原会话回答。";
   } else if (identities.read.type === "user" || identities.reply.type === "user") {
     privateScanHint =
-      "授权用户未回复时，补偿扫描遗漏的私聊，按回答会话映射发送；须先配置对应身份可发送的会话。";
+      "授权用户未回复时，补偿扫描遗漏的私聊，自动创建或复用替身群，由机器人转发原消息并回答。";
   }
   return (
     <>

@@ -49,6 +49,28 @@ function createPort(overrides: Partial<DaemonQueuedInputPort> = {}): DaemonQueue
 }
 
 describe("useDaemonQueuedInput", () => {
+  it.each(["new-workspace", "new-workspace:draft:draft_123", "draft:host:draft_123"])(
+    "does not query draft %s before its agent exists",
+    async (draftKey) => {
+      const port = createPort();
+      const { result, rerender } = renderHook(
+        ({ agentId, hasAgent }) =>
+          useDaemonQueuedInput({ client: port, agentId, enabled: true, hasAgent }),
+        { initialProps: { agentId: draftKey, hasAgent: false } },
+      );
+      await act(async () => undefined);
+      expect(port.listQueuedInputs).not.toHaveBeenCalled();
+      expect(result.current.error).toBeNull();
+      expect(result.current.entries).toEqual([]);
+
+      rerender({ agentId: "created-agent", hasAgent: true });
+      await act(async () => undefined);
+      expect(port.listQueuedInputs).toHaveBeenCalledTimes(1);
+      expect(port.listQueuedInputs).toHaveBeenCalledWith("created-agent");
+      expect(result.current.phase).toBe("ready");
+    },
+  );
+
   it("lists once on mount and surfaces sorted authoritative entries", async () => {
     const port = createPort({
       listQueuedInputs: vi.fn(async () => ({
@@ -60,7 +82,7 @@ describe("useDaemonQueuedInput", () => {
       })),
     });
     const { result } = renderHook(() =>
-      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true }),
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true, hasAgent: true }),
     );
     await act(async () => undefined);
 
@@ -80,7 +102,7 @@ describe("useDaemonQueuedInput", () => {
   it("does not re-list on a plain re-render", async () => {
     const port = createPort();
     const { rerender } = renderHook(() =>
-      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true }),
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true, hasAgent: true }),
     );
     await act(async () => undefined);
     expect(port.listQueuedInputs).toHaveBeenCalledTimes(1);
@@ -93,7 +115,7 @@ describe("useDaemonQueuedInput", () => {
   it("enters the no-capability phase when the host does not own the queue", async () => {
     const port = createPort();
     const { result } = renderHook(() =>
-      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: false }),
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: false, hasAgent: true }),
     );
     await act(async () => undefined);
 
@@ -104,7 +126,7 @@ describe("useDaemonQueuedInput", () => {
 
   it("reports a disconnected host as an error without falling back to a local list", async () => {
     const { result } = renderHook(() =>
-      useDaemonQueuedInput({ client: null, agentId: "agent", enabled: true }),
+      useDaemonQueuedInput({ client: null, agentId: "agent", enabled: true, hasAgent: true }),
     );
     await act(async () => undefined);
 
@@ -120,7 +142,7 @@ describe("useDaemonQueuedInput", () => {
       }),
     });
     const { result } = renderHook(() =>
-      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true }),
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true, hasAgent: true }),
     );
     await act(async () => undefined);
     const listCalls = port.listQueuedInputs.mock.calls.length;
@@ -136,7 +158,7 @@ describe("useDaemonQueuedInput", () => {
   it("refreshes after a successful mutation", async () => {
     const port = createPort();
     const { result } = renderHook(() =>
-      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true }),
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true, hasAgent: true }),
     );
     await act(async () => undefined);
     expect(port.listQueuedInputs).toHaveBeenCalledTimes(1);
@@ -155,7 +177,7 @@ describe("useDaemonQueuedInput", () => {
       listQueuedInputs: vi.fn(async () => ({ records: [record("unknown-1", "unknown")] })),
     });
     const { result } = renderHook(() =>
-      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true }),
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true, hasAgent: true }),
     );
     await act(async () => undefined);
 
@@ -176,7 +198,7 @@ describe("useDaemonQueuedInput", () => {
       })),
     });
     const { result } = renderHook(() =>
-      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true }),
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true, hasAgent: true }),
     );
     await act(async () => undefined);
 
@@ -197,7 +219,7 @@ describe("useDaemonQueuedInput", () => {
 
     const { result, rerender } = renderHook(
       ({ client }: { client: DaemonQueuedInputPort | null }) =>
-        useDaemonQueuedInput({ client, agentId: "agent", enabled: true }),
+        useDaemonQueuedInput({ client, agentId: "agent", enabled: true, hasAgent: true }),
       { initialProps: { client: firstPort } },
     );
     await act(async () => undefined);

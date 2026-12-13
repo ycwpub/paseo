@@ -1297,7 +1297,7 @@ export class Session {
           actor: { clientId: this.clientId, sessionId: this.sessionId },
           isCurrentSource,
           assertAuthorized: () => {
-            if (!isCurrentSource() || !isSessionRpcAllowed(this.scopes, type))
+            if (!isCurrentSource() || !this.authorization.allowsInbound({ type }))
               throw new Error("Queued input Session authorization expired");
           },
         };

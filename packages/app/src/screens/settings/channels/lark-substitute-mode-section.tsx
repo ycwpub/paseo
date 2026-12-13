@@ -48,9 +48,6 @@ export function LarkSubstituteModeSection({
   const legacyModes = userData.modes.filter(
     (mode) => !identitiesSupported || !substituteModes.modes.some((entry) => entry.id === mode.id),
   );
-  const migratedModes = identitiesSupported
-    ? userData.modes.filter((mode) => substituteModes.modes.some((entry) => entry.id === mode.id))
-    : [];
   const [error, setError] = useState<string | null>(null);
   const handleEnabledChange = useCallback(
     (modeId: string, nextEnabled: boolean) => {
@@ -157,29 +154,7 @@ export function LarkSubstituteModeSection({
           </View>
         ) : null}
       </View>
-      {migratedModes.map((mode) => (
-        <LarkUserModeHistoryButton
-          key={`history:${mode.id}`}
-          mode={mode}
-          onOpenTasks={onOpenUserTasks}
-        />
-      ))}
     </SettingsSection>
-  );
-}
-
-function LarkUserModeHistoryButton({
-  mode,
-  onOpenTasks,
-}: {
-  mode: LarkUserMode;
-  onOpenTasks: (mode: LarkUserMode) => void;
-}) {
-  const openTasks = useCallback(() => onOpenTasks(mode), [mode, onOpenTasks]);
-  return (
-    <Button variant="outline" onPress={openTasks}>
-      {mode.name} · 旧个人身份任务
-    </Button>
   );
 }
 

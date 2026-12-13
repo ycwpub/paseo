@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-legacy-task-entry
+
+移除与统一任务列表重复的旧个人任务入口，不保留旧任务访问入口。
+
 ## 2026-12-13 lark-dialogue-limit
 
 替身和群消息处理器统一显示机器人、用户最大对话轮次，默认 10。两类发送人均计数，用户消息不重置额度；群话题隔离，私聊按会话累计。

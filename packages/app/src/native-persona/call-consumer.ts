@@ -1,8 +1,5 @@
 import { z } from "zod";
-import {
-  NativeCallResponseSchema,
-  NativeCallSignalSchema,
-} from "@getpaseo/protocol/persona-rpc";
+import { NativeCallResponseSchema, NativeCallSignalSchema } from "@getpaseo/protocol/persona-rpc";
 import type { NativeHostClient } from "./host-runner.js";
 
 /**

@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { generateMessageDefaultsModule } from "./extract-message-defaults.mjs";
+import { formatGeneratedValidation } from "./format-generated-validation.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envelopeSource = resolve(packageRoot, "src/validation/ws-outbound-envelope.ts");
@@ -176,6 +177,7 @@ const generatedDefaults = generateMessageDefaultsModule({
   legacySchemaTransformDefaults,
 });
 await writeFile(defaultsOutput, generatedDefaults.content);
+formatGeneratedValidation(packageRoot);
 
 console.info(
   `generated ${relative(packageRoot, output)}: envelope + ${sessionTags.length} session message validators; ${relative(packageRoot, defaultsOutput)}: ${generatedDefaults.outboundCount} outbound + ${generatedDefaults.inboundCount} inbound default tables`,

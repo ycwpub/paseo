@@ -33,14 +33,7 @@ describe("task identity form", () => {
     expect(buildTaskIdentityInput(input, true, true)).toMatchObject({
       readIdentity: user,
       replyIdentity: bot,
-      replyChatBindings: [
-        {
-          sourceChatId: "123",
-          destinationChatId: "oc-answer",
-          readIdentity: user,
-          replyIdentity: bot,
-        },
-      ],
+      replyChatBindings: [],
     });
     expect(taskIdentityFormFields(input).replyIdentity).toEqual(user);
   });
@@ -75,16 +68,16 @@ describe("task identity form", () => {
       "同一身份",
     );
   });
-  it("requires explicit bot destinations for substitute mixed identities", () => {
+  it("saves automatic bot routing for substitute personal reads", () => {
     const input = { botId: "bot-a", readIdentity: user, replyIdentity: bot };
-    expect(() => buildTaskIdentityInput(input, true, true)).toThrow("回答会话映射");
-    expect(() =>
+    expect(buildTaskIdentityInput(input, true, true)).toMatchObject({ replyChatBindings: [] });
+    expect(
       buildTaskIdentityInput(
         { ...input, replyChatBindings: [{ sourceChatId: "123", destinationChatId: "456" }] },
         true,
         true,
       ),
-    ).toThrow("机器人回答会话");
+    ).toMatchObject({ replyChatBindings: [] });
   });
   it("uses the legacy reader when only a separate reply identity was stored", () => {
     expect(buildTaskIdentityInput({ botId: "bot-a", replyIdentity: user })).toMatchObject({

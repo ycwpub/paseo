@@ -63,6 +63,10 @@ import {
   type TaskIdentityConfig,
 } from "./lark-task-identity-adapter.js";
 import type { PersonalMessageObservation } from "./user-session/runtime.js";
+import {
+  resolvePersonalBotReplyChat,
+  type PersonalBotReplyChat,
+} from "./lark-personal-bot-reply-chat.js";
 import type { LarkAvailableChat, LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type {
   LarkUserIdentityAction,
@@ -713,6 +717,31 @@ function resolveCompletedRelayText(
 
 function isNewSkipAnswer(message: string | null, previousMessage: string | null): boolean {
   return message !== previousMessage && message?.trim() === LARK_SUBSTITUTE_SKIP_ANSWER;
+}
+
+function identityBotReplyPosition(
+  task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+  event: NormalizedLarkMessageEvent,
+  destination?: { chatId: string; replyRootId?: string },
+) {
+  const config = task.configurationSnapshot!;
+  const identity = task.identity!;
+  const chatId = destination?.chatId ?? resolveTaskReplyChat(config, task.chatId);
+  const sameSource =
+    larkTaskIdentityKey(identity.read) === larkTaskIdentityKey(identity.reply) &&
+    chatId === task.chatId;
+  const replyMode = effectiveLarkReplyMode(config.replyMode, event);
+  const topic = Boolean(destination?.replyRootId) || (sameSource && replyMode !== "direct");
+  return {
+    chatId,
+    threadId: topic ? event.threadId : null,
+    rootMessageId: destination?.replyRootId ?? (topic ? event.rootMessageId : null),
+    root:
+      destination?.replyRootId ??
+      (topic ? (event.rootMessageId ?? event.threadId ?? event.messageId) : ""),
+    replyMode: topic ? replyMode : ("direct" as const),
+    inThread: topic && replyMode !== "quote",
+  };
 }
 
 function taskMessageEvent(
@@ -3430,15 +3459,13 @@ export class LarkChannelService {
   }
 
   private validateTaskIdentityDirectory(config: TaskIdentityConfig): void {
-    const { read, reply } = resolveLarkTaskIdentities(config);
+    const { read } = resolveLarkTaskIdentities(config);
     const effective = taskAuthorityConfig(config);
     for (const mapping of effective.replyChatBindings ?? []) {
       if (read.type === "user" && !/^\d+$/u.test(mapping.sourceChatId))
         throw new Error("个人账号原会话必须使用数字 ID");
       resolveTaskReplyChat(config, mapping.sourceChatId);
     }
-    if (read.type === "user" && reply.type === "bot" && !effective.replyChatBindings?.length)
-      throw new Error("用户读取、机器人回答须先配置回答会话映射");
     if (read.type === "user" && effective.listenChats?.some((id) => !/^\d+$/u.test(id)))
       throw new Error("个人监听必须使用所选账号的数字会话 ID");
     if (read.type === "bot" && effective.listenChats?.some((id) => /^\d+$/u.test(id)))
@@ -4376,8 +4403,8 @@ export class LarkChannelService {
         uuid: delivery.requestId,
         msgType: "text",
         content: JSON.stringify({ text: this.formatTaskReply(delivery.body, task) }),
-        ...(sameAuthority && replyMode !== "direct"
-          ? { replyMessageId: root, replyInThread: replyMode !== "quote" }
+        ...((sameAuthority && replyMode !== "direct") || target.rootId
+          ? { replyMessageId: target.rootId ?? root, replyInThread: replyMode !== "quote" }
           : {}),
       })
     ).messageId;
@@ -4397,15 +4424,13 @@ export class LarkChannelService {
     const task = store.get(taskId);
     if (!task?.identity || !task.configurationSnapshot) throw new Error("任务缺少身份快照");
     if (expectedSource && !this.substituteTaskStore.isCurrentSource(expectedSource)) return;
-    const config = task.configurationSnapshot;
     this.assertIdentityTaskDelivery(kind, task);
-    const inFlightBot =
-      task.identity.reply.type === "bot" &&
-      task.agentId &&
-      task.identityDelivery?.status === "sending";
+    const inFlightBot = this.isInFlightIdentityBotDelivery(task);
     if (task.identityDelivery && task.identityDelivery.status !== "review" && !inFlightBot) return;
     if (!body.trim()) throw new Error("回答正文不能为空");
-    const chatId = resolveTaskReplyChat(config, task.chatId);
+    const destination = await this.prepareIdentityTaskReplyChat(task, reviewed);
+    if (expectedSource && !this.substituteTaskStore.isCurrentSource(expectedSource)) return;
+    const chatId = destination.chatId;
     const delivery = this.identityTaskDeliveryIntent(task, chatId, body, reviewed);
     const target = await this.personalIdentityReplyTarget(task, chatId);
     const claimed = await this.claimIdentityTaskDelivery(task, delivery, Boolean(inFlightBot));
@@ -4429,7 +4454,12 @@ export class LarkChannelService {
     }
     // An uncertain network result is never retried, including after a process restart.
     try {
-      const messageId = await this.sendIdentityTaskText(task, delivery, target);
+      const botTarget = await this.prepareAutomaticBotTaskTransport(task, destination);
+      const messageId = await this.sendIdentityTaskText(
+        task,
+        delivery,
+        botTarget ? { ...target, ...botTarget } : target,
+      );
       await store.updateIdentityDelivery(taskId, { ...delivery, status: "sent", messageId });
       await store.markCompleted(taskId, "completed", new Date().toISOString());
     } catch (error) {
@@ -4447,6 +4477,126 @@ export class LarkChannelService {
       );
       throw error;
     }
+  }
+
+  private isInFlightIdentityBotDelivery(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+  ): boolean {
+    return (
+      task.identity?.reply.type === "bot" &&
+      Boolean(task.agentId) &&
+      task.identityDelivery?.status === "sending" &&
+      !this.usesAutomaticPersonalBotReply(task.configurationSnapshot!)
+    );
+  }
+
+  private async prepareAutomaticBotTaskTransport(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    destination: PersonalBotReplyChat & { assertAuthority?: () => void },
+  ): Promise<{ rootId?: string } | undefined> {
+    if (!this.usesAutomaticPersonalBotReply(task.configurationSnapshot!)) return undefined;
+    const identity = task.identity!;
+    if (identity.reply.type !== "bot") throw new Error("任务回答身份不匹配");
+    const kind = "modeId" in task ? "substitute" : "group";
+    const assertCurrent = () => {
+      this.assertIdentityTaskDelivery(kind, task, true);
+      destination.assertAuthority?.();
+    };
+    let replyRootId: string | undefined;
+    if (destination.relay && "modeId" in task) {
+      if (!this.substitutePrivatePoller) throw new Error("替身私聊转发不可用");
+      const bot = this.requireStoredBot(identity.reply.botId);
+      replyRootId = await this.substitutePrivatePoller.forwardPersonalSource({
+        config: bot.config,
+        mode: { ...(task.configurationSnapshot as LarkSubstituteMode), botId: bot.id },
+        source: { ...taskMessageEvent(task), openId: destination.relay.peerOpenId },
+        relayChatId: destination.chatId,
+        authorizedUserOpenId: destination.relay.ownerOpenId,
+        assertCurrent,
+      });
+    }
+    assertCurrent();
+    if (task.agentId) {
+      const agent = this.agentManager.getAgent(task.agentId);
+      if (!agent) throw new Error("回答 Agent 已不存在");
+      await this.registerIdentityBotTransport(
+        task,
+        taskMessageEvent(task),
+        task.agentId,
+        agent.cwd,
+        undefined,
+        { chatId: destination.chatId, replyRootId },
+      );
+    }
+    assertCurrent();
+    return replyRootId ? { rootId: replyRootId } : {};
+  }
+
+  private usesAutomaticPersonalBotReply(config: TaskIdentityConfig): boolean {
+    const { read, reply } = resolveLarkTaskIdentities(config);
+    // Already queued mapped tasks retain their original destination. New forms save no mappings.
+    return (
+      read.type === "user" &&
+      reply.type === "bot" &&
+      !taskAuthorityConfig(config).replyChatBindings?.length
+    );
+  }
+
+  private async prepareIdentityTaskReplyChat(
+    task: LarkSubstituteTask | LarkGroupMessageProcessorTask,
+    reviewed = true,
+  ): Promise<PersonalBotReplyChat & { assertAuthority?: () => void }> {
+    const config = task.configurationSnapshot!;
+    if (!this.usesAutomaticPersonalBotReply(config))
+      return { chatId: resolveTaskReplyChat(config, task.chatId) };
+    if (!reviewed && config.sendMode === "review") return { chatId: task.chatId };
+    const identity = task.identity!;
+    if (identity.read.type !== "user" || identity.reply.type !== "bot")
+      throw new Error("任务身份不匹配");
+    const kind = "modeId" in task ? "substitute" : "group";
+    const assertCurrent = () => {
+      this.assertIdentityTaskDelivery(kind, task);
+      if ("modeId" in task && !this.substituteTaskStore.isCurrentSource(task))
+        throw new Error("任务原始消息已变化");
+    };
+    assertCurrent();
+    const bot = this.requireStoredBot(identity.reply.botId);
+    if (!bot.config.appId || !this.userOAuthService)
+      throw new Error("自动邀请机器人或创建替身群需要先完成回答机器人的飞书用户 OAuth 授权");
+    const appId = bot.config.appId;
+    const token = await this.userOAuthService.getValidUserAccessToken(appId);
+    assertCurrent();
+    const oauth = this.userOAuthService.getStatus(appId);
+    const assertAuthority = () => {
+      assertCurrent();
+      const current = this.userOAuthService!.getStatus(appId);
+      if (!current.authorized || current.openId !== oauth.openId || current.email !== oauth.email)
+        throw new Error("回答机器人的 OAuth 授权用户已变化");
+    };
+    const { account, client } = this.userIdentity.runtime.requireConnection(
+      identity.read.accountId,
+      identity.readAccountVersion,
+    );
+    const destination = await resolvePersonalBotReplyChat({
+      account,
+      client,
+      config: bot.config,
+      adapter: this.adapter,
+      source: {
+        chatId: task.chatId,
+        chatType: "modeId" in task && task.source === "private_scan" ? "p2p" : "group",
+        senderId: task.senderOpenId ?? "",
+      },
+      oauth,
+      userAccessToken: token,
+      assertCurrent: assertAuthority,
+      ensureBotInGroup: (chatId) =>
+        this.ensureSubstituteBotInGroup(bot.config, chatId, () => {
+          assertAuthority();
+          return true;
+        }),
+    });
+    return { ...destination, assertAuthority };
   }
 
   private async claimIdentityTaskDelivery(
@@ -4494,7 +4644,7 @@ export class LarkChannelService {
     if (task.identityDelivery) return null;
     const delivery = {
       requestId: randomUUID(),
-      chatId: destinationChatId ?? resolveTaskReplyChat(config, task.chatId),
+      chatId: destinationChatId ?? (await this.prepareIdentityTaskReplyChat(task)).chatId,
       body,
       status: "sending" as const,
     };
@@ -4592,18 +4742,16 @@ export class LarkChannelService {
     agentId: string,
     cwd: string,
     formatDraft?: (text: string) => string,
+    destination?: { chatId: string; replyRootId?: string },
   ): Promise<void> {
     const identity = task.identity;
     if (identity?.reply.type !== "bot") return;
     this.requireTaskIdentity(identity);
     const config = task.configurationSnapshot!;
+    // Personal sources are registered only after review and durable delivery admission.
+    if (this.usesAutomaticPersonalBotReply(config) && !destination) return;
     const bot = this.requireStoredBot(identity.reply.botId);
-    const chatId = resolveTaskReplyChat(config, task.chatId);
-    const sameSource =
-      larkTaskIdentityKey(identity.read) === larkTaskIdentityKey(identity.reply) &&
-      chatId === task.chatId;
-    const replyMode = effectiveLarkReplyMode(config.replyMode, event);
-    const topic = sameSource && replyMode !== "direct";
+    const position = identityBotReplyPosition(task, event, destination);
     const owner = bot.config.appId
       ? this.userOAuthService?.getStatus(bot.config.appId)?.openId
       : null;
@@ -4614,16 +4762,15 @@ export class LarkChannelService {
       historyAppId: bot.config.appId!,
       userId: owner ?? null,
       userOpenId: owner ?? null,
-      chatId,
-      threadId: topic ? event.threadId : null,
-      rootMessageId: topic ? event.rootMessageId : null,
+      chatId: position.chatId,
+      threadId: position.threadId,
+      rootMessageId: position.rootMessageId,
       parentMessageId: null,
       messageId: task.messageId,
       quotedMessageId: null,
       beforeTime: event.createTime,
     });
     const bound = await this.invocationContexts.bind(context, agentId, cwd);
-    const root = topic ? (event.rootMessageId ?? event.threadId ?? event.messageId) : "";
     const draft =
       config.sendMode === "review"
         ? undefined
@@ -4631,12 +4778,12 @@ export class LarkChannelService {
     if (
       !this.transport.register(
         bound,
-        root,
+        position.root,
         "oauth",
         draft,
         false,
-        topic ? replyMode : "direct",
-        topic && replyMode !== "quote",
+        position.replyMode,
+        position.inThread,
       )
     )
       throw new Error("机器人回复身份投递注册失败");

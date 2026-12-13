@@ -209,9 +209,9 @@ it("allows bot evaluation for mapped personal reads but explicitly rejects perso
     answerEvaluationEnabled: true,
   });
   expect(() => service.normalizeTaskIdentityConfig(input)).toThrow("同一身份");
-  expect(() =>
+  expect(
     service.normalizeTaskIdentityConfig({ ...input, replyChatBindings: [] }, true),
-  ).toThrow("回答会话映射");
+  ).toMatchObject({ replyIdentity: bot, replyChatBindings: [] });
   expect(() =>
     service.normalizeTaskIdentityConfig(
       {

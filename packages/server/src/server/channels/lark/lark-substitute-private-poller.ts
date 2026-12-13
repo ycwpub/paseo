@@ -789,6 +789,37 @@ export class LarkSubstitutePrivatePoller {
     }
   }
 
+  async forwardPersonalSource(input: {
+    config: StoredLarkChannelConfig;
+    mode: LarkSubstituteMode;
+    source: NormalizedLarkMessageEvent;
+    relayChatId: string;
+    authorizedUserOpenId: string;
+    assertCurrent: () => void;
+  }): Promise<string> {
+    const { config, mode, source, assertCurrent } = input;
+    assertCurrent();
+    const identity = forwardingIdentity(mode, config, input.authorizedUserOpenId, source);
+    let forwarding = await this.store.reserveForwarding({
+      ...identity,
+      modeId: mode.id,
+      relayChatId: input.relayChatId,
+    });
+    assertCurrent();
+    if (forwarding.relayChatId !== input.relayChatId) throw new Error("替身私聊转发群已变化");
+    if (forwarding.messageId) return forwarding.messageId;
+    // The parent identity delivery admits this operation once; uncertain sends never repeat.
+    if (forwarding.firstSendAttemptAt !== null)
+      throw new Error("私聊原消息转发结果未知，请人工核对，不能自动重发");
+    if (!forwarding.payload)
+      forwarding = await this.prepareForwarding(config, source, [], forwarding, assertCurrent);
+    assertCurrent();
+    const messageId = await this.sendForwarding(config, forwarding, assertCurrent);
+    await this.store.completeForwarding(identity, messageId);
+    assertCurrent();
+    return messageId;
+  }
+
   private async getOrReserveForwarding(
     config: StoredLarkChannelConfig,
     mode: LarkSubstituteMode,

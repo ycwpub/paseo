@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -16,6 +16,8 @@ const execFileAsync = promisify(execFile);
 async function home() {
   const directory = await mkdtemp(join(tmpdir(), "paseo-budget-"));
   directories.push(directory);
+  // Legacy fixtures seed the file directly; ledger construction no longer creates the directory.
+  await mkdir(join(directory, "usage"));
   return directory;
 }
 afterEach(async () => {

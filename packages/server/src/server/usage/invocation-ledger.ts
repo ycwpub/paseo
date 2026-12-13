@@ -3,6 +3,7 @@ import {
   mkdir,
   open,
   readFile,
+  realpath,
   readdir,
   rename,
   rm,
@@ -163,12 +164,16 @@ function isDeadOwner(pid: number): boolean {
   return false;
 }
 
+// All ledger instances in this process share admission to the same physical directory.
+// Local waiting must not consume the deadline reserved for an external process's lock.
+const transactionTails = new Map<string, Promise<void>>();
+
 /** Bounded private audit log and cross-process atomic admission counters. */
 export class InvocationLedger {
   private readonly file: string;
   private readonly lock: string;
   private readonly directory: string;
-  private directoryReady: Promise<void> | null = null;
+  private directoryReady: Promise<string> | null = null;
   constructor(
     paseoHome: string,
     private readonly now: () => number = Date.now,
@@ -178,8 +183,10 @@ export class InvocationLedger {
     this.file = join(directory, "invocations.json");
     this.lock = `${this.file}.lock`;
   }
-  private initializeDirectory(): Promise<void> {
-    this.directoryReady ??= ensurePrivateDirectoryAsync(this.directory);
+  private initializeDirectory(): Promise<string> {
+    this.directoryReady ??= ensurePrivateDirectoryAsync(this.directory).then(() =>
+      realpath(this.directory),
+    );
     return this.directoryReady;
   }
   private async read(): Promise<InvocationLedgerSnapshot> {
@@ -269,7 +276,24 @@ export class InvocationLedger {
   private async transaction<T>(
     mutate: (state: InvocationLedgerSnapshot, now: number) => T,
   ): Promise<T> {
-    await this.initializeDirectory();
+    const directory = await this.initializeDirectory();
+    const previous = transactionTails.get(directory) ?? Promise.resolve();
+    let release!: () => void;
+    const completed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    transactionTails.set(directory, completed);
+    await previous;
+    try {
+      return await this.transactionWithLock(mutate);
+    } finally {
+      if (transactionTails.get(directory) === completed) transactionTails.delete(directory);
+      release();
+    }
+  }
+  private async transactionWithLock<T>(
+    mutate: (state: InvocationLedgerSnapshot, now: number) => T,
+  ): Promise<T> {
     const deadline = Date.now() + 5000;
     let handle;
     for (;;) {

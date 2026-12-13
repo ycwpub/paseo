@@ -93,4 +93,17 @@ describe("Lark directory labels", () => {
     expect(findLarkDirectoryChat([chat], "cli_test", "oc_settlement")).toEqual(chat);
     expect(findLarkDirectoryChat([chat], "cli_other", "oc_settlement")).toBeNull();
   });
+
+  test("preserves a saved user name when the directory only has a placeholder", () => {
+    for (const displayName of [null, "ou_alice", "Lark user"]) {
+      expect(
+        formatLarkUserOpenId(
+          [{ ...user, displayName, email: null }],
+          "cli_test",
+          "ou_alice",
+          "张三",
+        ),
+      ).toBe("张三（ou_alice）");
+    }
+  });
 });

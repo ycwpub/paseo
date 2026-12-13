@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-rule-identity-names
+
+规则树、身份和目录选择显示所选账号对应的实际用户、机器人或群名称，异步目录结果不能混用其他身份；保留数字 ID 输入和失败反馈。
+
 ## 2026-12-13 lark-rule-dropdown-defaults
 
 新建会话和用户规则默认选择对应下拉框第一项；消息 Python 规则继续使用拒绝默认脚本。

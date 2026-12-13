@@ -19,7 +19,14 @@ import {
 } from "@/components/ui/select-field";
 import { settingsStyles } from "@/styles/settings";
 import { LarkChatDirectoryField } from "./lark-directory-fields";
-import { findLarkDirectoryChat, formatLarkUserIdentity } from "./lark-directory-format";
+import {
+  findLarkDirectoryChat,
+  formatLarkUserIdentity,
+  getLarkUserDisplayName,
+  findLarkRuleBot,
+  formatLarkBotIdentity,
+  type LarkRuleBot,
+} from "./lark-directory-format";
 import { LarkUserDirectoryPicker } from "./lark-user-directory-picker";
 import {
   createAudienceRuleGroup,
@@ -65,8 +72,8 @@ function GroupRuleFields({
   onChange: (rule: LarkSubstituteAudienceConversationRule) => void;
 }) {
   const handleChatChange = useCallback(
-    (chatId: string) => {
-      const chat = findLarkDirectoryChat(chats, appId, chatId);
+    (chatId: string, resolvedChat?: LarkDirectoryChat) => {
+      const chat = resolvedChat ?? findLarkDirectoryChat(chats, appId, chatId);
       onChange({
         ...rule,
         chatId,
@@ -82,6 +89,8 @@ function GroupRuleFields({
       hint="通过群名称或群聊 ID 搜索当前身份可见的群聊"
       appId={appId}
       chatId={rule.chatId}
+      selectedName={rule.name}
+      hydrateSelected
       chats={chats}
       resolveChats={resolveChats}
       onChange={handleChatChange}
@@ -260,12 +269,41 @@ function UserDirectoryFields({
     return [...merged.values()];
   }, [appId, resolvedUsers, users]);
   const selectedOpenId = rule.openId;
+  const selectedUser = availableUsers.find((user) => user.openId === selectedOpenId);
+  const selectedName =
+    getLarkUserDisplayName(selectedUser ?? {}) ??
+    getLarkUserDisplayName({ displayName: rule.name, openId: selectedOpenId });
   const selectedDisplay = useMemo<SelectFieldDisplay | null>(() => {
-    const selected = availableUsers.find((user) => user.openId === selectedOpenId);
-    return selected
-      ? { label: formatLarkUserIdentity(selected), description: selected.openId }
+    return selectedOpenId
+      ? {
+          label: formatLarkUserIdentity({
+            displayName: selectedName,
+            email: selectedUser?.email || rule.email,
+            openId: selectedOpenId,
+          }),
+        }
       : null;
-  }, [availableUsers, selectedOpenId]);
+  }, [rule.email, selectedName, selectedUser, selectedOpenId]);
+  const selectionScope = searchScope.current;
+  useEffect(() => {
+    if (disabled || !appId || !selectedOpenId || selectedName) return;
+    let active = true;
+    async function hydrate(openId: string) {
+      try {
+        const resolved = await resolveUsers(appId, [openId]);
+        if (!active || searchScope.current !== selectionScope) return;
+        const matching = resolved.filter((user) => user.appId === appId && user.openId === openId);
+        setResolvedUsers((current) => [...current, ...matching]);
+      } catch (lookupError) {
+        if (active && searchScope.current === selectionScope)
+          setError(lookupError instanceof Error ? lookupError.message : String(lookupError));
+      }
+    }
+    void hydrate(selectedOpenId);
+    return () => {
+      active = false;
+    };
+  }, [appId, selectionScope, disabled, resolveUsers, selectedName, selectedOpenId]);
   const selectUser = useCallback(
     (user: LarkDirectoryUser) => {
       setFeedback(`已选择用户：${formatLarkUserIdentity(user)}`);
@@ -405,6 +443,11 @@ function UserDirectoryFields({
         disabled={disabled}
         field={false}
       />
+      {selectedDisplay ? (
+        <Text style={settingsStyles.rowHint} selectable>
+          {selectedDisplay.label}
+        </Text>
+      ) : null}
       {error ? (
         <Text accessibilityRole="alert" style={settingsStyles.rowError}>
           {error}
@@ -437,6 +480,7 @@ export function UserRuleRow({
   rule,
   appId,
   users,
+  bots = [],
   disabled,
   groupOnly,
   resolveUsers,
@@ -446,6 +490,7 @@ export function UserRuleRow({
   rule: LarkSubstituteAudienceUserRule;
   appId: string;
   users: readonly LarkDirectoryUser[];
+  bots?: readonly LarkRuleBot[];
   disabled: boolean;
   groupOnly: boolean;
   resolveUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
@@ -453,6 +498,8 @@ export function UserRuleRow({
   onRemove?: () => void;
 }) {
   const options = getLarkSubstituteRuleListOptions({ groupOnly }).user;
+  const selectedBot =
+    rule.type === "bot_app_id" || rule.type === "bot_name" ? findLarkRuleBot(bots, rule) : null;
   const handleTypeChange = useCallback(
     (type: LarkSubstituteUserRuleType) => {
       onChange({ ...createUserRule(type), id: rule.id });
@@ -520,6 +567,11 @@ export function UserRuleRow({
               editable={!disabled}
             />
           </Field>
+        ) : null}
+        {selectedBot ? (
+          <Text style={settingsStyles.rowHint} selectable>
+            {formatLarkBotIdentity(selectedBot)}
+          </Text>
         ) : null}
         {rule.type === "python" ? (
           <Field

@@ -13,7 +13,7 @@ import { settingsStyles } from "@/styles/settings";
 import {
   findLarkDirectoryChat,
   formatLarkChatLabel,
-  formatLarkChatId,
+  formatLarkChatIdentity,
   formatLarkUserOpenId,
 } from "./lark-directory-format";
 import { LarkUserDirectoryPicker } from "./lark-user-directory-picker";
@@ -209,12 +209,35 @@ interface LarkChatDirectoryFieldProps {
   appId: string;
   chatId: string;
   chats: readonly LarkDirectoryChat[];
+  selectedName?: string | null;
+  hydrateSelected?: boolean;
   disabled?: boolean;
   allowDirectChatId?: boolean;
   testID?: string;
-  onChange: (chatId: string) => void;
+  onChange: (chatId: string, chat?: LarkDirectoryChat) => void;
   resolveChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   renderErrorAction?: (message: string, clearError: () => void) => ReactNode;
+}
+
+function chatDisplayName(name: string | null | undefined, chatId: string): string | null {
+  const trimmed = name?.trim();
+  return trimmed && trimmed !== chatId ? trimmed : null;
+}
+
+function preferredChat(
+  known: LarkDirectoryChat | null,
+  hydrated: LarkDirectoryChat | null,
+): LarkDirectoryChat | null {
+  if (known && chatDisplayName(known.name, known.chatId)) return known;
+  return hydrated ?? known;
+}
+
+function selectedChatLabel(
+  chat: LarkDirectoryChat | null,
+  name: string | null | undefined,
+  chatId: string,
+): string {
+  return formatLarkChatIdentity({ name: chatDisplayName(chat?.name, chatId) ?? name, chatId });
 }
 
 export function LarkChatDirectoryField({
@@ -223,6 +246,8 @@ export function LarkChatDirectoryField({
   appId,
   chatId,
   chats,
+  selectedName,
+  hydrateSelected = false,
   disabled = false,
   allowDirectChatId = false,
   testID,
@@ -237,29 +262,78 @@ export function LarkChatDirectoryField({
   const searchScope = useRef({ appId, resolveChats });
   if (searchScope.current.appId !== appId || searchScope.current.resolveChats !== resolveChats)
     searchScope.current = { appId, resolveChats };
+  const selectionScope = searchScope.current;
+  const [hydrated, setHydrated] = useState<{
+    scope: typeof selectionScope;
+    chat: LarkDirectoryChat;
+  } | null>(null);
   useEffect(() => {
     setMatches([]);
     setError(null);
     setResolving(false);
   }, [appId, resolveChats]);
-  const selected = findLarkDirectoryChat(chats, appId, chatId);
+  const known =
+    findLarkDirectoryChat(matches, appId, chatId) ?? findLarkDirectoryChat(chats, appId, chatId);
+  const selected = preferredChat(
+    known,
+    hydrated?.scope === selectionScope && hydrated.chat.chatId === chatId ? hydrated.chat : null,
+  );
+  const selectedLabel = selectedChatLabel(selected, selectedName, chatId);
+  const needsHydration = !chatDisplayName(selected?.name, chatId);
+  useEffect(() => {
+    if (
+      !hydrateSelected ||
+      disabled ||
+      !appId ||
+      !chatId ||
+      chatDisplayName(selectedName, chatId) ||
+      !needsHydration
+    )
+      return;
+    let active = true;
+    async function hydrate() {
+      try {
+        const resolved = await resolveChats(appId, chatId);
+        if (!active || searchScope.current !== selectionScope) return;
+        const chat = findLarkDirectoryChat(resolved, appId, chatId);
+        if (chat) setHydrated({ scope: selectionScope, chat });
+      } catch (resolveError) {
+        if (active && searchScope.current === selectionScope)
+          setError(resolveError instanceof Error ? resolveError.message : String(resolveError));
+      }
+    }
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, [
+    appId,
+    chatId,
+    selectionScope,
+    disabled,
+    hydrateSelected,
+    needsHydration,
+    resolveChats,
+    selectedName,
+  ]);
   const options = useMemo<SelectFieldOption<string>[]>(
     () =>
-      matches.map((chat) => ({
-        id: `${chat.appId}:${chat.chatId}`,
-        value: chat.chatId,
-        label: formatLarkChatLabel(chat),
-      })),
-    [matches],
+      matches
+        .filter((chat) => chat.appId === appId)
+        .map((chat) => ({
+          id: `${chat.appId}:${chat.chatId}`,
+          value: chat.chatId,
+          label: formatLarkChatLabel(chat),
+        })),
+    [appId, matches],
   );
   const selectedDisplay = useMemo<SelectFieldDisplay | null>(() => {
-    const match = matches.find((chat) => chat.chatId === chatId) ?? selected;
-    return match
-      ? {
-          label: formatLarkChatLabel(match),
-        }
-      : null;
-  }, [chatId, matches, selected]);
+    return chatId ? { label: selectedLabel } : null;
+  }, [chatId, selectedLabel]);
+  const handleSelect = useCallback(
+    (id: string) => onChange(id, findLarkDirectoryChat(matches, appId, id) ?? undefined),
+    [appId, matches, onChange],
+  );
 
   const handleResolve = useCallback(async () => {
     if (!appId.trim()) {
@@ -290,12 +364,14 @@ export function LarkChatDirectoryField({
     setError(null);
     const currentScope = searchScope.current;
     try {
-      const resolved = await resolveChats(appId.trim(), normalizedQuery);
+      const resolved = (await resolveChats(appId.trim(), normalizedQuery)).filter(
+        (chat) => chat.appId === appId.trim(),
+      );
       if (searchScope.current !== currentScope) return;
       setMatches(resolved);
       if (resolved.length === 0) setError(`未找到当前身份可见的群聊：${normalizedQuery}`);
       if (resolved.length === 1) {
-        onChange(resolved[0]!.chatId);
+        onChange(resolved[0]!.chatId, resolved[0]);
         setQuery("");
       }
     } catch (resolveError) {
@@ -335,7 +411,7 @@ export function LarkChatDirectoryField({
           value={chatId || null}
           selectedDisplay={selectedDisplay}
           options={options}
-          onChange={onChange}
+          onChange={handleSelect}
           placeholder="请选择群聊"
           emptyText="未找到可见群聊"
           disabled={disabled}
@@ -345,7 +421,7 @@ export function LarkChatDirectoryField({
       {chatId ? (
         <View style={styles.selectionRow}>
           <Text style={styles.selectionText} selectable>
-            {formatLarkChatId(chats, appId, chatId)}
+            {selectedLabel}
           </Text>
           <Button size="sm" variant="ghost" onPress={handleClear} disabled={disabled}>
             移除

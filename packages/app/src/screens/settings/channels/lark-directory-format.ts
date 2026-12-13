@@ -1,4 +1,26 @@
-import type { LarkDirectoryChat, LarkDirectoryUser } from "@getpaseo/protocol/messages";
+import type {
+  LarkChannelBotStatus,
+  LarkDirectoryChat,
+  LarkDirectoryUser,
+} from "@getpaseo/protocol/messages";
+
+export type LarkRuleBot = Pick<LarkChannelBotStatus, "appId" | "name" | "bot">;
+
+export function formatLarkBotIdentity(bot: LarkRuleBot): string {
+  return formatIdentityParts([bot.bot?.name?.trim() || bot.name, bot.appId]);
+}
+
+export function findLarkRuleBot(
+  bots: readonly LarkRuleBot[],
+  rule: { type: "bot_app_id"; appId: string } | { type: "bot_name"; name: string },
+): LarkRuleBot | null {
+  const matches = bots.filter((bot) =>
+    rule.type === "bot_app_id"
+      ? bot.appId === rule.appId
+      : (bot.bot?.name?.trim() || bot.name?.trim()) === rule.name.trim(),
+  );
+  return matches.length === 1 ? matches[0]! : null;
+}
 
 interface LarkUserIdentity {
   displayName?: string | null;
@@ -18,12 +40,19 @@ function formatIdentityParts(parts: readonly (string | null | undefined)[]): str
   return details.length > 0 ? `${primary}（${details.join("，")}）` : primary;
 }
 
-export function formatLarkUserIdentity(user: LarkUserIdentity): string {
+export function getLarkUserDisplayName(user: LarkUserIdentity): string | null {
   const displayName = user.displayName?.trim() ?? "";
-  const friendlyDisplayName = GENERIC_LARK_DISPLAY_NAMES.has(displayName.toLocaleLowerCase())
-    ? null
-    : displayName;
-  return formatIdentityParts([friendlyDisplayName, user.email, user.openId]);
+  if (
+    !displayName ||
+    displayName === user.openId ||
+    GENERIC_LARK_DISPLAY_NAMES.has(displayName.toLocaleLowerCase())
+  )
+    return null;
+  return displayName;
+}
+
+export function formatLarkUserIdentity(user: LarkUserIdentity): string {
+  return formatIdentityParts([getLarkUserDisplayName(user), user.email, user.openId]);
 }
 
 export function formatLarkUserLabel(user: LarkDirectoryUser): string {
@@ -70,7 +99,11 @@ export function formatLarkUserOpenId(
   fallbackDisplayName?: string | null,
 ): string {
   const relation = findLarkDirectoryUser(users, appId, openId);
-  if (relation) return formatLarkUserLabel(relation);
+  if (relation)
+    return formatLarkUserIdentity({
+      ...relation,
+      displayName: getLarkUserDisplayName(relation) ?? fallbackDisplayName,
+    });
   return formatLarkUserIdentity({ displayName: fallbackDisplayName, openId });
 }
 

@@ -2309,7 +2309,10 @@ function ComposerContentImpl({
           }
           await enqueueMessage(queuedText, queuedAttachments);
         },
-        enqueueMessage: supportsDaemonQueue ? handleEnqueueDaemonInput : undefined,
+        // The queue track observes agentMessageQueue. When both capabilities
+        // are advertised, enqueue through that same host queue so rows stay in sync.
+        enqueueMessage:
+          supportsDaemonQueue && !supportsQueue ? handleEnqueueDaemonInput : undefined,
         submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);

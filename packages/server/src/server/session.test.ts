@@ -1040,6 +1040,142 @@ describe("session authorization scopes", () => {
   });
 });
 
+describe("queued input session authorization", () => {
+  test("targets an unscoped workspace reader's queue response to its authenticated source", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+    const session = createSessionForTest({
+      permissions: ["workspace.read"],
+      messages,
+      targetedMessages,
+      agentManager: { listQueuedInputs: vi.fn().mockResolvedValue([]) },
+    });
+    const source = {};
+    session.updateClientCapabilities({}, source);
+    try {
+      await session.handleMessage(
+        { type: "agent.queuedInput.list.request", requestId: "queue-list", agentId: "agent" },
+        source,
+      );
+      expect(messages).toEqual([]);
+      expect(targetedMessages).toEqual([
+        {
+          source,
+          message: {
+            type: "agent.queuedInput.list.response",
+            payload: { requestId: "queue-list", agentId: "agent", records: [] },
+          },
+        },
+      ]);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test.each([undefined, ["*"], ["agent.queuedInput.*"]])(
+    "allows an owner to list queued inputs with scopes %j",
+    async (scopes) => {
+      const messages: SessionOutboundMessage[] = [];
+      const listQueuedInputs = vi.fn().mockResolvedValue([]);
+      const session = createSessionForTest({
+        scopes,
+        messages,
+        agentManager: { listQueuedInputs },
+      });
+      try {
+        await session.handleMessage({
+          type: "agent.queuedInput.list.request",
+          requestId: "queue-list",
+          agentId: "agent",
+        });
+        expect(listQueuedInputs).toHaveBeenCalledWith("agent");
+        expect(messages).toEqual([
+          {
+            type: "agent.queuedInput.list.response",
+            payload: { requestId: "queue-list", agentId: "agent", records: [] },
+          },
+        ]);
+      } finally {
+        await session.cleanup();
+      }
+    },
+  );
+
+  test.each([
+    { scopes: [], permissions: OWNER_PERMISSIONS },
+    { scopes: ["hub.execution.*"], permissions: OWNER_PERMISSIONS },
+    { scopes: ["*"], permissions: ["workspace.write"] as DaemonPermission[] },
+    { scopes: undefined, permissions: [] },
+  ])("rejects a restricted queue reader %j before accessing the store", async (authorization) => {
+    const messages: SessionOutboundMessage[] = [];
+    const listQueuedInputs = vi.fn().mockResolvedValue([]);
+    const session = createSessionForTest({
+      ...authorization,
+      messages,
+      agentManager: { listQueuedInputs },
+    });
+    try {
+      await session.handleMessage({
+        type: "agent.queuedInput.list.request",
+        requestId: "queue-list",
+        agentId: "agent",
+      });
+      expect(listQueuedInputs).not.toHaveBeenCalled();
+      expect(messages).toEqual([
+        expect.objectContaining({
+          type: "rpc_error",
+          payload: expect.objectContaining({ requestId: "queue-list", code: "access_denied" }),
+        }),
+      ]);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test.each(["permissions", "scopes", "source"] as const)(
+    "does not expose a pending queue result after revoking %s",
+    async (revocation) => {
+      const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+      let resolveList!: (records: []) => void;
+      const listQueuedInputs = vi.fn(() => new Promise<[]>((resolve) => (resolveList = resolve)));
+      const session = createSessionForTest({
+        scopes: ["*"],
+        targetedMessages,
+        agentManager: { listQueuedInputs },
+      });
+      const source = {};
+      session.updateClientCapabilities({}, source);
+      try {
+        const pending = session.handleMessage(
+          { type: "agent.queuedInput.list.request", requestId: "queue-list", agentId: "agent" },
+          source,
+        );
+        await vi.waitFor(() => expect(listQueuedInputs).toHaveBeenCalledWith("agent"));
+        if (revocation === "permissions") session.setPermissions([]);
+        if (revocation === "scopes") session.setScopes([]);
+        if (revocation === "source") {
+          session.clearAgentTimelineSubscription(source);
+          session.updateClientCapabilities({}, source);
+        }
+        resolveList([]);
+        await pending;
+        expect(
+          targetedMessages.some(
+            ({ message }) => message.type === "agent.queuedInput.list.response",
+          ),
+        ).toBe(false);
+        if (revocation === "source") expect(targetedMessages).toEqual([]);
+        else
+          expect(targetedMessages).toEqual([
+            { source, message: expect.objectContaining({ type: "rpc_error" }) },
+          ]);
+      } finally {
+        await session.cleanup();
+      }
+    },
+  );
+});
+
 describe("project command-center RPCs", () => {
   test("returns normalized repositories from the host GitHub service", async () => {
     const messages: SessionOutboundMessage[] = [];

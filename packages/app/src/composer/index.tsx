@@ -1377,6 +1377,7 @@ function ComposerContentImpl({
   const { settings: appSettings } = useAppSettings();
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
+  const hasAgent = agentState.status !== null;
   const supportsProviderSwitching = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providerSwitching === true,
   );
@@ -1429,9 +1430,10 @@ function ComposerContentImpl({
 
   // Capability checked once at the owning host entry (frozen server info), so a
   // supported host's disconnect never silently falls back to the local queue.
-  const supportsDaemonQueue = useSessionStore(
+  const hostSupportsDaemonQueue = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.daemonQueuedInput === true,
   );
+  const supportsDaemonQueue = hostSupportsDaemonQueue && hasAgent;
 
   const setQueuedMessages = useSessionStore((state) => state.setQueuedMessages);
 
@@ -2140,12 +2142,11 @@ function ComposerContentImpl({
     hasPendingPermission,
     supportsQueue,
   );
-  const hasAgent = agentState.status !== null;
-
   const daemonQueue = useDaemonQueuedInput({
     client,
     agentId,
-    enabled: supportsDaemonQueue,
+    enabled: hostSupportsDaemonQueue,
+    hasAgent,
   });
   const {
     entries: daemonQueueEntries,

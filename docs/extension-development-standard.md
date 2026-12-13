@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 queued-input-auth
+
+队列 RPC 复用 SessionAuthorization 的权限与显式 scope 判定，异步读取后再次核对授权和连接来源。Composer 在真实 Agent 创建前不查询或迁移 daemon 队列，保留独立主机能力门控。
+
 ## 2026-12-13 lark-directory-search-latency
 
 个人群名检索使用飞书搜索索引，独立于完整群目录与联系人查询。同查询并发复用，按账号连接缓存五分钟；接口整体预算十五秒，客户端等待二十秒。保留已选群和联系人，连接变化拒绝迟到结果；数字 ID 空响应明确报错。

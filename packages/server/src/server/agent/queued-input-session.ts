@@ -35,7 +35,10 @@ export class QueuedInputSession {
       | "steerQueuedInput"
     >,
     private readonly emit: (message: SessionOutboundMessage, source?: object) => void,
-    private readonly context: (type: string, source?: object) => QueuedInputSessionContext,
+    private readonly context: (
+      type: SessionInboundMessage["type"],
+      source?: object,
+    ) => QueuedInputSessionContext,
   ) {}
 
   dispatch(message: SessionInboundMessage, source?: object): Promise<void> | undefined {

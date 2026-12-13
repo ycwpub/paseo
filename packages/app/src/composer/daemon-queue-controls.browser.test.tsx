@@ -53,7 +53,12 @@ test("the verified three-row queue hides delivery receipts and closes the unknow
     reconcileQueuedInput: async () => ({ record: records[1] }),
   };
   function Queue() {
-    const queue = useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true });
+    const queue = useDaemonQueuedInput({
+      client: port,
+      agentId: "agent",
+      enabled: true,
+      hasAgent: true,
+    });
     const { remove, reconcile } = queue;
     const onRemove = useCallback(
       (entry: DaemonQueuedInputEntry) => {

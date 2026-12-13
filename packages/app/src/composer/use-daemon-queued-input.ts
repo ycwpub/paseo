@@ -63,6 +63,8 @@ export interface UseDaemonQueuedInputInput {
   agentId: string;
   /** Capability checked once at the owning host entry (frozen server info). */
   enabled: boolean;
+  /** Draft store keys do not address a daemon agent until creation completes. */
+  hasAgent: boolean;
 }
 
 export interface UseDaemonQueuedInputResult {
@@ -107,7 +109,8 @@ const NO_CLIENT_ERROR = "Host disconnected";
  * monotonic sequence fence drops stale responses from a previous host/client.
  */
 export function useDaemonQueuedInput(input: UseDaemonQueuedInputInput): UseDaemonQueuedInputResult {
-  const { client, agentId, enabled } = input;
+  const { client, agentId } = input;
+  const enabled = input.enabled && input.hasAgent;
   const [entries, setEntries] = useState<DaemonQueuedInputEntry[]>([]);
   const [phase, setPhase] = useState<DaemonQueuePhase>("loading");
   const [error, setError] = useState<string | null>(null);

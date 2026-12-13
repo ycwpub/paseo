@@ -61,6 +61,10 @@ async function resolveGroupReplyChat(
   if (!chat || chat.id !== source.chatId || chat.type === 1)
     throw new Error("无法确认个人消息所属原群");
   let chatId = chat.openChatId;
+  if (!chatId?.startsWith("oc_") && input.client.resolveChatOpenId) {
+    chatId = await input.client.resolveChatOpenId(source.chatId);
+    assertCurrent();
+  }
   if (!chatId?.startsWith("oc_")) {
     if (!adapter.resolveChats || !chat.name.trim())
       throw new Error("无法解析个人消息所属原群的机器人会话 ID");
@@ -69,7 +73,7 @@ async function resolveGroupReplyChat(
     );
     assertCurrent();
     const ids = new Set(matches.map((entry) => entry.chatId));
-    if (ids.size !== 1) throw new Error("无法唯一确认个人消息所属原群，请检查群访问权限");
+    if (ids.size !== 1) throw new Error("无法唯一确认个人消息所属原群的机器人会话 ID");
     chatId = matches[0]!.chatId;
   }
   assertCurrent();

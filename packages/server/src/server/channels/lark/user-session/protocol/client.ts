@@ -10,6 +10,7 @@ import { CookieJar } from "./auth.js";
 import { generateAccessKey, generateLongRequestId, generateRequestId } from "./ids.js";
 import {
   decodeBatchCopyMessages,
+  decodeChatOpenIdsResponse,
   decodeChatsResponse,
   decodeChattersResponse,
   decodeContactSearchResponse,
@@ -34,6 +35,7 @@ import {
   encodeCreateFileUploadRequest,
   encodeHeartbeatPacket,
   encodePacket,
+  encodePullChatOpenIdsRequest,
   encodePullChatsRequest,
   encodePullChattersRequest,
   encodeContactSearchRequest,
@@ -154,6 +156,7 @@ export interface LarkProtocolClientLike {
   }): Promise<{ messageId: string; threadId?: string }>;
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
   lookup?(chatIds: string[], userIds: string[], signal?: AbortSignal): Promise<LarkProtocolLookup>;
+  resolveChatOpenId?(chatId: string, signal?: AbortSignal): Promise<string>;
   resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
   searchUsers?(query: string): Promise<LarkContactInfo[]>;
   searchGroups?(query: string): Promise<LarkUserChat[]>;
@@ -634,6 +637,26 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       chats: new Map(chats.map((chat) => [chat.id, chat])),
       chatters: new Map(chatters.map((chatter) => [chatter.id, chatter])),
     };
+  }
+
+  async resolveChatOpenId(chatId: string, signal?: AbortSignal): Promise<string> {
+    if (!/^\d+$/u.test(chatId) || BigInt(chatId) > 9223372036854775807n)
+      throw new LarkProtocolError("LARK_CHAT_OPEN_ID", "原群会话 ID 无效");
+    // PULL_CHAT_OPEN_ID_BY_IDS in Lark 147.0.7727.149 pb_server.desc.
+    const payload = await this.gatewayRequest(
+      5922,
+      encodePullChatOpenIdsRequest([chatId]),
+      undefined,
+      signal,
+    );
+    const ids = new Set(
+      decodeChatOpenIdsResponse(payload)
+        .filter((entry) => entry.key === chatId && /^oc_[A-Za-z0-9_-]+$/u.test(entry.value))
+        .map((entry) => entry.value),
+    );
+    if (ids.size !== 1)
+      throw new LarkProtocolError("LARK_CHAT_OPEN_ID", "无法唯一确认原群的机器人会话 ID");
+    return [...ids][0]!;
   }
 
   async syncRecent(

@@ -67,6 +67,34 @@ describe("personal messages answered by a bot", () => {
     expect(h.ensureBotInGroup).toHaveBeenCalledWith("oc_exact");
   });
 
+  it("uses the dedicated personal gateway mapping when group details omit the open ID", async () => {
+    const h = harness();
+    h.lookup.mockResolvedValueOnce({
+      chats: new Map([["123", { id: "123", name: "结算群", type: 2 }]]),
+      chatters: new Map(),
+    });
+    const resolveChatOpenId = vi.fn().mockResolvedValue("oc_gateway");
+    Object.assign(h.input.client, { resolveChatOpenId });
+    expect((await resolvePersonalBotReplyChat(h.input)).chatId).toBe("oc_gateway");
+    expect(resolveChatOpenId).toHaveBeenCalledWith("123");
+    expect(h.ensureBotInGroup).toHaveBeenCalledWith("oc_gateway");
+    expect(h.resolveChats).not.toHaveBeenCalled();
+  });
+
+  it("stops before inviting the bot when the dedicated mapping fails", async () => {
+    const h = harness();
+    h.lookup.mockResolvedValueOnce({
+      chats: new Map([["123", { id: "123", name: "结算群", type: 2 }]]),
+      chatters: new Map(),
+    });
+    Object.assign(h.input.client, {
+      resolveChatOpenId: vi.fn().mockRejectedValue(new Error("原群映射读取失败")),
+    });
+    await expect(resolvePersonalBotReplyChat(h.input)).rejects.toThrow("原群映射读取失败");
+    expect(h.ensureBotInGroup).not.toHaveBeenCalled();
+    expect(h.resolveChats).not.toHaveBeenCalled();
+  });
+
   it("does not select another group with the same name", async () => {
     const h = harness();
     h.lookup.mockResolvedValueOnce({

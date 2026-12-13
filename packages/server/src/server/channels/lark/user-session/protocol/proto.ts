@@ -287,6 +287,15 @@ export const decodePullSidsResponse = (payload: Buffer): LarkPacket[] => {
 export const encodePullChatsRequest = (chatIds: string[]): Buffer =>
   encodeObject("chats.PullChatsByIdsRequest", { chatIds });
 
+export const encodePullChatOpenIdsRequest = (chatIds: string[]): Buffer =>
+  encodeObject("chats.PullChatOpenIDByIdsRequest", { chatIdList: chatIds });
+
+export const decodeChatOpenIdsResponse = (payload: Buffer): Array<{ key: string; value: string }> =>
+  decodeObject<{ chatOpenIdInfo: Array<{ key: string; value: string }> }>(
+    "chats.PullChatOpenIDByIdsResponse",
+    payload,
+  ).chatOpenIdInfo;
+
 export const decodeChatsResponse = (payload: Buffer): LarkChatInfo[] => {
   const response = decodeObject<{ chats?: Record<string, Record<string, unknown>> }>(
     "chats.PullChatsByIdsResponse",

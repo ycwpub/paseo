@@ -1,11 +1,66 @@
 import { describe, expect, test } from "vitest";
 import { evaluateLarkPythonMessagePredicate as evaluate } from "./lark-python-message-predicate.js";
-import { decodeMessage } from "./user-session/protocol/proto.js";
+import { decodeMessage, decodePersonalMessagePayload } from "./user-session/protocol/proto.js";
 import { personalTaskEvent } from "./lark-task-identity-adapter.js";
 import { resolveLarkMessageRuleInput } from "@getpaseo/protocol/channel/lark/message-rule-input";
 import { buildLarkPromptVariables, renderLarkPromptTemplate } from "./lark-prompt-variables.js";
+import { formatLarkTaskMessageBody } from "../../../../../app/src/screens/settings/channels/lark-task-message-body.js";
 
 describe("evaluateLarkPythonMessagePredicate", () => {
+  test("uses decoded nested image properties in display, field rules, Python and Agent prompts", async () => {
+    const body = {
+      text: "1+1",
+      richText: {
+        elements: {
+          dictionary: {
+            "1": { tag: 2, property: { encoding: "base64", data: "EgppbWdfdjNfa2V5OIAFQOAD" } },
+          },
+        },
+      },
+    };
+    const message = decodeMessage({ type: 4, content: Buffer.from("0a03312b31", "hex") }, false);
+    message.raw.content = decodePersonalMessagePayload(
+      4,
+      Buffer.from(JSON.stringify(body)),
+      message.content,
+    );
+    const event = personalTaskEvent(message);
+    const value = resolveLarkMessageRuleInput({
+      input: {
+        type: "raw_message",
+        path: "message_content.richText.elements.dictionary[1].property.token",
+      },
+      text: event.text,
+      rawMessage: event.rawMessage,
+    });
+    expect(value).toBe("img_v3_key");
+    const display = formatLarkTaskMessageBody(event.text, event.rawMessage);
+    const variables = await buildLarkPromptVariables({
+      event,
+      supplementalEvents: [],
+      name: "替身",
+      projectVariables: {},
+    });
+    const prompt = renderLarkPromptTemplate("{{message}}", variables);
+    const displayed = JSON.parse(display);
+    expect(displayed.richText.elements.dictionary["1"].property).toEqual({
+      token: "img_v3_key",
+      originWidth: 640,
+      originHeight: 480,
+    });
+    expect(JSON.parse(JSON.parse(prompt).content)).toEqual(displayed);
+    expect(
+      await evaluate(
+        [
+          "image = message_content['richText']['elements']['dictionary']['1']['property']",
+          "result = image['token'] == value == 'img_v3_key' and image['originWidth'] == 640 and message_text == '1+1' and 'encoding' not in image",
+        ].join("\n"),
+        value!,
+        { message: event.rawMessage, messageText: event.text, throwOnError: true },
+      ),
+    ).toBe(true);
+  });
+
   test("uses preconverted personal content in field rules and real Python execution", async () => {
     const message = decodeMessage({ type: 4, content: Buffer.from("0a03312b31", "hex") }, false);
     const event = personalTaskEvent(message);

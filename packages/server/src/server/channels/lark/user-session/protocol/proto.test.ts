@@ -11,6 +11,7 @@ import {
   decodeChattersResponse,
   decodeMessageContent,
   decodeMessage,
+  decodePersonalMessagePayload,
   preconvertPersonalMessageContent,
   decodePacket,
   decodePushMessages,
@@ -47,6 +48,65 @@ const encode = (name: string, value: Record<string, unknown>): Buffer =>
   );
 
 describe("Lark protocol protobuf", () => {
+  it("decodes image properties before exposing personal message content", () => {
+    // Independent wire fixture from ImageProperty in Lark 147.0.7727.149 pb_server.desc:
+    // token (2), originWidth (7), originHeight (8).
+    const property = Buffer.from("120a696d675f76335f6b657938800540e003", "hex");
+    const bytes = encode("messages.PostContent", {
+      richText: {
+        elementIds: ["image"],
+        elements: { dictionary: { image: { tag: 2, property } } },
+      },
+    });
+    const message = decodeMessage({ type: 2, content: bytes }, false);
+    expect(
+      JSON.parse(String(message.raw.content)).richText.elements.dictionary.image.property,
+    ).toEqual({
+      token: "img_v3_key",
+      originWidth: 640,
+      originHeight: 480,
+    });
+  });
+
+  it("upgrades nested Base64 in retained JSON without changing text or ordinary strings", () => {
+    const body = {
+      text: "edited body",
+      richText: {
+        elements: {
+          dictionary: {
+            image: { tag: 2, property: { encoding: "base64", data: "EgppbWdfdjNfa2V5OIAFQOAD" } },
+            text: { tag: 1, property: { content: "aW1nX3YzX2tleQ==" } },
+          },
+        },
+      },
+      extra: [{ encoding: "base64", data: Buffer.from('{"label":"中文😀"}').toString("base64") }],
+      id: "aW1nX3YzX2tleQ==",
+    };
+    const raw = { type: 2, content: JSON.stringify(body) };
+    const converted = preconvertPersonalMessageContent(raw, "different text");
+    const expected = {
+      ...body,
+      richText: {
+        elements: {
+          dictionary: {
+            image: {
+              tag: 2,
+              property: { token: "img_v3_key", originWidth: 640, originHeight: 480 },
+            },
+            text: body.richText.elements.dictionary.text,
+          },
+        },
+      },
+      extra: [{ label: "中文😀" }],
+    };
+    expect(JSON.parse(String(converted.content))).toEqual(expected);
+    expect(JSON.parse(raw.content)).toEqual(body);
+    expect(preconvertPersonalMessageContent(converted, "different text")).toBe(converted);
+    expect(
+      JSON.parse(decodePersonalMessagePayload(2, Buffer.from(raw.content), body.text)),
+    ).toEqual(expected);
+  });
+
   it("converts retained content idempotently and preserves an enriched or edited body", () => {
     const raw = { type: 4, content: "CgMxKzE=", cid: "request" };
     const converted = preconvertPersonalMessageContent(raw, "edited body");
@@ -64,6 +124,68 @@ describe("Lark protocol protobuf", () => {
       ),
     ).toEqual({ text: "text", decodeError: "消息解析失败" });
   });
+
+  it("expands unknown properties without losing repeated values, binary bytes or large integers", () => {
+    const property = Buffer.from(
+      protobuf.Writer.create()
+        .uint32(10)
+        .string("中文😀")
+        .uint32(10)
+        .string("second")
+        .uint32(16)
+        .uint64("9007199254740993")
+        .uint32(26)
+        .bytes(Buffer.from([255, 0]))
+        .uint32(34)
+        .bytes(Buffer.from("0a066e6573746564", "hex"))
+        .finish(),
+    );
+    const content = JSON.stringify({
+      richText: {
+        elements: {
+          dictionary: {
+            unknown: {
+              tag: 99,
+              property: { encoding: "base64", data: property.toString("base64") },
+            },
+          },
+        },
+      },
+    });
+    const body = JSON.parse(decodePersonalMessagePayload(2, Buffer.from(content), "body"));
+    expect(body.richText.elements.dictionary.unknown.property).toEqual({
+      fields: {
+        "1": ["中文😀", "second"],
+        "2": ["9007199254740993"],
+        "3": [[255, 0]],
+        "4": [{ fields: { "1": ["nested"] } }],
+      },
+    });
+    expect(body.text).toBe("body");
+  });
+
+  it.each(["not Base64!", "/w==", "EgppbWdf"])(
+    "isolates a broken property %s from the message body",
+    (data) => {
+      const content = JSON.stringify({
+        text: "keep body",
+        richText: {
+          elements: {
+            dictionary: {
+              image: { tag: 2, property: { encoding: "base64", data } },
+              text: { tag: 1, property: "CgR0ZXh0" },
+            },
+          },
+        },
+      });
+      const body = JSON.parse(decodePersonalMessagePayload(2, Buffer.from(content), "keep body"));
+      expect(body.text).toBe("keep body");
+      expect(body.richText.elements.dictionary.image.property).toEqual({
+        decodeError: "属性解析失败",
+      });
+      expect(body.richText.elements.dictionary.text.property).toEqual({ content: "text" });
+    },
+  );
 
   it.each([4, 2, 14])("preconverts type %s content before task processing", (type) => {
     const property = encode("entities.RichTextElement.TextProperty", { content: "1+1 中文😀" });

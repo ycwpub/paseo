@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-content-nested-base64
+
+个人消息 content 先统一转为 JSON，再递归处理明确编码值与富文本 property。图片使用协议命名字段，未知属性保留字段编号和精确整数，损坏属性单独报告。历史任务加载时幂等升级，保留正文、状态和投递记录；展示、字段规则、Python 和 Agent 使用相同内容。
+
 ## 2026-12-13 生成代码格式稳定
 
 协议校验器的已跟踪输出生成后通过仓库 format:files 脚本统一格式，独立辅助模块由生成器薄接线调用。

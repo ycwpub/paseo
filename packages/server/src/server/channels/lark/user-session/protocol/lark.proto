@@ -110,6 +110,31 @@ message entities {
     int32 height = 4;
     string secureKey = 5;
     repeated string secureUrls = 6;
+    int32 secureWidth = 7;
+    int32 secureHeight = 8;
+    Crypto crypto = 9;
+    int32 size = 10;
+    string fsUnit = 11;
+    map<string, string> params = 12;
+    string etag = 13;
+  }
+  // Read-only image fields verified against Lark 147.0.7727.149 pb_server.desc.
+  message Cipher { bytes secret = 1; bytes nonce = 2; bytes additionalData = 3; }
+  message Crypto { int32 type = 1; Cipher cipher = 2; }
+  message ImageSetV2 {
+    string imageKey = 1;
+    string fsUnit = 2;
+    Crypto crypto = 3;
+    repeated ImageAttribute images = 4;
+    bytes inlinePreview = 5;
+    bool isDestroyed = 6;
+    int64 sceneId = 7;
+    message ImageAttribute { int32 type = 1; ImageBaseAttribute attribute = 2; }
+  }
+  message ImageBaseAttribute {
+    uint32 width = 1;
+    uint32 height = 2;
+    uint32 exifOrientation = 3;
   }
   message Message {
     enum Type {
@@ -203,6 +228,33 @@ message entities {
     message CodeBlockProperty { int32 language = 1; string content = 2; }
     message TextProperty { string content = 1; }
     message AtProperty { string userId = 1; string content = 2; }
+    // Read-only fields verified against the same pb_server.desc as ImageSetV2.
+    message ImageProperty {
+      string urls = 1;
+      string token = 2;
+      Cipher cipher = 3;
+      string originKey = 4;
+      string middleKey = 5;
+      string thumbKey = 6;
+      int32 originWidth = 7;
+      int32 originHeight = 8;
+      string fsUnit = 9;
+      string alt = 10;
+      string altI18nKey = 11;
+      bool imgCanPreview = 12;
+      Image thumbnailWebp = 13;
+      Image middleWebp = 14;
+      Image middleMp4 = 15;
+      Image cover = 16;
+      ImageSetV2 image = 17;
+      int32 customWidth = 18;
+      int32 cipherType = 19;
+      bool isOriginSource = 20;
+      uint64 originSize = 21;
+      int32 showMode = 22;
+      uint32 width = 23;
+      uint32 height = 24;
+    }
   }
 }
 

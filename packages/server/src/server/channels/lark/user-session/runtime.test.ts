@@ -345,10 +345,10 @@ it("exposes a checked shared connection and observes enriched inputs without leg
   );
   expect(s.runtime.requireConnection(s.account.id, s.account.version).client).toBe(s.client);
   expect(await s.receive(message("11"))).toBe(true);
-  expect(await s.receive(message("12", "10", "1"))).toBe(false);
+  expect(await s.receive(message("12", "10", "1"))).toBe(true);
   expect(await s.receive({ ...message("13"), raw: { status: 2 } })).toBe(false);
   await s.runtime.drain();
-  expect(observed.map((m) => m.messageId)).toEqual(["11"]);
+  expect(observed.map((m) => m.messageId)).toEqual(["11", "12"]);
   expect(s.store.tasks()).toEqual([]);
   await s.store.disconnect(s.account.id);
   expect(() => s.runtime.requireConnection(s.account.id, s.account.version)).toThrow();
@@ -482,6 +482,23 @@ it("does not run or send when sender lookup fails", async () => {
   expect(s.store.tasks()[0]?.status).toBe("failed");
   expect(s.run).not.toHaveBeenCalled();
   expect(s.sendText).not.toHaveBeenCalled();
+});
+
+it("observes manual self messages without admitting them or sent echoes to the task queue", async () => {
+  const s = await setup(undefined, "auto");
+  await s.receive(message("31"));
+  await s.runtime.drain();
+  const observer = vi.fn(async () => true);
+  s.runtime.observeMessages(observer, () => false);
+  const manual = message("32", "10", "1");
+  expect(await s.receive(manual)).toBe(true);
+  expect(observer).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: manual, source: "realtime" }),
+  );
+  expect(await s.receive({ ...manual, messageId: "999" })).toBe(false);
+  expect(observer).toHaveBeenCalledTimes(1);
+  expect(s.store.tasks()).toHaveLength(1);
+  expect(s.run).toHaveBeenCalledTimes(1);
 });
 
 it("keeps self, sent echoes, non-prefix and empty card messages out of the task queue", async () => {

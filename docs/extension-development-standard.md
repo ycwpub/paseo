@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-substitute-manual-reply
+
+保留默认 600 秒合并等待；同会话本人在等待范围内手动回复后取消待回答任务，持久记录 skipped。实时、历史补查及重启恢复核对源消息版本，回声、其他发送人和其他会话不触发取消。
+
 ## 2026-12-13 lark-rule-identity-names
 
 规则树、身份和目录选择显示所选账号对应的实际用户、机器人或群名称，异步目录结果不能混用其他身份；保留数字 ID 输入和失败反馈。

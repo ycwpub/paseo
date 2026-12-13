@@ -1933,6 +1933,117 @@ describe("LarkChannelService", () => {
       },
     });
   }
+  test("skips the pending reply when the substitute owner replies during the default wait", async () => {
+    vi.useFakeTimers();
+    const h = await createHarness();
+    await userMentionMode(h, DEFAULT_LARK_SUBSTITUTE_DELAY_SECONDS);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent());
+    await vi.advanceTimersByTimeAsync(300_000);
+    await h.service.handleIncomingEvent(h.botId, {
+      ...userMentionEvent("om_manual"),
+      openId: "ou_substitute",
+      mentions: [],
+      text: "我已处理",
+    });
+    expect(h.service.listSubstituteTasks()[0]).toMatchObject({
+      status: "skipped",
+      error: "本人已手动回复，替身不再重复回答",
+    });
+    await advanceSubstituteDelay(h.service);
+    expect(h.createAgent).not.toHaveBeenCalled();
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent("om_new_question"));
+    await advanceSubstituteDelay(h.service);
+    await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledTimes(1));
+  });
+
+  test.each(["other-chat", "other-sender", "older", "app"] as const)(
+    "does not cancel a pending substitute reply for %s messages",
+    async (kind) => {
+      vi.useFakeTimers();
+      const h = await createHarness();
+      await userMentionMode(h, 600);
+      const question = userMentionEvent();
+      await h.service.handleIncomingEvent(h.botId, question);
+      await vi.advanceTimersByTimeAsync(300_000);
+      await h.service.handleIncomingEvent(h.botId, {
+        ...userMentionEvent("om_unrelated"),
+        chatId: kind === "other-chat" ? "oc_elsewhere" : question.chatId,
+        openId: kind === "other-sender" ? "ou_somebody_else" : "ou_substitute",
+        senderType: kind === "app" ? "app" : "user",
+        createTime: kind === "older" ? question.createTime! - 1000 : Date.now(),
+        mentions: [],
+        text: "收到",
+      });
+      expect(h.service.listSubstituteTasks()[0]?.status).toBe("pending");
+      await advanceSubstituteDelay(h.service);
+      await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledTimes(1));
+    },
+  );
+
+  test("keeps a new merged question pending when an older manual reply arrives late", async () => {
+    vi.useFakeTimers();
+    const h = await createHarness();
+    await userMentionMode(h, 600);
+    const first = userMentionEvent();
+    await h.service.handleIncomingEvent(h.botId, first);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await h.service.handleIncomingEvent(h.botId, userMentionEvent("om_followup"));
+    await h.service.handleIncomingEvent(h.botId, {
+      ...userMentionEvent("om_old_manual"),
+      openId: "ou_substitute",
+      createTime: first.createTime! + 30_000,
+      mentions: [],
+      text: "上一条已处理",
+    });
+    expect(h.service.listSubstituteTasks()[0]).toMatchObject({
+      messageId: "om_followup",
+      status: "pending",
+    });
+    await advanceSubstituteDelay(h.service);
+    await vi.waitFor(() => expect(h.createAgent).toHaveBeenCalledTimes(1));
+  });
+
+  test.each(["deadline", "restart"] as const)(
+    "checks historical owner replies before the %s execution",
+    async (stage) => {
+      vi.useFakeTimers();
+      const h = await createHarness();
+      await userMentionMode(h, 600);
+      const question = userMentionEvent();
+      await h.service.handleIncomingEvent(h.botId, question);
+      const manual = {
+        message_id: "om_manual_missing_event",
+        chat_id: question.chatId,
+        msg_type: "text",
+        sender: { id: "ou_substitute", id_type: "open_id", sender_type: "user" },
+        create_time: String(question.createTime! + 300_000),
+        body: { content: '{"text":"我已处理"}' },
+      };
+      vi.mocked(h.adapter.listChatMessages!).mockResolvedValue([manual]);
+      vi.mocked(h.adapter.listChatMessagesAsUser!).mockResolvedValue([manual]);
+      if (stage === "restart") {
+        await asInternals<{ substituteDebouncer: LarkSubstituteDebouncer }>(
+          h.service,
+        ).substituteDebouncer.clear();
+        vi.mocked(h.adapter.getMessageAsUser!).mockResolvedValue({
+          message_id: question.messageId,
+          chat_id: question.chatId,
+          msg_type: "text",
+          sender: { id: question.openId, id_type: "open_id", sender_type: "user" },
+          create_time: String(question.createTime),
+          body: { content: '{"text":"@_user_1 帮忙排查"}' },
+          mentions: [{ key: "@_user_1", name: "张三", id: { open_id: "ou_substitute" } }],
+        });
+        await asInternals<{ restoreScheduledGroupSubstituteTasks(): Promise<void> }>(
+          h.service,
+        ).restoreScheduledGroupSubstituteTasks();
+      }
+      await advanceSubstituteDelay(h.service);
+      expect(h.service.listSubstituteTasks()[0]).toMatchObject({ status: "skipped" });
+      expect(h.createAgent).not.toHaveBeenCalled();
+    },
+  );
+
   test("discovers a mention in an unknown group with both backfills disabled", async () => {
     vi.useFakeTimers();
     const h = await createHarness({ withUserMentionSource: true });

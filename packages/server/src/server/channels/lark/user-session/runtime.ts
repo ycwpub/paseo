@@ -431,11 +431,11 @@ export class LarkUserRuntime {
     if (
       ![2, 4, 14].includes(input.type) ||
       this.isUnavailableSource(input) ||
-      input.fromId === account.userId ||
       this.store.isEcho(accountId, input.messageId, input.cid)
     )
       return false;
     let admitted = (await this.observer?.({ accountId, version, message: input, source })) ?? false;
+    if (input.fromId === account.userId) return admitted;
     const modes = this.store
       .snapshot()
       .modes.filter(

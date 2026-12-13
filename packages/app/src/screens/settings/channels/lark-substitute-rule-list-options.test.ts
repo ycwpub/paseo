@@ -2,6 +2,21 @@ import { describe, expect, test } from "vitest";
 import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
 
 describe("audience rule list options", () => {
+  test.each([false, true])("puts regex first for message lists with groupOnly=%s", (groupOnly) => {
+    const options = getLarkSubstituteRuleListOptions({ groupOnly });
+    expect(options.message.map((option) => option.value)).toEqual([
+      "regex",
+      "ai",
+      "python",
+      "equals",
+      "contains",
+      "not_contains",
+      "starts_with",
+      "ends_with",
+    ]);
+    expect(options.message[0]!.label).toBe("正则表达式");
+  });
+
   test("retains all substitute conversation and sender options by default", () => {
     const options = getLarkSubstituteRuleListOptions();
     expect(options.conversation.map((option) => option.value)).toEqual([

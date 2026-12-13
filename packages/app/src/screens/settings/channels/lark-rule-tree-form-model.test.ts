@@ -36,12 +36,17 @@ describe("rule tree form model", () => {
     });
   });
 
-  test("creates safe Python message leaves and empty composites", () => {
+  test("defaults message leaves to the first dropdown option without an expression", () => {
+    const options = getLarkSubstituteRuleListOptions();
+    expect(options.message[0]!.value).toBe("regex");
     expect(createLarkRuleTreeNode("leaf", "message")).toMatchObject({
       type: "leaf",
       scope: "message",
-      rule: { type: "python", script: "result = False" },
+      rule: { type: options.message[0]!.value, pattern: "" },
     });
+  });
+
+  test("creates empty composites", () => {
     expect(createLarkRuleTreeNode("and", "message")).toMatchObject({ type: "and", children: [] });
   });
 

@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-message-rule-default
+
+消息名单的首项、新增条件和子条件统一默认正则表达式，初始表达式为空；已有 AI 与 Python 条件保留保存值。会话与用户条件继续使用各自下拉框首项。
+
 ## 2026-12-13 lark-group-search-entity
 
 个人群名查询使用 UNIVERSAL_SEARCH 的 GROUP_CHAT 实体 3，过滤机器人实体 2 与用户实体 1；不能与 ChatType.GROUP 混用。完整分页、缓存与数字群 ID 查询保留；真实只读验收命中目标群名与群 ID。
@@ -55,7 +59,7 @@
 
 ## 2026-12-13 lark-rule-dropdown-defaults
 
-新建会话和用户规则默认选择对应下拉框第一项；消息 Python 规则继续使用拒绝默认脚本。
+新建会话和用户规则默认选择对应下拉框第一项；消息黑白名单的首项与新增条件、子条件默认类型均为正则表达式，初始表达式为空，已有 AI 和 Python 条件保留原配置。
 
 ## 2026-12-13 lark-personal-bot-auto-route
 

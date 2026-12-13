@@ -90,16 +90,16 @@ const USER_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteUserRuleType>[] = [
 
 const MESSAGE_TYPE_OPTIONS: SelectFieldOption<LarkSubstituteMessageRuleType>[] = [
   {
-    id: "ai",
-    value: "ai",
-    label: "AI 语义",
-    description: "由 Agent 根据消息内容语义判断是否命中",
-  },
-  {
     id: "regex",
     value: "regex",
     label: "正则表达式",
     description: "使用正则表达式匹配消息内容",
+  },
+  {
+    id: "ai",
+    value: "ai",
+    label: "AI 语义",
+    description: "由 Agent 根据消息内容语义判断是否命中",
   },
   {
     id: "python",

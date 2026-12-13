@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
-import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { QueuedInputProjection } from "@getpaseo/protocol/queued-input-messages";
 import {
   useDaemonQueuedInput,
   type DaemonQueuedInputPort,
 } from "@/composer/use-daemon-queued-input";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 function record(
   inputId: string,
@@ -67,14 +72,47 @@ describe("useDaemonQueuedInput", () => {
     expect(port.listQueuedInputs).toHaveBeenCalledTimes(1);
     expect(port.listQueuedInputs).toHaveBeenCalledWith("agent");
     expect(result.current.phase).toBe("ready");
-    expect(result.current.entries.map((entry) => entry.inputId)).toEqual([
-      "queued-1",
-      "unknown-1",
-      "delivered-1",
-    ]);
+    expect(result.current.entries.map((entry) => entry.inputId)).toEqual(["queued-1", "unknown-1"]);
     expect(result.current.entries[0].statusKind).toBe("mutable");
     expect(result.current.entries[1].statusKind).toBe("uncertain");
-    expect(result.current.entries[2].statusKind).toBe("terminal");
+  });
+
+  it("automatically refreshes delivery state without overlapping requests and stops on unmount", async () => {
+    vi.useFakeTimers();
+    let resolvePending!: (value: { records: QueuedInputProjection[] }) => void;
+    const port = createPort({
+      listQueuedInputs: vi
+        .fn()
+        .mockResolvedValueOnce({ records: [record("queued", "queued")] })
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvePending = resolve;
+            }),
+        )
+        .mockResolvedValue({ records: [] }),
+    });
+    const { result, unmount } = renderHook(() =>
+      useDaemonQueuedInput({ client: port, agentId: "agent", enabled: true }),
+    );
+    await act(async () => undefined);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(port.listQueuedInputs).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(port.listQueuedInputs).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolvePending({ records: [record("queued", "delivered")] });
+    });
+    expect(result.current.entries).toEqual([]);
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15000);
+    });
+    expect(port.listQueuedInputs).toHaveBeenCalledTimes(2);
   });
 
   it("does not re-list on a plain re-render", async () => {

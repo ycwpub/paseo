@@ -62,6 +62,11 @@ export const featureTranslationAdditions = {
         reorder: "Drag to reorder queued message",
         steer: "Steer",
         reconcile: "Reconcile",
+        dismiss: "Close record",
+        unknownHelp:
+          "Delivery is unconfirmed. Closing this record will not resend or cancel the message.",
+        reconcileUnknown:
+          "Delivery could not be confirmed. Check the conversation before sending again, or close this record.",
         loading: "Loading queue…",
         status: {
           queued: "Queued",
@@ -3747,6 +3752,9 @@ export const featureTranslationAdditions = {
         reorder: "拖动调整排队消息顺序",
         steer: "引导",
         reconcile: "对账",
+        dismiss: "关闭记录",
+        unknownHelp: "投递结果未确认。关闭记录不会重发或取消消息。",
+        reconcileUnknown: "仍无法确认投递结果。再次发送前请先检查会话，或关闭此记录。",
         loading: "加载队列…",
         status: {
           queued: "已排队",

@@ -48,6 +48,28 @@ function input(inputId = "input-1") {
 }
 
 describe("R3 private queued input store", () => {
+  it("closes an unknown receipt with CAS while retaining same-ID deduplication", async () => {
+    const dir = home();
+    const queue = await store(dir);
+    await queue.enqueue(input());
+    const owner = (await queue.acquireWorker("agent-1"))!;
+    const intent = await queue.beginDelivery(owner, "input-1", 1, "runtime");
+    await queue.finishDelivery(owner, "input-1", intent.revision, "unknown");
+    await queue.releaseWorker(owner);
+    const unknown = (await queue.get("agent-1", "input-1"))!;
+    await expect(queue.remove("other", "input-1", unknown.revision, "dismissed")).rejects.toThrow(
+      "ownership",
+    );
+    await expect(
+      queue.remove("agent-1", "input-1", unknown.revision - 1, "dismissed"),
+    ).rejects.toThrow("revision");
+    const closed = await queue.remove("agent-1", "input-1", unknown.revision, "dismissed");
+    expect(closed.status).toBe("deleted");
+    expect(await queue.enqueue(input())).toEqual(closed);
+    const reopened = await store(dir);
+    expect(await reopened.get("agent-1", "input-1")).toEqual(closed);
+  });
+
   it("persists stable IDs and private immutable payloads, reconciles without dispatch, and rejects conflicts", async () => {
     const dir = home();
     const queue = await store(dir);

@@ -26,6 +26,66 @@ function enqueueInput(agentId = "agent-1", inputId = "input-1") {
 const actor = { clientId: "trusted-client", sessionId: "trusted-session" };
 
 describe("R3 daemon queued input service", () => {
+  it("does not resurrect a receipt closed while evidence is being read", async () => {
+    const store = new QueuedInputStore(home());
+    const service = new QueuedInputService(store, {
+      runtimeGeneration: () => "runtime",
+      deliver: async () => ({ status: "unavailable" }),
+      reconcile: async (record) => {
+        await store.remove(record.agentId, record.inputId, record.revision, "dismissed");
+        return { nativeTurnId: "native-proof" };
+      },
+    });
+    await service.enqueue("agent-1", enqueueInput(), actor);
+    await service.drain("agent-1");
+    await expect(service.reconcile("agent-1", "input-1")).rejects.toThrow("revision");
+    expect((await service.get("agent-1", "input-1"))!.status).toBe("deleted");
+  });
+
+  it("defers proven unsent busy admission under the same ID until the next drain", async () => {
+    const store = new QueuedInputStore(home());
+    let calls = 0;
+    const service = new QueuedInputService(store, {
+      runtimeGeneration: () => "runtime",
+      deliver: async (): Promise<QueuedInputDelivery> =>
+        ++calls === 1 ? { status: "deferred" } : { status: "accepted", nativeTurnId: "native-1" },
+    });
+    await service.enqueue("agent-1", enqueueInput(), actor);
+    await service.drain("agent-1");
+    expect((await store.get("agent-1", "input-1"))!.status).toBe("queued");
+    expect(calls).toBe(1);
+    await service.drain("agent-1");
+    expect((await store.get("agent-1", "input-1"))!.status).toBe("delivered");
+    expect(calls).toBe(2);
+  });
+
+  it("reconciles only proven acceptance and never dispatches an unknown receipt", async () => {
+    const store = new QueuedInputStore(home());
+    let calls = 0;
+    let proof: { nativeTurnId: string } | null = null;
+    const service = new QueuedInputService(store, {
+      runtimeGeneration: () => "runtime",
+      deliver: async () => {
+        calls++;
+        return { status: "unavailable" };
+      },
+      reconcile: async (record) => {
+        expect(record.inputId).toBe("input-1");
+        return proof;
+      },
+    });
+    await service.enqueue("agent-1", enqueueInput(), actor);
+    await service.drain("agent-1");
+    expect((await service.reconcile("agent-1", "input-1"))!.status).toBe("unknown");
+    proof = { nativeTurnId: "native-proof" };
+    expect(await service.reconcile("agent-1", "input-1")).toMatchObject({
+      status: "delivered",
+      nativeTurnId: "native-proof",
+    });
+    await service.drain("agent-1");
+    expect(calls).toBe(1);
+  });
+
   it("acknowledges enqueue durably without waiting on the deliver boundary", async () => {
     const store = new QueuedInputStore(home());
     let delivered = 0;

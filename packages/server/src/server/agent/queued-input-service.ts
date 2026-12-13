@@ -8,6 +8,8 @@ import {
 
 export type QueuedInputDelivery =
   | { status: "accepted"; nativeTurnId: string }
+  // The adapter proves no provider submission occurred (for example, busy admission).
+  | { status: "deferred" }
   | { status: "unavailable" }
   | { status: "rejected"; error?: string };
 
@@ -20,6 +22,7 @@ export interface QueuedInputEnqueueRequest {
 export interface QueuedInputServiceOptions {
   runtimeGeneration: () => string;
   deliver: (record: QueuedInputRecord) => Promise<QueuedInputDelivery>;
+  reconcile?: (record: QueuedInputProjection) => Promise<{ nativeTurnId: string } | null>;
 }
 
 /**
@@ -67,7 +70,16 @@ export class QueuedInputService {
   }
 
   async reconcile(agentId: string, inputId: string): Promise<QueuedInputProjection | null> {
-    return this.store.get(agentId, inputId);
+    const record = await this.store.get(agentId, inputId);
+    if (record?.status !== "unknown" || !this.options.reconcile) return record;
+    const evidence = await this.options.reconcile(record);
+    if (!evidence) return this.store.get(agentId, inputId);
+    return this.store.recordDeliveryEvidence(
+      agentId,
+      inputId,
+      record.revision,
+      evidence.nativeTurnId,
+    );
   }
 
   async edit(
@@ -133,7 +145,10 @@ export class QueuedInputService {
           return;
         }
         if (this.stopped) return;
-        if (outcome.status === "accepted") {
+        if (outcome.status === "deferred") {
+          await this.store.finishDelivery(owner, intent.inputId, intent.revision, "queued");
+          return;
+        } else if (outcome.status === "accepted") {
           await this.store.finishDelivery(
             owner,
             intent.inputId,

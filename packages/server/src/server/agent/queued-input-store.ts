@@ -479,7 +479,8 @@ export class QueuedInputStore {
       const record = state.records.find((entry) => entry.inputId === inputId);
       if (!record) throw new Error("not found");
       if (record.agentId !== agentId) throw new Error("ownership");
-      if (this.effectiveStatus(record) !== "queued") throw new Error("queued");
+      const status = this.effectiveStatus(record);
+      if (status !== "queued" && status !== "unknown") throw new Error("queued");
       if (record.revision !== revision) throw new Error("revision");
       void reason;
       record.status = "deleted";
@@ -547,7 +548,7 @@ export class QueuedInputStore {
     owner: string,
     inputId: string,
     revision: number,
-    status: "delivered" | "unknown",
+    status: "delivered" | "unknown" | "queued",
     nativeTurnId?: string,
   ): Promise<QueuedInputRecord> {
     return this.withLock(() => {
@@ -562,7 +563,13 @@ export class QueuedInputStore {
       record.status = status;
       if (status === "delivered" && nativeTurnId !== undefined) record.nativeTurnId = nativeTurnId;
       if (status === "unknown") record.nativeTurnId = undefined;
-      record.settledAt = this.now();
+      if (status === "queued") {
+        // Only a proven pre-submission deferral may return an intent to the queue.
+        record.attempt = undefined;
+        record.settledAt = undefined;
+      } else {
+        record.settledAt = this.now();
+      }
       record.revision += 1;
       this.persist(state);
       return this.full(record);
@@ -584,6 +591,30 @@ export class QueuedInputStore {
         }
       }
       if (changed) this.persist(state);
+    });
+  }
+
+  async recordDeliveryEvidence(
+    agentId: string,
+    inputId: string,
+    revision: number,
+    nativeTurnId: string,
+  ): Promise<QueuedInputProjection> {
+    return this.withLock(() => {
+      this.assertPrivateDir();
+      const state = this.loadState();
+      const record = state.records.find((entry) => entry.inputId === inputId);
+      if (!record) throw new Error("not found");
+      if (record.agentId !== agentId) throw new Error("ownership");
+      if (record.revision !== revision) throw new Error("revision");
+      if (record.status !== "unknown") throw new Error("unknown");
+      if (!nativeTurnId) throw new Error("native turn missing");
+      record.status = "delivered";
+      record.nativeTurnId = nativeTurnId;
+      record.settledAt = this.now();
+      record.revision += 1;
+      this.persist(state);
+      return this.project(record);
     });
   }
 

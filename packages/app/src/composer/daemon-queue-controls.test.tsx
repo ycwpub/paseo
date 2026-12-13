@@ -47,7 +47,7 @@ describe("DaemonQueueControls", () => {
 
     expect(view.getByTestId("daemon-queue-status-queued")).toBeTruthy();
     expect(view.getByTestId("daemon-queue-status-unknown")).toBeTruthy();
-    expect(view.getByTestId("daemon-queue-status-delivered")).toBeTruthy();
+    expect(view.queryByTestId("daemon-queue-status-delivered")).toBeNull();
 
     // Mutable entry exposes edit/remove/steer and move controls.
     expect(view.getByTestId("daemon-queue-edit-queued-1")).toBeTruthy();
@@ -56,13 +56,43 @@ describe("DaemonQueueControls", () => {
     expect(view.getByTestId("daemon-queue-move-up-queued-1")).toBeTruthy();
     expect(view.getByTestId("daemon-queue-move-down-queued-1")).toBeTruthy();
 
-    // Uncertain entry exposes a reconcile control only.
+    // Unknown delivery can be checked or explicitly closed, never edited/resent.
     expect(view.getByTestId("daemon-queue-reconcile-unknown-1")).toBeTruthy();
+    expect(view.getByTestId("daemon-queue-dismiss-unknown-1")).toBeTruthy();
     expect(view.queryByTestId("daemon-queue-edit-unknown-1")).toBeNull();
 
     // Terminal entry has no actions.
     expect(view.queryByTestId("daemon-queue-edit-delivered-1")).toBeNull();
     expect(view.queryByTestId("daemon-queue-reconcile-delivered-1")).toBeNull();
+  });
+
+  it("hides the track when it contains only final receipts", () => {
+    const view = render(
+      <DaemonQueueControls
+        {...baseProps}
+        entries={[
+          entry("delivered", "delivered", "terminal"),
+          entry("deleted", "deleted", "terminal"),
+          entry("expired", "expired", "terminal"),
+        ]}
+      />,
+    );
+    expect(view.container.firstChild).toBeNull();
+  });
+
+  it("closes unknown delivery with its original revision but cannot close an in-flight delivery", () => {
+    const onRemove = vi.fn();
+    const unknown = entry("unknown", "unknown", "uncertain", 3);
+    const view = render(
+      <DaemonQueueControls
+        {...baseProps}
+        onRemove={onRemove}
+        entries={[unknown, entry("in-flight", "delivering", "uncertain")]}
+      />,
+    );
+    view.getByTestId("daemon-queue-dismiss-unknown").click();
+    expect(onRemove).toHaveBeenCalledWith(unknown);
+    expect(view.queryByTestId("daemon-queue-dismiss-in-flight")).toBeNull();
   });
 
   it("shows a loading notice", () => {

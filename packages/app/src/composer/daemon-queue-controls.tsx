@@ -87,9 +87,14 @@ function Row({
   return (
     <View style={[styles.item, index > 0 ? styles.itemSpacing : null]}>
       <StatusBadge status={entry.status} />
-      <Text style={styles.text} numberOfLines={2} ellipsizeMode="tail">
-        {entry.text}
-      </Text>
+      <View style={styles.content}>
+        <Text style={styles.text} numberOfLines={2} ellipsizeMode="tail">
+          {entry.text}
+        </Text>
+        {entry.status === "unknown" ? (
+          <Text style={styles.noticeText}>{t("composer.queue.unknownHelp")}</Text>
+        ) : null}
+      </View>
       <View style={styles.actions}>
         {mutable ? (
           <>
@@ -155,6 +160,18 @@ function Row({
             {t("composer.queue.reconcile")}
           </Button>
         ) : null}
+        {entry.status === "unknown" ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={actionsDisabled}
+            onPress={handleRemove}
+            accessibilityLabel={t("composer.queue.dismiss")}
+            testID={`daemon-queue-dismiss-${entry.inputId}`}
+          >
+            {t("composer.queue.dismiss")}
+          </Button>
+        ) : null}
       </View>
     </View>
   );
@@ -174,6 +191,10 @@ export function DaemonQueueControls({
 }: DaemonQueueControlsProps) {
   const { t } = useTranslation();
 
+  const visibleEntries = useMemo(
+    () => entries.filter((entry) => entry.statusKind !== "terminal"),
+    [entries],
+  );
   const mutableEntries = useMemo(
     () => entries.filter((entry) => entry.statusKind === "mutable"),
     [entries],
@@ -220,11 +241,11 @@ export function DaemonQueueControls({
       </View>
     );
   }
-  if (phase === "no-capability" || entries.length === 0) return null;
+  if (phase === "no-capability" || visibleEntries.length === 0) return null;
 
   return (
     <View style={styles.track} testID="daemon-queue">
-      {entries.map((entry, index) => {
+      {visibleEntries.map((entry, index) => {
         const mutableIndex = mutableEntries.indexOf(entry);
         return (
           <Row
@@ -286,8 +307,11 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
-  text: {
+  content: {
     flex: 1,
+    gap: theme.spacing[1],
+  },
+  text: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
   },

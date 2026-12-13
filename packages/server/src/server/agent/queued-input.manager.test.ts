@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
+import { AgentTimeline } from "./timeline/index.js";
+import { QueuedInputStore } from "./queued-input-store.js";
 import type { AgentClient, AgentSession } from "./agent-sdk-types.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 
@@ -179,11 +181,13 @@ async function setupManager(sessionOverrides: Partial<AgentSession> = {}) {
     resumeSession: async () => session,
     fetchCatalog: async () => ({ models: [], modes: [] }),
   };
+  const timeline = new AgentTimeline();
   const manager = new AgentManager({
     clients: { codex: client },
     logger,
     paseoHome: home,
     registry: storage,
+    timeline,
   });
   const agent = await manager.createAgent({ provider: "codex", cwd: home }, undefined, {
     workspaceId: "r3-drain",
@@ -196,7 +200,7 @@ async function setupManager(sessionOverrides: Partial<AgentSession> = {}) {
     await manager.flushForShutdown();
     rmSync(home, { recursive: true, force: true });
   };
-  return { manager, agent, home, shutdown };
+  return { manager, agent, home, timeline, shutdown };
 }
 
 function enqueueRequest(inputId: string) {
@@ -213,6 +217,42 @@ const enqueueContext = {
 };
 
 describe("R3 daemon queued input drain wiring", () => {
+  it("reconciles exact accepted timeline IDs without confusing equal text or rejected submissions", async () => {
+    const { manager, agent, home, timeline, shutdown } = await setupManager();
+    try {
+      vi.spyOn(manager, "drainQueuedInputs").mockResolvedValue(undefined);
+      for (const id of ["unproven", "rejected", "proven"]) {
+        await manager.enqueueAgentInput(agent.id, enqueueRequest(id), enqueueContext);
+      }
+      const queue = new QueuedInputStore(join(home, "runtime", "queued-inputs"));
+      const owner = (await queue.acquireWorker(agent.id))!;
+      for (const id of ["unproven", "rejected", "proven"]) {
+        const record = (await queue.get(agent.id, id))!;
+        const intent = await queue.beginDelivery(owner, id, record.revision, "runtime");
+        await queue.finishDelivery(owner, id, intent.revision, "unknown");
+      }
+      await queue.releaseWorker(owner);
+      for (const id of ["different-id", "rejected", "proven"]) {
+        await timeline.ingest(
+          { agentId: agent.id },
+          {
+            item: { type: "user_message", text: "queued prompt", clientMessageId: id },
+            turnId: `turn-${id}`,
+            ...(id === "rejected" ? { rejected: true } : {}),
+          },
+        );
+      }
+      expect((await manager.reconcileQueuedInput(agent.id, "unproven"))!.status).toBe("unknown");
+      expect((await manager.reconcileQueuedInput(agent.id, "rejected"))!.status).toBe("unknown");
+      expect(await manager.reconcileQueuedInput(agent.id, "proven")).toMatchObject({
+        status: "delivered",
+        nativeTurnId: "turn-proven",
+      });
+    } finally {
+      await shutdown();
+    }
+  });
+
   it("triggers drain after enqueue when the agent is idle", async () => {
     const { manager, agent, shutdown } = await setupManager();
     try {
@@ -247,6 +287,7 @@ describe("R3 daemon queued input drain wiring", () => {
       const first = await stream.next();
       expect(first.value?.type).toBe("turn_started");
       const drainSpy = vi.spyOn(manager, "drainQueuedInputs").mockResolvedValue(undefined);
+      await manager.cancelAgentRun(agent.id);
       await stream.return(undefined);
       await vi.waitFor(() => {
         expect(drainSpy).toHaveBeenCalledWith(agent.id);
@@ -256,7 +297,7 @@ describe("R3 daemon queued input drain wiring", () => {
     }
   });
 
-  it("marks a busy deliver as unknown instead of letting the busy error escape drain", async () => {
+  it("keeps proven unsent busy delivery queued until the current run settles", async () => {
     const { manager, agent, shutdown } = await setupManager();
     try {
       // Prime the empty selection so delivering it does not trigger a session
@@ -271,14 +312,14 @@ describe("R3 daemon queued input drain wiring", () => {
       expect(first.value?.type).toBe("turn_started");
       await manager.enqueueAgentInput(agent.id, enqueueRequest("busy-deliver"), enqueueContext);
       await manager.drainQueuedInputs(agent.id);
-      expect((await manager.getQueuedInput(agent.id, "busy-deliver"))!.status).toBe("unknown");
+      expect((await manager.getQueuedInput(agent.id, "busy-deliver"))!.status).toBe("queued");
       await stream.return(undefined);
     } finally {
       await shutdown();
     }
   });
 
-  it("returns unavailable without polluting resource selection when the agent is busy", async () => {
+  it("defers without polluting resource selection when the agent is busy", async () => {
     const { manager, agent, shutdown } = await setupManager();
     try {
       const applySpy = vi.spyOn(manager, "applySessionResourceSelection");
@@ -288,7 +329,7 @@ describe("R3 daemon queued input drain wiring", () => {
       applySpy.mockClear();
       await manager.enqueueAgentInput(agent.id, enqueueRequest("busy-no-pollute"), enqueueContext);
       await manager.drainQueuedInputs(agent.id);
-      expect((await manager.getQueuedInput(agent.id, "busy-no-pollute"))!.status).toBe("unknown");
+      expect((await manager.getQueuedInput(agent.id, "busy-no-pollute"))!.status).toBe("queued");
       expect(applySpy).not.toHaveBeenCalled();
       await stream.return(undefined);
     } finally {

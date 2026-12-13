@@ -2194,9 +2194,14 @@ function ComposerContentImpl({
 
   const handleReconcileDaemonEntry = useCallback(
     (entry: DaemonQueuedInputEntry) => {
-      void reconcileDaemonEntry(entry.inputId).catch(surfaceQueueError);
+      void reconcileDaemonEntry(entry.inputId)
+        .then((status) => {
+          if (status === "unknown") setSendError(t("composer.queue.reconcileUnknown"));
+          return undefined;
+        })
+        .catch(surfaceQueueError);
     },
-    [reconcileDaemonEntry, surfaceQueueError],
+    [reconcileDaemonEntry, setSendError, surfaceQueueError, t],
   );
 
   const handleSteerDaemonEntry = useCallback(

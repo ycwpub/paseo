@@ -81,7 +81,7 @@ export interface UseDaemonQueuedInputResult {
     inputId: string,
     expectedTurnId: string,
   ) => Promise<"accepted" | "unavailable" | "unknown">;
-  reconcile: (inputId: string) => Promise<void>;
+  reconcile: (inputId: string) => Promise<QueuedInputStatus | null>;
 }
 
 function toEntry(record: QueuedInputProjection): DaemonQueuedInputEntry {
@@ -102,8 +102,8 @@ const NO_CLIENT_ERROR = "Host disconnected";
 /**
  * Sync hook binding the visible composer queue to the daemon's authoritative
  * queued-input state. It lists once per (client, agent, capability) entry and
- * after each successful mutation; it never re-lists on a plain re-render and
- * never retries a failed mutation (the caller reconciles truthfully). A
+ * after each successful mutation, and polls while mounted. It never re-lists
+ * on a plain re-render or retries a failed mutation. A
  * monotonic sequence fence drops stale responses from a previous host/client.
  */
 export function useDaemonQueuedInput(input: UseDaemonQueuedInputInput): UseDaemonQueuedInputResult {
@@ -112,13 +112,15 @@ export function useDaemonQueuedInput(input: UseDaemonQueuedInputInput): UseDaemo
   const [phase, setPhase] = useState<DaemonQueuePhase>("loading");
   const [error, setError] = useState<string | null>(null);
   const seqRef = useRef(0);
+  const inFlightRef = useRef<number | null>(null);
   const entriesRef = useRef<DaemonQueuedInputEntry[]>([]);
   entriesRef.current = entries;
 
   const latest = useRef({ client, agentId, enabled });
   latest.current = { client, agentId, enabled };
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (background = false) => {
+    if (background && inFlightRef.current !== null) return;
     const seq = ++seqRef.current;
     const { client: activeClient, agentId: activeAgentId, enabled: isEnabled } = latest.current;
     if (!isEnabled) {
@@ -133,10 +135,15 @@ export function useDaemonQueuedInput(input: UseDaemonQueuedInputInput): UseDaemo
       setError(NO_CLIENT_ERROR);
       return;
     }
+    inFlightRef.current = seq;
     try {
       const payload = await activeClient.listQueuedInputs(activeAgentId);
       if (seq !== seqRef.current) return;
-      setEntries(sortQueuedInputs(payload.records).map(toEntry));
+      setEntries(
+        sortQueuedInputs(payload.records)
+          .filter((record) => classifyQueuedInputStatus(record.status) !== "terminal")
+          .map(toEntry),
+      );
       setPhase("ready");
       setError(null);
     } catch (err) {
@@ -144,11 +151,25 @@ export function useDaemonQueuedInput(input: UseDaemonQueuedInputInput): UseDaemo
       setEntries([]);
       setPhase("error");
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (inFlightRef.current === seq) inFlightRef.current = null;
     }
   }, []);
 
   useEffect(() => {
     void load();
+    const timer =
+      enabled && client
+        ? setInterval(() => {
+            void load(true);
+          }, 5000)
+        : null;
+    return () => {
+      if (timer !== null) clearInterval(timer);
+      // Drop late responses after unmount or a host/agent switch.
+      seqRef.current += 1;
+      inFlightRef.current = null;
+    };
   }, [client, agentId, enabled, load]);
 
   const refresh = useCallback(() => {
@@ -207,8 +228,9 @@ export function useDaemonQueuedInput(input: UseDaemonQueuedInputInput): UseDaemo
       const activeClient = latest.current.client;
       if (!activeClient) throw new Error(NO_CLIENT_ERROR);
       // Same-id reconciliation; never a fresh-id retry.
-      await activeClient.reconcileQueuedInput(latest.current.agentId, inputId);
+      const { record } = await activeClient.reconcileQueuedInput(latest.current.agentId, inputId);
       await load();
+      return record?.status ?? null;
     },
     [load],
   );

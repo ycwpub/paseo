@@ -1766,6 +1766,14 @@ export class AgentManager {
       this.queuedInputService = new QueuedInputService(store, {
         runtimeGeneration: () => this.queuedInputRuntimeGeneration(),
         deliver: (record) => this.deliverQueuedInput(record),
+        reconcile: async (record) => {
+          const row = await this.timeline.findSubmittedPrompt(
+            { agentId: record.agentId },
+            record.inputId,
+          );
+          // Exact submission identity and an accepted turn are required; equal text is not proof.
+          return row?.turnId && !row.rejected ? { nativeTurnId: row.turnId } : null;
+        },
       });
     }
     return this.queuedInputService;
@@ -1892,10 +1900,13 @@ export class AgentManager {
     const agent = this.getAgent(record.agentId);
     if (!agent) return { status: "unavailable" };
     if (agent.activeForegroundTurnId || this.runs.hasRun(record.agentId)) {
-      return { status: "unavailable" };
+      return { status: "deferred" };
     }
     await this.applySessionResourceSelection(record.agentId, record.resources);
-    const options: AgentRunOptions = { ...(record.options as AgentRunOptions) };
+    const options: AgentRunOptions = {
+      ...(record.options as AgentRunOptions),
+      clientMessageId: record.inputId,
+    };
     if (record.actor.attribution) options.invocationAttribution = record.actor.attribution;
     let accepted: IteratorResult<AgentStreamEvent>;
     try {

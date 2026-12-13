@@ -101,11 +101,11 @@ function WorkbenchSidebar({ theme, openScreen }: PluginSidebarItemProps) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="协作工作台"
+      accessibilityLabel="Paseo 协作工作台"
       onPress={press}
       style={sidebarStyle}
     >
-      <Text style={textStyle}>▦ 协作工作台</Text>
+      <Text style={textStyle}>▦ Paseo 协作工作台</Text>
     </Pressable>
   );
 }
@@ -116,10 +116,10 @@ export default function contribute(client: PluginClientContext): () => void {
     contributeNotificationPresence(client),
     contributePets(client),
     client.addOverlay({ id: "companion-pet", Component: CompanionPetOverlay }),
-    client.addScreen({ id: "workbench", title: "协作工作台", Component: WorkbenchScreen }),
+    client.addScreen({ id: "workbench", title: "Paseo 协作工作台", Component: WorkbenchScreen }),
     client.addSidebarHeaderItem({
       id: "workbench",
-      title: "协作工作台",
+      title: "Paseo 协作工作台",
       Component: WorkbenchSidebar,
     }),
   ];

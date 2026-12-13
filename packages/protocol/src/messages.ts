@@ -8876,6 +8876,8 @@ export const PluginCatalogGetResponseSchema = z.object({
         /** SHA-256 of `clientBundle`, hex encoded. */
         clientBundleHash: z.string().optional(),
         requirements: PluginRequirementsSchema.optional(),
+        /** Set by the daemon's built-in loader, never by a plugin manifest. */
+        builtin: z.boolean().optional(),
       }),
     ),
   }),

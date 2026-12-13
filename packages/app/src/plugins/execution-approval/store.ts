@@ -46,6 +46,8 @@ function pluginKey(serverId: string, pluginId: string): string {
  */
 export class PluginExecutionApprovals {
   private readonly decisions = new Map<string, Map<string, PluginExecutionDecision>>();
+  /** Runtime provenance is per host and is never persisted as user consent. */
+  private readonly builtinWorkbenches = new Set<string>();
   private readonly queue: PluginExecutionApprovalRequest[] = [];
   private readonly listeners = new Set<() => void>();
   private queueState: PluginExecutionApprovalQueueState = IDLE_QUEUE_STATE;
@@ -150,7 +152,9 @@ export class PluginExecutionApprovals {
   }
 
   getEffectiveDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
-    return this.bypass ? null : this.getDecision(serverId, pluginId);
+    return this.bypass || this.isBuiltinWorkbench(serverId, pluginId)
+      ? null
+      : this.getDecision(serverId, pluginId);
   }
 
   getDecidedPluginIds(serverId: string): string[] {
@@ -159,6 +163,7 @@ export class PluginExecutionApprovals {
   }
 
   isApproved(serverId: string, pluginId: string): boolean {
+    if (this.isBuiltinWorkbench(serverId, pluginId)) return true;
     if (!this.hydrated) {
       if (this.preHydrationBypass === true) {
         return true;
@@ -174,23 +179,41 @@ export class PluginExecutionApprovals {
     return this.getDecision(serverId, pluginId) === "approved";
   }
 
+  private isBuiltinWorkbench(serverId: string, pluginId: string): boolean {
+    return pluginId === "agent-dock-workbench" && this.builtinWorkbenches.has(serverId);
+  }
+
   /**
-   * Aligns queued prompts for `serverId` with the host's current compatible client plugins.
-   * Plugins no longer present are pruned; unreviewed plugins are enqueued in arrival order.
+   * Aligns prompts and built-in workbench provenance with this host's compatible catalog.
+   * Built-in IDs must come from the daemon catalog, never from persisted user decisions.
    */
-  reconcileHostPlugins(serverId: string, pluginIds: readonly string[]): void {
+  reconcileHostPlugins(
+    serverId: string,
+    pluginIds: readonly string[],
+    builtinPluginIds: readonly string[] = [],
+  ): void {
     if (!this.hydrated) return;
+    const hadWorkbench = this.builtinWorkbenches.has(serverId);
+    const hasWorkbench =
+      pluginIds.includes("agent-dock-workbench") &&
+      builtinPluginIds.includes("agent-dock-workbench");
+    if (hasWorkbench) this.builtinWorkbenches.add(serverId);
+    else this.builtinWorkbenches.delete(serverId);
     if (this.bypass) {
-      if (this.pruneQueue((item) => item.serverId === serverId)) {
+      if (this.pruneQueue((item) => item.serverId === serverId) || hadWorkbench !== hasWorkbench) {
         this.publish();
       }
       return;
     }
     const activeIds = new Set(pluginIds);
     let changed = this.pruneQueue(
-      (item) => item.serverId === serverId && !activeIds.has(item.pluginId),
+      (item) =>
+        item.serverId === serverId &&
+        (!activeIds.has(item.pluginId) || this.isBuiltinWorkbench(serverId, item.pluginId)),
     );
+    changed ||= hadWorkbench !== hasWorkbench;
     for (const pluginId of pluginIds) {
+      if (this.isBuiltinWorkbench(serverId, pluginId)) continue;
       if (this.getDecision(serverId, pluginId) !== null) continue;
       if (this.queue.some((item) => item.serverId === serverId && item.pluginId === pluginId)) {
         continue;
@@ -298,8 +321,9 @@ export class PluginExecutionApprovals {
       }
     }
     const hadDecisions = this.decisions.delete(serverId);
+    const hadWorkbench = this.builtinWorkbenches.delete(serverId);
     const removedPending = this.pruneQueue((item) => item.serverId === serverId);
-    if (!hadDecisions && !removedPending) return;
+    if (!hadDecisions && !hadWorkbench && !removedPending) return;
     this.schedulePersist();
     this.publish();
   }

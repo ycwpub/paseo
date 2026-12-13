@@ -1,14 +1,14 @@
-# 协作工作台（AgentDock 功能迁移）
+# Paseo 协作工作台
 
-本工作台将本地 AgentDock 0.3.47 中已实现的差异能力迁入 Paseo 0.19.2。使用 Paseo 的原生 Agent、权限、终端、历史、插件与渠道，不运行 AgentDock 服务，也不依赖参考源码目录。
+这是随 Paseo 发布的内置功能，提供主会话、任务督办、看板、通知与创作工具。使用 Paseo 的原生 Agent、权限、终端、历史与渠道，无需安装外部服务。
 
 ## 启动与入口
 
 在仓库根目录构建：`npm run build:server`，随后 `npm run build:web --workspace=@getpaseo/app`。共享 node_modules 的 worktree 使用不同的 Metro 缓存；资源有限时可以给 Expo export 设置 `--max-workers 2` 和 Node 堆内存上限。
 
-运行 `node packages/cli/dist/index.js dev up` 启动独立沙箱。`dev env` 显示专用 home 与端口，浏览器打开该端口的 HTTP 地址，点击侧栏「协作工作台」。`dev run` 在沙箱中执行 CLI；`dev down --keep-data` 仅停止沙箱并保留记录。不要把沙箱地址替换为正式版 daemon 的端口。
+运行 `node packages/cli/dist/index.js dev up` 启动独立沙箱。`dev env` 显示专用 home 与端口，浏览器打开该端口的 HTTP 地址，点击侧栏「Paseo 协作工作台」。`dev run` 在沙箱中执行 CLI；`dev down --keep-data` 仅停止沙箱并保留记录。不要把沙箱地址替换为正式版 daemon 的端口。
 
-首次连接时，应用会逐个询问是否允许运行主机提供的客户端插件；核对主机与插件名称后点击「允许」，工作台入口随后出现。拒绝后可在设置的插件页重新决定，不需要开启全局绕过。
+内置工作台默认运行，无需客户端插件授权，也无需开启全局绕过。第三方插件仍按原规则逐个授权；同名外部插件不享受内置工作台的免授权。客户端和主机都需更新到包含此改动的版本。
 
 ## 能力与操作
 

@@ -10,6 +10,7 @@ import { PluginRpcProvider } from "@getpaseo/plugin/client/host";
 import { withUnistyles } from "react-native-unistyles";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import type { Theme } from "@/styles/theme";
+import { useAppSettings } from "@/hooks/use-settings";
 import { useInstalledPlugin } from "./registry";
 import {
   TextAssistControl,
@@ -37,7 +38,19 @@ export function HostTextAssistScope({
   );
 }
 
-export function HostTextAssistControl({
+type HostTextAssistControlProps = HostTextAssistOptions & {
+  getValue: () => string;
+  onChangeText: (text: string) => void;
+  disabled?: boolean;
+};
+
+export function HostTextAssistControl(props: HostTextAssistControlProps) {
+  const { settings, isLoading } = useAppSettings();
+  if (isLoading || !settings.showTextAssist) return null;
+  return <EnabledHostTextAssistControl {...props} />;
+}
+
+function EnabledHostTextAssistControl({
   serverId,
   label = "Text",
   context,
@@ -47,11 +60,7 @@ export function HostTextAssistControl({
   getValue,
   onChangeText,
   disabled,
-}: HostTextAssistOptions & {
-  getValue: () => string;
-  onChangeText: (text: string) => void;
-  disabled?: boolean;
-}) {
+}: HostTextAssistControlProps) {
   const scope = useContext(FieldScope);
   const hostId = serverId ?? scope?.serverId ?? "";
   const plugin = useInstalledPlugin(hostId, "agent-dock-workbench");

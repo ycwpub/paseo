@@ -1583,6 +1583,11 @@ export const chineseTranslationOverrides = {
       terminals: "终端",
     },
     general: {
+      showTextAssist: {
+        label: "显示 AI 辅助",
+        description: "在聊天输入框和编辑表单中显示 AI 辅助入口",
+        saveError: "保存设置失败，请重试。",
+      },
       serviceUrls: {
         label: "脚本服务地址",
         description: "选择工作区脚本产生的服务地址的打开方式",

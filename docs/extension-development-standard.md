@@ -1,5 +1,13 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 text-assist-display
+
+聊天设置提供文本辅助显示开关，默认开启并持久保存；加载或关闭时不挂载辅助控件。
+保存失败恢复原开关并显示中文错误。实现位于 `plugins/text-assist.tsx`、
+`hooks/use-settings/storage.ts` 和 `screens/settings/chat/text-assist-visibility-setting.tsx`，
+`chat-section.tsx` 仅保留导入与挂载，冻结的共享文件预算保持不变。
+验收覆盖设置重载、开关与辅助控件联动、失败恢复及 Chromium 交互。
+
 ## 2026-12-13 message-queue-order
 
 共享消息队列恢复拖拽及上移、下移，排序同步 daemon 并写入 SQLite。排序包含全部等待项，过期请求保留权威顺序；投递中的位置固定，与投递准备串行。保留暂停、消息内容、附件、身份与原有动作，失败在队列中显示并恢复服务端顺序。

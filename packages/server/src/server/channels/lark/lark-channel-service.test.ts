@@ -4562,7 +4562,7 @@ describe("LarkChannelService", () => {
       verifyProcessorShutdown,
     );
 
-    test("admits independent ordinary bot messages in the same chat with separate dialogue budgets", async () => {
+    test("shares the chat dialogue budget for bot messages without resetting after a human message", async () => {
       const processor = await createProcessor({
         maxBotDialogueRounds: 2,
         audienceAllowRuleGroups: [
@@ -4587,16 +4587,25 @@ describe("LarkChannelService", () => {
         );
         await advanceProcessorTimers(0);
       }
-      expect(harness.createAgent).toHaveBeenCalledTimes(3);
+      expect(harness.createAgent).toHaveBeenCalledTimes(2);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
-      for (const task of harness.service.listGroupMessageProcessorTasks(processor.id)) {
-        expect(task.status).toBe("running");
+      const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
+      let running = 0;
+      for (const task of tasks) {
+        if (task.status === "running") running++;
+        if (task.messageId === "bot-msg-2")
+          expect(task).toMatchObject({
+            status: "skipped",
+            error: "机器人、用户对话已达到最大轮次",
+          });
       }
+      expect(running).toBe(2);
       await harness.service.handleIncomingEvent(
         harness.botId,
         incoming({ eventId: "new-human", messageId: "new-human", createTime: Date.now() + 10 }),
       );
       await advanceProcessorTimers(0);
+      expect(harness.createAgent).toHaveBeenCalledTimes(3);
       await harness.service.handleIncomingEvent(
         harness.botId,
         incoming({
@@ -4609,10 +4618,17 @@ describe("LarkChannelService", () => {
         }),
       );
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(5);
+      expect(harness.createAgent).toHaveBeenCalledTimes(3);
+      for (const task of harness.service.listGroupMessageProcessorTasks(processor.id)) {
+        if (task.messageId === "bot-after-human")
+          expect(task).toMatchObject({
+            status: "skipped",
+            error: "机器人、用户对话已达到最大轮次",
+          });
+      }
     });
 
-    test("scans independent whitelisted bot messages without sharing a chat dialogue limit", async () => {
+    test("shares the chat dialogue limit for scanned bot messages and does not retry skipped tasks", async () => {
       const processor = await createProcessor({
         enabled: false,
         maxBotDialogueRounds: 2,
@@ -4640,14 +4656,22 @@ describe("LarkChannelService", () => {
       vi.mocked(harness.adapter.listChatMessages!).mockResolvedValue(messages);
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(3);
+      expect(harness.createAgent).toHaveBeenCalledTimes(2);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
-      for (const task of harness.service.listGroupMessageProcessorTasks(processor.id)) {
-        expect(task.status).toBe("running");
+      const tasks = harness.service.listGroupMessageProcessorTasks(processor.id);
+      let running = 0;
+      const skipped: typeof tasks = [];
+      for (const task of tasks) {
+        if (task.status === "running") running++;
+        if (task.status === "skipped") skipped.push(task);
       }
+      expect(running).toBe(2);
+      expect(skipped).toEqual([
+        expect.objectContaining({ error: "机器人、用户对话已达到最大轮次" }),
+      ]);
       await harness.service.scanGroupMessageProcessorTasksNow(processor.id);
       await advanceProcessorTimers(0);
-      expect(harness.createAgent).toHaveBeenCalledTimes(3);
+      expect(harness.createAgent).toHaveBeenCalledTimes(2);
       expect(harness.service.listGroupMessageProcessorTasks(processor.id)).toHaveLength(3);
     });
 

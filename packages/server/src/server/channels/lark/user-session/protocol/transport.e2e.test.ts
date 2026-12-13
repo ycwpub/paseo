@@ -40,6 +40,63 @@ const message = (position: number) => ({
 });
 const messageEntry = (value: ReturnType<typeof message>) => [value.position, value];
 
+it.each(["history", "recentHistory", "threadHistory"] as const)(
+  "aborts a real pending HTTP request during %s",
+  async (method) => {
+    let reached!: () => void;
+    const pendingRequest = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const commands: number[] = [];
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk) => chunks.push(chunk));
+      request.on("end", () => {
+        const packet = decodePacket(Buffer.concat(chunks));
+        commands.push(packet.cmd!);
+        if (method === "recentHistory" && packet.cmd === 64) {
+          response.end(
+            encodePacket({
+              cmd: 64,
+              payloadType: 1,
+              payload: encode("chats.PullChatsByIdsResponse", {
+                chats: { "10": { id: "10", type: 1, lastMessagePosition: 10 } },
+              }),
+            }),
+          );
+        } else reached();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const client = new LarkProtocolClient({
+      credentials,
+      fetcher: (_url, init) => fetch(`http://127.0.0.1:${port}/gateway`, init),
+    });
+    const controller = new AbortController();
+    try {
+      const reads = {
+        history: () => client.history("10", 10, 10, controller.signal),
+        recentHistory: () => client.recentHistory("10", 1800000000000, controller.signal),
+        threadHistory: () =>
+          client.threadHistory("10", "thread", Number.MAX_SAFE_INTEGER, 10, controller.signal),
+      };
+      const pending = reads[method]();
+      const assertion = expect(pending).rejects.toThrow("user cancelled");
+      await pendingRequest;
+      controller.abort(new Error("user cancelled"));
+      await assertion;
+      expect(commands).toEqual(
+        { history: [43], recentHistory: [64, 43], threadHistory: [8111] }[method],
+      );
+    } finally {
+      controller.abort();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  },
+);
+
 it("uses real HTTP protobuf pages and WS acknowledgements, preserves chronological order and stable delivery IDs", async () => {
   const pages: number[][] = [],
     sends: Array<{ cid?: string; header?: string; payload: Record<string, unknown> }> = [];

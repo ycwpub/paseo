@@ -446,7 +446,14 @@ it("does not scan an unanswered private message after an owner reply inside the 
     threadId: "",
     raw: {},
   };
-  const history = vi.fn().mockResolvedValue([candidate]);
+  const reply = {
+    ...candidate,
+    messageId: "reply",
+    fromId: "1",
+    createTime: Date.now() - 30000,
+    position: 12,
+  };
+  const history = vi.fn().mockResolvedValue([candidate, reply]);
   const admitIdentitySubstitute = vi.fn();
   const service: IdentityServiceHarness = Object.assign(
     Object.create(LarkChannelService.prototype),

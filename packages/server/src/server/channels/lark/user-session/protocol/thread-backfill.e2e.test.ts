@@ -85,7 +85,7 @@ it("starts selected-topic context at its own latest message position", async () 
   try {
     await client.threadHistory("10", "1", Number.MAX_SAFE_INTEGER, 10);
     expect(request).toHaveBeenCalledTimes(1);
-    expect(history).toHaveBeenCalledWith("10", "1", 4, 10);
+    expect(history).toHaveBeenCalledWith("10", "1", 4, 10, undefined);
   } finally {
     request.mockRestore();
     history.mockRestore();
@@ -111,8 +111,8 @@ it("reads shared-task group history with topic backfill without dispatching runt
   const collect = vi.spyOn(LarkThreadBackfill.prototype, "collect").mockResolvedValue([]);
   try {
     expect(await client.recentHistory("10", 1800000000000)).toEqual([]);
-    expect(lookup).toHaveBeenCalledWith(["10"], []);
-    expect(collect).toHaveBeenCalledWith(chat, 1800000000000);
+    expect(lookup).toHaveBeenCalledWith(["10"], [], undefined);
+    expect(collect).toHaveBeenCalledWith(chat, 1800000000000, undefined);
   } finally {
     lookup.mockRestore();
     collect.mockRestore();

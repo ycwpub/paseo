@@ -106,6 +106,8 @@ interface HistoryOptions {
   threadId?: string | null;
   limit?: number;
   beforePosition?: number;
+  signal?: AbortSignal;
+  all?: boolean;
 }
 
 function addPersonalHistory(
@@ -133,7 +135,7 @@ async function initialHistoryCursor(
 ): Promise<number> {
   if (options.beforePosition !== undefined) return options.beforePosition;
   if (options.threadId) return Number.MAX_SAFE_INTEGER;
-  const chat = (await client.lookup?.([chatId], []))?.chats.get(chatId);
+  const chat = (await client.lookup?.([chatId], [], options.signal))?.chats.get(chatId);
   return chat?.lastMessagePosition ?? Number.MAX_SAFE_INTEGER;
 }
 
@@ -168,19 +170,32 @@ export async function readPersonalTaskHistory(
   window: HistoryWindow,
   options: HistoryOptions = {},
 ): Promise<NormalizedLarkMessageEvent[]> {
+  options.signal?.throwIfAborted();
   if (!/^\d+$/u.test(chatId)) throw new Error("个人历史必须使用数字会话 ID");
   const limit = Math.max(1, Math.min(options.limit ?? 500, 1000));
   if (!options.threadId && options.beforePosition === undefined && client.recentHistory) {
-    const messages = await client.recentHistory(chatId, window.start.getTime());
+    const messages = await client.recentHistory(chatId, window.start.getTime(), options.signal);
+    options.signal?.throwIfAborted();
     const found = new Map<string, NormalizedLarkMessageEvent>();
     addPersonalHistory(found, messages, chatId, window);
-    return [...found.values()].sort((a, b) => a.createTime! - b.createTime!).slice(-limit);
+    const events = [...found.values()].sort((a, b) => a.createTime! - b.createTime!);
+    return options.all ? events : events.slice(-limit);
   }
   const read = options.threadId
     ? client.threadHistory?.bind(client, chatId, options.threadId)
     : client.history?.bind(client, chatId);
   if (!read) throw new Error("个人连接不支持所选会话历史读取");
   const cursor = await initialHistoryCursor(client, chatId, options);
-  const found = await collectPersonalHistoryPages(read, chatId, window, cursor, limit);
+  const found = await collectPersonalHistoryPages(
+    (before, count) => {
+      options.signal?.throwIfAborted();
+      return read(before, count, options.signal);
+    },
+    chatId,
+    window,
+    cursor,
+    limit,
+  );
+  options.signal?.throwIfAborted();
   return [...found.values()].sort((a, b) => a.createTime! - b.createTime!).slice(-limit);
 }

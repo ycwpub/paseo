@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { LarkSubstituteTask } from "@getpaseo/protocol/messages";
 import type { LarkChannelService } from "./lark-channel-service.js";
 import { LarkChannelSession } from "./lark-channel-session.js";
+import { LarkSubstituteScanJobs } from "./lark-substitute-scan-jobs.js";
 
 function task(status: LarkSubstituteTask["status"] = "pending"): LarkSubstituteTask {
   return {
@@ -71,6 +72,68 @@ function retryTasksForMode(
 }
 
 describe("LarkChannelSession substitute task RPC", () => {
+  test("starts, polls and cancels background work without waiting for the scan", async () => {
+    const jobs = new LarkSubstituteScanJobs();
+    let signal: AbortSignal | undefined;
+    const run = vi.fn((options) => {
+      signal = options.signal;
+      options.progress({ stage: "messages", processed: 1, total: 3 });
+      return new Promise<never>(() => {});
+    });
+    const service = {
+      listSubstituteTasks: vi.fn(() => [task()]),
+      scanSubstituteTasksNow: vi.fn(),
+      manageSubstituteTaskScan: (modeId: string, range: undefined, id?: string, cancel?: boolean) =>
+        id ? jobs.read(modeId, id, cancel) : jobs.start(modeId, range, run),
+    } as unknown as LarkChannelService;
+    const emit = vi.fn();
+    const session = new LarkChannelSession({
+      host: { emit },
+      service,
+      logger: pino({ level: "silent" }),
+    });
+    try {
+      await session.handleRequest({
+        type: "channel.lark.substitute_task.scan.request",
+        requestId: "start",
+        modeId: "mode-1",
+        background: true,
+      });
+      const started = emit.mock.calls[0]![0].payload;
+      expect(started).toMatchObject({
+        requestId: "start",
+        tasks: [task()],
+        job: { status: "running" },
+      });
+      await session.handleRequest({
+        type: "channel.lark.substitute_task.scan.request",
+        requestId: "poll",
+        modeId: "mode-1",
+        jobId: started.job.id,
+      });
+      expect(emit.mock.lastCall![0].payload).toMatchObject({
+        requestId: "poll",
+        job: { id: started.job.id, processed: 1, total: 3 },
+      });
+      await session.handleRequest({
+        type: "channel.lark.substitute_task.scan.request",
+        requestId: "cancel",
+        modeId: "mode-1",
+        jobId: started.job.id,
+        cancel: true,
+      });
+      expect(emit.mock.lastCall![0].payload).toMatchObject({
+        requestId: "cancel",
+        job: { status: "cancelled" },
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(service.scanSubstituteTasksNow).not.toHaveBeenCalled();
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      jobs.stop();
+    }
+  });
+
   test("lists, scans, pauses, retries and deletes tasks for one substitute mode", async () => {
     let tasks = [
       task(),

@@ -15,6 +15,7 @@ type LarkSubstituteTaskSessionService = Pick<
   LarkChannelService,
   | "listSubstituteTasks"
   | "scanSubstituteTasksNow"
+  | "manageSubstituteTaskScan"
   | "pauseSubstituteTasks"
   | "retrySubstituteTasks"
   | "deleteSubstituteTasks"
@@ -62,6 +63,24 @@ export async function handleLarkSubstituteTaskSessionRequest(
       });
       return;
     case "channel.lark.substitute_task.scan.request": {
+      if (message.background || message.jobId || message.cancel) {
+        if (!message.modeId) throw new Error("后台扫描需要指定当前替身");
+        const result = service.manageSubstituteTaskScan(
+          message.modeId,
+          message.scanRange,
+          message.jobId,
+          message.cancel,
+        );
+        emitResponse({
+          type: "channel.lark.substitute_task.scan.response",
+          payload: {
+            requestId: message.requestId,
+            tasks: service.listSubstituteTasks(message.modeId),
+            ...result,
+          },
+        });
+        return;
+      }
       const summary = await service.scanSubstituteTasksNow(message.modeId, message.scanRange);
       emitResponse({
         type: "channel.lark.substitute_task.scan.response",

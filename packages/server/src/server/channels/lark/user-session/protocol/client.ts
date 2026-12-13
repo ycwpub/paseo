@@ -149,7 +149,7 @@ export interface LarkProtocolClientLike {
     cid?: string;
   }): Promise<{ messageId: string; threadId?: string }>;
   react?(messageId: string, type: string): Promise<{ count: number } | void>;
-  lookup?(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup>;
+  lookup?(chatIds: string[], userIds: string[], signal?: AbortSignal): Promise<LarkProtocolLookup>;
   resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
   searchUsers?(query: string): Promise<LarkContactInfo[]>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
@@ -165,14 +165,24 @@ export interface LarkProtocolClientLike {
       onMessage?: (message: LarkIncomingMessage) => Promise<boolean>;
     },
   ): Promise<number>;
-  history?(chatId: string, beforePosition: number, limit: number): Promise<LarkIncomingMessage[]>;
+  history?(
+    chatId: string,
+    beforePosition: number,
+    limit: number,
+    signal?: AbortSignal,
+  ): Promise<LarkIncomingMessage[]>;
   /** Read main messages and topic replies without invoking the live observer. */
-  recentHistory?(chatId: string, sinceMs: number): Promise<LarkIncomingMessage[]>;
+  recentHistory?(
+    chatId: string,
+    sinceMs: number,
+    signal?: AbortSignal,
+  ): Promise<LarkIncomingMessage[]>;
   threadHistory?(
     chatId: string,
     threadId: string,
     beforePosition: number,
     limit: number,
+    signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]>;
 }
 
@@ -240,13 +250,13 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private retryDelay = 2_000;
   private lastStatus?: string;
   private readonly threadBackfill = new LarkThreadBackfill(
-    (command, payload) => this.gatewayRequest(command, payload),
+    (command, payload, signal) => this.gatewayRequest(command, payload, undefined, signal),
     () => {
       throw new LarkProtocolError("LARK_BACKFILL_GAP", "话题补拉返回空页，将从原游标重试");
     },
   );
   private readonly cardBackfill = new LarkCardBackfill(
-    (command, payload) => this.gatewayRequest(command, payload),
+    (command, payload, signal) => this.gatewayRequest(command, payload, undefined, signal),
     () => {
       throw new LarkProtocolError("LARK_BACKFILL_GAP", "卡片正文读取失败，将从原游标重试");
     },
@@ -541,19 +551,30 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     throw new LarkProtocolError("LARK_CONTACT_LIMIT", "请缩小联系人搜索范围。");
   }
 
-  async lookup(chatIds: string[], userIds: string[]): Promise<LarkProtocolLookup> {
+  async lookup(
+    chatIds: string[],
+    userIds: string[],
+    signal?: AbortSignal,
+  ): Promise<LarkProtocolLookup> {
+    signal?.throwIfAborted();
     const [chats, chatters] = await Promise.all([
       chatIds.length
-        ? this.gatewayRequest(CMD_PULL_CHATS, encodePullChatsRequest(chatIds))
+        ? this.gatewayRequest(CMD_PULL_CHATS, encodePullChatsRequest(chatIds), undefined, signal)
             .then(decodeChatsResponse)
             .catch(() => [])
         : Promise.resolve([]),
       userIds.length
-        ? this.gatewayRequest(CMD_PULL_CHATTERS, encodePullChattersRequest(userIds))
+        ? this.gatewayRequest(
+            CMD_PULL_CHATTERS,
+            encodePullChattersRequest(userIds),
+            undefined,
+            signal,
+          )
             .then(decodeChattersResponse)
             .catch(() => [])
         : Promise.resolve([]),
     ]);
+    signal?.throwIfAborted();
     return {
       chats: new Map(chats.map((chat) => [chat.id, chat])),
       chatters: new Map(chatters.map((chatter) => [chatter.id, chatter])),
@@ -608,6 +629,7 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
   private async collectMainMessages(
     chat: LarkChatInfo,
     sinceMs: number,
+    signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]> {
     const pending: LarkIncomingMessage[] = [];
     // Page to the overlap boundary; a busy chat cannot silently lose messages.
@@ -617,6 +639,8 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
       const payload = await this.gatewayRequest(
         CMD_PULL_MESSAGES_BY_POSITIONS,
         encodePullMessagesByPositionsRequest(chat.id, positions),
+        undefined,
+        signal,
       );
       const messages = decodePullMessagesByPositionsResponse(payload).sort(
         (a, b) => a.position - b.position,
@@ -730,9 +754,10 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     chatId: string,
     beforePosition: number,
     limit: number,
+    signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]> {
-    const messages = await this.historyMetadata(chatId, beforePosition, limit);
-    await this.cardBackfill.enrich(messages);
+    const messages = await this.historyMetadata(chatId, beforePosition, limit, signal);
+    await this.cardBackfill.enrich(messages, signal);
     return messages;
   }
 
@@ -764,13 +789,19 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
     threadId: string,
     beforePosition: number,
     limit: number,
+    signal?: AbortSignal,
   ): Promise<LarkIncomingMessage[]> {
     if (!chatId || !threadId || beforePosition < 0) return [];
     let cursor = beforePosition;
     // The initial request must resolve this topic's message cursor, not the
     // group's unrelated topic-index position or an overflowing int32 sentinel.
     if (cursor === Number.MAX_SAFE_INTEGER) {
-      const payload = await this.gatewayRequest(8111, encodePullThreadsByIdsRequest([threadId]));
+      const payload = await this.gatewayRequest(
+        8111,
+        encodePullThreadsByIdsRequest([threadId]),
+        undefined,
+        signal,
+      );
       const thread = decodeThreadsResponse(payload).find((entry) => entry.id === threadId);
       if (
         !thread ||
@@ -780,19 +811,23 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
         throw new LarkProtocolError("LARK_THREAD_INCOMPLETE", "话题详情未读取成功，请重试。");
       cursor = Number(thread.lastMessagePosition);
     }
-    const messages = await this.threadBackfill.history(chatId, threadId, cursor, limit);
-    await this.cardBackfill.enrich(messages);
+    const messages = await this.threadBackfill.history(chatId, threadId, cursor, limit, signal);
+    await this.cardBackfill.enrich(messages, signal);
     return messages;
   }
 
-  async recentHistory(chatId: string, sinceMs: number): Promise<LarkIncomingMessage[]> {
-    const chat = (await this.lookup([chatId], [])).chats.get(chatId);
+  async recentHistory(
+    chatId: string,
+    sinceMs: number,
+    signal?: AbortSignal,
+  ): Promise<LarkIncomingMessage[]> {
+    const chat = (await this.lookup([chatId], [], signal)).chats.get(chatId);
     if (!chat) throw new LarkProtocolError("LARK_CHAT_INCOMPLETE", "会话详情未读取成功，请重试。");
     const messages =
       chat.type === 1
-        ? await this.collectMainMessages(chat, sinceMs)
-        : await this.threadBackfill.collect(chat, sinceMs);
-    await this.cardBackfill.enrich(messages);
+        ? await this.collectMainMessages(chat, sinceMs, signal)
+        : await this.threadBackfill.collect(chat, sinceMs, signal);
+    await this.cardBackfill.enrich(messages, signal);
     return messages;
   }
 

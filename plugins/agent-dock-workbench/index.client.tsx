@@ -31,8 +31,14 @@ export function WorkbenchScreen(props: PluginScreenProps) {
   const Panel = section.Component;
   const styles = useMemo(
     () => ({
-      root: { flex: 1, backgroundColor: props.theme.colors.surface0 },
-      tabs: { flexGrow: 0, borderBottomWidth: 1, borderColor: props.theme.colors.border },
+      root: { flex: 1, minHeight: 0, backgroundColor: props.theme.colors.surface0 },
+      tabs: {
+        flexGrow: 0,
+        flexShrink: 0,
+        borderBottomWidth: 1,
+        borderColor: props.theme.colors.border,
+      },
+      panel: { flex: 1, minHeight: 0 },
     }),
     [props.theme],
   );
@@ -48,7 +54,9 @@ export function WorkbenchScreen(props: PluginScreenProps) {
           />
         ))}
       </ScrollView>
-      <Panel {...props} />
+      <View style={styles.panel}>
+        <Panel {...props} />
+      </View>
     </View>
   );
 }

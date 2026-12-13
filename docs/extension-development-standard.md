@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-rule-dropdown-defaults
+
+新建会话和用户规则默认选择对应下拉框第一项；消息 Python 规则继续使用拒绝默认脚本。
+
 ## 2026-12-13 lark-personal-bot-auto-route
 
 个人读取、机器人回答自动准备群目标：群聊邀请机器人到原群，私聊复用或创建替身群并转发原消息。审核通过后才准备目标和投递；按真实身份、区域、群标识与成员核对。

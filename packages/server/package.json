@@ -165,6 +165,7 @@
     "sharp": "0.34.5",
     "sherpa-onnx-node": "1.12.28",
     "strip-ansi": "^7.1.2",
+    "tar-stream": "3.1.7",
     "tree-kill": "^1.2.2",
     "typescript": "^5.2.2",
     "undici": "7.24.8",

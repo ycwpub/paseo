@@ -1,5 +1,15 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 substitute-topic-prefix
+
+个人读取、机器人回答的替身任务在发送前，以原群、根消息位置和创建时间唯一确认
+机器人 `om_` 话题根消息。匹配缺失、歧义或查询可能截断时记录回复失败；自动和审核
+回复均保留原话题。最终发送统一应用任务快照的回答提示，默认 `【机器人代答】`，
+支持自定义与关闭，重复格式化只添加一次。实现位于
+`channels/lark/lark-personal-bot-reply-topic.ts`、`lark-substitute-task-reply.ts`，
+`lark-channel-service.ts` 只保留接线。验收覆盖 105 项定向回归、真实只读消息映射、
+编译产物的本地 HTTP 发送及任务和话题上下文 JSON 重载；冻结共享文件预算保持不变。
+
 ## 2026-12-13 substitute-skip-display
 
 `components/message.tsx` 将整条替身静默回答标记显示为中文信息提示，覆盖历史、+流式收束及全文展示；普通正文、代码与混合内容保留 Markdown。中英文翻译与 +文本辅助设置同时保留。验收覆盖精确标记识别、Chromium 交互及大小限制回归。

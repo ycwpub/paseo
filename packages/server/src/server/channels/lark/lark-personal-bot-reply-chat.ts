@@ -19,6 +19,7 @@ interface PersonalBotReplyChatInput {
 
 export interface PersonalBotReplyChat {
   chatId: string;
+  replyRootId?: string;
   relay?: { ownerOpenId: string; peerOpenId: string };
 }
 

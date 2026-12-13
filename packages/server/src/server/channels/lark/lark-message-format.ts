@@ -927,6 +927,11 @@ export function formatLarkSubstituteReply(
   if (!trigger) {
     return text;
   }
+  const prompt = trigger.disclosure?.prompt.trim();
+  if (prompt) {
+    text = text.trimStart();
+    while (text.startsWith(prompt)) text = text.slice(prompt.length).trimStart();
+  }
   if (trigger.disclosure?.enabled === false) {
     return stripLeadingLarkSubstituteDisclosure(text, trigger.configuredTarget.name);
   }

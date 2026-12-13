@@ -83,6 +83,17 @@ export class LarkUserRuntime {
     Connection,
     { expiresAt: number; value: DirectoryResult }
   >();
+  private readonly groupSearchCache = new WeakMap<
+    Connection,
+    Map<
+      string,
+      {
+        value?: LarkUserChat[];
+        expiresAt: number;
+        pending?: Promise<LarkUserChat[]>;
+      }
+    >
+  >();
   private readonly contactCache = new WeakMap<
     Connection,
     Map<
@@ -247,6 +258,7 @@ export class LarkUserRuntime {
       throw new LarkUserError("开始时间必须早于或等于结束时间，且时间格式必须有效。");
     const connection = this.connections.get(accountId);
     if (!connection) throw new LarkUserError("请先登录并连接该个人账号。");
+    if (range.query !== undefined) return this.searchGroups(accountId, range.query);
     if (!connection.client.listChats) throw new LarkUserError("当前连接不支持读取个人会话列表。");
     const queryRange = {
       startTime: range.startTime,
@@ -265,6 +277,50 @@ export class LarkUserRuntime {
         this.readChats(connection, queryRange, options),
       );
     return this.readChats(connection, queryRange);
+  }
+
+  private async searchGroups(accountId: string, query: string): Promise<DirectoryResult> {
+    this.requireConnection(accountId);
+    const connection = this.connections.get(accountId)!;
+    if (!connection.client.searchGroups)
+      throw new LarkUserError("当前连接不支持群聊搜索，请更新 daemon。");
+    const normalized = query.trim().toLocaleLowerCase();
+    let cache = this.groupSearchCache.get(connection);
+    if (!cache) this.groupSearchCache.set(connection, (cache = new Map()));
+    const hit = cache.get(normalized);
+    let chats: LarkUserChat[];
+    if (hit?.pending) chats = await hit.pending;
+    else if (hit?.value && hit.expiresAt > Date.now()) chats = hit.value;
+    else {
+      const entry: NonNullable<typeof hit> = { expiresAt: 0 };
+      const pending = connection.client
+        .searchGroups(normalized)
+        .then((groups) => {
+          this.requireConnection(accountId);
+          if (this.connections.get(accountId) !== connection)
+            throw new LarkUserError("账号连接已变化，请重新查询。");
+          entry.value = groups;
+          entry.expiresAt = Date.now() + 300_000;
+          return groups;
+        })
+        .finally(() => {
+          entry.pending = undefined;
+          if (!entry.value && cache.get(normalized) === entry) cache.delete(normalized);
+        });
+      entry.pending = pending;
+      cache.set(normalized, entry);
+      if (cache.size > 100) {
+        for (const [key, value] of cache) {
+          if (!value.pending && key !== normalized) cache.delete(key);
+          if (cache.size <= 100) break;
+        }
+      }
+      chats = await pending;
+    }
+    this.requireConnection(accountId);
+    if (this.connections.get(accountId) !== connection)
+      throw new LarkUserError("账号连接已变化，请重新查询。");
+    return { chats, chatQuery: { complete: true, missingTimeCount: 0, groupsOnly: true } };
   }
 
   async users(accountId: string, userIds: string[]) {

@@ -36,6 +36,7 @@ import type {
 
 const state = vi.hoisted(() => ({
   groupDirectorySupported: false,
+  groupSearchSupported: false,
   contactSearchSupported: false,
   client: { manageLarkUserIdentity: vi.fn() },
   resolveUsers: vi.fn(async () => []),
@@ -65,10 +66,11 @@ vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeConnectionStatusSince: () => null,
 }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: (_serverId: string, feature: string) =>
-    feature === "larkPersonalContactSearch"
-      ? state.contactSearchSupported
-      : feature !== "larkPersonalGroupDirectory" || state.groupDirectorySupported,
+  useHostFeature: (_serverId: string, feature: string) => {
+    if (feature === "larkPersonalGroupSearch") return state.groupSearchSupported;
+    if (feature === "larkPersonalContactSearch") return state.contactSearchSupported;
+    return feature !== "larkPersonalGroupDirectory" || state.groupDirectorySupported;
+  },
   useHostFeatureMap: () => ({}),
   useHostFeatureAvailability: () => true,
   hostSupportsFeature: () => true,
@@ -170,6 +172,7 @@ beforeEach(async () => {
   await page.viewport(1280, 1000);
   await i18n.changeLanguage("zh-CN");
   state.groupDirectorySupported = false;
+  state.groupSearchSupported = false;
   state.contactSearchSupported = false;
   state.client.manageLarkUserIdentity.mockReset();
   state.resolveUsers.mockClear();
@@ -578,6 +581,98 @@ const searchResponse = (chats: object[], groupsOnly?: boolean) => ({
   error: null,
   chats,
   chatQuery: { complete: true, missingTimeCount: 0, ...(groupsOnly ? { groupsOnly: true } : {}) },
+});
+test("capable hosts search group names directly and preserve selected labels across queries", async () => {
+  state.groupSearchSupported = true;
+  state.contactSearchSupported = true;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) =>
+    action.op === "chats"
+      ? searchResponse(
+          action.query === "袁"
+            ? [{ id: "456", name: "袁的群", type: "group", memberCount: 0 }]
+            : [],
+          true,
+        )
+      : {
+          accounts,
+          modes: [],
+          error: null,
+          ...(action.op === "user_search" ? { users: [{ id: "222", name: "张同学" }] } : {}),
+        },
+  );
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("袁");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
+  expect(
+    state.client.manageLarkUserIdentity.mock.calls
+      .filter(([a]) => a.op === "chats")
+      .map(([a]) => a),
+  ).toEqual([{ op: "chats", accountId: "account-a", query: "袁" }]);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("不存在");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByText("未找到当前身份可见的群聊：不存在")).toBeVisible();
+  await expect.element(page.getByTestId("directory-users")).toHaveTextContent("张同学");
+  await expect.element(page.getByText("袁的群（456）", { exact: true })).toBeVisible();
+});
+test("direct group search retries errors and ignores late results after switching accounts", async () => {
+  state.groupSearchSupported = true;
+  let finish!: (value: unknown) => void;
+  let attempts = 0;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op !== "chats") return { accounts, modes: [], error: null };
+    if (++attempts === 1) return { ...searchResponse([]), error: "群聊搜索超时，请重试。" };
+    if (action.accountId === "account-a")
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return searchResponse([{ id: "789", name: "新账号袁的群", type: "group", memberCount: 0 }]);
+  });
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入群名称或群聊 ID").fill("袁");
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByText("群聊搜索超时，请重试。")).toBeVisible();
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.poll(() => !!finish).toBe(true);
+  await page.getByRole("button", { name: "切换账号" }).click();
+  await page.getByRole("button", { name: "查询群聊" }).click();
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("789");
+  finish(searchResponse([{ id: "456", name: "旧账号袁的群", type: "group", memberCount: 0 }]));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("789");
+});
+test("concurrent direct group queries reuse a request while contact search completes independently", async () => {
+  state.groupSearchSupported = true;
+  state.contactSearchSupported = true;
+  let finish!: (value: unknown) => void;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op === "chats")
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    return {
+      accounts,
+      modes: [],
+      error: null,
+      ...(action.op === "user_search" ? { users: [{ id: "222", name: "张同学" }] } : {}),
+    };
+  });
+  mount(<SearchHarness />);
+  await page.getByRole("button", { name: "并发查群" }).click();
+  await expect.poll(() => !!finish).toBe(true);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  finish(searchResponse([{ id: "456", name: "测试群", type: "group", memberCount: 0 }]));
+  await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
+  expect(
+    state.client.manageLarkUserIdentity.mock.calls
+      .filter(([a]) => a.op === "chats")
+      .map(([a]) => a),
+  ).toEqual([{ op: "chats", accountId: "account-a", query: "测试群" }]);
 });
 test("supported hosts use a group-only directory and reuse it for another search", async () => {
   state.groupDirectorySupported = true;

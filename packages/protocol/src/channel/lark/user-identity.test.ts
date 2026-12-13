@@ -16,6 +16,23 @@ const target = {
   provider: "codex",
 };
 describe("personal substitute protocol", () => {
+  it("preserves optional direct group queries without requiring them on old requests", () => {
+    const action = { op: "chats", accountId: "a", query: "袁的群" };
+    expect(
+      LarkUserIdentityRequestSchema.parse({
+        type: "channel.lark.user_identity.manage.request",
+        requestId: "r",
+        action,
+      }).action,
+    ).toEqual(action);
+    expect(
+      LarkUserIdentityRequestSchema.parse({
+        type: "channel.lark.user_identity.manage.request",
+        requestId: "r",
+        action: { op: "chats", accountId: "a" },
+      }).action,
+    ).not.toHaveProperty("query");
+  });
   it("accepts bounded direct contact searches and preserves optional email", () => {
     const action = { op: "user_search", accountId: "a", queries: ["张", "zhang@example.com"] };
     const request = { type: "channel.lark.user_identity.manage.request", requestId: "r", action };

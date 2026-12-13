@@ -30,6 +30,56 @@ const message = (id: string, chatId = "10", fromId = "2"): LarkIncomingMessage =
   threadId: "",
   raw: {},
 });
+it("direct group searches share concurrent requests, cache empty results and never read the feed", async () => {
+  const s = await setup();
+  const groups = [{ id: "10", name: "袁的群", type: "group" as const, memberCount: 0 }];
+  s.client.searchGroups = vi.fn(async (query) => (query === "袁" ? groups : []));
+  s.client.listChats = vi.fn(async () => []);
+  const results = await Promise.all([
+    s.runtime.chats(s.account.id, { query: " 袁 " }),
+    s.runtime.chats(s.account.id, { query: "袁" }),
+  ]);
+  expect(results[0]).toEqual({
+    chats: groups,
+    chatQuery: { complete: true, missingTimeCount: 0, groupsOnly: true },
+  });
+  expect(results[1]).toEqual(results[0]);
+  await s.runtime.chats(s.account.id, { query: "袁" });
+  expect(s.client.searchGroups).toHaveBeenCalledTimes(1);
+  await s.runtime.chats(s.account.id, { query: "无结果" });
+  await s.runtime.chats(s.account.id, { query: "无结果" });
+  expect(s.client.searchGroups).toHaveBeenCalledTimes(2);
+  expect(s.client.listChats).not.toHaveBeenCalled();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_001);
+  try {
+    await s.runtime.chats(s.account.id, { query: "袁" });
+  } finally {
+    clock.mockRestore();
+  }
+  expect(s.client.searchGroups).toHaveBeenCalledTimes(3);
+  expect(s.sendText).not.toHaveBeenCalled();
+});
+it("direct group failures can retry and replaced connections reject late results", async () => {
+  const s = await setup();
+  s.client.searchGroups = vi.fn().mockRejectedValueOnce(new Error("failed")).mockResolvedValue([]);
+  await expect(s.runtime.chats(s.account.id, { query: "袁" })).rejects.toThrow();
+  await s.runtime.chats(s.account.id, { query: "袁" });
+  expect(s.client.searchGroups).toHaveBeenCalledTimes(2);
+  let finish!: (value: []) => void;
+  s.client.searchGroups = vi.fn(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const pending = s.runtime.chats(s.account.id, { query: "李" });
+  await s.runtime.stop();
+  await s.runtime.start();
+  finish([]);
+  await expect(pending).rejects.toThrow("连接已变化");
+  s.client.searchGroups = vi.fn(async () => []);
+  await s.runtime.chats(s.account.id, { query: "袁" });
+});
 it("caches only unrestricted group queries and keeps full-directory and time-range reads independent", async () => {
   const s = await setup();
   const lookup = vi.fn(async () => [

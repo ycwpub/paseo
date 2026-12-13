@@ -11,6 +11,12 @@ const messages: Record<string, string> = {
   LARK_CONTACT_SEARCH: "联系人搜索失败，请重试；若登录已失效，请重新扫码。",
   LARK_CONTACT_PAGINATION: "联系人搜索分页失败，请重试；本次未返回完整结果。",
   LARK_CONTACT_LIMIT: "匹配的联系人较多，请输入更完整的姓名或邮箱缩小搜索范围。",
+  LARK_GROUP_QUERY: "请输入有效的群名称或群聊 ID。",
+  LARK_GROUP_SEARCH: "群聊搜索失败，请重试；若登录已失效，请重新扫码。",
+  LARK_GROUP_PAGINATION: "群聊搜索分页失败，请重试；本次未返回完整结果。",
+  LARK_GROUP_LIMIT: "匹配的群聊较多，请输入更完整的群名称缩小搜索范围。",
+  LARK_GROUP_LOOKUP: "群聊 ID 查询未返回有效数据，请改用群名称查询或重试。",
+  LARK_DIRECTORY_TIMEOUT: "群聊或用户搜索超时，请重试；也可输入更完整的名称缩小搜索范围。",
 };
 // Remote errors may contain Cookie, ticket or URL query credentials. Never forward their text.
 export function safePersonalError(error: unknown): string {

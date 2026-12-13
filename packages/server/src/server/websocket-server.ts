@@ -3154,6 +3154,7 @@ export class VoiceAssistantWebSocketServer {
         larkSubstituteModes: true,
         larkUserIdentity: true,
         larkPersonalGroupDirectory: true,
+        larkPersonalGroupSearch: true,
         larkPersonalContactSearch: true,
         larkUnifiedTasks: true,
         larkPersonalSubstituteScanJobs: true,

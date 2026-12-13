@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type {
   LarkDirectory,
   LarkDirectoryChat,
@@ -27,6 +27,7 @@ export function useLarkTaskDirectory({
 }) {
   const personal = useLarkUserIdentity(serverId, supported);
   const groupDirectorySupported = useHostFeature(serverId, "larkPersonalGroupDirectory");
+  const groupSearchSupported = useHostFeature(serverId, "larkPersonalGroupSearch");
   const contactSearchSupported = useHostFeature(serverId, "larkPersonalContactSearch");
   const accountId = identity.type === "user" ? identity.accountId : null;
   const { request } = personal;
@@ -41,31 +42,28 @@ export function useLarkTaskDirectory({
   });
   const load = useRef(query.load);
   load.current = query.load;
-  const scope = useRef({
-    accountId,
-    request,
-    serverId,
-    connected: personal.connected,
-    groupDirectorySupported,
-    contactSearchSupported,
-  });
-  if (
-    scope.current.accountId !== accountId ||
-    scope.current.request !== request ||
-    scope.current.serverId !== serverId ||
-    scope.current.connected !== personal.connected ||
-    scope.current.groupDirectorySupported !== groupDirectorySupported ||
-    scope.current.contactSearchSupported !== contactSearchSupported
-  )
-    scope.current = {
+  const currentScope = useMemo(
+    () => ({
       accountId,
       request,
       serverId,
       connected: personal.connected,
       groupDirectorySupported,
+      groupSearchSupported,
       contactSearchSupported,
-    };
-  const currentScope = scope.current;
+    }),
+    [
+      accountId,
+      request,
+      serverId,
+      personal.connected,
+      groupDirectorySupported,
+      groupSearchSupported,
+      contactSearchSupported,
+    ],
+  );
+  const scope = useRef(currentScope);
+  scope.current = currentScope;
   const [loaded, setLoaded] = useState<{ scope: typeof currentScope; value: LarkDirectory } | null>(
     null,
   );
@@ -73,6 +71,13 @@ export function useLarkTaskDirectory({
     scope: typeof currentScope;
     users: LarkDirectoryUser[];
   } | null>(null);
+  const [groups, setGroups] = useState<{
+    scope: typeof currentScope;
+    chats: LarkDirectoryChat[];
+  } | null>(null);
+  const groupRequests = useRef(
+    new Map<string, { scope: typeof currentScope; value: Promise<LarkDirectoryChat[]> }>(),
+  );
   interface CachedDirectory {
     scope: typeof currentScope;
     value: LarkDirectory;
@@ -138,6 +143,7 @@ export function useLarkTaskDirectory({
     ? mergePersonalDirectory(
         loaded?.scope === currentScope ? loaded.value : null,
         contacts?.scope === currentScope ? contacts.users : undefined,
+        groups?.scope === currentScope ? groups.chats : undefined,
       )
     : directory;
   const personalUsers = useCallback(
@@ -217,6 +223,32 @@ export function useLarkTaskDirectory({
   );
   const personalChats = useCallback(
     async (id: string, search: string) => {
+      checkScope(id);
+      if (groupSearchSupported === true) {
+        const normalized = search.trim().toLocaleLowerCase();
+        const active = groupRequests.current.get(normalized);
+        if (active?.scope === currentScope) return active.value;
+        const reading = (async () => {
+          const response = await request({ op: "chats", accountId: id, query: normalized });
+          checkScope(id);
+          if (response.error) throw new Error(response.error);
+          if (!response.chatQuery?.complete) throw new Error("群聊搜索未完成，请重试。");
+          const chats = personalDirectory(id, response).chats;
+          setGroups((current) => ({
+            scope: currentScope,
+            chats: mergeChats(current?.scope === currentScope ? current.chats : [], chats),
+          }));
+          return chats;
+        })();
+        // Separate queries can run together without cancelling directory jobs or contacts.
+        groupRequests.current.set(normalized, { scope: currentScope, value: reading });
+        try {
+          return await reading;
+        } finally {
+          if (groupRequests.current.get(normalized)?.value === reading)
+            groupRequests.current.delete(normalized);
+        }
+      }
       const value = await ensureDirectory(id, groupDirectorySupported === true);
       checkScope(id);
       const normalized = search.trim().toLocaleLowerCase();
@@ -224,7 +256,14 @@ export function useLarkTaskDirectory({
         (chat) => chat.chatId === normalized || chat.name.toLocaleLowerCase().includes(normalized),
       );
     },
-    [checkScope, ensureDirectory, groupDirectorySupported],
+    [
+      checkScope,
+      currentScope,
+      ensureDirectory,
+      groupDirectorySupported,
+      groupSearchSupported,
+      request,
+    ],
   );
   return {
     accounts: personal.accounts,
@@ -241,14 +280,21 @@ export function useLarkTaskDirectory({
 function mergePersonalDirectory(
   base: LarkDirectory | null,
   users?: LarkDirectoryUser[],
+  chats?: LarkDirectoryChat[],
 ): LarkDirectory | null {
-  if (!users) return base;
+  if (!users && !chats) return base;
   return {
-    chats: base?.chats ?? [],
+    chats: mergeChats(base?.chats ?? [], chats ?? []),
     users: [
-      ...new Map([...(base?.users ?? []), ...users].map((user) => [user.openId, user])).values(),
+      ...new Map(
+        [...(base?.users ?? []), ...(users ?? [])].map((user) => [user.openId, user]),
+      ).values(),
     ],
   };
+}
+
+function mergeChats(current: LarkDirectoryChat[], chats: LarkDirectoryChat[]): LarkDirectoryChat[] {
+  return [...new Map([...current, ...chats].map((chat) => [chat.chatId, chat])).values()];
 }
 
 function personalDirectory(accountId: string, response: LarkUserIdentityResponse): LarkDirectory {

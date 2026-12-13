@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import protobuf from "protobufjs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { LarkProtocolClient } from "./client.js";
 import { decodePacket, encodePacket } from "./proto.js";
 
@@ -20,7 +20,7 @@ interface SearchRequest {
     search_context: { entity_items: { type: number }[] };
   };
 }
-function fixture(reply: (value: SearchRequest) => object) {
+function fixture(reply: (value: SearchRequest) => object, stall = false, chatReply?: Buffer) {
   return new LarkProtocolClient({
     credentials: {
       region: "feishu",
@@ -33,7 +33,22 @@ function fixture(reply: (value: SearchRequest) => object) {
       webAppId: "1",
     },
     fetcher: (async (_url, init) => {
+      if (stall)
+        return new Promise((_, reject) => {
+          init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason), {
+            once: true,
+          });
+        });
       const packet = decodePacket(Buffer.from(init!.body as Uint8Array));
+      if (chatReply !== undefined) {
+        expect(packet.cmd).toBe(64);
+        expect(
+          root
+            .lookupType("lark.chats.PullChatsByIdsRequest")
+            .toObject(root.lookupType("lark.chats.PullChatsByIdsRequest").decode(packet.payload!)),
+        ).toEqual({ chatIds: ["101"] });
+        return new Response(encodePacket({ cmd: 64, payload: chatReply }));
+      }
       expect(packet.cmd).toBe(11021);
       const value = root
         .lookupType("lark.usearch.UniversalSearchRequest")
@@ -115,4 +130,81 @@ it("rejects repeated pagination tokens and broad queries rather than silently tr
   const broad = fixture(() => ({ header: { has_more: true, pagination_token: String(++pages) } }));
   await expect(broad.searchUsers("李")).rejects.toThrow();
   expect(pages).toBeLessThanOrEqual(10);
+});
+
+it("searches groups directly with complete pagination and keeps distinct groups with the same name", async () => {
+  const headers: SearchRequest["header"][] = [];
+  const client = fixture(({ header }) => {
+    headers.push(header);
+    return {
+      header: { has_more: !header.pagination_token, pagination_token: "next" },
+      results: header.pagination_token
+        ? [{ id: "102", type: 2, title_highlighted: "袁的群" }]
+        : [
+            { id: "101", type: 2, title_highlighted: "<b>袁</b>的群" },
+            { id: "103", type: 1, title_highlighted: "袁" },
+            { id: "oc_bot", type: 2, title_highlighted: "袁的群" },
+          ],
+    };
+  });
+  expect(await client.searchGroups(" 袁 ")).toEqual([
+    { id: "101", name: "袁的群", type: "group", memberCount: 0, nameResolved: true },
+    { id: "102", name: "袁的群", type: "group", memberCount: 0, nameResolved: true },
+  ]);
+  expect(headers[0]).toMatchObject({
+    query: "袁",
+    search_context: { entity_items: [{ type: 2 }] },
+  });
+  expect(headers[1].search_session).toBe(headers[0].search_session);
+});
+it.each([
+  { header: { error_code: 4 } },
+  { header: { has_more: true } },
+  {},
+  { header: {}, partial_failure_entities: [{}] },
+])("rejects failed or incomplete group searches: %j", async (response) => {
+  await expect(fixture(() => response).searchGroups("袁")).rejects.toThrow();
+});
+it("rejects stalled group and contact searches within a shared fifteen second budget", async () => {
+  vi.useFakeTimers();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), ms);
+    return controller.signal;
+  });
+  try {
+    for (const method of ["searchGroups", "searchUsers"] as const) {
+      const client = fixture(() => ({}), true);
+      const pending = expect(client[method]("袁")).rejects.toMatchObject({
+        code: "LARK_DIRECTORY_TIMEOUT",
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      await pending;
+    }
+  } finally {
+    timeout.mockRestore();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+it("numeric group lookup reads only the requested group and rejects empty gateway responses", async () => {
+  const type = root.lookupType("lark.chats.PullChatsByIdsResponse");
+  const payload = Buffer.from(
+    type
+      .encode(
+        type.fromObject({
+          chats: {
+            "101": { id: "101", name: "测试群", type: 2, memberCount: 3 },
+            "102": { id: "102", name: "其他群", type: 2 },
+          },
+        }),
+      )
+      .finish(),
+  );
+  expect(await fixture(() => ({}), false, payload).searchGroups("101")).toEqual([
+    { id: "101", name: "测试群", type: "group", memberCount: 3, nameResolved: true },
+  ]);
+  await expect(
+    fixture(() => ({}), false, Buffer.alloc(0)).searchGroups("101"),
+  ).rejects.toMatchObject({ code: "LARK_GROUP_LOOKUP" });
 });

@@ -19,6 +19,7 @@ import type {
 import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
 import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
+import { createKeyedSerializer } from "./internal/queue-state.js";
 import { findSubmitted } from "./internal/submitted.js";
 import type {
   AgentMessageQueueStore,
@@ -113,6 +114,8 @@ interface Inbox {
   advancing: boolean;
   /** Stops seen. A queue step reserved before a Stop is void, whatever is admitted afterwards. */
   stops: number;
+  /** A selected batch must be prepared again if the waiting order changes. */
+  orderVersion: number;
 }
 interface DispatchRequest {
   recipientId: string;
@@ -466,6 +469,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     });
   const inboxes = new Map<string, Inbox>();
   const releasing = new Map<string, Promise<void>>();
+  // Keep queue order and dispatch preparation together, without holding the lock while
+  // a provider admits or answers a prompt.
+  const preparations = createKeyedSerializer();
   /** Store writes that no caller awaits. Shutdown waits for them. */
   const writes = new Set<Promise<void>>();
   const changeListeners = new Set<(recipientId: string) => void>();
@@ -775,12 +781,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       idleOnly: boolean;
       activeTurnBehavior?: QueuedMessageUrgency;
       allowReplace?: boolean;
+      isCurrent(): boolean;
     },
   ): Promise<void> {
     for (;;) {
-      const prepared = await prepare(recipientId, batch);
-      if (!prepared.length || stopped() || closed) return;
-      const dispatching = await markDispatching(recipientId, prepared);
+      const dispatching = await preparations.run(recipientId, async () => {
+        if (!options.isCurrent() || stopped() || closed) return [];
+        const prepared = await prepare(recipientId, batch);
+        if (!prepared.length || stopped() || closed) return [];
+        return markDispatching(recipientId, prepared);
+      });
       if (!dispatching.length) return;
       const messages = messagesOf(dispatching);
       if (stopped() || closed) return handBack(recipientId, messages);
@@ -820,9 +830,12 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     for (const candidate of candidates) {
       if (!due()) return;
       if (!isOfferable(candidate)) continue;
-      const prepared = await prepare(recipientId, [candidate]);
-      if (!due()) return;
-      const dispatching = await markDispatching(recipientId, prepared.filter(offerable));
+      const dispatching = await preparations.run(recipientId, async () => {
+        if (!due()) return [];
+        const prepared = await prepare(recipientId, [candidate]);
+        if (!due()) return [];
+        return markDispatching(recipientId, prepared.filter(offerable));
+      });
       if (!dispatching.length) continue;
       const [message] = messagesOf(dispatching) as [Admitted];
       if (!due() || !isQueued(message)) {
@@ -858,6 +871,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     recipientId: string,
     ahead: Admitted[],
     stopped: () => boolean,
+    isCurrent: () => boolean,
   ): Promise<boolean> {
     const last = ahead.findLastIndex(isUrgent);
     if (last < 0) return false;
@@ -898,6 +912,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       idleOnly: !replaceActiveTurn && isHumanQueued(head),
       activeTurnBehavior: behavior,
       allowReplace: replaceActiveTurn,
+      isCurrent,
     });
     return true;
   }
@@ -913,25 +928,35 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     ahead: Admitted[],
     stopped: () => boolean,
   ): Promise<void> {
+    const orderVersion = inbox.orderVersion;
+    const isCurrent = () => inbox.orderVersion === orderVersion;
     await Promise.allSettled(ahead.map((message) => message.saved));
-    if (stopped()) return;
+    if (stopped() || !isCurrent()) return;
     // A reorder may have run after this step reserved its messages, before it started.
     const admitted = new Set(ahead);
     ahead = inbox.messages.filter((message) => admitted.has(message));
     const urgent = ahead.filter(isUrgent);
     if (urgent.length) {
       // A command the provider runs beside the turn replaces nothing, so it takes nothing along.
-      await offerOutOfBand(recipientId, beforeSwitch(urgent), stopped);
-      if (await release(recipientId, ahead, stopped)) return;
+      await offerOutOfBand(recipientId, beforeSwitch(urgent), stopped, isCurrent);
+      if (!isCurrent()) return;
+      if (await release(recipientId, ahead, stopped, isCurrent)) return;
     }
     const waiting = (): boolean => inbox.phase === "waiting" && !inbox.restoring;
     if (!waiting()) return;
     const running = (): boolean => waiting() && isRunning(recipientId);
-    if (running()) await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running);
+    if (running())
+      await offerOutOfBand(
+        recipientId,
+        beforeSwitch(ahead),
+        stopped,
+        () => running() && isCurrent(),
+      );
     // Later mode groups stay queued for the turn ends that follow.
-    if (waiting() && !isRunning(recipientId))
+    if (waiting() && !isRunning(recipientId) && isCurrent())
       await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
         idleOnly: true,
+        isCurrent,
       });
   }
 
@@ -941,10 +966,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
    */
   function lineUp(recipientId: string, inbox: Inbox, onStart?: () => void): void {
     const ahead = [...inbox.messages];
+    const orderVersion = inbox.orderVersion;
     const stopped = watchForStop(inbox);
     run(recipientId, async () => {
       onStart?.();
-      if (!stopped()) await advance(recipientId, inbox, ahead, stopped);
+      // A reorder can move a later arrival ahead of the messages this step reserved.
+      const current = inbox.orderVersion === orderVersion ? ahead : [...inbox.messages];
+      if (!stopped()) await advance(recipientId, inbox, current, stopped);
     });
   }
 
@@ -984,6 +1012,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       cancelCap: null,
       advancing: false,
       stops: 0,
+      orderVersion: 0,
     };
   }
 
@@ -1247,6 +1276,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       inbox.messages.map((message) => message.saved),
     );
     await Promise.allSettled([...saves, ...releasing.values()]);
+    await preparations.drainAll();
     await Promise.all(writes);
   }
 
@@ -1453,28 +1483,23 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return { status: "already_dispatching" };
       return result;
     },
-    reorder(recipientId, orderedIds) {
-      if (closed) return Promise.reject(new Error("Agent message delivery is closed"));
-      return new Promise((resolve, reject) => {
-        // Serialize with dispatch preparation so a saved order cannot race a prepared prompt.
-        run(recipientId, async () => {
-          try {
-            const inbox = inboxes.get(recipientId);
-            await Promise.allSettled((inbox?.messages ?? []).map((message) => message.saved));
-            const result = await store.reorder(recipientId, orderedIds);
-            if (result.status === "reordered") {
-              const positions = new Map(result.items.map((item) => [item.id, item.seq]));
-              inbox?.messages.sort(
-                (left, right) =>
-                  (positions.get(left.id) ?? Infinity) - (positions.get(right.id) ?? Infinity),
-              );
-              changed(recipientId);
-            }
-            resolve(result.status);
-          } catch (error) {
-            reject(error);
-          }
-        });
+    async reorder(recipientId, orderedIds) {
+      if (closed) throw new Error("Agent message delivery is closed");
+      const inbox = inboxes.get(recipientId);
+      await Promise.allSettled((inbox?.messages ?? []).map((message) => message.saved));
+      return preparations.run(recipientId, async () => {
+        if (closed) throw new Error("Agent message delivery is closed");
+        const result = await store.reorder(recipientId, orderedIds);
+        if (result.status === "reordered") {
+          const positions = new Map(result.items.map((item) => [item.id, item.seq]));
+          inbox?.messages.sort(
+            (left, right) =>
+              (positions.get(left.id) ?? Infinity) - (positions.get(right.id) ?? Infinity),
+          );
+          if (inbox) inbox.orderVersion++;
+          changed(recipientId);
+        }
+        return result.status;
       });
     },
     async promote(recipientId, messageId, urgency) {

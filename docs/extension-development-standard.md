@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 queue-drag-only
+
+命令队列恢复拖拽，保留上移、下移按钮。`composer/queue/track.tsx` 处理拖拽交互，+`agent/agent-messages/delivery.ts` 用短准备锁更新权威顺序，避免排序等待 provider +投递而超时；旧批次按版本刷新，投递槽保持固定。验收覆盖 Chromium 拖拽、+并发排序、SQLite 重载及 Session 的同步与响应。
+
 ## 2026-12-13 personal-bot-chat
 
 个人读取、机器人回答以个人协议的真实 open chat ID 映射机器人会话，群聊复用原群，+私聊复用或创建替身群；核对成员与机器人身份后投递。实现位于 +`channels/lark/lark-personal-bot-reply-chat.ts` 与 `user-session/protocol`，+`lark-channel-service.ts` 保留原生投递接线。验收覆盖只读真实映射与定向投递回归。

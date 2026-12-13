@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { cdp, page, userEvent } from "vitest/browser";
 import { I18nextProvider } from "react-i18next";
 import type { AgentQueueSnapshot } from "@/agent-queue";
 import { i18n } from "@/i18n/i18next";
@@ -78,6 +79,7 @@ function applyOrder(ids: string[]) {
   });
 }
 beforeEach(async () => {
+  await page.viewport(900, 600);
   await i18n.changeLanguage("en");
   state.reorder.mockReset();
   state.promote.mockReset();
@@ -137,6 +139,109 @@ test("moves rows up and down, disables boundaries and retains Send now", async (
   expect(state.promote).toHaveBeenCalledWith("b", "steer");
 });
 
+test("reorders through real mouse drags in both directions", async () => {
+  await pointerDrag(button("b", "composer.queue.reorder"), row("a"));
+  expect(state.reorder).toHaveBeenLastCalledWith(["b", "a", "c"]);
+  expect(order()).toEqual(["b", "a", "c"]);
+  await pointerDrag(button("b", "composer.queue.reorder"), row("a"));
+  expect(order()).toEqual(["a", "b", "c"]);
+});
+
+// CDP uses the top page's coordinates; Vitest scales the test frame to fit that page.
+function toPage(x: number, y: number) {
+  const frame = window.frameElement?.getBoundingClientRect();
+  return {
+    x: (frame?.left ?? 0) + x * (frame ? frame.width / window.innerWidth : 1),
+    y: (frame?.top ?? 0) + y * (frame ? frame.height / window.innerHeight : 1),
+  };
+}
+
+/** Flush each real input separately so React can measure rows between drag events. */
+async function pointerDrag(source: Element, target: Element, touch = false) {
+  const session = cdp();
+  const from = source.getBoundingClientRect();
+  const to = target.getBoundingClientRect();
+  const x = from.left + from.width / 2;
+  const startY = from.top + from.height / 2;
+  const endY = to.top + to.height / 2;
+  const input = (phase: "start" | "move" | "end", y: number) =>
+    touch
+      ? session.send("Input.dispatchTouchEvent", {
+          type: ({ start: "touchStart", move: "touchMove", end: "touchEnd" } as const)[phase],
+          touchPoints: phase === "end" ? [] : [toPage(x, y)],
+        })
+      : session.send("Input.dispatchMouseEvent", {
+          type: ({ start: "mousePressed", move: "mouseMoved", end: "mouseReleased" } as const)[
+            phase
+          ],
+          ...toPage(x, y),
+          button: "left",
+          buttons: phase === "end" ? 0 : 1,
+          clickCount: 1,
+        });
+  if (touch) {
+    await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  }
+  try {
+    await act(async () => input("start", startY));
+    if (touch) await act(async () => new Promise((resolve) => setTimeout(resolve, 220)));
+    for (let step = 1; step <= 12; step++) {
+      await act(async () => {
+        await input("move", startY + ((endY - startY) * step) / 12);
+        await new Promise((resolve) => setTimeout(resolve, 16));
+      });
+    }
+  } finally {
+    await act(async () => {
+      await input("end", endY);
+      // dnd-kit suppresses the release click briefly before removing its document listener.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    if (touch) await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  }
+}
+
+test("drags across multiple rows and accepts the next host order", async () => {
+  await pointerDrag(button("c", "composer.queue.reorder"), row("a"));
+  expect(state.reorder).toHaveBeenLastCalledWith(["c", "a", "b"]);
+  expect(order()).toEqual(["c", "a", "b"]);
+  act(() => applyOrder(["b", "c", "a"]));
+  expect(order()).toEqual(["b", "c", "a"]);
+});
+
+test("a long touch on the handle reorders", async () => {
+  await pointerDrag(button("a", "composer.queue.reorder"), row("c"), true);
+  expect(state.reorder).toHaveBeenLastCalledWith(["b", "c", "a"]);
+  expect(order()).toEqual(["b", "c", "a"]);
+});
+
+test("dragging the message text does not reorder", async () => {
+  const text = row("a").querySelector('[dir="auto"]')!;
+  await pointerDrag(text, row("c"));
+  expect(state.reorder).not.toHaveBeenCalled();
+  expect(order()).toEqual(["a", "b", "c"]);
+});
+
+test("the handle supports keyboard dragging and shows a grab cursor", async () => {
+  const handle = button("b", "composer.queue.reorder");
+  act(() => handle.focus());
+  await act(async () => userEvent.keyboard(" "));
+  await act(async () => userEvent.keyboard("{ArrowUp}"));
+  await act(async () => userEvent.keyboard(" "));
+  expect(state.reorder).toHaveBeenLastCalledWith(["b", "a", "c"]);
+  expect(order()).toEqual(["b", "a", "c"]);
+  expect(getComputedStyle(button("b", "composer.queue.reorder")).cursor).toBe("grab");
+});
+
+test("Escape cancels a keyboard drag without saving", async () => {
+  act(() => button("c", "composer.queue.reorder").focus());
+  await act(async () => userEvent.keyboard(" "));
+  await act(async () => userEvent.keyboard("{ArrowUp}"));
+  await act(async () => userEvent.keyboard("{Escape}"));
+  expect(state.reorder).not.toHaveBeenCalled();
+  expect(order()).toEqual(["a", "b", "c"]);
+});
+
 async function dragDown(element: HTMLElement, distance: number) {
   const { left, top, width, height } = element.getBoundingClientRect();
   const clientX = left + width / 2;
@@ -184,10 +289,25 @@ test("keeps dispatching messages fixed and disables reorder while a command is p
   );
   expect(button("a", "composer.queue.reorder").getAttribute("aria-disabled")).toBe("true");
   expect(button("b", "composer.queue.moveUp").getAttribute("aria-disabled")).toBe("true");
+  await pointerDrag(button("b", "composer.queue.reorder"), row("a"));
+  expect(state.reorder).not.toHaveBeenCalled();
+  expect(order()).toEqual(["a", "b", "c"]);
   await act(async () => button("c", "composer.queue.moveUp").click());
   expect(state.reorder).toHaveBeenLastCalledWith(["c", "b"]);
   expect(order()).toEqual(["a", "c", "b"]);
   act(() => publish({ ...state.snapshot!, busy: new Set(["b"]) }));
   expect(button("c", "composer.queue.reorder").getAttribute("aria-disabled")).toBe("true");
   expect(button("b", "composer.queue.moveUp").getAttribute("aria-disabled")).toBe("true");
+  state.reorder.mockClear();
+  await pointerDrag(button("c", "composer.queue.reorder"), row("b"));
+  expect(state.reorder).not.toHaveBeenCalled();
+  expect(order()).toEqual(["a", "c", "b"]);
+});
+
+test("restores host order when the host refuses a drag", async () => {
+  state.reorder.mockResolvedValue({ reordered: false });
+  await pointerDrag(button("a", "composer.queue.reorder"), row("b"));
+  expect(state.reorder).toHaveBeenLastCalledWith(["b", "a", "c"]);
+  expect(order()).toEqual(["a", "b", "c"]);
+  expect(onError).not.toHaveBeenCalled();
 });

@@ -771,6 +771,7 @@ export function LarkGroupMessageProcessorEditor({
             fields={form}
             appId={selectedBotAppId}
             directory={taskDirectory.directory}
+            bots={bots}
             resolveDirectoryUsers={taskDirectory.resolveUsers}
             resolveDirectoryChats={taskDirectory.resolveChats}
             disabled={[processors.isMutating, isSaving, !supportsRuleTrees].includes(true)}

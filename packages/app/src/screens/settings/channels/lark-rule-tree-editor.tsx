@@ -25,6 +25,14 @@ import {
   LARK_RULE_TREE_FORM_MAX_NODES,
 } from "./lark-rule-tree-form-model";
 import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
+import {
+  findLarkDirectoryChat,
+  formatLarkChatIdentity,
+  formatLarkUserOpenId,
+  findLarkRuleBot,
+  formatLarkBotIdentity,
+  type LarkRuleBot,
+} from "./lark-directory-format";
 
 const TYPE_OPTIONS: SelectFieldOption<LarkRuleTree["type"]>[] = [
   { id: "or", value: "or", label: "或" },
@@ -44,7 +52,43 @@ const EMPTY_CHATS: LarkDirectoryChat[] = [];
 const resolveNoUsers = async (): Promise<LarkDirectoryUser[]> => [];
 const resolveNoChats = async (): Promise<LarkDirectoryChat[]> => [];
 
-function conditionSummary(node: LarkRuleTree): string {
+function ruleIdentitySummary(
+  node: Extract<LarkRuleTree, { type: "leaf" }>,
+  context: EditorContext,
+): string | null {
+  if (node.scope === "conversation" && node.rule.type === "group") {
+    const chat = findLarkDirectoryChat(
+      context.chats ?? EMPTY_CHATS,
+      context.appId,
+      node.rule.chatId,
+    );
+    return formatLarkChatIdentity({
+      name: chat?.name && chat.name !== node.rule.chatId ? chat.name : node.rule.name,
+      chatId: node.rule.chatId,
+    });
+  }
+  if (
+    node.scope === "user" &&
+    (node.rule.type === "user_open_id" ||
+      node.rule.type === "user_name" ||
+      node.rule.type === "user_email") &&
+    node.rule.openId
+  ) {
+    return formatLarkUserOpenId(
+      context.users ?? EMPTY_USERS,
+      context.appId,
+      node.rule.openId,
+      node.rule.name,
+    );
+  }
+  if (node.scope === "user" && (node.rule.type === "bot_app_id" || node.rule.type === "bot_name")) {
+    const bot = findLarkRuleBot(context.bots ?? [], node.rule);
+    if (bot) return formatLarkBotIdentity(bot);
+  }
+  return null;
+}
+
+function conditionSummary(node: LarkRuleTree, context: EditorContext): string {
   if (node.type !== "leaf") {
     return `${node.type === "or" ? "或" : "且"} · ${node.children.length} 个子条件`;
   }
@@ -53,17 +97,19 @@ function conditionSummary(node: LarkRuleTree): string {
   const label =
     options.find((option) => option.value === rule.type)?.label ??
     (rule.type === "user_email" ? "用户邮箱" : rule.type);
-  const detail = [
-    "name" in rule ? rule.name : null,
-    "value" in rule ? rule.value : null,
-    "pattern" in rule ? rule.pattern : null,
-    "description" in rule ? rule.description : null,
-    "script" in rule ? rule.script : null,
-    "email" in rule ? rule.email : null,
-    "openId" in rule ? rule.openId : null,
-    "chatId" in rule ? rule.chatId : null,
-    "appId" in rule ? rule.appId : null,
-  ].find((value) => value?.trim());
+  const detail =
+    ruleIdentitySummary(node, context) ??
+    [
+      "name" in rule ? rule.name : null,
+      "value" in rule ? rule.value : null,
+      "pattern" in rule ? rule.pattern : null,
+      "description" in rule ? rule.description : null,
+      "script" in rule ? rule.script : null,
+      "email" in rule ? rule.email : null,
+      "openId" in rule ? rule.openId : null,
+      "chatId" in rule ? rule.chatId : null,
+      "appId" in rule ? rule.appId : null,
+    ].find((value) => value?.trim());
   return detail ? `${label}：${detail.trim().replace(/\s+/g, " ")}` : label;
 }
 
@@ -72,6 +118,7 @@ interface EditorContext {
   appId?: string;
   users?: readonly LarkDirectoryUser[];
   chats?: readonly LarkDirectoryChat[];
+  bots?: readonly LarkRuleBot[];
   resolveUsers?: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   resolveChats?: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   disabled?: boolean;
@@ -186,6 +233,7 @@ function LeafFields({
           rule={node.rule}
           appId={context.appId ?? ""}
           users={context.users ?? EMPTY_USERS}
+          bots={context.bots}
           disabled={context.disabled === true}
           groupOnly={context.groupOnly === true}
           resolveUsers={context.resolveUsers ?? resolveNoUsers}
@@ -303,7 +351,7 @@ function Condition({
           numberOfLines={2}
           testID={`lark-rule-summary-${node.id}`}
         >
-          {conditionSummary(node)}
+          {conditionSummary(node, context)}
         </Text>
       ) : null}
       <View

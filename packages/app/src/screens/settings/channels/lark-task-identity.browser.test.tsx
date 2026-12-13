@@ -213,6 +213,66 @@ function mount(children: React.ReactNode) {
     ),
   );
 }
+
+test.each([
+  {
+    title: "群",
+    identity: "结算告警群（7663111815336873258）",
+    tree: {
+      id: "named",
+      type: "leaf",
+      scope: "conversation",
+      rule: {
+        id: "group",
+        type: "group",
+        chatId: "7663111815336873258",
+        groupId: null,
+        name: "结算告警群",
+      },
+    } as LarkRuleTree,
+  },
+  {
+    title: "用户",
+    identity: "张三（7123456789）",
+    tree: {
+      id: "named",
+      type: "leaf",
+      scope: "user",
+      rule: { id: "user", type: "user_open_id", openId: "7123456789", name: "张三", email: null },
+    } as LarkRuleTree,
+  },
+  {
+    title: "机器人",
+    identity: "告警机器人（cli_alert）",
+    tree: {
+      id: "named",
+      type: "leaf",
+      scope: "user",
+      rule: { id: "bot", type: "bot_app_id", appId: "cli_alert" },
+    } as LarkRuleTree,
+  },
+])("shows $title name and ID in expanded and collapsed rules", async ({ tree, identity }) => {
+  mount(
+    <LarkRuleTreeEditor
+      label="用户/群白名单"
+      hint="按身份显示名称"
+      tree={tree}
+      stage="audience"
+      appId="personal_account"
+      users={[]}
+      chats={[]}
+      bots={[{ appId: "cli_alert", name: "本地别名", bot: { name: "告警机器人" } }]}
+      resolveChats={state.resolveChats}
+      resolveUsers={state.resolveUsers}
+      onChange={noop}
+    />,
+  );
+  await expect.element(page.getByText(identity, { exact: true }).first()).toBeVisible();
+  await page.getByTestId("lark-rule-toggle-named").click();
+  await expect.element(page.getByTestId("lark-rule-summary-named")).toHaveTextContent(identity);
+  await page.getByTestId("lark-rule-toggle-named").click();
+  await expect.element(page.getByText(identity, { exact: true }).first()).toBeVisible();
+});
 function TriggerTreeHarness() {
   const [form, setForm] = useState(() =>
     migrateLarkTriggerRules({

@@ -1068,6 +1068,7 @@ export function LarkSubstituteModeEditor({
             appId={selectedBotAppId}
             users={directoryUsers}
             chats={directoryChats}
+            bots={bots}
             resolveUsers={taskDirectory.resolveUsers}
             resolveChats={taskDirectory.resolveChats}
             disabled={audienceEditingDisabled}
@@ -1081,6 +1082,7 @@ export function LarkSubstituteModeEditor({
             appId={selectedBotAppId}
             users={directoryUsers}
             chats={directoryChats}
+            bots={bots}
             resolveUsers={taskDirectory.resolveUsers}
             resolveChats={taskDirectory.resolveChats}
             disabled={audienceEditingDisabled}

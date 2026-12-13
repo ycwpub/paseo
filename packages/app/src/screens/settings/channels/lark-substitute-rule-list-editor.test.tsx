@@ -2,9 +2,16 @@
  * @vitest-environment jsdom
  */
 import React, { type ReactNode } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type {
+  LarkDirectoryChat,
+  LarkSubstituteAudienceConversationRule,
+  LarkSubstituteAudienceUserRule,
+} from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  ConversationRuleRow,
+  UserRuleRow,
   LarkSubstituteAudienceRuleListEditor,
   LarkSubstituteMessageRuleListEditor,
 } from "./lark-substitute-rule-list-editor";
@@ -107,11 +114,239 @@ vi.mock("@/components/ui/select-field", () => ({
   },
 }));
 
-vi.mock("./lark-directory-fields", () => ({
-  LarkChatDirectoryField: () => <div>群搜索</div>,
-}));
-
 afterEach(cleanup);
+
+const namedGroupRule: LarkSubstituteAudienceConversationRule = {
+  id: "group",
+  type: "group",
+  chatId: "7663111815336873258",
+  groupId: null,
+  name: "结算告警群",
+};
+const unnamedGroupRule: LarkSubstituteAudienceConversationRule = { ...namedGroupRule, name: null };
+const emptyGroupRule: LarkSubstituteAudienceConversationRule = { ...unnamedGroupRule, chatId: "" };
+const namedUserRule: LarkSubstituteAudienceUserRule = {
+  id: "user",
+  type: "user_open_id",
+  openId: "7123456789",
+  name: "张三",
+  email: null,
+};
+const unnamedUserRule: LarkSubstituteAudienceUserRule = { ...namedUserRule, name: null };
+const botRule: LarkSubstituteAudienceUserRule = {
+  id: "bot",
+  type: "bot_app_id",
+  appId: "cli_alert",
+};
+
+test("shows the saved group name with its ID before the directory loads", () => {
+  render(
+    <ConversationRuleRow
+      rule={namedGroupRule}
+      appId="personal_account"
+      chats={[]}
+      disabled={false}
+      groupOnly={false}
+      resolveChats={vi.fn()}
+      onChange={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("结算告警群（7663111815336873258）")).not.toBeNull();
+});
+
+test("keeps a saved user name visible with its ID when contacts are unavailable", () => {
+  render(
+    <UserRuleRow
+      rule={namedUserRule}
+      appId="personal_account"
+      users={[]}
+      disabled={false}
+      groupOnly={false}
+      resolveUsers={vi.fn()}
+      onChange={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("张三（7123456789）")).not.toBeNull();
+});
+
+test("shows the bot name together with its App ID", () => {
+  render(
+    <UserRuleRow
+      rule={botRule}
+      appId="personal_account"
+      users={[]}
+      disabled={false}
+      groupOnly={false}
+      bots={[{ appId: "cli_alert", name: "本地别名", bot: { name: "告警机器人" } }]}
+      resolveUsers={vi.fn()}
+      onChange={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("告警机器人（cli_alert）")).not.toBeNull();
+});
+
+const resolvedGroup: LarkDirectoryChat = {
+  appId: "personal_account",
+  chatId: "7663111815336873258",
+  groupId: "7663111815336873258",
+  name: "结算告警群",
+  updatedAt: "",
+};
+
+test.each([false, true])(
+  "keeps a queried group name when selected and reopened (multiple: %s)",
+  async (multiple) => {
+    const onChange = vi.fn();
+    const resolveChats = vi.fn(async () =>
+      multiple
+        ? [resolvedGroup, { ...resolvedGroup, chatId: "other", name: "其他群" }]
+        : [resolvedGroup],
+    );
+    const props = {
+      appId: "personal_account",
+      chats: [],
+      disabled: false,
+      groupOnly: false,
+      resolveChats,
+      onChange,
+    };
+    const { rerender } = render(<ConversationRuleRow {...props} rule={emptyGroupRule} />);
+    fireEvent.change(screen.getByPlaceholderText("输入群名称或群聊 ID"), {
+      target: { value: "结算" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "查询群聊" }));
+    if (multiple) {
+      await screen.findByRole("combobox", { name: "选择匹配的群聊" });
+      fireEvent.change(screen.getByRole("combobox", { name: "选择匹配的群聊" }), {
+        target: { value: resolvedGroup.chatId },
+      });
+    }
+    await waitFor(() =>
+      expect(onChange).toHaveBeenLastCalledWith({
+        id: "group",
+        type: "group",
+        chatId: resolvedGroup.chatId,
+        groupId: resolvedGroup.groupId,
+        name: resolvedGroup.name,
+      }),
+    );
+    rerender(<ConversationRuleRow {...props} rule={onChange.mock.lastCall![0]} />);
+    expect(
+      screen.getByText("结算告警群（7663111815336873258）", { selector: "div" }),
+    ).not.toBeNull();
+  },
+);
+
+test.each([unnamedGroupRule, { ...unnamedGroupRule, name: "7663111815336873258" }])(
+  "loads a missing group name under the selected identity without changing the rule (stored: $name)",
+  async (rule) => {
+    const resolveChats = vi.fn(async () => [resolvedGroup]);
+    const onChange = vi.fn();
+    const chats = [{ ...resolvedGroup, name: resolvedGroup.chatId }];
+    render(
+      <ConversationRuleRow
+        rule={rule}
+        appId="personal_account"
+        chats={chats}
+        disabled={false}
+        groupOnly={false}
+        resolveChats={resolveChats}
+        onChange={onChange}
+      />,
+    );
+    expect(await screen.findByText("结算告警群（7663111815336873258）")).not.toBeNull();
+    expect(resolveChats).toHaveBeenCalledExactlyOnceWith("personal_account", resolvedGroup.chatId);
+    expect(onChange).not.toHaveBeenCalled();
+  },
+);
+
+test("retains the group ID and shows lookup failures", async () => {
+  const resolveChats = vi.fn(async () => {
+    throw new Error("群目录读取失败，请重试");
+  });
+  render(
+    <ConversationRuleRow
+      rule={unnamedGroupRule}
+      appId="personal_account"
+      chats={[]}
+      disabled={false}
+      groupOnly={false}
+      resolveChats={resolveChats}
+      onChange={vi.fn()}
+    />,
+  );
+  expect(await screen.findByText("群目录读取失败，请重试")).not.toBeNull();
+  expect(screen.getByText(resolvedGroup.chatId)).not.toBeNull();
+  expect(resolveChats).toHaveBeenCalledTimes(1);
+});
+
+test("ignores a group name returned after the identity changes", async () => {
+  let finish: (chats: LarkDirectoryChat[]) => void = () => {};
+  const resolveChats = vi.fn((appId: string) =>
+    appId === "personal_account"
+      ? new Promise<LarkDirectoryChat[]>((resolve) => {
+          finish = resolve;
+        })
+      : Promise.resolve([]),
+  );
+  const props = {
+    rule: {
+      id: "group",
+      type: "group" as const,
+      chatId: resolvedGroup.chatId,
+      groupId: null,
+      name: null,
+    },
+    chats: [resolvedGroup],
+    disabled: false,
+    groupOnly: false,
+    resolveChats,
+    onChange: vi.fn(),
+  };
+  const { rerender } = render(
+    <ConversationRuleRow {...props} chats={[]} appId="personal_account" />,
+  );
+  await waitFor(() =>
+    expect(resolveChats).toHaveBeenCalledWith("personal_account", resolvedGroup.chatId),
+  );
+  rerender(<ConversationRuleRow {...props} appId="other_account" />);
+  await act(async () => finish([resolvedGroup]));
+  expect(screen.queryByText("结算告警群（7663111815336873258）")).toBeNull();
+  expect(screen.getByText(resolvedGroup.chatId)).not.toBeNull();
+});
+
+test("loads a saved user's missing name without accepting contacts from another identity", async () => {
+  const resolveUsers = vi.fn(async () => [
+    {
+      appId: "personal_account",
+      openId: "7123456789",
+      displayName: "张三",
+      email: null,
+      updatedAt: "",
+    },
+    {
+      appId: "other_account",
+      openId: "7123456789",
+      displayName: "其他账号用户",
+      email: null,
+      updatedAt: "",
+    },
+  ]);
+  render(
+    <UserRuleRow
+      rule={unnamedUserRule}
+      appId="personal_account"
+      users={[]}
+      disabled={false}
+      groupOnly={false}
+      resolveUsers={resolveUsers}
+      onChange={vi.fn()}
+    />,
+  );
+  expect(await screen.findByText("张三（7123456789）", { selector: "div" })).not.toBeNull();
+  expect(screen.queryByText(/其他账号用户/u)).toBeNull();
+  expect(resolveUsers).toHaveBeenCalledExactlyOnceWith("personal_account", ["7123456789"]);
+});
 
 describe("Lark substitute rule list editors", () => {
   test("adds one audience list with conversation, user, and bot types", () => {
@@ -389,7 +624,7 @@ describe("Lark substitute rule list editors", () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或 ou_xxx，从飞书搜索"), {
+    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或用户 ID，从飞书搜索"), {
       target: { value: "alice@example.com" },
     });
     fireEvent.click(screen.getByRole("button", { name: "从飞书搜索" }));
@@ -450,7 +685,7 @@ describe("Lark substitute rule list editors", () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或 ou_xxx，从飞书搜索"), {
+    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或用户 ID，从飞书搜索"), {
       target: { value: "远程用户" },
     });
     fireEvent.click(screen.getByRole("button", { name: "从飞书搜索" }));

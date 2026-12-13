@@ -16,6 +16,7 @@ import type { ProcessorRuleFields } from "./lark-group-message-processor-form-mo
 import { LarkRuleTreeEditor } from "./lark-rule-tree-editor";
 import { resolveLarkRuleFormTrees } from "./lark-rule-tree-form-model";
 import { WeekdayMultiSelectField } from "./weekday-multi-select-field";
+import type { LarkRuleBot } from "./lark-directory-format";
 
 const EMPTY_USERS: LarkDirectoryUser[] = [];
 const EMPTY_CHATS: LarkDirectoryChat[] = [];
@@ -26,6 +27,7 @@ interface RulesFieldsProps {
   fields: ProcessorRuleFields;
   appId: string;
   directory: LarkDirectory | null;
+  bots?: readonly LarkRuleBot[];
   resolveDirectoryUsers: (appId: string, emails: string[]) => Promise<LarkDirectoryUser[]>;
   resolveDirectoryChats: (appId: string, query: string) => Promise<LarkDirectoryChat[]>;
   disabled: boolean;
@@ -89,6 +91,7 @@ function TreeField({
       appId={props.appId}
       users={props.directory?.users ?? EMPTY_USERS}
       chats={props.directory?.chats ?? EMPTY_CHATS}
+      bots={props.bots}
       resolveUsers={props.resolveDirectoryUsers}
       resolveChats={props.resolveDirectoryChats}
       disabled={props.disabled || (audience && !props.appId)}

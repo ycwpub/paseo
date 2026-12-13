@@ -1,5 +1,4 @@
 export {
-  maxSecuredPlaintextByteLength,
   openClientSecureChannel,
   openDaemonSecureChannel,
   PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE,
@@ -27,3 +26,4 @@ export {
   importSecretKey,
 } from "./crypto.js";
 export type { KeyPair, SharedKey } from "./crypto.js";
+export { maxSecuredPlaintextByteLength } from "./secured-payload-limit.js";

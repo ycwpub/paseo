@@ -1,3 +1,4 @@
+export type { StreamDisplayRevision } from "./display-revision-contract";
 import type { ComponentType, ReactElement, ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import { getAssistantReply, type StreamItem } from "@/types/stream";
@@ -77,7 +78,6 @@ export interface StreamHistoryRowRevision {
   contentById: { has(id: string): boolean };
   displayStateById: { has(id: string): boolean };
   globalDisplayState: boolean;
-  globalDisplayRevision?: number;
 }
 
 export interface StreamRenderInput {

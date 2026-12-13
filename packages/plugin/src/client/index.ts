@@ -11,8 +11,6 @@ export type {
   PluginFilePanelContribution,
   PluginFilePanelProps,
   PluginSurfaceProps,
-  PluginOverlayProps,
-  PluginOverlayContribution,
   PluginScreenProps,
   PluginPopoverProps,
   PluginScreenParams,
@@ -167,3 +165,4 @@ export type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js
 export type { Query, Group, GroupKey } from "./query.js";
 
 export type { PluginPaseoApi, PluginProjectHandle, PluginTerminalHandle } from "./reference-api.js";
+export type { PluginOverlayProps, PluginOverlayContribution } from "./overlay-contracts.js";

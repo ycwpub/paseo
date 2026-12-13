@@ -1,3 +1,4 @@
+export type { CancellableSpeechStreamResult } from "./speech-cancellation-contract.js";
 import type pino from "pino";
 import type { Readable } from "node:stream";
 
@@ -64,7 +65,5 @@ export interface SpeechStreamResult {
 }
 
 export interface TextToSpeechProvider {
-  /** Cancellation settles only after owned synthesis resources have been released. */
-  readonly cancellationSettlesResources?: true;
-  synthesizeSpeech(text: string, signal?: AbortSignal): Promise<SpeechStreamResult>;
+  synthesizeSpeech(text: string): Promise<SpeechStreamResult>;
 }

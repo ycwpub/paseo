@@ -1,3 +1,4 @@
+export type { PluginHostNativeBridge } from "./host-context-contract.js";
 import type { PaseoApi } from "@getpaseo/client";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginRpcContract, PluginSubscriptionContract, PluginWireInput } from "../rpc.js";
@@ -43,14 +44,6 @@ export interface PluginSettings<Schema extends ZodType> {
 }
 
 export interface PluginServerContext extends PluginLifecycleRegistration {
-  /** Optional typed native host operations, scoped to this plugin's installed identity. */
-  readonly native?: import("./native.js").PluginNativeBridge;
-  /** Connected daemon API for registration-time background initialization. */
-  readonly paseo?: PaseoApi;
-  /** Host-scoped private storage; absent on older hosts. Never use a checkout for mutable state. */
-  readonly dataDirectory?: string;
-  /** Installed read-only plugin resources, including declared runtime dependencies. */
-  readonly resourceDirectory?: string;
   registerSettings<Schema extends ZodType>(
     definition: import("../settings.js").SettingsDefinition<Schema>,
   ): PluginSettings<Schema>;

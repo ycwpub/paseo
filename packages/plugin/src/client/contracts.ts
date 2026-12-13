@@ -35,6 +35,8 @@ import type {
 } from "../contracts.js";
 import type { PluginIconProps, PluginSerializableIcon } from "../icons.js";
 import type { PluginNotificationOpenHandler } from "./notifications.js";
+import type { PluginOverlayProps, PluginOverlayContribution } from "./overlay-contracts.js";
+export type { PluginOverlayProps, PluginOverlayContribution } from "./overlay-contracts.js";
 
 export interface PluginHostProps {
   theme: PluginTheme;
@@ -91,21 +93,6 @@ export interface PluginScreenLocation {
 }
 
 export interface PluginSurfaceProps extends PluginNavigableHostProps {}
-
-/** A persistent, non-modal surface on this installation's host, independent of navigation. */
-export interface PluginOverlayProps extends PluginSurfaceProps {
-  openScreen(input: PluginOpenScreenInput): void;
-}
-
-/**
- * Mounted once per installation at the app root until removed or the plugin stops. The host
- * reserves no layout space and keeps overlays below modal layers. Use pointerEvents="box-none"
- * on full-size views so only the overlay's controls intercept input; do not portal outside it.
- */
-export interface PluginOverlayContribution {
-  id: string;
-  Component: ComponentType<PluginOverlayProps>;
-}
 
 export interface PluginScreenProps extends PluginSurfaceProps {
   /** The params the screen was opened with; `{}` when none. */

@@ -1,3 +1,4 @@
+export type { TimelineTurnChanges } from "./backend-feature-contract.js";
 import type {
   AgentMetric,
   AgentPersistenceHandle,
@@ -203,11 +204,6 @@ export interface AgentTimelineBackend {
     metrics: AgentMetric[],
     options?: { turnId?: string },
   ): MaybePromise<ProjectedTimelineRow | null>;
-  stampTurnChanges(
-    scope: TimelineScope,
-    turnChanges: import("../../agent-sdk-types.js").AgentTurnChangesSnapshot,
-    options?: { turnId?: string },
-  ): MaybePromise<ProjectedTimelineRow | null>;
   findSubmittedPrompt(
     scope: TimelineScope,
     clientMessageId: string,
@@ -217,8 +213,6 @@ export interface AgentTimelineBackend {
     options: AgentTimelineFetchOptions,
   ): MaybePromise<AgentTimelineFetchResult>;
   readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
-  /** Visible message text only, without restoring a provider session. Missing scopes return []. */
-  readSearchTexts(scope: TimelineScope): MaybePromise<string[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
   lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;

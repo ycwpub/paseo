@@ -8,6 +8,7 @@ const MANIFEST_FILENAME = "paseo-plugin.json";
 const PluginBuildCommandSchema = z
   .array(z.string().refine((argument) => argument.trim().length > 0))
   .min(1);
+// Manifest asset paths use forward slashes and stay inside the plugin package.
 const PluginAssetPathSchema = z
   .string()
   .min(1)
@@ -30,6 +31,7 @@ const PluginManifestSchema = z.object({
     "Expected a relative path to a PNG",
   ).optional(),
   media: z.array(z.union([PluginAssetPathSchema, z.url({ protocol: /^https$/ })])).optional(),
+  // A misspelled requirement must not silently disable compatibility checks.
   requirements: PluginRequirementsSchema.strict().optional(),
   build: z.array(PluginBuildCommandSchema).min(1).optional(),
 });

@@ -168,10 +168,6 @@ export type TerminalWorkerRequest =
       requestId: string;
     }
   | {
-      type: "shutdown";
-      requestId: string;
-    }
-  | {
       type: "send";
       requestId: string;
       terminalId: string;

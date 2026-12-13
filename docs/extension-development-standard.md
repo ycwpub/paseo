@@ -1,5 +1,25 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-14 lark-command-tasks (Tasks 1-3)
+
+飞书指令配置与执行快照采用独立纯结构协议和私有原子 JSON 存储，
+配置按机器人规范化并占用指令名，删除配置保留执行历史。资源契约使用
+`channel.lark.command.*`，配置变更推送完整权威列表；客户端提供强类型资源方法。
+独立模块位于 `protocol/channel/lark/command-*`、server `lark-command-*` 和
+`client/lark-command-rpc-client.ts`。独立 Session handler 接入配置和记录 RPC；
+router/ingress 在替身、群处理器和默认路由前独占已启用指令，沿用身份、授权与去重。
+runtime/native runner 使用明确 Project/模型及原生 AgentManager，按任务、原话题和配置版本
+隔离会话；暂停或删除阻止在途输出，删除配置保留历史，help 不创建 Agent 或扣除轮次。
+共享 service/Session/bootstrap/websocket 只负责接线；`larkCommandTasks` 仅在实现可用时宣告。
+Task 3 管理 UI 已实现：飞书渠道页薄挂载独立 `lark-command-section`、`lark-command-editor`、
+`lark-command-form`、`use-lark-commands` 与 `lark-command-execution-list`。
+命令目标独立配置 Project、Provider、模型、权限、智能等级和提示词；失败保存撤销本次新建 Project。
+配置 Hook 先注册事件监听、保留 `observeEvents`，等待 `ready` 后才读取初始列表；全量推送
+（包括空列表）替换共享缓存，取消较旧的列表请求；重连/重开重新订阅读取，卸载释放。
+执行记录当前没有独立推送合同，使用类型化列表接口在打开、重连和操作后刷新，并每 5 秒更新。
+Task 3 定向回归 91 项通过；真实浏览器、跨客户端推送投递和正式版交付由父任务继续验收。
+本子任务不提交、安装或操作生产环境；证据见 `lark-command-task3-verification-20261214.md`。
+
 ## 2026-12-13 lark-topic-dialogue-limit
 
 Bash 群处理任务跳过最大对话轮次检查，也不扣除 AI 对话额度；消息规则、本人消息过滤、

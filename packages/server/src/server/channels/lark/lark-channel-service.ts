@@ -1,4 +1,12 @@
 import path from "node:path";
+import { LarkCommandStore } from "./lark-command-store.js";
+import { LarkCommandRuntime } from "./lark-command-runtime.js";
+import { larkCommandNativeRunner } from "./lark-command-native-runner.js";
+import { handleLarkCommandIncoming } from "./lark-command-ingress.js";
+import { ensureUnarchivedAgentLoaded } from "../../agent/agent-loading.js";
+import type { ProjectRegistry } from "../../workspace-registry.js";
+import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
+import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
 import { getLarkAudienceRuleTree } from "@getpaseo/protocol/channel/lark/rule-tree";
 import { getLarkRuleTreeChatIds } from "@getpaseo/protocol/channel/lark/trigger-rules";
 import type { LarkReplyMode } from "@getpaseo/protocol/channel/lark/reply-mode";
@@ -382,6 +390,11 @@ export type LarkChannelRequest = Extract<
 >;
 
 export interface LarkChannelServiceHost {
+  getCommandProject?: ProjectRegistry["get"];
+  getCommandWorkspace?: import("../../workspace-registry.js").WorkspaceRegistry["get"];
+  validateCommandAgent?: ProviderSnapshotManager["validateAgentConfiguration"];
+  getCommandProvider?: ProviderSnapshotManager["getProvider"];
+  emitCommandConfigsChanged?: (configs: LarkCommandConfig[]) => void;
   agentDockRuntime?: LarkAgentDockRuntime;
   /** Shared output-plugin authority, supplied by the registry; never substitute free-text turns. */
   agentDockOutputSubmit?: LarkOutputHost["submit"];
@@ -859,6 +872,7 @@ export class LarkChannelService {
     if (this.initialized) return;
     await Promise.all([
       this.store.initialize(),
+      this.commandTasks.initialize(),
       this.userIdentity.initialize(),
       this.assistantStore.initialize(),
       this.teamStore.initialize(),
@@ -889,6 +903,14 @@ export class LarkChannelService {
   }
 
   private readonly paseoHome: string;
+  readonly commandTasks: LarkCommandRuntime;
+  private readonly commandTransports = new Map<
+    string,
+    { config: StoredLarkChannelConfig; mention: LarkReplyMentionOptions }
+  >();
+  supportsCommandTasks(): boolean {
+    return this.initialized && !!this.host.getCommandProject && !!this.host.validateCommandAgent;
+  }
   readonly userIdentity: LarkUserIdentityService;
   private readonly store: LarkChannelStore;
   private readonly adapter: LarkChannelClientAdapter;
@@ -1081,6 +1103,87 @@ export class LarkChannelService {
     this.teamStore = options.teamStore;
     this.logger = options.logger.child({ module: "lark-channel-service" });
     this.host = options.host;
+    const commandTransport = (botId: string, messageId: string) => {
+      const pinned = this.commandTransports.get(JSON.stringify([botId, messageId]));
+      const current = this.store.getBot(botId)?.config;
+      if (
+        !pinned ||
+        !current?.enabled ||
+        larkBotCredentialFingerprint(pinned.config) !== larkBotCredentialFingerprint(current)
+      )
+        throw new Error("指令任务机器人配置已变更");
+      return pinned;
+    };
+    const commandRunner = larkCommandNativeRunner({
+      paseoHome: this.paseoHome,
+      getProject: this.host.getCommandProject,
+      getWorkspace: this.host.getCommandWorkspace,
+      getProvider: this.host.getCommandProvider,
+      getStoredAgent: (agentId) => this.agentStorage.get(agentId),
+      validateAgentConfiguration: this.host.validateCommandAgent,
+      manager: this.agentManager,
+      createAgent: this.createAgent,
+      ensureLoaded: (agentId) =>
+        ensureUnarchivedAgentLoaded(agentId, {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.logger,
+        }),
+      resolve: (command, prompt, labels) => {
+        const config = this.store.getBot(command.botId)?.config;
+        return config
+          ? this.resolveTarget(
+              { ...config, target: command.target },
+              {} as NormalizedLarkMessageEvent,
+              prompt,
+              labels,
+            )
+          : null;
+      },
+      attachments: (input) =>
+        prepareLarkSourceAttachments({
+          paseoHome: this.paseoHome,
+          config: commandTransport(
+            input.execution.configurationSnapshot.botId,
+            input.event.messageId,
+          ).config,
+          adapter: this.adapter,
+          event: input.event,
+          logger: this.logger,
+        }),
+    });
+    this.commandTasks = new LarkCommandRuntime({
+      store: new LarkCommandStore(this.paseoHome),
+      validate: async (command) => {
+        this.requireStoredBot(command.botId);
+        await commandRunner.validate(command);
+      },
+      changed: (configs) => this.host.emitCommandConfigsChanged?.(configs),
+      run: commandRunner.run,
+      cancel: async (agentId) => {
+        await this.agentManager.cancelAgentRun(agentId);
+      },
+      reply: async (execution, event, text, admission) => {
+        const binding = commandTransport(execution.configurationSnapshot.botId, event.messageId);
+        return (
+          (
+            await this.sendThreadTextSafe(
+              execution.configurationSnapshot.botId,
+              binding.config,
+              event.messageId,
+              text,
+              {
+                admission,
+                throwOnError: true,
+                mention: binding.mention,
+                createThreadOnFirstReply: !event.threadId && !event.rootMessageId,
+              },
+            )
+          )?.messageId ?? null
+        );
+      },
+      onError: (error) => this.logger.error({ err: error }, "Lark command task failed"),
+    });
     this.reminderService = options.reminderService ?? null;
     this.directoryService = options.directoryService ?? null;
     this.userOAuthService = options.userOAuthService ?? null;
@@ -2908,6 +3011,7 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    await this.commandTasks.stop();
     this.substituteScanJobs.stop();
     this.originalsStopped = true;
     this.voiceStopped = true;
@@ -5622,10 +5726,7 @@ export class LarkChannelService {
     event: NormalizedLarkMessageEvent,
     internal: LarkIncomingEventInternalOptions = {},
   ): Promise<void> {
-    if (!internal.substituteTaskId && !internal.bypassSubstituteDelay) {
-      if (await this.cancelSubstituteRepliesForManualMessage({ type: "bot", botId }, event)) return;
-      if (await this.admitIdentityBotMessage(botId, event)) return;
-    }
+    if (await this.handleEarlyIncomingEvent(botId, event, internal)) return;
     if (internal.substituteTaskId) this.requireSubstituteTaskBot(internal.substituteTaskId, botId);
     const prepared = await this.prepareIncomingEvent(botId, event, internal);
     if (!prepared) return;
@@ -5675,23 +5776,7 @@ export class LarkChannelService {
         );
         return;
       }
-      const createdAt = new Date(now).toISOString();
-      const expiresAt = new Date(now + PAIRING_TTL_MS).toISOString();
-      const pairing = await this.store.upsertPendingPairing(botId, {
-        openId: enrichedEvent.openId,
-        unionId: enrichedEvent.unionId,
-        chatId: enrichedEvent.chatId,
-        displayName: enrichedEvent.displayName,
-        createdAt,
-        expiresAt,
-      });
-      await this.emitStatusChanged();
-      await this.sendTextSafe(
-        botId,
-        effectiveConfig,
-        enrichedEvent.chatId,
-        `Pairing requested. Open Paseo Settings > Channels and approve code ${pairing.code}.`,
-      );
+      await this.requestMessagePairing(botId, effectiveConfig, enrichedEvent, now);
       await this.completeSubstituteTask(substituteTaskId, "skipped");
       return;
     }
@@ -5985,6 +6070,117 @@ export class LarkChannelService {
       admission.dispose();
       this.topicAgentAdmissions.delete(admission);
     }
+  }
+
+  private async requestMessagePairing(
+    botId: string,
+    config: StoredLarkChannelConfig,
+    event: NormalizedLarkMessageEvent,
+    now: number,
+  ) {
+    const pairing = await this.store.upsertPendingPairing(botId, {
+      openId: event.openId,
+      unionId: event.unionId,
+      chatId: event.chatId,
+      displayName: event.displayName,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + PAIRING_TTL_MS).toISOString(),
+    });
+    await this.emitStatusChanged();
+    await this.sendTextSafe(
+      botId,
+      config,
+      event.chatId,
+      `Pairing requested. Open Paseo Settings > Channels and approve code ${pairing.code}.`,
+    );
+  }
+
+  private async handleEarlyIncomingEvent(
+    botId: string,
+    event: NormalizedLarkMessageEvent,
+    internal: LarkIncomingEventInternalOptions,
+  ): Promise<boolean> {
+    if (internal.substituteTaskId || internal.bypassSubstituteDelay) return false;
+    if (await this.handleCommandIncoming(botId, event, internal)) return true;
+    if (await this.cancelSubstituteRepliesForManualMessage({ type: "bot", botId }, event))
+      return true;
+    return this.admitIdentityBotMessage(botId, event);
+  }
+
+  private async handleCommandIncoming(
+    botId: string,
+    event: NormalizedLarkMessageEvent,
+    internal: LarkIncomingEventInternalOptions,
+  ): Promise<boolean> {
+    let config: StoredLarkChannelConfig;
+    let botIdentity: LarkChannelBotInfo | null;
+    let mention: LarkReplyMentionOptions | null = null;
+    const receivedAt = Date.now();
+    const key = JSON.stringify([botId, event.messageId]);
+    let owned = false;
+    return handleLarkCommandIncoming({
+      botId,
+      event,
+      runtime: this.commandTasks,
+      prepare: async () => {
+        await this.initialize();
+        const bot = this.store.getBot(botId);
+        if (!bot?.config.enabled) return null;
+        config = structuredClone(bot.config);
+        const enriched = await this.enrichIncomingEvent(config, event);
+        botIdentity = await this.resolveBotIdentityForEvent(botId, config, enriched);
+        return isLarkMessageFromCurrentBot(enriched, botIdentity, config.appId)
+          ? null
+          : { event: enriched, identity: botIdentity };
+      },
+      authorize: async (enriched) => {
+        const prepared: PreparedLarkIncomingEvent = {
+          receivedAt,
+          config,
+          event: enriched,
+          botIdentity,
+          matchedMode: null,
+          substituteTaskId: null,
+          effectiveConfig: config,
+          botMentioned: true,
+          substituteTrigger: null,
+        };
+        if (await this.shouldSkipPreparedEvent(botId, prepared, internal)) return false;
+        const authorizedUser = this.store.findAuthorizedUser(botId, {
+          openId: enriched.openId,
+          unionId: enriched.unionId,
+          chatId: enriched.chatId,
+        });
+        const participants = await this.resolveMessageParticipants({
+          botId,
+          config,
+          event: enriched,
+          botIdentity,
+          authorizedUser,
+          substituteTrigger: null,
+          trustedSubstituteRelay: false,
+        });
+        if (!participants) {
+          await this.requestMessagePairing(botId, config, enriched, receivedAt);
+          return false;
+        }
+        this.reminderService?.handleIncomingEvent(botId, enriched);
+        await this.observeDirectoryParticipants(config, enriched);
+        this.observeIncomingMessageContext(botId, enriched, false);
+        mention = { openId: participants.mentionUserOpenId };
+        this.commandTransports.set(key, { config, mention });
+        owned = true;
+        return true;
+      },
+      reply: (source, text) =>
+        this.sendThreadTextSafe(botId, config, source.messageId, text, {
+          mention,
+          createThreadOnFirstReply: !source.threadId && !source.rootMessageId,
+        }),
+      release: () => {
+        if (owned) this.commandTransports.delete(key);
+      },
+    });
   }
 
   private async shouldSkipPreparedEvent(
@@ -10908,6 +11104,7 @@ export class LarkChannelService {
       createThreadOnFirstReply?: boolean;
       directChatId?: string;
       admission?: PromptAdmission;
+      throwOnError?: boolean;
     } = {},
   ): Promise<SentLarkThreadMessage | null> {
     const chunks = splitLarkText(text);
@@ -10945,20 +11142,38 @@ export class LarkChannelService {
         }
       } catch (error) {
         if (options.admission?.signal.aborted) return null;
-        this.logger.error(
-          { err: error, messageId: replyMessageId },
-          "Failed to send Lark thread message",
-        );
-        this.setRuntime(botId, {
-          connectionStatus: "error",
-          error: error instanceof Error ? error.message : String(error),
-          bot: this.ensureRuntime(botId, config).bot,
+        return this.reportThreadReplyError({
+          botId,
+          config,
+          replyMessageId,
+          error,
+          throwOnError: options.throwOnError,
         });
-        await this.emitStatusChanged();
-        return null;
       }
     }
     return firstMessage;
+  }
+
+  private async reportThreadReplyError(input: {
+    botId: string;
+    config: StoredLarkChannelConfig;
+    replyMessageId: string;
+    error: unknown;
+    throwOnError?: boolean;
+  }): Promise<null> {
+    const { botId, config, replyMessageId, error } = input;
+    this.logger.error(
+      { err: error, messageId: replyMessageId },
+      "Failed to send Lark thread message",
+    );
+    this.setRuntime(botId, {
+      connectionStatus: "error",
+      error: error instanceof Error ? error.message : String(error),
+      bot: this.ensureRuntime(botId, config).bot,
+    });
+    await this.emitStatusChanged();
+    if (input.throwOnError) throw error;
+    return null;
   }
 
   private relayReplyMode(relay: PendingRelay): LarkReplyMode {

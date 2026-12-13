@@ -85,6 +85,10 @@ import {
   rollbackLarkProjectBinding,
 } from "./lark-project-binding";
 import { LarkSubstituteModeSection } from "./lark-substitute-mode-section";
+import type { LarkCommandConfig } from "@getpaseo/protocol/channel/lark/command-types";
+import { LarkCommandSection } from "./lark-command-section";
+import { LarkCommandEditor, LarkCommandEditPage } from "./lark-command-editor";
+import { LarkCommandExecutionList } from "./lark-command-execution-list";
 import {
   LarkUnifiedSubstituteEditor,
   type LarkSubstituteSelection,
@@ -209,6 +213,9 @@ type LarkChannelPage =
   | "substitute-create"
   | "substitute-edit"
   | "substitute-tasks"
+  | "command-create"
+  | "command-edit"
+  | "command-tasks"
   | "group-processor-create"
   | "group-processor-edit"
   | "group-processor-tasks"
@@ -230,6 +237,9 @@ const LARK_CHANNEL_PAGE_TITLES: Record<Exclude<LarkChannelPage, "overview">, str
   "substitute-create": "创建替身模式",
   "substitute-edit": "编辑替身模式",
   "substitute-tasks": "替身任务",
+  "command-create": "新增指令任务",
+  "command-edit": "编辑指令任务",
+  "command-tasks": "指令任务执行记录",
   "group-processor-create": "创建群消息处理器",
   "group-processor-edit": "编辑群消息处理器",
   "group-processor-tasks": "群消息处理任务",
@@ -1616,6 +1626,7 @@ function LarkChannelLoadedContent({
   const [isSaving, setIsSaving] = useState(false);
   const [formRevision, setFormRevision] = useState(0);
   const [page, setPage] = useState<LarkChannelPage>("overview");
+  const [selectedCommand, setSelectedCommand] = useState<LarkCommandConfig | null>(null);
   const [personalChatBack, setPersonalChatBack] = useState<(() => void) | null>(null);
   const handlePersonalChatDirectoryChange = useCallback((onBack: (() => void) | null) => {
     setPersonalChatBack(() => onBack);
@@ -1809,6 +1820,22 @@ function LarkChannelLoadedContent({
     setEditingSubstituteMode(null);
     setPage("substitute-create");
   }, []);
+  const handleCreateCommand = useCallback(() => {
+    setSelectedCommand(null);
+    setPage("command-create");
+  }, []);
+  const handleEditCommand = useCallback((config: LarkCommandConfig) => {
+    setSelectedCommand(config);
+    setPage("command-edit");
+  }, []);
+  const handleCommandTasks = useCallback((config: LarkCommandConfig) => {
+    setSelectedCommand(config);
+    setPage("command-tasks");
+  }, []);
+  const handleCommandSaved = useCallback(() => {
+    setSelectedCommand(null);
+    setPage("overview");
+  }, []);
   const handleEditSubstituteMode = useCallback((mode: LarkSubstituteMode) => {
     setEditingSubstituteMode({ identity: "bot", mode });
     setPage("substitute-edit");
@@ -1866,6 +1893,7 @@ function LarkChannelLoadedContent({
     }
     setEditingReminder(null);
     setEditingContact(null);
+    setSelectedCommand(null);
     setTaskListSubstituteMode(null);
     setTaskListUserSubstituteMode(null);
     setEditingSubstituteMode(null);
@@ -2245,6 +2273,13 @@ function LarkChannelLoadedContent({
           onEdit={handleEditGroupMessageProcessor}
           onOpenTasks={handleOpenGroupMessageProcessorTasks}
         />
+        <LarkCommandSection
+          serverId={serverId}
+          bots={botStatuses}
+          onCreate={handleCreateCommand}
+          onEdit={handleEditCommand}
+          onOpenTasks={handleCommandTasks}
+        />
         <View testID="host-page-lark-reminders-section">
           <LarkReminderSection
             serverId={serverId}
@@ -2354,6 +2389,25 @@ function LarkChannelLoadedContent({
         />
       </View>
     ),
+    "command-create": (
+      <LarkCommandEditor
+        key="create-command"
+        serverId={serverId}
+        bots={botStatuses}
+        onSaved={handleCommandSaved}
+        onCancel={handleDetailBack}
+      />
+    ),
+    "command-edit": (
+      <LarkCommandEditPage
+        serverId={serverId}
+        bots={botStatuses}
+        config={selectedCommand}
+        onSaved={handleCommandSaved}
+        onCancel={handleDetailBack}
+      />
+    ),
+    "command-tasks": <LarkCommandExecutionList serverId={serverId} config={selectedCommand} />,
     "substitute-edit": (
       <View testID="host-page-channels-substitute-edit">
         <SubstitutePageIntro editing directoryOpen={!!personalChatBack} />

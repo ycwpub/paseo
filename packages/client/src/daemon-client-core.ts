@@ -2742,9 +2742,14 @@ export class DaemonClientCore {
   }
 
   /** Resolves once connected, waiting out a connection that is still being established. */
-  private whenConnected(timeout = DEFAULT_SEND_QUEUE_TIMEOUT_MS): Promise<void> {
+  private whenConnected(
+    timeout = DEFAULT_SEND_QUEUE_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
     const canWait = () =>
       this.connectionState.status === "connecting" ||
+      this.connectionState.status === "awaiting_approval" ||
       (this.connectionState.status === "disconnected" &&
         this.shouldReconnect &&
         this.config.reconnect?.enabled !== false);
@@ -2759,9 +2764,12 @@ export class DaemonClientCore {
         settled = true;
         if (timer) clearTimeout(timer);
         remove?.();
+        signal?.removeEventListener("abort", abort);
         if (error) reject(error);
         else resolve();
       };
+      const abort = () => finish(signal!.reason);
+      signal?.addEventListener("abort", abort, { once: true });
       remove = this.subscribeConnectionStatus(() => {
         if (this.isConnected) finish();
         else if (!canWait()) finish(this.unavailableError());
@@ -2855,18 +2863,25 @@ export class DaemonClientCore {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
+    signal?: AbortSignal;
     select: (msg: SessionOutboundMessage) => T | null;
     options?: { skipQueue?: boolean };
     /** Sends the request in another form, such as a binary frame; defaults to `message`. */
     transmit?: () => Promise<void>;
   }): Promise<T> {
+    params.signal?.throwIfAborted();
     const timeout = params.timeout ?? DEFAULT_SESSION_RPC_TIMEOUT_MS;
     let responseTimeout = timeout;
-    if (this.connectionState.status === "disconnected") {
+    if (
+      this.connectionState.status === "disconnected" ||
+      this.connectionState.status === "connecting" ||
+      this.connectionState.status === "awaiting_approval"
+    ) {
       const started = Date.now();
-      await this.whenConnected(timeout);
+      await this.whenConnected(timeout, params.signal);
       responseTimeout = timeout > 0 ? Math.max(1, timeout - (Date.now() - started)) : timeout;
     }
+    params.signal?.throwIfAborted();
     const wire = this.owned.prepareRequest(params.message);
     const { promise, cancel } = this.waitForWithCancel<RpcWaitResult<T>>(
       (msg) => {
@@ -2894,6 +2909,8 @@ export class DaemonClientCore {
 
     // The response deadline still applies while the transport waits for drain.
     void promise.catch(() => undefined);
+    const abort = () => cancel(params.signal!.reason);
+    params.signal?.addEventListener("abort", abort, { once: true });
     try {
       const sent = params.transmit
         ? params.transmit()
@@ -2906,6 +2923,7 @@ export class DaemonClientCore {
       cancel(err);
       throw err;
     } finally {
+      params.signal?.removeEventListener("abort", abort);
       await wire.finish();
     }
   }
@@ -2917,6 +2935,7 @@ export class DaemonClientCore {
     requestId: string;
     message: SessionInboundMessage;
     timeout?: number;
+    signal?: AbortSignal;
     responseType: TResponseType;
     options?: { skipQueue?: boolean };
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
@@ -2926,6 +2945,7 @@ export class DaemonClientCore {
       requestId: params.requestId,
       message: params.message,
       timeout: params.timeout,
+      signal: params.signal,
       options: params.options,
       ...(params.transmit ? { transmit: params.transmit } : {}),
       select: (msg) => {
@@ -2953,6 +2973,7 @@ export class DaemonClientCore {
     message: { type: SessionInboundMessage["type"] } & Record<string, unknown>;
     responseType: TResponseType;
     timeout?: number;
+    signal?: AbortSignal;
     selectPayload?: (payload: CorrelatedResponsePayload<TResponseType>) => TResult | null;
   }): Promise<TResult> {
     const resolvedRequestId = this.createRequestId(params.requestId);
@@ -2973,6 +2994,7 @@ export class DaemonClientCore {
       message,
       responseType: params.responseType,
       timeout: params.timeout,
+      signal: params.signal,
       options: { skipQueue: true },
       ...(params.selectPayload ? { selectPayload: params.selectPayload } : {}),
     });

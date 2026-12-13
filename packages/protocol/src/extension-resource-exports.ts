@@ -1,4 +1,6 @@
 export * from "./project-lifecycle-messages.js";
+export * from "./channel/lark/command-types.js";
+export * from "./channel/lark/command-messages.js";
 export * from "./persona-rpc.js";
 export * from "./channel/lark/user-identity.js";
 export {

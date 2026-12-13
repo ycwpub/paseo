@@ -3138,6 +3138,7 @@ export class VoiceAssistantWebSocketServer {
         agentParentTransfer: true,
         // COMPAT(larkChannel): added in v0.1.108, remove gate after 2027-01-13.
         larkChannel: true,
+        ...(this.larkChannelService?.supportsCommandTasks() ? { larkCommandTasks: true } : {}),
         ...(this.larkChannelService ? { lark_relay_queue_actions: true } : {}),
         // COMPAT(wecomChannel): 企业微信（aibot）渠道配置 RPC。
         wecomChannel: true,

@@ -59,6 +59,21 @@ export {
   LARK_RELAY_MUTATION_RPC_TIMEOUT_MS,
 } from "./daemon-resource-rpc-client.js";
 export { UsageRpcClient, type UsageRequestOptions } from "./usage-rpc-client.js";
+export {
+  LarkCommandRpcClient,
+  type LarkCommandRequestOptions,
+  type ListLarkCommandsOptions,
+  type ListLarkCommandExecutionsOptions,
+  type LarkCommandExecutionRequestOptions,
+} from "./lark-command-rpc-client.js";
+export type {
+  LarkCommandConfig,
+  LarkCommandConfigCreateInput,
+  LarkCommandConfigUpdateInput,
+  LarkCommandExecution,
+  LarkCommandExecutionStatus,
+  LarkCommandAttachment,
+} from "@getpaseo/protocol/channel/lark/command-types";
 export { ModelApiRpcClient, type ModelApiRequestOptions } from "./model-api-rpc-client.js";
 export {
   ExecutionProfileRpcClient,

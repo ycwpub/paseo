@@ -4095,6 +4095,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "plugin.notification",
   // COMPAT(miniappContacts): subscribe only when server_info.features.miniappContacts.
   "channel.miniapp.directory.changed",
+  // COMPAT(larkCommandTasks): observe only when server_info.features.larkCommandTasks.
+  "channel.lark.command.changed",
   "status.server_info",
   "status.daemon_config_changed",
   "status.plugin_catalog_changed",
@@ -5220,6 +5222,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(larkRelayQueueActions): added in v0.7.0, remove gate after 2027-06-02.
         lark_relay_queue_actions: z.boolean().optional(),
         larkVoiceSummaries: z.boolean().optional(),
+        // COMPAT(larkCommandTasks): added in v0.19.2; old hosts cannot parse command RPCs.
+        larkCommandTasks: z.boolean().optional(),
         // COMPAT(wecomChannel): 企业微信（aibot）渠道配置 RPC；旧 daemon 无法解析。
         wecomChannel: z.boolean().optional(),
         wecomBotApplication: z.boolean().optional(),

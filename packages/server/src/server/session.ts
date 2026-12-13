@@ -304,6 +304,10 @@ import {
   MiniappContactSession,
 } from "./channels/miniapp/miniapp-contact-session.js";
 import type { LarkChannelService } from "./channels/lark/lark-channel-service.js";
+import {
+  handleLarkCommandSessionRequest,
+  isLarkCommandSessionRequest,
+} from "./channels/lark/lark-command-session-handler.js";
 import { AssistantSession } from "./assistants/assistant-session.js";
 import type { AssistantStore } from "./assistants/assistant-store.js";
 import { buildAssistantInitialPrompt } from "./assistants/assistant-prompt.js";
@@ -4621,6 +4625,13 @@ export class Session {
   }
 
   private dispatchChannelMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    if (isLarkCommandSessionRequest(msg)) {
+      return handleLarkCommandSessionRequest(
+        msg,
+        this.larkChannelService?.commandTasks ?? null,
+        (message) => this.emit(message),
+      );
+    }
     if (isMiniappContactRequest(msg)) {
       return this.miniappContactSession?.handleRequest(msg);
     }
@@ -12005,6 +12016,7 @@ function statusEventCategory(
 function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubscription | null {
   switch (message.type) {
     case "channel.miniapp.directory.changed":
+    case "channel.lark.command.changed":
     case "project.update":
     case "providers_snapshot_update":
     case "agent_attention_required":

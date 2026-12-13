@@ -1,0 +1,233 @@
+import path from "node:path";
+import { stat } from "node:fs/promises";
+import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js";
+import type { AgentManager } from "../../agent/agent-manager.js";
+import { AgentNotFoundError } from "../../agent/agent-loading.js";
+import type { AgentStorage } from "../../agent/agent-storage.js";
+import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
+import type { ProjectRegistry, WorkspaceRegistry } from "../../workspace-registry.js";
+import type { LarkCommandConfigCreateInput } from "@getpaseo/protocol/channel/lark/command-types";
+import type { LarkCommandRunInput } from "./lark-command-runtime.js";
+import type { PreparedLarkSourceAttachments } from "./lark-source-attachments.js";
+import { withLarkImagePrompt } from "./lark-source-attachments.js";
+import { formatLarkAttachmentsHint } from "./lark-message-format.js";
+import { resolveManagedProjectStorageRoot } from "../../project/project-storage-paths.js";
+
+export interface LarkCommandNativeTarget {
+  provider: string;
+  model: string | null;
+  modeId: string | null;
+  thinkingOptionId: string | null;
+  cwd: string;
+  workspaceId: string | null;
+  projectId: string | null;
+  initialPrompt: string;
+  labels: Record<string, string>;
+}
+export interface LarkCommandNativeHost {
+  paseoHome: string;
+  getProject?: ProjectRegistry["get"];
+  getWorkspace?: WorkspaceRegistry["get"];
+  getProvider?: ProviderSnapshotManager["getProvider"];
+  getStoredAgent: AgentStorage["get"];
+  validateAgentConfiguration?: ProviderSnapshotManager["validateAgentConfiguration"];
+  resolve: (
+    config: LarkCommandConfigCreateInput,
+    prompt: string,
+    labels: Record<string, string>,
+  ) => LarkCommandNativeTarget | null;
+  createAgent: BoundCreateAgentCommand;
+  manager: Pick<AgentManager, "runAgent" | "getAgent">;
+  ensureLoaded: (agentId: string) => Promise<unknown>;
+  attachments: (input: LarkCommandRunInput) => Promise<PreparedLarkSourceAttachments>;
+}
+export function larkCommandNativeRunner(host: LarkCommandNativeHost) {
+  async function effectiveTarget(target: LarkCommandNativeTarget) {
+    if (target.modeId && target.thinkingOptionId) return target;
+    if (!host.getProvider) throw new Error("指令任务 Provider 默认配置不可用");
+    const provider = await host.getProvider({
+      provider: target.provider,
+      cwd: target.cwd,
+      wait: true,
+    });
+    if (!provider.enabled || provider.status !== "ready")
+      throw new Error("指令任务 Provider 默认配置不可用");
+    const model = provider.models?.find((candidate) => candidate.id === target.model);
+    return {
+      ...target,
+      modeId: target.modeId ?? provider.defaultModeId ?? null,
+      thinkingOptionId:
+        target.thinkingOptionId ??
+        model?.defaultThinkingOptionId ??
+        model?.thinkingOptions?.find((option) => option.isDefault)?.id ??
+        null,
+    };
+  }
+  async function workspaceMatches(workspaceId: string, target: LarkCommandNativeTarget) {
+    const workspace = await host.getWorkspace?.(workspaceId);
+    return (
+      !!workspace &&
+      !workspace.archivedAt &&
+      workspace.projectId === target.projectId &&
+      path.resolve(workspace.cwd) === path.resolve(target.cwd)
+    );
+  }
+  async function validate(config: LarkCommandConfigCreateInput) {
+    const target = host.resolve(config, "", {});
+    await validateTarget(config, target);
+  }
+  async function validateTarget(
+    config: LarkCommandConfigCreateInput,
+    target: LarkCommandNativeTarget | null,
+  ) {
+    if (
+      !target?.provider ||
+      !target.model ||
+      !config.target.projectId ||
+      target.projectId !== config.target.projectId
+    )
+      throw new Error("指令任务需要明确的 Project、Provider 和模型");
+    if (!host.getProject || !host.validateAgentConfiguration)
+      throw new Error("指令任务目标验证不可用");
+    const project = await host.getProject(target.projectId);
+    if (!project || project.archivedAt) throw new Error("指令任务 Project 不可用");
+    const root =
+      project.rootPath ?? resolveManagedProjectStorageRoot(host.paseoHome, target.projectId);
+    if (path.resolve(target.cwd) !== path.resolve(root))
+      throw new Error("指令任务 Project 目录不匹配");
+    if (!(await stat(target.cwd).catch(() => null))?.isDirectory())
+      throw new Error("指令任务 Project 目录不存在");
+    if (target.workspaceId && !(await workspaceMatches(target.workspaceId, target)))
+      throw new Error("指令任务工作区与 Project 不匹配或不可用");
+    const issues = await host.validateAgentConfiguration({
+      provider: target.provider,
+      cwd: target.cwd,
+      model: target.model,
+      ...(target.modeId ? { modeId: target.modeId } : {}),
+      ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+    });
+    if (issues.length) throw new Error(issues.map((issue) => issue.message).join("; "));
+  }
+  async function canReuse(agentId: string, target: LarkCommandNativeTarget) {
+    const agent = host.manager.getAgent(agentId);
+    if (!agent?.workspaceId) return false;
+    const info = agent.runtimeInfo;
+    const configured = [
+      [agent.provider, target.provider],
+      [agent.config.model, target.model],
+      [agent.config.modeId ?? agent.currentModeId ?? info?.modeId, target.modeId],
+      [agent.currentModeId ?? info?.modeId ?? agent.config.modeId, target.modeId],
+      [agent.config.thinkingOptionId ?? info?.thinkingOptionId, target.thinkingOptionId],
+      [path.resolve(agent.cwd), path.resolve(target.cwd)],
+    ];
+    const reported = [
+      [info?.provider, target.provider],
+      [info?.model, target.model],
+      [info?.modeId, target.modeId],
+      [info?.thinkingOptionId, target.thinkingOptionId],
+    ];
+    return (
+      // Only concrete effective targets constrain reuse; null runtime fields are unreported.
+      configured.every(([actual, expected]) => expected === null || actual === expected) &&
+      reported.every(
+        ([actual, expected]) => expected === null || actual == null || actual === expected,
+      ) &&
+      (!target.workspaceId || agent.workspaceId === target.workspaceId) &&
+      (await workspaceMatches(agent.workspaceId, target))
+    );
+  }
+  async function reusableAgentId(
+    agentId: string | null,
+    target: LarkCommandNativeTarget,
+    admission: LarkCommandRunInput["admission"],
+  ): Promise<string | null> {
+    if (!agentId) return null;
+    const record = await admission.wait(host.getStoredAgent(agentId));
+    if (record?.archivedAt) return null;
+    if (!host.manager.getAgent(agentId)) {
+      try {
+        await admission.wait(host.ensureLoaded(agentId));
+      } catch (error) {
+        admission.assertActive();
+        if (error instanceof AgentNotFoundError && error.message === `Agent not found: ${agentId}`)
+          return null;
+        // The native loader's archived error is untyped; verify it against current storage.
+        if (
+          error instanceof Error &&
+          error.message === `Agent is archived: ${agentId}` &&
+          (await admission.wait(host.getStoredAgent(agentId)))?.archivedAt
+        )
+          return null;
+        throw error;
+      }
+    }
+    return (await admission.wait(canReuse(agentId, target))) ? agentId : null;
+  }
+  return {
+    validate,
+    async run(input: LarkCommandRunInput) {
+      const { admission, execution, event } = input;
+      const config = execution.configurationSnapshot;
+      admission.assertActive();
+      await admission.wait(validate(config));
+      const source = await admission.wait(host.attachments(input));
+      const failures = source.statuses.filter((status) => status.status === "failed");
+      if (failures.length)
+        throw new Error(
+          `指令任务附件读取失败：${failures.map((status) => status.error || `${status.type}: ${status.key}`).join("; ")}`,
+        );
+      const prompt = [event.text, formatLarkAttachmentsHint(source.attachments)]
+        .filter(Boolean)
+        .join("\n\n");
+      const resolvedTarget = host.resolve(config, prompt, {
+        channel: "lark",
+        "lark.commandConfigId": config.id,
+        "lark.commandExecutionId": execution.id,
+        "lark.botId": config.botId,
+        "lark.chatId": event.chatId,
+      });
+      if (!resolvedTarget) throw new Error("指令任务 Agent 目标不可用");
+      const target = await admission.wait(effectiveTarget(resolvedTarget));
+      await admission.wait(validateTarget(config, target));
+      let agentId = await reusableAgentId(input.agentId, target, admission);
+      if (agentId) await input.onAgent(agentId);
+      else {
+        // Do not race creation: onAgent fences and cancels an Agent created after a pause/delete.
+        const { snapshot, initialPromptError } = await host.createAgent({
+          kind: "mcp",
+          provider: target.provider,
+          cwd: target.cwd,
+          workspaceId: target.workspaceId ?? undefined,
+          projectId: target.projectId ?? undefined,
+          title: `指令：${config.name}`,
+          labels: target.labels,
+          config: {
+            model: target.model!,
+            ...(target.modeId ? { modeId: target.modeId } : {}),
+            ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+            systemPrompt: ["只生成指令任务的回答，不要调用消息工具发送回复。", config.prompt]
+              .filter(Boolean)
+              .join("\n\n"),
+          },
+          background: false,
+          notifyOnFinish: false,
+          promptFailure: "throw",
+        });
+        agentId = snapshot.id;
+        await input.onAgent(agentId);
+        if (initialPromptError) throw new Error("指令任务 Agent 启动失败");
+      }
+      admission.assertActive();
+      const result = await admission.wait(
+        host.manager.runAgent(agentId, withLarkImagePrompt(target.initialPrompt, source.images), {
+          startupSignal: admission.signal,
+          uploadedImages: source.uploadedImages,
+          clientMessageId: `lark-command-${execution.id}`,
+        }),
+      );
+      admission.assertActive();
+      if (result.canceled) throw new Error("指令任务 Agent 已取消");
+      return { agentId, text: result.finalText || "指令已完成，本轮没有文字回答。" };
+    },
+  };
+}

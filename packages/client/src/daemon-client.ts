@@ -1,4 +1,14 @@
 export * from "./daemon-client-core.js";
+import type {
+  LarkCommandRequestOptions,
+  ListLarkCommandsOptions,
+  ListLarkCommandExecutionsOptions,
+  LarkCommandExecutionRequestOptions,
+} from "./lark-command-rpc-client.js";
+import type {
+  LarkCommandConfigCreateInput,
+  LarkCommandConfigUpdateInput,
+} from "@getpaseo/protocol/channel/lark/command-types";
 export { PersonaRpcClient, type PersonaRequestOptions } from "./persona-rpc-client.js";
 import { PersonaRpcClient, type PersonaRequestOptions } from "./persona-rpc-client.js";
 import type { PersonaModule, PersonaJson } from "@getpaseo/protocol/persona-rpc";
@@ -420,6 +430,35 @@ export class DaemonClient extends DaemonClientCore {
 
   listLarkVoiceSummaries(options?: ListLarkVoiceSummariesOptions) {
     return this.resourceRpc.listLarkVoiceSummaries(options);
+  }
+
+  listLarkCommands(options?: ListLarkCommandsOptions) {
+    return this.resourceRpc.listLarkCommands(options);
+  }
+  createLarkCommand(config: LarkCommandConfigCreateInput, options?: LarkCommandRequestOptions) {
+    return this.resourceRpc.createLarkCommand(config, options);
+  }
+  updateLarkCommand(
+    id: string,
+    config: LarkCommandConfigUpdateInput,
+    options?: LarkCommandRequestOptions,
+  ) {
+    return this.resourceRpc.updateLarkCommand(id, config, options);
+  }
+  deleteLarkCommand(id: string, options?: LarkCommandRequestOptions) {
+    return this.resourceRpc.deleteLarkCommand(id, options);
+  }
+  listLarkCommandExecutions(options?: ListLarkCommandExecutionsOptions) {
+    return this.resourceRpc.listLarkCommandExecutions(options);
+  }
+  pauseLarkCommandExecutions(executionIds: string[], options?: LarkCommandExecutionRequestOptions) {
+    return this.resourceRpc.pauseLarkCommandExecutions(executionIds, options);
+  }
+  deleteLarkCommandExecutions(
+    executionIds: string[],
+    options?: LarkCommandExecutionRequestOptions,
+  ) {
+    return this.resourceRpc.deleteLarkCommandExecutions(executionIds, options);
   }
 
   manageLarkUserIdentity(

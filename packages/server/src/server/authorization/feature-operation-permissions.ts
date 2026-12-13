@@ -5,6 +5,13 @@ type Requirement = DaemonPermission | readonly DaemonPermission[];
 
 /** Feature operations use the same permission for a request and its direct response. */
 export const FEATURE_INBOUND_PERMISSION = {
+  "channel.lark.command.list.request": "daemon.read",
+  "channel.lark.command.create.request": "daemon.manage",
+  "channel.lark.command.update.request": "daemon.manage",
+  "channel.lark.command.delete.request": "daemon.manage",
+  "channel.lark.command.execution.list.request": "daemon.read",
+  "channel.lark.command.execution.pause.request": "daemon.manage",
+  "channel.lark.command.execution.delete.request": "daemon.manage",
   "persona.query.request": "daemon.read",
   "persona.mutate.request": "daemon.manage",
   "cli_tools.list.request": "daemon.read",
@@ -186,6 +193,7 @@ export const FEATURE_OUTBOUND_PERMISSION = Object.fromEntries(
 ) as FeatureResponses;
 
 export const FEATURE_CHANGE_PERMISSION = {
+  "channel.lark.command.changed": "daemon.read",
   "assistant.changed": "daemon.read",
   "channel.lark.status_changed": "daemon.read",
   "channel.miniapp.directory.changed": "daemon.read",

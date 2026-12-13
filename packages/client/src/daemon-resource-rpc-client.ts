@@ -95,6 +95,17 @@ import type {
 import type { CloudKnowledgeScope } from "@getpaseo/protocol/knowledge/cloud-cache-rpc-schemas";
 import { LarkUserIdentityRpcClient } from "./lark-user-identity-rpc-client.js";
 import {
+  LarkCommandRpcClient,
+  type LarkCommandRequestOptions,
+  type ListLarkCommandsOptions,
+  type ListLarkCommandExecutionsOptions,
+  type LarkCommandExecutionRequestOptions,
+} from "./lark-command-rpc-client.js";
+import type {
+  LarkCommandConfigCreateInput,
+  LarkCommandConfigUpdateInput,
+} from "@getpaseo/protocol/channel/lark/command-types";
+import {
   LarkVoiceSummaryRpcClient,
   type ListLarkVoiceSummariesOptions,
   type LarkVoiceSummaryRequestOptions,
@@ -183,6 +194,35 @@ export class DaemonResourceRpcClient {
 
   listLarkVoiceSummaries(options?: ListLarkVoiceSummariesOptions) {
     return new LarkVoiceSummaryRpcClient(this.sendRequest).list(options);
+  }
+
+  listLarkCommands(options?: ListLarkCommandsOptions) {
+    return new LarkCommandRpcClient(this.sendRequest).list(options);
+  }
+  createLarkCommand(config: LarkCommandConfigCreateInput, options?: LarkCommandRequestOptions) {
+    return new LarkCommandRpcClient(this.sendRequest).create(config, options);
+  }
+  updateLarkCommand(
+    id: string,
+    config: LarkCommandConfigUpdateInput,
+    options?: LarkCommandRequestOptions,
+  ) {
+    return new LarkCommandRpcClient(this.sendRequest).update(id, config, options);
+  }
+  deleteLarkCommand(id: string, options?: LarkCommandRequestOptions) {
+    return new LarkCommandRpcClient(this.sendRequest).delete(id, options);
+  }
+  listLarkCommandExecutions(options?: ListLarkCommandExecutionsOptions) {
+    return new LarkCommandRpcClient(this.sendRequest).listExecutions(options);
+  }
+  pauseLarkCommandExecutions(executionIds: string[], options?: LarkCommandExecutionRequestOptions) {
+    return new LarkCommandRpcClient(this.sendRequest).pauseExecutions(executionIds, options);
+  }
+  deleteLarkCommandExecutions(
+    executionIds: string[],
+    options?: LarkCommandExecutionRequestOptions,
+  ) {
+    return new LarkCommandRpcClient(this.sendRequest).deleteExecutions(executionIds, options);
   }
 
   getLarkVoiceSummary(actionId: string, options?: LarkVoiceSummaryRequestOptions) {

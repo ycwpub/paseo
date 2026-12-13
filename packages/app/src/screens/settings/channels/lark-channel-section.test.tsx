@@ -29,6 +29,25 @@ import {
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
+vi.mock("./lark-command-section", () => ({
+  LarkCommandSection: ({ onCreate }: { onCreate: () => void }) => (
+    <button type="button" onClick={onCreate}>
+      新增指令任务
+    </button>
+  ),
+}));
+vi.mock("./lark-command-editor", () => ({
+  LarkCommandEditor: ({ onSaved }: { onSaved: () => void }) => (
+    <button type="button" onClick={onSaved}>
+      保存指令任务
+    </button>
+  ),
+  LarkCommandEditPage: () => <span>指令任务编辑页</span>,
+}));
+vi.mock("./lark-command-execution-list", () => ({
+  LarkCommandExecutionList: () => <span>指令任务执行页</span>,
+}));
+
 vi.mock("@/components/ui/checkbox", () => ({
   CheckboxRow: ({
     checked,
@@ -1339,6 +1358,24 @@ describe("LarkChannelSection", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "编辑替身模式" }));
     expect(await screen.findByText("正在编辑 工作替身")).toBeTruthy();
+  });
+
+  test("opens the command editor as a secondary page and returns on save or header back", () => {
+    channelState.current.status = makeStatus([makeBot()]);
+    const navigation = vi.fn();
+    render(<LarkChannelSection serverId="server-1" onDetailNavigationChange={navigation} />);
+    fireEvent.click(screen.getByRole("button", { name: "新增指令任务" }));
+    expect(screen.queryByTestId("host-page-channels")).toBeNull();
+    expect(navigation).toHaveBeenLastCalledWith({
+      title: "新增指令任务",
+      onBack: expect.any(Function),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "保存指令任务" }));
+    expect(screen.getByTestId("host-page-channels")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "新增指令任务" }));
+    act(() => navigation.mock.lastCall?.[0].onBack());
+    expect(screen.getByTestId("host-page-channels")).toBeTruthy();
+    expect(channelState.current.configure).not.toHaveBeenCalled();
   });
 
   test("opens personal login as a secondary page and returns through the header or completion", async () => {

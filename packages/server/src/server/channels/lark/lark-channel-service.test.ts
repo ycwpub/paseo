@@ -1103,6 +1103,7 @@ describe("LarkChannelService", () => {
 
   async function createHarness(
     options: {
+      commandHost?: Partial<import("./lark-channel-service.js").LarkChannelServiceHost>;
       withDirectory?: boolean;
       withPrivatePoller?: boolean;
       withUserMentionSource?: boolean;
@@ -1325,6 +1326,7 @@ describe("LarkChannelService", () => {
         agentDockOutputSubmit: options.outputSubmit,
         agentDockTurnSource: options.turnSource,
         agentDockSupportsMcp: () => options.supportsMcp === true,
+        ...options.commandHost,
       },
       ...(options.withVoice
         ? {
@@ -1821,6 +1823,448 @@ describe("LarkChannelService", () => {
       displayName: "Alice",
     } as NormalizedLarkMessageEvent;
   }
+
+  async function commandHarness(omitSettings = false) {
+    const validateCommandAgent = vi.fn(async () => []);
+    const getCommandProvider = vi.fn(async () => ({
+      enabled: true,
+      status: "ready",
+      defaultModeId: "default",
+      models: [{ id: "explicit-model", defaultThinkingOptionId: "high" }],
+    }));
+    const emitCommandConfigsChanged = vi.fn();
+    const h = await createHarness({
+      commandHost: {
+        getCommandProject: vi.fn(async () => ({ rootPath: paseoHome, archivedAt: null })) as never,
+        validateCommandAgent,
+        getCommandProvider: getCommandProvider as never,
+        emitCommandConfigsChanged,
+      },
+    });
+    const config = await h.service.commandTasks.create({
+      name: "Alert",
+      description: "Read alert",
+      command: "/C1",
+      enabled: true,
+      botId: h.botId,
+      prompt: "Read only",
+      target: {
+        kind: "workspace",
+        provider: "claude",
+        model: "explicit-model",
+        modeId: omitSettings ? null : "plan",
+        thinkingOptionId: omitSettings ? null : "high",
+        cwd: paseoHome,
+        workspaceId: null,
+        projectId: "project",
+      },
+    });
+    return { ...h, config, validateCommandAgent, getCommandProvider, emitCommandConfigsChanged };
+  }
+
+  test("command execution resolves omitted settings through the native provider host", async () => {
+    const h = await commandHarness(true);
+    h.agentManager.runAgent = vi.fn(async () => ({
+      finalText: "answer",
+      canceled: false,
+    })) as never;
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      text: "@Paseo /C1 investigate",
+    });
+    expect(h.getCommandProvider).toHaveBeenCalledWith({
+      provider: "claude",
+      cwd: paseoHome,
+      wait: true,
+    });
+    expect(h.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: expect.objectContaining({
+          model: "explicit-model",
+          modeId: "default",
+          thinkingOptionId: "high",
+        }),
+      }),
+    );
+    expect(h.service.commandTasks.store.listExecutions()[0]?.status).toBe("completed");
+  });
+
+  test("command tasks dispatch native explicit targets exclusively and preserve the original topic", async () => {
+    const h = await commandHarness();
+    h.agentManager.runAgent = vi.fn(async () => ({
+      finalText: "command answer",
+      canceled: false,
+    })) as never;
+    const manual = vi.spyOn(
+      asInternals<{
+        cancelSubstituteRepliesForManualMessage: (...args: unknown[]) => Promise<boolean>;
+      }>(h.service),
+      "cancelSubstituteRepliesForManualMessage",
+    );
+    const processors = vi.spyOn(
+      asInternals<{ enqueueGroupMessageProcessorEvents: (...args: unknown[]) => Promise<boolean> }>(
+        h.service,
+      ),
+      "enqueueGroupMessageProcessorEvents",
+    );
+    const event = { ...transportIncoming(), text: "@Paseo /C1 investigate" };
+    await h.service.handleIncomingEvent(h.botId, event);
+    await h.service.handleIncomingEvent(h.botId, event);
+    expect(manual).not.toHaveBeenCalled();
+    expect(processors).not.toHaveBeenCalled();
+    expect(h.createAgent).toHaveBeenCalledOnce();
+    expect(h.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: "project",
+        cwd: paseoHome,
+        config: expect.objectContaining({
+          model: "explicit-model",
+          modeId: "plan",
+          thinkingOptionId: "high",
+          systemPrompt: expect.stringContaining("Read only"),
+        }),
+        labels: expect.objectContaining({ "lark.commandConfigId": h.config.id }),
+      }),
+    );
+    expect(h.agentManager.runAgent).toHaveBeenCalledWith(
+      "agent-created",
+      expect.stringContaining("investigate"),
+      expect.anything(),
+    );
+    expect(h.agentManager.runAgent).not.toHaveBeenCalledWith(
+      "agent-created",
+      expect.stringContaining("/C1"),
+      expect.anything(),
+    );
+    expect(h.adapter.replyInThread).toHaveBeenCalledWith(
+      expect.anything(),
+      event.messageId,
+      expect.stringContaining("command answer"),
+    );
+    expect(h.store.findConversationByThread(h.botId, event.chatId, event.threadId!)).toBeNull();
+    expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+      status: "completed",
+      request: "investigate",
+      rootId: event.rootMessageId,
+      agentId: "agent-created",
+    });
+    expect(h.validateCommandAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "claude",
+        model: "explicit-model",
+        modeId: "plan",
+        thinkingOptionId: "high",
+      }),
+    );
+    expect(h.emitCommandConfigsChanged).toHaveBeenCalledWith([h.config]);
+  });
+
+  test("command help lists disabled entries and empty commands do not create agents or executions", async () => {
+    const h = await commandHarness();
+    await h.service.commandTasks.update(h.config.id, { enabled: false });
+    await h.service.handleIncomingEvent(h.botId, { ...transportIncoming(), text: "@Paseo /help" });
+    expect(h.adapter.replyInThread).toHaveBeenCalledWith(
+      expect.anything(),
+      "om-source",
+      expect.stringContaining("/c1"),
+    );
+    await h.service.commandTasks.update(h.config.id, { enabled: true });
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      messageId: "empty",
+      eventId: "empty",
+      text: "@Paseo /c1",
+    });
+    expect(h.createAgent).not.toHaveBeenCalled();
+    expect(h.service.commandTasks.store.listExecutions()).toEqual([]);
+    expect(h.adapter.replyInThread).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "empty",
+      expect.stringContaining("请求"),
+    );
+  });
+
+  test("command provider failures remain consumed with durable error and no default agent", async () => {
+    const h = await commandHarness();
+    h.agentManager.runAgent = vi.fn(async () => {
+      throw new Error("native failed");
+    });
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      text: "@Paseo /c1 investigate",
+    });
+    expect(h.createAgent).toHaveBeenCalledOnce();
+    expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+      status: "failed",
+      error: "native failed",
+    });
+  });
+
+  test("command delivery records the actual transport error and retains the native result", async () => {
+    const h = await commandHarness();
+    h.agentManager.runAgent = vi.fn(async () => ({
+      finalText: "native answer",
+      canceled: false,
+    })) as never;
+    vi.mocked(h.adapter.replyInThread).mockRejectedValueOnce(
+      new Error("99991679: missing im:message permission"),
+    );
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      text: "@Paseo /c1 investigate",
+    });
+    expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+      status: "failed",
+      error: "99991679: missing im:message permission",
+      result: "native answer",
+      agentId: "agent-created",
+    });
+    expect(h.adapter.replyInThread).toHaveBeenCalledTimes(2);
+    expect(h.adapter.replyInThread).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "om-source",
+      expect.stringContaining("99991679: missing im:message permission"),
+    );
+    expect(h.agentManager.runAgent).toHaveBeenCalledOnce();
+    expect(h.createAgent).toHaveBeenCalledOnce();
+  });
+
+  test("default thread replies still absorb transport failures and publish the actual error", async () => {
+    const h = await createHarness();
+    const error = new Error("default transport failed");
+    vi.mocked(h.adapter.replyInThread).mockRejectedValueOnce(error);
+    const sender = asInternals<{
+      sendThreadTextSafe: (
+        botId: string,
+        config: StoredLarkChannelConfig,
+        messageId: string,
+        text: string,
+      ) => Promise<unknown>;
+    }>(h.service);
+    const log = vi.spyOn(h.logger, "error");
+    await expect(
+      sender.sendThreadTextSafe(h.botId, h.store.getBot(h.botId)!.config, "om-source", "answer"),
+    ).resolves.toBeNull();
+    expect(log).toHaveBeenCalledWith(
+      { err: error, messageId: "om-source" },
+      "Failed to send Lark thread message",
+    );
+  });
+
+  test.each(["unknown", "disabled", "prefix", "not-mentioned"])(
+    "command %s retains the unchanged fallback pipeline",
+    async (kind) => {
+      const h = await commandHarness();
+      if (kind === "disabled") await h.service.commandTasks.update(h.config.id, { enabled: false });
+      const manual = vi.spyOn(
+        asInternals<{
+          cancelSubstituteRepliesForManualMessage: (...args: unknown[]) => Promise<boolean>;
+        }>(h.service),
+        "cancelSubstituteRepliesForManualMessage",
+      );
+      let text = "@Paseo /c1 request";
+      if (kind === "unknown") text = "@Paseo /unknown request";
+      if (kind === "prefix") text = "@Paseo /c10 request";
+      const event = {
+        ...transportIncoming(),
+        text,
+        ...(kind === "not-mentioned" ? { mentions: [] } : {}),
+      };
+      await h.service.handleIncomingEvent(h.botId, event);
+      expect(manual).toHaveBeenCalled();
+      expect(h.service.commandTasks.store.listExecutions()).toEqual([]);
+      expect(event.text).toContain("request");
+      if (kind === "not-mentioned") expect(h.createAgent).not.toHaveBeenCalled();
+      else
+        expect(h.createAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            cwd: "/repo",
+            config: expect.not.objectContaining({ model: "explicit-model" }),
+          }),
+        );
+    },
+  );
+
+  test.each(["unpaired", "stale", "self"])(
+    "command %s cannot bypass existing admission guards",
+    async (kind) => {
+      const h = await commandHarness();
+      const event = { ...transportIncoming(), text: "@Paseo /c1 request" };
+      if (kind === "unpaired") {
+        event.openId = "unknown-human";
+        event.chatId = "unknown-chat";
+      }
+      if (kind === "stale") {
+        event.createTime = Date.now() - 60_000;
+        asInternals<{ reconnectEventCutoff: number }>(h.service).reconnectEventCutoff = Date.now();
+      }
+      if (kind === "self") {
+        event.senderType = "app";
+        event.senderAppId = "cli_test";
+        event.openId = "ou_bot";
+      }
+      await h.service.handleIncomingEvent(h.botId, event);
+      expect(h.createAgent).not.toHaveBeenCalled();
+      expect(h.service.commandTasks.store.listExecutions()).toEqual([]);
+      if (kind === "unpaired")
+        expect(h.store.getStatus().pendingPairings).toEqual(
+          expect.arrayContaining([expect.objectContaining({ openId: "unknown-human" })]),
+        );
+      else expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    },
+  );
+
+  test("command attachment-only requests preserve source resources without an empty hint", async () => {
+    const h = await commandHarness();
+    h.adapter.downloadResource = vi.fn(async () => Readable.from([Buffer.from("alert body")]));
+    h.agentManager.runAgent = vi.fn(async () => ({
+      finalText: "file answer",
+      canceled: false,
+    })) as never;
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      text: "@Paseo /c1",
+      resources: [{ type: "file", key: "file-key", name: "alert.txt" }],
+    });
+    expect(h.adapter.downloadResource).toHaveBeenCalledWith(
+      expect.anything(),
+      "om-source",
+      "file-key",
+      "file",
+    );
+    expect(h.agentManager.runAgent).toHaveBeenCalledWith(
+      "agent-created",
+      expect.stringContaining("<attachments"),
+      expect.anything(),
+    );
+    expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+      status: "completed",
+      request: "",
+      attachments: [{ type: "file", fileKey: "file-key", name: "alert.txt" }],
+    });
+  });
+
+  test.each([false, true])(
+    "command resource failures persist the real error without partial Agent work (partial=%s)",
+    async (partial) => {
+      const h = await commandHarness();
+      h.adapter.downloadResource = vi.fn(async (_config, _message, key) => {
+        if (key === "bad")
+          throw { response: { data: { code: 99991679, msg: "attachment permission denied" } } };
+        return Readable.from([Buffer.from("good body")]);
+      });
+      const resources: NonNullable<NormalizedLarkMessageEvent["resources"]> = [
+        { type: "file", key: "bad", name: "bad.txt" },
+      ];
+      if (partial) resources.unshift({ type: "file", key: "good", name: "good.txt" });
+      await h.service.handleIncomingEvent(h.botId, {
+        ...transportIncoming(),
+        text: partial ? "@Paseo /c1 inspect both" : "@Paseo /c1",
+        resources,
+      });
+      expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("99991679"),
+        agentId: null,
+        attachments: expect.arrayContaining([{ type: "file", fileKey: "bad", name: "bad.txt" }]),
+      });
+      expect(h.createAgent).not.toHaveBeenCalled();
+      expect(h.agentManager.runAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  test("command config deletion cancels native delivery without default fallback", async () => {
+    const h = await commandHarness();
+    let resolve!: (result: { finalText: string; canceled: boolean }) => void;
+    const gate = new Promise<{ finalText: string; canceled: boolean }>((done) => {
+      resolve = done;
+    });
+    h.agentManager.runAgent = vi.fn(async () => gate) as never;
+    const incoming = h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      text: "@Paseo /c1 request",
+    });
+    await vi.waitFor(() => expect(h.agentManager.runAgent).toHaveBeenCalledOnce());
+    await h.service.commandTasks.delete(h.config.id);
+    resolve({ finalText: "late answer", canceled: false });
+    await incoming;
+    expect(h.agentManager.cancelAgentRun).toHaveBeenCalledWith("agent-created");
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    expect(h.createAgent).toHaveBeenCalledOnce();
+    expect(h.service.commandTasks.store.listExecutions()[0]?.status).toBe("cancelled");
+    expect(h.emitCommandConfigsChanged).toHaveBeenLastCalledWith([]);
+  });
+
+  test("command CRUD rejects nonexistent bots and publishes no invalid config", async () => {
+    const h = await commandHarness();
+    await expect(
+      h.service.commandTasks.create({ ...h.config, botId: "missing", command: "c2" }),
+    ).rejects.toThrow();
+    await expect(
+      h.service.commandTasks.update(h.config.id, { target: { ...h.config.target, model: null } }),
+    ).rejects.toThrow();
+    expect(h.service.commandTasks.store.list()).toEqual([h.config]);
+    expect(h.emitCommandConfigsChanged).toHaveBeenCalledOnce();
+    expect(h.service.supportsCommandTasks()).toBe(true);
+    expect((await createHarness()).service.supportsCommandTasks()).toBe(false);
+  });
+
+  test("command replies retain the configured sender mention for help and task results", async () => {
+    const h = await commandHarness();
+    await h.store.configure({ botId: h.botId, replyMentionSender: true });
+    await h.service.handleIncomingEvent(h.botId, { ...transportIncoming(), text: "@Paseo /help" });
+    expect(h.adapter.replyInThread).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "om-source",
+      expect.stringContaining('user_id="ou_1"'),
+    );
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      messageId: "task",
+      eventId: "task",
+      text: "@Paseo /c1 request",
+    });
+    expect(h.adapter.replyInThread).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "task",
+      expect.stringContaining('user_id="ou_1"'),
+    );
+    await h.store.configure({ botId: h.botId, replyMentionSender: false });
+    await h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      messageId: "quiet-help",
+      eventId: "quiet-help",
+      text: "@Paseo /help",
+    });
+    expect(h.adapter.replyInThread).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "quiet-help",
+      expect.not.stringContaining("<at"),
+    );
+  });
+
+  test("command credentials changed during a native run block all later output", async () => {
+    const h = await commandHarness();
+    let resolve!: (result: { finalText: string; canceled: boolean }) => void;
+    const gate = new Promise<{ finalText: string; canceled: boolean }>((done) => {
+      resolve = done;
+    });
+    h.agentManager.runAgent = vi.fn(async () => gate) as never;
+    const incoming = h.service.handleIncomingEvent(h.botId, {
+      ...transportIncoming(),
+      text: "@Paseo /c1 request",
+    });
+    await vi.waitFor(() => expect(h.agentManager.runAgent).toHaveBeenCalledOnce());
+    await h.store.configure({ botId: h.botId, appSecret: "replacement" });
+    resolve({ finalText: "old credential answer", canceled: false });
+    await incoming;
+    expect(h.adapter.replyInThread).not.toHaveBeenCalled();
+    expect(h.createAgent).toHaveBeenCalledOnce();
+    expect(h.service.commandTasks.store.listExecutions()[0]).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("配置已变更"),
+    });
+  });
 
   test.each([232011, 99991679])(
     "classifies bot discovery API error %s without leaking credentials",

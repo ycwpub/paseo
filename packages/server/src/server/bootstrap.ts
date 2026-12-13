@@ -3190,6 +3190,15 @@ async function assemblePaseoDaemon({
       agentDockSupportsMcp: (provider) =>
         providerSnapshotManager.getAgentManagerProviderState().clients[provider]?.capabilities
           .supportsMcpServers === true,
+      getCommandProject: (projectId) => projectRegistry.get(projectId),
+      getCommandWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
+      validateCommandAgent: (input) => providerSnapshotManager.validateAgentConfiguration(input),
+      getCommandProvider: (input) => providerSnapshotManager.getProvider(input),
+      emitCommandConfigsChanged: (configs) => {
+        wsServer?.broadcast(
+          wrapSessionMessage({ type: "channel.lark.command.changed", payload: { configs } }),
+        );
+      },
       emitVoiceSummaryChanged: (job) => {
         wsServer?.broadcast(
           wrapSessionMessage({

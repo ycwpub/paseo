@@ -111,6 +111,7 @@ export const encodeContactSearchRequest = (
   session: string,
   sequence: number,
   token: string,
+  entityType: 1 | 2 = 1,
 ): Buffer =>
   encodeObject("usearch.UniversalSearchRequest", {
     header: {
@@ -118,7 +119,7 @@ export const encodeContactSearchRequest = (
       session_seq_id: sequence,
       query,
       pagination_token: token,
-      search_context: { entity_items: [{ type: 1 }] },
+      search_context: { entity_items: [{ type: entityType }] },
       locale: "zh_CN",
       page_size: 50,
     },
@@ -149,6 +150,19 @@ export const decodeContactSearchResponse = (payload: Buffer) => {
       !response.partial_failure_entities?.length,
     hasMore: response.header?.has_more === true,
     token: response.header?.pagination_token ?? "",
+    groups: (response.results ?? [])
+      .filter((group) => group.type === 2 && /^\d+$/u.test(group.id ?? ""))
+      .map((group) => ({
+        id: group.id!,
+        name: (group.title_highlighted ?? "")
+          .replace(/<[^>]*>/gu, "")
+          .replace(/\p{Cc}/gu, "")
+          .trim(),
+        type: "group" as const,
+        // The search response does not expose membership counts.
+        memberCount: 0,
+        nameResolved: Boolean(group.title_highlighted),
+      })),
     users: (response.results ?? [])
       .filter((user) => user.type === 1 && /^\d+$/u.test(user.id ?? ""))
       .map((user) => {

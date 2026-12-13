@@ -2,7 +2,10 @@ import { crc32 } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { WebSocket } from "ws";
 import type { LarkAvatarCredentials } from "../types.js";
-import type { LarkUserChatProgress } from "@getpaseo/protocol/channel/lark/user-identity";
+import type {
+  LarkUserChat,
+  LarkUserChatProgress,
+} from "@getpaseo/protocol/channel/lark/user-identity";
 import { CookieJar } from "./auth.js";
 import { generateAccessKey, generateLongRequestId, generateRequestId } from "./ids.js";
 import {
@@ -152,6 +155,7 @@ export interface LarkProtocolClientLike {
   lookup?(chatIds: string[], userIds: string[], signal?: AbortSignal): Promise<LarkProtocolLookup>;
   resolveUsers?(userIds: string[]): Promise<LarkChatterInfo[]>;
   searchUsers?(query: string): Promise<LarkContactInfo[]>;
+  searchGroups?(query: string): Promise<LarkUserChat[]>;
   messagesByIds?(messageIds: string[]): Promise<LarkIncomingMessage[]>;
   listChats?(
     range?: LarkChatRange,
@@ -524,31 +528,80 @@ export class LarkProtocolClient implements LarkProtocolClientLike {
 
   /** Read-only contact search; independent of private message history and chat directories. */
   async searchUsers(query: string): Promise<LarkContactInfo[]> {
+    return (await this.searchDirectory(query, 1)).users;
+  }
+
+  /** Group names use the search index; numeric IDs read only the specified chat. */
+  async searchGroups(query: string): Promise<LarkUserChat[]> {
     const trimmed = query.trim();
     if (!trimmed || trimmed.length > 256)
-      throw new LarkProtocolError("LARK_CONTACT_QUERY", "请输入有效的联系人姓名或邮箱。");
-    const session = randomUUID();
-    const signal = AbortSignal.timeout(15_000);
-    const users = new Map<string, LarkContactInfo>();
-    const tokens = new Set<string>();
-    let token = "";
-    for (let page = 1; page <= 10; page++) {
+      throw new LarkProtocolError("LARK_GROUP_QUERY", "请输入有效的群名称或群聊 ID。");
+    if (!/^\d+$/u.test(trimmed)) return (await this.searchDirectory(query, 2)).groups;
+    return this.withDirectoryDeadline(async (signal) => {
       const payload = await this.gatewayRequest(
-        11021,
-        encodeContactSearchRequest(trimmed, session, page, token),
+        CMD_PULL_CHATS,
+        encodePullChatsRequest([trimmed]),
         undefined,
         signal,
       );
-      const response = decodeContactSearchResponse(payload);
-      if (!response.valid) throw new LarkProtocolError("LARK_CONTACT_SEARCH", "联系人搜索失败。");
-      for (const user of response.users) users.set(user.id, user);
-      if (!response.hasMore) return [...users.values()];
-      if (!response.token || tokens.has(response.token))
-        throw new LarkProtocolError("LARK_CONTACT_PAGINATION", "联系人搜索分页失败。");
-      tokens.add(response.token);
-      token = response.token;
+      if (!payload.length)
+        throw new LarkProtocolError("LARK_GROUP_LOOKUP", "群聊 ID 查询未返回有效数据。");
+      return decodeChatsResponse(payload)
+        .filter((chat) => chat.id === trimmed && (chat.type === 2 || chat.type === 3))
+        .map((chat) => ({
+          id: chat.id,
+          name: chat.name || chat.id,
+          type: "group",
+          memberCount: chat.memberCount || chat.userCount,
+          nameResolved: Boolean(chat.name),
+        }));
+    });
+  }
+
+  private async withDirectoryDeadline<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const signal = AbortSignal.timeout(15_000);
+    try {
+      return await read(signal);
+    } catch (error) {
+      if (signal.aborted)
+        throw new LarkProtocolError("LARK_DIRECTORY_TIMEOUT", "群聊或用户搜索超时，请重试。");
+      throw error;
     }
-    throw new LarkProtocolError("LARK_CONTACT_LIMIT", "请缩小联系人搜索范围。");
+  }
+
+  private async searchDirectory(query: string, entityType: 1 | 2) {
+    const trimmed = query.trim();
+    if (!trimmed || trimmed.length > 256)
+      throw new LarkProtocolError(
+        entityType === 1 ? "LARK_CONTACT_QUERY" : "LARK_GROUP_QUERY",
+        "请输入有效的搜索内容。",
+      );
+    const session = randomUUID();
+    const users = new Map<string, LarkContactInfo>();
+    const groups = new Map<string, LarkUserChat>();
+    const tokens = new Set<string>();
+    let token = "";
+    const prefix = entityType === 1 ? "LARK_CONTACT" : "LARK_GROUP";
+    return this.withDirectoryDeadline(async (signal) => {
+      for (let page = 1; page <= 10; page++) {
+        const payload = await this.gatewayRequest(
+          11021,
+          encodeContactSearchRequest(trimmed, session, page, token, entityType),
+          undefined,
+          signal,
+        );
+        const response = decodeContactSearchResponse(payload);
+        if (!response.valid) throw new LarkProtocolError(`${prefix}_SEARCH`, "搜索失败。");
+        for (const user of response.users) users.set(user.id, user);
+        for (const group of response.groups) groups.set(group.id, group);
+        if (!response.hasMore) return { users: [...users.values()], groups: [...groups.values()] };
+        if (!response.token || tokens.has(response.token))
+          throw new LarkProtocolError(`${prefix}_PAGINATION`, "搜索分页失败。");
+        tokens.add(response.token);
+        token = response.token;
+      }
+      throw new LarkProtocolError(`${prefix}_LIMIT`, "请缩小搜索范围。");
+    });
   }
 
   async lookup(

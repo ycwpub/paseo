@@ -101,3 +101,20 @@ it("bounds stalled directory reads to fifteen minutes", async () => {
     vi.useRealTimers();
   }
 });
+it("bounds direct group and contact searches to twenty seconds", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new LarkUserIdentityRpcClient(delayedRequest(30_000));
+    const pending = expect(
+      client.manage({ op: "chats", accountId: "account", query: "袁" }),
+    ).rejects.toThrow("Request timed out");
+    const contacts = expect(
+      client.manage({ op: "user_search", accountId: "account", queries: ["梁蕊"] }),
+    ).rejects.toThrow("Request timed out");
+    await vi.advanceTimersByTimeAsync(20_000);
+    await Promise.all([pending, contacts]);
+  } finally {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});

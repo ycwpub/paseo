@@ -168,6 +168,7 @@ export const LarkUserIdentityActionSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("chats"),
     accountId: z.string(),
+    query: z.string().optional(),
     ...LarkUserChatRangeSchema.shape,
     background: z.boolean().optional(),
     queryId: z.string().optional(),

@@ -8236,6 +8236,75 @@ describe("agent.queue RPCs and live updates in Session", () => {
     }
   });
 
+  test("responds to queue reordering and synchronizes the order before a pending provider returns", async () => {
+    const inFlight = deferred<"turn_started">();
+    const dispatch = vi.fn(() => inFlight.promise);
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      isRunning: () => true,
+      dispatch,
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      agentManager: {
+        getAgent: (id: string) =>
+          id === "agent-1" ? ({ id, status: "running", config: {} } as never) : undefined,
+      },
+      agentStorage: { get: async (id: string) => (id === "agent-1" ? ({ id } as never) : null) },
+    });
+    try {
+      await agentMessages.enqueue({
+        recipientId: "agent-1",
+        messageId: "dispatching",
+        text: "Active command",
+        activeTurnBehavior: "interrupt",
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      for (const messageId of ["first", "second"])
+        await agentMessages.enqueue({ recipientId: "agent-1", messageId, text: messageId });
+      await session.handleMessage({
+        type: "agent.queue.sync.request",
+        requestId: "subscribe-pending-order",
+        args: { agentId: "agent-1" },
+        subscribe: {},
+      });
+      messages.length = 0;
+      const handled = session.handleMessage({
+        type: "agent.queue.reorder.request",
+        requestId: "pending-provider-order",
+        agentId: "agent-1",
+        orderedMessageIds: ["second", "first"],
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(findByType(messages, "agent.queue.reorder.response")?.payload).toEqual({
+        requestId: "pending-provider-order",
+        agentId: "agent-1",
+        reordered: true,
+        error: null,
+      });
+      await handled;
+      const emittedTypes = messages.map((message) => message.type);
+      expect(emittedTypes).toContain("agent.queue.update");
+      expect(emittedTypes.indexOf("agent.queue.update")).toBeLessThan(
+        emittedTypes.indexOf("agent.queue.reorder.response"),
+      );
+      expect(
+        (await agentMessages.list("agent-1")).items.map((item) => [item.id, item.state]),
+      ).toEqual([
+        ["dispatching", "dispatching"],
+        ["second", "queued"],
+        ["first", "queued"],
+      ]);
+    } finally {
+      inFlight.resolve("turn_started");
+      await session.cleanup();
+      await agentMessages.close();
+    }
+  });
+
   test("promotes queued messages and distinguishes not_found and already_dispatching", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-promote-"));
     const inFlight = deferred<"turn_started">();

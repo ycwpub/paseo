@@ -12,6 +12,135 @@ import {
 } from "./index.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
 
+test("reordering waiting messages responds while a provider dispatch is pending", async () => {
+  const recipient = createRecipient();
+  const provider = recipient.holdProviderAnswer();
+  onTestFinished(async () => {
+    await provider.accept();
+    await recipient.delivery.close();
+  });
+  recipient.send("steer", "dispatching");
+  await recipient.settle();
+  expect(recipient.received).toEqual(["dispatching"]);
+  recipient.send("queue", "first");
+  recipient.send("queue", "second");
+  await recipient.tick();
+
+  let result: string | undefined;
+  const reordered = recipient.delivery.reorder("recipient", ["second", "first"]).then((status) => {
+    result = status;
+    return status;
+  });
+  await recipient.settle();
+  expect(result).toBe("reordered");
+  await expect(reordered).resolves.toBe("reordered");
+  expect(
+    (await recipient.delivery.list("recipient")).items.map((item) => [item.id, item.state]),
+  ).toEqual([
+    ["dispatching", "dispatching"],
+    ["second", "queued"],
+    ["first", "queued"],
+  ]);
+  expect(recipient.received).toEqual(["dispatching"]);
+
+  await provider.accept();
+  await recipient.endTurn();
+  expect(recipient.received).toEqual(["dispatching", "second", "first"]);
+});
+
+test("reordering serializes with dispatch preparation without waiting for the provider", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const markDispatching = store.markDispatching.bind(store);
+  let finishPreparation!: () => void;
+  const preparing = new Promise<void>((resolve) => {
+    finishPreparation = resolve;
+  });
+  const startedPreparing = vi.fn();
+  store.markDispatching = async (...args) => {
+    startedPreparing();
+    await preparing;
+    return markDispatching(...args);
+  };
+  const recipient = createRecipient({ running: false, store });
+  const provider = recipient.holdProviderAnswer();
+  onTestFinished(async () => {
+    finishPreparation();
+    await provider.accept();
+    await recipient.delivery.close();
+  });
+  await recipient.delivery.enqueue({ recipientId: "recipient", messageId: "first", text: "first" });
+  await recipient.settle();
+  expect(startedPreparing).toHaveBeenCalledTimes(1);
+  await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "second",
+    text: "second",
+  });
+
+  let result: string | undefined;
+  const reordered = recipient.delivery.reorder("recipient", ["second", "first"]).then((status) => {
+    result = status;
+    return status;
+  });
+  await recipient.settle();
+  expect(result).toBeUndefined();
+  finishPreparation();
+  await recipient.settle();
+  expect(recipient.received).toEqual(["first"]);
+  expect(result).toBe("queue_changed");
+  await expect(reordered).resolves.toBe("queue_changed");
+  expect(
+    (await recipient.delivery.list("recipient")).items.map((item) => [item.id, item.state]),
+  ).toEqual([
+    ["first", "dispatching"],
+    ["second", "queued"],
+  ]);
+});
+
+test("a reorder refreshes reserved queue steps after a pending out-of-band command", async () => {
+  const clock = createClock();
+  let finishCommand!: (accepted: boolean) => void;
+  const command = new Promise<boolean>((resolve) => {
+    finishCommand = resolve;
+  });
+  const offered: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => true,
+    dispatch: async () => "turn_started",
+    tryRunOutOfBand: async (request, accepted) => {
+      const [id] = request.messageIds;
+      offered.push(id!);
+      if (id !== "command") return false;
+      const result = await command;
+      if (result) accepted();
+      return result;
+    },
+  });
+  onTestFinished(async () => {
+    finishCommand(true);
+    await delivery.close();
+  });
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+  await delivery.enqueue({ recipientId: "recipient", messageId: "command", text: "/status" });
+  await settle();
+  expect(offered).toEqual(["command"]);
+  await delivery.enqueue({ recipientId: "recipient", messageId: "first", text: "1+1" });
+  await delivery.enqueue({ recipientId: "recipient", messageId: "second", text: "1+2" });
+  await settle();
+  expect(await delivery.reorder("recipient", ["second", "first"])).toBe("reordered");
+  finishCommand(true);
+  await settle();
+  clock.advance(2000);
+  await settle();
+  expect(offered).toEqual(["command", "second", "first"]);
+  expect((await delivery.list("recipient")).items.map((item) => item.id)).toEqual([
+    "second",
+    "first",
+  ]);
+});
+
 test("reordering changes provider delivery order without releasing a held queue", async () => {
   const recipient = createRecipient();
   recipient.send("queue", "first");

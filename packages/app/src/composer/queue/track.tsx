@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactElement, type ReactNode, type Ref } from "react";
+import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -19,8 +19,11 @@ import {
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
-import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
-import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
+import {
+  DraggableList,
+  DraggableListHandle,
+  type DraggableRenderItemInfo,
+} from "@/components/draggable-list";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -43,6 +46,7 @@ const ThemedBot = withUnistyles(Bot);
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronUp = withUnistyles(ChevronUp);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
+const ThemedGripVertical = withUnistyles(GripVertical);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedPause = withUnistyles(Pause);
 const ThemedPencil = withUnistyles(Pencil);
@@ -52,6 +56,7 @@ const ThemedX = withUnistyles(X);
 const QUEUE_MAX_HEIGHT = 240;
 /** Keep ~2 rows readable on phones without crowding the conversation or composer. */
 const QUEUE_MAX_HEIGHT_COMPACT = 140;
+const DISABLED_ACCESSIBILITY_STATE = { disabled: true };
 
 interface ComposerQueueTrackProps {
   serverId: string;
@@ -158,11 +163,9 @@ export function ComposerQueueTrack({
     [handleReorder, movableIds, reorderDisabled, view.rows],
   );
   const renderQueueRow = useCallback(
-    ({ item: row, drag, dragHandleProps }: DraggableRenderItemInfo<QueueRowView>) => (
+    ({ item: row }: DraggableRenderItemInfo<QueueRowView>) => (
       <QueueRow
         row={row}
-        drag={drag}
-        dragHandleProps={dragHandleProps}
         reorderDisabled={reorderDisabled || !movableIds.includes(row.id)}
         canMoveUp={!reorderDisabled && movableIds.indexOf(row.id) > 0}
         canMoveDown={
@@ -248,8 +251,6 @@ function QueueRow({
   onEdit,
   onCancel,
   onSendNow,
-  drag,
-  dragHandleProps,
   reorderDisabled,
   canMoveUp,
   canMoveDown,
@@ -259,8 +260,6 @@ function QueueRow({
   onEdit: (messageId: string) => void;
   onCancel: (messageId: string) => void;
   onSendNow: (messageId: string) => void;
-  drag: () => void;
-  dragHandleProps?: DraggableListDragHandleProps;
   reorderDisabled: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
@@ -277,18 +276,24 @@ function QueueRow({
 
   return (
     <View style={styles.row} role="listitem" testID={`agent-queue-row-${row.id}`}>
-      <Button
-        variant="ghost"
-        size="sm"
-        leftIcon={GripVertical}
-        {...(!reorderDisabled ? dragHandleProps?.attributes : undefined)}
-        {...(!reorderDisabled ? dragHandleProps?.listeners : undefined)}
-        ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
-        disabled={reorderDisabled}
-        delayLongPress={180}
-        onLongPress={drag}
-        accessibilityLabel={t("composer.queue.reorder")}
-      />
+      {reorderDisabled ? (
+        <View
+          style={[styles.dragHandle, styles.dragHandleDisabled]}
+          accessibilityRole="button"
+          accessibilityLabel={t("composer.queue.reorder")}
+          accessibilityState={DISABLED_ACCESSIBILITY_STATE}
+          aria-disabled
+        >
+          <ThemedGripVertical size={iconSize} uniProps={mutedIconColorMapping} />
+        </View>
+      ) : (
+        <DraggableListHandle
+          style={styles.dragHandle}
+          accessibilityLabel={t("composer.queue.reorder")}
+        >
+          <ThemedGripVertical size={iconSize} uniProps={mutedIconColorMapping} />
+        </DraggableListHandle>
+      )}
       <View style={styles.body}>
         {row.label ? (
           <View style={styles.meta}>
@@ -430,6 +435,16 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     gap: theme.spacing[1],
+  },
+  dragHandle: {
+    width: theme.spacing[8],
+    height: theme.spacing[8],
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  dragHandleDisabled: {
+    opacity: theme.opacity[50],
   },
   meta: {
     flexDirection: "row",

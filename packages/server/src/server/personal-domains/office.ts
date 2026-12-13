@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { crc32 } from "node:zlib";
-import type { DomainExport } from "../../../../protocol/src/personal-domains.js";
+import type { DomainExport } from "@getpaseo/protocol/personal-domains";
 import { fail } from "./core.js";
 
 export type OfficeCell = string | number | boolean | null;

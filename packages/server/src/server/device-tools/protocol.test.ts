@@ -8,7 +8,7 @@ import {
   DeviceToolsDispatchSchema,
   DeviceToolReceiptAckSchema,
   isDeviceToolWrite,
-} from "../../../../protocol/src/device-tools.js";
+} from "@getpaseo/protocol/device-tools";
 
 describe("strict independent device tool protocol", () => {
   it("defaults registration to deny and rejects owner spoofing", () => {

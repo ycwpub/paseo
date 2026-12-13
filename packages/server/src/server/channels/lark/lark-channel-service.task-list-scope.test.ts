@@ -20,7 +20,7 @@ import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 
-vi.mock("@getpaseo/protocol/messages", () => import("../../../../../protocol/src/messages.js"));
+vi.mock("@getpaseo/protocol/messages", () => import("@getpaseo/protocol/messages"));
 
 async function fixture(allowAgents = false) {
   const evidenceDir = process.env.PASEO_TASK_SCOPE_EVIDENCE_DIR;

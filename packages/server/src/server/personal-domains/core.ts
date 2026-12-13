@@ -3,7 +3,7 @@ import {
   DomainPrincipalSchema,
   type DomainPrincipal,
   DomainErrorCode,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../database/index.js";
 
 export class PersonalDomainError extends Error {

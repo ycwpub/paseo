@@ -8,7 +8,7 @@ import {
   type AuthoritativeAgent,
   type GoalAuthority,
   type AuthorityReport,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { WriteSql } from "../database/index.js";
 import { DomainService, access, parse, fail, version } from "./core.js";
 import { readDirection } from "./directions.js";

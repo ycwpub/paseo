@@ -16,7 +16,7 @@ import {
   type Page,
   type PageReading,
   type DomainPrincipal,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../database/index.js";
 import {
   DomainService,

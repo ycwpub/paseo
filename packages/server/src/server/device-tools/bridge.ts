@@ -1,7 +1,7 @@
 import {
   DeviceToolReceiptAckSchema,
   DeviceToolsDispatchSchema,
-} from "../../../../protocol/src/device-tools.js";
+} from "@getpaseo/protocol/device-tools";
 import { DeviceToolsService } from "./service.js";
 
 /** Domain dispatch only. Parent owns authentication, transport, timer and native adapters. */

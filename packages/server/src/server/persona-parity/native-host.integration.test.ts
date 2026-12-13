@@ -14,7 +14,7 @@ import {
   NativeHostClaimSchema,
   type PersonaJson,
   type NativeHostTool,
-} from "../../../../protocol/src/persona-rpc.js";
+} from "@getpaseo/protocol/persona-rpc";
 import { PersonaRpcClient } from "../../../../client/src/persona-rpc-client.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { PersonaParityRuntime, personaParitySchemas } from "./runtime.js";

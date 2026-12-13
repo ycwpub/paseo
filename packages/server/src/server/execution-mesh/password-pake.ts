@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { DaemonDatabase } from "../database/index.js";
-import { MeshIdSchema } from "../../../../protocol/src/execution-mesh.js";
-import { ExtensionDigestSchema } from "../../../../protocol/src/extension-compatibility.js";
+import { MeshIdSchema } from "@getpaseo/protocol/execution-mesh";
+import { ExtensionDigestSchema } from "@getpaseo/protocol/extension-compatibility";
 import { deadline } from "./service.js";
 
 export const OPAQUE_SUITE = "opaque-ristretto255-sha512-argon2id-v1";

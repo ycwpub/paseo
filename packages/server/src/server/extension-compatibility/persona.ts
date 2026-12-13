@@ -7,7 +7,7 @@ import {
   type ExtensionPoint,
   type PersonaManifestManifest,
   type PersonaViewComponent,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import { contributionNamespaces, contributionVersions } from "./authority.js";
 
 export interface ImportedPersonaManifest {

@@ -8,7 +8,7 @@ import {
   DomainId,
   type Rule,
   type DomainPrincipal,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { ReadSql, WriteSql } from "../database/index.js";
 import { FactService } from "./facts.js";
 import { BookEntriesInput, readBook } from "./books.js";

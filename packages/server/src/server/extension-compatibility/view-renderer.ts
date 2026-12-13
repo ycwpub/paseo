@@ -2,12 +2,12 @@ import {
   ExtensionViewSchema,
   PersonaViewActionSchema,
   assertBoundedJson,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import type {
   PersonaViewComponent,
   PersonaViewSection,
   PersonaViewAction,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import { validatePersonaView } from "./persona.js";
 import {
   validateDataModel,

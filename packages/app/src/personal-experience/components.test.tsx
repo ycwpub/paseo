@@ -4,7 +4,7 @@ import type {
   ExperienceApi,
   ExperienceSubmission,
   OwnerReview,
-} from "../../../protocol/src/personal-experience";
+} from "@getpaseo/protocol/personal-experience";
 import { PersonalExperienceChat } from "./MainChat";
 import { createOfflineDemoApi } from "./demo";
 import { CardDraftStore, type LocalStorage } from "./drafts";

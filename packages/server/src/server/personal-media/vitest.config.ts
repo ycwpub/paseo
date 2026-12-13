@@ -9,7 +9,7 @@ export default mergeConfig(
       alias: {
         "@getpaseo/protocol/personal-media": path.resolve(
           __dirname,
-          "../../../../protocol/src/personal-media.ts",
+          "@getpaseo/protocol/personal-media.ts",
         ),
       },
     },

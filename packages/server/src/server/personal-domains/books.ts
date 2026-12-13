@@ -8,7 +8,7 @@ import {
   DomainEmpty,
   type Book,
   type DomainPrincipal,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { ReadSql } from "../database/index.js";
 import {
   DomainService,

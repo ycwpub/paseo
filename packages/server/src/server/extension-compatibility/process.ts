@@ -4,7 +4,7 @@ import { once } from "node:events";
 import {
   assertBoundedJson,
   type ExtensionManifest,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import { restrictedCommand } from "./sandbox.js";
 import { contributionVersions, validateContributions } from "./authority.js";
 

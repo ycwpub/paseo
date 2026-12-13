@@ -7,11 +7,11 @@ import {
   MeshIdSchema,
   type MeshNode,
   type MeshReservationRequest,
-} from "../../../../protocol/src/execution-mesh.js";
+} from "@getpaseo/protocol/execution-mesh";
 import {
   assertBoundedJson,
   ExtensionDigestSchema,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 export { ExecutionMeshSchemaModule } from "./schema.js";
 interface LeaseRow {
   sequence: number;

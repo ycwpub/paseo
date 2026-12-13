@@ -5,7 +5,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@getpaseo/protocol/knowledge-archive": fileURLToPath(
-        new URL("../../../../protocol/src/knowledge-archive.ts", import.meta.url),
+        new URL("@getpaseo/protocol/knowledge-archive.ts", import.meta.url),
       ),
     },
   },

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { PersonalDomains, personalDomainSchemas } from "./index.js";
-import type { DomainPrincipal } from "../../../../protocol/src/personal-domains.js";
+import type { DomainPrincipal } from "@getpaseo/protocol/personal-domains";
 
 const owner: DomainPrincipal = {
   ownerId: "alice",

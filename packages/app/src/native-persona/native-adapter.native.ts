@@ -1,9 +1,9 @@
 import { requireOptionalNativeModule } from "expo-modules-core";
-import { DeviceToolOutcomeSchema } from "../../../protocol/src/device-tools.js";
+import { DeviceToolOutcomeSchema } from "@getpaseo/protocol/device-tools";
 import {
   NativeHostToolSchema,
   type NativeHostCall as DeviceToolCall,
-} from "../../../protocol/src/persona-rpc.js";
+} from "@getpaseo/protocol/persona-rpc";
 import type { PersonaAdapter } from "./executor.js";
 
 interface NativeDevice {

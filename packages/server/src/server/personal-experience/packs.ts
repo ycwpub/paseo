@@ -7,7 +7,7 @@ import {
   type AvatarPackManifest,
   type AvatarPackInfo,
   type AvatarPackApi,
-} from "../../../../protocol/src/personal-experience.js";
+} from "@getpaseo/protocol/personal-experience";
 
 const maxFile = 4 * 1024 * 1024;
 const maxTotal = 16 * 1024 * 1024;

@@ -2,7 +2,7 @@ import {
   ExportDomainSchema,
   type DomainPrincipal,
   type DomainExport,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { DirectionService } from "./directions.js";
 import type { BookService } from "./rules.js";
 import type { ToneService } from "./tones.js";

@@ -9,7 +9,7 @@ import {
   ExtensionManifestSchema,
   type ExtensionManifest,
   type ExtensionPoint,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 
 export const contributionNamespaces: Record<ExtensionPoint, string> = {
   connectors: "connector",

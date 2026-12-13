@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { PersonaExecutor, claimKey, type ExecutionJournal, type JournalEntry } from "./executor.js";
-import type { DeviceToolClaim, DeviceToolReceipt } from "../../../protocol/src/device-tools.js";
+import type { DeviceToolClaim, DeviceToolReceipt } from "@getpaseo/protocol/device-tools";
 
 class Journal implements ExecutionJournal {
   entries = new Map<string, JournalEntry>();

@@ -1,4 +1,4 @@
-import type { AssistantShareView } from "../../../../protocol/src/personal-experience.js";
+import type { AssistantShareView } from "@getpaseo/protocol/personal-experience";
 
 function escapeXml(text: string): string {
   return text

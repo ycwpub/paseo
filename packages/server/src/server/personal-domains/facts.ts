@@ -5,7 +5,7 @@ import {
   DomainMutation,
   type Fact,
   type DomainPrincipal,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { ReadSql } from "../database/index.js";
 import { BookStore, BookEntriesInput, readBook } from "./books.js";
 import { access, parse, owned, version, available, fail } from "./core.js";

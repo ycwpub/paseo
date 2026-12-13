@@ -11,7 +11,7 @@ import { ExtensionProcess } from "./process.js";
 import {
   ExtensionManifestSchema,
   ExtensionViewSchema,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 
 const cleanup: Array<() => Promise<unknown> | void> = [];
 afterEach(async () => {

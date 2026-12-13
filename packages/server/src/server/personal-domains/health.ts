@@ -22,7 +22,7 @@ import {
   type Intake,
   type Workout,
   type HealthProfile,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { ReadSql, WriteSql } from "../database/index.js";
 import { DomainService, parse, owned, version, available, fail, removeRow } from "./core.js";
 

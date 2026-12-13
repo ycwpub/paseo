@@ -4,7 +4,7 @@ import {
   type ExperienceApi,
   type ExperienceCard,
   type ExperienceSubmission,
-} from "../../../protocol/src/personal-experience";
+} from "@getpaseo/protocol/personal-experience";
 import type { LocalStorage } from "./drafts";
 
 const key = "persona-experience:isolated-demo:v1";

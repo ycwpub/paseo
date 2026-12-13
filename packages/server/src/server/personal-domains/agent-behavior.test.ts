@@ -11,7 +11,7 @@ import {
   type AuthoritySource,
   type CodexGoalTransport,
 } from "./index.js";
-import type { DomainPrincipal } from "../../../../protocol/src/personal-domains.js";
+import type { DomainPrincipal } from "@getpaseo/protocol/personal-domains";
 
 const owner: DomainPrincipal = {
   ownerId: "alice",

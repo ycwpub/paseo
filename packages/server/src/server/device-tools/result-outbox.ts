@@ -5,7 +5,7 @@ import {
   deviceToolCanonicalJson,
   type DeviceToolReceipt,
   type DeviceToolIdentity,
-} from "../../../../protocol/src/device-tools.js";
+} from "@getpaseo/protocol/device-tools";
 import type { DaemonDatabase, SchemaModule } from "../database/index.js";
 import type { DeviceToolsAuthority } from "./service.js";
 

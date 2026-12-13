@@ -9,7 +9,7 @@ import {
   type Page,
   type RoutineRunResult,
   type PageWatchState,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import { DomainService, access, parse, fail } from "./core.js";
 import type { PageService } from "./pages.js";
 

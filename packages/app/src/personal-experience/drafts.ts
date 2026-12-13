@@ -6,7 +6,7 @@ import {
   type ExperienceApi,
   type ExperienceCard,
   type ExperienceValues,
-} from "../../../protocol/src/personal-experience";
+} from "@getpaseo/protocol/personal-experience";
 
 export interface LocalStorage {
   getItem(key: string): Promise<string | null>;

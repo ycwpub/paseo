@@ -7,7 +7,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import {
   PersonalDomainMethodSchema,
   type DomainPrincipal,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 
 let module: typeof import("./index.js") | undefined;
 let db: DaemonDatabase;

@@ -9,7 +9,7 @@ export default mergeConfig(
       alias: {
         "@getpaseo/protocol/personal-tasks": path.resolve(
           __dirname,
-          "../../../../protocol/src/personal-tasks.ts",
+          "@getpaseo/protocol/personal-tasks.ts",
         ),
       },
     },

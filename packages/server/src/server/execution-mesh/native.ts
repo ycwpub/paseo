@@ -5,8 +5,8 @@ import {
   MeshHistoryItemSchema,
   MeshIdSchema,
   type MeshHistoryItem,
-} from "../../../../protocol/src/execution-mesh.js";
-import { assertBoundedJson } from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/execution-mesh";
+import { assertBoundedJson } from "@getpaseo/protocol/extension-compatibility";
 import { openBoundFile } from "../extension-compatibility/authority.js";
 import { RuntimeRejected, type RuntimeAdapter } from "./runtime.js";
 import { deadline } from "./service.js";

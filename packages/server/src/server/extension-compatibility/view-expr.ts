@@ -14,7 +14,7 @@ import {
   PersonaViewColorSchema,
   type PersonaViewTone as UITone,
   type PersonaViewColor as UIColor,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 const TONES: readonly string[] = ["neutral", "positive", "caution", "danger"];
 const colorOf = (value?: string): UIColor | undefined => {
   const parsed = PersonaViewColorSchema.safeParse(value);

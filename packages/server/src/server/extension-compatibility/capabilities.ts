@@ -1,5 +1,5 @@
 import { z } from "zod";
-import * as wire from "../../../../protocol/src/extension-compatibility.js";
+import * as wire from "@getpaseo/protocol/extension-compatibility";
 import { validatePersonaView } from "./persona.js";
 export const personaCapabilitySchemas = {
   "secrets.describe": [

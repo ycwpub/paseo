@@ -4,11 +4,11 @@ import {
   MeshIdSchema,
   type MeshResumeFrame,
   type MeshForwardFrame,
-} from "../../../../protocol/src/execution-mesh.js";
+} from "@getpaseo/protocol/execution-mesh";
 import {
   ExtensionDigestSchema,
   assertBoundedJson,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import { deadline, type MeshPath } from "./service.js";
 
 export interface MeshTransport {

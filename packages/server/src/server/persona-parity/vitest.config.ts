@@ -9,7 +9,7 @@ export default mergeConfig(
       alias: [
         {
           find: "@getpaseo/protocol/network-tunnel",
-          replacement: path.resolve(__dirname, "../../../../protocol/src/network-tunnel/index.ts"),
+          replacement: path.resolve(__dirname, "@getpaseo/protocol/network-tunnel/index.ts"),
         },
         {
           find: "@getpaseo/client/node",
@@ -21,7 +21,7 @@ export default mergeConfig(
         },
         {
           find: /^@getpaseo\/protocol\/(.*)$/,
-          replacement: path.resolve(__dirname, "../../../../protocol/src/$1.ts"),
+          replacement: path.resolve(__dirname, "@getpaseo/protocol/$1.ts"),
         },
       ],
     },

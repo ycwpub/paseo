@@ -9,7 +9,7 @@ import type {
   OwnerReview,
   ReviewComment,
   ReviewSnapshot,
-} from "../../../protocol/src/personal-experience";
+} from "@getpaseo/protocol/personal-experience";
 
 export function ReviewManager({
   api,

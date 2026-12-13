@@ -7,7 +7,7 @@ import {
   type DeviceRegistration,
   type DeviceToolRequest,
   type DeviceToolReceipt,
-} from "../../../../protocol/src/device-tools.js";
+} from "@getpaseo/protocol/device-tools";
 import type { ReadSql, SqlValue, WriteSql } from "../database/index.js";
 
 export const REQUEST_BATCH_SIZE = 100;

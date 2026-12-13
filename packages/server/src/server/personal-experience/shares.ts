@@ -5,7 +5,7 @@ import {
   type AssistantShareApi,
   type AssistantShareView,
   type ExperiencePrincipal,
-} from "../../../../protocol/src/personal-experience.js";
+} from "@getpaseo/protocol/personal-experience";
 import type { DaemonDatabase } from "../database/index.js";
 
 export interface AssistantShareSource {

@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { ExtensionProcess } from "./process.js";
 import { ExtensionCompatibilityService } from "./service.js";
-import { ExtensionManifestSchema } from "../../../../protocol/src/extension-compatibility.js";
+import { ExtensionManifestSchema } from "@getpaseo/protocol/extension-compatibility";
 import { importPersonaManifest } from "./persona.js";
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {

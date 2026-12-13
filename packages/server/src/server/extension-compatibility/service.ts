@@ -6,7 +6,7 @@ import {
   assertBoundedJson,
   type ExtensionManifest,
   type PersonaManifestManifest,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import {
   ExtensionAuthority,
   type FileGrant,

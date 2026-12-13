@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { PressHighlight as Pressable } from "../components/ui/press-highlight";
 import { FormTextInput as TextInput } from "../components/ui/form-field";
-import type { ExperienceApi, ExperienceCard } from "../../../protocol/src/personal-experience";
+import type { ExperienceApi, ExperienceCard } from "@getpaseo/protocol/personal-experience";
 import { type CardDraft, CardDraftStore } from "./drafts";
 import { HtmlPreview } from "./HtmlPreview";
 

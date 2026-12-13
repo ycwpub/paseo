@@ -5,7 +5,7 @@ import {
   type ExperienceActionApi,
   type ExperiencePrincipal,
   type ExperienceSubmission,
-} from "../../../../protocol/src/personal-experience.js";
+} from "@getpaseo/protocol/personal-experience";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../database/index.js";
 
 export interface ExperienceActionSource {

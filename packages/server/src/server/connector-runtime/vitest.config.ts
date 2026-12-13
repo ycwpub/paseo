@@ -9,11 +9,11 @@ export default mergeConfig(
       alias: {
         "@getpaseo/protocol/connector-runtime": path.resolve(
           __dirname,
-          "../../../../protocol/src/connector-runtime.ts",
+          "@getpaseo/protocol/connector-runtime.ts",
         ),
         "@getpaseo/protocol/personal-inbox": path.resolve(
           __dirname,
-          "../../../../protocol/src/personal-inbox.ts",
+          "@getpaseo/protocol/personal-inbox.ts",
         ),
       },
     },

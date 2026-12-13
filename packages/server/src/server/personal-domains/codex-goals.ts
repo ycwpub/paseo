@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { GoalState } from "../../../../protocol/src/personal-domains.js";
+import type { GoalState } from "@getpaseo/protocol/personal-domains";
 
 /**
  * Codex goal synchronization (gap 10, D02). The goal's wait state, not its wording, is the truth: one

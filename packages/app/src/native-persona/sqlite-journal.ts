@@ -3,8 +3,8 @@ import {
   DeviceToolReceiptSchema,
   deviceToolCanonicalJson,
   type DeviceToolReceipt,
-} from "../../../protocol/src/device-tools.js";
-import { NativeHostClaimSchema as DeviceToolClaimSchema } from "../../../protocol/src/persona-rpc.js";
+} from "@getpaseo/protocol/device-tools";
+import { NativeHostClaimSchema as DeviceToolClaimSchema } from "@getpaseo/protocol/persona-rpc";
 import type { ExecutionJournal, JournalEntry } from "./executor.js";
 
 interface Row {

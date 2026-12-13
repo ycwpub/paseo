@@ -7,7 +7,7 @@ import {
 import type { NativeCallSignal, CallSystemPort } from "./call-consumer.js";
 import type { PersonaAdapter, ExecutionJournal } from "./executor.js";
 import type { ScreenPacketFrame } from "./screen-transport.js";
-import type { PersonaJson } from "../../../protocol/src/persona-rpc.js";
+import type { PersonaJson } from "@getpaseo/protocol/persona-rpc";
 
 const enrollment = (): NativeHostEnrollment => ({
   nativeToken: "t".repeat(64),

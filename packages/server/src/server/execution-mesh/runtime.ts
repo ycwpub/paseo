@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DaemonDatabase } from "../database/index.js";
 import type { AcpRequest } from "../../../../plugin/src/server/acp.js";
-import type { JsonValue } from "../../../../protocol/src/agent-types.js";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
   MeshHistoryQuerySchema,
   MeshHistoryItemSchema,
@@ -11,8 +11,8 @@ import {
   type MeshHistoryItem,
   type MeshHistoryQuery,
   type MeshMutation,
-} from "../../../../protocol/src/execution-mesh.js";
-import { assertBoundedJson } from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/execution-mesh";
+import { assertBoundedJson } from "@getpaseo/protocol/extension-compatibility";
 import { openBoundFile } from "../extension-compatibility/authority.js";
 import { deadline } from "./service.js";
 

@@ -9,7 +9,7 @@ import {
   type DaemonDatabase,
   type SchemaModule,
 } from "../database/index.js";
-import type { DomainPrincipal, ToneBinding } from "../../../../protocol/src/personal-domains.js";
+import type { DomainPrincipal, ToneBinding } from "@getpaseo/protocol/personal-domains";
 import { PersonalDomains, personalDomainsSchema } from "./index.js";
 
 const owner: DomainPrincipal = {

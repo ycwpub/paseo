@@ -17,7 +17,7 @@ import {
   type Goal,
   type DirectionProjection,
   type GoalState,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { ReadSql, WriteSql } from "../database/index.js";
 import {
   DomainService,

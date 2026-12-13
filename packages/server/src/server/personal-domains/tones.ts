@@ -14,7 +14,7 @@ import {
   type Tone,
   type ToneBinding,
   type ToneResolution,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import type { ReadSql } from "../database/index.js";
 import {
   DomainService,

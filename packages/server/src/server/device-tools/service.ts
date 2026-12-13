@@ -17,7 +17,7 @@ import {
   type DeviceToolName,
   type DeviceToolRequest,
   type DeviceToolReceipt,
-} from "../../../../protocol/src/device-tools.js";
+} from "@getpaseo/protocol/device-tools";
 import * as store from "./store.js";
 
 export interface DeviceToolsAuthority {

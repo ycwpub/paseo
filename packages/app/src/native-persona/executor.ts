@@ -6,14 +6,14 @@ import {
   type DeviceToolOutcome,
   type DeviceToolReceipt,
   type DeviceToolsDispatch,
-} from "../../../protocol/src/device-tools.js";
+} from "@getpaseo/protocol/device-tools";
 import {
   NativeHostClaimSchema as DeviceToolClaimSchema,
   nativeHostWrites,
   type NativeHostCall as DeviceToolCall,
   type NativeHostClaim as DeviceToolClaim,
   type NativeHostTool as DeviceToolName,
-} from "../../../protocol/src/persona-rpc.js";
+} from "@getpaseo/protocol/persona-rpc";
 
 export interface JournalEntry {
   claim: DeviceToolClaim;

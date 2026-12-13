@@ -1,4 +1,4 @@
-import type { DomainPrincipal, DomainExport } from "../../../../protocol/src/personal-domains.js";
+import type { DomainPrincipal, DomainExport } from "@getpaseo/protocol/personal-domains";
 import type { DaemonDatabase } from "../database/index.js";
 import { type DomainOptions, fail } from "./core.js";
 import { DirectionService } from "./directions.js";
@@ -58,7 +58,7 @@ export type {
   RoutineRunResult,
   PageWatchState,
   CodexGoalSync as CodexGoalSyncParams,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 
 /** Injection points the parent wiring supplies; every field is optional and defaults to inert behavior. */
 export interface PersonalDomainOptions extends DomainOptions {

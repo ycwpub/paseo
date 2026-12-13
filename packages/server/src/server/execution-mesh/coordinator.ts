@@ -4,8 +4,8 @@ import {
   ExtensionIdSchema,
   ExtensionVersionSchema,
   ExtensionDigestSchema,
-} from "../../../../protocol/src/extension-compatibility.js";
-import type { MeshMutation, MeshHistoryQuery } from "../../../../protocol/src/execution-mesh.js";
+} from "@getpaseo/protocol/extension-compatibility";
+import type { MeshMutation, MeshHistoryQuery } from "@getpaseo/protocol/execution-mesh";
 import { ExecutionMesh, deadline, type MeshLease } from "./service.js";
 import { RuntimeBridge } from "./runtime.js";
 

@@ -4,7 +4,7 @@ import {
   PromptContextSchema,
   type DomainPrincipal,
   type PromptContext,
-} from "../../../../protocol/src/personal-domains.js";
+} from "@getpaseo/protocol/personal-domains";
 import { DomainService, access, parse } from "./core.js";
 import type { DirectionService } from "./directions.js";
 import type { BookService } from "./rules.js";

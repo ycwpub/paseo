@@ -6,7 +6,7 @@ import pino from "pino";
 import { openDaemonDatabase } from "../database/index.js";
 import { ExecutionMesh, ExecutionMeshSchemaModule } from "./service.js";
 import { RuntimeBridge, readNativeHistory } from "./runtime.js";
-import type { MeshNode } from "../../../../protocol/src/execution-mesh.js";
+import type { MeshNode } from "@getpaseo/protocol/execution-mesh";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {

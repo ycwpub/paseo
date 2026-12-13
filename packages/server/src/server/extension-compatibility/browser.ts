@@ -6,7 +6,7 @@ import {
   ExtensionDigestSchema,
   assertBoundedJson,
   type BrowserCapture,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import { deadline } from "../execution-mesh/service.js";
 
 export const BrowserSchemaModule: SchemaModule = {

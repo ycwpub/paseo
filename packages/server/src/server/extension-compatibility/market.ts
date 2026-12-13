@@ -11,10 +11,10 @@ import {
   ExtensionIdSchema,
   type ExtensionManifest,
   type ExtensionSource,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import { publicHttps, resolvePublicHost, validateContributions } from "./authority.js";
 import { decodeExtensionArchive } from "./archive.js";
-import { PersonaManifestSchema } from "../../../../protocol/src/extension-compatibility.js";
+import { PersonaManifestSchema } from "@getpaseo/protocol/extension-compatibility";
 
 export const ExtensionSchemaModule: SchemaModule = {
   name: "extension_compatibility",

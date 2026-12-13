@@ -4,7 +4,7 @@ import {
   PersonaManifestSchema,
   PersonaViewSchema,
   ExtensionViewSchema,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import { importPersonaManifest, validatePersonaView, satisfiesPersonaVersion } from "./persona.js";
 import { build } from "esbuild";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";

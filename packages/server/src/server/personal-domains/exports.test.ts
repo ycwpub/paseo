@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { PersonalDomains, personalDomainSchemas } from "./index.js";
-import type { DomainPrincipal } from "../../../../protocol/src/personal-domains.js";
+import type { DomainPrincipal } from "@getpaseo/protocol/personal-domains";
 
 const p: DomainPrincipal = {
   ownerId: "alice",

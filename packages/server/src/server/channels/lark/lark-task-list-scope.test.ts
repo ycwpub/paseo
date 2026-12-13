@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 // Exercise current protocol source without rebuilding the linked declaration stack.
-vi.mock("@getpaseo/protocol/messages", () => import("../../../../../protocol/src/messages.js"));
+vi.mock("@getpaseo/protocol/messages", () => import("@getpaseo/protocol/messages"));
 import { evaluateLarkMessageAudienceRules } from "./lark-message-rule-matcher.js";
 import { shouldRecordLarkWhitelistTask } from "./lark-task-list-scope.js";
 import {

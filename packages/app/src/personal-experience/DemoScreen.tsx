@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useState } from "react";
 import { Text } from "react-native";
-import type { ExperienceApi } from "../../../protocol/src/personal-experience";
+import type { ExperienceApi } from "@getpaseo/protocol/personal-experience";
 import { createOfflineDemoApi } from "./demo";
 import type { LocalStorage } from "./drafts";
 import { PersonalExperienceChat } from "./MainChat";

@@ -11,7 +11,7 @@ import { ExtensionMarket, ExtensionSchemaModule, digest } from "./market.js";
 import {
   ExtensionManifestSchema,
   type ExtensionSource,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 const cleanup: Array<() => void> = [];
 afterEach(() =>
   cleanup

@@ -8,7 +8,7 @@ import {
   type PersonaProtocolShortcutRunParams,
   type PersonaViewView,
   type PersonaProtocolShortcutResult,
-} from "../../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 const frameSchema = z.object({
   id: z.string().max(128).optional(),
   method: z.string().max(128).optional(),

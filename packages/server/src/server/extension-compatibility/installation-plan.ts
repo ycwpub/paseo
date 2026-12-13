@@ -5,7 +5,7 @@ import {
   type PersonaManifestManifest,
   type PersonaManifestToolNPM,
   type PersonaManifestToolSpec,
-} from "../../../../protocol/src/extension-compatibility.js";
+} from "@getpaseo/protocol/extension-compatibility";
 import {
   importPersonaManifest,
   satisfiesPersonaVersion,

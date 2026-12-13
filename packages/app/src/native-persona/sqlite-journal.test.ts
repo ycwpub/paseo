@@ -5,7 +5,7 @@ import path from "node:path";
 import type { SQLiteDatabase } from "expo-sqlite";
 import { SQLitePersonaJournal } from "./sqlite-journal.js";
 import { claimKey, PersonaExecutor } from "./executor.js";
-import type { DeviceToolClaim, DeviceToolReceipt } from "../../../protocol/src/device-tools.js";
+import type { DeviceToolClaim, DeviceToolReceipt } from "@getpaseo/protocol/device-tools";
 
 const claim: DeviceToolClaim = {
   ownerId: "owner",

@@ -23,7 +23,7 @@ import {
   type ReviewCommentEvent,
   type ReviewInvite,
   type ReviewSnapshot,
-} from "../../../../protocol/src/personal-experience.js";
+} from "@getpaseo/protocol/personal-experience";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../database/index.js";
 
 interface Payload {

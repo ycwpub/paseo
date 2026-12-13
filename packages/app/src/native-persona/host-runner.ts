@@ -6,8 +6,8 @@ import {
   type PersonaJson,
   type PersonaModule,
   type NativeHostClaim,
-} from "../../../protocol/src/persona-rpc.js";
-import { DeviceToolConfirmationSchema } from "../../../protocol/src/device-tools.js";
+} from "@getpaseo/protocol/persona-rpc";
+import { DeviceToolConfirmationSchema } from "@getpaseo/protocol/device-tools";
 import { PersonaExecutor, type ExecutionJournal, type PersonaAdapter } from "./executor.js";
 import { NativeCallConsumer, type CallSystemPort, type NativeCallSignal } from "./call-consumer.js";
 import {

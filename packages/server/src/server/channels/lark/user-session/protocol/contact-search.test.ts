@@ -139,11 +139,12 @@ it("searches groups directly with complete pagination and keeps distinct groups 
     return {
       header: { has_more: !header.pagination_token, pagination_token: "next" },
       results: header.pagination_token
-        ? [{ id: "102", type: 2, title_highlighted: "袁的群" }]
+        ? [{ id: "102", type: 3, title_highlighted: "袁的群" }]
         : [
-            { id: "101", type: 2, title_highlighted: "<b>袁</b>的群" },
+            { id: "101", type: 3, title_highlighted: "<b>袁</b>的群" },
             { id: "103", type: 1, title_highlighted: "袁" },
-            { id: "oc_bot", type: 2, title_highlighted: "袁的群" },
+            { id: "104", type: 2, title_highlighted: "袁的机器人" },
+            { id: "oc_group", type: 3, title_highlighted: "袁的群" },
           ],
     };
   });
@@ -153,9 +154,38 @@ it("searches groups directly with complete pagination and keeps distinct groups 
   ]);
   expect(headers[0]).toMatchObject({
     query: "袁",
-    search_context: { entity_items: [{ type: 2 }] },
+    search_context: { entity_items: [{ type: 3 }] },
   });
   expect(headers[1].search_session).toBe(headers[0].search_session);
+});
+it("finds the robot matrix group using the GROUP_CHAT search entity and excludes bots", async () => {
+  const client = fixture(({ header }) => {
+    expect(header).toMatchObject({
+      query: "袁昌旺的机器人矩阵",
+      search_context: { entity_items: [{ type: 3 }] },
+    });
+    return {
+      header: { has_more: false },
+      results: [
+        {
+          id: "7663111815336873258",
+          type: 3,
+          title_highlighted: "<h>袁昌旺的机器人矩阵</h>",
+        },
+        { id: "7400000000000000002", type: 2, title_highlighted: "袁昌旺的机器人" },
+        { id: "7400000000000000001", type: 1, title_highlighted: "袁昌旺" },
+      ],
+    };
+  });
+  expect(await client.searchGroups(" 袁昌旺的机器人矩阵 ")).toEqual([
+    {
+      id: "7663111815336873258",
+      name: "袁昌旺的机器人矩阵",
+      type: "group",
+      memberCount: 0,
+      nameResolved: true,
+    },
+  ]);
 });
 it.each([
   { header: { error_code: 4 } },

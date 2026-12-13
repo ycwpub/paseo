@@ -106,12 +106,14 @@ export interface LarkContactInfo {
   name: string;
   email: string;
 }
+// usearch.SearchEntityType; Chat.type and legacy searches.EntityType use different values.
+export const LarkSearchEntityType = { USER: 1, BOT: 2, GROUP_CHAT: 3 } as const;
 export const encodeContactSearchRequest = (
   query: string,
   session: string,
   sequence: number,
   token: string,
-  entityType: 1 | 2 = 1,
+  entityType: 1 | 3 = LarkSearchEntityType.USER,
 ): Buffer =>
   encodeObject("usearch.UniversalSearchRequest", {
     header: {
@@ -151,7 +153,9 @@ export const decodeContactSearchResponse = (payload: Buffer) => {
     hasMore: response.header?.has_more === true,
     token: response.header?.pagination_token ?? "",
     groups: (response.results ?? [])
-      .filter((group) => group.type === 2 && /^\d+$/u.test(group.id ?? ""))
+      .filter(
+        (group) => group.type === LarkSearchEntityType.GROUP_CHAT && /^\d+$/u.test(group.id ?? ""),
+      )
       .map((group) => ({
         id: group.id!,
         name: (group.title_highlighted ?? "")
@@ -164,7 +168,7 @@ export const decodeContactSearchResponse = (payload: Buffer) => {
         nameResolved: Boolean(group.title_highlighted),
       })),
     users: (response.results ?? [])
-      .filter((user) => user.type === 1 && /^\d+$/u.test(user.id ?? ""))
+      .filter((user) => user.type === LarkSearchEntityType.USER && /^\d+$/u.test(user.id ?? ""))
       .map((user) => {
         const meta = user.result_meta?.user_meta;
         const names = meta?.i18n_names;

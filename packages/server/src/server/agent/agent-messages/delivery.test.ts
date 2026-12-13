@@ -1258,6 +1258,7 @@ function createRecipient(
 ) {
   const clock = createClock();
   const sent: Dispatched[] = [];
+  const queuedPrompts: AgentPromptInput[] = [];
   /** Message ids in the order the provider received them, whoever sent the prompt. */
   const received: string[] = [];
   const settleListeners = new Set<(recipientId: string) => void>();
@@ -1293,6 +1294,7 @@ function createRecipient(
       await managerReady;
       if (!request.admit()) throw new Error("The prompt was not admitted");
       received.push(...request.messageIds);
+      queuedPrompts.push(request.prompt);
       sent.push({
         ids: request.messageIds,
         behavior: request.activeTurnBehavior,
@@ -1314,6 +1316,7 @@ function createRecipient(
   return {
     clock,
     sent,
+    prompts: queuedPrompts,
     received,
     delivery,
     settle,
@@ -2359,7 +2362,105 @@ test("a non-agent queued message waits behind a running turn and delivers unwrap
   await delivery.close();
 });
 
-test("multiple queued non-agent and agent messages preserve FIFO order and user provenance", async () => {
+test.each([false, true])(
+  "queued user messages run one per completed turn after reordering is %s",
+  async (reordered) => {
+    const recipient = createRecipient();
+    const provider = recipient.holdProviderAnswer();
+    onTestFinished(async () => {
+      await provider.accept();
+      await recipient.delivery.close();
+    });
+    const first = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "first",
+      text: "1+1",
+      activeTurnBehavior: "queue",
+    });
+    const second = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "second",
+      text: "1+2",
+      activeTurnBehavior: "queue",
+    });
+    await recipient.tick();
+    expect(recipient.sent).toEqual([]);
+    const ids = reordered ? ["second", "first"] : ["first", "second"];
+    const texts = reordered ? ["1+2", "1+1"] : ["1+1", "1+2"];
+    if (reordered) {
+      expect(await recipient.delivery.reorder("recipient", ids)).toBe("reordered");
+    }
+
+    await recipient.endTurn();
+    expect(recipient.sent.map((request) => request.ids)).toEqual([[ids[0]]]);
+    expect(recipient.prompts).toEqual([texts[0]]);
+    await provider.accept();
+    await (reordered ? second : first).dispatched;
+    await recipient.tick(10_000);
+    expect(recipient.received).toEqual([ids[0]]);
+
+    const third = await recipient.delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "third",
+      text: "1+3",
+      activeTurnBehavior: "queue",
+    });
+    await recipient.tick();
+    expect((await recipient.delivery.list("recipient")).items.map((item) => item.id)).toEqual([
+      ids[1],
+      "third",
+    ]);
+    expect(recipient.received).toEqual([ids[0]]);
+
+    await recipient.endTurn();
+    await (reordered ? first : second).dispatched;
+    expect(recipient.sent.map((request) => request.ids)).toEqual([[ids[0]], [ids[1]]]);
+    expect(recipient.prompts).toEqual(texts);
+    await recipient.tick();
+    expect(recipient.received).toEqual(ids);
+
+    await recipient.endTurn();
+    await third.dispatched;
+    expect(recipient.sent.map((request) => request.ids)).toEqual([[ids[0]], [ids[1]], ["third"]]);
+    expect(recipient.prompts).toEqual([...texts, "1+3"]);
+    expect((await recipient.delivery.list("recipient")).items).toEqual([]);
+  },
+);
+
+test("queued user messages separate compatible agent batches in FIFO order", async () => {
+  const recipient = createRecipient();
+  onTestFinished(() => recipient.delivery.close());
+  recipient.send("queue", "report-1");
+  recipient.send("queue", "report-2");
+  const user = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "user",
+    text: "1+1",
+    activeTurnBehavior: "queue",
+  });
+  recipient.send("queue", "report-3");
+  recipient.send("queue", "report-4");
+  await recipient.tick();
+
+  await recipient.endTurn();
+  expect(recipient.sent.map((request) => request.ids)).toEqual([["report-1", "report-2"]]);
+  await recipient.endTurn();
+  await user.dispatched;
+  expect(recipient.sent.map((request) => request.ids)).toEqual([
+    ["report-1", "report-2"],
+    ["user"],
+  ]);
+  expect(recipient.prompts[1]).toBe("1+1");
+  await recipient.endTurn();
+  expect(recipient.sent.map((request) => request.ids)).toEqual([
+    ["report-1", "report-2"],
+    ["user"],
+    ["report-3", "report-4"],
+  ]);
+  expect((await recipient.delivery.list("recipient")).items).toEqual([]);
+});
+
+test("queued user messages remain separate after a sourced message is withdrawn", async () => {
   const clock = createClock();
   let running = true;
   const listeners = new Set<(id: string) => void>();
@@ -2374,6 +2475,7 @@ test("multiple queued non-agent and agent messages preserve FIFO order and user 
     },
     dispatch: async (request) => {
       sent.push(request.prompt);
+      running = true;
       return "turn_started";
     },
     onError: (error) => {
@@ -2407,14 +2509,15 @@ test("multiple queued non-agent and agent messages preserve FIFO order and user 
 
   running = false;
   for (const listener of listeners) listener("agent-1");
-  await Promise.all([first.dispatched, third.dispatched]);
+  await first.dispatched;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(sent).toEqual(["First user decision"]);
+  expect((await delivery.list("agent-1")).items.map((item) => item.id)).toEqual(["user-2"]);
 
-  expect(sent).toHaveLength(1);
-  expect(String(sent[0])).not.toContain('kind="agent-message"');
-  expect(parseAgentMessages(String(sent[0]))).toEqual([
-    { id: "user-1", source: null, text: "First user decision" },
-    { id: "user-2", source: null, text: "Second user decision" },
-  ]);
+  running = false;
+  for (const listener of listeners) listener("agent-1");
+  await third.dispatched;
+  expect(sent).toEqual(["First user decision", "Second user decision"]);
   await delivery.close();
 });
 
@@ -3469,19 +3572,22 @@ test.each(["steer", "interrupt"] as const)(
       ],
     });
 
-    // After the turn settles, the queued items dispatch normally in FIFO order.
+    // Each user message owns a turn and stays separate from the preceding finish notice.
     await recipient.endTurn();
-    await expect(Promise.all([finishNotice.dispatched, userQueued.dispatched])).resolves.toEqual([
-      "turn_started",
-      "turn_started",
-    ]);
+    await expect(finishNotice.dispatched).resolves.toBe("turn_started");
     expect(recipient.sent).toEqual([
       {
-        ids: ["notif-1", "user-q1"],
+        ids: ["notif-1"],
         behavior: "steer",
         idleOnly: true,
         mode: undefined,
       },
+    ]);
+    await recipient.endTurn();
+    await expect(userQueued.dispatched).resolves.toBe("turn_started");
+    expect(recipient.sent).toEqual([
+      { ids: ["notif-1"], behavior: "steer", idleOnly: true, mode: undefined },
+      { ids: ["user-q1"], behavior: "steer", idleOnly: true, mode: undefined },
     ]);
     expect(await recipient.delivery.list("recipient")).toEqual({ held: false, items: [] });
     await recipient.delivery.close();

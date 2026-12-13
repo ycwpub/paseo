@@ -992,14 +992,14 @@ export function LarkSubstituteModeEditor({
             disabled={isSaving || modes.isMutating}
           />
           <Field
-            label="机器人最大对话轮次"
-            hint="同一话题内，本机器人每次自动回复计一轮，达到上限后停止；不同话题分别计数，独立消息各自计算。同一话题的新真人消息可开启新对话。"
+            label="机器人、用户最大对话轮次"
+            hint="无论对方是机器人还是用户，每次自动处理计一轮，达到上限后停止。不同话题分别计数，私聊及无话题消息按会话双方累计；用户新消息不重置计数，24 小时无活动后重新计数。"
           >
             <FormTextInput
               value={form.maxBotDialogueRounds}
               onChangeText={controller.setMaxBotDialogueRounds}
               keyboardType="number-pad"
-              accessibilityLabel="机器人最大对话轮次"
+              accessibilityLabel="机器人、用户最大对话轮次"
             />
           </Field>
           <Field

@@ -487,6 +487,7 @@ interface PreparedLarkIncomingEvent {
   effectiveConfig: StoredLarkChannelConfig;
   botMentioned: boolean;
   substituteTrigger: LarkSubstituteTrigger | null;
+  skipReason?: string;
 }
 
 interface LarkEventPromptInput {
@@ -3533,6 +3534,12 @@ export class LarkChannelService {
     };
   }
 
+  private dialogueReplyIdentity(identity: LarkTaskIdentity): string {
+    return identity.type === "user"
+      ? larkTaskIdentityKey(identity)
+      : (this.requireStoredBot(identity.botId).config.appId ?? identity.botId);
+  }
+
   private async taskIdentityDirectory(
     identity: LarkTaskIdentity,
     event: NormalizedLarkMessageEvent,
@@ -3958,6 +3965,23 @@ export class LarkChannelService {
       "lark.replyIdentity": larkTaskIdentityKey(identity.reply),
     });
     if (!target) throw new Error("替身未配置可用的 Agent 目标");
+    if (
+      !this.botLoopGuard.claimBotReply(event, Date.now(), {
+        botId: this.dialogueReplyIdentity(identity.reply),
+        maxReplies: mode.maxBotDialogueRounds,
+        claimId: task.id,
+      }).allowed
+    ) {
+      await this.substituteTaskStore.markCompleted(
+        task.id,
+        "skipped",
+        new Date().toISOString(),
+        "机器人、用户对话已达到最大轮次",
+        null,
+        task,
+      );
+      return;
+    }
     const claimed = await this.substituteTaskStore.markRunning(task.id, new Date().toISOString(), {
       onlyIfPending: true,
       expectedSource: task,
@@ -5382,7 +5406,7 @@ export class LarkChannelService {
       return;
     }
     if (await this.shouldSkipPreparedEvent(botId, prepared, internal)) {
-      await this.completeSubstituteTask(substituteTaskId, "skipped");
+      await this.completeSubstituteTask(substituteTaskId, "skipped", prepared.skipReason);
       return;
     }
     const user = this.store.findAuthorizedUser(botId, {
@@ -5772,13 +5796,14 @@ export class LarkChannelService {
       );
       return true;
     }
-    if (!substituteTrigger || !isLarkBotAuthoredMessage(event)) return false;
+    if (!substituteTrigger) return false;
     const claim = this.botLoopGuard.claimBotReply(event, receivedAt, {
       botId: effectiveConfig.appId ?? botId,
       maxReplies: prepared.matchedMode?.mode.maxBotDialogueRounds,
       claimId: prepared.substituteTaskId ?? event.messageId,
     });
     if (claim.allowed) return false;
+    prepared.skipReason = "机器人、用户对话已达到最大轮次";
     this.logger.warn(
       {
         botId,
@@ -5789,9 +5814,29 @@ export class LarkChannelService {
         botReplyCount: claim.count,
         maxBotReplies: claim.maxReplies,
       },
-      "Ignoring Lark substitute bot message because the reply chain reached its limit",
+      "Ignoring Lark substitute message because the reply chain reached its limit",
     );
     return true;
+  }
+
+  private async claimPrivateSubstituteReply(
+    input: LarkPrivateSubstituteReplyPreparationInput,
+    taskId: string,
+    appId: string | null,
+  ): Promise<boolean> {
+    const claim = this.botLoopGuard.claimBotReply(input.event, Date.now(), {
+      botId: this.substituteTaskBotAppId(taskId, input.botAppId ?? appId) ?? input.botId,
+      maxReplies: input.matchedMode.mode.maxBotDialogueRounds,
+      claimId: taskId,
+    });
+    if (!claim.allowed) {
+      await this.completeSubstituteTask(taskId, "skipped", "机器人、用户对话已达到最大轮次");
+      return false;
+    }
+    const running = await this.substituteTaskStore.markRunning(taskId, new Date().toISOString(), {
+      onlyIfPending: !input.taskId,
+    });
+    return running !== null;
   }
 
   private async preparePrivateSubstituteReply(
@@ -5815,10 +5860,9 @@ export class LarkChannelService {
         createLarkSubstituteScanDispatchOptions(input.modeId),
         input.botAppId ?? storedBot.config.appId,
       ));
-    const running = await this.substituteTaskStore.markRunning(taskId, new Date().toISOString(), {
-      onlyIfPending: !input.taskId,
-    });
-    if (!running) return { kind: "skip" };
+    if (!(await this.claimPrivateSubstituteReply(input, taskId, storedBot.config.appId))) {
+      return { kind: "skip" };
+    }
     let pendingAgentId: string | null = null;
     let answerPromise: Promise<PreparedLarkPrivateSubstituteAnswer> | null = null;
     try {
@@ -6088,7 +6132,6 @@ export class LarkChannelService {
       )
     )
       return false;
-    this.botLoopGuard.resetForHumanMessage(event);
     const chatName =
       this.findGroupMessageProcessorChatName(bot.config.appId, event.chatId) ?? fallbackChatName;
     const readIdentity = authority ?? { type: "bot" as const, botId };
@@ -6231,9 +6274,10 @@ export class LarkChannelService {
     }
     if (isCurrent && !isCurrent()) return null;
     if (
-      isLarkBotAuthoredMessage(event) &&
       !this.botLoopGuard.claimBotReply(event, Date.now(), {
-        botId: bot.config.appId ?? processor.botId,
+        botId: task.identity
+          ? this.dialogueReplyIdentity(task.identity.reply)
+          : (bot.config.appId ?? processor.botId),
         maxReplies: processor.maxBotDialogueRounds,
         claimId: task.id,
       }).allowed
@@ -6242,7 +6286,7 @@ export class LarkChannelService {
         task.id,
         "skipped",
         new Date().toISOString(),
-        "机器人对话已达到最大轮次",
+        "机器人、用户对话已达到最大轮次",
         null,
         isCurrent,
       );
@@ -7086,7 +7130,6 @@ export class LarkChannelService {
       );
       return null;
     }
-    this.botLoopGuard.resetForHumanMessage(enrichedEvent);
     let matchedMode = await this.resolveMatchedSubstituteMode({
       modeId: internal.modeId,
       matchedMode: internal.matchedSubstituteMode,

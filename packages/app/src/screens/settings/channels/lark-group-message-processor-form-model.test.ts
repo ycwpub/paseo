@@ -445,7 +445,7 @@ describe("group message processor form", () => {
       "请选择已有 Project",
     );
     expect(() => validateProcessorForm({ ...form, maxBotDialogueRounds: "0" }, "create")).toThrow(
-      "机器人最大对话轮次",
+      "机器人、用户最大对话轮次",
     );
   });
 
@@ -588,7 +588,7 @@ describe("group message processor form", () => {
     "rejects invalid rounds %j before project creation and on save",
     (rounds) => {
       const form = { ...validForm(), maxBotDialogueRounds: rounds };
-      const error = "机器人最大对话轮次必须是 1 到 100 的整数";
+      const error = "机器人、用户最大对话轮次必须是 1 到 100 的整数";
       expect(() => validateProcessorForm(form, "create")).toThrow(error);
       const validated = validateProcessorForm(validForm(), "create");
       expect(() =>

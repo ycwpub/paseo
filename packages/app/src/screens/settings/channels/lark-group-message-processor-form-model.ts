@@ -288,7 +288,7 @@ export function validateProcessorForm(
   }
   validateProcessorRuleFields(form);
   validateLarkPromptVariables(form.promptVariables);
-  toInteger(form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100);
+  toInteger(form.maxBotDialogueRounds, "机器人、用户最大对话轮次", 1, 100);
   const scan = {
     enabled: form.scanEnabled,
     intervalMinutes: toInteger(form.scanIntervalMinutes, "扫描间隔", 1, 1440),
@@ -369,7 +369,12 @@ export function buildProcessorInput(input: {
     includeCurrentMessage: input.form.includeCurrentMessage,
     includeInvocationContext: input.form.includeInvocationContext,
     promptVariables: validateLarkPromptVariables(input.form.promptVariables),
-    maxBotDialogueRounds: toInteger(input.form.maxBotDialogueRounds, "机器人最大对话轮次", 1, 100),
+    maxBotDialogueRounds: toInteger(
+      input.form.maxBotDialogueRounds,
+      "机器人、用户最大对话轮次",
+      1,
+      100,
+    ),
     ...channelAutoArchiveInput(input.form, !input.isEditing || input.archiveEdited === true),
     ...validateProcessorRuleFields(input.form),
     target: buildTarget({

@@ -9,10 +9,7 @@ const BOT_REPLY_CHAIN_TTL_MS = 24 * 60 * 60 * 1_000;
 interface BotReplyChainState {
   count: number;
   updatedAt: number;
-  chatId: string;
-  scope: string;
   claims: Set<string>;
-  lastEventTime: number;
 }
 
 export interface LarkSubstituteBotReplyClaim {
@@ -40,8 +37,9 @@ export function isLarkMessageFromCurrentBot(
 }
 
 function getConversationScope(event: NormalizedLarkMessageEvent): string {
-  // An independent message starts its own topic; replies carry this ID as their root.
-  return event.rootMessageId?.trim() || event.threadId?.trim() || event.messageId;
+  // Private automation must not get a fresh budget for every new message/root.
+  if (event.chatType === "p2p") return "private";
+  return event.rootMessageId?.trim() || event.threadId?.trim() || "chat";
 }
 
 function getBotReplyChainKey(event: NormalizedLarkMessageEvent, botId: string): string {
@@ -49,53 +47,19 @@ function getBotReplyChainKey(event: NormalizedLarkMessageEvent, botId: string): 
     event.chatId,
     getConversationScope(event),
     botId,
-    event.senderAppId?.trim() || event.openId?.trim() || "unknown-bot",
+    // The same peer can be reported as a user even when automation answers for them.
+    event.openId?.trim() || event.senderAppId?.trim() || "unknown-sender",
   ]);
 }
 
 export class LarkSubstituteBotLoopGuard {
   private readonly chains = new Map<string, BotReplyChainState>();
-  private readonly humanMessages = new Map<
-    string,
-    { messageId: string; createTime: number | null; updatedAt: number }
-  >();
   private readonly ttlMs: number;
   private readonly maxChains: number;
 
   constructor(options: { ttlMs?: number; maxChains?: number } = {}) {
     this.ttlMs = options.ttlMs ?? BOT_REPLY_CHAIN_TTL_MS;
     this.maxChains = options.maxChains ?? 10_000;
-  }
-
-  resetForHumanMessage(event: NormalizedLarkMessageEvent, now = Date.now()): void {
-    if (isLarkBotAuthoredMessage(event)) return;
-    this.deleteExpired(now);
-    const scope = getConversationScope(event);
-    const key = JSON.stringify([event.chatId, scope]);
-    const previous = this.humanMessages.get(key);
-    if (
-      previous?.messageId === event.messageId ||
-      (previous?.createTime != null &&
-        event.createTime != null &&
-        event.createTime <= previous.createTime)
-    )
-      return;
-    // Do not evict active protection to admit more conversations.
-    if (!previous && this.humanMessages.size >= this.maxChains) return;
-    this.humanMessages.set(key, {
-      messageId: event.messageId,
-      createTime: event.createTime,
-      updatedAt: now,
-    });
-    for (const [chainKey, state] of this.chains) {
-      if (
-        state.chatId === event.chatId &&
-        state.scope === scope &&
-        (event.createTime == null || event.createTime > state.lastEventTime)
-      ) {
-        this.chains.delete(chainKey);
-      }
-    }
   }
 
   claimBotReply(
@@ -111,7 +75,6 @@ export class LarkSubstituteBotLoopGuard {
     const claimId = options.claimId ?? event.messageId;
     if (state) {
       state.updatedAt = now;
-      state.lastEventTime = Math.max(state.lastEventTime, event.createTime ?? now);
     }
     if (state?.claims.has(claimId)) {
       return { allowed: true, count: current, maxReplies };
@@ -129,10 +92,7 @@ export class LarkSubstituteBotLoopGuard {
     this.chains.set(key, {
       count,
       updatedAt: now,
-      chatId: event.chatId,
-      scope: getConversationScope(event),
       claims,
-      lastEventTime: Math.max(state?.lastEventTime ?? 0, event.createTime ?? now),
     });
     return {
       allowed: true,
@@ -146,9 +106,6 @@ export class LarkSubstituteBotLoopGuard {
       if (now - state.updatedAt > this.ttlMs) {
         this.chains.delete(key);
       }
-    }
-    for (const [key, state] of this.humanMessages) {
-      if (now - state.updatedAt > this.ttlMs) this.humanMessages.delete(key);
     }
   }
 }

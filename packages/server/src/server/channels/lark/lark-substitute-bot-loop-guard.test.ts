@@ -28,6 +28,60 @@ function event(overrides: Partial<NormalizedLarkMessageEvent> = {}): NormalizedL
 }
 
 describe("LarkSubstituteBotLoopGuard", () => {
+  test.each(["user", "bot"])("caps consecutive %s messages without a topic", (senderType) => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    for (const chatType of ["p2p", "group"]) {
+      for (let index = 1; index <= 3; index++) {
+        expect(
+          guard.claimBotReply(
+            event({
+              chatId: `chat-${chatType}`,
+              chatType,
+              senderType,
+              senderAppId: null,
+              rootMessageId: null,
+              threadId: null,
+              messageId: `message-${index}`,
+            }),
+            index,
+            { maxReplies: 2 },
+          ),
+        ).toMatchObject({ allowed: index <= 2, count: Math.min(index, 2) });
+      }
+    }
+  });
+
+  test("shares the budget when a peer switches between bot and user sender types", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const options = { maxReplies: 1 };
+    expect(guard.claimBotReply(event(), 1, options).allowed).toBe(true);
+    expect(
+      guard.claimBotReply(
+        event({ senderType: "user", senderAppId: null, messageId: "hidden-robot" }),
+        2,
+        options,
+      ).allowed,
+    ).toBe(false);
+  });
+
+  test("private replies share a budget even when each message has a new root", () => {
+    const guard = new LarkSubstituteBotLoopGuard();
+    const options = { maxReplies: 1 };
+    expect(guard.claimBotReply(event({ chatType: "p2p" }), 1, options).allowed).toBe(true);
+    expect(
+      guard.claimBotReply(
+        event({
+          chatType: "p2p",
+          messageId: "next-private",
+          rootMessageId: "new-root",
+          threadId: "new-thread",
+        }),
+        2,
+        options,
+      ).allowed,
+    ).toBe(false);
+  });
+
   test("recognizes messages sent by the current bot using open_id or app_id", () => {
     const currentBot = { openId: "ou_current", appId: "cli_current" };
     expect(
@@ -66,12 +120,12 @@ describe("LarkSubstituteBotLoopGuard", () => {
     });
   });
 
-  test("starts a new reply chain after a human message", () => {
+  test("does not reset the existing reply chain after a human message", () => {
     const guard = new LarkSubstituteBotLoopGuard();
     for (let count = 0; count < MAX_LARK_SUBSTITUTE_BOT_REPLIES; count += 1) {
       guard.claimBotReply(event({ messageId: `exhaust-${count}` }), count);
     }
-    guard.resetForHumanMessage(
+    guard.claimBotReply(
       event({
         messageId: "human-new",
         senderType: "user",
@@ -81,10 +135,10 @@ describe("LarkSubstituteBotLoopGuard", () => {
       }),
       10,
     );
-    expect(guard.claimBotReply(event(), 10)).toMatchObject({ allowed: true, count: 1 });
+    expect(guard.claimBotReply(event(), 10)).toMatchObject({ allowed: false, count: 10 });
   });
 
-  test("gives independent ordinary bot messages their own dialogue budget in the same chat", () => {
+  test("shares ordinary message budgets in the same chat", () => {
     const guard = new LarkSubstituteBotLoopGuard();
     const ordinary = { rootMessageId: null, threadId: null };
     for (let index = 0; index < 3; index++) {
@@ -93,14 +147,14 @@ describe("LarkSubstituteBotLoopGuard", () => {
           botId: "receiver-a",
           maxReplies: 3,
         }),
-      ).toMatchObject({ allowed: true, count: 1, maxReplies: 3 });
+      ).toMatchObject({ allowed: true, count: index + 1, maxReplies: 3 });
     }
     expect(
       guard.claimBotReply(event({ ...ordinary, messageId: "ordinary-overflow" }), 4, {
         botId: "receiver-a",
         maxReplies: 3,
       }),
-    ).toMatchObject({ allowed: true, count: 1, maxReplies: 3 });
+    ).toMatchObject({ allowed: false, count: 3, maxReplies: 3 });
   });
 
   test("shares a root message budget with its topic replies without blocking a new topic", () => {
@@ -108,7 +162,7 @@ describe("LarkSubstituteBotLoopGuard", () => {
     const options = { botId: "receiver-a", maxReplies: 2 };
     expect(
       guard.claimBotReply(
-        event({ messageId: "topic-root", rootMessageId: null, threadId: null }),
+        event({ messageId: "topic-root", rootMessageId: null, threadId: "topic-root" }),
         1,
         options,
       ),
@@ -161,7 +215,7 @@ describe("LarkSubstituteBotLoopGuard", () => {
       { rootMessageId: "other-root", threadId: "other-thread" },
       { rootMessageId: null, threadId: null },
     ]) {
-      guard.resetForHumanMessage(
+      guard.claimBotReply(
         event({
           ...scope,
           messageId: `human-${scope.rootMessageId}`,
@@ -169,17 +223,19 @@ describe("LarkSubstituteBotLoopGuard", () => {
           createTime: 10,
         }),
         10,
+        options,
       );
       expect(
         guard.claimBotReply(event({ messageId: `blocked-${scope.rootMessageId}` }), 11, options),
       ).toMatchObject({ allowed: false, count: 1 });
     }
-    guard.resetForHumanMessage(
+    guard.claimBotReply(
       event({ messageId: "human-in-topic", senderType: "user", createTime: 20 }),
       20,
+      options,
     );
     expect(guard.claimBotReply(event({ messageId: "after-human" }), 21, options)).toMatchObject({
-      allowed: true,
+      allowed: false,
       count: 1,
     });
   });
@@ -191,8 +247,11 @@ describe("LarkSubstituteBotLoopGuard", () => {
     expect(guard.claimBotReply(event(), 2, options)).toMatchObject({ allowed: true, count: 1 });
     expect(guard.claimBotReply(event({ messageId: "second" }), 3, options).allowed).toBe(false);
     expect(
-      guard.claimBotReply(event({ messageId: "second", senderAppId: "cli_third" }), 4, options)
-        .allowed,
+      guard.claimBotReply(
+        event({ messageId: "second", senderAppId: "cli_third", openId: "ou_third" }),
+        4,
+        options,
+      ).allowed,
     ).toBe(true);
     expect(guard.claimBotReply(event(), 5, { botId: "receiver-b", maxReplies: 1 }).allowed).toBe(
       true,
@@ -203,11 +262,11 @@ describe("LarkSubstituteBotLoopGuard", () => {
     const guard = new LarkSubstituteBotLoopGuard();
     const human = event({ senderType: "user", messageId: "human", createTime: 100 });
     const options = { maxReplies: 1 };
-    guard.resetForHumanMessage(human, 100);
+    guard.claimBotReply(human, 100, options);
     guard.claimBotReply(event(), 101, options);
-    guard.resetForHumanMessage(human, 102);
+    guard.claimBotReply(human, 102, options);
     expect(guard.claimBotReply(event({ messageId: "second" }), 103, options).allowed).toBe(false);
-    guard.resetForHumanMessage(event({ ...human, messageId: "older", createTime: 99 }), 104);
+    guard.claimBotReply(event({ ...human, messageId: "older", createTime: 99 }), 104, options);
     expect(guard.claimBotReply(event({ messageId: "third" }), 105, options).allowed).toBe(false);
   });
 
@@ -249,10 +308,7 @@ describe("LarkSubstituteBotLoopGuard", () => {
     expect(
       guard.claimBotReply(event({ messageId: "blocked", createTime: 20 }), 20, options).allowed,
     ).toBe(false);
-    guard.resetForHumanMessage(
-      event({ messageId: "old-human", senderType: "user", createTime: 15 }),
-      21,
-    );
+    guard.claimBotReply(event({ messageId: "old-human", senderType: "user", createTime: 15 }), 21);
     expect(
       guard.claimBotReply(event({ messageId: "still-blocked", createTime: 22 }), 22, options)
         .allowed,
@@ -266,5 +322,21 @@ describe("LarkSubstituteBotLoopGuard", () => {
     expect(guard.claimBotReply(event({ chatId: "other" }), 1, options).allowed).toBe(false);
     expect(guard.claimBotReply(event({ messageId: "second" }), 2, options).allowed).toBe(false);
     expect(guard.claimBotReply(event({ chatId: "other" }), 103, options).allowed).toBe(true);
+  });
+
+  test("keeps exhausted user conversations protected while rejected messages continue", () => {
+    const guard = new LarkSubstituteBotLoopGuard({ ttlMs: 100 });
+    const options = { maxReplies: 1 };
+    const user = event({ senderType: "user", senderAppId: null });
+    expect(guard.claimBotReply(user, 0, options).allowed).toBe(true);
+    for (let time = 90; time <= 450; time += 90) {
+      expect(
+        guard.claimBotReply({ ...user, messageId: `rejected-${time}` }, time, options),
+      ).toMatchObject({ allowed: false, count: 1 });
+    }
+    expect(guard.claimBotReply({ ...user, messageId: "after-idle" }, 551, options)).toMatchObject({
+      allowed: true,
+      count: 1,
+    });
   });
 });

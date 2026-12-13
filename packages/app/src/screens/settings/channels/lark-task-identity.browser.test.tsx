@@ -404,6 +404,10 @@ test("the actual substitute editor exposes bot reply only for a user reader", as
       onCancel={noop}
     />,
   );
+  const rounds = page.getByRole("textbox", { name: "机器人、用户最大对话轮次", exact: true });
+  await expect.element(rounds).toHaveValue("10");
+  await rounds.fill("2");
+  await expect.element(page.getByText(/用户新消息不重置计数/)).toBeVisible();
   await expect.element(page.getByRole("button", { name: /^回答身份 \(/ })).not.toBeInTheDocument();
   await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
@@ -417,6 +421,7 @@ test("the actual substitute editor exposes bot reply only for a user reader", as
   await expect
     .element(page.getByRole("button", { name: "添加映射", exact: true }))
     .not.toBeInTheDocument();
+  await expect.element(rounds).toHaveValue("2");
 });
 test("single identity switch restores bot chat IDs and uses only personal chat directory", async () => {
   mount(<IdentityHarness />);
@@ -1074,6 +1079,10 @@ test("personal group processor retains AI and Bash modes plus scan and retention
   );
   await page.getByRole("button", { name: /^身份 \(/ }).click();
   await page.getByText("用户 · 张同学", { exact: true }).click();
+  const rounds = page.getByRole("textbox", { name: "机器人、用户最大对话轮次", exact: true });
+  await expect.element(rounds).toHaveValue("10");
+  await rounds.fill("2");
+  await expect.element(page.getByText(/用户新消息不重置计数/)).toBeVisible();
   await expect.element(page.getByRole("button", { name: /^回答身份 \(/ })).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("button", { name: "添加映射", exact: true }))

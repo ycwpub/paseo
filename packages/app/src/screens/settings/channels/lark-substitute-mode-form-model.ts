@@ -346,7 +346,7 @@ function parseMessageCount(value: string, label: string): number {
 function parseBotDialogueRounds(value: string): number {
   const result = LarkBotDialogueRoundsSchema.safeParse(Number(value));
   if (!result.success) {
-    throw new Error("机器人最大对话轮次必须是 1 到 100 的整数");
+    throw new Error("机器人、用户最大对话轮次必须是 1 到 100 的整数");
   }
   return result.data;
 }

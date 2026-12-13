@@ -338,7 +338,7 @@ interface DispatchBoundary {
 }
 
 function travelsAlone(entry: DispatchBoundary): boolean {
-  return Boolean(entry.providerSwitch) || (!entry.source && isCommand(entry.prompt));
+  return Boolean(entry.providerSwitch) || !entry.source;
 }
 
 function hasConflictingSessionMode(input: {
@@ -351,8 +351,8 @@ function hasConflictingSessionMode(input: {
 }
 
 /**
- * Provider switches, explicitly conflicting session modes and non-agent commands require
- * separate, ordered dispatches.
+ * User messages each own a turn. Provider switches and explicitly conflicting session modes
+ * also require separate, ordered dispatches; compatible sourced messages may still batch.
  */
 function dispatchGroups<Entry>(input: {
   entries: readonly Entry[];

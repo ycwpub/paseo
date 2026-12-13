@@ -37,22 +37,38 @@ afterEach(() => {
 });
 
 describe("LarkGroupMessageProcessorTaskStore raw message", () => {
-  it("converts personal source content in retained group tasks without changing their state", async () => {
-    const { home, store } = await setup();
-    const task = await store.enqueue(
-      { ...input, content: "1+1", rawMessage: { type: 4, content: "CgMxKzE=" } },
-      now,
-    );
-    await store.markCompleted(task.id, "completed", now);
-    const before = store.get(task.id)!;
-    const after = (await LarkGroupMessageProcessorTaskStore.open(home)).get(task.id)!;
-    expect(JSON.parse(String(after.rawMessage?.content))).toEqual({ text: "1+1" });
-    expect({ ...after, rawMessage: before.rawMessage }).toEqual(before);
-    const saved = JSON.parse(
-      readFileSync(path.join(home, "channels/lark-group-processor-tasks.json"), "utf8"),
-    );
-    expect(saved.tasks[0].rawMessage.content).toBe(after.rawMessage?.content);
-  });
+  it.each([
+    ["outer Base64", "CgMxKzE=", { text: "1+1" }],
+    [
+      "nested Base64",
+      JSON.stringify({
+        text: "1+1",
+        image: { tag: 2, property: { encoding: "base64", data: "EgppbWdfdjNfa2V5OIAFQOAD" } },
+      }),
+      {
+        text: "1+1",
+        image: { tag: 2, property: { token: "img_v3_key", originWidth: 640, originHeight: 480 } },
+      },
+    ],
+  ])(
+    "converts retained %s in group tasks without changing their state",
+    async (_name, content, expected) => {
+      const { home, store } = await setup();
+      const task = await store.enqueue(
+        { ...input, content: "1+1", rawMessage: { type: 4, content } },
+        now,
+      );
+      await store.markCompleted(task.id, "completed", now);
+      const before = store.get(task.id)!;
+      const after = (await LarkGroupMessageProcessorTaskStore.open(home)).get(task.id)!;
+      expect(JSON.parse(String(after.rawMessage?.content))).toEqual(expected);
+      expect({ ...after, rawMessage: before.rawMessage }).toEqual(before);
+      const saved = JSON.parse(
+        readFileSync(path.join(home, "channels/lark-group-processor-tasks.json"), "utf8"),
+      );
+      expect(saved.tasks[0].rawMessage.content).toBe(after.rawMessage?.content);
+    },
+  );
 
   it("reads detached Agent metadata without serializing messages and follows persisted lifecycle changes", async () => {
     const { home, store } = await setup();

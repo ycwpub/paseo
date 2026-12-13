@@ -3,6 +3,7 @@ import { gunzipSync, inflateSync } from "node:zlib";
 import protobuf from "protobufjs";
 import { parseLarkInteractiveCardText } from "../../lark-interactive-card-text.js";
 import { generateRequestCid, generateRequestId } from "./ids.js";
+import { decodeBinaryContent, preprocessPersonalContent } from "./content-preprocessing.js";
 
 const schema = await readFile(new URL("./lark.proto", import.meta.url), "utf8");
 const root = protobuf.parse(schema, { keepCase: true }).root;
@@ -1238,20 +1239,17 @@ export function decodePersonalMessagePayload(
       };
       const contentType = contentTypes[messageType];
       body = contentType ? decodeObject(`messages.${contentType}`, bytes) : {};
-      decodeRichTextProperties(body.richText as Record<string, unknown> | undefined);
     }
-    return JSON.stringify({ ...body, text });
+    return JSON.stringify(preprocessPersonalContent({ ...body, text }, decodeRichTextProperty));
   } catch {
     return JSON.stringify({ text, decodeError: "消息解析失败" });
   }
 }
 
-function decodeRichTextProperties(rich: Record<string, unknown> | undefined): void {
-  const elements = rich?.elements as
-    | { dictionary?: Record<string, Record<string, unknown>> }
-    | undefined;
+function decodeRichTextProperty(tag: number, bytes: Buffer): unknown {
   const schemas: Record<number, string> = {
     [TAG.TEXT]: "TextProperty",
+    [TAG.IMG]: "ImageProperty",
     [TAG.P]: "TextProperty",
     [TAG.AT]: "AtProperty",
     [TAG.A]: "AnchorProperty",
@@ -1259,18 +1257,11 @@ function decodeRichTextProperties(rich: Record<string, unknown> | undefined): vo
     [TAG.CODE]: "CodeBlockProperty",
     [TAG.CODE_BLOCK]: "CodeBlockProperty",
   };
-  for (const element of Object.values(elements?.dictionary ?? {})) {
-    const bytes = asBuffer(element.property);
-    const propertyType = schemas[Number(element.tag)];
-    try {
-      if (!bytes.length) element.property = {};
-      else if (propertyType)
-        element.property = decodeObject(`entities.RichTextElement.${propertyType}`, bytes);
-      else element.property = { encoding: "base64", data: bytes.toString("base64") };
-    } catch {
-      element.property = { decodeError: "属性解析失败" };
-    }
-  }
+  if (!bytes.length) return {};
+  const propertyType = schemas[tag];
+  return propertyType
+    ? decodeObject(`entities.RichTextElement.${propertyType}`, bytes)
+    : decodeBinaryContent(bytes);
 }
 
 // COMPAT(lark-personal-content): added in v0.19.2, remove after 2027-06-13.
@@ -1282,8 +1273,9 @@ export function preconvertPersonalMessageContent(
 ): Record<string, unknown> {
   if (typeof raw.type !== "number" || typeof raw.content !== "string") return raw;
   try {
-    JSON.parse(raw.content);
-    return raw;
+    const original: unknown = JSON.parse(raw.content);
+    const converted = preprocessPersonalContent(original, decodeRichTextProperty);
+    return converted === original ? raw : { ...raw, content: JSON.stringify(converted) };
   } catch {
     const encoded = raw.content;
     const bytes = Buffer.from(encoded, "base64");

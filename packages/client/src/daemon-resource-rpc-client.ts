@@ -1440,12 +1440,21 @@ export class DaemonResourceRpcClient {
     const requestId = typeof options === "string" ? options : options?.requestId;
     const modeId = typeof options === "string" ? undefined : options?.modeId;
     const scanRange = typeof options === "string" ? undefined : options?.scanRange;
+    const job =
+      typeof options === "string"
+        ? {}
+        : {
+            ...(options?.background ? { background: true } : {}),
+            ...(options?.jobId ? { jobId: options.jobId } : {}),
+            ...(options?.cancel ? { cancel: true } : {}),
+          };
     return this.request({
       requestId,
       message: {
         type: "channel.lark.substitute_task.scan.request",
         ...(modeId ? { modeId } : {}),
         ...(scanRange ? { scanRange } : {}),
+        ...job,
       },
       responseType: "channel.lark.substitute_task.scan.response",
     });

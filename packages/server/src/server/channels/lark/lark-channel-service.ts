@@ -67,7 +67,6 @@ import {
   resolvePersonalBotReplyChat,
   type PersonalBotReplyChat,
 } from "./lark-personal-bot-reply-chat.js";
-import type { LarkAvailableChat, LarkProtocolClientLike } from "./user-session/protocol/client.js";
 import type {
   LarkUserIdentityAction,
   LarkUserIdentityResponse,
@@ -239,6 +238,11 @@ import {
   type LarkSubstituteGroupScanChat,
 } from "./lark-substitute-group-scan-chats.js";
 import { createLarkSubstituteScanDispatchOptions } from "./lark-substitute-scan-dispatch.js";
+import {
+  scanPersonalSubstitute,
+  type PersonalSubstituteScanProgress,
+} from "./lark-personal-substitute-scan.js";
+import { LarkSubstituteScanJobs } from "./lark-substitute-scan-jobs.js";
 import { getLarkSubstituteTaskSource } from "./lark-substitute-task-source.js";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import { createLarkAgentBotLabels, hasLarkAgentBotBinding } from "./lark-agent-bot-binding.js";
@@ -937,6 +941,7 @@ export class LarkChannelService {
     { taskId: string; lastAssistantMessage: string | null; hasSeenRunning: boolean }
   >();
   private readonly personalSubstituteTimers = new Map<string, ReturnType<typeof setInterval>>();
+  private readonly substituteScanJobs = new LarkSubstituteScanJobs();
   private readonly scheduledIdentitySubstituteTasks = new Map<
     string,
     ReturnType<typeof setTimeout>
@@ -2901,6 +2906,7 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    this.substituteScanJobs.stop();
     this.originalsStopped = true;
     this.voiceStopped = true;
     for (const timer of this.personalSubstituteTimers.values()) clearInterval(timer);
@@ -4114,47 +4120,33 @@ export class LarkChannelService {
     modeId: string,
     range?: LarkSubstituteTaskScanRange,
     kind?: "private" | "group",
+    options: {
+      signal?: AbortSignal;
+      progress?: (progress: PersonalSubstituteScanProgress) => void;
+      now?: number;
+    } = {},
   ): Promise<void> {
     const mode = this.substituteModeStore.get(modeId);
     if (!mode?.enabled) return;
     const read = resolveLarkTaskIdentities(mode).read;
     if (read.type !== "user") return;
-    const { client } = this.userIdentity.runtime.requireConnection(read.accountId);
-    if (!client.listChats) throw new Error("个人连接不支持会话扫描");
-    const chats = await client.listChats();
-    for (const chat of chats) {
-      if (kind && (chat.type === 1 ? "private" : "group") !== kind) continue;
-      await this.scanPersonalSubstituteChat(mode, chat, client, read.accountId, range);
-    }
-  }
-
-  private async scanPersonalSubstituteChat(
-    mode: LarkSubstituteMode,
-    chat: LarkAvailableChat,
-    client: LarkProtocolClientLike,
-    accountId: string,
-    range?: LarkSubstituteTaskScanRange,
-  ): Promise<void> {
-    const scan = chat.type === 1 ? mode.privateScan : getLarkSubstituteGroupScan(mode);
-    if (!scan.enabled || !this.isIdentityListening(mode, chat.id)) return;
-    const now = Date.now();
-    const window = {
-      start: new Date(now - (range?.lookbackMinutes ?? scan.lookbackMinutes) * 60000),
-      end: new Date(now - (range?.excludeRecentMinutes ?? scan.excludeRecentMinutes) * 60000),
-    };
-    const events = await readPersonalTaskHistory(client, chat.id, window);
-    const privateHistory =
-      chat.type === 1 && events.length
-        ? await this.taskHistory(mode, events[0]!, { start: window.start, end: new Date() })
-        : [];
-    const { account } = this.userIdentity.runtime.requireConnection(accountId);
-    for (const event of events) {
-      if (this.excludesPersonalTaskEvent(accountId, event, account.userId)) continue;
-      if (chat.type === 1 && this.hasPersonalTaskReply(privateHistory, event, account.userId))
-        continue;
-      if (JSON.stringify(this.substituteModeStore.get(mode.id)) !== JSON.stringify(mode)) return;
-      await this.admitIdentitySubstitute(mode, { ...event, topicName: chat.name }, "scan");
-    }
+    const { client, account } = this.userIdentity.runtime.requireConnection(read.accountId);
+    await scanPersonalSubstitute({
+      mode,
+      client,
+      ownerId: account.userId,
+      range,
+      kind,
+      now: options.now ?? Date.now(),
+      signal: options.signal,
+      progress: options.progress,
+      current: () => {
+        this.userIdentity.runtime.requireConnection(read.accountId, account.version);
+        return JSON.stringify(this.substituteModeStore.get(mode.id)) === JSON.stringify(mode);
+      },
+      excludes: (event) => this.excludesPersonalTaskEvent(read.accountId, event, account.userId),
+      admit: (event) => this.admitIdentitySubstitute(mode, event, "scan"),
+    });
   }
 
   private captureTaskIdentity(
@@ -5145,9 +5137,34 @@ export class LarkChannelService {
     ]);
     return {
       enabledModeCount: modes.length,
-      groupScanCount: groupModes.length,
-      privateScanCount: privateModes.length,
+      groupScanCount:
+        groupModes.length +
+        personalModes.filter((mode) => getLarkSubstituteGroupScan(mode).enabled).length,
+      privateScanCount:
+        privateModes.length + personalModes.filter((mode) => mode.privateScan.enabled).length,
     };
+  }
+
+  manageSubstituteTaskScan(
+    modeId: string,
+    scanRange?: LarkSubstituteTaskScanRange,
+    jobId?: string,
+    cancel = false,
+  ) {
+    if (jobId) return this.substituteScanJobs.read(modeId, jobId, cancel);
+    if (cancel) throw new Error("取消扫描需要扫描任务 ID");
+    const mode = this.substituteModeStore.get(modeId);
+    if (!mode?.enabled) throw new Error("替身已停用或不存在");
+    if (resolveLarkTaskIdentities(mode).read.type !== "user")
+      throw new Error("后台扫描仅适用于个人读取身份");
+    return this.substituteScanJobs.start(modeId, scanRange, async (options) => {
+      await this.scanPersonalSubstitute(modeId, scanRange, undefined, options);
+      return {
+        enabledModeCount: 1,
+        groupScanCount: Number(getLarkSubstituteGroupScan(mode).enabled),
+        privateScanCount: Number(mode.privateScan.enabled),
+      };
+    });
   }
 
   async pauseSubstituteTasks(taskIds: readonly string[], modeId?: string): Promise<string[]> {

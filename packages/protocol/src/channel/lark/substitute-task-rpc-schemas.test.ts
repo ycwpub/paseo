@@ -151,3 +151,45 @@ describe("Lark substitute task RPC schemas", () => {
     });
   });
 });
+
+it("keeps legacy scan messages valid and preserves optional background job fields", () => {
+  const request = { type: "channel.lark.substitute_task.scan.request", requestId: "scan" };
+  expect(LarkSubstituteTaskScanRequestSchema.parse(request)).toEqual(request);
+  const poll = { ...request, modeId: "mode", jobId: "job", cancel: true };
+  expect(LarkSubstituteTaskScanRequestSchema.parse(poll)).toEqual(poll);
+  const payload = {
+    requestId: "scan",
+    tasks: [],
+    enabledModeCount: 1,
+    privateScanCount: 1,
+    groupScanCount: 0,
+    error: null,
+  };
+  expect(
+    LarkSubstituteTaskScanResponseSchema.parse({
+      type: "channel.lark.substitute_task.scan.response",
+      payload,
+    }).payload,
+  ).toEqual(payload);
+  const job = {
+    id: "job",
+    status: "running",
+    stage: "messages",
+    processed: 1,
+    total: 2,
+    elapsedMs: 61000,
+    startedAt: "2026-12-13T00:00:00Z",
+  };
+  expect(
+    LarkSubstituteTaskScanResponseSchema.parse({
+      type: "channel.lark.substitute_task.scan.response",
+      payload: { ...payload, job },
+    }).payload.job,
+  ).toEqual(job);
+  expect(
+    LarkSubstituteTaskScanRequestSchema.safeParse({
+      ...request,
+      scanRange: { lookbackMinutes: 10, excludeRecentMinutes: 10 },
+    }).success,
+  ).toBe(false);
+});

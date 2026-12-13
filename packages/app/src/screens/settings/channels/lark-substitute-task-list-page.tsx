@@ -8,6 +8,7 @@ import type {
   LarkSubstituteTask,
   LarkSubstituteTaskSource,
   LarkSubstituteTaskStatus,
+  LarkSubstituteScanJob,
 } from "@getpaseo/protocol/messages";
 import { Button } from "@/components/ui/button";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -183,6 +184,38 @@ function TaskRow({
   );
 }
 
+function ScanCancelButton({
+  scanning,
+  progress,
+  cancel,
+}: {
+  scanning: boolean;
+  progress: LarkSubstituteScanJob | null;
+  cancel: () => void;
+}) {
+  if (!scanning || progress?.status !== "running") return null;
+  return (
+    <Button size="sm" variant="outline" onPress={cancel}>
+      取消扫描
+    </Button>
+  );
+}
+
+function ScanProgress({ progress }: { progress: LarkSubstituteScanJob | null }) {
+  if (progress?.status !== "running") return null;
+  return (
+    <Text style={settingsStyles.rowHint}>
+      {progress.stage === "directory" ? "正在读取会话" : "正在扫描消息"}
+      {progress.pages ? ` · ${progress.pages} 页` : ""}
+      {` · ${progress.processed}/${progress.total} · 已用 ${Math.floor(progress.elapsedMs / 1000)} 秒`}
+    </Text>
+  );
+}
+
+function usesPersonalRead(mode: LarkSubstituteMode) {
+  return mode.readIdentity?.type === "user";
+}
+
 export function LarkSubstituteTaskListPage({
   serverId,
   mode,
@@ -192,7 +225,7 @@ export function LarkSubstituteTaskListPage({
   mode: LarkSubstituteMode;
   bots?: readonly LarkChannelBotStatus[];
 }) {
-  const tasks = useLarkSubstituteTasks(serverId, mode.id);
+  const tasks = useLarkSubstituteTasks(serverId, mode.id, true, usesPersonalRead(mode));
   const botAppIds = useMemo(() => new Map(bots.map((bot) => [bot.id, bot.appId])), [bots]);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [actionError, setActionError] = useState<string | null>(null);
@@ -329,6 +362,7 @@ export function LarkSubstituteTaskListPage({
                 keyboardType="number-pad"
                 placeholder="120"
                 testID="lark-substitute-scan-lookback"
+                editable={!tasks.isScanning}
               />
             </Field>
           </View>
@@ -340,6 +374,7 @@ export function LarkSubstituteTaskListPage({
                 keyboardType="number-pad"
                 placeholder="1"
                 testID="lark-substitute-scan-exclude-recent"
+                editable={!tasks.isScanning}
               />
             </Field>
           </View>
@@ -352,7 +387,13 @@ export function LarkSubstituteTaskListPage({
           >
             立刻执行一次扫描
           </Button>
+          <ScanCancelButton
+            scanning={tasks.isScanning}
+            progress={tasks.scanProgress}
+            cancel={tasks.cancelScan}
+          />
         </View>
+        <ScanProgress progress={tasks.scanProgress} />
         <Text style={settingsStyles.rowHint}>
           仅影响本次扫描，同时应用于当前已启用的群聊和私聊扫描，不会修改定时扫描配置。
         </Text>

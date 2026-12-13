@@ -27,11 +27,15 @@ function resourceBody(raw: string): { text: string; streaming: boolean } | undef
 
 export class LarkCardBackfill {
   constructor(
-    private readonly request: (command: number, payload: Buffer) => Promise<Buffer>,
+    private readonly request: (
+      command: number,
+      payload: Buffer,
+      signal?: AbortSignal,
+    ) => Promise<Buffer>,
     private readonly gap: () => never,
   ) {}
 
-  async enrich(messages: LarkIncomingMessage[]): Promise<void> {
+  async enrich(messages: LarkIncomingMessage[], signal?: AbortSignal): Promise<void> {
     const cards = messages.filter(
       (message) =>
         message.type === 14 &&
@@ -39,8 +43,9 @@ export class LarkCardBackfill {
         (typeof message.raw.cardId === "string" || !message.content),
     );
     for (let offset = 0; offset < cards.length; offset += 100) {
+      signal?.throwIfAborted();
       const batch = cards.slice(offset, offset + 100);
-      const payload = await this.request(1109003, encodePullCardResourcesRequest(batch));
+      const payload = await this.request(1109003, encodePullCardResourcesRequest(batch), signal);
       const results = decodeCardResourcesResponse(payload);
       for (const message of batch) {
         const result = results[message.messageId];

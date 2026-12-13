@@ -42,11 +42,26 @@ export const LarkSubstituteTaskScanRangeSchema = z
 
 export type LarkSubstituteTaskScanRange = z.infer<typeof LarkSubstituteTaskScanRangeSchema>;
 
+export const LarkSubstituteScanJobSchema = z.object({
+  id: z.string(),
+  status: z.enum(["running", "completed", "failed", "cancelled"]),
+  stage: z.enum(["directory", "messages", "scanning"]),
+  processed: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  pages: z.number().int().nonnegative().optional(),
+  startedAt: z.string(),
+  elapsedMs: z.number().nonnegative(),
+});
+export type LarkSubstituteScanJob = z.infer<typeof LarkSubstituteScanJobSchema>;
+
 export const LarkSubstituteTaskScanRequestSchema = z.object({
   type: z.literal("channel.lark.substitute_task.scan.request"),
   requestId: z.string(),
   modeId: z.string().trim().min(1).optional(),
   scanRange: LarkSubstituteTaskScanRangeSchema.optional(),
+  background: z.boolean().optional(),
+  jobId: z.string().min(1).optional(),
+  cancel: z.boolean().optional(),
 });
 
 export const LarkSubstituteTaskScanResponseSchema = z.object({
@@ -55,6 +70,7 @@ export const LarkSubstituteTaskScanResponseSchema = z.object({
     enabledModeCount: z.number().int().nonnegative(),
     groupScanCount: z.number().int().nonnegative(),
     privateScanCount: z.number().int().nonnegative(),
+    job: LarkSubstituteScanJobSchema.optional(),
   }),
 });
 

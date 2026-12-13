@@ -11690,6 +11690,9 @@ export interface ScanLarkSubstituteTasksOptions {
   modeId?: string;
   scanRange?: LarkSubstituteTaskScanRange;
   requestId?: string;
+  background?: boolean;
+  jobId?: string;
+  cancel?: boolean;
 }
 
 type LarkSubstituteTaskScanPayload = Extract<

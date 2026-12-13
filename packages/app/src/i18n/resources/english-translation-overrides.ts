@@ -1054,6 +1054,11 @@ export const englishTranslationOverrides = {
   },
   settings: {
     general: {
+      showTextAssist: {
+        label: "Show AI assist",
+        description: "Show AI assist in the chat composer and editing forms",
+        saveError: "Could not save this setting. Please try again.",
+      },
       serviceUrls: {
         label: "Script service URLs",
         description: "Choose how to open service URLs produced by workspace scripts",

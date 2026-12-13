@@ -4,11 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { I18nextProvider } from "react-i18next";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PluginRpcProvider, type PluginSubscriptionObserver } from "@getpaseo/plugin/client/host";
 import type { PluginScreenProps, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import { FormTextInput } from "@/components/ui/form-field";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { i18n } from "@/i18n/i18next";
+import { APP_SETTINGS_KEY } from "@/hooks/use-settings/storage";
+import { ChatSection } from "@/screens/settings/chat/chat-section";
 import { lightTheme } from "@/styles/theme";
 import { useSessionStore } from "@/stores/session-store";
 import { ComposerTextAssist, HostTextAssistScope, type HostTextAssistOptions } from "./text-assist";
@@ -24,8 +28,13 @@ import {
 } from "../../../../plugins/agent-dock-workbench/shared/companion";
 import type { AssistInput } from "../../../../plugins/agent-dock-workbench/shared/creative";
 
-const registry = vi.hoisted(() => ({ installations: new Map<string, unknown>() }));
+const registry = vi.hoisted(() => ({ installations: new Map<string, unknown>(), snapshot: [] }));
 vi.mock("./registry", () => ({
+  pluginRegistry: { getSnapshot: () => registry.snapshot, subscribe: () => () => {} },
+  useInstalledPlugins: () => registry.snapshot,
+  usePluginInstallations: () => registry.snapshot,
+  usePluginCatalogStatus: () => "ready",
+  usePluginEvaluationError: () => undefined,
   useInstalledPlugin: (host: string, id: string) =>
     id === "agent-dock-workbench" ? (registry.installations.get(host) ?? null) : null,
 }));
@@ -66,6 +75,7 @@ const subscribe = vi.fn(
 );
 let root: Root;
 let container: HTMLDivElement;
+let queryClient: QueryClient;
 
 function mount(children: ReactNode) {
   container = document.createElement("div");
@@ -74,12 +84,21 @@ function mount(children: ReactNode) {
   render(children);
 }
 function render(children: ReactNode) {
-  flushSync(() => root.render(<I18nextProvider i18n={i18n}>{children}</I18nextProvider>));
+  flushSync(() =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>{children}</I18nextProvider>
+      </QueryClientProvider>,
+    ),
+  );
 }
 function installation() {
   return { invoke, subscribe, lifetime: new AbortController() };
 }
-beforeEach(() => {
+beforeEach(async () => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  await AsyncStorage.removeItem(APP_SETTINGS_KEY);
+  await i18n.changeLanguage("en");
   jobs.length = 0;
   invoke.mockClear();
   subscribe.mockClear();
@@ -87,12 +106,14 @@ beforeEach(() => {
   methods.set("creative.model.state", { configured: true, apiKeySet: true });
   registry.installations.set("host-a", installation());
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   flushSync(() => root?.unmount());
   container?.remove();
   registry.installations.clear();
   useSessionStore.getState().clearSession("host-a");
+  queryClient.clear();
+  await AsyncStorage.removeItem(APP_SETTINGS_KEY);
 });
 const button = (name: string, label: string) =>
   page.getByRole("button", { name: `${name}: ${label}`, exact: true });
@@ -517,6 +538,81 @@ function ComposerFields() {
     </>
   );
 }
+test("chat visibility switch hides both assist entries, preserves drafts, and survives reload", async () => {
+  const fields = (
+    <>
+      <ChatSection />
+      <ComposerFields />
+      <NativeFields />
+    </>
+  );
+  mount(fields);
+  const toggle = page.getByRole("switch", { name: "Show AI assist", exact: true });
+  await expect.element(toggle).toBeChecked();
+  await expect.element(button("AI assist", "Message")).toBeInTheDocument();
+  await expect.element(button("AI assist", "System prompt")).toBeInTheDocument();
+  await page.getByRole("textbox", { name: "Message editor", exact: true }).fill("Keep this draft");
+  const job = await generate("Message");
+  await toggle.click();
+  await expect.element(toggle).not.toBeChecked();
+  await expect.element(button("AI assist", "Message")).not.toBeInTheDocument();
+  await expect.element(button("AI assist", "System prompt")).not.toBeInTheDocument();
+  expect(job.release).toHaveBeenCalledOnce();
+  await done(job, "Late replacement");
+  await expect
+    .element(page.getByRole("textbox", { name: "Message editor", exact: true }))
+    .toHaveValue("Keep this draft");
+  await expect
+    .element(page.getByRole("textbox", { name: "System prompt", exact: true }))
+    .toHaveValue("Original {{message}}");
+  await vi.waitFor(async () => {
+    expect(JSON.parse((await AsyncStorage.getItem(APP_SETTINGS_KEY))!).showTextAssist).toBe(false);
+  });
+
+  render(null);
+  queryClient.clear();
+  invoke.mockClear();
+  subscribe.mockClear();
+  render(fields);
+  await expect.element(toggle).not.toBeChecked();
+  await expect.element(button("AI assist", "Message")).not.toBeInTheDocument();
+  await expect.element(button("AI assist", "System prompt")).not.toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(subscribe).not.toHaveBeenCalled();
+  await toggle.click();
+  await expect.element(button("AI assist", "Message")).toBeInTheDocument();
+  await expect.element(button("AI assist", "System prompt")).toBeInTheDocument();
+  await done(await generate("Message"), "Enabled again");
+  await button("Apply", "Message").click();
+  await expect
+    .element(page.getByRole("textbox", { name: "Message editor", exact: true }))
+    .toHaveValue("Enabled again");
+});
+
+test("visibility switch reports a storage failure and restores the previous choice", async () => {
+  mount(
+    <>
+      <ChatSection />
+      <ComposerFields />
+    </>,
+  );
+  const toggle = page.getByRole("switch", { name: "Show AI assist", exact: true });
+  await expect.element(toggle).toBeChecked();
+  await expect.element(button("AI assist", "Message")).toBeInTheDocument();
+  const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(AsyncStorage, "setItem").mockRejectedValueOnce(new Error("Storage unavailable"));
+  await toggle.click();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("Could not save this setting. Please try again.");
+  await expect.element(toggle).toBeChecked();
+  await expect.element(button("AI assist", "Message")).toBeInTheDocument();
+  expect(errorLog).toHaveBeenCalled();
+  await toggle.click();
+  await expect.element(toggle).not.toBeChecked();
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+});
+
 test("composer live editor is applied and undone; cancelled responses never send or replace text", async () => {
   mount(<ComposerFields />);
   await page.getByRole("textbox", { name: "Message editor", exact: true }).fill("Typed live draft");

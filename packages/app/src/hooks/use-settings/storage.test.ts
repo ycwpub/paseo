@@ -42,6 +42,32 @@ function makeDeps(
 }
 
 describe("loadAppSettingsFromStorage", () => {
+  it("shows text assist by default and restores a saved visibility preference", async () => {
+    const deps = makeDeps();
+    expect((await loadAppSettingsFromStorage(deps)).showTextAssist).toBe(true);
+    await deps.storage.setItem(APP_SETTINGS_KEY, JSON.stringify({ chatOutlineEnabled: false }));
+    expect((await loadAppSettingsFromStorage(deps)).showTextAssist).toBe(true);
+
+    await saveAppSettings({
+      queryClient: new QueryClient(),
+      deps,
+      updates: { showTextAssist: false },
+    });
+    expect((await loadAppSettingsFromStorage(deps)).showTextAssist).toBe(false);
+    await saveAppSettings({
+      queryClient: new QueryClient(),
+      deps,
+      updates: { showTextAssist: true },
+    });
+    expect((await loadAppSettingsFromStorage(deps)).showTextAssist).toBe(true);
+  });
+
+  it.each([null, "false", 0])("defaults invalid text assist visibility %j to on", async (value) => {
+    const deps = makeDeps();
+    await deps.storage.setItem(APP_SETTINGS_KEY, JSON.stringify({ showTextAssist: value }));
+    expect((await loadAppSettingsFromStorage(deps)).showTextAssist).toBe(true);
+  });
+
   it("restores browser sound and unread settings independently and upgrades old settings with defaults", async () => {
     const deps = makeDeps();
     expect((await loadAppSettingsFromStorage(deps)).browserNotifications).toEqual(

@@ -7,6 +7,7 @@ import {
   larkRuleFormRequiresAgent,
 } from "./lark-rule-tree-form-model";
 import { assertLarkMessageRuleInputSupported } from "./lark-substitute-rule-form-model";
+import { getLarkSubstituteRuleListOptions } from "./lark-substitute-rule-list-options";
 import {
   buildProcessorInput,
   formFromProcessor,
@@ -21,10 +22,24 @@ const leaf: LarkRuleTree = {
 };
 
 describe("rule tree form model", () => {
-  test("creates safe Python leaves and empty composites", () => {
+  test("defaults conversation and user leaves to their first dropdown options", () => {
+    const options = getLarkSubstituteRuleListOptions();
     expect(createLarkRuleTreeNode("leaf", "conversation")).toMatchObject({
       type: "leaf",
       scope: "conversation",
+      rule: { type: options.conversation[0]!.value, chatId: "" },
+    });
+    expect(createLarkRuleTreeNode("leaf", "user")).toMatchObject({
+      type: "leaf",
+      scope: "user",
+      rule: { type: options.user[0]!.value },
+    });
+  });
+
+  test("creates safe Python message leaves and empty composites", () => {
+    expect(createLarkRuleTreeNode("leaf", "message")).toMatchObject({
+      type: "leaf",
+      scope: "message",
       rule: { type: "python", script: "result = False" },
     });
     expect(createLarkRuleTreeNode("and", "message")).toMatchObject({ type: "and", children: [] });

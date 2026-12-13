@@ -44,21 +44,21 @@ export function createLarkRuleTreeNode(
     return { id: createMessageRule().id, type, children: [] };
   }
   if (scope === "conversation") {
-    const rule = createConversationRule("python");
+    const rule = createConversationRule();
     return {
       id: rule.id,
       type: "leaf",
       scope,
-      rule: { ...rule, type: "python", script: "result = False" },
+      rule,
     };
   }
   if (scope === "user") {
-    const rule = createUserRule("python");
+    const rule = createUserRule();
     return {
       id: rule.id,
       type: "leaf",
       scope,
-      rule: { ...rule, type: "python", script: "result = False" },
+      rule,
     };
   }
   const rule = createMessageRule("python");

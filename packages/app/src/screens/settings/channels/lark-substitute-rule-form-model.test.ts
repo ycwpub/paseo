@@ -44,6 +44,10 @@ function mode(overrides: Partial<LarkSubstituteMode> = {}): LarkSubstituteMode {
 }
 
 describe("Lark substitute rule form model", () => {
+  test("creates an empty regex message rule by default", () => {
+    expect(createMessageRule()).toMatchObject({ type: "regex", pattern: "" });
+  });
+
   test("rejects raw-field rules on older hosts while preserving body matching", () => {
     const raw = {
       messageAllowlist: [],

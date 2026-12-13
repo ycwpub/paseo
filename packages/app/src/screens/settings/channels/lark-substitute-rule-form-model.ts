@@ -247,7 +247,7 @@ export function createAudienceRuleGroup(): LarkSubstituteAudienceRuleGroup {
 }
 
 export function createMessageRule(
-  type: LarkSubstituteMessageRuleType = "ai",
+  type: LarkSubstituteMessageRuleType = "regex",
 ): LarkSubstituteMessageRule {
   const id = createRuleId("message");
   switch (type) {

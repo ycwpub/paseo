@@ -407,7 +407,7 @@ describe("Lark substitute rule list editors", () => {
     });
   });
 
-  test("adds independent message rows with an ai matcher by default", () => {
+  test("adds independent message rows with a regex matcher by default", () => {
     const onChange = vi.fn();
     render(
       <LarkSubstituteMessageRuleListEditor
@@ -418,7 +418,9 @@ describe("Lark substitute rule list editors", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: "添加规则" }));
-    expect(onChange.mock.calls[0]?.[0]).toEqual([expect.objectContaining({ type: "ai" })]);
+    expect(onChange.mock.calls[0]?.[0]).toEqual([
+      expect.objectContaining({ type: "regex", pattern: "" }),
+    ]);
   });
 
   test("shows extraction settings and preserves the path when changing static matchers", () => {

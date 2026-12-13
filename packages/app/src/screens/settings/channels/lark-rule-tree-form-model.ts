@@ -61,12 +61,12 @@ export function createLarkRuleTreeNode(
       rule,
     };
   }
-  const rule = createMessageRule("python");
+  const rule = createMessageRule();
   return {
     id: rule.id,
     type: "leaf",
     scope,
-    rule: { ...rule, type: "python", script: "result = False" },
+    rule,
   };
 }
 

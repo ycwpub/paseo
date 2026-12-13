@@ -217,6 +217,72 @@ function mount(children: React.ReactNode) {
   );
 }
 
+function MessageRuleDefaultHarness({ label, groupOnly }: { label: string; groupOnly: boolean }) {
+  const [tree, setTree] = useState<LarkRuleTree | null>({
+    id: "message-root",
+    type: "and",
+    children: [
+      {
+        id: "existing-ai",
+        type: "leaf",
+        scope: "message",
+        rule: { id: "existing-ai-rule", type: "ai", description: "回答结算问题" },
+      },
+      {
+        id: "existing-python",
+        type: "leaf",
+        scope: "message",
+        rule: { id: "existing-python-rule", type: "python", script: "result = False" },
+      },
+    ],
+  });
+  return (
+    <>
+      <LarkRuleTreeEditor
+        label={label}
+        hint="消息条件"
+        stage="message"
+        groupOnly={groupOnly}
+        tree={tree}
+        onChange={setTree}
+      />
+      <output data-testid="message-default-tree">{JSON.stringify(tree)}</output>
+    </>
+  );
+}
+
+test.each([
+  { label: "消息白名单", groupOnly: false },
+  { label: "消息黑名单", groupOnly: false },
+  { label: "消息白名单", groupOnly: true },
+  { label: "消息黑名单", groupOnly: true },
+])("adds a regex child to $label with groupOnly=$groupOnly", async ({ label, groupOnly }) => {
+  mount(<MessageRuleDefaultHarness label={label} groupOnly={groupOnly} />);
+  await page.getByRole("button", { name: "添加子条件", exact: true }).click();
+  const trigger = page.getByRole("button", { name: "匹配方式 (正则表达式)", exact: true });
+  await expect.element(trigger).toBeVisible();
+  const pattern = page.getByRole("textbox", { name: "例如：^研发.*问题$", exact: true });
+  await expect.element(pattern).toHaveValue("");
+  await trigger.click();
+  const regexOption = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "正则表达式", exact: true });
+  await expect.element(regexOption).toBeVisible();
+  const firstOption = document.querySelector('[data-combobox-option-index="0"]');
+  expect(firstOption?.textContent).toContain("正则表达式");
+  await regexOption.click();
+  await pattern.fill("^结算.*问题$");
+  await page.getByTestId("lark-rule-toggle-message-root").click();
+  await page.getByTestId("lark-rule-toggle-message-root").click();
+  await expect.element(pattern).toHaveValue("^结算.*问题$");
+  const saved = JSON.parse(page.getByTestId("message-default-tree").element().textContent!);
+  expect(saved.children.map((node: { rule: object }) => node.rule)).toMatchObject([
+    { type: "ai", description: "回答结算问题" },
+    { type: "python", script: "result = False" },
+    { type: "regex", pattern: "^结算.*问题$" },
+  ]);
+});
+
 test.each([
   {
     title: "群",

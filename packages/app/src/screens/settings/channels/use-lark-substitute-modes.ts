@@ -6,17 +6,14 @@ import type {
   LarkSubstituteModeUpdateInput,
 } from "@getpaseo/protocol/messages";
 import { useReplicaQuery } from "@/data/query";
+import { larkSubstituteModesQueryKey } from "@/data/lark-channel";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-
-function queryKey(serverId: string) {
-  return ["lark-substitute-modes", serverId] as const;
-}
 
 export function useLarkSubstituteModes(serverId: string, queryEnabled = true) {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const queryClient = useQueryClient();
-  const key = useMemo(() => queryKey(serverId), [serverId]);
+  const key = useMemo(() => larkSubstituteModesQueryKey(serverId), [serverId]);
   const query = useReplicaQuery({
     queryKey: key,
     pushEvent: "channel.lark.substitute.changed",

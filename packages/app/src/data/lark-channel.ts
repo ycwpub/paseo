@@ -2,6 +2,10 @@ export function larkChannelQueryKey(serverId: string | null) {
   return ["lark-channel", serverId] as const;
 }
 
+export function larkSubstituteModesQueryKey(serverId: string) {
+  return ["lark-substitute-modes", serverId] as const;
+}
+
 export function larkAnswerEvaluationsQueryKey(serverId: string) {
   return ["lark-answer-evaluations", serverId] as const;
 }

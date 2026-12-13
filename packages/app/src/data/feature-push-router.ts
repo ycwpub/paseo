@@ -3,7 +3,7 @@ import type { MutableDaemonConfig, SessionOutboundMessage } from "@getpaseo/prot
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { normalizeMutableDaemonConfig } from "@/data/daemon-config-normalization";
 import { daemonPairingQueryKey } from "@/data/daemon-pairing-model";
-import { larkChannelQueryKey } from "@/data/lark-channel";
+import { larkChannelQueryKey, larkSubstituteModesQueryKey } from "@/data/lark-channel";
 import { mcpServersQueryKey } from "@/data/mcp";
 import { pluginsQueryKey } from "@/data/plugin";
 import { skillsQueryKey } from "@/data/skill";
@@ -14,7 +14,10 @@ type LarkChannelStatusChangedMessage = Extract<
   SessionOutboundMessage,
   { type: "channel.lark.status_changed" }
 >;
-type FeaturePushEventType = StatusMessage["type"] | LarkChannelStatusChangedMessage["type"];
+type FeaturePushEventType =
+  | StatusMessage["type"]
+  | LarkChannelStatusChangedMessage["type"]
+  | "channel.lark.substitute.changed";
 
 interface FeaturePushClient {
   on<TType extends FeaturePushEventType>(
@@ -42,10 +45,21 @@ export function mountFeatureServerDataPushRouter(input: {
   const unsubscribeLarkChannel = input.client.on("channel.lark.status_changed", (message) => {
     input.queryClient.setQueryData(larkChannelQueryKey(input.serverId), message.payload.status);
   });
+  // Keep cached lists current even while this window is outside the channels page.
+  const unsubscribeLarkSubstitute = input.client.on(
+    "channel.lark.substitute.changed",
+    (message) => {
+      input.queryClient.setQueryData(
+        larkSubstituteModesQueryKey(input.serverId),
+        message.payload.modes,
+      );
+    },
+  );
 
   return () => {
     unsubscribeDaemonConfig();
     unsubscribeLarkChannel();
+    unsubscribeLarkSubstitute();
   };
 }
 
@@ -56,6 +70,7 @@ export function invalidateFeatureServerDataQueriesAfterReconnect(input: {
   for (const queryKey of [
     daemonPairingQueryKey(input.serverId),
     larkChannelQueryKey(input.serverId),
+    larkSubstituteModesQueryKey(input.serverId),
     teamsQueryKey(input.serverId),
     mcpServersQueryKey(input.serverId),
     skillsQueryKey(input.serverId),

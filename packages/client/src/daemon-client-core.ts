@@ -4871,6 +4871,26 @@ export class DaemonClientCore {
     return { promoted: false, reason: payload.reason };
   }
 
+  async reorderAgentQueueItems(
+    agentId: string,
+    orderedMessageIds: readonly string[],
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<{ reordered: boolean }> {
+    this.assertAgentMessageQueueSupported();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.queue.reorder.response">({
+        requestId: options.requestId,
+        timeout: options.timeout,
+        message: {
+          type: "agent.queue.reorder.request",
+          agentId,
+          orderedMessageIds: [...orderedMessageIds],
+        },
+      });
+    if (payload.error) throw new Error(payload.error);
+    return { reordered: payload.reordered };
+  }
+
   private assertAgentMessageQueueSupported(): void {
     // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
     if (this.lastServerInfoMessage?.features?.agentMessageQueue !== true) {

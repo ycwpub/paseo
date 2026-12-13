@@ -5,6 +5,7 @@ import {
   type PersistedQueuedMessage,
   type PromoteStoreResult,
   type QueuedMessageUrgency,
+  type ReorderStoreResult,
   type WithdrawStoreResult,
 } from "../store.js";
 
@@ -412,6 +413,33 @@ export function withdrawFromQueue(
     nextState: { nextSeq: current.nextSeq, items: nextItems },
     changed: true,
     result: { status: "withdrawn", item: cloneQueuedMessage(candidate) },
+  };
+}
+
+export function reorderInQueue(
+  current: RecipientQueueState,
+  orderedIds: readonly string[],
+): TransitionOutcome<ReorderStoreResult> {
+  const queued = current.items.filter((item) => item.state === "queued");
+  const byId = new Map(queued.map((item) => [item.id, item]));
+  if (
+    orderedIds.length !== queued.length ||
+    new Set(orderedIds).size !== queued.length ||
+    orderedIds.some((id) => !byId.has(id))
+  ) {
+    return { nextState: current, changed: false, result: { status: "queue_changed" } };
+  }
+  let index = 0;
+  const items = current.items.map((slot) => {
+    if (slot.state === "dispatching") return cloneQueuedMessage(slot);
+    const item = cloneQueuedMessage(byId.get(orderedIds[index++]!)!);
+    item.seq = slot.seq;
+    return item;
+  });
+  return {
+    nextState: { nextSeq: current.nextSeq, items },
+    changed: orderedIds.some((id, position) => queued[position]!.id !== id),
+    result: { status: "reordered", items: items.map(cloneQueuedMessage) },
   };
 }
 

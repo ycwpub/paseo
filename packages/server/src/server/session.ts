@@ -4023,6 +4023,8 @@ export class Session {
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
         return this.handleAgentQueuePromoteRequest(msg);
+      case "agent.queue.reorder.request":
+        return this.handleAgentQueueReorderRequest(msg);
       case "agent.provider_subagents.timeline.get.request":
         return this.handleProviderSubagentTimelineRequest(msg, source);
       case "session.events.set_subscription.request": {
@@ -10909,6 +10911,26 @@ export class Session {
         },
       });
     }
+  }
+
+  private async handleAgentQueueReorderRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.queue.reorder.request" }>,
+  ): Promise<void> {
+    let reordered = false;
+    let error: string | null = null;
+    try {
+      const target = await this.resolveVisibleAgent(msg.agentId);
+      if ("error" in target) throw new Error(target.error);
+      reordered =
+        (await this.agentMessages.reorder(msg.agentId, msg.orderedMessageIds)) === "reordered";
+      await this.agentQueue.flush({ agentId: msg.agentId });
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    this.emit({
+      type: "agent.queue.reorder.response",
+      payload: { requestId: msg.requestId, agentId: msg.agentId, reordered, error },
+    });
   }
 
   private async readAgentBackgroundWork(agentId: string): Promise<AgentBackgroundWorkItem[]> {

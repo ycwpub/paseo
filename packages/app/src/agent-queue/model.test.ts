@@ -28,6 +28,35 @@ async function observeQueue(
   return { daemon, model, rowIds };
 }
 
+test("reorders through the host and blocks overlapping row commands", async () => {
+  const { daemon, model, rowIds } = await observeQueue(queueOf("a", "b", "c"));
+  daemon.holdCommands();
+  const pending = model.reorder(["c", "a", "b"]);
+  expect(model.getSnapshot().busy).toEqual(new Set(["a", "b", "c"]));
+  expect(await model.withdraw("a")).toBeNull();
+  expect(await model.reorder(["b", "a", "c"])).toBeNull();
+  daemon.releaseCommands();
+  expect(await pending).toEqual({ reordered: true });
+  await daemon.settle();
+  expect(rowIds()).toEqual(["c", "a", "b"]);
+  expect(model.getSnapshot().busy).toEqual(new Set());
+  expect(daemon.commands()).toMatchObject([
+    { type: "agent.queue.reorder.request", orderedMessageIds: ["c", "a", "b"] },
+  ]);
+});
+
+test("keeps the host order when the queue changes during a reorder", async () => {
+  const { daemon, model, rowIds } = await observeQueue();
+  daemon.holdCommands();
+  const pending = model.reorder(["b", "a"]);
+  await daemon.publish("agent", queueOf("a", "b", "c"));
+  daemon.releaseCommands();
+  expect(await pending).toEqual({ reordered: false });
+  await daemon.settle();
+  expect(rowIds()).toEqual(["a", "b", "c"]);
+  expect(model.getSnapshot().busy).toEqual(new Set());
+});
+
 test("shows the queue the host holds and follows its changes", async () => {
   const held = { held: true, items: [queuedItem("a", { held: true })] };
   const { daemon, model, rowIds } = await observeQueue(held);

@@ -12,6 +12,42 @@ import {
 } from "./index.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
 
+test("reordering changes provider delivery order without releasing a held queue", async () => {
+  const recipient = createRecipient();
+  recipient.send("queue", "first");
+  recipient.send("queue", "second");
+  recipient.send("queue", "third");
+  await recipient.settle();
+  await recipient.stop();
+  expect(await recipient.delivery.reorder("recipient", ["third", "first", "second"])).toBe(
+    "reordered",
+  );
+  expect((await recipient.delivery.list("recipient")).items.map((item) => item.id)).toEqual([
+    "third",
+    "first",
+    "second",
+  ]);
+  expect(recipient.received).toEqual([]);
+  expect((await recipient.delivery.list("recipient")).held).toBe(true);
+  await recipient.delivery.promote("recipient", "second", "steer");
+  await recipient.settle();
+  expect(recipient.received).toEqual(["third", "first", "second"]);
+  await recipient.delivery.close();
+});
+
+test("a reordered waiting queue drains in the new order when the running turn ends", async () => {
+  const recipient = createRecipient();
+  recipient.send("queue", "first");
+  recipient.send("queue", "second");
+  await recipient.tick();
+  expect(recipient.received).toEqual([]);
+  expect(await recipient.delivery.reorder("recipient", ["second", "first"])).toBe("reordered");
+  expect(recipient.received).toEqual([]);
+  await recipient.endTurn();
+  expect(recipient.received).toEqual(["second", "first"]);
+  await recipient.delivery.close();
+});
+
 function createClock() {
   let now = 0;
   const jobs = new Map<() => void, number>();

@@ -2593,6 +2593,13 @@ export const AgentQueuePromoteRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const AgentQueueReorderRequestMessageSchema = z.object({
+  type: z.literal("agent.queue.reorder.request"),
+  agentId: z.string(),
+  orderedMessageIds: z.array(z.string()).max(100),
+  requestId: z.string(),
+});
+
 export const ProviderSubagentTimelineRequestMessageSchema = z.object({
   type: z.literal("agent.provider_subagents.timeline.get.request"),
   parentAgentId: z.string(),
@@ -4274,6 +4281,7 @@ export type SessionInboundSchemaOptions = [
   typeof AgentQueueSyncRequestMessageSchema,
   typeof AgentQueueWithdrawRequestMessageSchema,
   typeof AgentQueuePromoteRequestMessageSchema,
+  typeof AgentQueueReorderRequestMessageSchema,
   typeof ProviderSubagentTimelineRequestMessageSchema,
   typeof SetAgentTimelineSubscriptionRequestMessageSchema,
   typeof AgentForkContextRequestMessageSchema,
@@ -4550,6 +4558,7 @@ export const SessionInboundMessageSchema: z.ZodDiscriminatedUnion<
   AgentQueueSyncRequestMessageSchema,
   AgentQueueWithdrawRequestMessageSchema,
   AgentQueuePromoteRequestMessageSchema,
+  AgentQueueReorderRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
@@ -6510,6 +6519,16 @@ export const AgentQueuePromoteResponseMessageSchema = z.object({
     messageId: z.string(),
     promoted: z.boolean(),
     reason: AgentQueueMissReasonSchema.nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentQueueReorderResponseMessageSchema = z.object({
+  type: z.literal("agent.queue.reorder.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    reordered: z.boolean(),
     error: z.string().nullable(),
   }),
 });
@@ -9230,6 +9249,7 @@ type SessionOutboundSchemaTuple = [
   typeof AgentQueueSyncResponseMessageSchema,
   typeof AgentQueueWithdrawResponseMessageSchema,
   typeof AgentQueuePromoteResponseMessageSchema,
+  typeof AgentQueueReorderResponseMessageSchema,
   typeof AgentQueueUpdateMessageSchema,
   typeof SetAgentTimelineSubscriptionResponseMessageSchema,
   typeof AgentAttentionRequiredMessageSchema,
@@ -9536,6 +9556,7 @@ export const SessionOutboundMessageSchema: z.ZodDiscriminatedUnion<
   AgentQueueSyncResponseMessageSchema,
   AgentQueueWithdrawResponseMessageSchema,
   AgentQueuePromoteResponseMessageSchema,
+  AgentQueueReorderResponseMessageSchema,
   AgentQueueUpdateMessageSchema,
   SetAgentTimelineSubscriptionResponseMessageSchema,
   AgentAttentionRequiredMessageSchema,

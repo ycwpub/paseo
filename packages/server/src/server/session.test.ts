@@ -8153,6 +8153,89 @@ describe("agent.queue RPCs and live updates in Session", () => {
     }
   });
 
+  test("saves message order through the queue RPC and refuses stale or invisible targets", async () => {
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      isRunning: () => true,
+      dispatch: async () => "turn_started",
+    });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentMessages,
+      agentManager: {
+        getAgent: (id: string) =>
+          id === "agent-1" ? ({ id, status: "running", config: {} } as never) : undefined,
+      },
+      agentStorage: { get: async (id: string) => (id === "agent-1" ? ({ id } as never) : null) },
+    });
+    try {
+      for (const messageId of ["a", "b", "c"])
+        await agentMessages.enqueue({
+          recipientId: "agent-1",
+          messageId,
+          text: messageId,
+          activeTurnBehavior: "queue",
+        });
+      await session.handleMessage({
+        type: "agent.queue.sync.request",
+        requestId: "subscribe-order",
+        args: { agentId: "agent-1" },
+        subscribe: {},
+      });
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.reorder.request",
+        requestId: "order",
+        agentId: "agent-1",
+        orderedMessageIds: ["c", "a", "b"],
+      });
+      expect(findByType(messages, "agent.queue.reorder.response")?.payload).toEqual({
+        requestId: "order",
+        agentId: "agent-1",
+        reordered: true,
+        error: null,
+      });
+      const emittedTypes = messages.map((message) => message.type);
+      expect(emittedTypes).toContain("agent.queue.update");
+      expect(emittedTypes.indexOf("agent.queue.update")).toBeLessThan(
+        emittedTypes.indexOf("agent.queue.reorder.response"),
+      );
+      expect((await agentMessages.list("agent-1")).items.map((item) => item.id)).toEqual([
+        "c",
+        "a",
+        "b",
+      ]);
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.reorder.request",
+        requestId: "stale",
+        agentId: "agent-1",
+        orderedMessageIds: ["b", "c"],
+      });
+      expect(findByType(messages, "agent.queue.reorder.response")?.payload.reordered).toBe(false);
+      expect((await agentMessages.list("agent-1")).items.map((item) => item.id)).toEqual([
+        "c",
+        "a",
+        "b",
+      ]);
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.queue.reorder.request",
+        requestId: "hidden",
+        agentId: "missing",
+        orderedMessageIds: [],
+      });
+      expect(findByType(messages, "agent.queue.reorder.response")?.payload).toMatchObject({
+        reordered: false,
+        error: "Unknown agent 'missing'",
+      });
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+    }
+  });
+
   test("promotes queued messages and distinguishes not_found and already_dispatching", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-queue-promote-"));
     const inFlight = deferred<"turn_started">();

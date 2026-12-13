@@ -564,6 +564,10 @@ export interface PaseoAgentQueueSubscribeOptions {
 }
 
 export interface PaseoAgentQueueHandle {
+  reorder(
+    orderedMessageIds: readonly string[],
+    options?: { requestId?: string; timeout?: number },
+  ): Promise<{ reordered: boolean }>;
   list(options?: { requestId?: string; timeout?: number }): Promise<PaseoAgentQueueState>;
   withdraw(
     messageId: string,
@@ -1308,6 +1312,8 @@ function createAgentHandleFactory(
           ),
       },
       queue: {
+        reorder: (orderedMessageIds, options) =>
+          daemonClient.reorderAgentQueueItems(id, orderedMessageIds, options),
         list: (options) => daemonClient.listAgentQueue(id, options),
         withdraw: (messageId, options) =>
           daemonClient.withdrawAgentQueueItem(id, messageId, options),

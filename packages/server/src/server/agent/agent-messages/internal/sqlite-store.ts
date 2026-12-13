@@ -12,7 +12,12 @@ import {
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
 } from "../store.js";
-import { assertValidRecipientId, cloneQueuedMessage, sortQueuedMessages } from "./queue-state.js";
+import {
+  assertValidRecipientId,
+  cloneQueuedMessage,
+  reorderInQueue,
+  sortQueuedMessages,
+} from "./queue-state.js";
 
 /**
  * Tables of the agent message queue store.
@@ -480,6 +485,40 @@ export function createSqliteAgentMessageQueueStore(
           encodeText(id),
         );
         return { status: "withdrawn", item: deserializeRow(candidate) };
+      });
+    },
+
+    async reorder(recipientId, orderedIds) {
+      assertValidRecipientId(recipientId);
+      return database.write((sql) => {
+        const items = sql
+          .all<QueueItemRow>(
+            `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? ORDER BY seq ASC`,
+            recipientId,
+          )
+          .map(deserializeRow);
+        const outcome = reorderInQueue({ nextSeq: 1, items }, orderedIds);
+        if (!outcome.changed || outcome.result.status !== "reordered") return outcome.result;
+        // Move to unused slots first: (recipient_id, seq) is unique even within a transaction.
+        const maxSeq = Math.max(...items.map((item) => item.seq));
+        const queued = outcome.result.items.filter((item) => item.state === "queued");
+        queued.forEach((item, index) => {
+          sql.run(
+            "UPDATE agent_message_queue_items SET seq = ? WHERE recipient_id = ? AND id_json = ?",
+            maxSeq + index + 1,
+            recipientId,
+            encodeText(item.id),
+          );
+        });
+        for (const item of queued) {
+          sql.run(
+            "UPDATE agent_message_queue_items SET seq = ? WHERE recipient_id = ? AND id_json = ?",
+            item.seq,
+            recipientId,
+            encodeText(item.id),
+          );
+        }
+        return outcome.result;
       });
     },
 

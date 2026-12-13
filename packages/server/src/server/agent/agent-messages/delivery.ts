@@ -229,6 +229,11 @@ export interface AgentMessageDelivery {
   dispatchOf(recipientId: string, messageId: string): Promise<unknown> | undefined;
   /** Take one message back, unless a dispatch already has it. */
   withdraw(recipientId: string, messageId: string): Promise<WithdrawStoreResult>;
+  /** Save a new order without releasing held messages or interrupting a dispatch. */
+  reorder(
+    recipientId: string,
+    orderedIds: readonly string[],
+  ): Promise<"reordered" | "queue_changed">;
   /** Release a message now, with everything queued before it. */
   promote(
     recipientId: string,
@@ -910,6 +915,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Promise<void> {
     await Promise.allSettled(ahead.map((message) => message.saved));
     if (stopped()) return;
+    // A reorder may have run after this step reserved its messages, before it started.
+    const admitted = new Set(ahead);
+    ahead = inbox.messages.filter((message) => admitted.has(message));
     const urgent = ahead.filter(isUrgent);
     if (urgent.length) {
       // A command the provider runs beside the turn replaces nothing, so it takes nothing along.
@@ -1444,6 +1452,30 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       if (result.status === "not_found" && message?.state === "claimed")
         return { status: "already_dispatching" };
       return result;
+    },
+    reorder(recipientId, orderedIds) {
+      if (closed) return Promise.reject(new Error("Agent message delivery is closed"));
+      return new Promise((resolve, reject) => {
+        // Serialize with dispatch preparation so a saved order cannot race a prepared prompt.
+        run(recipientId, async () => {
+          try {
+            const inbox = inboxes.get(recipientId);
+            await Promise.allSettled((inbox?.messages ?? []).map((message) => message.saved));
+            const result = await store.reorder(recipientId, orderedIds);
+            if (result.status === "reordered") {
+              const positions = new Map(result.items.map((item) => [item.id, item.seq]));
+              inbox?.messages.sort(
+                (left, right) =>
+                  (positions.get(left.id) ?? Infinity) - (positions.get(right.id) ?? Infinity),
+              );
+              changed(recipientId);
+            }
+            resolve(result.status);
+          } catch (error) {
+            reject(error);
+          }
+        });
+      });
     },
     async promote(recipientId, messageId, urgency) {
       if (closed) throw new Error("Agent message delivery is closed");

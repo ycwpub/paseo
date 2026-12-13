@@ -67,6 +67,8 @@ import {
   resolvePersonalBotReplyChat,
   type PersonalBotReplyChat,
 } from "./lark-personal-bot-reply-chat.js";
+import { resolvePersonalBotReplyTopic } from "./lark-personal-bot-reply-topic.js";
+import { formatLarkSubstituteTaskReply } from "./lark-substitute-task-reply.js";
 import type {
   LarkUserIdentityAction,
   LarkUserIdentityResponse,
@@ -743,7 +745,7 @@ function identityBotReplyPosition(
   const topic = Boolean(destination?.replyRootId) || (sameSource && replyMode !== "direct");
   return {
     chatId,
-    threadId: topic ? event.threadId : null,
+    threadId: topic && !destination?.replyRootId ? event.threadId : null,
     rootMessageId: destination?.replyRootId ?? (topic ? event.rootMessageId : null),
     root:
       destination?.replyRootId ??
@@ -4346,7 +4348,9 @@ export class LarkChannelService {
     if (!task) return text;
     const answer = "processorId" in task ? readLarkGroupTaskResult(text, task.id).text : text;
     const directive = extractLarkReplyMentionDirective(answer);
-    return prefixLarkReplyMention(directive.text, {
+    const body =
+      "modeId" in task ? formatLarkSubstituteTaskReply(directive.text, task) : directive.text;
+    return prefixLarkReplyMention(body, {
       openId: directive.mentionUser ? this.taskReplySenderId(task) : null,
     });
   }
@@ -4356,11 +4360,13 @@ export class LarkChannelService {
     body: string,
   ) {
     const directive = extractLarkReplyMentionDirective(body);
+    const text =
+      "modeId" in task ? formatLarkSubstituteTaskReply(directive.text, task) : directive.text;
     const senderId = directive.mentionUser ? this.taskReplySenderId(task) : null;
-    if (!senderId) return { text: directive.text };
+    if (!senderId) return { text };
     const name = task.senderName?.trim().replace(/^@/u, "") || senderId;
     return {
-      text: `@${name} ${directive.text}`,
+      text: `@${name} ${text}`,
       mentions: [{ userId: senderId, content: name, offset: 0 }],
     };
   }
@@ -4555,7 +4561,7 @@ export class LarkChannelService {
       this.assertIdentityTaskDelivery(kind, task, true);
       destination.assertAuthority?.();
     };
-    let replyRootId: string | undefined;
+    let replyRootId = destination.replyRootId;
     if (destination.relay && "modeId" in task) {
       if (!this.substitutePrivatePoller) throw new Error("替身私聊转发不可用");
       const bot = this.requireStoredBot(identity.reply.botId);
@@ -4649,6 +4655,16 @@ export class LarkChannelService {
           return true;
         }),
     });
+    if (!destination.relay) {
+      destination.replyRootId = await resolvePersonalBotReplyTopic({
+        client,
+        adapter: this.adapter,
+        config: bot.config,
+        source: taskMessageEvent(task),
+        chatId: destination.chatId,
+        assertCurrent: assertAuthority,
+      });
+    }
     return { ...destination, assertAuthority };
   }
 

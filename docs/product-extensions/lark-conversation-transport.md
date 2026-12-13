@@ -38,6 +38,19 @@ thread routing. Permission, question, evaluation and voice controls keep their i
 answer length and Markdown never select a card. Reviewed and substitute answers follow the same
 ordinary-message builder.
 
+Personal-read, bot-reply tasks keep replies inside an existing source topic. The native numeric
+root ID is resolved to the bot's `om_` ID only after confirming the original group, root message
+position and creation second against a bounded OpenAPI message list. Missing, ambiguous or
+potentially truncated results fail at reply preparation before claiming or sending an answer.
+The bot invocation stores the mapped root and retains the numeric source message for task
+deduplication; it does not store a native numeric ID as an OpenAPI thread ID. Main-chat quotes
+alone do not establish a topic. Private relay replies continue to use the forwarded source root.
+
+Final substitute answers apply the task snapshot's disclosure setting, including automatic and
+reviewed replies through both the native transport and direct adapter. The default prompt is
+`【机器人代答】`; a configured prompt appears once, and disabling it removes that leading prompt.
+Group processors do not acquire a substitute disclosure.
+
 ## Recovery
 
 Busy-agent relays remain in the channel's server-owned FIFO. `getStatus` and

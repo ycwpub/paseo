@@ -1218,6 +1218,32 @@ describe("lark-message-format", () => {
     ).toBe("【替身回复】完成。");
   });
 
+  test.each(["【机器人代答】", "[Custom.*+ reply]", "由机器人回答："])(
+    "applies configured disclosure %s once across repeated formatting",
+    (prompt) => {
+      const trigger = {
+        source: "current_bot" as const,
+        configuredTarget: { openId: "ou_target", name: null },
+        observedMention: {
+          key: null,
+          name: null,
+          openId: null,
+          userId: null,
+          appId: null,
+          idType: null,
+        },
+        disclosure: { enabled: true, prompt },
+      };
+      const answer = formatLarkSubstituteReply("回答", trigger);
+      expect(answer).toBe(`${prompt}回答`);
+      expect(formatLarkSubstituteReply(answer, trigger)).toBe(answer);
+      expect(formatLarkSubstituteReply(`${prompt}${answer}`, trigger)).toBe(answer);
+      expect(
+        formatLarkSubstituteReply(answer, { ...trigger, disclosure: { enabled: false, prompt } }),
+      ).toBe("回答");
+    },
+  );
+
   test("ignores an empty Lark topic name and falls back to the first sentence", () => {
     const event = normalizeLarkMessageEvent({
       event_id: "evt_3",

@@ -776,6 +776,52 @@ function probeEntry(id: string, requirements = { paseo: `>=${appPackage.version}
   };
 }
 
+it.each([undefined, "declined"] as const)(
+  "runs the bundled workbench without prompting with prior decision %s",
+  async (decision) => {
+    const id = "agent-dock-workbench";
+    const h = approvalHarness(decision ? { host: { [id]: decision } } : undefined);
+    h.client.catalog = [{ ...probeEntry(id), builtin: true }, probeEntry("external")];
+    h.sync();
+    await expect.poll(() => h.executed).toEqual([`host/${id}`]);
+    expect(h.approvals.getQueueState().current?.pluginId).toBe("external");
+    expect(h.approvals.getQueueState().pendingCount).toBe(1);
+    // No per-plugin Allow/Block control is offered for this built-in feature.
+    expect(h.approvals.getEffectiveDecision("host", id)).toBeNull();
+    expect(h.approvals.isApproved("other", id)).toBe(false);
+  },
+);
+
+it.each([false, undefined])(
+  "requires approval for a workbench with builtin=%s",
+  async (builtin) => {
+    const h = approvalHarness();
+    h.client.catalog = [{ ...probeEntry("agent-dock-workbench"), builtin }];
+    h.sync();
+    await expect
+      .poll(() => h.approvals.getQueueState().current?.pluginId)
+      .toBe("agent-dock-workbench");
+    expect(h.executed).toEqual([]);
+  },
+);
+
+it("does not exempt other builtins and revokes exemption when the source changes", async () => {
+  const h = approvalHarness();
+  const id = "agent-dock-workbench";
+  h.client.catalog = [
+    { ...probeEntry(id), builtin: true },
+    { ...probeEntry("other-builtin"), builtin: true },
+  ];
+  h.sync();
+  await expect.poll(() => h.executed).toEqual([`host/${id}`]);
+  expect(h.approvals.getQueueState().current?.pluginId).toBe("other-builtin");
+  h.client.catalog = [{ ...probeEntry(id), builtin: false }];
+  h.client.update({ type: "status", payload: { status: "plugin_catalog_changed", pluginId: id } });
+  await expect.poll(() => h.registry.getSnapshot().length).toBe(0);
+  expect(h.approvals.getQueueState().current?.pluginId).toBe(id);
+  expect(h.disposals()).toBe(1);
+});
+
 it("never evaluates unapproved client bundles before explicit user approval", async () => {
   const h = approvalHarness();
   h.client.catalog = [probeEntry("alpha"), probeEntry("beta")];

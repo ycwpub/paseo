@@ -8,6 +8,23 @@ import {
 } from "./messages.js";
 
 describe("plugin protocol compatibility", () => {
+  it.each([true, false, undefined])("preserves optional builtin provenance %s", (builtin) => {
+    const message = {
+      type: "plugin.catalog.get.response",
+      payload: {
+        requestId: "builtin",
+        plugins: [
+          {
+            id: "agent-dock-workbench",
+            clientBundle: "bundle",
+            ...(builtin === undefined ? {} : { builtin }),
+          },
+        ],
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(message)).toEqual(message);
+  });
+
   it.each([undefined, { paseo: ">=0.8.0" }])(
     "parses plugin catalogs with requirements %j",
     (requirements) => {

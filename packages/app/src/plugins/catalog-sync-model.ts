@@ -95,7 +95,11 @@ export function syncPluginCatalog({
             (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
           )
           .map((entry) => entry.id);
-        approvals.reconcileHostPlugins(serverId, promptableIds);
+        approvals.reconcileHostPlugins(
+          serverId,
+          promptableIds,
+          latestCatalog.filter((entry) => entry.builtin === true).map((entry) => entry.id),
+        );
       }
       registry.installCatalog(serverId, latestCatalog, { ...installationOptions, replacePluginId });
     } finally {

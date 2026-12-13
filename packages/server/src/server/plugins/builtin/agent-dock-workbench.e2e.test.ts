@@ -82,7 +82,9 @@ describe("bundled AgentDock workbench through the native daemon", () => {
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
     paseo = createPaseoApi(client);
-    expect(await client.getPluginCatalog()).toEqual([expect.objectContaining({ id: PLUGIN_ID })]);
+    expect(await client.getPluginCatalog()).toEqual([
+      expect.objectContaining({ id: PLUGIN_ID, builtin: true }),
+    ]);
   }, 60_000);
 
   afterAll(async () => {

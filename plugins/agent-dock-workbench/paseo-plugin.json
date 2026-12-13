@@ -1,6 +1,6 @@
 {
   "id": "agent-dock-workbench",
-  "name": "协作工作台",
-  "description": "主会话、督办、看板、消息源、通知与创作工具",
+  "name": "Paseo 协作工作台",
+  "description": "Paseo 内置功能：主会话、督办、看板、消息源、通知与创作工具，无需安装外部服务",
   "requirements": { "paseo": ">=0.19.2", "app": ">=0.19.2" }
 }

@@ -109,6 +109,7 @@ export class PluginService {
   private readonly builtinPluginIds: ReadonlySet<string>;
   private readonly builtinPlugins: BuiltinPluginLoader;
   private readonly builtinDirectories = new Map<string, string>();
+  private readonly runningBuiltinPlugins = new Set<string>();
   private readonly logger: pino.Logger;
   private readonly errors = new Map<string, string>();
   private readonly listedItems = new Map<string, PluginListItem>();
@@ -317,6 +318,7 @@ export class PluginService {
       this.builtinDirectories.set(plugin.id, plugin.directory);
       try {
         await this.runtime.startBuiltinPlugin?.(plugin);
+        this.runningBuiltinPlugins.add(plugin.id);
         await this.publishProviderRegistrations(plugin.id, plugin.directory);
         this.publishUsageSources(plugin.id);
         this.publishTunnelProviders(plugin.id);
@@ -420,8 +422,14 @@ export class PluginService {
     return this.runtime.getLogs(pluginId);
   }
 
-  catalog(): ReturnType<PluginRuntime["catalog"]> {
-    return this.runtime.catalog();
+  catalog(): Array<ReturnType<PluginRuntime["catalog"]>[number] & { builtin?: boolean }> {
+    return this.runtime
+      .catalog()
+      .map((plugin) =>
+        this.runningBuiltinPlugins.has(plugin.id)
+          ? Object.assign({}, plugin, { builtin: true })
+          : plugin,
+      );
   }
 
   private assertPluginIdNotReserved(pluginId: string): void {
@@ -604,6 +612,7 @@ export class PluginService {
         await this.restart(async () => {
           await this.stopPlugin(pluginId);
           await this.runtime.startBuiltinPlugin?.({ id: pluginId, directory: builtinDirectory });
+          this.runningBuiltinPlugins.add(pluginId);
           await this.publishProviderRegistrations(pluginId, builtinDirectory);
           this.publishUsageSources(pluginId);
           this.publishTunnelProviders(pluginId);
@@ -762,6 +771,7 @@ export class PluginService {
     publishTurn?: Promise<unknown>,
   ): Promise<void> {
     await this.runtime.startPlugin(pluginId, sourcePath, () => this.canPublish(pluginId));
+    this.runningBuiltinPlugins.delete(pluginId);
     await publishTurn;
     try {
       await this.publishProviderRegistrations(pluginId, sourcePath);

@@ -86,6 +86,53 @@ const adapters: AdapterFactory[] = [
 ];
 
 describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => {
+  test("reorders queued messages without changing held state or messages already dispatching", async () => {
+    const { store } = await adapter.create();
+    await store.enqueue(makeInput({ id: "a", held: true }));
+    await store.enqueue(makeInput({ id: "b", held: true, text: "second" }));
+    await store.enqueue(makeInput({ id: "c", held: true, providerSwitch: { provider: "codex" } }));
+    await store.markDispatching("agent-1", ["a"], "2026-12-13T00:00:00.000Z");
+    const before = await store.listByRecipient("agent-1");
+
+    const result = await store.reorder("agent-1", ["c", "b"]);
+    expect(result.status).toBe("reordered");
+    const reordered = await store.listByRecipient("agent-1");
+    expect(reordered).toEqual([
+      before[0],
+      { ...before[2], seq: before[1]!.seq },
+      { ...before[1], seq: before[2]!.seq },
+    ]);
+    await store.enqueue(makeInput({ id: "d" }));
+    expect((await store.listByRecipient("agent-1")).map(({ id, seq }) => [id, seq])).toEqual([
+      ["a", 1],
+      ["c", 2],
+      ["b", 3],
+      ["d", 4],
+    ]);
+  });
+
+  test.each([["b", "b"], ["b"], ["b", "missing"], ["a", "b", "extra"]])(
+    "rejects a stale or invalid reorder %j without changing the queue",
+    async (...ids) => {
+      const { store } = await adapter.create();
+      await store.enqueue(makeInput({ id: "a" }));
+      await store.enqueue(makeInput({ id: "b" }));
+      const before = await store.listByRecipient("agent-1");
+      expect(await store.reorder("agent-1", ids)).toEqual({ status: "queue_changed" });
+      expect(await store.listByRecipient("agent-1")).toEqual(before);
+    },
+  );
+
+  test("rejects a reorder when a queued message starts dispatching before the write", async () => {
+    const { store } = await adapter.create();
+    await store.enqueue(makeInput({ id: "a" }));
+    await store.enqueue(makeInput({ id: "b" }));
+    await store.markDispatching("agent-1", ["a"], "2026-12-13T00:00:00.000Z");
+    const before = await store.listByRecipient("agent-1");
+    expect(await store.reorder("agent-1", ["b", "a"])).toEqual({ status: "queue_changed" });
+    expect(await store.listByRecipient("agent-1")).toEqual(before);
+  });
+
   test("keeps the provider switch a message carries", async () => {
     const { store } = await adapter.create();
     const providerSwitch = {
@@ -727,6 +774,24 @@ describe.each(adapters)("AgentMessageQueueStore contract ($name)", (adapter) => 
 });
 
 describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
+  test("keeps the reordered messages and fixed dispatching slot across a database reopen", async () => {
+    const home = await createTempHome();
+    const database = openQueueDatabase(home);
+    const store = createSqliteAgentMessageQueueStore(database);
+    for (const id of ["a", "b", "c"]) await store.enqueue(makeInput({ id, held: true }));
+    await store.markDispatching("agent-1", ["a"], "2026-12-13T00:00:00.000Z");
+    await store.reorder("agent-1", ["c", "b"]);
+    const before = await store.listAll();
+    database.close();
+    const restarted = createSqliteAgentMessageQueueStore(openQueueDatabase(home));
+    expect(await restarted.listAll()).toEqual(before);
+    expect((await restarted.listAll()).map((item) => item.id)).toEqual(["a", "c", "b"]);
+    expect(await restarted.enqueue(makeInput({ id: "d" }))).toMatchObject({
+      status: "inserted",
+      record: { seq: 4 },
+    });
+  });
+
   test("persists items, states, payloads, and monotonic nextSeq across database reopen", async () => {
     const home = await createTempHome();
     const db1 = openQueueDatabase(home);

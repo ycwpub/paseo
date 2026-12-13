@@ -10,13 +10,13 @@ import {
 import { optimisticPromoteAgentQueueItem, optimisticRemoveAgentQueueItem } from "./overlays";
 
 type AgentQueueClient = SyncClient &
-  Pick<DaemonClient, "withdrawAgentQueueItem" | "promoteAgentQueueItem">;
+  Pick<DaemonClient, "withdrawAgentQueueItem" | "promoteAgentQueueItem" | "reorderAgentQueueItems">;
 
 export interface AgentQueueSnapshot {
   status: SyncStatus;
   /** The host waits for Send now or the next prompt before it sends these. */
   held: boolean;
-  /** Admission order. The first row is sent next. */
+  /** Send order. The first row is sent next. */
   items: readonly PaseoAgentQueueItem[];
   /** Rows with a command or optimistic enqueue in flight. */
   busy: ReadonlySet<string>;
@@ -45,6 +45,7 @@ export function createAgentQueueModel({
     active: initialActive,
   });
   let busy: ReadonlySet<string> = new Set();
+  let reordering = false;
   let view: { source: unknown; busy: ReadonlySet<string>; snapshot: AgentQueueSnapshot } | null =
     null;
   const listeners = new Set<() => void>();
@@ -83,7 +84,8 @@ export function createAgentQueueModel({
   ): Promise<T | null> => {
     const snapshot = getSnapshot();
     const row = snapshot.items.find((entry) => entry.id === messageId);
-    if (!row || row.state === "dispatching" || snapshot.busy.has(messageId)) return null;
+    if (reordering || !row || row.state === "dispatching" || snapshot.busy.has(messageId))
+      return null;
     const client = connected();
     busy = new Set(busy).add(messageId);
     changed();
@@ -109,6 +111,30 @@ export function createAgentQueueModel({
     },
     setActive: store.setActive,
     retry: store.retry,
+    async reorder(orderedMessageIds: readonly string[]) {
+      const snapshot = getSnapshot();
+      const queued = snapshot.items.filter((item) => item.state === "queued");
+      const ids = new Set(orderedMessageIds);
+      if (
+        reordering ||
+        snapshot.busy.size > 0 ||
+        ids.size !== queued.length ||
+        orderedMessageIds.length !== queued.length ||
+        queued.some((item) => !ids.has(item.id))
+      )
+        return null;
+      const client = connected();
+      reordering = true;
+      busy = new Set(queued.map((item) => item.id));
+      changed();
+      try {
+        return await client.reorderAgentQueueItems(agentId, orderedMessageIds);
+      } finally {
+        reordering = false;
+        busy = new Set();
+        changed();
+      }
+    },
     withdraw: (messageId: string, options?: { optimistic?: boolean }) =>
       command(messageId, async (client) => {
         if (options?.optimistic) {

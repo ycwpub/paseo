@@ -91,6 +91,40 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
   const host = createSyncTestHost({
     features: options.features ?? { agentMessageQueue: true },
     routes: [
+      {
+        requestType: "agent.queue.reorder.request",
+        handle: async ({ request, respond }) => {
+          const { requestId, agentId, orderedMessageIds } = request as unknown as {
+            requestId: string;
+            agentId: string;
+            orderedMessageIds: string[];
+          };
+          await waitCommandGate();
+          const current = queues.get(agentId) ?? queueOf();
+          const queued = current.items.filter((item) => item.state === "queued");
+          const byId = new Map(queued.map((item) => [item.id, item]));
+          const reordered =
+            orderedMessageIds.length === queued.length &&
+            new Set(orderedMessageIds).size === queued.length &&
+            orderedMessageIds.every((id) => byId.has(id));
+          if (reordered) {
+            let index = 0;
+            queues.set(agentId, {
+              ...current,
+              items: current.items.map((slot) =>
+                slot.state === "dispatching"
+                  ? slot
+                  : Object.assign({}, byId.get(orderedMessageIds[index++]!)!, { seq: slot.seq }),
+              ),
+            });
+            await backend.notifyChanged({ agentId });
+          }
+          respond({
+            type: "agent.queue.reorder.response",
+            payload: { requestId, agentId, reordered, error: null },
+          });
+        },
+      },
       syncRoute({
         resource: AgentQueueCollection,
         backend: {
@@ -138,7 +172,11 @@ export async function startAgentQueueDaemon(options: { features?: Record<string,
     ],
   });
   const client = await connectDaemonClient(host, undefined);
-  const commandTypes = new Set(["agent.queue.withdraw.request", "agent.queue.promote.request"]);
+  const commandTypes = new Set([
+    "agent.queue.withdraw.request",
+    "agent.queue.promote.request",
+    "agent.queue.reorder.request",
+  ]);
   const received = () => host.connections.flatMap((connection) => connection.received);
 
   return {

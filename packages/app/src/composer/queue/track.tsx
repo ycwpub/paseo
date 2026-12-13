@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactElement, type ReactNode, type Ref } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -7,7 +7,10 @@ import {
   ArrowRightLeft,
   ArrowUp,
   Bot,
+  ChevronDown,
+  ChevronUp,
   GitPullRequest,
+  GripVertical,
   Paperclip,
   Pause,
   Pencil,
@@ -16,6 +19,8 @@ import {
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
 import { useAgentQueue } from "@/agent-queue";
 import { Button } from "@/components/ui/button";
+import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
+import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
 import { paneContentToolbarIconSize, ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { ScrollView } from "@/components/ui/scroll-view";
@@ -35,6 +40,8 @@ import { presentQueue, type QueueRowView } from "./view";
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedBot = withUnistyles(Bot);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronUp = withUnistyles(ChevronUp);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedPause = withUnistyles(Pause);
@@ -70,6 +77,12 @@ export function ComposerQueueTrack({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const { model, queue } = useAgentQueue(serverId, agentId);
+  const [listRevision, setListRevision] = useState(0);
+  const movableIds = useMemo(
+    () => queue.items.filter((item) => item.state === "queued").map((item) => item.id),
+    [queue.items],
+  );
+  const reorderDisabled = queue.busy.size > 0 || queue.status !== "ready";
   const titles = useSessionStore(useShallow(selectSenderTitles(queue.items, serverId)));
   const view = useMemo(
     () =>
@@ -106,6 +119,65 @@ export function ComposerQueueTrack({
   );
 
   const failedToLoad = queue.status === "error";
+  const handleReorder = useCallback(
+    async (rows: QueueRowView[]) => {
+      // A drag cannot move the fixed slots of messages already being dispatched.
+      const fixedMoved = queue.items.some(
+        (item, index) => item.state === "dispatching" && rows[index]?.id !== item.id,
+      );
+      if (reorderDisabled || fixedMoved) {
+        setListRevision((revision) => revision + 1);
+        return;
+      }
+      try {
+        const ids = new Set(movableIds);
+        const result = await model.reorder(
+          rows.filter((row) => ids.has(row.id)).map((row) => row.id),
+        );
+        if (!result?.reordered) setListRevision((revision) => revision + 1);
+      } catch (error) {
+        setListRevision((revision) => revision + 1);
+        onError(error);
+      }
+    },
+    [model, movableIds, onError, queue.items, reorderDisabled],
+  );
+  const handleMove = useCallback(
+    (messageId: string, direction: "up" | "down") => {
+      const ids = [...movableIds];
+      const index = ids.indexOf(messageId);
+      const target = index + (direction === "up" ? -1 : 1);
+      if (reorderDisabled || index < 0 || target < 0 || target >= ids.length) return;
+      [ids[index], ids[target]] = [ids[target]!, ids[index]!];
+      let next = 0;
+      const byId = new Map(view.rows.map((row) => [row.id, row]));
+      void handleReorder(
+        view.rows.map((row) => (movableIds.includes(row.id) ? byId.get(ids[next++]!)! : row)),
+      );
+    },
+    [handleReorder, movableIds, reorderDisabled, view.rows],
+  );
+  const renderQueueRow = useCallback(
+    ({ item: row, drag, dragHandleProps }: DraggableRenderItemInfo<QueueRowView>) => (
+      <QueueRow
+        row={row}
+        drag={drag}
+        dragHandleProps={dragHandleProps}
+        reorderDisabled={reorderDisabled || !movableIds.includes(row.id)}
+        canMoveUp={!reorderDisabled && movableIds.indexOf(row.id) > 0}
+        canMoveDown={
+          !reorderDisabled &&
+          movableIds.includes(row.id) &&
+          movableIds.indexOf(row.id) < movableIds.length - 1
+        }
+        onMove={handleMove}
+        onEdit={handleEdit}
+        onCancel={handleCancel}
+        onSendNow={handleSendNow}
+      />
+    ),
+    [handleCancel, handleEdit, handleMove, handleSendNow, movableIds, reorderDisabled],
+  );
   if (view.rows.length === 0 && !failedToLoad) return null;
 
   return (
@@ -130,20 +202,26 @@ export function ComposerQueueTrack({
       <View style={[styles.rowsFrame, isCompact && styles.rowsFrameCompact]}>
         <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
           <View style={styles.rows} role="list" aria-label={t("composer.queue.title")}>
-            {view.rows.map((row) => (
-              <QueueRow
-                key={row.id}
-                row={row}
-                onEdit={handleEdit}
-                onCancel={handleCancel}
-                onSendNow={handleSendNow}
-              />
-            ))}
+            <DraggableList
+              key={`${serverId}:${agentId}:${listRevision}`}
+              data={view.rows}
+              keyExtractor={queueRowKey}
+              useDragHandle
+              scrollEnabled={false}
+              contentContainerStyle={styles.rows}
+              extraData={queue}
+              onDragEnd={handleReorder}
+              renderItem={renderQueueRow}
+            />
           </View>
         </ScrollView>
       </View>
     </View>
   );
+}
+
+function queueRowKey(row: QueueRowView): string {
+  return row.id;
 }
 
 /** An icon beside text that truncates keeps its size; the text gives up the width. */
@@ -170,11 +248,23 @@ function QueueRow({
   onEdit,
   onCancel,
   onSendNow,
+  drag,
+  dragHandleProps,
+  reorderDisabled,
+  canMoveUp,
+  canMoveDown,
+  onMove,
 }: {
   row: QueueRowView;
   onEdit: (messageId: string) => void;
   onCancel: (messageId: string) => void;
   onSendNow: (messageId: string) => void;
+  drag: () => void;
+  dragHandleProps?: DraggableListDragHandleProps;
+  reorderDisabled: boolean;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMove: (messageId: string, direction: "up" | "down") => void;
 }): ReactElement {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
@@ -182,9 +272,23 @@ function QueueRow({
   const handleEdit = useCallback(() => onEdit(row.id), [onEdit, row.id]);
   const handleCancel = useCallback(() => onCancel(row.id), [onCancel, row.id]);
   const handleSendNow = useCallback(() => onSendNow(row.id), [onSendNow, row.id]);
+  const handleMoveUp = useCallback(() => onMove(row.id, "up"), [onMove, row.id]);
+  const handleMoveDown = useCallback(() => onMove(row.id, "down"), [onMove, row.id]);
 
   return (
-    <View style={styles.row} role="listitem">
+    <View style={styles.row} role="listitem" testID={`agent-queue-row-${row.id}`}>
+      <Button
+        variant="ghost"
+        size="sm"
+        leftIcon={GripVertical}
+        {...(!reorderDisabled ? dragHandleProps?.attributes : undefined)}
+        {...(!reorderDisabled ? dragHandleProps?.listeners : undefined)}
+        ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
+        disabled={reorderDisabled}
+        delayLongPress={180}
+        onLongPress={drag}
+        accessibilityLabel={t("composer.queue.reorder")}
+      />
       <View style={styles.body}>
         {row.label ? (
           <View style={styles.meta}>
@@ -225,6 +329,24 @@ function QueueRow({
         ) : null}
       </View>
       <View style={styles.actions}>
+        <ToolbarButton
+          label={t("composer.queue.moveUp")}
+          tooltipSide="top"
+          compact={isCompact}
+          disabled={!canMoveUp}
+          onPress={handleMoveUp}
+        >
+          <ThemedChevronUp size={iconSize} uniProps={mutedIconColorMapping} />
+        </ToolbarButton>
+        <ToolbarButton
+          label={t("composer.queue.moveDown")}
+          tooltipSide="top"
+          compact={isCompact}
+          disabled={!canMoveDown}
+          onPress={handleMoveDown}
+        >
+          <ThemedChevronDown size={iconSize} uniProps={mutedIconColorMapping} />
+        </ToolbarButton>
         {row.canEdit ? (
           <ToolbarButton
             label={t("composer.queue.edit")}

@@ -48,6 +48,27 @@ const AGENT_ITEM = {
 };
 
 describe("agent message queue protocol", () => {
+  test("accepts reorder requests and responses and bounds the requested queue length", () => {
+    const request = {
+      type: "agent.queue.reorder.request",
+      agentId: "agent-1",
+      requestId: "order",
+      orderedMessageIds: ["msg-2", "msg-1"],
+    };
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+    expect(
+      SessionInboundMessageSchema.safeParse({
+        ...request,
+        orderedMessageIds: Array.from({ length: 101 }, (_, index) => String(index)),
+      }).success,
+    ).toBe(false);
+    const response = {
+      type: "agent.queue.reorder.response",
+      payload: { agentId: "agent-1", requestId: "order", reordered: true, error: null },
+    };
+    expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+  });
+
   test("parses all queued message sender variants and payloads", () => {
     for (const sender of [
       { kind: "user" },

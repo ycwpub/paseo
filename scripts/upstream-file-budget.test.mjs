@@ -48,7 +48,7 @@ test("defaults to the fixed feature branch upstream baseline", () => {
   assert.deepEqual(parseFileBudgetArguments([]), {
     upstream: UPSTREAM_BASELINE_SHA,
     maxModified: 100,
-    legacyCeiling: 435,
+    legacyCeiling: 492,
     cached: false,
   });
 });

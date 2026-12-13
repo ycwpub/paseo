@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 message-queue-order
+
+共享消息队列恢复拖拽及上移、下移，排序同步 daemon 并写入 SQLite。排序包含全部等待项，过期请求保留权威顺序；投递中的位置固定，与投递准备串行。保留暂停、消息内容、附件、身份与原有动作，失败在队列中显示并恢复服务端顺序。
+
 ## 2026-12-13 lark-message-rule-default
 
 消息名单的首项、新增条件和子条件统一默认正则表达式，初始表达式为空；已有 AI 与 Python 条件保留保存值。会话与用户条件继续使用各自下拉框首项。
@@ -531,7 +535,28 @@ and native resource directories. Their declared dependencies ship with the built
 does not require the repository or network. Standalone compilation and package runtime checks
 verify this boundary. All checks remain enabled.
 
-The checker uses 479 as the temporary hard non-growth ceiling while continuing to report the
+On 2026-12-13, the owner explicitly approved raising the frozen ceiling from 479 to 492 to merge
+the message queue ordering fix with its original implementation and tests. The 13 additional
+upstream-owned paths are:
+
+- `packages/app/src/agent-queue/model.test.ts`
+- `packages/app/src/agent-queue/model.ts`
+- `packages/app/src/composer/queue/track.tsx`
+- `packages/app/src/test/agent-queue-daemon.ts`
+- `packages/protocol/src/messages.agent-queue.test.ts`
+- `packages/server/src/server/agent/agent-messages/delivery.test.ts`
+- `packages/server/src/server/agent/agent-messages/delivery.ts`
+- `packages/server/src/server/agent/agent-messages/internal/memory-store.ts`
+- `packages/server/src/server/agent/agent-messages/internal/queue-state.ts`
+- `packages/server/src/server/agent/agent-messages/internal/sqlite-store.ts`
+- `packages/server/src/server/agent/agent-messages/internal/store-contract.test.ts`
+- `packages/server/src/server/agent/agent-messages/store.ts`
+- `packages/server/src/server/authorization/index.test.ts`
+
+This exception admits exactly the recorded ordering debt. Preserve all checks, keep the 100-file
+target, and repay these paths through future extraction or restoration.
+
+The checker uses 492 as the temporary hard non-growth ceiling while continuing to report the
 100-file target. This exception admits only the recorded debt; further upstream-owned paths must
 be offset by extraction or restoration. Reduce the ceiling toward 384, 381, 360, 358, 273, then 100,
 as that debt is repaid. Remove the temporary ceiling once the branch reaches the 100-file target.

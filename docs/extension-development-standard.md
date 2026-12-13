@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 invocation-ledger-busy
+
+同一进程的调用账本实例按真实目录串行准入，路径别名共享等待队列；本地等待不占用外部进程文件锁的五秒期限。写入失败释放后续请求，额度计数、跨进程锁与不同 home 隔离保持不变。
+
 ## 2026-12-13 queued-input-auth
 
 队列 RPC 复用 SessionAuthorization 的权限与显式 scope 判定，异步读取后再次核对授权和连接来源。Composer 在真实 Agent 创建前不查询或迁移 daemon 队列，保留独立主机能力门控。

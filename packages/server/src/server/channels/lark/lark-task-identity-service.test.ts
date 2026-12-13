@@ -8,6 +8,7 @@ import { LarkChannelService } from "./lark-channel-service.js";
 import { LarkSubstituteTaskStore } from "./lark-substitute-task-store.js";
 import { LarkGroupMessageProcessorTaskStore } from "./lark-group-message-processor-task-store.js";
 import { LarkGroupMessageProcessorSchema } from "@getpaseo/protocol/messages";
+import { LarkSubstituteDebouncer } from "./lark-substitute-debounce.js";
 import { personalTaskEvent } from "./lark-task-identity-adapter.js";
 import { evaluateLarkRuleTreePolicy } from "./lark-rule-tree.js";
 import type { NormalizedLarkMessageEvent } from "./lark-message-format.js";
@@ -26,6 +27,136 @@ interface IdentityServiceHarness {
   handleIdentitySubstituteAgentEvent(agent: unknown): Promise<boolean>;
   prepareIdentityTransportDelivery(context: unknown, body: string): Promise<boolean>;
 }
+
+it.each(["manual", "echo", "late", "other-chat", "concurrent-manual"] as const)(
+  "checks personal owner replies before delayed execution: %s",
+  async (kind) => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "lark-manual-history-"));
+    const now = Date.now();
+    const user = { type: "user" as const, accountId: "account" };
+    const mode = LarkSubstituteModeSchema.parse({
+      id: "mode",
+      name: "mode",
+      botId: "",
+      readIdentity: user,
+      enabled: true,
+      delaySeconds: 600,
+      disclosure: {},
+      target: { kind: "workspace", provider: "claude", cwd: home, workspaceId: null },
+      createdAt: new Date(now).toISOString(),
+      updatedAt: new Date(now).toISOString(),
+    });
+    const message: LarkIncomingMessage = {
+      messageId: "11",
+      chatId: "10",
+      fromId: "2",
+      type: 4,
+      chatType: 1,
+      content: "question",
+      createTime: now,
+      position: 11,
+      cid: "",
+      atUserIds: [],
+      atMe: false,
+      rootId: "",
+      parentId: "",
+      threadId: "",
+      raw: {},
+    };
+    const manual = {
+      ...message,
+      messageId: "12",
+      position: 12,
+      fromId: "1",
+      chatId: kind === "other-chat" ? "20" : message.chatId,
+      createTime: now + (kind === "late" ? 601_000 : 300_000),
+      content: "我已处理",
+    };
+    let release!: () => void;
+    const deferred = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const history = vi.fn(async () => {
+      if (kind === "concurrent-manual") await deferred;
+      return kind === "concurrent-manual" ? [] : [manual];
+    });
+    const dispatch = vi.fn(async () => {});
+    const tasks = await LarkSubstituteTaskStore.open(home);
+    const debouncer = new LarkSubstituteDebouncer();
+    try {
+      const task = await tasks.enqueue(
+        {
+          modeId: mode.id,
+          modeName: mode.name,
+          botId: "",
+          source: "private_scan",
+          chatId: message.chatId,
+          chatName: null,
+          messageId: message.messageId,
+          senderOpenId: message.fromId,
+          senderName: null,
+          content: message.content,
+          rawMessage: { createTime: now, chatType: 1 },
+          scheduledAt: new Date(now + 600_000).toISOString(),
+          identity: { read: user, reply: user, configUpdatedAt: mode.updatedAt },
+          configurationSnapshot: mode,
+        },
+        new Date(now).toISOString(),
+      );
+      const service: IdentityServiceHarness = Object.assign(
+        Object.create(LarkChannelService.prototype),
+        {
+          logger: pino({ level: "silent" }),
+          substituteTaskStore: tasks,
+          substituteModeStore: { get: () => mode },
+          groupMessageProcessorTaskStore: { list: () => [] },
+          substituteDebouncer: debouncer,
+          scheduledIdentitySubstituteTasks: new Map(),
+          requireTaskIdentity: () => {},
+          dispatchNativeIdentitySubstitute: dispatch,
+          userIdentity: {
+            store: { isEcho: () => kind === "echo" },
+            runtime: {
+              requireConnection: () => ({
+                account: { userId: "1", name: "本人", region: "feishu" },
+                client: {
+                  history,
+                  lookup: async () => ({ chats: new Map(), chatters: new Map() }),
+                },
+              }),
+            },
+          },
+        },
+      );
+      const execution = service.executeIdentitySubstitute(task, personalTaskEvent(message), {
+        mode,
+        substituteUser: { openId: "1", name: "本人", email: null },
+      });
+      if (kind === "concurrent-manual") {
+        await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(1));
+        await service.observePersonalTaskMessage({
+          accountId: user.accountId,
+          version: 1,
+          source: "realtime",
+          message: manual,
+        });
+        release();
+      }
+      await execution;
+      const skipped = kind === "manual" || kind === "concurrent-manual";
+      expect(tasks.get(task.id)?.status).toBe(skipped ? "skipped" : "pending");
+      expect(dispatch).toHaveBeenCalledTimes(skipped ? 0 : 1);
+      if (skipped) {
+        const reopened = await LarkSubstituteTaskStore.open(home);
+        expect(reopened.get(task.id)?.status).toBe("skipped");
+      }
+    } finally {
+      release();
+      await debouncer.clear();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
 
 it.each([
   ["7718392746146270228", 4, "收到消息，处理中"],

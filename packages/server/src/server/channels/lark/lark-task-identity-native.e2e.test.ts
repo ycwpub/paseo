@@ -119,17 +119,55 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     await handlers.onMessage({ ...message("9", "10"), content: "question missing prefix" });
     await handlers.onMessage(message("8", "99"));
     expect(channel.listSubstituteTasks(mode.id)).toEqual([]);
+    await channel.updateSubstituteMode(mode.id, {
+      ...mode,
+      readIdentity: identity,
+      delaySeconds: 600,
+    });
+    await handlers.onMessage(message("7", "10"));
+    expect(channel.listSubstituteTasks(mode.id)[0]?.status).toBe("pending");
+    await handlers.onMessage({
+      ...message("6", "10"),
+      fromId: "1",
+      content: "我已手动处理",
+    });
+    expect(channel.listSubstituteTasks(mode.id)[0]).toMatchObject({
+      status: "skipped",
+      error: "本人已手动回复，替身不再重复回答",
+    });
+    expect(send).not.toHaveBeenCalled();
+    await handlers.onMessage({ ...message("5", "10", 2), atUserIds: ["1"], atMe: true });
+    expect(
+      channel.listSubstituteTasks(mode.id).find((task) => task.messageId === "5")?.status,
+    ).toBe("pending");
+    await handlers.onMessage({
+      ...message("4", "10", 2),
+      fromId: "1",
+      content: "群内已处理",
+    });
+    expect(
+      channel.listSubstituteTasks(mode.id).find((task) => task.messageId === "5")?.status,
+    ).toBe("skipped");
+    await channel.updateSubstituteMode(mode.id, {
+      ...mode,
+      readIdentity: identity,
+      delaySeconds: 0,
+    });
     await handlers.onMessage(message("11", "10"));
     await vi.waitFor(
       () =>
-        expect(channel.listSubstituteTasks(mode.id)).toEqual([
+        expect(
+          channel.listSubstituteTasks(mode.id).filter((task) => task.status !== "skipped"),
+        ).toEqual([
           expect.objectContaining({
             identityDelivery: expect.objectContaining({ status: "review" }),
           }),
         ]),
       { timeout: 15000 },
     );
-    const task = channel.listSubstituteTasks(mode.id)[0]!;
+    const task = channel
+      .listSubstituteTasks(mode.id)
+      .find((candidate) => candidate.status !== "skipped")!;
     expect(host.daemon.agentManager.getAgent(task.agentId!)?.background).toBe(false);
     expect(task.configurationSnapshot?.id).toBe(mode.id);
     expect(send).not.toHaveBeenCalled();
@@ -158,7 +196,7 @@ it("pure-user shared substitute and group tasks use foreground native agents, pi
     ]);
     expect(results.map((r) => r.error)).toEqual([null, null]);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]![0]).toMatchObject({ chatId: "10", text: "reviewed" });
+    expect(send.mock.calls[0]![0]).toMatchObject({ chatId: "10", text: "@2 reviewed" });
     const cardMode = await channel.createSubstituteMode(
       LarkSubstituteModeCreateInputSchema.parse({
         name: "Final cards",

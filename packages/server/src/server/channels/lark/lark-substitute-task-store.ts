@@ -471,9 +471,11 @@ export class LarkSubstituteTaskStore {
     error: string | null = null,
     failureStage: LarkSubstituteTaskFailureStage | null = null,
     expectedSource?: LarkSubstituteTask,
+    onlyIfPending = false,
   ): Promise<LarkSubstituteTask | null> {
     return await this.operations.run(async () => {
       if (expectedSource && !this.isCurrentSource(expectedSource)) return null;
+      if (onlyIfPending && this.get(taskId)?.status !== "pending") return null;
       return await this.updateStatus(taskId, status, now, {
         completedAt: now,
         error,

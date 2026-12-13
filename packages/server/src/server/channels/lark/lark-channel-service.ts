@@ -189,6 +189,11 @@ import {
 } from "./lark-substitute-task-retry.js";
 import { LarkSubstituteDebouncer } from "./lark-substitute-debounce.js";
 import {
+  isLarkSubstituteManualReply,
+  larkSubstituteWaitWindow,
+  LARK_SUBSTITUTE_MANUAL_REPLY_REASON,
+} from "./lark-substitute-manual-reply.js";
+import {
   appendLarkSubstituteMessageContext,
   collectLarkSubstituteMessageContext,
   selectLarkSubstituteSupplementalEvents,
@@ -759,6 +764,7 @@ function taskMessageEvent(
   return {
     ...event,
     openId: task.senderOpenId,
+    createTime: typeof raw.createTime === "number" ? raw.createTime : event.createTime,
     displayName: task.senderName ?? event.displayName,
     text: task.content,
   };
@@ -3587,12 +3593,10 @@ export class LarkChannelService {
     if (this.ignoresPersonalTaskObservation(input)) return false;
     const identity = { type: "user" as const, accountId: input.accountId };
     const event = personalTaskEvent(input.message);
-    const directory = await this.taskIdentityDirectory(identity, event);
-    event.displayName =
-      directory?.users.find((user) => user.openId === event.openId)?.displayName ||
-      event.displayName;
-    event.topicName =
-      directory?.chats.find((chat) => chat.chatId === event.chatId)?.name || event.topicName;
+    const cancelled = await this.cancelSubstituteRepliesForManualMessage(identity, event);
+    const { account } = this.userIdentity.runtime.requireConnection(input.accountId, input.version);
+    if (event.openId === account.userId) return cancelled;
+    await this.enrichPersonalTaskEvent(identity, event);
     let admitted = false;
     if (input.source === "backfill") {
       for (const processor of this.groupMessageProcessorStore.list()) {
@@ -3637,6 +3641,18 @@ export class LarkChannelService {
         )) || admitted;
     }
     return admitted;
+  }
+
+  private async enrichPersonalTaskEvent(
+    identity: LarkTaskIdentity,
+    event: NormalizedLarkMessageEvent,
+  ): Promise<void> {
+    const directory = await this.taskIdentityDirectory(identity, event);
+    event.displayName =
+      directory?.users.find((user) => user.openId === event.openId)?.displayName ||
+      event.displayName;
+    event.topicName =
+      directory?.chats.find((chat) => chat.chatId === event.chatId)?.name || event.topicName;
   }
 
   private ignoresPersonalTaskObservation(input: PersonalMessageObservation): boolean {
@@ -3905,6 +3921,21 @@ export class LarkChannelService {
       );
       return;
     }
+    if (
+      task.scheduledAt &&
+      (await this.skipSubstituteReplyFromHistory(
+        task,
+        event,
+        matched.substituteUser.openId,
+        (window) => this.taskHistory(mode, { ...event, threadId: null }, window, task.identity),
+      ))
+    )
+      return;
+    if (
+      !this.substituteTaskStore.isCurrentSource(task) ||
+      this.substituteTaskStore.get(task.id)?.status !== "pending"
+    )
+      return;
     if (this.usesBotSubstituteTransport(mode) && task.identity.read.type === "bot") {
       await this.handleIncomingEvent(task.identity.read.botId, event, {
         substituteTaskId: task.id,
@@ -5358,6 +5389,7 @@ export class LarkChannelService {
     internal: LarkIncomingEventInternalOptions = {},
   ): Promise<void> {
     if (!internal.substituteTaskId && !internal.bypassSubstituteDelay) {
+      if (await this.cancelSubstituteRepliesForManualMessage({ type: "bot", botId }, event)) return;
       if (await this.admitIdentityBotMessage(botId, event)) return;
     }
     if (internal.substituteTaskId) this.requireSubstituteTaskBot(internal.substituteTaskId, botId);
@@ -7131,11 +7163,8 @@ export class LarkChannelService {
     ) {
       return null;
     }
-    if (substituteTaskId) {
-      const task = this.substituteTaskStore.get(substituteTaskId);
-      if (!task || task.status === "paused") return null;
-      await this.substituteTaskStore.markRunning(substituteTaskId, new Date().toISOString());
-    }
+    if (substituteTaskId && !(await this.claimSubstituteTaskForExecution(substituteTaskId)))
+      return null;
     const effectiveConfig = matchedMode ? withSubstituteModeTarget(config, matchedMode) : config;
     const botMentioned = isLarkBotMentionEvent(enrichedEvent, botIdentity);
     const substituteTrigger = matchedMode
@@ -7160,6 +7189,16 @@ export class LarkChannelService {
       botMentioned,
       substituteTrigger,
     };
+  }
+
+  private async claimSubstituteTaskForExecution(taskId: string): Promise<boolean> {
+    const task = this.substituteTaskStore.get(taskId);
+    if (!task || task.status === "paused" || task.status === "skipped") return false;
+    const claimed = await this.substituteTaskStore.markRunning(taskId, new Date().toISOString(), {
+      onlyIfPending: task.status === "pending",
+      expectedSource: task,
+    });
+    return Boolean(claimed);
   }
 
   private async claimSubstituteSource(
@@ -7498,6 +7537,89 @@ export class LarkChannelService {
     }
   }
 
+  private isSubstituteManualReplyEcho(
+    read: LarkTaskIdentity,
+    event: NormalizedLarkMessageEvent,
+  ): boolean {
+    if (read.type !== "user") return false;
+    const cid = String(event.rawMessage?.cid ?? "");
+    return (
+      this.isPersonalTaskEcho(read.accountId, event.messageId, cid) ||
+      this.userIdentity.store.isEcho(read.accountId, event.messageId, cid)
+    );
+  }
+
+  private async skipSubstituteReplyForManualMessage(task: LarkSubstituteTask): Promise<boolean> {
+    const skipped = await this.substituteTaskStore.markCompleted(
+      task.id,
+      "skipped",
+      new Date().toISOString(),
+      LARK_SUBSTITUTE_MANUAL_REPLY_REASON,
+      null,
+      task,
+      true,
+    );
+    if (!skipped) return false;
+    this.substituteDebouncer.cancelTask(task.id);
+    const timer = this.scheduledIdentitySubstituteTasks.get(task.id);
+    if (timer) clearTimeout(timer);
+    this.scheduledIdentitySubstituteTasks.delete(task.id);
+    return true;
+  }
+
+  private async cancelSubstituteRepliesForManualMessage(
+    read: LarkTaskIdentity,
+    event: NormalizedLarkMessageEvent,
+  ): Promise<boolean> {
+    let cancelled = false;
+    for (const task of this.substituteTaskStore.list()) {
+      if (task.chatId !== event.chatId) continue;
+      const source = taskMessageEvent(task);
+      const window = larkSubstituteWaitWindow(task, source);
+      if (!window) continue;
+      const taskRead = task.identity?.read ?? { type: "bot" as const, botId: task.botId };
+      if (larkTaskIdentityKey(taskRead) !== larkTaskIdentityKey(read)) continue;
+      const ownerId = task.identity
+        ? this.resolveIdentitySubstituteUser(taskRead)?.openId
+        : this.substituteTaskStore.getDeliveryAuthority(task.id)?.openId;
+      if (
+        ownerId &&
+        isLarkSubstituteManualReply(event, source, ownerId, window) &&
+        !this.isSubstituteManualReplyEcho(read, event)
+      )
+        cancelled = (await this.skipSubstituteReplyForManualMessage(task)) || cancelled;
+    }
+    return cancelled;
+  }
+
+  private async skipSubstituteReplyFromHistory(
+    task: LarkSubstituteTask,
+    source: NormalizedLarkMessageEvent,
+    ownerId: string,
+    readHistory: (window: { start: Date; end: Date }) => Promise<NormalizedLarkMessageEvent[]>,
+  ): Promise<boolean> {
+    const window = larkSubstituteWaitWindow(task, source);
+    if (!window) return false;
+    const read = task.identity?.read ?? { type: "bot" as const, botId: task.botId };
+    try {
+      const history = await readHistory(window);
+      if (
+        history.some(
+          (event) =>
+            isLarkSubstituteManualReply(event, source, ownerId, window) &&
+            !this.isSubstituteManualReplyEcho(read, event),
+        )
+      )
+        return await this.skipSubstituteReplyForManualMessage(task);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, taskId: task.id },
+        "Failed to check substitute owner replies during the wait window",
+      );
+    }
+    return false;
+  }
+
   private scheduleSubstituteModeReply(
     botId: string,
     event: NormalizedLarkMessageEvent,
@@ -7524,6 +7646,20 @@ export class LarkChannelService {
           const currentMode = this.substituteModeStore.get(task.modeId);
           if (!currentMode?.enabled) throw new Error("替身模式不存在或已停用");
           const originalBot = this.requireSubstituteTaskBot(task.id, botId);
+          if (
+            await this.skipSubstituteReplyFromHistory(
+              task,
+              message.latestEvent,
+              matchedMode.substituteUser.openId,
+              (window) =>
+                this.listChatMessagesWithConfig(
+                  originalBot.config,
+                  message.latestEvent.chatId,
+                  window,
+                ),
+            )
+          )
+            return;
           let supplementalEvents = message.bufferedEvents;
           try {
             supplementalEvents = await collectLarkSubstituteMessageContext({
@@ -7555,6 +7691,11 @@ export class LarkChannelService {
               limits: getLarkSubstituteMessageContext(matchedMode.mode),
             });
           }
+          if (
+            !this.substituteTaskStore.isCurrentSource(task) ||
+            this.substituteTaskStore.get(task.id)?.status !== "pending"
+          )
+            return;
           await this.handleIncomingEvent(botId, message.latestEvent, {
             bypassSubstituteDelay: true,
             modeId: matchedMode.mode.id,
@@ -7609,7 +7750,10 @@ export class LarkChannelService {
         senderOpenId: event.openId,
         senderName: event.displayName || null,
         content: event.text,
-        rawMessage: event.rawMessage,
+        rawMessage:
+          delayMs > 0
+            ? { ...event.rawMessage, createTime: event.createTime ?? now.getTime() }
+            : event.rawMessage,
         scheduledAt: delayMs > 0 ? new Date(now.getTime() + delayMs).toISOString() : null,
       },
       now.toISOString(),

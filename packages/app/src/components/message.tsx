@@ -1128,6 +1128,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   phase,
 }: AssistantMessageProps) {
   const { t } = useTranslation();
+  const substituteSkipped = message.trim() === "<paseo-no-substitute-answer />";
   const renderedMessage = useMemo(
     () =>
       renderFullContent ? { text: message, capped: false } : capAssistantMessageForRender(message),
@@ -1175,26 +1176,32 @@ export const AssistantMessage = memo(function AssistantMessage({
       style={assistantContainerStyle}
       onLayout={measureMessage}
     >
-      {markdownBlocks.map((block, index) => (
-        <View
-          key={`block:${block.startOffset}`}
-          style={
-            index < markdownBlocks.length - 1 ? assistantMessageStylesheet.blockSpacing : undefined
-          }
-        >
-          <MarkdownRenderer
-            text={block.text}
-            agentCommands
-            streaming={
-              index === markdownBlocks.length - 1 &&
-              (phase !== "complete" || revealedMessage.length < renderedMessage.text.length)
+      {substituteSkipped ? (
+        <Notification level="info" disableOuterSpacing message={t("message.substituteSkipped")} />
+      ) : (
+        markdownBlocks.map((block, index) => (
+          <View
+            key={`block:${block.startOffset}`}
+            style={
+              index < markdownBlocks.length - 1
+                ? assistantMessageStylesheet.blockSpacing
+                : undefined
             }
-            client={client}
-            workspaceRoot={workspaceRoot}
-            serverId={serverId}
-          />
-        </View>
-      ))}
+          >
+            <MarkdownRenderer
+              text={block.text}
+              agentCommands
+              streaming={
+                index === markdownBlocks.length - 1 &&
+                (phase !== "complete" || revealedMessage.length < renderedMessage.text.length)
+              }
+              client={client}
+              workspaceRoot={workspaceRoot}
+              serverId={serverId}
+            />
+          </View>
+        ))
+      )}
       {fullMessageByteLength !== null ? (
         <Text
           testID="assistant-message-capped-notice"

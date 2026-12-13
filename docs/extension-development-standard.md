@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 substitute-skip-display
+
+`components/message.tsx` 将整条替身静默回答标记显示为中文信息提示，覆盖历史、+流式收束及全文展示；普通正文、代码与混合内容保留 Markdown。中英文翻译与 +文本辅助设置同时保留。验收覆盖精确标记识别、Chromium 交互及大小限制回归。
+
 ## 2026-12-13 queue-drag-only
 
 命令队列恢复拖拽，保留上移、下移按钮。`composer/queue/track.tsx` 处理拖拽交互，+`agent/agent-messages/delivery.ts` 用短准备锁更新权威顺序，避免排序等待 provider +投递而超时；旧批次按版本刷新，投递槽保持固定。验收覆盖 Chromium 拖拽、+并发排序、SQLite 重载及 Session 的同步与响应。

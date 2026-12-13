@@ -1,0 +1,7 @@
+{
+  "name": "@getpaseo/persona-device",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0 AND MIT",
+  "main": "index.ts"
+}

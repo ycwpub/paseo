@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Paseo Browser Capture</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1>Paseo Browser Capture</h1>
+    <label>Pairing offer JSON<textarea id="offer" rows="3" maxlength="8192"></textarea></label
+    ><button id="pair">Pair</button>
+    <p>
+      Verify the host and TLS fingerprint in Paseo before pairing. Chrome validates HTTPS through
+      its certificate store; this client does not implement certificate pinning.
+    </p>
+    <label>Annotation<textarea id="annotation" rows="3" maxlength="16000"></textarea></label>
+    <label><input id="screenshot" type="checkbox" /> Include viewport screenshot</label>
+    <button id="capture">Capture Selection</button><button id="site">Request Site Access</button>
+    <label>Destination Session ID<input id="destination" maxlength="128" /></label
+    ><button id="send">Send Batch</button><button id="receipt">Check Receipt</button
+    ><button id="revoke">Revoke Pairing</button>
+    <ol id="drafts"></ol>
+    <output id="status" aria-live="polite"></output>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

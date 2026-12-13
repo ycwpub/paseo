@@ -1,0 +1,192 @@
+name: PaseoPersona
+options:
+  bundleIdPrefix: sh.paseo.persona
+  deploymentTarget:
+    iOS: "18.0"
+    watchOS: "10.0"
+    visionOS: "2.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    CODE_SIGNING_ALLOWED: NO
+    GENERATE_INFOPLIST_FILE: NO
+packages:
+  Surfaces:
+    path: .
+  Device:
+    path: ../../../packages/app/modules/persona-device
+targets:
+  PaseoDesktop:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources: [Targets/Mac]
+    info:
+      path: Targets/Mac/Info.generated.plist
+      properties:
+        CFBundleDisplayName: Paseo Desktop
+        NSMicrophoneUsageDescription: Use the microphone for explicitly started Paseo voice sessions.
+    dependencies:
+      - package: Surfaces
+        product: PersonaSurfaces
+      - package: Surfaces
+        product: PersonaScreen
+  PaseoPhone:
+    type: application
+    platform: iOS
+    sources: [Targets/Host]
+    info:
+      path: Targets/Host/Info.generated.plist
+      properties:
+        CFBundleDisplayName: Paseo Persona
+        UILaunchScreen: {}
+        NSContactsUsageDescription: Access contacts for confirmed Paseo device requests.
+        NSCalendarsFullAccessUsageDescription: Access calendar for confirmed Paseo device requests.
+        NSRemindersFullAccessUsageDescription: Access reminders for confirmed Paseo device requests.
+        NSHealthShareUsageDescription: Read authorized health data for Paseo requests.
+        NSHealthUpdateUsageDescription: Save health samples after confirmation.
+        NSLocationWhenInUseUsageDescription: Provide location when Paseo is open.
+        NSPhotoLibraryUsageDescription: Read selected photos for Paseo requests.
+        NSHomeKitUsageDescription: Control selected home accessories after confirmation.
+        NSAppleMusicUsageDescription: Control authorized Music playback for Paseo requests.
+        NSMicrophoneUsageDescription: Record audio only after an explicit Paseo recording action.
+        UIBackgroundModes: [audio]
+        LSApplicationQueriesSchemes: [shortcuts]
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [paseo-persona]
+    entitlements:
+      path: Targets/Host/Phone.generated.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+        com.apple.developer.homekit: true
+        com.apple.security.application-groups: [group.sh.paseo.persona]
+    dependencies:
+      - package: Surfaces
+        product: PersonaSurfaces
+      - package: Surfaces
+        product: PersonaScreen
+      - package: Device
+        product: PersonaDeviceCore
+      - target: PaseoWidgets
+        embed: true
+      - target: PaseoWatch
+        embed: true
+      - target: PaseoBroadcast
+        embed: true
+  PaseoCarPlay:
+    type: application
+    platform: iOS
+    sources: [Targets/Host]
+    info:
+      path: Targets/Host/CarPlay.generated.plist
+      properties:
+        CFBundleDisplayName: Paseo CarPlay
+        UILaunchScreen: {}
+        NSMicrophoneUsageDescription: Use the microphone for explicitly started Paseo voice sessions.
+        UIBackgroundModes: [audio]
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [paseo-persona]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneConfigurationName: Paseo CarPlay
+                UISceneDelegateClassName: PersonaSurfaces.CarPlayScene
+    entitlements:
+      path: Targets/Host/CarPlay.generated.entitlements
+      properties:
+        com.apple.developer.carplay-communication: true
+    dependencies:
+      - package: Surfaces
+        product: PersonaSurfaces
+      - package: Device
+        product: PersonaDeviceCore
+  PaseoVision:
+    type: application
+    platform: visionOS
+    sources: [Targets/Host]
+    info:
+      path: Targets/Host/Vision.generated.plist
+      properties:
+        CFBundleDisplayName: Paseo Persona
+        NSMicrophoneUsageDescription: Use the microphone for explicitly started Paseo voice sessions.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+    dependencies:
+      - package: Surfaces
+        product: PersonaSurfaces
+      - package: Device
+        product: PersonaDeviceCore
+  PaseoWatch:
+    type: application
+    platform: watchOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sh.paseo.persona.PaseoPhone.watch
+    sources: [Targets/Watch]
+    info:
+      path: Targets/Watch/Info.generated.plist
+      properties:
+        CFBundleDisplayName: Paseo
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: sh.paseo.persona.PaseoPhone
+        NSMicrophoneUsageDescription: Record meeting segments after an explicit Paseo action.
+        UIBackgroundModes: [audio]
+    dependencies:
+      - package: Surfaces
+        product: PersonaSurfaces
+  PaseoWidgets:
+    type: app-extension
+    platform: iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sh.paseo.persona.PaseoPhone.widgets
+    sources: [Targets/Widgets]
+    info:
+      path: Targets/Widgets/Info.generated.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Targets/Widgets/Widgets.generated.entitlements
+      properties:
+        com.apple.security.application-groups: [group.sh.paseo.persona]
+    dependencies:
+      - package: Surfaces
+        product: PersonaSurfaces
+  PaseoBroadcast:
+    type: app-extension
+    platform: iOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sh.paseo.persona.PaseoPhone.broadcast
+    sources: [Targets/Broadcast]
+    info:
+      path: Targets/Broadcast/Info.generated.plist
+      properties:
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SampleHandler
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+schemes:
+  PaseoDesktop:
+    build:
+      targets:
+        PaseoDesktop: all
+  PaseoPhone:
+    build:
+      targets:
+        PaseoPhone: all
+  PaseoCarPlay:
+    build:
+      targets:
+        PaseoCarPlay: all
+  PaseoVision:
+    build:
+      targets:
+        PaseoVision: all
+  PaseoWatch:
+    build:
+      targets:
+        PaseoWatch: all

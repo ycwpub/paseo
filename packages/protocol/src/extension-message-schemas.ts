@@ -1,3 +1,4 @@
+import { PersonaInboundSchemas, PersonaOutboundSchemas } from "./persona-rpc.js";
 import {
   ProjectArchiveRequestSchema,
   ProjectArchiveResponseSchema,
@@ -400,6 +401,7 @@ import {
  * need one stable spread point when rebasing onto upstream.
  */
 export const ExtensionSessionInboundSchemas = [
+  ...PersonaInboundSchemas,
   ProjectArchiveRequestSchema,
   ProjectRestoreRequestSchema,
   ...UsageInboundSchemas,
@@ -562,6 +564,7 @@ export const ExtensionSessionInboundSchemas = [
 // Reference schema types instead of expanding every response shape in the
 // declaration file, which exceeds TypeScript's serialization limit.
 export const ExtensionSessionOutboundSchemas: readonly [
+  ...typeof PersonaOutboundSchemas,
   typeof ProjectArchiveResponseSchema,
   typeof ProjectRestoreResponseSchema,
   ...typeof UsageOutboundSchemas,
@@ -730,6 +733,7 @@ export const ExtensionSessionOutboundSchemas: readonly [
   typeof LocalResourceExportResponseSchema,
   typeof LocalResourceApplyResponseSchema,
 ] = [
+  ...PersonaOutboundSchemas,
   ProjectArchiveResponseSchema,
   ProjectRestoreResponseSchema,
   ...UsageOutboundSchemas,

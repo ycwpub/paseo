@@ -1,4 +1,7 @@
 export * from "./daemon-client-core.js";
+export { PersonaRpcClient, type PersonaRequestOptions } from "./persona-rpc-client.js";
+import { PersonaRpcClient, type PersonaRequestOptions } from "./persona-rpc-client.js";
+import type { PersonaModule, PersonaJson } from "@getpaseo/protocol/persona-rpc";
 import { DaemonClientCore, type DaemonClientConfig } from "./daemon-client-core.js";
 import { strictProtocolCodec } from "./daemon-protocol-codec-strict.js";
 import type {
@@ -122,6 +125,28 @@ export interface SetLarkLanePolicyOptions extends LarkLaneQueryOptions {
 }
 
 export class DaemonClient extends DaemonClientCore {
+  personaQuery(
+    module: PersonaModule,
+    operation: string,
+    input?: PersonaJson,
+    options?: PersonaRequestOptions,
+  ) {
+    return new PersonaRpcClient(
+      (params) => this.sendCorrelatedSessionRequest(params),
+      () => this.supportsPersonaParity(),
+    ).query(module, operation, input, options);
+  }
+  personaMutate(
+    module: PersonaModule,
+    operation: string,
+    input?: PersonaJson,
+    options?: PersonaRequestOptions,
+  ) {
+    return new PersonaRpcClient(
+      (params) => this.sendCorrelatedSessionRequest(params),
+      () => this.supportsPersonaParity(),
+    ).mutate(module, operation, input, options);
+  }
   private readonly usageRpc: UsageRpcClient;
   private readonly modelApiRpc: ModelApiRpcClient;
   private readonly executionProfileRpc: ExecutionProfileRpcClient;

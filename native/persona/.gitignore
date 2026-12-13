@@ -1,0 +1,7 @@
+.build/
+build/
+*.xcodeproj/
+.gradle/
+local.properties
+*.generated.plist
+*.generated.entitlements

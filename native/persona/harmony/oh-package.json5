@@ -1,0 +1,7 @@
+{
+  modelVersion: "26.0.0",
+  name: "paseo-persona-harmony",
+  version: "0.1.0",
+  description: "Standalone native surfaces for the parent Paseo authority",
+  devDependencies: {},
+}

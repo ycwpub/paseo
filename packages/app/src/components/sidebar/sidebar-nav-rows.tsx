@@ -15,6 +15,7 @@ import {
   type BuiltinSidebarNavId,
 } from "@/sidebar-nav/model";
 import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import { SidebarPersonaRow } from "@/personal-assistant/sidebar-entry";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
@@ -43,14 +44,11 @@ export function useVisibleSidebarNavItems() {
 
 /**
  * Top-level sidebar navigation, ordered and filtered by the user's
- * `sidebarNavItems` preference. Renders nothing — not even the bordered group
- * wrapper — when every item is hidden and there is no `firstRowTrailing`.
+ * `sidebarNavItems` preference, followed by the personal assistant entry.
  */
 export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: SidebarNavRowsProps) {
   const visibleItems = useVisibleSidebarNavItems();
   const groupRef = useRef<View | null>(null);
-
-  if (visibleItems.length === 0 && !firstRowTrailing) return null;
 
   const [firstRow, ...restRows] = visibleItems.map((item) => {
     if (item.kind === "plugin") {
@@ -79,6 +77,7 @@ export function SidebarNavRows({ style, onBeforeNavigate, firstRowTrailing }: Si
         firstRow
       )}
       {restRows}
+      <SidebarPersonaRow onBeforeNavigate={onBeforeNavigate} />
     </View>
   );
 }

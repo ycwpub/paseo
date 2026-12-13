@@ -115,7 +115,31 @@ export default {
       supportsTablet: true,
       infoPlist: {
         NSMicrophoneUsageDescription: "This app needs access to the microphone for voice commands.",
+        NSContactsUsageDescription:
+          "Read or update contacts only for confirmed native device requests.",
+        NSCalendarsFullAccessUsageDescription:
+          "Read or update calendar events for approved native requests.",
+        NSRemindersFullAccessUsageDescription:
+          "Read or update reminders for approved native requests.",
+        NSPhotoLibraryUsageDescription: "Read selected photos for approved native device requests.",
+        NSLocationWhenInUseUsageDescription:
+          "Use location for approved map requests while Paseo is open.",
+        NSLocationAlwaysAndWhenInUseUsageDescription:
+          "Use background location only after a separate confirmed request.",
+        NSHealthShareUsageDescription:
+          "Read Health data only after separate opt-in and Health authorization.",
+        NSHealthUpdateUsageDescription:
+          "Write Health data only after opt-in and confirmation of each action.",
+        NSHomeKitUsageDescription: "Control Home accessories only for confirmed native requests.",
+        NSAppleMusicUsageDescription: "Control music playback only for confirmed native requests.",
+        NSAlarmKitUsageDescription: "Create and manage alarms only for confirmed native requests.",
+        LSApplicationQueriesSchemes: ["shortcuts"],
         ITSAppUsesNonExemptEncryption: false,
+      },
+      entitlements: {
+        "com.apple.developer.healthkit": true,
+        "com.apple.developer.healthkit.background-delivery": true,
+        "com.apple.developer.homekit": true,
       },
       bundleIdentifier: variant.packageId,
       ...(variant.googleServiceInfoPlist
@@ -144,6 +168,7 @@ export default {
       favicon: "./assets/images/favicon.png",
     },
     autolinking: {
+      nativeModulesDir: "./modules",
       searchPaths: ["../../node_modules", "./node_modules"],
     },
     plugins: [

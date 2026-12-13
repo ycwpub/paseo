@@ -1,4 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { z } from "zod";
+import {
+  originalSnapshotPage,
+  originalVersion,
+  requireChannelOriginalPermission,
+  type ChannelOriginalsBinding,
+  type ChannelOriginalsPort,
+} from "../../persona-parity/channel-originals.js";
 import type pino from "pino";
 import type {
   WecomApplicationOptions,
@@ -27,6 +35,7 @@ import {
 } from "./wecom-qr-auth.js";
 import { WecomRuntime } from "./wecom-runtime.js";
 import { WecomTransport, type WecomTransportOptions } from "./wecom-transport.js";
+import { wecomStreamExceedsLimit } from "./wecom-protocol.js";
 
 function configRevision(config: WecomChannelPublicConfig | null): string {
   return JSON.stringify(
@@ -78,6 +87,15 @@ export class WecomChannelService {
   private readonly jobs = new Map<string, WecomApplicationJob>();
   private readonly temporary = new Map<string, WecomTransport>();
   private connection?: WecomTransport;
+  private readonly originals = new Map<
+    string,
+    {
+      message: WecomMessage;
+      transport: WecomTransport;
+      revision: string;
+      at: number;
+    }
+  >();
   private initialization: Promise<void> = Promise.resolve();
   private storageInitialization?: Promise<void>;
   private readonly lifecycle = new AbortController();
@@ -128,8 +146,147 @@ export class WecomChannelService {
   getStatus(): WecomChannelStatus {
     return { ...this.status };
   }
+  /** Callback originals only. This native bot transport does not provide remote history or arbitrary-chat send. */
+  createOriginalsPort(input: {
+    binding: ChannelOriginalsBinding;
+    conversationId: string;
+  }): ChannelOriginalsPort {
+    const { binding, conversationId } = input;
+    const revision = this.revision();
+    const secret = this.options.store.getSecret();
+    const assertCurrent = () => {
+      const config = this.options.store.getConfig();
+      if (
+        this.stopped ||
+        !binding.allows("daemon.read") ||
+        !conversationId ||
+        !binding.credentialRef ||
+        !config?.enabled ||
+        config.botId !== binding.account ||
+        config.ownerUserId !== binding.actorId ||
+        config.verifiedAt === undefined ||
+        !config.allowedUsers?.includes(binding.actorId) ||
+        revision !== this.revision() ||
+        !secret ||
+        secret !== this.options.store.getSecret() ||
+        !this.connection?.isConnected
+      )
+        throw new Error("Original WeCom live owner authority is required");
+    };
+    const current = (entry: { transport: WecomTransport; revision: string; at: number }) =>
+      entry.transport === this.connection &&
+      entry.revision === revision &&
+      this.now() - entry.at < 300000;
+    assertCurrent();
+    return {
+      kind: "wecom",
+      account: binding.account,
+      actorId: binding.actorId,
+      senderId: `wecom-bot:${binding.account}`,
+      assertCurrent,
+      capabilities: ["read"],
+      readOriginals: async (request) => {
+        assertCurrent();
+        const originals = [...this.originals.values()]
+          .filter((entry) => current(entry) && entry.message.conversationId === conversationId)
+          .map(({ message, at }) => {
+            const raw = z.record(z.string(), z.json()).parse(message.rawMessage);
+            return {
+              id: message.messageId,
+              version: originalVersion(raw),
+              changedAt: at,
+              body: message.text,
+              raw,
+              sourceUrl: `wecom://message/${encodeURIComponent(message.messageId)}?conversationId=${encodeURIComponent(conversationId)}`,
+              sender: message.userId,
+              threadId: message.conversationId,
+              attachments: [],
+            };
+          });
+        return originalSnapshotPage(
+          originals,
+          request,
+          JSON.stringify([binding.account, binding.actorId, conversationId]),
+        );
+      },
+      prepare: async (request) => {
+        assertCurrent();
+        const source = this.originals.get(request.item.source.item);
+        if (
+          !source ||
+          !current(source) ||
+          source.message.conversationId !== conversationId ||
+          originalVersion(source.message.rawMessage) !== request.expectedVersion
+        )
+          throw new Error("Original WeCom source is stale");
+        const target =
+          request.kind === "reply"
+            ? source
+            : [...this.originals.values()].findLast(
+                (entry) =>
+                  current(entry) &&
+                  entry.message.conversationId === request.destination &&
+                  entry.message.userId === binding.actorId,
+              );
+        if (!target || wecomStreamExceedsLimit(request.body))
+          throw new Error("Original WeCom callback target is unavailable");
+        return {
+          dispatch: async (guard) => {
+            const assertPermission = await requireChannelOriginalPermission(
+              binding,
+              { kind: "wecom", senderId: `wecom-bot:${binding.account}` },
+              request,
+              assertCurrent,
+            );
+            assertPermission();
+            if (
+              !binding.allows("daemon.manage") ||
+              !current(source) ||
+              !current(target) ||
+              this.originals.get(source.message.messageId) !== source ||
+              this.originals.get(target.message.messageId) !== target
+            )
+              throw new Error("Original WeCom send authority or callback is stale");
+            guard();
+            await target.transport.reply(target.message.requestId, request.body);
+            // Native ACKs identify the original callback, not a fabricated remote message ID.
+            return `wecom-ack:${target.message.requestId}`;
+          },
+        };
+      },
+    };
+  }
+  private captureOriginal(message: WecomMessage, transport: WecomTransport): void {
+    const config = this.options.store.getConfig();
+    if (
+      this.stopped ||
+      !transport.isConnected ||
+      !config?.enabled ||
+      config.botId !== message.botId ||
+      !this.isOwned(config) ||
+      !config.allowedUsers?.includes(message.userId) ||
+      !message.rawMessage
+    )
+      return;
+    const prior = this.originals.get(message.messageId);
+    if (
+      prior &&
+      prior.transport === transport &&
+      originalVersion(prior.message.rawMessage) === originalVersion(message.rawMessage)
+    )
+      return;
+    if (!prior && this.originals.size >= 1000)
+      this.originals.delete(this.originals.keys().next().value!);
+    this.originals.set(message.messageId, {
+      message: { ...message, rawMessage: structuredClone(message.rawMessage) },
+      transport,
+      revision: this.revision(),
+      at: this.now(),
+    });
+  }
   private async dispatchMessage(message: WecomMessage, transport: WecomTransport): Promise<void> {
     if (this.connection !== transport) return;
+    this.captureOriginal(message, transport);
     if (await this.routeMessage?.(message, transport, () => this.connection === transport)) return;
     if (this.connection === transport) await this.runtime.message(message, transport);
   }
@@ -161,6 +318,7 @@ export class WecomChannelService {
       onCardEvent,
       onState: (state) => {
         if (!isLive()) return;
+        if (state !== "connected") this.originals.clear();
         if (state === "connected") this.setStatus("connected", "WeCom is connected.");
         else if (state === "reconnecting") this.setStatus("reconnecting", "WeCom is reconnecting.");
         else if (state === "connecting") this.setStatus("connecting", "Connecting to WeCom.");
@@ -890,6 +1048,7 @@ export class WecomChannelService {
   }
   async stop(): Promise<void> {
     this.stopped = true;
+    this.originals.clear();
     this.lifecycle.abort();
     this.runtime.stop();
     for (const job of this.jobs.values()) {

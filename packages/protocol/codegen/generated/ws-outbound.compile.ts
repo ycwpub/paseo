@@ -502,3 +502,5 @@ export const SessionOutboundMessage493 = compile(sessionOutboundMessageOptions[4
 export const SessionOutboundMessage494 = compile(sessionOutboundMessageOptions[494]);
 export const SessionOutboundMessage495 = compile(sessionOutboundMessageOptions[495]);
 export const SessionOutboundMessage496 = compile(sessionOutboundMessageOptions[496]);
+export const SessionOutboundMessage497 = compile(sessionOutboundMessageOptions[497]);
+export const SessionOutboundMessage498 = compile(sessionOutboundMessageOptions[498]);

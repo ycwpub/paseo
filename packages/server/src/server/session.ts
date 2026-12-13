@@ -1,3 +1,4 @@
+import type { PersonaParityRuntime } from "./persona-parity/runtime.js";
 import { ProjectLifecycleSession } from "./project/project-lifecycle-session.js";
 import { ProjectLifecycleProjection } from "./project/project-lifecycle-projection.js";
 import { stopProjectWorkspaceTerminals } from "./project/project-lifecycle-resources.js";
@@ -636,6 +637,7 @@ const nodeSessionFileSystem: SessionFileSystem = {
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
 export interface SessionOptions {
+  personaParity?: PersonaParityRuntime;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   sourceId?: string;
@@ -1169,6 +1171,8 @@ export class Session {
 
   // oxlint-disable-next-line complexity
   constructor(options: SessionOptions) {
+    this.personaParity = options.personaParity;
+    this.personaPrincipalId = options.sourceId;
     const {
       clientId,
       permissions,
@@ -3137,6 +3141,50 @@ export class Session {
     return this.delivery.request(source, msg, () => this.handleRequest(msg, source));
   }
 
+  private readonly personaParity?: PersonaParityRuntime;
+  private readonly personaPrincipalId?: string;
+
+  private async dispatchPersonaRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "persona.query.request" | "persona.mutate.request" }
+    >,
+    source?: object,
+  ): Promise<void> {
+    const sourceSignal = this.delivery.requestSignal;
+    const sourceKey = this.delivery.currentSource;
+    const authority = {
+      principalId: this.personaPrincipalId ?? "",
+      sourceKey,
+      allows: (permission: DaemonPermission) =>
+        !this.isCleanedUp &&
+        !sourceSignal.aborted &&
+        this.authorization.allowsInbound(msg) &&
+        this.authorization.allowsPermission(permission),
+    };
+    const response = this.personaParity
+      ? await this.personaParity.dispatch(msg, authority)
+      : {
+          type:
+            msg.type === "persona.query.request"
+              ? ("persona.query.response" as const)
+              : ("persona.mutate.response" as const),
+          payload: {
+            requestId: msg.payload.requestId,
+            module: msg.payload.module,
+            operation: msg.payload.operation,
+            error:
+              authority.principalId &&
+              authority.allows(
+                msg.type === "persona.query.request" ? "daemon.read" : "daemon.manage",
+              )
+                ? { code: "UNAVAILABLE", message: "Persona runtime is not installed" }
+                : { code: "FORBIDDEN", message: "Persona access denied" },
+          },
+        };
+    this.emitForSource(response, source);
+  }
+
   private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
     this.inflightRequests++;
     if (this.inflightRequests > this.peakInflightRequests) {
@@ -3152,6 +3200,10 @@ export class Session {
           },
           "agent.session.inbound",
         );
+      if (msg.type === "persona.query.request" || msg.type === "persona.mutate.request") {
+        await this.dispatchPersonaRequest(msg, source);
+        return;
+      }
       if (!this.authorization.allowsInbound(msg)) {
         const requestId = sessionRequestId(msg);
         if (requestId) {

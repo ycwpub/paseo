@@ -1,4 +1,57 @@
 import {
+  PersonaParityRuntime,
+  personaParitySchemas,
+  PersonaRpcError,
+  type PersonaAuthority,
+} from "./persona-parity/runtime.js";
+import {
+  createPersonaAgentExecution,
+  controlPersonaAgent,
+} from "./persona-parity/agent-execution.js";
+import {
+  daemonConnectorFactories,
+  daemonMailSendConnection,
+  daemonMailSendResolver,
+  daemonExtensionPorts,
+  taskLearningEvidence,
+} from "./persona-parity/daemon-ports.js";
+import { existingAssistantEffects } from "./persona-parity/assistant-effects.js";
+import { existingAgentMesh } from "./persona-parity/mesh-effects.js";
+import { existingMediaEffects } from "./persona-parity/media-effects.js";
+import {
+  daemonChannelBindings,
+  DaemonChannelRoutesSchema,
+} from "./persona-parity/daemon-channels.js";
+import { originalChannelPermissions } from "./persona-parity/original-permissions.js";
+import {
+  configuredTranscription,
+  connectorSubscriptions,
+  SubscriptionToolsSchema,
+} from "./persona-parity/configured-media.js";
+import { existingWeeklyFacts } from "./persona-parity/weekly-effects.js";
+import { nativeCalendarReviews } from "./persona-parity/calendar-effects.js";
+import { existingExperienceShares } from "./persona-parity/experience-effects.js";
+import { OriginalExperienceActions } from "./persona-parity/action-effects.js";
+import { EnrolledMeshReceiver, enrolledMeshContinuation } from "./persona-parity/mesh-host.js";
+import { NativeSessionCalls } from "./persona-parity/call-host.js";
+import {
+  existingProviderHistory,
+  configuredNativeHistory,
+  NativeHistoryBindingsSchema,
+} from "./persona-parity/provider-history.js";
+import { daemonPasswordPake } from "./persona-parity/password-pake-effects.js";
+import {
+  daemonMachineFactories,
+  DaemonMachineRoutesSchema,
+} from "./persona-parity/daemon-machines.js";
+import {
+  nodeAssistantShareHandler,
+  nodeAssistantSharePageHandler,
+} from "./persona-parity/share-http.js";
+import { createExistingMemoryAdapter } from "./knowledge-archive/index.js";
+import { createConnectorHttpRouter } from "./connector-runtime/browser-http.js";
+import { createNodeReviewHandler, PersonalExperienceService } from "./personal-experience/index.js";
+import {
   runProjectWorkspaceLaunch,
   withProjectTerminalAdmission,
 } from "./project/project-lifecycle-admission.js";
@@ -880,7 +933,7 @@ export async function createPaseoDaemon(
   await mkdir(config.paseoHome, { recursive: true });
   const database = openDaemonDatabase({
     path: path.join(config.paseoHome, "paseo.db"),
-    modules: [timelineSchema, agentMessageQueueSchema],
+    modules: [timelineSchema, agentMessageQueueSchema, ...personaParitySchemas],
     logger: rootLogger.child({ module: "database" }),
   });
   const timeline = createStoredAgentTimeline(database);
@@ -984,6 +1037,8 @@ async function createDaemonStartupServices({
   return { externalProxyCapability, mitm, speechService, daemonConfigStore };
 }
 
+// Host adapter gates remain explicit alongside the existing daemon lifecycle.
+// oxlint-disable-next-line complexity
 async function assemblePaseoDaemon({
   config,
   logger,
@@ -1517,6 +1572,52 @@ async function assemblePaseoDaemon({
     verifyPassword: (token) => passwordStore.verify(token),
     localCredential: () => localCredential,
   };
+  let personaReviewHandler: ReturnType<typeof createNodeReviewHandler> | undefined;
+  let personaShareHandler: ReturnType<typeof nodeAssistantShareHandler> | undefined;
+  let personaSharePageHandler: ReturnType<typeof nodeAssistantSharePageHandler> | undefined;
+  let personaBrowserRouter: ReturnType<typeof createConnectorHttpRouter> | undefined;
+  app.use("/persona-shares", (req, res, next) => {
+    if (!personaShareHandler) {
+      res.status(503).json({ error: "Share origin is not configured" });
+      return;
+    }
+    const page = personaSharePageHandler;
+    const handler = personaShareHandler;
+    void (async () => {
+      try {
+        if (page && (await page(req, res))) return;
+        if (!(await handler(req, res))) next();
+      } catch (error) {
+        next(error);
+      }
+    })();
+  });
+  app.use("/persona-review", (req, res, next) => {
+    if (!personaReviewHandler) {
+      res.status(503).json({ error: "Review origin is not configured" });
+      return;
+    }
+    // Express mount removes the prefix; the review adapter checks its complete route.
+    req.url = req.originalUrl;
+    const handler = personaReviewHandler;
+    void (async () => {
+      try {
+        if (!(await handler(req, res))) next();
+      } catch (error) {
+        next(error);
+      }
+    })();
+  });
+  // The paired-browser router owns authentication, CORS and its larger bounded JSON body.
+  app.use((req, res, next) => {
+    if (
+      personaBrowserRouter &&
+      (req.path === "/api/connector-runtime/browser" ||
+        req.path.startsWith("/api/connector-runtime/browser/"))
+    )
+      personaBrowserRouter(req, res, next);
+    else next();
+  });
   app.use(
     createRequireBearerMiddleware(auth, (context) => {
       logger.warn(context, "Rejected HTTP request with invalid daemon password");
@@ -1691,7 +1792,9 @@ async function assemblePaseoDaemon({
       managedProcesses,
       isDev: config.isDev === true,
       extraClients: config.agentClients,
-      backgroundRefresh: { intervalMs: PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS },
+      backgroundRefresh: {
+        intervalMs: PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS,
+      },
     },
   });
   const providerSnapshotManager = agentProviderRuntime.snapshotManager;
@@ -1774,7 +1877,10 @@ async function assemblePaseoDaemon({
   const invocationUsage = createAgentInvocationAccounting(config.paseoHome, logger);
   const hasActiveVoiceTools = (agentId: string): boolean =>
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
-  const larkChannelStore = new LarkChannelStore({ paseoHome: config.paseoHome, logger });
+  const larkChannelStore = new LarkChannelStore({
+    paseoHome: config.paseoHome,
+    logger,
+  });
   await larkChannelStore.initialize();
   const agentManager: AgentManager = new AgentManager({
     runWorkspaceActivity,
@@ -1971,7 +2077,11 @@ async function assemblePaseoDaemon({
   const ensureWorkspaceForCreateExternal = async (
     cwd: string,
     firstAgentContext?: FirstAgentContext,
-    context?: { projectId?: string; background?: boolean; callerWorkspaceId?: string },
+    context?: {
+      projectId?: string;
+      background?: boolean;
+      callerWorkspaceId?: string;
+    },
   ): Promise<string> => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       cwd,
@@ -2018,7 +2128,11 @@ async function assemblePaseoDaemon({
   const ensureWorkspaceForCreateAndBroadcastExternal = async (
     cwd: string,
     firstAgentContext?: FirstAgentContext,
-    context?: { projectId?: string; background?: boolean; callerWorkspaceId?: string },
+    context?: {
+      projectId?: string;
+      background?: boolean;
+      callerWorkspaceId?: string;
+    },
   ): Promise<string> => {
     const workspaceId = await ensureWorkspaceForCreateExternal(cwd, firstAgentContext, context);
     await emitWorkspaceUpdatesExternal([workspaceId]);
@@ -2589,7 +2703,10 @@ async function assemblePaseoDaemon({
     },
   });
   await larkReminderService.initialize();
-  assistantStore = await AssistantStore.open({ paseoHome: config.paseoHome, logger });
+  assistantStore = await AssistantStore.open({
+    paseoHome: config.paseoHome,
+    logger,
+  });
   const memoryWorkspaceProjectIndex = await createMemoryWorkspaceProjectIndex(workspaceRegistry);
   const memoryStore = await PaseoMemoryStore.open({
     paseoHome: config.paseoHome,
@@ -2608,6 +2725,351 @@ async function assemblePaseoDaemon({
     logger,
   });
   await memoryService.start();
+  let personaParity!: PersonaParityRuntime;
+  const personaChannelPermissions = originalChannelPermissions(agentManager);
+  const personaChannels = daemonChannelBindings({
+    routes: DaemonChannelRoutesSchema.parse(
+      JSON.parse(process.env.PASEO_PERSONA_CHANNEL_ROUTES_JSON ?? "[]"),
+    ),
+    allows: (permission) => personaParity?.hostAllows(permission) ?? false,
+    resolvePermission: personaChannelPermissions.resolve,
+    lark: () => larkChannelService,
+    wecom: () => wecomChannelService,
+  });
+  const personaSubscriptionTools = SubscriptionToolsSchema.parse(
+    JSON.parse(process.env.PASEO_PERSONA_SUBSCRIPTION_TOOLS_JSON ?? "[]"),
+  );
+  const personaMedia = existingMediaEffects({
+    root: path.join(config.paseoHome, "persona"),
+    database,
+    get tasks() {
+      return personaParity.tasks;
+    },
+    assertAuthorized: (ownerId) => personaParity.assertHostEffectAuthority(ownerId),
+    resolveTts:
+      process.env.PASEO_PERSONA_VOICE_ARTIFACTS === "1"
+        ? () => speechService.resolveTts()
+        : undefined,
+    resolveSummary:
+      config.voiceLlmProvider &&
+      config.voiceLlmModel &&
+      providerSnapshotManager.hasProvider(config.voiceLlmProvider)
+        ? async () => {
+            const provider = config.voiceLlmProvider!;
+            const mutable = ProviderOverrideSchema.strip().parse(
+              daemonConfigStore.get().providers[provider] ?? {},
+            );
+            if (mutable.enabled === false)
+              throw new PersonaRpcError("UNAVAILABLE", "Existing summary provider is disabled");
+            const base = config.agentProviderSettings?.[provider];
+            return {
+              model: config.voiceLlmModel!,
+              infer: await createConfiguredNativeInfer(
+                provider,
+                {
+                  ...base,
+                  command: mutable.command
+                    ? { mode: "replace", argv: mutable.command }
+                    : base?.command,
+                  env: { ...base?.env, ...mutable.env },
+                },
+                { logger },
+              ),
+            };
+          }
+        : undefined,
+  });
+  const personaAgentOptions = () => ({
+    manager: agentManager,
+    storage: agentStorage,
+    assistants: assistantStore!,
+    tasks: personaParity.tasks,
+    root: config.paseoHome,
+    serverId,
+    // Assistant selection is trusted server-side; a client-supplied Todo assistantId is never honored.
+    resolveAssistant: (authority: PersonaAuthority) => {
+      if (authority.principalId !== "owner") return null;
+      const selected = process.env.PASEO_PERSONA_ASSISTANT_ID?.trim();
+      return selected ? assistantStore.get(selected) : (assistantStore.list()[0] ?? null);
+    },
+    archiveContext: async () => {
+      const projection = await personaParity.archiveContext.resolve({
+        ownerId: "owner",
+        projectIds: [],
+        assistantIds: [],
+      });
+      if (!projection.topics.length && !projection.records.length) return null;
+      return personaParity.archiveContext.renderMarkdown(projection);
+    },
+    onError: (error: unknown) =>
+      logger.warn({ err: error }, "Persona original Agent result could not be recorded"),
+  });
+  const personaAssistantPorts = {
+    manager: agentManager,
+    storage: agentStorage,
+    assistants: assistantStore,
+    resolveResources: async (assistantId: string) => {
+      const assistant = assistantStore.get(assistantId);
+      if (!assistant)
+        throw new PersonaRpcError("UNAVAILABLE", "Selected original Assistant no longer exists");
+      if (assistant.resourceSelection.mode === "custom")
+        return {
+          selectedMcpServerIds: [...assistant.resourceSelection.selectedMcpServerIds],
+          selectedSkillIds: [...assistant.resourceSelection.selectedSkillIds],
+        };
+      return {
+        selectedMcpServerIds: (await mcpStore.list())
+          .filter((server) => server.enabled)
+          .map((server) => server.id),
+        selectedSkillIds: (await skillStore.list())
+          .filter((skill) => skill.enabled && Boolean(skill.content?.trim()))
+          .map((skill) => skill.id),
+      };
+    },
+  };
+  const personaCalls = new NativeSessionCalls({
+    database,
+    admission: () => personaParity.nativeAdmission,
+    calls: () => personaParity.media.options.calls,
+    assertOwner: (ownerId) => personaParity.assertHostEffectAuthority(ownerId),
+    assertConversation: (ownerId, conversationId) => {
+      personaParity.assertHostEffectAuthority(ownerId);
+      const agent = agentManager.getAgent(conversationId);
+      if (
+        !agent ||
+        agent.owner ||
+        ("archivedAt" in agent && agent.archivedAt) ||
+        agent.labels.personaRunId ||
+        !agent.labels.assistantId ||
+        !assistantStore.get(agent.labels.assistantId)
+      )
+        throw new PersonaRpcError(
+          "FORBIDDEN",
+          "Call target must be an original active Assistant conversation",
+        );
+    },
+  });
+  const originalNativePermission = (input: {
+    ownerId: string;
+    agentId: string;
+    permissionId: string;
+    tool: string;
+  }) => {
+    const agent = agentManager.getAgent(input.agentId);
+    if (
+      input.ownerId !== "owner" ||
+      !agent ||
+      agent.owner ||
+      ("archivedAt" in agent && agent.archivedAt)
+    )
+      return false;
+    // Use the original pending tool request, never a client-supplied permission boolean.
+    return agentManager
+      .getPendingPermissions(input.agentId)
+      .some((p) => p.id === input.permissionId && p.kind === "tool" && p.name === input.tool);
+  };
+  const personaActions = new OriginalExperienceActions({
+    database,
+    experience: new PersonalExperienceService(database, { mode: "live" }),
+    manager: agentManager,
+    assistants: assistantStore,
+    allows: (permission) => personaParity?.hostAllows(permission) ?? false,
+    onError: (error) => logger.warn({ err: error }, "Original action card could not be produced"),
+  });
+  const personaLearningEvidence = taskLearningEvidence(database);
+  personaParity = new PersonaParityRuntime({
+    database,
+    root: path.join(config.paseoHome, "persona"),
+    execution: (authority) => createPersonaAgentExecution(personaAgentOptions(), authority),
+    controlAgent: (authority, agentId) =>
+      controlPersonaAgent(personaAgentOptions(), authority, agentId),
+    learning: {
+      memory: createExistingMemoryAdapter(async (ownerId) => {
+        if (ownerId !== "owner")
+          throw new PersonaRpcError("FORBIDDEN", "Existing memory is bound to the daemon owner");
+        return memoryService;
+      }),
+      evidence: personaLearningEvidence,
+    },
+    archiveAcceptanceResolver: async (reviewId) => {
+      const evidence = await personaLearningEvidence.getReview(
+        { ownerId: "owner", projectIds: [], assistantIds: [] },
+        reviewId,
+      );
+      if (!evidence) return null;
+      return { ...evidence, verdict: "accepted" as const };
+    },
+    connectorFactories: {
+      ...daemonConnectorFactories(process.env),
+      ...personaChannels.factories,
+      ...daemonMachineFactories({
+        routes: DaemonMachineRoutesSchema.parse(
+          JSON.parse(process.env.PASEO_PERSONA_IMESSAGE_ROUTES_JSON ?? "[]"),
+        ),
+        allows: () => personaParity.hostAllows("daemon.read"),
+      }),
+    },
+    inboxDelivery: Object.keys(personaChannels.factories).length
+      ? personaChannels.delivery
+      : undefined,
+    mailSend: daemonMailSendConnection(process.env),
+    resolveMailSend: daemonMailSendResolver(process.env),
+    assistant: existingAssistantEffects(personaAssistantPorts),
+    experienceActions: personaActions,
+    assistantShares: existingExperienceShares({
+      manager: agentManager,
+      assistants: assistantStore,
+      allows: (permission) => personaParity.hostAllows(permission),
+    }),
+    native: {
+      resolve: (principal) => (principal === "owner" ? { ownerId: "owner" } : null),
+      allowsScope: ({ principal, scope }) =>
+        principal === "owner" && ["device-tools:request", "device-tools:manage"].includes(scope),
+      allowsAgent: (input) => originalNativePermission(input),
+    },
+    nativeAgent: (input) => originalNativePermission(input),
+    ...personaMedia,
+    calls: personaCalls,
+    callHost: personaCalls,
+    meshContinuation: (authority, input) =>
+      enrolledMeshContinuation({
+        authority,
+        input,
+        hosts: () => {
+          if (!wsServer)
+            throw new PersonaRpcError("UNAVAILABLE", "Enrolled host registry is not ready");
+          return wsServer.toolHosts();
+        },
+        mesh: personaParity.mesh,
+      }),
+    reviews: {
+      ...personaMedia.reviews,
+      ...existingWeeklyFacts({
+        runtime: () => personaParity,
+        manager: agentManager,
+        assertAuthorized: (ownerId) => personaParity.assertHostEffectAuthority(ownerId),
+      }),
+      ...(process.env.PASEO_PERSONA_CALENDAR_AGENT_ID
+        ? nativeCalendarReviews({
+            runtime: () => personaParity,
+            manager: agentManager,
+            agentId: process.env.PASEO_PERSONA_CALENDAR_AGENT_ID,
+            assertAuthorized: (ownerId) => personaParity.assertHostEffectAuthority(ownerId),
+          })
+        : {}),
+    },
+    transcription: configuredTranscription({
+      logger,
+      resolve: () => speechService.resolveDictationStt(),
+      language: () => speechService.resolveDictationSttLanguage(),
+      assertAuthorized: (ownerId) => personaParity.assertHostEffectAuthority(ownerId),
+    }),
+    subscriptions: connectorSubscriptions({
+      runtime: () => personaParity,
+      tools: personaSubscriptionTools,
+      workflow: () => workflowService,
+      assertAuthorized: (ownerId) => personaParity.assertHostEffectAuthority(ownerId),
+    }),
+    reviewOrigin: process.env.PASEO_PERSONA_REVIEW_ORIGIN?.trim() || undefined,
+    avatarPacks: {
+      roots: [
+        path.join(config.paseoHome, "avatars"),
+        ...(process.env.PASEO_PERSONA_AVATAR_ROOTS ?? "")
+          .split(path.delimiter)
+          .filter((root) => path.isAbsolute(root)),
+      ],
+    },
+    extension: daemonExtensionPorts(process.env),
+    passwordPake: await daemonPasswordPake(process.env),
+    nativeHistory: (authority) => ({
+      paseo: existingProviderHistory(agentManager, authority),
+      ...configuredNativeHistory(
+        NativeHistoryBindingsSchema.parse(
+          JSON.parse(process.env.PASEO_PERSONA_NATIVE_HISTORY_JSON ?? "[]"),
+        ),
+        authority,
+      ),
+    }),
+    meshRuntime: process.env.PASEO_PERSONA_LOCAL_MESH_NODE
+      ? (authority) => ({
+          adapters: {
+            paseo: existingAgentMesh(personaAssistantPorts, authority),
+          },
+          nodes: { paseo: process.env.PASEO_PERSONA_LOCAL_MESH_NODE! },
+        })
+      : undefined,
+    health: (authority) =>
+      process.env.PASEO_PERSONA_HEALTH_GRANT_ID && authority.principalId === "owner"
+        ? {
+            grantId: process.env.PASEO_PERSONA_HEALTH_GRANT_ID,
+            manage: process.env.PASEO_PERSONA_HEALTH_MANAGE === "1",
+          }
+        : null,
+    onError: (error) =>
+      logger.warn({ err: error }, "Persona connector restore failed; explicit sync can retry"),
+  });
+  personaParity.options.meshHost = new EnrolledMeshReceiver({
+    database,
+    mesh: personaParity.mesh,
+    identity: async () => serverId,
+    adapter: (authority) => existingAgentMesh(personaAssistantPorts, authority),
+  });
+  await personaParity.start();
+  personaActions.start();
+  const reviewOrigin = process.env.PASEO_PERSONA_REVIEW_ORIGIN?.trim();
+  if (reviewOrigin) {
+    personaReviewHandler = createNodeReviewHandler(personaParity.experience, {
+      origin: reviewOrigin,
+    });
+    personaShareHandler = nodeAssistantShareHandler(personaParity, { origin: reviewOrigin });
+    if (personaParity.assistantShares)
+      personaSharePageHandler = nodeAssistantSharePageHandler(personaParity.assistantShares, {
+        origin: reviewOrigin,
+      });
+  }
+  const browserOrigins = (process.env.PASEO_PERSONA_BROWSER_ORIGINS ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (browserOrigins.length)
+    personaBrowserRouter = createConnectorHttpRouter({
+      captures: personaParity.captures,
+      allowedOrigins: browserOrigins,
+      authenticate: async (req) => {
+        const token = req.header("authorization")?.match(/^Bearer (.+)$/)?.[1];
+        if (!token || !passwordStore.getPasswordHash()) return null;
+        return (await passwordStore.verify(token)).ok
+          ? { ownerId: "owner", scopeId: "personal:owner" }
+          : null;
+      },
+      isAuthorized: (_req, identity) =>
+        identity.ownerId === "owner" && identity.scopeId === "personal:owner",
+    });
+  const personaPollMs = Number(process.env.PASEO_PERSONA_CONNECTOR_POLL_MS ?? 0);
+  const personaPolling = new Set<string>();
+  const personaPoll =
+    Number.isSafeInteger(personaPollMs) && personaPollMs >= 10000
+      ? setInterval(() => {
+          for (const source of personaParity.sources.list({
+            ownerId: "owner",
+            scopeId: "personal:owner",
+          })) {
+            if (source.enabled && !personaPolling.has(source.connectorId)) {
+              personaPolling.add(source.connectorId);
+              void personaParity.sources
+                .sync(source)
+                .catch((error) =>
+                  logger.warn(
+                    { err: error, connectorId: source.connectorId },
+                    "Persona source poll failed",
+                  ),
+                )
+                .finally(() => personaPolling.delete(source.connectorId));
+            }
+          }
+        }, personaPollMs)
+      : undefined;
+  personaPoll?.unref();
   const teamStore = await TeamStore.open({
     paseoHome: config.paseoHome,
     logger,
@@ -2905,7 +3367,11 @@ async function assemblePaseoDaemon({
     recordStore: alertTroubleshooterRecordStore,
     createAgent,
     waitForAgentCompletion: waitForAlertTroubleshooterAgent,
-    continueAgent: createBambooAgentContinuation({ agentManager, agentStorage, logger }),
+    continueAgent: createBambooAgentContinuation({
+      agentManager,
+      agentStorage,
+      logger,
+    }),
     cancelAgent: async (agentId) => {
       await cancelAgentRunCommand({ agentManager, logger }, agentId);
     },
@@ -2940,7 +3406,10 @@ async function assemblePaseoDaemon({
     resolveTaskAuthProof: (alertConfig) => bambooBotCredentialResolver.taskAuthProof(alertConfig),
     originalTaskAuthBinding: async (task) =>
       originalAgentTaskBinding(task, task.agentId ? await agentStorage.get(task.agentId) : null),
-    taskDiagnostics: { resolver: bambooBotCredentialResolver, network: projectNetworkEnforcer },
+    taskDiagnostics: {
+      resolver: bambooBotCredentialResolver,
+      network: projectNetworkEnforcer,
+    },
     projectNetworkEnforcer,
     credentialResolver: bambooBotCredentialResolver,
     startBotEvents: (botConfig, handler) => larkChannelAdapter.startEvents(botConfig, handler),
@@ -2955,7 +3424,11 @@ async function assemblePaseoDaemon({
     recordStore: alertTroubleshooterRecordStore,
     createAgent,
     waitForAgentCompletion: waitForAlertTroubleshooterAgent,
-    continueAgent: createBambooAgentContinuation({ agentManager, agentStorage, logger }),
+    continueAgent: createBambooAgentContinuation({
+      agentManager,
+      agentStorage,
+      logger,
+    }),
     cancelAgent: async (agentId) => {
       await cancelAgentRunCommand({ agentManager, logger }, agentId);
     },
@@ -2990,7 +3463,10 @@ async function assemblePaseoDaemon({
     resolveTaskAuthProof: (alertConfig) => bambooBotCredentialResolver.taskAuthProof(alertConfig),
     originalTaskAuthBinding: async (task) =>
       originalAgentTaskBinding(task, task.agentId ? await agentStorage.get(task.agentId) : null),
-    taskDiagnostics: { resolver: bambooBotCredentialResolver, network: projectNetworkEnforcer },
+    taskDiagnostics: {
+      resolver: bambooBotCredentialResolver,
+      network: projectNetworkEnforcer,
+    },
     projectNetworkEnforcer,
     logger,
   });
@@ -3702,6 +4178,7 @@ async function assemblePaseoDaemon({
               miniappContactStore,
               wecomChannelService,
               wecomChannelManagement,
+              personaParity,
             );
             unregisterUsageLedger = registerUsageLedger(wsServer, invocationUsage.ledger);
             if (config.modelApi && modelApiService) {
@@ -3803,6 +4280,10 @@ async function assemblePaseoDaemon({
       await cleanup("stop listeners", () => listeners.stop());
       await cleanup("dispose memory workspace index", () => memoryWorkspaceProjectIndex.dispose());
       await cleanup("stop memory service", () => memoryService.stop());
+      clearInterval(personaPoll);
+      personaChannelPermissions.close();
+      personaActions.close();
+      await cleanup("stop persona runtime", () => personaParity.close());
       await cleanup("stop hub relationships", () => hubRelationships.stop());
       await cleanup("stop project index", () => projectIndexService.stop());
       await cleanup("dispose workspace reconciliation", () => workspaceReconciliation.dispose());
@@ -3860,7 +4341,9 @@ async function assemblePaseoDaemon({
       await cleanup("close database", () => database.close());
       if (cleanupErrors.length > 0) {
         logger.warn(
-          { err: new AggregateError(cleanupErrors, "Failed-start cleanup errors") },
+          {
+            err: new AggregateError(cleanupErrors, "Failed-start cleanup errors"),
+          },
           "Failed-start cleanup encountered errors",
         );
       }
@@ -3906,6 +4389,10 @@ async function assemblePaseoDaemon({
       await listeners.stop();
       memoryWorkspaceProjectIndex.dispose();
       memoryService.stop();
+      clearInterval(personaPoll);
+      personaChannelPermissions.close();
+      personaActions.close();
+      await personaParity.close();
       await hubRelationships.stop();
       projectIndexService.stop();
       workspaceReconciliation.dispose();

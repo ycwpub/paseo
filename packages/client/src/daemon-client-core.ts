@@ -2958,7 +2958,15 @@ export class DaemonClientCore {
     const resolvedRequestId = this.createRequestId(params.requestId);
     const message = this.codec.parseInbound({
       ...params.message,
-      requestId: resolvedRequestId,
+      ...(params.message.type === "persona.query.request" ||
+      params.message.type === "persona.mutate.request"
+        ? {
+            payload: {
+              ...(params.message.payload as Record<string, unknown>),
+              requestId: resolvedRequestId,
+            },
+          }
+        : { requestId: resolvedRequestId }),
     });
     return this.sendCorrelatedRequest({
       requestId: resolvedRequestId,
@@ -2987,6 +2995,10 @@ export class DaemonClientCore {
       ...params,
       responseType,
     });
+  }
+
+  supportsPersonaParity(): boolean {
+    return this.isConnected && this.getLastServerInfoMessage()?.features?.personaParity === true;
   }
 
   private unavailableError(): DaemonConnectionError {

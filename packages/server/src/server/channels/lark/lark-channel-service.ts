@@ -27,6 +27,15 @@ import {
 } from "./agent-dock/turn-observer.js";
 import { parseFastCommand, matchSideChat, groupSessionScope } from "./agent-dock/commands.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { z } from "zod";
+import {
+  originalSnapshotPage,
+  originalVersion,
+  requireChannelOriginalPermission,
+  type ChannelOriginalsBinding,
+  type ChannelOriginalsPort,
+} from "../../persona-parity/channel-originals.js";
+import type { OriginalMessage } from "../../connector-runtime/originals-connector.js";
 import { LarkUserIdentityService } from "./user-session/service.js";
 import { personalAgentRunner } from "./user-session/agent-runner.js";
 import { personalRetention } from "./user-session/retention.js";
@@ -841,6 +850,7 @@ export class LarkChannelService {
   readonly userIdentity: LarkUserIdentityService;
   private readonly store: LarkChannelStore;
   private readonly adapter: LarkChannelClientAdapter;
+  private originalsStopped = false;
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
   private readonly agentMessages: Pick<AgentMessageDelivery, "sendDirect">;
@@ -2824,6 +2834,7 @@ export class LarkChannelService {
   }
 
   async start(): Promise<void> {
+    this.originalsStopped = false;
     this.voiceStopped = false;
     this.groupProcessorBashExecutions.start();
     await this.initialize();
@@ -2854,6 +2865,7 @@ export class LarkChannelService {
   }
 
   async stop(): Promise<void> {
+    this.originalsStopped = true;
     this.voiceStopped = true;
     for (const timer of this.personalSubstituteTimers.values()) clearInterval(timer);
     this.personalSubstituteTimers.clear();
@@ -8799,6 +8811,159 @@ export class LarkChannelService {
       );
       return input.thread;
     }
+  }
+
+  /** Trusted construction only. Read as the bound OAuth user; send as this application's bot. */
+  createOriginalsPort(input: {
+    binding: ChannelOriginalsBinding;
+    botId: string;
+    chatId: string;
+    chatType: "group" | "p2p";
+  }): ChannelOriginalsPort {
+    const { binding, botId, chatId, chatType } = input;
+    const initial = this.store.getBot(botId);
+    if (!initial || !chatId || binding.account !== initial.config.appId || !binding.credentialRef)
+      throw new Error("Original Lark account binding mismatch");
+    const config = initial.config;
+    const credential = larkBotCredentialFingerprint(config);
+    const scopes = [
+      "im:message:readonly",
+      chatType === "group" ? "im:message.group_msg:get_as_user" : "im:message.p2p_msg:get_as_user",
+    ];
+    const assertCurrent = () => {
+      const bot = this.store.getBot(botId);
+      const status = this.userOAuthService?.getStatus(binding.account);
+      const granted = new Set(status?.scope?.split(/\s+/) ?? []);
+      if (
+        this.originalsStopped ||
+        !binding.allows("daemon.read") ||
+        !bot?.config.enabled ||
+        larkBotCredentialFingerprint(bot.config) !== credential ||
+        !status?.authorized ||
+        status.appId !== binding.account ||
+        status.openId !== binding.actorId ||
+        scopes.some((scope) => !granted.has(scope))
+      )
+        throw new Error("Original Lark live account authority is required");
+    };
+    const token = async () => {
+      assertCurrent();
+      const value = await this.userOAuthService!.getValidUserAccessToken(binding.account, scopes);
+      assertCurrent();
+      return value;
+    };
+    const normalize = (value: unknown): OriginalMessage => {
+      const raw = z.record(z.string(), z.json()).parse(value);
+      const event = normalizeLarkApiMessage(raw, chatId);
+      if (!event || event.chatId !== chatId)
+        throw new Error("Original Lark message scope mismatch");
+      const deleted = raw.deleted === true;
+      const changedAt = Number(raw.update_time ?? raw.create_time ?? event.createTime);
+      if (!Number.isSafeInteger(changedAt) || changedAt < 0)
+        throw new Error("Original Lark message time is invalid");
+      return {
+        id: event.messageId,
+        version: originalVersion(raw),
+        changedAt,
+        body: event.text,
+        sourceUrl: `lark://message/${encodeURIComponent(event.messageId)}?chatId=${encodeURIComponent(chatId)}`,
+        raw,
+        sender: event.openId ?? event.senderAppId ?? undefined,
+        threadId: event.threadId ?? undefined,
+        deleted,
+        attachments: (event.resources ?? []).map((resource) => ({
+          id: resource.key,
+          name: resource.name,
+          mediaType: resource.type,
+          url: `lark://resource/${encodeURIComponent(event.messageId)}/${encodeURIComponent(resource.key)}`,
+          sourceRef: resource.key,
+        })),
+      };
+    };
+    assertCurrent();
+    return {
+      kind: "lark",
+      account: binding.account,
+      actorId: binding.actorId,
+      senderId: `lark-bot:${binding.account}`,
+      assertCurrent,
+      capabilities: ["read"],
+      readOriginals: async (request) => {
+        request.signal?.throwIfAborted();
+        if (!this.adapter.listChatMessagesAsUser)
+          throw new Error("Original Lark user reader is unavailable");
+        const accessToken = await token();
+        const messages = await this.adapter.listChatMessagesAsUser(
+          config,
+          chatId,
+          { pageSize: 1001, sortType: "ByCreateTimeAsc" },
+          accessToken,
+        );
+        assertCurrent();
+        if (messages.length > 1000) throw new Error("Original Lark snapshot exceeds its budget");
+        return originalSnapshotPage(
+          messages.map(normalize),
+          request,
+          JSON.stringify([botId, chatId, binding.actorId]),
+        );
+      },
+      prepare: async (request) => {
+        if (
+          !binding.allows("daemon.manage") ||
+          !this.adapter.getMessageAsUser ||
+          !this.adapter.sendMessage
+        )
+          throw new Error("Original Lark delivery is unavailable");
+        const accessToken = await token();
+        const raw = await this.adapter.getMessageAsUser(
+          config,
+          request.item.source.item,
+          accessToken,
+        );
+        assertCurrent();
+        if (!raw) throw new Error("Original Lark message not found");
+        const original = normalize(raw);
+        if (
+          original.id !== request.item.source.item ||
+          original.version !== request.expectedVersion ||
+          original.deleted
+        )
+          throw new Error("Original Lark source is stale");
+        const destination = request.kind === "forward" ? request.destination : chatId;
+        if (!destination || request.body.length > 3000)
+          throw new Error("Original Lark delivery target or size is invalid");
+        return {
+          dispatch: async (guard) => {
+            const assertPermission = await requireChannelOriginalPermission(
+              binding,
+              { kind: "lark", senderId: `lark-bot:${binding.account}` },
+              request,
+              assertCurrent,
+            );
+            assertPermission();
+            if (!binding.allows("daemon.manage"))
+              throw new Error("Original Lark send authority is required");
+            guard();
+            const result = await this.adapter.sendMessage!(config, {
+              chatId: destination,
+              msgType: "text",
+              content: JSON.stringify({ text: request.body }),
+              replyMessageId: request.kind === "reply" ? original.id : undefined,
+              uuid: originalVersion([
+                binding.ownerId,
+                binding.scopeId,
+                binding.account,
+                request.actionId,
+              ]).slice(0, 32),
+              // Disable SDK write retries: ambiguous sends belong to Inbox reconciliation.
+              signal: new AbortController().signal,
+            });
+            if (!result.messageId) throw new Error("Original Lark provider receipt is missing");
+            return result.messageId;
+          },
+        };
+      },
+    };
   }
 
   private async requireLarkSourceUserToken(

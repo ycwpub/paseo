@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "./runtime.ts",
+    "./agent-execution.ts",
+    "./daemon-ports.ts",
+    "../node-sqlite.d.ts",
+    "../../../../client/src/persona-rpc-client.ts"
+  ]
+}

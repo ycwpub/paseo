@@ -1,0 +1,18 @@
+{
+  "extends": "../../../tsconfig.server.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../../../../..",
+    "paths": { "@getpaseo/protocol/*": ["../../../../protocol/src/*.ts"] }
+  },
+  "include": [
+    "./*.ts",
+    "../node-sqlite.d.ts",
+    "../bootstrap.ts",
+    "../session.ts",
+    "../websocket-server.ts",
+    "../../../../client/src/persona-rpc-client.ts",
+    "../../../../client/src/daemon-client.ts"
+  ],
+  "exclude": ["./*.test.ts", "./vitest.config.ts"]
+}

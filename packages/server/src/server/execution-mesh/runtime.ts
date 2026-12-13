@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DaemonDatabase } from "../database/index.js";
-import type { AcpRequest } from "../../../../plugin/src/server/acp.js";
+import type { AcpRequest } from "@getpaseo/plugin/server/acp";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
   MeshHistoryQuerySchema,

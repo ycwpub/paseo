@@ -4451,7 +4451,37 @@ export class LarkChannelService {
     const inFlightBot = this.isInFlightIdentityBotDelivery(task);
     if (task.identityDelivery && task.identityDelivery.status !== "review" && !inFlightBot) return;
     if (!body.trim()) throw new Error("回答正文不能为空");
-    const destination = await this.prepareIdentityTaskReplyChat(task, reviewed);
+    const destination = await this.prepareIdentityTaskReplyChat(task, reviewed).catch(
+      async (error) => {
+        const current = store.get(taskId);
+        if (
+          current &&
+          ["pending", "running", "review"].includes(current.status) &&
+          (!current.identityDelivery || current.identityDelivery.status === "review")
+        ) {
+          const failedAt = new Date().toISOString();
+          const failure = formatLarkProcessingError(error);
+          if ("modeId" in task)
+            await this.substituteTaskStore.markCompleted(
+              taskId,
+              "failed",
+              failedAt,
+              failure,
+              "reply",
+              task,
+            );
+          else
+            await this.groupMessageProcessorTaskStore.markCompleted(
+              taskId,
+              "failed",
+              failedAt,
+              failure,
+              "reply",
+            );
+        }
+        throw error;
+      },
+    );
     if (expectedSource && !this.substituteTaskStore.isCurrentSource(expectedSource)) return;
     const chatId = destination.chatId;
     const delivery = this.identityTaskDeliveryIntent(task, chatId, body, reviewed);

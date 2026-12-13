@@ -86,6 +86,12 @@ message improto {
 
 message chats {
   message PullChatsByIdsRequest { repeated string chatIds = 1; }
+  message PullChatOpenIDByIdsRequest { repeated int64 chatIdList = 1; }
+  message PullChatOpenIDByIdsResponse {
+    // Decode the int64-keyed map as entries to keep 19-digit IDs exact.
+    message ChatOpenIdInfo { int64 key = 1; string value = 2; }
+    repeated ChatOpenIdInfo chatOpenIdInfo = 1;
+  }
   message PullChatsByIdsResponse {
     map<string, entities.Chat> chats = 1;
     repeated string unauthorizedChatIds = 2;

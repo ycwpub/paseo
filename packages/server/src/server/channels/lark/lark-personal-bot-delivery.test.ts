@@ -131,6 +131,37 @@ async function harness(options: { private?: boolean; review?: boolean } = {}) {
 }
 
 describe("automatic personal-to-bot task delivery", () => {
+  it("persists a reply preparation failure without claiming or sending an answer", async () => {
+    const h = await harness();
+    await h.tasks.markRunning(h.task.id, h.task.createdAt);
+    h.lookup.mockResolvedValueOnce({ chats: new Map(), chatters: new Map() });
+    await expect(h.service.deliverIdentityTask("substitute", h.task.id, "回答")).rejects.toThrow(
+      "无法确认个人消息所属原群",
+    );
+    expect(h.tasks.get(h.task.id)).toMatchObject({
+      status: "failed",
+      failureStage: "reply",
+      error: "无法确认个人消息所属原群",
+    });
+    const reopened = await LarkSubstituteTaskStore.open(h.config.target.cwd);
+    expect(reopened.get(h.task.id)?.error).toBe("无法确认个人消息所属原群");
+    expect(reopened.get(h.task.id)?.identityDelivery).toBeUndefined();
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not overwrite a paused task when destination lookup fails late", async () => {
+    const h = await harness();
+    h.lookup.mockImplementationOnce(async () => {
+      await h.tasks.pause([h.task.id], h.task.createdAt);
+      throw new Error("lookup failed");
+    });
+    await expect(h.service.deliverIdentityTask("substitute", h.task.id, "回答")).rejects.toThrow(
+      "lookup failed",
+    );
+    expect(h.tasks.get(h.task.id)?.status).toBe("paused");
+    expect(h.adapter.sendMessage).not.toHaveBeenCalled();
+  });
+
   it("answers in the original group when the bot is already present", async () => {
     const h = await harness();
     await h.service.deliverIdentityTask("substitute", h.task.id, "回答");

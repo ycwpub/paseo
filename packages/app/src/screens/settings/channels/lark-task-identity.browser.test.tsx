@@ -460,16 +460,14 @@ test("single identity switch restores bot chat IDs and uses only personal chat d
     .not.toBeInTheDocument();
 });
 
-function SearchHarness() {
+function SearchHarness({ ruleType = "user_open_id" }: { ruleType?: "user_name" | "user_open_id" }) {
   const [accountId, setAccountId] = useState("account-a");
   const [chatId, setChatId] = useState("");
-  const [user, setUser] = useState<LarkSubstituteAudienceUserRule>({
-    id: "user-rule",
-    type: "user_open_id",
-    openId: "",
-    name: null,
-    email: null,
-  });
+  const [user, setUser] = useState<LarkSubstituteAudienceUserRule>(
+    ruleType === "user_name"
+      ? { id: "user-rule", type: "user_name", name: "", openId: null, email: null }
+      : { id: "user-rule", type: "user_open_id", openId: "", name: null, email: null },
+  );
   const directory = useLarkTaskDirectory({
     serverId: "host",
     supported: true,
@@ -514,7 +512,7 @@ function SearchHarness() {
         onChange={setUser}
       />
       <div data-testid="selected-chat">{chatId}</div>
-      <div data-testid="selected-user">{user.type === "user_open_id" ? user.openId : ""}</div>
+      <div data-testid="selected-user">{"openId" in user ? user.openId : ""}</div>
       <div data-testid="selected-user-email">{"email" in user ? user.email : ""}</div>
       <div data-testid="directory-users">
         {directory.directory?.users.map((contact) => contact.displayName).join(",")}
@@ -876,6 +874,10 @@ test("direct contact results distinguish same names by email and survive group l
   await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
   await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
   await expect.element(page.getByText("找到多个用户，请从下方结果中选择")).toBeVisible();
+  await expect
+    .element(page.getByRole("status"))
+    .toHaveTextContent("找到多个用户，请从下方结果中选择");
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   expect(page.getByTestId("selected-user").element().textContent).toBe("");
   await page.getByRole("button", { name: /从通讯录选择用户/ }).click();
   await expect
@@ -890,6 +892,125 @@ test("direct contact results distinguish same names by email and survive group l
   await page.getByRole("button", { name: "查询群聊" }).click();
   await expect.element(page.getByTestId("selected-chat")).toHaveTextContent("456");
   await expect.element(page.getByTestId("directory-users")).toHaveTextContent("张同学");
+});
+test("repeated same-name searches keep the choice prompt and show only the current matches", async () => {
+  state.contactSearchSupported = true;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op !== "user_search") return { accounts, modes: [], error: null };
+    return {
+      accounts,
+      modes: [],
+      error: null,
+      users:
+        action.queries[0] === "旁人"
+          ? [{ id: "111", name: "旁人", email: "other@example.com" }]
+          : [
+              { id: "222", name: "张同学", email: "first@example.com" },
+              { id: "333", name: "张同学", email: "second@example.com" },
+            ],
+    };
+  });
+  mount(<SearchHarness ruleType="user_name" />);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("旁人");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("111");
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByText("找到多个用户，请从下方结果中选择")).toBeVisible();
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByText("找到多个用户，请从下方结果中选择")).toBeVisible();
+  expect(
+    state.client.manageLarkUserIdentity.mock.calls.filter(
+      ([action]) => action.op === "user_search",
+    ),
+  ).toHaveLength(2);
+  await page.getByRole("button", { name: /从通讯录选择用户/ }).click();
+  await expect
+    .element(page.getByRole("button", { name: "旁人（other@example.com，111）", exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("张同学（first@example.com，222）", { exact: true }))
+    .toBeVisible();
+  await page.getByText("张同学（second@example.com，333）", { exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("333");
+  await expect.element(page.getByPlaceholder("输入用户名称")).toHaveValue("张同学");
+  await expect
+    .element(page.getByTestId("selected-user-email"))
+    .toHaveTextContent("second@example.com");
+});
+test("single-contact searches retain the query and confirm a repeated cached selection", async () => {
+  state.contactSearchSupported = true;
+  state.client.manageLarkUserIdentity.mockResolvedValue({
+    accounts,
+    modes: [],
+    error: null,
+    users: [{ id: "222", name: "张同学", email: "zhang@example.com" }],
+  });
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByText("请输入用户名称、邮箱或用户 ID")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("status")).toHaveTextContent("已选择用户：张同学");
+  expect(
+    state.client.manageLarkUserIdentity.mock.calls.filter(
+      ([action]) => action.op === "user_search",
+    ),
+  ).toHaveLength(1);
+});
+test("no contact matches show a normal status and clear previous picker results", async () => {
+  state.contactSearchSupported = true;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => ({
+    accounts,
+    modes: [],
+    error: null,
+    users:
+      action.op === "user_search" && action.queries[0] === "张同学"
+        ? [{ id: "222", name: "张同学", email: "zhang@example.com" }]
+        : [],
+  }));
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("不存在");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByRole("status")).toHaveTextContent("飞书未找到用户：不存在");
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  await page.getByRole("button", { name: /从通讯录选择用户/ }).click();
+  await expect
+    .element(page.getByRole("button", { name: "张同学（zhang@example.com，222）", exact: true }))
+    .not.toBeInTheDocument();
+});
+test("contact search errors remain alerts and a successful retry replaces the error", async () => {
+  state.contactSearchSupported = true;
+  let searchAttempts = 0;
+  state.client.manageLarkUserIdentity.mockImplementation(async (action) => {
+    if (action.op === "user_search" && ++searchAttempts === 1)
+      return { accounts, modes: [], error: "飞书搜索暂时不可用，请重试" };
+    return {
+      accounts,
+      modes: [],
+      error: null,
+      users:
+        action.op === "user_search"
+          ? [{ id: "222", name: "张同学", email: "zhang@example.com" }]
+          : [],
+    };
+  });
+  mount(<SearchHarness />);
+  await page.getByPlaceholder("输入用户名、邮箱或用户 ID，从飞书搜索").fill("张同学");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("飞书搜索暂时不可用，请重试");
+  await page.getByRole("button", { name: "从飞书搜索", exact: true }).click();
+  await expect.element(page.getByTestId("selected-user")).toHaveTextContent("222");
+  await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("status")).toHaveTextContent("已选择用户：张同学");
+  expect(searchAttempts).toBe(2);
+  await page.getByRole("button", { name: "切换账号" }).click();
+  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
 });
 test("direct contact search finishes while a group query waits and rejects late results after account switch", async () => {
   state.contactSearchSupported = true;

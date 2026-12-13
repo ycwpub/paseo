@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-contact-search-feedback
+
+个人账号规则重复搜索显示本次结果，空查询不发送请求；查询状态与结果反馈按当前输入更新。
+
 ## 2026-12-13 composer-message-queue
 
 会话运行期间继续发送的消息优先进入共享队列，daemon 原生队列只作为不支持共享队列时的路径。保留排队展示、停止及队列清理。

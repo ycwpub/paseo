@@ -389,7 +389,7 @@ describe("Lark substitute rule list editors", () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或 ou_xxx，从飞书搜索"), {
+    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或用户 ID，从飞书搜索"), {
       target: { value: "alice@example.com" },
     });
     fireEvent.click(screen.getByRole("button", { name: "从飞书搜索" }));
@@ -450,7 +450,7 @@ describe("Lark substitute rule list editors", () => {
       />,
     );
 
-    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或 ou_xxx，从飞书搜索"), {
+    fireEvent.change(screen.getByPlaceholderText("输入用户名、邮箱或用户 ID，从飞书搜索"), {
       target: { value: "远程用户" },
     });
     fireEvent.click(screen.getByRole("button", { name: "从飞书搜索" }));

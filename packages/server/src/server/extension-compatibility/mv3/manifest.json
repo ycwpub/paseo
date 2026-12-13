@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Paseo External Browser Capture",
+  "version": "0.1.0",
+  "description": "User-triggered selections, annotations and viewport screenshots with durable drafts.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "action": { "default_popup": "popup.html" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'"
+  }
+}

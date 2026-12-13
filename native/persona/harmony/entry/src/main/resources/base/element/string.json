@@ -1,0 +1,6 @@
+{
+  "string": [
+    { "name": "app_name", "value": "Paseo Persona" },
+    { "name": "widget_description", "value": "Read-only connected Paseo session projection" }
+  ]
+}

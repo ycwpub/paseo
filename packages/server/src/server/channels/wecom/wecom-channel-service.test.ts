@@ -8,6 +8,12 @@ import { WecomChannelStore } from "./wecom-channel-store.js";
 import type { WecomExecutionPort } from "./wecom-execution-port.js";
 import { WecomTransport } from "./wecom-transport.js";
 import * as privateFiles from "../../private-files.js";
+import {
+  ChannelOriginalsAdapter,
+  type ChannelOriginalsBinding,
+  type ChannelOriginalPermission,
+} from "../../persona-parity/channel-originals.js";
+import type { InboxDeliveryRequest } from "../../personal-inbox/service.js";
 
 const cleanup: (() => void | Promise<void>)[] = [];
 interface TestCard {
@@ -205,6 +211,167 @@ async function harness(extra = {}) {
     },
   };
 }
+
+async function originalsFixture() {
+  const h = await harness({ routeMessage: async () => true });
+  await h.pair();
+  let live = true;
+  let permission: ChannelOriginalPermission | null = null;
+  const binding: ChannelOriginalsBinding = {
+    ownerId: "principal",
+    scopeId: "personal:principal",
+    account: "bot",
+    credentialRef: "configured-wecom",
+    actorId: "owner",
+    allows: () => live,
+    resolvePermission: vi.fn(async () => permission),
+  };
+  const port = h.service.createOriginalsPort({ binding, conversationId: "owner" });
+  const adapter = new ChannelOriginalsAdapter({ binding, port });
+  h.send("unaltered original", {}, "original-callback");
+  await vi.waitFor(async () =>
+    expect((await adapter.readOriginals({ cursor: null, limit: 10 })).originals).toHaveLength(1),
+  );
+  const page = await adapter.readOriginals({ cursor: null, limit: 10 });
+  const original = page.originals[0]!;
+  const source = { kind: "wecom", account: "bot", item: original.id };
+  const request = {
+    ownerId: binding.ownerId,
+    scopeId: binding.scopeId,
+    key: "key",
+    expectedVersion: original.version,
+    expectedRevision: 1,
+    actionId: "action",
+    permissionRequestId: "original-permission",
+    body: "safe reply",
+    kind: "reply",
+    item: {
+      ...original,
+      source,
+      ownerId: binding.ownerId,
+      scopeId: binding.scopeId,
+      key: "key",
+      version: original.version,
+      revision: 1,
+    },
+  } as InboxDeliveryRequest;
+  permission = {
+    requestId: request.permissionRequestId,
+    actionId: request.actionId,
+    ownerId: binding.ownerId,
+    scopeId: binding.scopeId,
+    account: "bot",
+    credentialRef: binding.credentialRef,
+    actorId: "owner",
+    senderId: "wecom-bot:bot",
+    kind: "reply",
+    source,
+    version: original.version,
+    body: request.body,
+    approved: true,
+    expiresAt: Date.now() + 10000,
+  };
+  return {
+    h,
+    adapter,
+    binding,
+    request,
+    page,
+    revoke: () => {
+      live = false;
+    },
+    permission: (value: Partial<ChannelOriginalPermission> | null) => {
+      permission = value && { ...permission!, ...value };
+    },
+  };
+}
+
+it("reads native WeCom originals and replies on the original authenticated callback with an ACK receipt", async () => {
+  const f = await originalsFixture();
+  expect(f.page.originals[0]).toMatchObject({
+    body: "unaltered original",
+    sender: "owner",
+    raw: { msgid: "msg-original-callback", text: { content: "unaltered original" } },
+  });
+  expect((await f.adapter.readOriginals({ cursor: f.page.cursor, limit: 10 })).originals).toEqual(
+    [],
+  );
+  expect(await f.adapter.send(f.request)).toEqual({
+    status: "succeeded",
+    externalId: "wecom-ack:original-callback",
+  });
+  expect(f.h.frames.filter((frame) => frame.cmd === "aibot_respond_msg")).toMatchObject([
+    { headers: { req_id: "original-callback" }, body: { stream: { content: "safe reply" } } },
+  ]);
+  f.permission({ kind: "forward", actionId: "forward", destination: "unknown" });
+  expect(
+    (
+      await f.adapter.send({
+        ...f.request,
+        kind: "forward",
+        actionId: "forward",
+        destination: "unknown",
+      })
+    ).status,
+  ).toBe("failed");
+  const target = new ChannelOriginalsAdapter({
+    binding: f.binding,
+    port: f.h.service.createOriginalsPort({ binding: f.binding, conversationId: "destination" }),
+  });
+  f.h.send(
+    "destination original",
+    { chattype: "group", chatid: "destination" },
+    "destination-callback",
+  );
+  await vi.waitFor(async () =>
+    expect((await target.readOriginals({ cursor: null, limit: 10 })).originals).toHaveLength(1),
+  );
+  f.permission({ kind: "forward", actionId: "forward-valid", destination: "destination" });
+  expect(
+    await f.adapter.send({
+      ...f.request,
+      kind: "forward",
+      actionId: "forward-valid",
+      destination: "destination",
+    }),
+  ).toEqual({ status: "succeeded", externalId: "wecom-ack:destination-callback" });
+  expect(f.h.frames.findLast((frame) => frame.cmd === "aibot_respond_msg")?.headers.req_id).toBe(
+    "destination-callback",
+  );
+});
+
+it("rejects wrong owner, stale permission, disabled and reconnected native WeCom originals without sends", async () => {
+  const f = await originalsFixture();
+  expect(await f.adapter.authorize({ ...f.request, ownerId: "other" })).toBe(false);
+  f.permission(null);
+  expect((await f.adapter.send(f.request)).status).toBe("failed");
+  f.h.closeConnection();
+  await vi.waitFor(() => expect(f.h.service.getStatus().state).toBe("reconnecting"));
+  await expect(f.adapter.readOriginals({ cursor: null, limit: 10 })).rejects.toThrow();
+  expect(f.h.frames.filter((frame) => frame.cmd === "aibot_respond_msg")).toEqual([]);
+  const disabled = await originalsFixture();
+  disabled.h.store.configure({ enabled: false });
+  await expect(disabled.adapter.readOriginals({ cursor: null, limit: 10 })).rejects.toThrow();
+  expect(disabled.h.frames.filter((frame) => frame.cmd === "aibot_respond_msg")).toEqual([]);
+});
+
+it("does not resend or positively reconcile a lost native WeCom ACK", async () => {
+  const f = await originalsFixture();
+  f.h.dropReplyAcks();
+  expect((await f.adapter.send(f.request)).status).toBe("unknown");
+  expect((await f.adapter.send(f.request)).status).toBe("unknown");
+  expect((await f.adapter.send({ ...f.request, actionId: "another" })).status).toBe("unknown");
+  expect(f.h.frames.filter((frame) => frame.cmd === "aibot_respond_msg")).toHaveLength(1);
+});
+
+it("keeps original permission enforcement inside the native WeCom dispatch wrapper", async () => {
+  const f = await originalsFixture();
+  const port = f.h.service.createOriginalsPort({ binding: f.binding, conversationId: "owner" });
+  const prepared = await port.prepare(f.request);
+  f.permission(null);
+  await expect(prepared.dispatch(() => {})).rejects.toThrow("permission");
+  expect(f.h.frames.filter((frame) => frame.cmd === "aibot_respond_msg")).toEqual([]);
+});
 
 it("completes QR -> private identity -> atomic 0600 owner config -> real connection without setup run", async () => {
   const h = await harness();

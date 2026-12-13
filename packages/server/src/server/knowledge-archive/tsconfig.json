@@ -1,0 +1,13 @@
+{
+  "extends": "../../../tsconfig.server.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../../../../..",
+    "paths": {
+      "@server/*": ["../../../src/*"],
+      "@getpaseo/protocol/knowledge-archive": ["../../../../protocol/src/knowledge-archive.ts"]
+    }
+  },
+  "include": ["./*.ts"],
+  "exclude": []
+}

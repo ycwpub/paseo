@@ -1,0 +1,33 @@
+body {
+  width: 360px;
+  padding: 12px;
+  font: 14px system-ui;
+  color: #202124;
+}
+h1 {
+  font-size: 18px;
+}
+label {
+  display: block;
+  margin: 10px 0;
+}
+textarea,
+input:not([type="checkbox"]) {
+  box-sizing: border-box;
+  width: 100%;
+}
+button {
+  margin: 4px;
+  padding: 6px;
+}
+p {
+  font-size: 12px;
+}
+output {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+li {
+  overflow-wrap: anywhere;
+}

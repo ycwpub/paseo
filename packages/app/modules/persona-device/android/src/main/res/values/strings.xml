@@ -1,0 +1,3 @@
+<resources>
+  <string name="persona_accessibility_description">User-enabled screen inspection and control for individually authorized Paseo requests. Disable in Settings to revoke access.</string>
+</resources>

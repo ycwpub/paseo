@@ -1,3 +1,4 @@
+import type { PersonaParityRuntime } from "./persona-parity/runtime.js";
 import { WebSocket, WebSocketServer } from "ws";
 import {
   FrameTransport,
@@ -922,6 +923,7 @@ export class VoiceAssistantWebSocketServer {
     miniappContactStore?: MiniappContactStore | null,
     wecomChannelService?: WecomChannelService | null,
     wecomChannelManagement?: WecomChannelManagement | null,
+    private readonly personaParity?: PersonaParityRuntime,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
@@ -2251,6 +2253,7 @@ export class VoiceAssistantWebSocketServer {
 
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
+      personaParity: this.personaParity,
       tunnelManager: this.tunnelManager ?? undefined,
       getSourceLocalEndpoint: (source) => this.socketLocalEndpoints.get(source),
       getConnectedHostBufferedAmount: () => {
@@ -2898,6 +2901,7 @@ export class VoiceAssistantWebSocketServer {
         : {}),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
+        ...(this.personaParity ? { personaParity: true } : {}),
         ownedSubscriptions: true,
         usageSources: true,
         usageSetting: true,

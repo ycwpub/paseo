@@ -5,6 +5,8 @@ type Requirement = DaemonPermission | readonly DaemonPermission[];
 
 /** Feature operations use the same permission for a request and its direct response. */
 export const FEATURE_INBOUND_PERMISSION = {
+  "persona.query.request": "daemon.read",
+  "persona.mutate.request": "daemon.manage",
   "cli_tools.list.request": "daemon.read",
   "cli_tools.inspect.request": "daemon.read",
   "cli_tools.save.request": "daemon.manage",

@@ -1,0 +1,13 @@
+{
+  "extends": "../../../tsconfig.server.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../../../../..",
+    "paths": {
+      "@server/*": ["../../../src/*"],
+      "@getpaseo/protocol/personal-inbox": ["../../../../protocol/src/personal-inbox.ts"]
+    }
+  },
+  "include": ["./*.ts"],
+  "exclude": []
+}

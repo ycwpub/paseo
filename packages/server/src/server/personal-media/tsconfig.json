@@ -1,0 +1,11 @@
+{
+  "extends": "../../../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "incremental": false,
+    "paths": {
+      "@getpaseo/protocol/personal-media": ["../../../../protocol/src/personal-media.ts"]
+    }
+  },
+  "include": ["./*.ts", "../../../../protocol/src/personal-media.ts"]
+}

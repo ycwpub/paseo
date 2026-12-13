@@ -1,0 +1,6 @@
+{
+  "extends": "../../../tsconfig.server.typecheck.json",
+  "compilerOptions": { "noEmit": true, "incremental": false },
+  "include": ["./*.ts", "../node-sqlite.d.ts"],
+  "exclude": ["./*.test.ts"]
+}

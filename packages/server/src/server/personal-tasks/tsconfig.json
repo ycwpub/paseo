@@ -1,0 +1,12 @@
+{
+  "extends": "../../../tsconfig.server.json",
+  "compilerOptions": {
+    "rootDir": "../../../../..",
+    "noEmit": true,
+    "paths": {
+      "@getpaseo/protocol/personal-tasks": ["../../../../protocol/src/personal-tasks.ts"]
+    }
+  },
+  "include": ["./*.ts"],
+  "exclude": []
+}

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Paseo Capture</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <h1>Paseo Capture</h1>
+    <p>
+      Capture only on request. URL queries and fragments are removed. Selected text and screenshots
+      may still contain sensitive data.
+    </p>
+    <form id="pair">
+      <label
+        >Parent loopback endpoint<input
+          id="endpoint"
+          type="url"
+          value="http://127.0.0.1:6767"
+          required /></label
+      ><label
+        >Existing parent bearer offer<input
+          id="token"
+          type="password"
+          autocomplete="off"
+          required /></label
+      ><button>Verify and pair</button>
+    </form>
+    <button id="start-pairing">Pair using parent QR authorization</button>
+    <section id="login" hidden>
+      <div id="qr"></div>
+      <a id="authorize" target="_blank" rel="noreferrer">Open parent authorization page</a>
+      <p id="login-state"></p>
+      <label>Confirmation number<input id="number" inputmode="numeric" maxlength="6" /></label>
+      <button id="confirm-pairing">Confirm number</button>
+      <button id="cancel-pairing">Cancel local pairing request</button>
+    </section>
+    <p id="identity"></p>
+    <button id="unpair">Revoke local pairing</button>
+    <label>Note<textarea id="note" maxlength="8000"></textarea></label>
+    <button id="capture">Save selection and annotation</button
+    ><button id="screen">Save with visible screenshot</button>
+    <button id="picker">Pick elements or crop a region</button>
+    <h2>Persistent drafts</h2>
+    <ul id="drafts"></ul>
+    <button id="flush">Upload one bounded batch</button
+    ><button id="discard">Discard all local drafts</button>
+    <p id="status" role="status"></p>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -4,7 +4,11 @@ import type {
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
 
-type Request = Extract<SessionInboundMessage, { requestId?: string }>;
+type PersonaRequest = Extract<
+  SessionInboundMessage,
+  { type: "persona.query.request" | "persona.mutate.request" }
+>;
+type Request = Extract<SessionInboundMessage, { requestId?: string }> | PersonaRequest;
 type ConventionalReply<T extends string> = T extends `${infer P}.request`
   ? `${P}.response`
   : T extends `${infer P}_request`
@@ -48,6 +52,16 @@ const statuses = {
 } satisfies Record<StatusReply, readonly Request["type"][]>;
 
 export function isReply(request: SessionInboundMessage, message: SessionOutboundMessage): boolean {
+  if (request.type === "persona.query.request" || request.type === "persona.mutate.request") {
+    if (message.type !== "persona.query.response" && message.type !== "persona.mutate.response")
+      return false;
+    return (
+      message.type === request.type.replace(/\.request$/, ".response") &&
+      message.payload.requestId === request.payload.requestId &&
+      message.payload.module === request.payload.module &&
+      message.payload.operation === request.payload.operation
+    );
+  }
   if (
     !("requestId" in request) ||
     !("payload" in message) ||

@@ -1,0 +1,21 @@
+{
+  "extends": "../../../tsconfig.server.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "../../../../..",
+    "paths": {
+      "@server/*": ["../../../src/*"],
+      "@getpaseo/protocol/connector-runtime": ["../../../../protocol/src/connector-runtime.ts"],
+      "@getpaseo/protocol/personal-inbox": ["../../../../protocol/src/personal-inbox.ts"]
+    }
+  },
+  "include": [
+    "./classification.ts",
+    "./github-connector.ts",
+    "./channel.ts",
+    "./channel-binding.test.ts",
+    "./channel.test.ts",
+    "./github-connector.test.ts"
+  ],
+  "exclude": []
+}

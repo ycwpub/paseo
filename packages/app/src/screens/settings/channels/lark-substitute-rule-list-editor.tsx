@@ -238,6 +238,8 @@ function UserDirectoryFields({
 }) {
   const [lookup, setLookup] = useState("");
   const [resolvedUsers, setResolvedUsers] = useState<LarkDirectoryUser[]>([]);
+  const [searchResults, setSearchResults] = useState<LarkDirectoryUser[] | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [resolving, setResolving] = useState(false);
   const searchScope = useRef({ appId, resolveUsers });
@@ -245,6 +247,8 @@ function UserDirectoryFields({
     searchScope.current = { appId, resolveUsers };
   useEffect(() => {
     setResolvedUsers([]);
+    setSearchResults(null);
+    setFeedback(null);
     setError(null);
     setResolving(false);
   }, [appId, resolveUsers]);
@@ -264,6 +268,7 @@ function UserDirectoryFields({
   }, [availableUsers, selectedOpenId]);
   const selectUser = useCallback(
     (user: LarkDirectoryUser) => {
+      setFeedback(`已选择用户：${formatLarkUserIdentity(user)}`);
       if (rule.type === "user_name") {
         setError(null);
         onChange({
@@ -290,13 +295,17 @@ function UserDirectoryFields({
           name: user.displayName,
         });
       } else {
+        setFeedback(null);
         setError("旧版邮箱规则需要联系人邮箱，请切换为“用户 open_id”");
       }
     },
     [onChange, rule],
   );
   const resolveUser = useCallback(async () => {
+    if (disabled || resolving || !appId) return;
     const query = lookup.trim();
+    setFeedback(null);
+    setError(null);
     if (!query) {
       setError("请输入用户名称、邮箱或用户 ID");
       return;
@@ -308,33 +317,35 @@ function UserDirectoryFields({
       ),
     );
     if (localMatches.length > 0) {
-      setResolvedUsers((current) => [...current, ...localMatches]);
+      setSearchResults(localMatches);
       if (localMatches.length === 1) selectUser(localMatches[0]!);
-      setError(null);
+      else setFeedback("找到多个用户，请从下方结果中选择");
       return;
     }
     setResolving(true);
-    setError(null);
+    setSearchResults([]);
+    setFeedback("正在搜索飞书联系人…");
     const currentScope = searchScope.current;
     try {
       const resolved = await resolveUsers(appId, [query]);
       if (searchScope.current !== currentScope) return;
+      setSearchResults(resolved);
       setResolvedUsers((current) => [...current, ...resolved]);
       if (resolved.length === 1 && resolved[0]) {
         selectUser(resolved[0]);
-        setLookup("");
       } else if (resolved.length > 1) {
-        setError("找到多个用户，请从下方结果中选择");
+        setFeedback("找到多个用户，请从下方结果中选择");
       } else {
-        setError(`飞书未找到用户：${query}`);
+        setFeedback(`飞书未找到用户：${query}`);
       }
     } catch (lookupError) {
       if (searchScope.current !== currentScope) return;
+      setFeedback(null);
       setError(lookupError instanceof Error ? lookupError.message : String(lookupError));
     } finally {
       if (searchScope.current === currentScope) setResolving(false);
     }
-  }, [appId, availableUsers, lookup, resolveUsers, selectUser]);
+  }, [appId, availableUsers, disabled, lookup, resolveUsers, resolving, selectUser]);
   const changeIdentity = useCallback(
     (value: string) => {
       if (rule.type === "user_name") {
@@ -378,9 +389,14 @@ function UserDirectoryFields({
           从飞书搜索
         </Button>
       </View>
+      {feedback ? (
+        <Text role="status" accessibilityLiveRegion="polite" style={settingsStyles.rowHint}>
+          {feedback}
+        </Text>
+      ) : null}
       <LarkUserDirectoryPicker
         appId={appId}
-        users={availableUsers}
+        users={searchResults ?? availableUsers}
         selectedOpenId={selectedOpenId}
         selectedDisplay={selectedDisplay}
         onSelect={selectUser}
@@ -389,7 +405,11 @@ function UserDirectoryFields({
         disabled={disabled}
         field={false}
       />
-      {error ? <Text style={settingsStyles.rowError}>{error}</Text> : null}
+      {error ? (
+        <Text accessibilityRole="alert" style={settingsStyles.rowError}>
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }

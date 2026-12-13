@@ -1,6 +1,10 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import type { MutableDaemonConfig, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import {
+  LarkSubstituteModeSchema,
+  type MutableDaemonConfig,
+  type SessionOutboundMessage,
+} from "@getpaseo/protocol/messages";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingQueryKey } from "@/data/daemon-pairing-model";
 import {
@@ -12,10 +16,11 @@ import { mcpServersQueryKey } from "@/data/mcp";
 import { pluginsQueryKey } from "@/data/plugin";
 import { skillsQueryKey } from "@/data/skill";
 import { teamsQueryKey } from "@/data/team";
+import { replicaQueryOptions } from "@/data/query";
 
 type FeatureMessage = Extract<
   SessionOutboundMessage,
-  { type: "status" | "channel.lark.status_changed" }
+  { type: "status" | "channel.lark.status_changed" | "channel.lark.substitute.changed" }
 >;
 type FeatureMessageType = FeatureMessage["type"];
 
@@ -42,6 +47,68 @@ function createFeaturePushClient() {
 }
 
 describe("feature server data push router", () => {
+  it("replaces an inactive substitute list with personal modes from another window", () => {
+    const queryClient = new QueryClient();
+    const fake = createFeaturePushClient();
+    const key = ["lark-substitute-modes", "server-1"];
+    const otherKey = ["lark-substitute-modes", "server-2"];
+    queryClient.setQueryData(key, [{ id: "deleted-bot-mode" }]);
+    queryClient.setQueryData(otherKey, [{ id: "other-host-mode" }]);
+    const unmount = mountFeatureServerDataPushRouter({
+      client: fake.client,
+      queryClient,
+      serverId: "server-1",
+    });
+    const mode = LarkSubstituteModeSchema.parse({
+      id: "personal-oncall",
+      name: "oncall处理",
+      enabled: true,
+      botId: "",
+      readIdentity: { type: "user", accountId: "personal-user" },
+      replyIdentity: { type: "user", accountId: "personal-user" },
+      disclosure: { enabled: false, prompt: "" },
+      target: { kind: "workspace", cwd: null, workspaceId: null },
+      createdAt: "2026-12-13T05:34:01.218Z",
+      updatedAt: "2026-12-13T05:34:01.218Z",
+    });
+    fake.emit({ type: "channel.lark.substitute.changed", payload: { modes: [mode] } });
+    expect(queryClient.getQueryData(key)).toEqual([mode]);
+    expect(queryClient.getQueryData(otherKey)).toEqual([{ id: "other-host-mode" }]);
+    fake.emit({ type: "channel.lark.substitute.changed", payload: { modes: [] } });
+    expect(queryClient.getQueryData(key)).toEqual([]);
+    unmount();
+    fake.emit({ type: "channel.lark.substitute.changed", payload: { modes: [mode] } });
+    expect(queryClient.getQueryData(key)).toEqual([]);
+    queryClient.clear();
+  });
+
+  it("refetches an inactive substitute replica after reconnect when its page opens again", async () => {
+    const queryClient = new QueryClient();
+    const key = ["lark-substitute-modes", "server-1"];
+    queryClient.setQueryData(key, ["deleted-bot-mode"]);
+    invalidateFeatureServerDataQueriesAfterReconnect({ queryClient, serverId: "server-1" });
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    const observer = new QueryObserver(
+      queryClient,
+      replicaQueryOptions({
+        queryKey: key,
+        pushEvent: "channel.lark.substitute.changed",
+        queryFn: async () => ["personal-oncall"],
+      }),
+    );
+    const refreshed = new Promise<unknown>((resolve) => {
+      const unsubscribe = observer.subscribe((result) => {
+        if (!result.isFetching) {
+          unsubscribe();
+          resolve(result.data);
+        }
+      });
+    });
+    expect(await refreshed).toEqual(["personal-oncall"]);
+    observer.destroy();
+    queryClient.clear();
+  });
+
   it("normalizes daemon config and routes Lark status until detached", () => {
     const queryClient = new QueryClient();
     const fake = createFeaturePushClient();
@@ -114,6 +181,7 @@ describe("feature server data push router", () => {
     const keys = [
       daemonPairingQueryKey(serverId),
       larkChannelQueryKey(serverId),
+      ["lark-substitute-modes", serverId],
       teamsQueryKey(serverId),
       mcpServersQueryKey(serverId),
       skillsQueryKey(serverId),

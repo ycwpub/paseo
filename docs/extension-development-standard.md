@@ -1,5 +1,9 @@
 # `feature_paseo` Development Standard
 
+## 2026-12-13 lark-substitute-list-sync
+
+全局推送同步替身列表，跨窗口变更和空列表完整替换当前主机缓存；重连使缓存失效，页面重开时补取。统一 query key 并在卸载时清理订阅。
+
 ## 2026-12-13 lark-substitute-manual-reply
 
 保留默认 600 秒合并等待；同会话本人在等待范围内手动回复后取消待回答任务，持久记录 skipped。实时、历史补查及重启恢复核对源消息版本，回声、其他发送人和其他会话不触发取消。
